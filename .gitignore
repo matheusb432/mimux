@@ -1,0 +1,47 @@
+# secrets & personal config — never commit
+.env
+secrets/
+*.key
+*.pem
+*.crt
+# rendered WireGuard / Caddy configs may contain secrets — never commit
+# (NOTE: gitignore treats '#' as a comment only at line start, so the comment
+#  must live on its own line — an inline comment makes the pattern match nothing)
+*.conf
+caddy.sha256
+
+# ...except these non-secret config templates, committed on purpose
+!config/psmux.conf
+!config/psmux.example.conf
+
+# scratch artifacts (mockups/diagrams are sent to the user; committed copies live in docs/diagrams/)
+.artifacts/
+
+# node
+node_modules/
+
+# brainstorming visual-companion scratch (mockups persist here across restarts)
+.superpowers/
+
+# rust build output: workspace-root target/, the detached client crate's
+# target/, and the legacy pre-workspace server/target/
+/target/
+client/target/
+server/target/
+
+# built caddy (xcaddy output); the pin record config/caddy.sha256 IS committed
+bin/
+
+# legacy: portable tools (psmux now managed by scoop)
+.tools/
+
+# runtime state (sapp-serve pid, etc.)
+.run/
+
+# transient metrics pointer (per-session, machine-local; written by metrify-session)
+.claude/.active-transcript
+
+# Trunk build output (committed .gitkeep keeps the folder for rust_embed).
+client/dist/*
+!client/dist/.gitkeep
+.claude/skills

@@ -1,0 +1,14 @@
+{
+  "name": "sapp-serve-browser-tests",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Playwright browser test: drives the real sapp-serve page end-to-end (menu + keystroke + no-crash). The regression guard that ttyd never had.",
+  "scripts": {
+    "test": "node browser-test.mjs",
+    "setup": "playwright install chromium"
+  },
+  "dependencies": {
+    "playwright": "1.49.1"
+  }
+}

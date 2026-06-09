@@ -1,0 +1,32 @@
+[package]
+name = "sapp-serve"
+version = "0.1.0"
+edition = "2021"
+description = "Phase 0 PTY web bridge for mimux (replaces the 32-bit ttyd that heap-crashes on Windows). Serves an embedded xterm.js page on loopback and spawns the psmux picker via ConPTY."
+license = "MIT"
+
+[[bin]]
+name = "sapp-serve"
+path = "src/main.rs"
+
+[lib]
+name = "sapp_serve"
+path = "src/lib.rs"
+
+[dependencies]
+axum = { version = "0.7", features = ["ws"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "net"] }
+portable-pty = "0.8"
+rust-embed = "8"
+mime_guess = "2"
+serde = { version = "1", features = ["derive"] }
+wire = { path = "../wire" }
+serde_json = "1"
+clap = { version = "4", features = ["derive"] }
+futures-util = "0.3"
+anyhow = "1"
+
+[dev-dependencies]
+tokio-tungstenite = "0.23"
+tempfile = "3"
+
