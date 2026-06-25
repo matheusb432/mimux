@@ -3,9 +3,13 @@
 //! broadcast channel. Interior mutability so it can be shared as `Arc<SessionHub>`
 //! across the tailer thread and the ws writer without a wrapping Mutex on the hub.
 
-use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::{
+    collections::VecDeque,
+    sync::{
+        Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+};
 
 use tokio::sync::broadcast;
 

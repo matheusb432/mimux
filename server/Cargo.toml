@@ -1,8 +1,8 @@
 [package]
 name = "sapp-serve"
 version = "0.1.0"
-edition = "2021"
-description = "Phase 0 PTY web bridge for mimux (replaces the 32-bit ttyd that heap-crashes on Windows). Serves an embedded xterm.js page on loopback and spawns the psmux picker via ConPTY."
+edition = "2024"
+description = "Phase 0 PTY web bridge for mimux. Serves the embedded Leptos client on loopback and bridges pty<->ws over zellij; the op-layer lives in up/down/status/pick subcommands."
 license = "MIT"
 
 [[bin]]
@@ -25,6 +25,10 @@ serde_json = "1"
 clap = { version = "4", features = ["derive"] }
 futures-util = "0.3"
 anyhow = "1"
+dotenvy = "0.15.7"
+nix = { version = "0.31.3", features = ["signal"] }
+nutype = "0.7"
+thiserror = "2"
 
 [dev-dependencies]
 tokio-tungstenite = "0.23"

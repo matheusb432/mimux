@@ -21,12 +21,13 @@ let server, browser;
 const fail = (m) => { log(`FAIL: ${m}`); if (browser) browser.close().catch(()=>{}); if (server && !server.killed) try { server.kill(); } catch {} ; process.exit(1); };
 const portFree = (p) => new Promise((res)=>{ const s=net.createConnection({host:'127.0.0.1',port:p},()=>{s.destroy();res(false);}); s.on('error',()=>res(true)); });
 function resolveExe(){
+  const EXE = process.platform === 'win32' ? 'sapp-serve.exe' : 'sapp-serve';
   if(process.env.SAPP_SERVE_EXE&&existsSync(process.env.SAPP_SERVE_EXE))return process.env.SAPP_SERVE_EXE;
   // Workspace root target (produced by `just build` / `cargo build` at workspace level)
-  const ws=join(REPO,'target','release','sapp-serve.exe');
+  const ws=join(REPO,'target','release',EXE);
   if(existsSync(ws))return ws;
   // Fallback: server-local target (produced if built from server/ directly)
-  const local=join(REPO,'server','target','release','sapp-serve.exe');
+  const local=join(REPO,'server','target','release',EXE);
   return existsSync(local)?local:null;
 }
 

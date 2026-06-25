@@ -1,7 +1,7 @@
 [package]
 name = "sapp-client"
 version = "0.1.0"
-edition = "2021"
+edition = "2024"
 description = "Phone renderer — Leptos 0.8 CSR app for the structured session stream (ADR-0003)."
 license = "MIT"
 
@@ -11,6 +11,7 @@ license = "MIT"
 
 [dependencies]
 wire = { path = "../wire" }
+percent-encoding = "2.3"
 leptos = { version = "0.8", features = ["csr"] }
 leptos-use = "0.18"
 codee = { version = "0.3", features = ["json_serde"] }

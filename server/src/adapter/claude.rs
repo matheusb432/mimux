@@ -1,12 +1,14 @@
 //! Claude Code transcript -> wire events. See the R0 schema reference
-//! (docs/superpowers/spikes/2026-06-05-r0-agent-structure-feasibility.md).
+//! (docs/planning/spikes/2026-06-05-r0-agent-structure-feasibility.md).
 
 use std::collections::HashMap;
 
 use serde_json::Value;
 
-use crate::adapter::{basename, truncate, Adapter};
-use crate::event::{Event, Hunk, HunkOp, InputOption, StepState};
+use crate::{
+    adapter::{Adapter, basename, truncate},
+    event::{Event, Hunk, HunkOp, InputOption, StepState},
+};
 
 /// Stateful: remembers the step label per `tool_use.id` so the matching
 /// `tool_result` can re-emit the same step with a terminal state.
@@ -24,18 +26,28 @@ impl ClaudeAdapter {
         match v.pointer("/message/content") {
             Some(Value::String(s)) => {
                 let id = str_at(v, "uuid");
-                out.push(Event::Prompt { id, text: s.clone() });
+                out.push(Event::Prompt {
+                    id,
+                    text: s.clone(),
+                });
             }
             Some(Value::Array(items)) => {
                 for item in items {
                     if item.get("type").and_then(Value::as_str) == Some("tool_result") {
                         let id = str_at(item, "tool_use_id");
-                        let is_err = item.get("is_error").and_then(Value::as_bool).unwrap_or(false);
+                        let is_err = item
+                            .get("is_error")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
                         let text = self.labels.get(&id).cloned().unwrap_or_default();
                         out.push(Event::Step {
                             id,
                             text,
-                            state: if is_err { StepState::Warn } else { StepState::Done },
+                            state: if is_err {
+                                StepState::Warn
+                            } else {
+                                StepState::Done
+                            },
                             detail: None,
                         });
                     }
@@ -52,11 +64,16 @@ impl ClaudeAdapter {
                     Some("text") => {
                         let t = item.get("text").and_then(Value::as_str).unwrap_or("");
                         if !t.is_empty() {
-                            out.push(Event::Output { text: t.to_string() });
+                            out.push(Event::Output {
+                                text: t.to_string(),
+                            });
                         }
                     }
                     Some("thinking") => {
-                        out.push(Event::Status { text: "thinking…".into(), busy: true });
+                        out.push(Event::Status {
+                            text: "thinking…".into(),
+                            busy: true,
+                        });
                     }
                     Some("tool_use") => self.map_tool_use(item, out),
                     _ => {}
@@ -64,7 +81,9 @@ impl ClaudeAdapter {
             }
         }
         if v.pointer("/message/stop_reason").and_then(Value::as_str) == Some("end_turn") {
-            out.push(Event::TurnEnd { id: str_at(v, "uuid") });
+            out.push(Event::TurnEnd {
+                id: str_at(v, "uuid"),
+            });
         }
     }
 
@@ -92,7 +111,10 @@ impl ClaudeAdapter {
                         header: str_at(q, "header"),
                         question: str_at(q, "question"),
                         options,
-                        multi: q.get("multiSelect").and_then(Value::as_bool).unwrap_or(false),
+                        multi: q
+                            .get("multiSelect")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false),
                     });
                 }
             }
@@ -107,21 +129,40 @@ impl ClaudeAdapter {
                     detail: None,
                 });
                 let (old, new) = if name == "Write" {
-                    ("", input.get("content").and_then(Value::as_str).unwrap_or(""))
+                    (
+                        "",
+                        input.get("content").and_then(Value::as_str).unwrap_or(""),
+                    )
                 } else {
                     (
-                        input.get("old_string").and_then(Value::as_str).unwrap_or(""),
-                        input.get("new_string").and_then(Value::as_str).unwrap_or(""),
+                        input
+                            .get("old_string")
+                            .and_then(Value::as_str)
+                            .unwrap_or(""),
+                        input
+                            .get("new_string")
+                            .and_then(Value::as_str)
+                            .unwrap_or(""),
                     )
                 };
                 let mut hunks = Vec::new();
                 for l in old.lines() {
-                    hunks.push(Hunk { op: HunkOp::Del, text: l.to_string() });
+                    hunks.push(Hunk {
+                        op: HunkOp::Del,
+                        text: l.to_string(),
+                    });
                 }
                 for l in new.lines() {
-                    hunks.push(Hunk { op: HunkOp::Add, text: l.to_string() });
+                    hunks.push(Hunk {
+                        op: HunkOp::Add,
+                        text: l.to_string(),
+                    });
                 }
-                out.push(Event::Diff { id: format!("{id}:diff"), file, hunks });
+                out.push(Event::Diff {
+                    id: format!("{id}:diff"),
+                    file,
+                    hunks,
+                });
             }
             "Bash" => {
                 let label = match input.get("description").and_then(Value::as_str) {
@@ -132,12 +173,22 @@ impl ClaudeAdapter {
                     }
                 };
                 self.labels.insert(id.clone(), label.clone());
-                out.push(Event::Step { id, text: label, state: StepState::Running, detail: None });
+                out.push(Event::Step {
+                    id,
+                    text: label,
+                    state: StepState::Running,
+                    detail: None,
+                });
             }
             other => {
                 let label = other.to_string();
                 self.labels.insert(id.clone(), label.clone());
-                out.push(Event::Step { id, text: label, state: StepState::Running, detail: None });
+                out.push(Event::Step {
+                    id,
+                    text: label,
+                    state: StepState::Running,
+                    detail: None,
+                });
             }
         }
     }
@@ -176,10 +227,14 @@ mod tests {
     #[test]
     fn user_string_content_is_a_prompt() {
         let mut a = ClaudeAdapter::new();
-        let line = r#"{"type":"user","uuid":"u1","message":{"role":"user","content":"fix the bug"}}"#;
+        let line =
+            r#"{"type":"user","uuid":"u1","message":{"role":"user","content":"fix the bug"}}"#;
         assert_eq!(
             map_one(&mut a, line),
-            vec![Event::Prompt { id: "u1".into(), text: "fix the bug".into() }]
+            vec![Event::Prompt {
+                id: "u1".into(),
+                text: "fix the bug".into()
+            }]
         );
     }
 
@@ -193,8 +248,13 @@ mod tests {
         assert_eq!(
             map_one(&mut a, line),
             vec![
-                Event::Status { text: "thinking…".into(), busy: true },
-                Event::Output { text: "Fixing it.".into() },
+                Event::Status {
+                    text: "thinking…".into(),
+                    busy: true
+                },
+                Event::Output {
+                    text: "Fixing it.".into()
+                },
             ]
         );
     }
@@ -208,7 +268,9 @@ mod tests {
         assert_eq!(
             map_one(&mut a, line),
             vec![
-                Event::Output { text: "Done.".into() },
+                Event::Output {
+                    text: "Done.".into()
+                },
                 Event::TurnEnd { id: "u8".into() },
             ]
         );
@@ -219,7 +281,8 @@ mod tests {
         let mut a = ClaudeAdapter::new();
         assert!(map_one(&mut a, r#"{"type":"system","subtype":"info"}"#).is_empty());
         assert!(map_one(&mut a, "not json").is_empty());
-        let line = r#"{"type":"assistant","uuid":"u","message":{"content":[{"type":"text","text":""}]}}"#;
+        let line =
+            r#"{"type":"assistant","uuid":"u","message":{"content":[{"type":"text","text":""}]}}"#;
         assert!(map_one(&mut a, line).is_empty());
     }
 
@@ -233,29 +296,46 @@ mod tests {
         ]}}"#;
         assert_eq!(
             a.map(asst),
-            vec![Event::Step { id: "t1".into(), text: "Run x".into(), state: StepState::Running, detail: None }]
+            vec![Event::Step {
+                id: "t1".into(),
+                text: "Run x".into(),
+                state: StepState::Running,
+                detail: None
+            }]
         );
         let res = r#"{"type":"user","uuid":"r1","message":{"content":[
             {"type":"tool_result","tool_use_id":"t1","is_error":false,"content":"ok"}
         ]}}"#;
         assert_eq!(
             a.map(res),
-            vec![Event::Step { id: "t1".into(), text: "Run x".into(), state: StepState::Done, detail: None }]
+            vec![Event::Step {
+                id: "t1".into(),
+                text: "Run x".into(),
+                state: StepState::Done,
+                detail: None
+            }]
         );
     }
 
     #[test]
     fn errored_tool_result_is_warn() {
         let mut a = ClaudeAdapter::new();
-        a.map(r#"{"type":"assistant","uuid":"a","message":{"content":[
+        a.map(
+            r#"{"type":"assistant","uuid":"a","message":{"content":[
             {"type":"tool_use","id":"t9","name":"Bash","input":{"command":"boom"}}
-        ]}}"#);
+        ]}}"#,
+        );
         let res = r#"{"type":"user","uuid":"r","message":{"content":[
             {"type":"tool_result","tool_use_id":"t9","is_error":true,"content":"err"}
         ]}}"#;
         assert_eq!(
             a.map(res),
-            vec![Event::Step { id: "t9".into(), text: "Run `boom`".into(), state: StepState::Warn, detail: None }]
+            vec![Event::Step {
+                id: "t9".into(),
+                text: "Run `boom`".into(),
+                state: StepState::Warn,
+                detail: None
+            }]
         );
     }
 
@@ -273,13 +353,24 @@ mod tests {
         assert_eq!(
             a.map(line),
             vec![
-                Event::Step { id: "e1".into(), text: "Edit calc.js".into(), state: StepState::Running, detail: None },
+                Event::Step {
+                    id: "e1".into(),
+                    text: "Edit calc.js".into(),
+                    state: StepState::Running,
+                    detail: None
+                },
                 Event::Diff {
                     id: "e1:diff".into(),
                     file: "C:\\proj\\calc.js".into(),
                     hunks: vec![
-                        Hunk { op: HunkOp::Del, text: "  return a - b; // bug".into() },
-                        Hunk { op: HunkOp::Add, text: "  return a + b;".into() },
+                        Hunk {
+                            op: HunkOp::Del,
+                            text: "  return a - b; // bug".into()
+                        },
+                        Hunk {
+                            op: HunkOp::Add,
+                            text: "  return a + b;".into()
+                        },
                     ],
                 },
             ]
@@ -289,10 +380,20 @@ mod tests {
     #[test]
     fn bash_without_description_falls_back_to_command() {
         let mut a = ClaudeAdapter::new();
-        let out = a.map(r#"{"type":"assistant","uuid":"a","message":{"content":[
+        let out = a.map(
+            r#"{"type":"assistant","uuid":"a","message":{"content":[
             {"type":"tool_use","id":"t","name":"Bash","input":{"command":"ls -la"}}
-        ]}}"#);
-        assert_eq!(out, vec![Event::Step { id: "t".into(), text: "Run `ls -la`".into(), state: StepState::Running, detail: None }]);
+        ]}}"#,
+        );
+        assert_eq!(
+            out,
+            vec![Event::Step {
+                id: "t".into(),
+                text: "Run `ls -la`".into(),
+                state: StepState::Running,
+                detail: None
+            }]
+        );
     }
 
     /// Feed the whole R0 fixture turn and assert the full event sequence.
@@ -313,19 +414,57 @@ mod tests {
             id: "u1".into(),
             text: "Run `node -e \"console.log(require('./calc.js').add(2,2))\"` to see the bug, then fix calc.js so add returns a+b, and run it again.".into(),
         });
-        assert_eq!(events[1], Event::Output { text: "Let me reproduce the bug first.".into() });
-        assert_eq!(events[2], Event::Step { id: "toolu_001".into(), text: "Run the buggy add".into(), state: StepState::Running, detail: None });
-        assert_eq!(events[3], Event::Step { id: "toolu_001".into(), text: "Run the buggy add".into(), state: StepState::Done, detail: None });
+        assert_eq!(
+            events[1],
+            Event::Output {
+                text: "Let me reproduce the bug first.".into()
+            }
+        );
+        assert_eq!(
+            events[2],
+            Event::Step {
+                id: "toolu_001".into(),
+                text: "Run the buggy add".into(),
+                state: StepState::Running,
+                detail: None
+            }
+        );
+        assert_eq!(
+            events[3],
+            Event::Step {
+                id: "toolu_001".into(),
+                text: "Run the buggy add".into(),
+                state: StepState::Done,
+                detail: None
+            }
+        );
         // The Edit produces a Step(Running) then a Diff:
-        assert_eq!(events[6], Event::Step { id: "toolu_002".into(), text: "Edit calc.js".into(), state: StepState::Running, detail: None });
-        assert_eq!(events[7], Event::Diff {
-            id: "toolu_002:diff".into(),
-            file: "C:\\Users\\developer\\scratch\\r0-claude\\calc.js".into(),
-            hunks: vec![
-                Hunk { op: HunkOp::Del, text: "  return a - b; // bug".into() },
-                Hunk { op: HunkOp::Add, text: "  return a + b;".into() },
-            ],
-        });
+        assert_eq!(
+            events[6],
+            Event::Step {
+                id: "toolu_002".into(),
+                text: "Edit calc.js".into(),
+                state: StepState::Running,
+                detail: None
+            }
+        );
+        assert_eq!(
+            events[7],
+            Event::Diff {
+                id: "toolu_002:diff".into(),
+                file: "C:\\Users\\developer\\scratch\\r0-claude\\calc.js".into(),
+                hunks: vec![
+                    Hunk {
+                        op: HunkOp::Del,
+                        text: "  return a - b; // bug".into()
+                    },
+                    Hunk {
+                        op: HunkOp::Add,
+                        text: "  return a + b;".into()
+                    },
+                ],
+            }
+        );
         // Last event closes the turn.
         assert_eq!(events[12], Event::TurnEnd { id: "u8".into() });
     }
@@ -348,8 +487,14 @@ mod tests {
                 header: "Indent".into(),
                 question: "Tabs or spaces?".into(),
                 options: vec![
-                    InputOption { label: "Tabs".into(), description: "hard tabs".into() },
-                    InputOption { label: "Spaces".into(), description: "soft tabs".into() },
+                    InputOption {
+                        label: "Tabs".into(),
+                        description: "hard tabs".into()
+                    },
+                    InputOption {
+                        label: "Spaces".into(),
+                        description: "soft tabs".into()
+                    },
                 ],
                 multi: false,
             }]

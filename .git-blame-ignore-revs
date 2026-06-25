@@ -1,0 +1,8 @@
+# Mechanical reformat commits — skipped by git blame.
+# Enable locally with: git config blame.ignoreRevsFile .git-blame-ignore-revs
+# (GitHub honors this file automatically.)
+
+# style(ssh-0021): apply rustfmt across wire/server/client
+a4d72b61827badb088d2638ea492361c7e152b21
+# style(ssh-0021): apply leptosfmt to client view! macros
+294c2077cb3f73c43a2956bfa3098d6d6fed11c5

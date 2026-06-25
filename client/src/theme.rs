@@ -1,4 +1,4 @@
-//! Theme = a handful of CSS-var tokens. Ports `web/themes.js`'s 4 built-ins to
+//! Theme = a handful of CSS-var tokens: 4 built-in palettes in
 //! Rust; persists the active theme name via `use_local_storage`; applies the core
 //! tokens to `:root`. The custom-theme creator is R6 — R2 covers the carry-forward
 //! (built-ins + persistence) at skeleton level.
@@ -17,17 +17,22 @@ pub fn tokens_for(name: &str) -> [(&'static str, &'static str); 4] {
         "nocturne" => ("#1a1320", "#241a2c", "#c98ab4", "#9cc97f"),
         _ /* clay */ => ("#1a1713", "#221e19", "#e6a15c", "#8fbf9e"),
     };
-    [("--bg", bg), ("--surface", surface), ("--accent", accent), ("--ok", status)]
+    [
+        ("--bg", bg),
+        ("--surface", surface),
+        ("--accent", accent),
+        ("--ok", status),
+    ]
 }
 
 /// Apply a theme's core tokens to the document root.
 fn apply(name: &str) {
-    if let Some(root) = document().document_element() {
-        if let Ok(el) = root.dyn_into::<web_sys::HtmlElement>() {
-            let style = el.style();
-            for (k, v) in tokens_for(name) {
-                let _ = style.set_property(k, v);
-            }
+    if let Some(root) = document().document_element()
+        && let Ok(el) = root.dyn_into::<web_sys::HtmlElement>()
+    {
+        let style = el.style();
+        for (k, v) in tokens_for(name) {
+            let _ = style.set_property(k, v);
         }
     }
 }
@@ -35,8 +40,7 @@ fn apply(name: &str) {
 /// Provide the persisted theme as context and apply it whenever it changes.
 /// Returns the (read, write) signals so an AppBar control can cycle it.
 pub fn provide_theme() -> (Signal<String>, WriteSignal<String>) {
-    let (theme, set_theme, _) =
-        use_local_storage::<String, FromToStringCodec>("sapp.theme");
+    let (theme, set_theme, _) = use_local_storage::<String, FromToStringCodec>("sapp.theme");
     // Empty string (first run) -> clay.
     Effect::new(move |_| {
         let name = theme.get();

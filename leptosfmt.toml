@@ -1,0 +1,4 @@
+# leptosfmt config — formats Leptos `view!` macros (rustfmt leaves those alone).
+# Enforced via `just serve fmt --check`. Widths match rustfmt for a consistent gate.
+max_width = 100
+tab_spaces = 4

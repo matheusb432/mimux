@@ -1,111 +1,100 @@
-# mimux — Phase 0 recipes. Run `just` for the list.
-set shell := ["pwsh", "-NoProfile", "-Command"]
+# mimux — Linux-first recipes (ADR-0004/0005).
+# Logic lives in Rust subcommands or tested scripts; root recipes are daily-driver forwarders.
+set shell := ["bash", "-eu", "-o", "pipefail", "-c"]
+
+mod serve 'just/serve.justfile'
+mod tls 'just/tls.justfile'
+mod agent 'just/agent.justfile'
 
 # list recipes
 default:
     @just --list
 
-# install pinned psmux (scoop) + build/install sapp-serve
+# build + install sapp-serve into ~/.cargo/bin
 install:
-    & "scripts/install.ps1"
+    @just serve install
 
 # build the sapp-serve release binary (server/)
 build:
-    cargo build --release --manifest-path server/Cargo.toml
+    @just serve build
 
 # build the Leptos client (Trunk -> client/dist/, embedded by sapp-serve)
 build-client:
-    trunk --config client/Trunk.toml build --release
+    @just serve build-client
 
-# build caddy from source (xcaddy + pinned ddns module) -> bin/caddy.exe
-build-caddy:
-    & "scripts/build-caddy.ps1"
+# format Rust + Leptos view! macros (`just fmt --check` to gate on drift)
+fmt *flags:
+    @just serve fmt {{ flags }}
 
-# add the hardened codex -p phone profile to ~/.codex/config.toml
-codex-profile:
-    & "scripts/codex-phone-profile.ps1"
-
-# patch Tabby shell/code profiles to launch inside psmux (close Tabby first)
-patch-tabby:
-    & "scripts/patch-tabby.ps1"
-
-# revert Tabby shell/code profiles to their pre-patch state (close Tabby first)
-[confirm("This overwrites your live Tabby config.yaml from the latest pre-patch backup. Close Tabby first. Continue?")]
-restore-tabby:
-    & "scripts/restore-tabby.ps1"
-
-# add an opt-in Tabby `psmux` profile (picker, starts in ~/projects); leaves shell/code alone
-add-psmux-profile:
-    & "scripts/add-psmux-profile.ps1"
-
-# start sapp-serve on 127.0.0.1 (picker, or mirror if PSMUX_SESSION set)
+# run preflights/tests, then bring up sapp-serve + Caddy HTTPS proxy
+[unix]
 up:
-    & "scripts/up.ps1"
+    @cargo run --quiet -p xtask -- up
 
 # stop sapp-serve
 down:
-    & "scripts/down.ps1"
+    @just serve down
 
-# rebuild client + sapp-serve (re-embeds client/dist) and restart; stops first
-# since Windows locks the running exe
-rebuild-serve:
-    & "scripts/down.ps1"
-    trunk --config client/Trunk.toml build --release
-    cargo build --release --manifest-path server/Cargo.toml
-    & "scripts/up.ps1"
-
-# assert loopback-only binding + list psmux sessions (add -Json for machine output)
+# loopback assertion + zellij session list (`just status --json` for machine output)
 status *flags:
-    & "scripts/status.ps1" {{flags}}
+    @just serve status {{ flags }}
+
+# interactive zellij session picker (what each multiplex connection runs)
+pick:
+    @just serve pick
+
+# rebuild client + sapp-serve (re-embeds client/dist) and restart
+rebuild-serve:
+    @just serve rebuild
+
+# serve the desktop app locally with the committed demo transcript (`SAPP_MOCK_PORT`, default 7698)
+mock-serve:
+    @just serve mock-serve
+
+# run all local tests (full xtask suite covers env, caddy, proc, tls, agent, up, browser)
+test:
+    @just serve test
+    @cargo test --quiet -p xtask
+
+# browser smoke: idempotent npm/playwright install + drive the real served page
+test-browser:
+    @just serve test-browser
 
 # point the DDNS A-record at an IP (default CADDY_LAN_IP from .env)
 ddns-set *flags:
-    & "scripts/ddns-set.ps1" {{flags}}
+    @just tls ddns-set {{ flags }}
 
-# render Caddyfile + obtain the real cert (staging by default; `just cert -Prod` for production)
+# start Caddy as the LAN HTTPS reverse proxy for sapp-serve
+[unix]
+caddy-up:
+    @just tls up
+
+# stop the LAN HTTPS reverse proxy
+[unix]
+caddy-down:
+    @just tls down
+
+# check the LAN HTTPS reverse proxy listener
+[unix]
+caddy-status:
+    @just tls status
+
+# render Caddyfile + obtain the real cert (staging by default; `just cert --prod` for production)
 cert *flags:
-    & "scripts/cert.ps1" {{flags}}
+    @just tls cert {{ flags }}
+
+# build caddy from source (xcaddy + pinned ddns module)
+build-caddy:
+    @just tls build-caddy
 
 # render the personal Phase 1 operator runbook (live .env secrets) into gitignored secrets/
 operator-runbook:
-    & "scripts/operator-runbook.ps1"
+    @just tls operator-runbook
 
-# run the fast unit tests (no processes; excludes Integration-tagged tests)
-test:
-    & "scripts/test.ps1"
-
-# run the live flow tests (real psmux ptys + sapp-serve; needs psmux + sapp-serve)
-test-flow:
-    & "scripts/test.ps1" -Flow
-
-# run everything (unit + integration)
-test-all:
-    & "scripts/test.ps1" -All
-
-# run the Rust unit tests for sapp-serve
-test-rust:
-    cargo test --manifest-path server/Cargo.toml
-
-# run the Playwright browser test: drives the REAL page (menu + keystroke + no crash)
-test-browser:
-    & "scripts/test-browser.ps1"
-
-# Collapse UNPUSHED commits of the repo at cwd into one (soft reset onto @{upstream}; no force-push).
-[group('git')]
-squash-local message *flags:
-    git-tools squash-local "{{message}}" --repo "{{invocation_directory()}}" {{flags}}
-
-# HTML preview of UNPUSHED work of the repo at cwd: commit list + per-file colored diff, offline. Read-only.
-[group('git')]
-squash-preview:
-    git-tools squash-preview --repo "{{invocation_directory()}}" --monorepo "{{justfile_directory()}}"
-
-# HTML diff of a <hash> vs current code (omit hash -> all unpushed work). Read-only.
-[group('git')]
-diff hash="":
-    git-tools diff --repo "{{invocation_directory()}}" --monorepo "{{justfile_directory()}}" --base "{{hash}}"
-_linker := env('USERPROFILE', env('HOME', '')) / "agent-kit" / "repo-bootstrap" / "link-claude-skills.ps1"
+# add the hardened codex -p phone profile to ~/.codex/config.toml
+codex-profile:
+    @just agent codex-profile
 
 # One-time repo setup: link .claude/skills -> .agents/skills so Claude Code sees cross-agent skills.
-bootstrap *flags:
-    if (Test-Path "{{_linker}}") { & "{{_linker}}" -Repo "{{justfile_directory()}}" {{flags}} } else { [Console]::Error.WriteLine("deploy the helper first: dotfiles 'just sync-agent-kit'"); exit 1 }
+bootstrap:
+    @just agent bootstrap

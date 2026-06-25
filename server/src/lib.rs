@@ -1,16 +1,20 @@
-//! Pure, side-effect-free logic for sapp-serve, unit-tested in isolation
-//! (mirrors the repo's psmux-pick.lib.ps1 / up.lib.ps1 split). main.rs owns the
-//! actual sockets, pty, and process spawning.
+//! Pure, side-effect-free logic for sapp-serve, unit-tested in isolation.
+//! main.rs owns the actual sockets, pty, and process spawning.
 
 // Wire-protocol types live in the shared `wire` crate (also used by the client).
 // Re-exported as `event` so all existing `crate::event::*` / `sapp_serve::event::*`
 // paths keep resolving unchanged.
 pub use ::wire as event;
 pub mod adapter;
+pub mod cli;
 pub mod hub;
-pub mod tail;
-pub mod sessions;
 pub mod input;
+pub mod mux;
+pub mod ops;
+pub mod picker;
+pub mod pty;
+pub mod sessions;
+pub mod tail;
 
 use std::net::IpAddr;
 
@@ -22,26 +26,18 @@ pub struct ChildSpec {
 }
 
 /// Decide the child command.
-/// - mirror (`attach = Some(session)`): attach-or-create that one psmux session,
-///   exactly as ttyd did in mirror mode.
-/// - multiplex (`attach = None`): run the picker; each browser connection gets
-///   its own picker loop, so two tabs can drive two sessions independently.
-pub fn build_child(attach: Option<&str>, pick: &str, conf: &str, psmux: &str) -> ChildSpec {
+/// - mirror (`attach = Some(session)`): `zellij attach <session> --create`.
+/// - multiplex (`attach = None`): re-exec ourselves as the interactive picker; each browser
+///   connection gets its own picker loop.
+pub fn build_child(attach: Option<&str>, self_exe: &str, zellij: &str) -> ChildSpec {
     match attach {
         Some(session) => ChildSpec {
-            program: psmux.to_string(),
-            args: vec![
-                "-f".into(),
-                conf.into(),
-                "new".into(),
-                "-A".into(),
-                "-s".into(),
-                session.into(),
-            ],
+            program: zellij.to_string(),
+            args: vec!["attach".into(), session.into(), "--create".into()],
         },
         None => ChildSpec {
-            program: "pwsh".to_string(),
-            args: vec!["-NoProfile".into(), "-File".into(), pick.into()],
+            program: self_exe.to_string(),
+            args: vec!["pick".into()],
         },
     }
 }
@@ -62,21 +58,13 @@ pub fn mode_label(attach: Option<&str>) -> String {
     }
 }
 
-#[derive(serde::Deserialize)]
-struct Control {
-    #[serde(rename = "type")]
-    kind: String,
-    cols: u16,
-    rows: u16,
-}
-
-/// Parse a client control frame. Returns `Some((cols, rows))` for a resize.
+/// Parse a client control frame. Returns `Some((cols, rows))` for a non-zero
+/// `resize`, decoding through the shared [`event::ClientMsg`] vocabulary so the
+/// terminal handler and the rich handler agree on one wire schema.
 pub fn parse_resize(text: &str) -> Option<(u16, u16)> {
-    let c: Control = serde_json::from_str(text).ok()?;
-    if c.kind == "resize" && c.cols > 0 && c.rows > 0 {
-        Some((c.cols, c.rows))
-    } else {
-        None
+    match serde_json::from_str::<event::ClientMsg>(text).ok()? {
+        event::ClientMsg::Resize { cols, rows } if cols > 0 && rows > 0 => Some((cols, rows)),
+        _ => None,
     }
 }
 
@@ -85,20 +73,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn multiplex_runs_the_picker() {
-        let c = build_child(None, "scripts/psmux-pick.ps1", "config/psmux.conf", "psmux");
-        assert_eq!(c.program, "pwsh");
-        assert_eq!(c.args, vec!["-NoProfile", "-File", "scripts/psmux-pick.ps1"]);
+    fn multiplex_runs_self_pick() {
+        let c = build_child(None, "/bin/sapp-serve", "zellij");
+        assert_eq!(c.program, "/bin/sapp-serve");
+        assert_eq!(c.args, vec!["pick"]);
     }
 
     #[test]
-    fn mirror_attaches_one_session() {
-        let c = build_child(Some("self"), "pick.ps1", "config/psmux.conf", "psmux");
-        assert_eq!(c.program, "psmux");
-        assert_eq!(
-            c.args,
-            vec!["-f", "config/psmux.conf", "new", "-A", "-s", "self"]
-        );
+    fn mirror_attaches_or_creates_one_zellij_session() {
+        let c = build_child(Some("self"), "/bin/sapp-serve", "zellij");
+        assert_eq!(c.program, "zellij");
+        assert_eq!(c.args, vec!["attach", "self", "--create"]);
     }
 
     #[test]
@@ -122,7 +107,10 @@ mod tests {
     #[test]
     fn resize_rejects_other_frames() {
         assert_eq!(parse_resize(r#"{"type":"ping","cols":1,"rows":1}"#), None);
-        assert_eq!(parse_resize(r#"{"type":"resize","cols":0,"rows":30}"#), None);
+        assert_eq!(
+            parse_resize(r#"{"type":"resize","cols":0,"rows":30}"#),
+            None
+        );
         assert_eq!(parse_resize("not json"), None);
         assert_eq!(parse_resize(""), None);
     }

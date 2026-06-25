@@ -1,11 +1,14 @@
 # mimux
 
-Attach your phone to an already-running **Codex** (or **Claude Code**, or anything) session on a
-Windows desktop — a thin, self-hosted terminal mirror, $0, no third-party control plane. It is a
-**psmux / terminal viewer first**: agnostic to what runs inside the session (Codex, Claude Code, a
-build, `vim` — all just bytes on the wire).
+Attach your phone to an already-running **Codex** (or **Claude Code**, or anything) session on your
+desktop — a thin, self-hosted terminal mirror, $0, no third-party control plane. It is a
+**zellij / terminal viewer first**: agnostic to what runs inside the session (Codex, Claude Code, a
+build, `vim` — all just bytes on the wire). **Linux-first** since ADR-0004; the original Windows
+stack lives at the `windows-v0.1.0` tag.
 
-Design spec + phasing live in `docs/superpowers/specs/`, decisions in `docs/ADR/`, diagrams in
+Server-side multiplexer is **zellij** (tmux retired, SSH-0023). Do not reintroduce tmux.
+
+Design spec + phasing live in `docs/planning/specs/`, decisions in `docs/ADR/`, diagrams in
 `docs/diagrams/`, and per-phase handoffs in `docs/handoffs/`.
 
 ## Status
@@ -23,47 +26,54 @@ Design spec + phasing live in `docs/superpowers/specs/`, decisions in `docs/ADR/
   `start_url`). Stack: a thin PWA shell over xterm.js — `docs/ADR/0002-phase-2-frontend-pwa-shell-over-xtermjs.md`.
   Details: `docs/handoffs/2026-06-04-phase-2-pwa-code-complete.md`.
 
-## Run it
+## Develop on Linux (primary platform)
 
-Prereq: [`scoop`](https://scoop.sh) is the toolchain manager (psmux + Caddy come from pinned
-manifests in `config/scoop/`); `sapp-serve` builds from `server/`. `just install` bootstraps scoop
-if missing.
+> Linux-first since `docs/ADR/0004-pivot-to-linux-first.md`; the retired Windows op-layer (scoop,
+> psmux, Tabby, the PowerShell `up/down/status` scripts) is preserved at the `windows-v0.1.0` tag.
 
-```powershell
-just install         # pinned psmux + Caddy via scoop; build sapp-serve
-just codex-profile   # add the hardened `codex -p phone` profile
-just patch-tabby     # Tabby shell/code launch inside psmux (close Tabby first)
-just cert            # obtain/renew the Caddy cert (ACME DNS-01); `just cert -Prod` for production
-just rebuild-serve   # build (re-embeds web/) + (re)start sapp-serve + Caddy
-just status          # assert loopback-only sapp-serve + LAN-bound Caddy; list sessions
-just down            # stop the stack
+Prereqs: `rustup` (stable toolchain), `zellij`, and `node` for the browser smoke. One-time setup:
+
+```bash
+rustup target add wasm32-unknown-unknown
+cargo install trunk --locked
 ```
 
-Open the PWA on the **desktop** at `http://127.0.0.1:7681`, or on the **phone** (same Wi-Fi, trusted
-cert) at `https://<your-ddns>.ddns.example:8443` — then *Add to Home Screen* to install it.
+The op-layer is `sapp-serve` Rust subcommands (`up`/`down`/`status`/`pick`); `just` recipes are
+bash-runner, POSIX-first glue over the binary and small tested `.sh` wrappers (ADR-0005):
 
-> **Editing the web UI:** `web/` is embedded into `sapp-serve` **at compile time** (RustEmbed), so
-> after changing anything under `web/` you must run **`just rebuild-serve`** — a plain `just up`
-> would serve the previously-built bundle.
+```bash
+just build           # release sapp-serve (embeds client/dist via RustEmbed)
+just build-client    # Leptos client (Trunk) -> client/dist/
+just up              # full bring-up: preflights/tests, DDNS/cert, sapp-serve, Caddy
+just status          # assert loopback-only + list zellij sessions (--json for machine output)
+just pick            # the interactive zellij session picker (same one each connection runs)
+just down            # stop it
+just rebuild-serve   # client + server rebuild, then restart (client/dist is embedded at compile time)
+just test            # full suite: serve domain + cargo test -p xtask (all xtask verbs)
+just test-browser    # Playwright drives the real served page (xtask test-browser)
+just build-caddy     # xcaddy build with the DDNS DNS provider
+just ddns-set        # lower-level: point DDNS at CADDY_LAN_IP from .env
+just cert --prod     # lower-level: render/validate Caddyfile and obtain the production cert
+just caddy-up        # lower-level: start/reload Caddy on https://<ddns>:<CADDY_PORT>
+just caddy-status    # lower-level: verify Caddy is listening on CADDY_LAN_IP:CADDY_PORT
+just caddy-down      # lower-level: stop Caddy
+```
+
+`sapp-serve up` resolves the port from `--port`, then `$SAPP_PORT` (env or `.env`), then 7681;
+`SAPP_SESSION=<name>` switches multiplex (picker per connection) to mirror (one shared session).
+
+The phase-1 TLS layer (Caddy + DDNS certs: `just cert / ddns-set / build-caddy /
+operator-runbook`) is Linux-first, with pure helpers covered by `cargo test -p xtask` (ShellSpec retired).
 
 ## Tests
 
-- **PowerShell unit** (`just test`, ~8s): pure logic, no processes — picker decisions, sapp-serve
-  command/liveness helpers, codex-profile migration, dotenv. Side effects are split behind libs so
-  the decisions are testable in isolation.
-- **Live flow** (`just test-flow`): the real stack — psmux ptys + sapp-serve on loopback (psmux is
-  itself a scriptable pty, so `new-session -d` + `send-keys` + `capture-pane` reproduce a browser/
-  phone with no browser).
-- **Rust** (`just test-rust`): sapp-serve unit tests.
-- **Browser** (`just test-browser`): Playwright drives the REAL embedded page — `browser-test.mjs`
-  (T1–T4: picker render, keystroke reaches the shell, server stays alive, auto-reconnect) then
-  `pwa-test.mjs` (manifest + service worker, command-menu bytes, confirmations, idle drop + Resume,
-  fixed geometry/zoom, keymap + theming).
-- `just test-all` runs the PowerShell unit + flow suites. Every suite **skips cleanly** when its
-  deps (psmux / sapp-serve / node) are absent and exits non-zero on a real failure.
-
-Every flow/browser session is prefixed `sapptest-` and killed in teardown, so your real sessions are
-untouched.
+- **Rust** (`just serve test`): pure logic (picker decisions, /proc/net/tcp parsing, loopback assert,
+  wire adapter) plus behavior tests that run the real binary (`up`/`status`/`down` cycle, picker
+  EOF) and the ws-stream integration test.
+- **xtask** (`just test` / `just tls test` / `just agent test`): `cargo test -p xtask` covers env/dotenv parsing, Caddy/DDNS helper logic, operator runbook rendering, Codex profile migration, the Claude transcript shim helpers, TLS commands, agent commands, up orchestration, and browser install logic. ShellSpec is retired.
+- **Browser** (`just test-browser`): `xtask test-browser` — idempotent npm +
+  Playwright Chromium install (flake-guard retry, playwright >= 1.60 pinned), then `r2-app.mjs`
+  and `r3-app.mjs` drive the REAL served Leptos page against a fixture session.
 
 Secrets live in a gitignored `.env` (`.env.example` documents the keys); rendered configs and keys
 stay in gitignored `secrets/`.

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["wire", "server"]
+members = ["wire", "server", "xtask"]
 # `client` is intentionally excluded: it targets wasm32 and is built only by
 # Trunk. Keeping it out of the workspace means a bare `cargo build`/`cargo test`
 # at the root never tries to host-build the wasm app. The client path-depends on

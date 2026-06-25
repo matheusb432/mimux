@@ -3,6 +3,7 @@
 		root ${CADDY_DATA_DIR}
 	}
 	acme_ca ${ACME_CA}
+	auto_https disable_redirects
 }
 
 ${DDNS_DOMAIN}.ddns.example:${CADDY_PORT} {

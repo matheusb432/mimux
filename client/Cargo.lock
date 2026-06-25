@@ -1475,6 +1475,7 @@ dependencies = [
  "gloo-net",
  "leptos",
  "leptos-use",
+ "percent-encoding",
  "serde",
  "serde_json",
  "wasm-bindgen",

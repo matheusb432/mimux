@@ -38,7 +38,7 @@ mod tests {
     #[test]
     fn known_intents_map_to_control_bytes() {
         assert_eq!(intent_bytes("interrupt"), Some(&b"\x1b"[..])); // Esc
-        assert_eq!(intent_bytes("close"), Some(&b"\x03"[..]));     // Ctrl-C
+        assert_eq!(intent_bytes("close"), Some(&b"\x03"[..])); // Ctrl-C
         assert_eq!(intent_bytes("enter"), Some(&b"\r"[..]));
     }
 

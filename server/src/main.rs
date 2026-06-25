@@ -1,94 +1,72 @@
-//! sapp-serve — Phase 0 PTY web bridge (replaces the 32-bit ttyd that
-//! heap-crashes on Windows; see docs/ADR/0001-ttyd-unusable-on-native-windows.md).
+//! sapp-serve — Phase 0 PTY web bridge (Linux-first since ADR-0004; it
+//! originally replaced ttyd, see docs/ADR/0001-ttyd-unusable-on-native-windows.md).
 //!
 //! Serves the embedded Leptos CSR app (`client/dist`) on loopback and, per
-//! WebSocket connection, spawns the psmux picker through ConPTY (via
-//! portable-pty) and bridges
+//! WebSocket connection, spawns the zellij picker (`sapp-serve pick`) on a
+//! native pty (via portable-pty) and bridges
 //! pty <-> ws. Wire protocol (we own both ends):
 //!   client -> server : Binary = raw keystroke bytes; Text = JSON {type,cols,rows}
 //!   server -> client : Binary = raw pty output bytes
 
-use std::io::{Read, Write};
-use std::net::{IpAddr, SocketAddr};
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::{
+    collections::HashMap as StdHashMap, io::Read, net::SocketAddr, path::PathBuf, sync::Arc,
+};
 
 use axum::{
+    Router,
     extract::{
+        Query, State,
         ws::{Message, WebSocket, WebSocketUpgrade},
-        State,
     },
-    http::{header, StatusCode, Uri},
+    http::{StatusCode, Uri, header},
     response::{IntoResponse, Response},
     routing::get,
-    Router,
 };
 use clap::Parser;
 use futures_util::{SinkExt, StreamExt};
-use portable_pty::{native_pty_system, CommandBuilder, PtySize};
 use rust_embed::RustEmbed;
-
 use sapp_serve::{
-    build_child, is_loopback, mode_label, parse_resize, ChildSpec,
-    adapter::{claude::ClaudeAdapter, Adapter},
+    ChildSpec,
+    adapter::{Adapter, claude::ClaudeAdapter},
+    build_child,
+    cli::{Cli, Cmd, ServeArgs},
     event::{ClientMsg, Event, Mode},
     hub::SessionHub,
     input::{answer_keystrokes, intent_bytes, send_keystrokes},
+    is_loopback, mode_label, parse_resize,
+    pty::PtyProcess,
     sessions::rich_sessions_from_filenames,
     tail::LineBuffer,
 };
-use axum::extract::Query;
-use std::collections::HashMap as StdHashMap;
 
 #[derive(RustEmbed)]
 #[folder = "../client/dist"]
 struct Asset;
 
-#[derive(Parser, Debug)]
-#[command(about = "Phase 0 PTY web bridge for mimux")]
-struct Args {
-    /// Port (default: $SAPP_PORT, then legacy $TTYD_LOCAL_PORT, then 7681).
-    #[arg(long)]
-    port: Option<u16>,
-    /// Interface to bind. MUST be loopback in Phase 0 (no tunnel).
-    #[arg(long, default_value = "127.0.0.1")]
-    interface: IpAddr,
-    /// Mirror mode: attach-or-create this one psmux session instead of the picker.
-    #[arg(long)]
-    attach: Option<String>,
-    /// Multiplex mode: the picker script to run per connection.
-    #[arg(long, default_value = "scripts/psmux-pick.ps1")]
-    pick: String,
-    /// psmux config passed in mirror mode.
-    #[arg(long, default_value = "config/psmux.conf")]
-    conf: String,
-    /// psmux executable (mirror mode).
-    #[arg(long, default_value = "psmux")]
-    psmux: String,
-}
-
 struct AppState {
     spec: ChildSpec,
     cwd: PathBuf,
     sessions_dir: PathBuf,
-    psmux: String,
-    conf: String,
-}
-
-fn resolve_port(arg: Option<u16>) -> u16 {
-    arg.or_else(|| std::env::var("SAPP_PORT").ok().and_then(|s| s.parse().ok()))
-        .or_else(|| {
-            std::env::var("TTYD_LOCAL_PORT")
-                .ok()
-                .and_then(|s| s.parse().ok())
-        })
-        .unwrap_or(7681)
+    self_exe: String,
+    zellij: String,
 }
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let args = Args::parse();
+    let cli = Cli::parse();
+    match cli.cmd {
+        None => run_serve(cli.serve).await,
+        Some(Cmd::Up(a)) => sapp_serve::ops::run_up(a),
+        Some(Cmd::Down) => sapp_serve::ops::run_down(),
+        Some(Cmd::Status { json }) => sapp_serve::ops::run_status(&cli.serve.zellij, json),
+        Some(Cmd::Pick) => {
+            sapp_serve::picker::run_pick(&cli.serve.zellij)?;
+            Ok(())
+        }
+    }
+}
 
+async fn run_serve(args: ServeArgs) -> anyhow::Result<()> {
     // Phase 0 security boundary: loopback only. Refuse anything else, loudly.
     if !is_loopback(args.interface) {
         eprintln!(
@@ -98,15 +76,17 @@ async fn main() -> anyhow::Result<()> {
         std::process::exit(2);
     }
 
-    let port = resolve_port(args.port);
-    let spec = build_child(args.attach.as_deref(), &args.pick, &args.conf, &args.psmux);
+    let _ = dotenvy::dotenv();
+    let port = sapp_serve::ops::resolve_port(args.port, |k| std::env::var(k).ok());
+    let self_exe = std::env::current_exe()?.to_string_lossy().into_owned();
+    let spec = build_child(args.attach.as_deref(), &self_exe, &args.zellij);
     let cwd = std::env::current_dir()?;
     let state = Arc::new(AppState {
         spec,
         sessions_dir: cwd.join(".run").join("sessions"),
         cwd,
-        psmux: args.psmux.clone(),
-        conf: args.conf.clone(),
+        self_exe,
+        zellij: args.zellij.clone(),
     });
 
     let app = Router::new()
@@ -177,63 +157,22 @@ async fn ws_handler(
     ws.on_upgrade(move |socket| handle_socket(socket, state))
 }
 
-/// A pty attached to the shared psmux session, used ONLY as an input sink in
-/// rich mode: keystrokes go in; the pty's own output is drained and discarded
+/// Spawn the input-sink pty for rich mode: a pty attached to the shared zellij
+/// session whose keystrokes go in while its own output is drained and discarded
 /// (the rendered feed comes from the ndjson overlay). Spawned lazily on the
 /// first input message so output-only / resume connections never create a
-/// psmux session.
-struct AttachPty {
-    input: std::sync::mpsc::Sender<Vec<u8>>,
-    master: Box<dyn portable_pty::MasterPty + Send>,
-    child: Box<dyn portable_pty::Child + Send + Sync>,
-    write_handle: std::thread::JoinHandle<()>,
-    drain_handle: std::thread::JoinHandle<()>,
-}
-
-fn spawn_attach_pty(state: &AppState, name: &str) -> anyhow::Result<AttachPty> {
-    // `pick` is irrelevant in mirror/attach mode; pass "".
-    let spec = build_child(Some(name), "", &state.conf, &state.psmux);
-    let pair = native_pty_system().openpty(PtySize {
-        rows: 30,
-        cols: 120,
-        pixel_width: 0,
-        pixel_height: 0,
-    })?;
-    let mut cmd = CommandBuilder::new(&spec.program);
-    for a in &spec.args {
-        cmd.arg(a);
-    }
-    cmd.cwd(&state.cwd);
-    let child = pair.slave.spawn_command(cmd)?;
-    drop(pair.slave);
-
-    let reader = pair.master.try_clone_reader()?;
-    let writer = pair.master.take_writer()?;
-    let master = pair.master;
-
-    let (in_tx, in_rx) = std::sync::mpsc::channel::<Vec<u8>>();
-    let write_handle = std::thread::spawn(move || {
-        let mut writer = writer;
-        while let Ok(d) = in_rx.recv() {
-            if writer.write_all(&d).is_err() {
-                break;
-            }
-            let _ = writer.flush();
-        }
-    });
+/// zellij session.
+fn spawn_attach_pty(state: &AppState, name: &str) -> anyhow::Result<PtyProcess> {
+    let spec = build_child(Some(name), &state.self_exe, &state.zellij);
+    let mut pty = PtyProcess::spawn(&spec, &state.cwd)?;
     // Drain the pty output so the child never blocks on a full buffer; discard it.
-    let drain_handle = std::thread::spawn(move || {
-        let mut reader = reader;
-        let mut buf = [0u8; 8192];
-        loop {
-            match reader.read(&mut buf) {
-                Ok(0) | Err(_) => break,
-                Ok(_) => {}
-            }
-        }
-    });
-
-    Ok(AttachPty { input: in_tx, master, child, write_handle, drain_handle })
+    if let Some(mut reader) = pty.take_reader() {
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 8192];
+            while matches!(reader.read(&mut buf), Ok(n) if n > 0) {}
+        });
+    }
+    Ok(pty)
 }
 
 /// Rich mode: tail the session's ndjson through the Claude adapter, stream the
@@ -251,7 +190,11 @@ async fn handle_rich(socket: WebSocket, name: String, ndjson: PathBuf, state: Ar
     // Announce the session first (seq=1, replayable).
     hub.push(Event::Session {
         name: name.clone(),
-        cwd: ndjson.parent().and_then(|p| p.to_str()).unwrap_or("").to_string(),
+        cwd: ndjson
+            .parent()
+            .and_then(|p| p.to_str())
+            .unwrap_or("")
+            .to_string(),
         agent: Some("claude".to_string()),
         mode: Mode::Rich,
     });
@@ -313,7 +256,7 @@ async fn handle_rich(socket: WebSocket, name: String, ndjson: PathBuf, state: Ar
     });
 
     // Lazily-spawned input sink; None until the first input message arrives.
-    let mut attach: Option<AttachPty> = None;
+    let mut attach: Option<PtyProcess> = None;
 
     while let Some(Ok(msg)) = ws_rx.next().await {
         match msg {
@@ -325,36 +268,37 @@ async fn handle_rich(socket: WebSocket, name: String, ndjson: PathBuf, state: Ar
                 }
                 Ok(ClientMsg::Send { text }) => {
                     if let Some(a) = ensure_attach(&mut attach, &state, &name) {
-                        let _ = a.input.send(send_keystrokes(&text));
+                        let _ = a.input().send(send_keystrokes(&text));
                     }
                 }
                 Ok(ClientMsg::Intent { id }) => {
-                    if let Some(bytes) = intent_bytes(&id) {
-                        if let Some(a) = ensure_attach(&mut attach, &state, &name) {
-                            let _ = a.input.send(bytes.to_vec());
-                        }
+                    if let Some(bytes) = intent_bytes(&id)
+                        && let Some(a) = ensure_attach(&mut attach, &state, &name)
+                    {
+                        let _ = a.input().send(bytes.to_vec());
                     }
                 }
-                Ok(ClientMsg::Answer { id: _, selected, text }) => {
+                Ok(ClientMsg::Answer {
+                    id: _,
+                    selected,
+                    text,
+                }) => {
                     if let Some(a) = ensure_attach(&mut attach, &state, &name) {
-                        let _ = a.input.send(answer_keystrokes(&selected, text.as_deref()));
+                        let _ = a
+                            .input()
+                            .send(answer_keystrokes(&selected, text.as_deref()));
                     }
                 }
                 Ok(ClientMsg::Resize { cols, rows }) => {
                     if let Some(a) = ensure_attach(&mut attach, &state, &name) {
-                        let _ = a.master.resize(PtySize {
-                            rows,
-                            cols,
-                            pixel_width: 0,
-                            pixel_height: 0,
-                        });
+                        a.resize(cols, rows);
                     }
                 }
                 Err(_) => {}
             },
             Message::Binary(d) => {
                 if let Some(a) = ensure_attach(&mut attach, &state, &name) {
-                    let _ = a.input.send(d);
+                    let _ = a.input().send(d);
                 }
             }
             Message::Close(_) => break,
@@ -362,25 +306,20 @@ async fn handle_rich(socket: WebSocket, name: String, ndjson: PathBuf, state: Ar
         }
     }
 
-    // Teardown: stop the tailer + writer, then the attach-pty if it was created.
+    // Teardown: stop the tailer + writer; the attach-pty (if any) cleans up on drop.
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
     writer.abort();
     let _ = tailer.join();
-    if let Some(mut a) = attach {
-        let _ = a.child.kill();
-        drop(a.input); // ends the write thread
-        let _ = a.write_handle.join();
-        let _ = a.drain_handle.join();
-    }
+    drop(attach);
 }
 
 /// Lazily create the attach-pty on first use; returns a reference, or None if
 /// the spawn fails (rich output still streams — input just won't work).
 fn ensure_attach<'a>(
-    slot: &'a mut Option<AttachPty>,
+    slot: &'a mut Option<PtyProcess>,
     state: &AppState,
     name: &str,
-) -> Option<&'a AttachPty> {
+) -> Option<&'a PtyProcess> {
     if slot.is_none() {
         match spawn_attach_pty(state, name) {
             Ok(a) => *slot = Some(a),
@@ -393,51 +332,14 @@ fn ensure_attach<'a>(
 /// Bridge one browser connection to a fresh pty child. Each connection is
 /// independent (its own picker/session) — that is the multiplex model.
 async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
-    let pair = match native_pty_system().openpty(PtySize {
-        rows: 30,
-        cols: 120,
-        pixel_width: 0,
-        pixel_height: 0,
-    }) {
+    let mut pty = match PtyProcess::spawn(&state.spec, &state.cwd) {
         Ok(p) => p,
-        Err(e) => {
-            eprintln!("sapp-serve: openpty failed: {e}");
-            return;
-        }
-    };
-
-    let mut cmd = CommandBuilder::new(&state.spec.program);
-    for a in &state.spec.args {
-        cmd.arg(a);
-    }
-    cmd.cwd(&state.cwd);
-
-    let mut child = match pair.slave.spawn_command(cmd) {
-        Ok(c) => c,
         Err(e) => {
             eprintln!("sapp-serve: spawn '{}' failed: {e}", state.spec.program);
             return;
         }
     };
-    drop(pair.slave); // so the conpty signals EOF when the child exits
-
-    let reader = match pair.master.try_clone_reader() {
-        Ok(r) => r,
-        Err(e) => {
-            eprintln!("sapp-serve: clone reader failed: {e}");
-            let _ = child.kill();
-            return;
-        }
-    };
-    let writer = match pair.master.take_writer() {
-        Ok(w) => w,
-        Err(e) => {
-            eprintln!("sapp-serve: take writer failed: {e}");
-            let _ = child.kill();
-            return;
-        }
-    };
-    let master = pair.master;
+    let reader = pty.take_reader().expect("reader taken once, on spawn");
 
     let (mut ws_tx, mut ws_rx) = socket.split();
 
@@ -467,33 +369,16 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
         let _ = ws_tx.send(Message::Close(None)).await;
     });
 
-    // ws input -> blocking write thread -> pty
-    let (in_tx, in_rx) = std::sync::mpsc::channel::<Vec<u8>>();
-    let write_handle = std::thread::spawn(move || {
-        let mut writer = writer;
-        while let Ok(d) = in_rx.recv() {
-            if writer.write_all(&d).is_err() {
-                break;
-            }
-            let _ = writer.flush();
-        }
-    });
-
     while let Some(Ok(msg)) = ws_rx.next().await {
         match msg {
             Message::Binary(d) => {
-                if in_tx.send(d).is_err() {
+                if pty.input().send(d).is_err() {
                     break;
                 }
             }
             Message::Text(t) => {
                 if let Some((cols, rows)) = parse_resize(&t) {
-                    let _ = master.resize(PtySize {
-                        rows,
-                        cols,
-                        pixel_width: 0,
-                        pixel_height: 0,
-                    });
+                    pty.resize(cols, rows);
                 }
             }
             Message::Close(_) => break,
@@ -501,11 +386,9 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
         }
     }
 
-    // Teardown: kill child, end both threads, stop forwarding.
-    let _ = child.kill();
-    drop(in_tx);
-    drop(master);
+    // Teardown: kill child + end the write thread (pty drop), stop forwarding,
+    // then join the output reader thread.
+    drop(pty);
     forward.abort();
     let _ = read_handle.join();
-    let _ = write_handle.join();
 }

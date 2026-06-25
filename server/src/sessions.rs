@@ -33,16 +33,31 @@ mod tests {
         assert_eq!(
             got,
             vec![
-                SessionInfo { name: "self".into(), mode: Mode::Rich, agent: Some("claude".into()) },
-                SessionInfo { name: "code".into(), mode: Mode::Rich, agent: Some("claude".into()) },
+                SessionInfo {
+                    name: "self".into(),
+                    mode: Mode::Rich,
+                    agent: Some("claude".into())
+                },
+                SessionInfo {
+                    name: "code".into(),
+                    mode: Mode::Rich,
+                    agent: Some("claude".into())
+                },
             ]
         );
     }
 
     #[test]
     fn serializes_to_expected_json() {
-        let s = SessionInfo { name: "self".into(), mode: Mode::Rich, agent: Some("claude".into()) };
+        let s = SessionInfo {
+            name: "self".into(),
+            mode: Mode::Rich,
+            agent: Some("claude".into()),
+        };
         let v = serde_json::to_value(&s).unwrap();
-        assert_eq!(v, serde_json::json!({"name":"self","mode":"rich","agent":"claude"}));
+        assert_eq!(
+            v,
+            serde_json::json!({"name":"self","mode":"rich","agent":"claude"})
+        );
     }
 }

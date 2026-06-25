@@ -3,17 +3,19 @@
 //! state to AppBar/Feed via context. Per the spec's R2 line: picker, AppBar +
 //! conn pill, mode routing, minimal prompt/output rendering.
 
-use leptos::prelude::*;
-use leptos::task::spawn_local;
-use leptos_use::core::ConnectionReadyState;
-use leptos_use::{use_idle, use_websocket_with_options, UseIdleReturn, UseWebSocketOptions, UseWebSocketReturn, ReconnectLimit};
 use codee::string::JsonSerdeCodec;
+use leptos::{prelude::*, task::spawn_local};
+use leptos_use::{
+    ReconnectLimit, UseIdleReturn, UseWebSocketOptions, UseWebSocketReturn,
+    core::ConnectionReadyState, use_idle, use_websocket_with_options,
+};
+use wire::{ClientMsg, Envelope, HunkOp, Mode, SessionInfo, StepState};
 
-use wire::{ClientMsg, Envelope, Mode, SessionInfo};
-
-use crate::store::{ingest, FeedItem, FeedKind, Store};
-use crate::theme::provide_theme;
-use crate::transport::{conn_label, ws_url};
+use crate::{
+    store::{FeedItem, FeedKind, Store, ingest},
+    theme::provide_theme,
+    transport::{conn_label, ws_url},
+};
 
 /// The selected session name (None => Picker, Some => SessionView).
 #[derive(Clone)]
@@ -28,8 +30,8 @@ pub fn App() -> impl IntoView {
     view! {
         <div id="app">
             {move || match selected.get() {
-                None => view! { <Picker/> }.into_any(),
-                Some(name) => view! { <SessionView name=name/> }.into_any(),
+                None => view! { <Picker /> }.into_any(),
+                Some(name) => view! { <SessionView name=name /> }.into_any(),
             }}
         </div>
     }
@@ -43,64 +45,67 @@ fn Picker() -> impl IntoView {
     // TODO(R3): move to a Resource tied to the owner so the fetch cancels on
     // unmount (back-nav re-mount currently re-fetches; harmless for R2).
     spawn_local(async move {
-        let list = fetch_sessions().await.unwrap_or_default();
-        sessions.set(Some(list));
+        sessions.set(Some(fetch_sessions().await.unwrap_or_default()));
     });
 
     view! {
         <div class="screen">
-            <div class="appbar"><span class="title">"Sessions"</span></div>
+            <div class="appbar">
+                <span class="title">"Sessions"</span>
+            </div>
             <div class="body">
                 <div class="eyebrow">"live · sessions"</div>
                 {move || match sessions.get() {
                     None => view! { <div class="empty">"loading…"</div> }.into_any(),
-                    Some(list) if list.is_empty() =>
-                        view! { <div class="empty">"no sessions yet"</div> }.into_any(),
-                    Some(list) => view! {
-                        <For
-                            each=move || list.clone()
-                            key=|s| s.name.clone()
-                            let:s
-                        >
-                            {
-                                let name = s.name.clone();
-                                let agent = s.agent.clone().unwrap_or_else(|| "shell".into());
-                                let rich = s.mode == Mode::Rich;
-                                view! {
-                                    <button
-                                        class="sess"
-                                        on:click=move |_| selected.set(Some(name.clone()))
-                                    >
-                                        <div class="top">
-                                            <span class="dot"></span>
-                                            <h3>{s.name.clone()}</h3>
-                                            <span class="chev">"›"</span>
-                                        </div>
-                                        <div class="meta">
-                                            <span class=move || if rich { "pill run" } else { "pill muted" }>
-                                                {agent.clone()}
-                                            </span>
-                                            <span class="pill muted">
-                                                {if rich { "rich" } else { "terminal" }}
-                                            </span>
-                                        </div>
-                                    </button>
+                    Some(list) if list.is_empty() => {
+                        view! { <div class="empty">"no sessions yet"</div> }.into_any()
+                    }
+                    Some(list) => {
+                        view! {
+                            <For each=move || list.clone() key=|s| s.name.clone() let:s>
+                                {
+                                    let name = s.name.clone();
+                                    let agent = s.agent.clone().unwrap_or_else(|| "shell".into());
+                                    let rich = s.mode == Mode::Rich;
+                                    view! {
+                                        <button
+                                            class="sess"
+                                            on:click=move |_| selected.set(Some(name.clone()))
+                                        >
+                                            <div class="top">
+                                                <span class="dot"></span>
+                                                <h3>{s.name.clone()}</h3>
+                                                <span class="chev">"›"</span>
+                                            </div>
+                                            <div class="meta">
+                                                <span class=move || {
+                                                    if rich { "pill run" } else { "pill muted" }
+                                                }>{agent.clone()}</span>
+                                                <span class="pill muted">
+                                                    {if rich { "rich" } else { "terminal" }}
+                                                </span>
+                                            </div>
+                                        </button>
+                                    }
                                 }
-                            }
-                        </For>
-                    }.into_any(),
+                            </For>
+                        }
+                            .into_any()
+                    }
                 }}
             </div>
         </div>
     }
 }
 
-async fn fetch_sessions() -> Result<Vec<SessionInfo>, ()> {
+/// GET `/sessions`. Returns `None` on any transport/decode failure — the caller
+/// degrades to an empty list ("no sessions yet"), so the error carries no signal.
+async fn fetch_sessions() -> Option<Vec<SessionInfo>> {
     let resp = gloo_net::http::Request::get("/sessions")
         .send()
         .await
-        .map_err(|_| ())?;
-    resp.json::<Vec<SessionInfo>>().await.map_err(|_| ())
+        .ok()?;
+    resp.json::<Vec<SessionInfo>>().await.ok()
 }
 
 /// Provided to AppBar/Feed by SessionView.
@@ -126,22 +131,35 @@ fn SessionView(name: String) -> impl IntoView {
     // robust vs. the latest-only `message` signal).
     let on_msg = move |env: &Envelope| store.update(|s| ingest(s, env));
 
-    let UseWebSocketReturn { ready_state, open, close, .. } =
-        use_websocket_with_options::<ClientMsg, Envelope, JsonSerdeCodec, _, _>(
-            &url,
-            UseWebSocketOptions::default()
-                .immediate(true)
-                .reconnect_limit(ReconnectLimit::Infinite)
-                .reconnect_interval(2000)
-                .on_message(on_msg),
-        );
+    let UseWebSocketReturn {
+        ready_state,
+        send,
+        open,
+        close,
+        ..
+    } = use_websocket_with_options::<ClientMsg, Envelope, JsonSerdeCodec, _, _>(
+        &url,
+        UseWebSocketOptions::default()
+            .immediate(true)
+            .reconnect_limit(ReconnectLimit::Infinite)
+            .reconnect_interval(2000)
+            .on_message(on_msg),
+    );
+
+    // The outbound path (R3): Composer (and later CommandMenu) pull this from
+    // context to emit ClientMsg Text frames.
+    provide_context(SendMsg(std::sync::Arc::new(send)));
 
     // Stash open/close for the idle wiring (Task 6) via context.
     provide_context(IdleControls {
         open: std::sync::Arc::new(open),
         close: std::sync::Arc::new(close),
     });
-    provide_context(Session { store, ready: ready_state, locked });
+    provide_context(Session {
+        store,
+        ready: ready_state,
+        locked,
+    });
 
     // Idle re-auth. Override window via ?idleMs= for tests (mirrors Phase 2).
     let idle_ms = window()
@@ -149,7 +167,8 @@ fn SessionView(name: String) -> impl IntoView {
         .search()
         .ok()
         .and_then(|s| {
-            web_sys::UrlSearchParams::new_with_str(&s).ok()
+            web_sys::UrlSearchParams::new_with_str(&s)
+                .ok()
                 .and_then(|p| p.get("idleMs"))
         })
         .and_then(|v| v.parse::<u64>().ok())
@@ -169,17 +188,24 @@ fn SessionView(name: String) -> impl IntoView {
 
     view! {
         <div class="screen">
-            <AppBar/>
+            <AppBar />
             {move || match store.get().session.map(|m| m.mode) {
-                Some(Mode::Terminal) => view! {
-                    <div class="tplaceholder">
-                        "Terminal-mode session — the VT pane renders in R5."
-                    </div>
-                }.into_any(),
-                // Rich (or before the session event arrives): show the feed.
-                _ => view! { <Feed/> }.into_any(),
+                Some(Mode::Terminal) => {
+                    view! {
+                        <div class="tplaceholder">
+                            "Terminal-mode session — the VT pane renders in R5."
+                        </div>
+                    }
+                        .into_any()
+                }
+                _ => {
+                    // Rich (or before the session event arrives): show the feed.
+                    view! { <Feed /> }
+                        .into_any()
+                }
             }}
-            <LockOverlay/>
+            <Composer />
+            <LockOverlay />
         </div>
     }
 }
@@ -188,6 +214,50 @@ fn SessionView(name: String) -> impl IntoView {
 struct IdleControls {
     open: std::sync::Arc<dyn Fn() + Send + Sync>,
     close: std::sync::Arc<dyn Fn() + Send + Sync>,
+}
+
+/// The client->server send fn from `use_websocket`, shared via context.
+#[derive(Clone)]
+struct SendMsg(std::sync::Arc<dyn Fn(&ClientMsg) + Send + Sync>);
+
+/// Native `<textarea>` -> `{type:"send"}`: Enter sends (Shift+Enter =
+/// newline), as does the send button. Native for IME correctness (spec).
+#[component]
+fn Composer() -> impl IntoView {
+    let send = use_context::<SendMsg>().expect("SendMsg ctx").0;
+    let draft = RwSignal::new(String::new());
+
+    let submit = std::sync::Arc::new(move || {
+        let text = draft.get_untracked();
+        if !text.trim().is_empty() {
+            send(&ClientMsg::Send { text });
+            draft.set(String::new());
+        }
+    });
+    let submit_key = submit.clone();
+
+    view! {
+        <div class="bottombar">
+            <div class="composer">
+                <textarea
+                    class="cinput"
+                    rows="1"
+                    placeholder="Message…"
+                    prop:value=move || draft.get()
+                    on:input=move |ev| draft.set(event_target_value(&ev))
+                    on:keydown=move |ev| {
+                        if ev.key() == "Enter" && !ev.shift_key() {
+                            ev.prevent_default();
+                            submit_key();
+                        }
+                    }
+                ></textarea>
+            </div>
+            <button class="iconbtn sendbtn" on:click=move |_| submit()>
+                "↑"
+            </button>
+        </div>
+    }
 }
 
 #[component]
@@ -208,10 +278,13 @@ fn AppBar() -> impl IntoView {
 
     view! {
         <div class="appbar">
-            <button class="nav" on:click=move |_| selected.set(None)>"‹"</button>
+            <button class="nav" on:click=move |_| selected.set(None)>
+                "‹"
+            </button>
             <span class="title">{title}</span>
             <span class=move || format!("conn {}", pill.get().1)>
-                <span class="led"></span>{move || pill.get().0}
+                <span class="led"></span>
+                {move || pill.get().0}
             </span>
         </div>
     }
@@ -226,14 +299,110 @@ fn Feed() -> impl IntoView {
         <div class="console">
             <For each=items key=|i: &FeedItem| i.key let:item>
                 {match item.kind {
-                    FeedKind::Prompt { text } => view! {
-                        <div class="feed-line"><span class="prm">"› "</span>{text}</div>
-                    }.into_any(),
-                    FeedKind::Output { text } => view! {
-                        <div class="feed-line out">{text}</div>
-                    }.into_any(),
+                    FeedKind::Prompt { text } => {
+                        view! {
+                            <div class="feed-line">
+                                <span class="prm">"› "</span>
+                                {text}
+                            </div>
+                        }
+                            .into_any()
+                    }
+                    FeedKind::Output { text } => {
+                        view! { <div class="feed-line out">{text}</div> }.into_any()
+                    }
+                    FeedKind::Step { text, state, detail, .. } => {
+                        view! {
+                            <div class="feed-line">
+                                <span class="step">"• "</span>
+                                {text}
+                                {move || match state.get() {
+                                    StepState::Running => {
+                                        view! {
+                                            <span class="dim">"… "</span>
+                                            <span class="caret"></span>
+                                        }
+                                            .into_any()
+                                    }
+                                    StepState::Done => {
+                                        match detail.get() {
+                                            Some(d) => {
+                                                view! { <span class="dim">{format!(" — {d}")}</span> }
+                                                    .into_any()
+                                            }
+                                            None => ().into_any(),
+                                        }
+                                    }
+                                    StepState::Warn => {
+                                        let d = detail.get().unwrap_or_default();
+                                        let label = if d.is_empty() {
+                                            "warning".to_string()
+                                        } else {
+                                            d
+                                        };
+                                        view! {
+                                            <span class="warn">{format!(" — {label}")}</span>
+                                        }
+                                            .into_any()
+                                    }
+                                }}
+                            </div>
+                        }
+                            .into_any()
+                    }
+                    FeedKind::Diff { hunks, .. } => {
+                        // No bullet of its own: the adapter emits an "Edit <file>"
+                        // step right before each diff (mockup B).
+                        view! {
+                            <div class="feed-line hunk">
+                                {hunks
+                                    .into_iter()
+                                    .map(|h| {
+                                        let (class, sign) = match h.op {
+                                            HunkOp::Add => ("hl add", "+ "),
+                                            HunkOp::Del => ("hl del", "- "),
+                                            HunkOp::Ctx => ("hl ctx", "  "),
+                                        };
+                                        view! {
+                                            <span class=class>{format!("{sign}{}", h.text)}</span>
+                                        }
+                                    })
+                                    .collect_view()}
+                            </div>
+                        }
+                            .into_any()
+                    }
+                    FeedKind::Warning { text } => {
+                        view! {
+                            <div class="feed-line">
+                                <span class="warn">{format!("⚠ {text}")}</span>
+                            </div>
+                        }
+                            .into_any()
+                    }
+                    FeedKind::Error { text } => {
+                        view! {
+                            <div class="feed-line">
+                                <span class="err">{text}</span>
+                            </div>
+                        }
+                            .into_any()
+                    }
                 }}
             </For>
+            {move || {
+                sess.store
+                    .get()
+                    .status
+                    .map(|st| {
+                        view! {
+                            <div class="feed-line">
+                                <span class="dim">{st.text.clone()}{" "}</span>
+                                {st.busy.then(|| view! { <span class="caret"></span> })}
+                            </div>
+                        }
+                    })
+            }}
         </div>
     }
 }
@@ -245,17 +414,23 @@ fn LockOverlay() -> impl IntoView {
     let locked = sess.locked;
     view! {
         <Show when=move || locked.get() fallback=|| ()>
-            <div class="overlay"><div class="box">
-                <div class="ovmsg">"Locked — tap Resume to reconnect"</div>
-                <button class="ovbtn" on:click={
-                    // Clone open so the handler is Fn, not FnOnce.
-                    let open = open.clone();
-                    move |_| {
-                        open.clone()(); // reopen the socket
-                        locked.set(false);
-                    }
-                }>"Resume"</button>
-            </div></div>
+            <div class="overlay">
+                <div class="box">
+                    <div class="ovmsg">"Locked — tap Resume to reconnect"</div>
+                    <button
+                        class="ovbtn"
+                        on:click={
+                            let open = open.clone();
+                            move |_| {
+                                open.clone()();
+                                locked.set(false);
+                            }
+                        }
+                    >
+                        "Resume"
+                    </button>
+                </div>
+            </div>
         </Show>
     }
 }

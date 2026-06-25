@@ -1,7 +1,7 @@
 [package]
 name = "wire"
 version = "0.1.0"
-edition = "2021"
+edition = "2024"
 description = "Pure serde wire-protocol types shared by sapp-serve and the Leptos client. No I/O."
 license = "MIT"
 

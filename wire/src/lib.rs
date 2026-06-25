@@ -111,8 +111,12 @@ pub struct Envelope {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientMsg {
-    Send { text: String },
-    Intent { id: String },
+    Send {
+        text: String,
+    },
+    Intent {
+        id: String,
+    },
     Answer {
         id: String,
         #[serde(default)]
@@ -120,8 +124,13 @@ pub enum ClientMsg {
         #[serde(default)]
         text: Option<String>,
     },
-    Resize { cols: u16, rows: u16 },
-    Resume { after: u64 },
+    Resize {
+        cols: u16,
+        rows: u16,
+    },
+    Resume {
+        after: u64,
+    },
 }
 
 /// The `/sessions` listing entry. `Deserialize` so the client can decode the
@@ -165,10 +174,17 @@ mod tests {
             id: "d1".into(),
             file: "calc.js".into(),
             hunks: vec![
-                Hunk { op: HunkOp::Del, text: "a - b".into() },
-                Hunk { op: HunkOp::Add, text: "a + b".into() },
+                Hunk {
+                    op: HunkOp::Del,
+                    text: "a - b".into(),
+                },
+                Hunk {
+                    op: HunkOp::Add,
+                    text: "a + b".into(),
+                },
             ],
-        }).unwrap();
+        })
+        .unwrap();
         assert_eq!(diff["ev"], "diff");
         assert_eq!(diff["hunks"][0]["op"], "del");
         assert_eq!(diff["hunks"][1]["op"], "add");
@@ -184,7 +200,8 @@ mod tests {
             cwd: "~/projects".into(),
             agent: Some("claude".into()),
             mode: Mode::Rich,
-        }).unwrap();
+        })
+        .unwrap();
         assert_eq!(s["ev"], "session");
         assert_eq!(s["mode"], "rich");
         assert_eq!(s["agent"], "claude");
@@ -204,8 +221,14 @@ mod tests {
         let v = serde_json::to_value(&ClientMsg::Send { text: "hi".into() }).unwrap();
         assert_eq!(v, serde_json::json!({"type": "send", "text": "hi"}));
 
-        let intent = serde_json::to_value(&ClientMsg::Intent { id: "interrupt".into() }).unwrap();
-        assert_eq!(intent, serde_json::json!({"type": "intent", "id": "interrupt"}));
+        let intent = serde_json::to_value(&ClientMsg::Intent {
+            id: "interrupt".into(),
+        })
+        .unwrap();
+        assert_eq!(
+            intent,
+            serde_json::json!({"type": "intent", "id": "interrupt"})
+        );
     }
 
     #[test]
@@ -213,7 +236,11 @@ mod tests {
         let a: ClientMsg = serde_json::from_str(r#"{"type":"answer","id":"q1"}"#).unwrap();
         assert_eq!(
             a,
-            ClientMsg::Answer { id: "q1".into(), selected: vec![], text: None }
+            ClientMsg::Answer {
+                id: "q1".into(),
+                selected: vec![],
+                text: None
+            }
         );
     }
 
@@ -229,7 +256,9 @@ mod tests {
         let env = Envelope {
             v: 1,
             seq: 5,
-            event: Event::Output { text: "hello".into() },
+            event: Event::Output {
+                text: "hello".into(),
+            },
         };
         let json = serde_json::to_string(&env).unwrap();
         assert_eq!(json, r#"{"v":1,"seq":5,"ev":"output","text":"hello"}"#);
@@ -239,7 +268,11 @@ mod tests {
 
     #[test]
     fn session_info_round_trips() {
-        let s = SessionInfo { name: "self".into(), mode: Mode::Rich, agent: Some("claude".into()) };
+        let s = SessionInfo {
+            name: "self".into(),
+            mode: Mode::Rich,
+            agent: Some("claude".into()),
+        };
         let v = serde_json::to_string(&s).unwrap();
         assert_eq!(v, r#"{"name":"self","mode":"rich","agent":"claude"}"#);
         let back: SessionInfo = serde_json::from_str(&v).unwrap();
@@ -248,7 +281,11 @@ mod tests {
 
     #[test]
     fn session_info_with_no_agent_serializes_null_and_round_trips() {
-        let s = SessionInfo { name: "code".into(), mode: Mode::Terminal, agent: None };
+        let s = SessionInfo {
+            name: "code".into(),
+            mode: Mode::Terminal,
+            agent: None,
+        };
         let json = serde_json::to_string(&s).unwrap();
         assert_eq!(json, r#"{"name":"code","mode":"terminal","agent":null}"#);
         let back: SessionInfo = serde_json::from_str(&json).unwrap();

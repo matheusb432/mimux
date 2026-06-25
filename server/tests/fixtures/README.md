@@ -2,7 +2,7 @@
 
 Real, **synthetic-content** agent session captures used as golden inputs for the
 per-agent adapter tests (R1). Captured by the R0 feasibility spike
-(`docs/superpowers/plans/2026-06-05-r0-agent-structure-feasibility-spike.md`).
+(`docs/planning/plans/2026-06-05-r0-agent-structure-feasibility-spike.md`).
 
 - `claude/` — slices of `~/.claude/projects/<cwd>/<uuid>.jsonl`
 - `codex/`  — slices of `~/.codex/sessions/.../rollout-*.jsonl`

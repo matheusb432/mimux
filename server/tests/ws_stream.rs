@@ -1,10 +1,12 @@
 //! End-to-end: a static fixture ndjson under .run/sessions/ streams as JSON
 //! Text frames over /ws?session=demo, and `resume` replays the tail.
-//! This exercises main.rs's rich path without a live agent or psmux.
+//! This exercises main.rs's rich path without a live agent or zellij.
 
-use std::fs;
-use std::process::{Child, Command};
-use std::time::Duration;
+use std::{
+    fs,
+    process::{Child, Command},
+    time::Duration,
+};
 
 use futures_util::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::Message;
@@ -55,8 +57,17 @@ async fn rich_session_streams_fixture_events_and_resumes() {
     }
 
     // Assert: session event first, then the 13 adapter events = 14 frames.
-    assert!(texts.len() >= 14, "got {} frames: {:#?}", texts.len(), texts);
-    assert!(texts[0].contains("\"ev\":\"session\""), "first: {}", texts[0]);
+    assert!(
+        texts.len() >= 14,
+        "got {} frames: {:#?}",
+        texts.len(),
+        texts
+    );
+    assert!(
+        texts[0].contains("\"ev\":\"session\""),
+        "first: {}",
+        texts[0]
+    );
     assert!(texts.iter().any(|t| t.contains("\"ev\":\"prompt\"")));
     assert!(texts.iter().any(|t| t.contains("\"ev\":\"diff\"")));
     assert!(texts.iter().any(|t| t.contains("\"ev\":\"turn_end\"")));
@@ -81,4 +92,5 @@ async fn rich_session_streams_fixture_events_and_resumes() {
     // Cleanup.
     let _ = ws.close(None).await;
     let _ = child.kill();
+    let _ = child.wait();
 }

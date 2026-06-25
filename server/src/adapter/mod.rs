@@ -14,7 +14,7 @@ pub trait Adapter {
 
 /// Last path segment, splitting on both `/` and `\\` (Windows transcripts use `\\`).
 pub fn basename(path: &str) -> &str {
-    path.rsplit(|c| c == '/' || c == '\\').next().unwrap_or(path)
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
 
 /// Truncate to at most `n` chars, appending an ellipsis when shortened.

@@ -3,28 +3,24 @@
 //! Kept pure so they unit-test on the host with plain `cargo test`.
 
 use leptos_use::core::ConnectionReadyState;
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
+
+/// RFC 3986 unreserved set: everything is percent-encoded except `A-Za-z0-9`
+/// and `-_.~`. (`NON_ALPHANUMERIC` encodes all non-alphanumerics; we exempt the
+/// four unreserved punctuation bytes.)
+const COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'~');
 
 /// `protocol` is `window.location.protocol` ("https:" / "http:"); `host` is
 /// `location.host`. Returns the `/ws?session=` URL with `wss`/`ws` chosen to
 /// match, and the session name percent-encoded.
 pub fn ws_url(protocol: &str, host: &str, session: &str) -> String {
     let scheme = if protocol == "https:" { "wss" } else { "ws" };
-    format!("{scheme}://{host}/ws?session={}", encode_component(session))
-}
-
-/// Minimal RFC 3986 component encoding (sessions are usually plain, but names can
-/// contain spaces/slashes). Avoids pulling a crate for three characters.
-fn encode_component(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(b as char)
-            }
-            _ => out.push_str(&format!("%{b:02X}")),
-        }
-    }
-    out
+    let session = utf8_percent_encode(session, COMPONENT);
+    format!("{scheme}://{host}/ws?session={session}")
 }
 
 /// Map (socket state, idle-locked) → (pill text, pill css class). `idle` wins:
@@ -42,8 +38,9 @@ pub fn conn_label(state: ConnectionReadyState, idle: bool) -> (&'static str, &'s
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use leptos_use::core::ConnectionReadyState::*;
+
+    use super::*;
 
     #[test]
     fn ws_url_uses_wss_for_https_and_encodes_session() {

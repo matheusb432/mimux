@@ -51,6 +51,24 @@ body{
 .console .prm{color:var(--tprompt)}
 .console .out{color:var(--ttext)}
 .feed-line{margin-bottom:6px}
+.console .dim{color:var(--tdim)}
+.console .step{color:var(--text)}
+.console .add{color:var(--tadd)}
+.console .del{color:var(--tdel)}
+.console .ctx{color:var(--tdim)}
+.console .warn{color:var(--accent)}
+.console .err{color:var(--danger)}
+.hunk .hl{display:block;padding-left:14px}
+.caret{display:inline-block;width:7px;height:14px;background:var(--accent);vertical-align:-2px;border-radius:1px;animation:blink 1.15s steps(1) infinite}
+@keyframes blink{0%,100%{opacity:1}50%{opacity:0}}
+
+/* composer (mockup B bottom bar) */
+.bottombar{display:flex;align-items:flex-end;gap:9px;padding:11px 14px 14px}
+.composer{flex:1;display:flex;align-items:center;background:var(--surface);border:1px solid var(--line);border-radius:13px;padding:4px 13px}
+.composer .cinput{flex:1;background:none;border:0;outline:none;resize:none;color:var(--text);font-family:inherit;font-size:12.5px;line-height:1.5;padding:6px 0;max-height:96px}
+.composer .cinput::placeholder{color:var(--faint)}
+.iconbtn{width:42px;height:42px;flex:0 0 42px;border-radius:13px;display:grid;place-items:center;font-size:17px;background:var(--surface);border:1px solid var(--line);color:var(--text);cursor:pointer}
+.sendbtn{color:var(--accent)}
 
 /* terminal-mode placeholder (real vt100 pane = R5) */
 .tplaceholder{flex:1;display:flex;align-items:center;justify-content:center;text-align:center;
