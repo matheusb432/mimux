@@ -1,10 +1,10 @@
 # xtask
 
-`xtask` is this repo's **embedded dev/release automation harness** (the cargo-xtask pattern, ADR-0010). It is a workspace member built on demand and **never installed** — invoked only through this repo's own justfile as `cargo run -p xtask -- <verb>`.
+`xtask` is this repo's **embedded dev/release automation harness** (the cargo-xtask pattern; see AGENTS.md › Toolchain). It lives at repo-root `xtask/`, is a workspace member built on demand, and is **never installed** — invoked only through this repo's own justfile as `cargo run -p xtask -- <verb>`.
 
 ## Why this is not a `new-rust-cli`
 
-This is the embedded kind, not an installable tool. It deliberately ships **no install shim, no scoop manifest, no `install` recipe, and no global-shim runbook** — those are forbidden for embedded automation crates (ADR-0010). If you need a tool on PATH / shared across repos, scaffold with `just repos new-rust-cli` instead.
+This is the embedded kind, not an installable tool. It deliberately ships **no install shim, no scoop manifest, no `install` recipe, and no global-shim runbook** — those are forbidden for embedded automation crates (see AGENTS.md). If you need a tool on PATH / shared across repos, scaffold with `just repos new-rust-cli` instead.
 
 ## Layout
 
@@ -19,7 +19,7 @@ This is the embedded kind, not an installable tool. It deliberately ships **no i
 
 See `justfile.snippet`:
 
-1. Add `tools/xtask` (or wherever it lives) to the host workspace's root `Cargo.toml` `members`.
+1. Add `xtask` (or wherever it lives) to the host workspace's root `Cargo.toml` `members`.
 2. Add the one-line forwarder recipes (`bootstrap`, `check`, …) to the host justfile.
 
 ## Adding a verb

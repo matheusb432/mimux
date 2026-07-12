@@ -1,139 +1,59 @@
-// migrates scripts/caddy-status.sh
+//! `tls status` — is `tailscale serve` exposing HTTPS on the tailnet name?
+//!
+//! Exits 0 when a handler is active on `HTTPS_PORT`, 3 when not (the caller in
+//! `mod.rs` maps [`ExitCode::NotServing`] to `process::exit(3)`). Pure logic is
+//! injected with the `serve status` seam so it unit-tests without a live tailnet.
 use std::path::Path;
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 
-use crate::env;
+use super::{HTTPS_PORT, tailscale_json};
+use crate::tailscale;
 
-/// Pure status check logic with injected I/O.
+/// Explicit exit-code enum so callers translate without magic numbers.
+pub enum ExitCode {
+    Ok,
+    /// `tailscale serve` is not exposing `HTTPS_PORT` — must map to exit code 3.
+    NotServing,
+}
+
+/// `tls status` core with injected I/O.
 ///
-/// Returns `Ok(true)` when Caddy is listening, `Ok(false)` when not (caller must exit 3).
-/// Errors only on configuration / env-file problems.
-///
-/// `listener_probe`: given `(lan_ip, port)`, returns `true` if a listener is bound there.
-pub fn check_listener(
-    env_file: &Path,
-    listener_probe: &dyn Fn(&str, &str) -> bool,
-) -> Result<bool> {
-    let domain = env::dotenv_get(env_file, "DDNS_DOMAIN")?.unwrap_or_default();
-    let port = env::dotenv_get(env_file, "CADDY_PORT")?
-        .ok_or_else(|| anyhow::anyhow!("missing required .env value: CADDY_PORT"))?;
-    let lan_ip = env::dotenv_get(env_file, "CADDY_LAN_IP")?
-        .ok_or_else(|| anyhow::anyhow!("missing required .env value: CADDY_LAN_IP"))?;
-
-    let url = format!("https://{domain}.ddns.example:{port}");
-
-    if listener_probe(&lan_ip, &port) {
-        println!("OK: Caddy is listening on {lan_ip}:{port} ({url}).");
-        Ok(true)
+/// `serve_status`: text of `tailscale serve status --json`.
+pub fn run_status(https_port: u16, serve_status: &dyn Fn() -> Result<String>) -> Result<ExitCode> {
+    if tailscale::serve_active_on_port(&serve_status()?, https_port)? {
+        println!("OK: tailscale serve is exposing HTTPS on :{https_port}.");
+        Ok(ExitCode::Ok)
     } else {
-        eprintln!("Caddy is not listening on {lan_ip}:{port} ({url}).");
-        Ok(false)
+        eprintln!("tailscale serve is not exposing HTTPS on :{https_port}. Run `just tls up`.");
+        Ok(ExitCode::NotServing)
     }
 }
 
-/// Production entry point. Returns `Ok(())` on 0, `Err` on config problems;
-/// the caller (`exec`) is responsible for translating `Ok(false)` → exit 3.
+/// Production entry point — wires real `tailscale` I/O into [`run_status`].
 pub fn exec(root: &Path) -> Result<ExitCode> {
-    let env_file = root.join(".env");
-
-    // Require `ss` on PATH.
-    if which::which("ss").is_err() {
-        bail!("ss not found; cannot inspect listeners.");
-    }
-
-    let listening = check_listener(&env_file, &|lan_ip, port| {
-        // Run: ss -ltnH | awk '{print $4}' | grep -qx "<lan_ip>:<port>"
-        let ss_out = std::process::Command::new("ss").args(["-ltnH"]).output();
-        match ss_out {
-            Ok(o) => {
-                let target = format!("{lan_ip}:{port}");
-                String::from_utf8_lossy(&o.stdout).lines().any(|line| {
-                    // 4th whitespace field is the local address
-                    line.split_whitespace().nth(3).unwrap_or("") == target
-                })
-            }
-            Err(_) => false,
-        }
-    })?;
-
-    Ok(if listening {
-        ExitCode::Ok
-    } else {
-        ExitCode::NotListening
+    let _ = root; // status is node-global; the repo root is unused.
+    run_status(HTTPS_PORT, &|| {
+        tailscale_json(&["serve", "status", "--json"])
     })
 }
 
-/// Explicit exit-code enum so callers can translate without magic numbers.
-pub enum ExitCode {
-    Ok,
-    /// Caddy is not listening — must map to process exit code 3.
-    NotListening,
-}
-
-// ── tests ─────────────────────────────────────────────────────────────────────
 #[cfg(test)]
 mod tests {
-    use std::io::Write as _;
-
-    use tempfile::NamedTempFile;
-
     use super::*;
 
-    fn env_with(content: &str) -> NamedTempFile {
-        let mut f = NamedTempFile::new().unwrap();
-        write!(f, "{content}").unwrap();
-        f
+    #[test]
+    fn not_serving_when_idle() {
+        let code = run_status(HTTPS_PORT, &|| Ok("{}".into())).unwrap();
+        assert!(matches!(code, ExitCode::NotServing));
     }
 
     #[test]
-    fn status_returns_true_when_listening() {
-        let f = env_with("DDNS_DOMAIN=mysapp\nCADDY_PORT=8443\nCADDY_LAN_IP=192.168.1.5\n");
-        let result = check_listener(f.path(), &|_ip, _port| true).unwrap();
-        assert!(result, "should be true when listener probe says yes");
-    }
-
-    #[test]
-    fn status_returns_false_when_not_listening() {
-        let f = env_with("DDNS_DOMAIN=mysapp\nCADDY_PORT=8443\nCADDY_LAN_IP=192.168.1.5\n");
-        let result = check_listener(f.path(), &|_ip, _port| false).unwrap();
-        assert!(!result, "should be false when listener probe says no");
-    }
-
-    #[test]
-    fn status_errors_on_missing_port() {
-        let f = env_with("DDNS_DOMAIN=mysapp\nCADDY_LAN_IP=192.168.1.5\n");
-        let err = check_listener(f.path(), &|_, _| false).unwrap_err();
-        assert!(
-            err.to_string().contains("CADDY_PORT"),
-            "error must name the missing key"
-        );
-    }
-
-    #[test]
-    fn status_errors_on_missing_lan_ip() {
-        let f = env_with("DDNS_DOMAIN=mysapp\nCADDY_PORT=8443\n");
-        let err = check_listener(f.path(), &|_, _| false).unwrap_err();
-        assert!(
-            err.to_string().contains("CADDY_LAN_IP"),
-            "error must name the missing key"
-        );
-    }
-
-    /// The probe receives the exact ip:port from .env
-    #[test]
-    fn status_passes_correct_ip_and_port_to_probe() {
-        use std::cell::RefCell;
-
-        let f = env_with("DDNS_DOMAIN=x\nCADDY_PORT=9000\nCADDY_LAN_IP=10.0.0.1\n");
-        let received_ip = RefCell::new(String::new());
-        let received_port = RefCell::new(String::new());
-        let _ = check_listener(f.path(), &|ip, port| {
-            *received_ip.borrow_mut() = ip.to_owned();
-            *received_port.borrow_mut() = port.to_owned();
-            false
-        });
-        assert_eq!(*received_ip.borrow(), "10.0.0.1");
-        assert_eq!(*received_port.borrow(), "9000");
+    fn ok_when_port_active() {
+        let code = run_status(HTTPS_PORT, &|| {
+            Ok(r#"{"TCP":{"443":{"HTTPS":true}}}"#.into())
+        })
+        .unwrap();
+        assert!(matches!(code, ExitCode::Ok));
     }
 }

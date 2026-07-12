@@ -1,0 +1,14 @@
+# Clippy tuning for this repo's Rust crates — REPO-OWNED because this cqrsy
+# consumer carries a bespoke disallowed-methods gate. One root file; Clippy
+# discovers it from each crate's manifest dir. `msrv` is intentionally unset:
+# the fleet tracks latest stable, so Clippy may suggest the newest APIs.
+
+# Internal binaries: let Clippy suggest better signatures freely.
+avoid-breaking-exported-api = false
+
+# cqrsy seam gate: handlers/listeners are implementation-only seams. Calling them
+# directly skips behavior pipelines; route through Sender/Publisher instead.
+disallowed-methods = [
+  { path = "cqrsy_core::Handler::handle", reason = "implementation-only seam — send through a cqrsy::Sender so the behavior pipelines run (cqrsy::send/send_now for bespoke wiring and tests); see the cqrsy crate docs" },
+  { path = "cqrsy_core::EventListener::handle", reason = "implementation-only seam — publish through a cqrsy::Publisher so the fan-out runs every listener (cqrsy::publish/publish_now for bespoke wiring and tests); see the cqrsy crate docs" },
+]

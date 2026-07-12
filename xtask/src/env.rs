@@ -1,6 +1,4 @@
 // migrates scripts/_env.sh  (dotenv_get / dotenv_require)
-// Functions here are consumed by later xtask verbs; suppress until wired up.
-#![allow(dead_code)]
 
 use std::path::Path;
 
@@ -52,7 +50,7 @@ pub fn dotenv_get(path: &Path, key: &str) -> Result<Option<String>> {
 pub fn dotenv_require(path: &Path, keys: &[&str]) -> Result<()> {
     for &key in keys {
         let val = dotenv_get(path, key)?;
-        if val.map(|v| v.is_empty()).unwrap_or(true) {
+        if val.is_none_or(|v| v.is_empty()) {
             bail!("missing required .env value: {key}");
         }
     }
@@ -99,7 +97,7 @@ mod tests {
 
     use super::*;
 
-    /// Write the canonical sample .env used in env_spec.sh to a temp file.
+    /// Write the canonical sample .env used in `env_spec.sh` to a temp file.
     fn sample_env() -> NamedTempFile {
         let mut f = NamedTempFile::new().expect("tempfile");
         write!(

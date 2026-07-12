@@ -5,6 +5,7 @@ set shell := ["bash", "-eu", "-o", "pipefail", "-c"]
 mod serve 'just/serve.justfile'
 mod tls 'just/tls.justfile'
 mod agent 'just/agent.justfile'
+mod md 'just/md.justfile'
 
 # list recipes
 default:
@@ -14,22 +15,37 @@ default:
 install:
     @just serve install
 
-# build the sapp-serve release binary (server/)
+# build the sapp-serve release binary (crates/server/)
 build:
     @just serve build
 
-# build the Leptos client (Trunk -> client/dist/, embedded by sapp-serve)
+# build the Leptos client (Trunk -> crates/client/dist/, embedded by sapp-serve)
 build-client:
     @just serve build-client
 
-# format Rust + Leptos view! macros (`just fmt --check` to gate on drift)
-fmt *flags:
-    @just serve fmt {{ flags }}
+# regenerate the embedded terminal webfont CSS (Maple Mono 400+500) into crates/client/maple-mono.css
+update *args:
+    @cargo run --quiet -p xtask -- update-fonts {{ args }}
 
-# run preflights/tests, then bring up sapp-serve + Caddy HTTPS proxy
+# Format Rust, Leptos view! macros, and Markdown in place.
+fmt:
+    @just serve fmt
+    @just md fmt
+
+# Check Rust/Leptos/Markdown formatting plus clippy; non-zero on drift or warnings.
+fmt-check:
+    @just serve fmt-check
+    @just md fmt-check
+
+# run tests + release-rebuild both halves, bring up the tailscale serve HTTPS proxy, smoke the tailnet URL (-f/--force skips the test preflight)
 [unix]
-up:
-    @cargo run --quiet -p xtask -- up
+ship *args:
+    @cargo run --quiet -p xtask -- ship {{ args }}
+
+# dev run: rebuild the client (debug) + run sapp-serve --hermetic in the foreground; -r/--release for release builds
+[unix]
+up *args:
+    @cargo run --quiet -p xtask -- up {{ args }}
 
 # stop sapp-serve
 down:
@@ -43,7 +59,7 @@ status *flags:
 pick:
     @just serve pick
 
-# rebuild client + sapp-serve (re-embeds client/dist) and restart
+# rebuild client + sapp-serve (re-embeds crates/client/dist) and restart
 rebuild-serve:
     @just serve rebuild
 
@@ -51,45 +67,9 @@ rebuild-serve:
 mock-serve:
     @just serve mock-serve
 
-# run all local tests (full xtask suite covers env, caddy, proc, tls, agent, up, browser)
-test:
-    @just serve test
-    @cargo test --quiet -p xtask
-
-# browser smoke: idempotent npm/playwright install + drive the real served page
-test-browser:
-    @just serve test-browser
-
-# point the DDNS A-record at an IP (default CADDY_LAN_IP from .env)
-ddns-set *flags:
-    @just tls ddns-set {{ flags }}
-
-# start Caddy as the LAN HTTPS reverse proxy for sapp-serve
-[unix]
-caddy-up:
-    @just tls up
-
-# stop the LAN HTTPS reverse proxy
-[unix]
-caddy-down:
-    @just tls down
-
-# check the LAN HTTPS reverse proxy listener
-[unix]
-caddy-status:
-    @just tls status
-
-# render Caddyfile + obtain the real cert (staging by default; `just cert --prod` for production)
-cert *flags:
-    @just tls cert {{ flags }}
-
-# build caddy from source (xcaddy + pinned ddns module)
-build-caddy:
-    @just tls build-caddy
-
-# render the personal Phase 1 operator runbook (live .env secrets) into gitignored secrets/
-operator-runbook:
-    @just tls operator-runbook
+# binding gate (fmt-check, check-no-legacy-mux, check-structure, workspace/client Rust tests), quiet by default; --e2e = browser smokes only (excl. --all); --all = gate + browser smokes; --verbose = full tool logs, composes with any scope
+test *args:
+    @cargo run --quiet -p xtask -- test {{ args }}
 
 # add the hardened codex -p phone profile to ~/.codex/config.toml
 codex-profile:

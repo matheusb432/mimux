@@ -1,0 +1,23 @@
+[build]
+target = "index.html"
+dist = "dist"
+
+# Compile the Tailwind bundle before every build so styles/generated.css
+# (gitignored) always matches the utilities used in the .rs sources and the
+# input stylesheet. Runs on every trunk build path. Hook cwd is this Trunk.toml's
+# dir (crates/client); the xtask verb resolves repo-root-relative paths itself, so
+# cwd does not matter.
+[[hooks]]
+stage = "pre_build"
+command = "cargo"
+command_arguments = ["run", "-q", "-p", "xtask", "--", "tailwind"]
+
+# Dev loop: `trunk serve` (port 8080) proxies the API to a running sapp-serve on
+# 7681, so the live app can be iterated with hot-reload. Production serving is via
+# sapp-serve embedding dist/ (see later task) — the proxy is dev-only.
+[[proxy]]
+backend = "http://127.0.0.1:7681/ws"
+ws = true
+
+[[proxy]]
+backend = "http://127.0.0.1:7681/sessions"

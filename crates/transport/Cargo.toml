@@ -1,0 +1,14 @@
+[package]
+name = "transport"
+version = "0.1.0"
+edition = "2024"
+description = "Sans-I/O transport protocol state machines for sapp-serve (server BridgeCore + client ConnCore)."
+license = "MIT"
+
+[dependencies]
+wire = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

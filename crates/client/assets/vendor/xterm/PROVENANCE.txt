@@ -1,0 +1,11 @@
+Vendored @xterm/xterm bundle (UMD), no npm/node in the build.
+
+  @xterm/xterm     5.5.0   lib/xterm.js, css/xterm.css
+  @xterm/addon-fit 0.10.0  lib/addon-fit.js
+
+Source: https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/
+        https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/
+Retrieved: 2026-06-28 (SSH-0031). Provenance added to an already-current 5.5.0
+bundle (verified SHA-256-identical to the published release); the bundle was
+not stale — it simply lacked a provenance record. UMD globals consumed by
+render/xterm.rs: window.Terminal, window.FitAddon.FitAddon.

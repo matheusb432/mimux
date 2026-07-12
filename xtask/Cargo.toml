@@ -2,9 +2,9 @@
 name = "xtask"
 version = "0.1.0"
 edition = "2024"
-# Embedded dev-automation crate (ADR-0010): never published, never installed. It is a
+# Embedded dev-automation crate (see AGENTS.md): never published, never installed. It is a
 # workspace member built on demand via `cargo run -p xtask -- <verb>`. Add it to the
-# host workspace's root `Cargo.toml` `members` list (e.g. `tools/xtask`).
+# host workspace's root `Cargo.toml` `members` list (e.g. `xtask`).
 publish = false
 
 [[bin]]
@@ -12,11 +12,17 @@ name = "xtask"
 path = "src/main.rs"
 
 [dependencies]
-clap = { version = "4", features = ["derive"] }
-anyhow = "1"
-which = "7"
+clap = { workspace = true }
+anyhow = { workspace = true }
+which = "8"
+serde_json = { workspace = true }
+wait-timeout = "0.2"
 ctrlc = { version = "3", features = ["termination"] }
 toml_edit = "0.25"
+base64 = "0.22"
+sha2 = "0.11"
+tempfile = { workspace = true }
+syn = { version = "2", features = ["full", "visit"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -24,4 +30,6 @@ libc = "0.2"
 [dev-dependencies]
 assert_cmd = "2"
 predicates = "3"
-tempfile = "3"
+
+[lints]
+workspace = true

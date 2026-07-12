@@ -1,21 +1,17 @@
 // Agent subcommand group — migrates scripts/codex-phone-profile.sh,
-// scripts/codex-profile.lib.sh (SSH-0033) and scripts/sapp-shim.sh,
-// scripts/sapp-shim.lib.sh (SSH-0033 / R1d).
-use std::path::{Path, PathBuf};
+// scripts/codex-profile.lib.sh (SSH-0033).
+use std::path::PathBuf;
 
 use anyhow::{Context as _, Result};
 use clap::Subcommand;
 
 pub mod codex;
-pub mod shim;
 
 /// Agent-stack management verbs.
 #[derive(Subcommand)]
 pub enum AgentCommand {
-    /// Apply the hardened phone profile to ~/.codex (approval_policy + sandbox_mode).
+    /// Apply the hardened phone profile to ~/.codex (`approval_policy` + `sandbox_mode`).
     CodexProfile,
-    /// Watch for a new Claude transcript, launch the wrapped agent, and expose the transcript.
-    Shim(shim::ShimArgs),
 }
 
 /// Arguments wrapper for the `agent` subcommand group.
@@ -26,10 +22,9 @@ pub struct AgentArgs {
 }
 
 /// Dispatch an `AgentCommand` to its handler.
-pub fn dispatch(args: AgentArgs, repo_root: &Path) -> Result<()> {
+pub fn dispatch(args: &AgentArgs) -> Result<()> {
     match args.command {
         AgentCommand::CodexProfile => codex::exec(&codex_home_dir()?),
-        AgentCommand::Shim(shim_args) => shim::exec(&shim_args, repo_root),
     }
 }
 

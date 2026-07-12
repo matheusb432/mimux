@@ -1,0 +1,44 @@
+[package]
+name = "sapp-serve"
+version = "0.1.0"
+edition = "2024"
+description = "Phase 0 PTY web bridge for mimux. Serves the embedded Leptos client on loopback and bridges pty<->ws over zellij; the op-layer lives in up/down/status/pick subcommands."
+license = "MIT"
+
+[[bin]]
+name = "sapp-serve"
+path = "src/main.rs"
+
+[lib]
+name = "sapp_serve"
+path = "src/lib.rs"
+
+[dependencies]
+application = { workspace = true }
+cqrsy = { workspace = true }
+domain = { workspace = true }
+infra = { workspace = true }
+axum = { version = "0.8", features = ["ws"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "net"] }
+tokio-util = "0.7.18"
+rust-embed = { version = "8", features = ["compression"] }
+http_encoding_headers = { version = "0.2", default-features = false }
+mime_guess = "2"
+serde = { workspace = true }
+wire = { workspace = true }
+transport = { workspace = true }
+serde_json = { workspace = true }
+clap = { workspace = true }
+futures-util = "0.3"
+anyhow = { workspace = true }
+dotenvy = "0.15.7"
+nix = { version = "0.31.3", features = ["signal"] }
+thiserror = "2"
+
+[dev-dependencies]
+tokio-tungstenite = "0.29"
+tempfile = { workspace = true }
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "json"] }
+
+[lints]
+workspace = true

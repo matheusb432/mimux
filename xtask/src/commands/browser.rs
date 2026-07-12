@@ -19,6 +19,26 @@ const CHROMIUM_LINE: &str = "chromium-1223";
 const CHROMIUM_SHELL_LINE: &str = "chromium_headless_shell-1223";
 /// Maximum install attempts before giving up (mirrors the shell's `max=4`).
 const MAX_INSTALL_ATTEMPTS: u32 = 4;
+/// Browser smoke specs run by `xtask test-browser`, in cheapest-to-richest order.
+const BROWSER_SMOKES: &[&str] = &[
+    "pwa-static.spec.ts",
+    "r2-app.spec.ts",
+    "r3-app.spec.ts",
+    "tracked-only-session.spec.ts",
+    "files-tab.spec.ts",
+    "shared-tab-headers.spec.ts",
+    "terminal-touch.spec.ts",
+    "terminal-switch-stress.spec.ts",
+    "terminal-reconnect-on-resume.spec.ts",
+    "terminal-attach-close.spec.ts",
+    "terminal-new-shell.spec.ts",
+    "keybar-roundtrip.spec.ts",
+    "keybar-sticky-modifiers.spec.ts",
+    "tab-profiles.spec.ts",
+    "tab-profiles-pwa-freshness.spec.ts",
+    "terminal-settings-layout.spec.ts",
+    "tab-profiles-settings.spec.ts",
+];
 
 // ── pure helpers (injected-closure-tested) ─────────────────────────────────────
 
@@ -74,7 +94,7 @@ pub(crate) fn decide_install(
 // ── verb entrypoint ────────────────────────────────────────────────────────────
 
 /// Run `xtask test-browser`: idempotent npm install, playwright Chromium install with
-/// flake-guard retry, then `node r2-app.mjs` + `node r3-app.mjs`. Migrates
+/// flake-guard retry, then the typed browser smoke specs. Migrates
 /// `tests/browser/install-and-smoke.sh`.
 pub fn exec(browser_dir: &Path) -> Result<()> {
     // Unconditional: picks up playwright version changes in package.json.
@@ -114,8 +134,7 @@ pub fn exec(browser_dir: &Path) -> Result<()> {
                 ])
                 .current_dir(&dir2)
                 .status()
-                .map(|s| s.success())
-                .unwrap_or(false)
+                .is_ok_and(|s| s.success())
         },
         MAX_INSTALL_ATTEMPTS,
     );
@@ -132,14 +151,22 @@ pub fn exec(browser_dir: &Path) -> Result<()> {
         }
     }
 
-    // Run the r2 + r3 app smokes.
-    for smoke in ["r2-app.mjs", "r3-app.mjs"] {
-        let status = Proc::new("node")
-            .arg(smoke)
+    let status = Proc::new("npm")
+        .args(["run", "typecheck"])
+        .current_dir(browser_dir)
+        .status()?;
+    if !status.success() {
+        bail!("npm run typecheck failed");
+    }
+
+    // Run the browser smokes from cheapest/static to full app flows.
+    for smoke in BROWSER_SMOKES {
+        let status = Proc::new("npx")
+            .args(["playwright", "test", smoke])
             .current_dir(browser_dir)
             .status()?;
         if !status.success() {
-            bail!("node {smoke} failed");
+            bail!("playwright test {smoke} failed");
         }
     }
 
@@ -153,6 +180,31 @@ pub fn exec(browser_dir: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn browser_smokes_include_the_pwa_contract_first() {
+        assert_eq!(BROWSER_SMOKES[0], "pwa-static.spec.ts");
+        assert!(BROWSER_SMOKES.contains(&"r2-app.spec.ts"));
+        assert!(BROWSER_SMOKES.contains(&"r3-app.spec.ts"));
+        assert!(BROWSER_SMOKES.contains(&"tracked-only-session.spec.ts"));
+        assert!(BROWSER_SMOKES.contains(&"files-tab.spec.ts"));
+        assert!(BROWSER_SMOKES.contains(&"shared-tab-headers.spec.ts"));
+        assert!(BROWSER_SMOKES.contains(&"terminal-touch.spec.ts"));
+        assert!(BROWSER_SMOKES.contains(&"terminal-switch-stress.spec.ts"));
+        assert!(BROWSER_SMOKES.contains(&"terminal-attach-close.spec.ts"));
+        assert!(BROWSER_SMOKES.contains(&"terminal-new-shell.spec.ts"));
+        assert!(BROWSER_SMOKES.contains(&"keybar-roundtrip.spec.ts"));
+        assert!(BROWSER_SMOKES.contains(&"keybar-sticky-modifiers.spec.ts"));
+        assert!(BROWSER_SMOKES.contains(&"tab-profiles.spec.ts"));
+        assert!(BROWSER_SMOKES.contains(&"tab-profiles-pwa-freshness.spec.ts"));
+        assert!(BROWSER_SMOKES.contains(&"terminal-settings-layout.spec.ts"));
+        assert!(BROWSER_SMOKES.contains(&"tab-profiles-settings.spec.ts"));
+        // Richest last: the settings-screen flow follows every other app smoke.
+        assert_eq!(
+            BROWSER_SMOKES.last(),
+            Some(&"tab-profiles-settings.spec.ts")
+        );
+    }
 
     // Full `npx playwright install --list` output when the pinned cache is present
     // (mirrors the stub in spec/browser_install_spec.sh).

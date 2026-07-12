@@ -1,12 +1,56 @@
 [workspace]
 resolver = "2"
-members = ["wire", "server", "xtask"]
-# `client` is intentionally excluded: it targets wasm32 and is built only by
-# Trunk. Keeping it out of the workspace means a bare `cargo build`/`cargo test`
-# at the root never tries to host-build the wasm app. The client path-depends on
-# `wire` directly (../wire) and carries its own empty [workspace] to detach.
+members = [
+    "crates/wire",
+    "crates/domain",
+    "crates/application",
+    "crates/infra",
+    "crates/server",
+    "crates/client",
+    "crates/transport",
+    "xtask",
+]
+default-members = [
+    "crates/wire",
+    "crates/domain",
+    "crates/application",
+    "crates/infra",
+    "crates/server",
+    "crates/transport",
+    "xtask",
+]
+# The Leptos client is a workspace member so shared deps and Cargo.lock stay
+# unified, but it is intentionally excluded from default host builds/tests.
+
+[workspace.dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+cqrsy = { git = "ssh://git@github.com/OWNER/cqrsy.git", tag = "v0.7.0", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+thiserror = "2"
+time = { version = "0.3.53", features = ["formatting", "parsing", "macros"] }
+wire = { path = "crates/wire" }
+domain = { path = "crates/domain" }
+application = { path = "crates/application" }
+infra = { path = "crates/infra" }
+transport = { path = "crates/transport" }
+
+# Real delta over clippy defaults is `pedantic = warn`; group levels sit low so per-lint overrides win.
+[workspace.lints.clippy]
+all = { level = "warn", priority = -2 }
+pedantic = { level = "warn", priority = -2 }
+# Stays fatal despite `all = warn`.
+correctness = { level = "deny", priority = -1 }
+# Keeps clippy.toml's disallowed methods hard errors in local runs, not just under `-D warnings`.
+disallowed_methods = "deny"
+# Heuristic and over-flags; real "ignored value" safety is rustc's `unused_must_use`.
+must_use_candidate = "allow"
+missing_errors_doc = "allow"
 
 [profile.release]
 strip = true
 opt-level = "z"
 lto = true
+codegen-units = 1

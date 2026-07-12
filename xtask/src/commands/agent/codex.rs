@@ -24,8 +24,7 @@ pub fn exec(codex_dir: &Path) -> Result<()> {
     if has_legacy_phone_profile(&content) {
         let ts = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
+            .map_or(0, |d| d.as_secs());
         let backup = config_path.with_file_name(format!("config.toml.bak-{ts}"));
         fs::copy(&config_path, &backup)?;
         fs::write(&config_path, remove_legacy_phone_profile(&content))?;
@@ -81,7 +80,7 @@ fn remove_legacy_phone_profile(content: &str) -> String {
     if doc
         .get("profiles")
         .and_then(|v| v.as_table())
-        .is_some_and(|t| t.is_empty())
+        .is_some_and(toml_edit::Table::is_empty)
     {
         doc.remove("profiles");
     }

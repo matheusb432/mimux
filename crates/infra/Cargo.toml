@@ -1,0 +1,28 @@
+[package]
+name = "infra"
+version = "0.1.0"
+edition = "2024"
+description = "Infrastructure layer for mimux: concrete adapters (zellij, loom, file stores, Claude registry/transcripts, pty, clock, filesystem) implementing the application ports."
+license = "MIT"
+
+[dependencies]
+anyhow = { workspace = true }
+application = { workspace = true }
+dirs = "6.0.0"
+domain = { workspace = true }
+fs2 = "0.4.3"
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+time = { workspace = true }
+tokio = { version = "1", features = ["sync"] }
+toml = "1.1.2"
+wire = { workspace = true }
+portable-pty = "0.9"
+libc = "0.2.186"
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

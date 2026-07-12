@@ -15,7 +15,7 @@ fn help_lists_the_verb_surface() {
         .success()
         .stdout(predicates::str::contains("bootstrap"))
         .stdout(predicates::str::contains("tls"))
-        .stdout(predicates::str::contains("up"));
+        .stdout(predicates::str::contains("ship"));
 }
 
 #[test]
@@ -63,6 +63,29 @@ fn test_browser_help_succeeds() {
         .success();
 }
 
+// ── check-structure surface ───────────────────────────────────────────────────
+
+/// `xtask --help` must list `check-structure`.
+#[test]
+fn help_lists_check_structure() {
+    Command::cargo_bin("xtask")
+        .unwrap()
+        .arg("--help")
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("check-structure"));
+}
+
+/// `xtask check-structure --help` must succeed (clap recognises the verb).
+#[test]
+fn check_structure_help_succeeds() {
+    Command::cargo_bin("xtask")
+        .unwrap()
+        .args(["check-structure", "--help"])
+        .assert()
+        .success();
+}
+
 // ── tls subcommand surface ────────────────────────────────────────────────────
 
 #[test]
@@ -72,41 +95,30 @@ fn tls_help_lists_verbs() {
         .args(["tls", "--help"])
         .assert()
         .success()
-        .stdout(predicates::str::contains("build-caddy"))
-        .stdout(predicates::str::contains("status"))
-        .stdout(predicates::str::contains("down"))
         .stdout(predicates::str::contains("up"))
-        .stdout(predicates::str::contains("cert"))
-        .stdout(predicates::str::contains("ddns-set"))
-        .stdout(predicates::str::contains("operator-runbook"));
+        .stdout(predicates::str::contains("down"))
+        .stdout(predicates::str::contains("status"))
+        // The retired Caddy/DDNS verbs must be gone.
+        .stdout(predicates::str::contains("build-caddy").not())
+        .stdout(predicates::str::contains("ddns-set").not());
 }
 
-/// `xtask tls status` must exit 3 when the listener probe reports "not listening".
-/// We achieve this without a real Caddy or real `ss` by writing a .env that has
-/// CADDY_LAN_IP/CADDY_PORT pointing at an address that cannot possibly be listening
-/// (loopback port 1 is always unbound), and by injecting a fake `ss` on PATH that
-/// prints nothing, so the probe always returns false.
+/// `xtask tls status` must exit 3 when `tailscale serve` exposes nothing.
+/// Hermetic: a fake `tailscale` stub on PATH prints `{}` for `serve status --json`,
+/// so no HTTPS handler is active and the verb must exit 3 (no live tailnet needed).
 #[test]
-fn tls_status_exits_3_when_not_listening() {
+fn tls_status_exits_3_when_not_serving() {
     use std::{fs, os::unix::fs::PermissionsExt as _};
 
     let dir = tempfile::TempDir::new().unwrap();
 
-    // Write a .env the verb can read
-    fs::write(
-        dir.path().join(".env"),
-        "DDNS_DOMAIN=test\nCADDY_PORT=1\nCADDY_LAN_IP=127.0.0.1\n",
-    )
-    .unwrap();
-
-    // Fake `ss` stub: prints nothing (no listeners).
     let bin_dir = dir.path().join("bin");
     fs::create_dir_all(&bin_dir).unwrap();
-    let fake_ss = bin_dir.join("ss");
-    fs::write(&fake_ss, "#!/bin/sh\n# fake ss — no output\n").unwrap();
-    fs::set_permissions(&fake_ss, fs::Permissions::from_mode(0o755)).unwrap();
+    let fake_ts = bin_dir.join("tailscale");
+    // Idle serve config is `{}` → serve_active_on_port(443) == false → exit 3.
+    fs::write(&fake_ts, "#!/bin/sh\necho '{}'\n").unwrap();
+    fs::set_permissions(&fake_ts, fs::Permissions::from_mode(0o755)).unwrap();
 
-    // Prepend our fake bin dir onto PATH so the verb picks up our ss stub.
     let path_env = format!(
         "{}:{}",
         bin_dir.display(),
@@ -116,23 +128,10 @@ fn tls_status_exits_3_when_not_listening() {
     Command::cargo_bin("xtask")
         .unwrap()
         .args(["tls", "status"])
-        // Override HOME so the verb's .env lookup uses the temp dir
-        .env("HOME", dir.path())
         .env("PATH", &path_env)
-        // Point the verb at our temp root (it derives .env path from repo root at compile time,
-        // but status::exec resolves .env from the root — we override via XTASK_ROOT_OVERRIDE).
         .env("XTASK_ROOT_OVERRIDE", dir.path())
         .assert()
         .code(3);
-}
-
-#[test]
-fn tls_build_caddy_help() {
-    Command::cargo_bin("xtask")
-        .unwrap()
-        .args(["tls", "build-caddy", "--help"])
-        .assert()
-        .success();
 }
 
 #[test]
@@ -162,86 +161,6 @@ fn tls_up_help() {
         .success();
 }
 
-#[test]
-fn tls_cert_help_exposes_prod_flag() {
-    Command::cargo_bin("xtask")
-        .unwrap()
-        .args(["tls", "cert", "--help"])
-        .assert()
-        .success()
-        .stdout(predicates::str::contains("--prod"));
-}
-
-/// Staging is the default: `tls cert` with no flags must NOT fail with a clap
-/// "required arguments were not provided" error. The command will fail (no caddy binary
-/// in the temp dir), but the failure must be a runtime error, not an arg-parse error
-/// demanding --prod.
-#[test]
-fn tls_cert_staging_is_default_arg_surface() {
-    use std::fs;
-
-    let dir = tempfile::TempDir::new().unwrap();
-    // Provide DDNS_DOMAIN so exec() passes its fail-fast validation and reaches
-    // resolve_caddy (which will fail with "caddy not built", NOT "required").
-    fs::write(
-        dir.path().join(".env"),
-        "DDNS_DOMAIN=test\nCADDY_PORT=8443\nCADDY_LAN_IP=127.0.0.1\n",
-    )
-    .unwrap();
-
-    let out = Command::cargo_bin("xtask")
-        .unwrap()
-        .args(["tls", "cert"])
-        .env("XTASK_ROOT_OVERRIDE", dir.path())
-        .output()
-        .unwrap();
-
-    assert!(!out.status.success(), "expected failure (no caddy binary)");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    // If clap considered --prod required, stderr would contain this exact phrasing.
-    assert!(
-        !stderr.contains("the following required arguments were not provided"),
-        "--prod must be optional (staging is the default); got stderr:\n{stderr}"
-    );
-}
-
-/// `--prod` is accepted as a flag (no value required).
-#[test]
-fn tls_cert_prod_flag_is_accepted() {
-    // xtask tls cert --prod will fail (no .env etc.) but must NOT fail with
-    // "unexpected argument" — the flag itself must be recognised by clap.
-    let out = Command::cargo_bin("xtask")
-        .unwrap()
-        .args(["tls", "cert", "--prod"])
-        .output()
-        .unwrap();
-    // Fail with an app-level error, not a clap "unexpected argument" error.
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        !stderr.contains("unexpected argument"),
-        "--prod should be a recognised flag, got stderr:\n{stderr}"
-    );
-}
-
-#[test]
-fn tls_ddns_set_help_exposes_ip_flag() {
-    Command::cargo_bin("xtask")
-        .unwrap()
-        .args(["tls", "ddns-set", "--help"])
-        .assert()
-        .success()
-        .stdout(predicates::str::contains("--ip"));
-}
-
-#[test]
-fn tls_operator_runbook_help() {
-    Command::cargo_bin("xtask")
-        .unwrap()
-        .args(["tls", "operator-runbook", "--help"])
-        .assert()
-        .success();
-}
-
 // ── agent subcommand surface ──────────────────────────────────────────────────
 
 #[test]
@@ -252,74 +171,6 @@ fn agent_help_lists_codex_profile() {
         .assert()
         .success()
         .stdout(predicates::str::contains("codex-profile"));
-}
-
-#[test]
-fn agent_help_lists_shim() {
-    Command::cargo_bin("xtask")
-        .unwrap()
-        .args(["agent", "--help"])
-        .assert()
-        .success()
-        .stdout(predicates::str::contains("shim"));
-}
-
-#[test]
-fn agent_shim_help_exposes_session_flag() {
-    Command::cargo_bin("xtask")
-        .unwrap()
-        .args(["agent", "shim", "--help"])
-        .assert()
-        .success()
-        .stdout(predicates::str::contains("--session"));
-}
-
-#[test]
-fn agent_shim_requires_session_flag() {
-    Command::cargo_bin("xtask")
-        .unwrap()
-        .args(["agent", "shim"])
-        .assert()
-        .failure()
-        .stderr(predicates::str::contains("--session").or(predicates::str::contains("required")));
-}
-
-/// Trailing args after `--` (including flags like `--verbose`) must be captured as the
-/// agent command, not rejected by clap as unknown xtask flags.
-///
-/// Hermetic seams: `XTASK_ROOT_OVERRIDE` → temp dir (no writes to `.run/sessions/`);
-/// `CLAUDE_HOME` → empty temp dir (no real transcripts ever found);
-/// `SAPP_SHIM_DISCOVER_TIMEOUT_SECS=1` (returns in ~1s, not 20s).
-#[test]
-fn agent_shim_captures_trailing_args_with_flags() {
-    let run_root = tempfile::TempDir::new().unwrap();
-    let claude_home = tempfile::TempDir::new().unwrap();
-
-    // `--session` is required; `false` exits 1 immediately; the watcher will find no
-    // transcript in the empty claude_home and give up after 1 s. The assertion is that
-    // clap accepted `--verbose` as part of agent_cmd rather than rejecting it.
-    let out = Command::cargo_bin("xtask")
-        .unwrap()
-        .args([
-            "agent",
-            "shim",
-            "--session",
-            "test",
-            "--",
-            "false",
-            "--verbose",
-        ])
-        .env("XTASK_ROOT_OVERRIDE", run_root.path())
-        .env("CLAUDE_HOME", claude_home.path())
-        .env("SAPP_SHIM_DISCOVER_TIMEOUT_SECS", "1")
-        .output()
-        .unwrap();
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        !stderr.contains("unexpected argument '--verbose'"),
-        "trailing args after -- must be captured as agent_cmd, not rejected by clap;\
-         \ngot stderr:\n{stderr}",
-    );
 }
 
 #[test]
@@ -356,25 +207,63 @@ fn agent_codex_profile_writes_overlay() {
     assert!(overlay.contains("approval_policy = \"on-request\""));
 }
 
-// ── up verb surface ───────────────────────────────────────────────────────────
+// ── test verb surface ─────────────────────────────────────────────────────────
 
-/// `xtask --help` must list `up`.
+/// `xtask --help` must list `test`.
 #[test]
-fn help_lists_up() {
+fn help_lists_test() {
     Command::cargo_bin("xtask")
         .unwrap()
         .arg("--help")
         .assert()
         .success()
-        .stdout(predicates::str::contains("up"));
+        .stdout(predicates::str::contains("test"));
 }
 
-/// `xtask up --help` must succeed (clap recognises the verb).
+/// `xtask test --help` must succeed (clap recognises the verb) and show the flag matrix.
 #[test]
-fn up_help_succeeds() {
+fn test_help_succeeds() {
     Command::cargo_bin("xtask")
         .unwrap()
-        .args(["up", "--help"])
+        .args(["test", "--help"])
         .assert()
-        .success();
+        .success()
+        .stdout(predicates::str::contains("--e2e"))
+        .stdout(predicates::str::contains("--all"))
+        .stdout(predicates::str::contains("--verbose"));
+}
+
+/// `--e2e` and `--all` are mutually exclusive (cli-just-automation §5).
+#[test]
+fn test_e2e_and_all_conflict() {
+    Command::cargo_bin("xtask")
+        .unwrap()
+        .args(["test", "--e2e", "--all"])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("cannot be used with"));
+}
+
+// ── ship verb surface ─────────────────────────────────────────────────────────
+
+/// `xtask --help` must list `ship`.
+#[test]
+fn help_lists_ship() {
+    Command::cargo_bin("xtask")
+        .unwrap()
+        .arg("--help")
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("ship"));
+}
+
+/// `xtask ship --help` must succeed (clap recognises the verb) and show `--force`.
+#[test]
+fn ship_help_succeeds() {
+    Command::cargo_bin("xtask")
+        .unwrap()
+        .args(["ship", "--help"])
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("-f, --force"));
 }

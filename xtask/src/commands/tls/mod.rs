@@ -1,45 +1,35 @@
-// Tls subcommand group — migrates scripts/build-caddy.sh, scripts/caddy-status.sh,
-// scripts/caddy-down.sh, scripts/caddy-up.sh, scripts/cert.sh, scripts/cert-unix.sh,
-// scripts/ddns-set.sh, scripts/operator-runbook.sh, scripts/operator-runbook.lib.sh.
-use std::path::Path;
+//! `tls` verb group — expose `sapp-serve` on the tailnet via `tailscale serve`.
+//!
+//! The facade owns the process seam (`run_tailscale`, `tailscale_json`) shared by
+//! the `up`/`down`/`status` children and the `HTTPS_PORT` they all serve on. The
+//! former Caddy + `DDNS` layer (`build-caddy`/`cert`/`ddns-set`/`operator-runbook`)
+//! is retired; pure `tailscale` JSON/arg logic lives in [`crate::tailscale`].
+use std::{io::Read as _, path::Path, process::Stdio, time::Duration};
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use clap::Subcommand;
+use wait_timeout::ChildExt as _;
 
-pub mod build_caddy;
-pub mod cert;
-pub mod ddns;
 pub mod down;
-pub mod runbook;
 pub mod status;
 pub mod up;
 
-/// TLS / Caddy management verbs.
+/// HTTPS port the tailnet name serves on. 443 keeps the phone URL suffix-free.
+pub(super) const HTTPS_PORT: u16 = 443;
+
+/// Shared serve-runner seam: run `tailscale <args>` -> `(success, combined_output)`.
+pub(super) type RunServe<'a> = dyn Fn(&[String]) -> Result<(bool, String)> + 'a;
+
+/// TLS management verbs (backed by `tailscale serve`).
 #[derive(Subcommand)]
 pub enum TlsCommand {
-    /// Build Caddy from source via xcaddy with the pinned DDNS module.
-    BuildCaddy,
-    /// Assert that Caddy is listening on CADDY_LAN_IP:CADDY_PORT; exits 3 when not.
-    Status,
-    /// Stop the Caddy process gracefully; falls back to pidfile + SIGTERM/SIGKILL.
-    Down,
-    /// Start (or reload) Caddy as the LAN HTTPS reverse proxy for sapp-serve.
+    /// Expose `sapp-serve` on the tailnet: `tailscale serve --bg --https=443
+    /// localhost:<SAPP_PORT>`, provisioning a managed cert for the node's name.
     Up,
-    /// Obtain a TLS certificate via ACME DNS-01 challenge (staging by default; `--prod` for
-    /// production).
-    Cert {
-        /// Use the production Let's Encrypt CA instead of staging.
-        #[arg(long)]
-        prod: bool,
-    },
-    /// Point the DDNS A-record at an IP (default: CADDY_LAN_IP from .env).
-    DdnsSet {
-        /// Override the IP address; defaults to CADDY_LAN_IP from .env.
-        #[arg(long)]
-        ip: Option<String>,
-    },
-    /// Render the personal Phase 1 operator runbook (live .env secrets) into gitignored secrets/.
-    OperatorRunbook,
+    /// Stop the HTTPS proxy via `tailscale serve reset`.
+    Down,
+    /// Report whether `tailscale serve` exposes HTTPS on the tailnet; exits 3 when not.
+    Status,
 }
 
 /// Arguments wrapper for the `tls` subcommand group.
@@ -51,24 +41,76 @@ pub struct TlsArgs {
 
 /// Dispatch a `TlsCommand` to its handler.
 ///
-/// Returns `Ok(())` for normal exit-0 outcomes.
-/// For `Status` when Caddy is not listening, the caller should exit with code 3;
-/// `run` propagates this by returning a special `Err` tagged with `exit_code = 3` — but
-/// since we need to exit 3 (not 1), we handle that inside `dispatch` by calling
-/// `std::process::exit(3)` directly so the exit code is exact.
-pub fn dispatch(args: TlsArgs, root: &Path) -> Result<()> {
-    match args.command {
-        TlsCommand::BuildCaddy => build_caddy::exec(root),
+/// `Status` exits 3 (not 1) when `tailscale serve` is not exposing HTTPS, so it
+/// calls `std::process::exit(3)` directly to keep the exit code exact.
+pub fn dispatch(args: &TlsArgs, root: &Path) -> Result<()> {
+    match &args.command {
+        TlsCommand::Up => up::exec(root),
+        TlsCommand::Down => down::exec(root),
         TlsCommand::Status => match status::exec(root)? {
             status::ExitCode::Ok => Ok(()),
-            status::ExitCode::NotListening => {
-                std::process::exit(3);
-            }
+            status::ExitCode::NotServing => std::process::exit(3),
         },
-        TlsCommand::Down => down::exec(root),
-        TlsCommand::Up => up::exec(root),
-        TlsCommand::Cert { prod } => cert::exec(root, prod),
-        TlsCommand::DdnsSet { ip } => ddns::exec(root, ip),
-        TlsCommand::OperatorRunbook => runbook::exec(root),
     }
+}
+
+/// How long to wait for a `tailscale serve` invocation before giving up.
+///
+/// A healthy `serve --bg` returns in well under a second; a hang means cert
+/// provisioning is stuck — almost always because the tailnet's HTTPS Certificates
+/// feature is not enabled — so we fail fast with that hint instead of blocking.
+const SERVE_TIMEOUT: Duration = Duration::from_secs(25);
+
+/// Run `tailscale <args>`, returning `(success, combined stdout+stderr)`.
+///
+/// Shared serve seam for `up`/`down`; the combined output feeds error diagnostics.
+/// Bounded by [`SERVE_TIMEOUT`] so a wedged `serve --bg` (unavailable cert) fails
+/// fast with an actionable message rather than hanging forever.
+pub(super) fn run_tailscale(args: &[String]) -> Result<(bool, String)> {
+    let mut child = std::process::Command::new("tailscale")
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+
+    let Some(status) = child.wait_timeout(SERVE_TIMEOUT)? else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Ok((
+            false,
+            format!(
+                "`tailscale {}` did not return within {}s. This usually means the tailnet's \
+                 HTTPS Certificates feature is off: enable MagicDNS and \"Enable HTTPS\" at \
+                 login.tailscale.com/admin/dns, then retry `just tls up`.",
+                args.join(" "),
+                SERVE_TIMEOUT.as_secs()
+            ),
+        ));
+    };
+
+    let mut combined = String::new();
+    if let Some(mut out) = child.stdout.take() {
+        out.read_to_string(&mut combined)?;
+    }
+    if let Some(mut err) = child.stderr.take() {
+        err.read_to_string(&mut combined)?;
+    }
+    Ok((status.success(), combined))
+}
+
+/// Run `tailscale <args>` and return stdout, erroring if the command fails.
+///
+/// Shared read seam for the `status`/`serve status` JSON queries.
+pub(super) fn tailscale_json(args: &[&str]) -> Result<String> {
+    let out = std::process::Command::new("tailscale")
+        .args(args)
+        .output()?;
+    if !out.status.success() {
+        bail!(
+            "`tailscale {}` failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
