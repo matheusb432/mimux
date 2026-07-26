@@ -16,16 +16,17 @@ clap = { workspace = true }
 anyhow = { workspace = true }
 which = "8"
 serde_json = { workspace = true }
-wait-timeout = "0.2"
+wait-timeout = { workspace = true }
 ctrlc = { version = "3", features = ["termination"] }
 toml_edit = "0.25"
-base64 = "0.22"
+base64 = { workspace = true }
 sha2 = "0.11"
 tempfile = { workspace = true }
-syn = { version = "2", features = ["full", "visit"] }
+cargo_metadata = { workspace = true }
+indicatif = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
-libc = "0.2"
+libc = { workspace = true }
 
 [dev-dependencies]
 assert_cmd = "2"

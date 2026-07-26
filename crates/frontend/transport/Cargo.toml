@@ -1,0 +1,12 @@
+[package]
+name = "transport"
+version = "0.1.0"
+edition = "2024"
+description = "Sans-I/O client connection state machine for sapp-client."
+license = "MIT"
+
+[dependencies]
+wire = { workspace = true }
+
+[lints]
+workspace = true

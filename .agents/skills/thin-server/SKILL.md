@@ -1,40 +1,40 @@
 ---
 name: thin-server
-description: Use in mimux when adding, changing, reviewing, or debugging Rust in crates/server (the sapp-serve binary) — HTTP endpoints, WebSocket dispatch, the stream/PTY bridge, ops subcommands — and before verifying or committing any such change.
+description: Use in mimux when adding, changing, reviewing, or debugging Rust in crates/backend/server (the sapp-serve binary) — HTTP endpoints, WebSocket dispatch, the stream/PTY bridge, ops subcommands — and before verifying or committing any such change.
 ---
 
 # Thin Server
 
 ## Overview
 
-`crates/server` is the process shell of `sapp-serve`: transport, process lifetime, composition. If a handler contains a decision, it is in the wrong layer.
+`crates/backend/server` is the process shell of `sapp-serve`: transport, process lifetime, composition. If a handler contains a decision, it is in the wrong layer.
 
 ## Binding gate
 
 Raw `cargo` skips the lint gates. Verify with:
 
 ```bash
-just fmt
+just check
 just test
 ```
 
-`just test` = client host tests, `just serve test`, `xtask check-structure`, workspace clippy `-D warnings`, and the Rust suites (quiet by default; `--verbose` for full tool logs). Served-UI changes also need `just test --e2e` (browser smokes only) or `just test --all` (gate + browser smokes).
+`just check` runs the formatter checks, workspace Clippy with warnings denied, `xtask check-structure`, the SQLx cache check, and the ast-grep rules; `just test` runs the workspace and client host suites through the captured gate. Served-UI changes also need `just test --e2e` or `just test --all`.
 
 ## Where code goes
 
 | Concern | Home |
 | -- | -- |
-| Invariants, entities, value objects | `crates/domain` |
-| Feature operations (commands/queries/handlers) | `crates/application/src/<feature>/<operation>.rs` |
-| Ports | `crates/application/src/ports.rs` |
-| Adapters (fs, zellij, PTY, hub, stores) | `crates/infra` |
-| HTTP endpoint wrappers — thin | `crates/server/src/http/endpoints/<feature>/<operation>.rs` |
-| Byte/event pumps | `crates/server/src/stream` |
-| Ops, picker, CLI shell, bootstrap | `crates/server/src/{ops,picker,cli,main}` |
-| Mediators (`HookMediator` = hook CLI; `AppMediator` = HTTP ops) | `crates/server/src/state.rs` |
+| Invariants, entities, value objects | `crates/models` |
+| Feature operations (commands/queries/handlers) | `crates/backend/application/src/<feature>/<operation>.rs` |
+| Ports | `crates/backend/application/src/ports.rs` |
+| Adapters (fs, multiplexer, PTY, config stores) | `crates/backend/infra` |
+| HTTP endpoint wrappers — thin | `crates/backend/server/src/http/endpoints/<feature>/<operation>.rs` |
+| Byte/event pumps | `crates/backend/server/src/stream` |
+| Ops, picker, CLI shell, bootstrap | `crates/backend/server/src/{ops,picker,cli,main}` |
+| Running-server dependencies (`AppState`) | `crates/backend/server/src/state.rs` |
 | Shared serde DTOs | `crates/wire` |
 
-Filtering, mapping, or validation logic inline in an endpoint handler is a placement bug even at 20 lines — move it into the application slice; the wrapper stays a thin adapter. Summary/session-tracking work: see `agent-session-tracking`.
+Filtering, mapping, or validation logic inline in an endpoint handler is a placement bug even at 20 lines — move it into the application slice; the wrapper stays a thin adapter.
 
 ## Stream & PTY lifetimes
 
@@ -46,14 +46,14 @@ Filtering, mapping, or validation logic inline in an endpoint handler is a place
 
 ## Hermetic tests
 
-Unit-test pure logic near the code. For server surfaces, do NOT inject in-process mocks or fake ports: spawn the real binary (`CARGO_BIN_EXE_sapp-serve`) on an ephemeral port with `--zellij`/`--loom` pointed at stub executables in tempdirs (see `tests/support`, `tests/common`). Guard children with kill-on-drop so panics never leak processes. PTY children strip `ZELLIJ*` env so attach runs as an external client.
+Unit-test pure logic near the code. Server surface tests spawn the real binary (`CARGO_BIN_EXE_sapp-serve`) on an ephemeral port. Put a strict `--mux` executable fixture on child `PATH`; point `--loom` at a tempdir fixture (see `tests/support`, `tests/common`). Never inject in-process mocks or fake ports. Guard children with kill-on-drop. PTY children strip tmux and Zellij marker variables.
 
 ## Common mistakes
 
 | Mistake | Fix |
 | -- | -- |
-| "`cargo test` passed → commit" | `just fmt` + `just test` is the gate |
+| "`cargo test` passed → commit" | `just check` + `just test` is the gate |
 | Logic in a wrapper "because it's small" | Application slice; wrapper stays thin |
 | Cleanup triggered only by socket error | Liveness timeout catches silent peer death |
 | Kill/join on the async worker | `spawn_blocking` |
-| Mocked `ShellClient` for endpoint tests | Real binary + stub executables |
+| Mocked `TerminalClient` for endpoint tests | Real binary + stub executables |

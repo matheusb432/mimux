@@ -1,7 +1,7 @@
 //! Pure `tailscale serve` CLI helpers: build argv and parse `tailscale` JSON.
 //!
 //! No process I/O lives here — callers inject the command runner (see
-//! `commands::tls`), so these functions unit-test against captured JSON fixtures
+//! `verbs::tls`), so these functions unit-test against captured JSON fixtures
 //! without a live tailnet. The verbs drive `tailscale serve` to expose the
 //! loopback `sapp-serve` on the node's `MagicDNS` name with an auto-provisioned cert.
 

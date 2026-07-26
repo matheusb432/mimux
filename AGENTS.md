@@ -1,30 +1,57 @@
 # Agent Instructions
 
-This repository builds `mimux`: a Linux-first phone-assisted SSH agent, terminal, and session-summary app. The current stack is a Rust workspace (`wire`, `domain`, `application`, `infra`, `server`) with a Leptos CSR client, zellij-backed terminal sessions, and `xtask`/`just` automation.
+`mimux` is a Linux-first phone terminal and file viewer. The workspace contains a Rust server, a Leptos CSR client, shared application layers, and repository automation in `xtask`.
+
+## Architecture
+
+| Path | Responsibility |
+| -- | -- |
+| `crates/wire` | Serde request and response types shared across the HTTP boundary. |
+| `crates/models` | Entities, value objects, and invariants. |
+| `crates/backend/application` | Feature operations, pure policies, and external ports. |
+| `crates/backend/infra` | Filesystem, multiplexer, PTY, project-source, and configuration adapters. |
+| `crates/frontend/transport` | Sans-I/O client connection state machine. |
+| `crates/backend/server` | The `sapp-serve` process root, Axum adapters, WebSocket dispatch, stream pumps, and operational subcommands. |
+| `crates/frontend/client` | The Leptos phone UI. |
+| `xtask` | Build, test, TLS, browser, agent, and release automation. |
+| `tests/e2e` | The `playwright-rs` browser harness and the browser smokes. |
+
+Dependencies point inward. `models` owns validated entities, value objects, and invariants; `wire` owns the Serde DTOs shared across HTTP and WebSocket boundaries. Backend packages do not depend on frontend packages, frontend packages do not depend on backend packages, `infra` does not depend on `wire`, and `server` does not depend on `transport`.
+
+Each application operation lives in one operation-named file under `crates/backend/application/src/<feature>/` and exposes one public `execute` function. Server endpoints call exactly one application operation in the form `<operation>::execute(...)`. Private support modules such as `persistence.rs` remain private and do not expose operations.
+
+Keep `crates/backend/server` thin. HTTP endpoints translate Axum requests and responses; feature decisions belong in `crates/backend/application`; external I/O belongs in `crates/backend/infra`; long-lived byte and event pumps belong in `crates/backend/server/src/stream`.
+
+Named terminal opens go through `OpenTerminal`. An existing live session is reattached without `--create`; otherwise the application opens the user's login shell in the explicit working directory, a matching project directory, the user's home directory, or `/` when no home directory is available. `TerminalClient` keeps `crates/backend/application` and `crates/models` multiplexer-agnostic. `xtask check-structure` enforces this boundary.
+
+## Client
+
+- Use Leptos 0.8 CSR patterns from `.agents/skills/leptos/`.
+- Style components with literal Tailwind v4 utilities in `view!`. Theme variables, safe-area layout, and keyframes belong in `crates/frontend/client/styles/tailwind.css`.
+- Tailwind scans literal strings in Rust source. Do not construct utility names at runtime.
+- Keep browser APIs in component shells and pure logic in host-testable modules.
+- `sapp-serve` embeds `crates/frontend/client/dist` at compile time. After a client change, run `just build-client && just build`; rebuilding one half leaves the served application stale.
+
+## Automation and verification
+
+- Put automation logic in `xtask`. Keep `just` recipes as thin forwarders.
+- Use `just check` plus `just test` for the binding gate. `check` owns every read-only static check (formatter checks, clippy, check-structure, the SQLx cache check, ast-grep rules); `test` runs only tests, through the captured gate (summary table, `RESULT` line, full log under `target/xtask/logs/`). Raw `cargo test` omits the static checks and the client host tests.
+- Use `just test --e2e` for browser smokes only and `just test --all` for the full test matrix.
+- Browser smokes live in `tests/e2e` and run through `cargo test`, which discovers them; a new spec needs a module line in `tests/e2e/tests/browser.rs` and nothing else.
+- Add `--evidences` to keep a screenshot for every spec under `.artifacts/e2e/success/<engine>/`. The run prints each engine directory that contains screenshots once. Failing specs write to `.artifacts/e2e/fail/<engine>/` with or without the flag.
+- Use `just up` for the hermetic development loop. It builds both halves, stores configuration under `.run/dev-state/`, and uses null multiplexer and project adapters.
+- Linux is the supported platform.
+
+## Repository skills
+
+- Read `.agents/skills/thin-server/` before changing, reviewing, or debugging `crates/backend/server`.
+- Read `.agents/skills/leptos/` before changing Leptos client code.
+- Use `.agents/skills/verify/` when a server or application change needs a runtime drive.
 
 ## Planning
 
-- For significant product behavior, architecture, or workflow changes, write or update a short spec/plan before broad implementation.
-- Prefer focused tradeoff notes and small prototypes when scope is unclear.
-- Write specs and design docs as Markdown (`.md`) by default.
-- Keep generated planning artifacts under `docs/` unless the user asks for another location.
-
-## Toolchain
-
-- **Linux-first** (ADR-0004). Toolchain: rustup/cargo (+ `wasm32-unknown-unknown` target and `trunk`), `zellij`, and `node` for browser tests. The Leptos client is styled with Tailwind v4 utilities inline in `view!` (no Stylance, no `.module.css`); the Trunk `pre_build` hook runs the `xtask tailwind` verb, which provisions a pinned standalone Tailwind v4 CLI into the gitignored `.cache/` directory and compiles `crates/client/styles/tailwind.css` into `styles/generated.css` (also gitignored). No node is in the build path. The retired Windows stack (scoop manifests, psmux, Tabby) is preserved at the `windows-v0.1.0` tag — do not reintroduce it on the main line. zellij-first — tmux was retired in SSH-0023; the tmux era is preserved in git history.
-- Backend responsibilities are split across workspace crates: `crates/wire` for shared serde DTOs, `crates/domain` for entities/value objects/invariants, `crates/application` for cqrsy vertical slices plus ports, `crates/infra` for concrete adapters, `crates/server` for the process root (clap/bootstrap, mediator wiring, axum endpoints, WebSocket dispatch, stream pumps, ops/picker), and `crates/client` for the Leptos UI. Put new logic in the layer that owns the responsibility instead of growing the server shell.
-- `crates/server` still owns the `sapp-serve` process shell, including `up/down/status/pick`, but feature operations live behind `AppMediator` and `HookMediator` in `crates/server/src/state.rs`: `HookMediator` is only for `sapp-serve hook` tracking commands, and `AppMediator` is for the running server's HTTP operations. HTTP endpoint wrappers belong in `crates/server/src/http/endpoints/<feature>/<operation>.rs`, long-lived pumps belong in `crates/server/src/stream`, and dev/ops automation (TLS, agent, browser, build orchestration, architecture gates) lives in the repo-root `xtask` crate (`cargo run -p xtask -- <verb>`). Just recipes are thin bash forwarders (ADR-0005). New operational or dev-layer logic goes in Rust, not shell. ShellSpec is retired for automation coverage; `cargo test -p xtask` covers the `xtask` crate, while the binding gate is `just test`.
-- Terminal opens are no longer zellij-coupled at the application layer: `ResolveTerminalOpen` (a pure policy in `crates/application`) decides attach-vs-plain-shell from live-session names and repo/home lookups, then the `ShellClient` port (`ZjShellClient` in `crates/infra`) opens a `ShellSession` — zellij only for reattaching to an already-live session, the user's login shell otherwise. The app never creates or resurrects a zellij session; `crates/application` and `crates/domain` stay multiplexer-agnostic, enforced by `xtask check-structure` banning the strings `zellij`/`zsh` there. The terminal picker offers profile tabs plus a "new shell in repo" action, not a live-sessions list.
-- Before adding, changing, reviewing, or debugging `crates/server` (the `sapp-serve` binary), consult the **`thin-server`** skill (`.agents/skills/thin-server/`) — it covers the layer split, stream/PTY lifetimes, hermetic test mechanics, and the binding gate. Use `just test`, not raw `cargo test`: it includes client host tests, `just serve test`, `xtask check-structure`, workspace clippy with `-D warnings`, and the Rust test suites.
-- `sapp-serve` embeds `crates/client/dist` at compile time. After any client change, rebuild both halves — `just build-client && just build` (or `just rebuild-serve` to also restart) — rebuilding either half alone serves a stale UI. `just up` is the hermetic dev loop (debug builds of both halves, scratch state under `.run/dev-state/`, no zellij/loom); `just ship` is the full local release bring-up (tests → release rebuild → tailscale serve → smoke).
-- New browser specs under `tests/browser/*.spec.ts` are silently skipped by `just test --e2e` until registered in `BROWSER_SMOKES` in `xtask/src/commands/browser.rs`.
-- Do not reintroduce `.tools/` portable-download installs; that approach caused running-exe file locks.
-
-## Repo Rules
-
-- **Respond in English.** Code, identifiers, and commit messages follow the conventions established once a stack exists.
-- **Comments: brief, only when WHY is non-obvious.**
+Write a focused spec or plan before significant product, architecture, or workflow changes. Store specs in `docs/planning/specs/` and plans in `docs/planning/plans/`.
 
 ## Claude Code skill bridge
 
-`.claude/skills` is a generated, gitignored link to `.agents/skills` (Claude Code cannot scan `.agents/` natively; Codex reads it directly). `just bootstrap` recreates the symlink with POSIX shell. If the skills directory was just created, restart Claude Code to pick it up. Portable skills always live in `.agents/skills/` — never as a real `.claude/skills/` directory.
+Portable skills live in `.agents/skills/`. `just bootstrap` creates the gitignored `.claude/skills` symlink that lets Claude Code discover them. Never replace that symlink with a real directory.

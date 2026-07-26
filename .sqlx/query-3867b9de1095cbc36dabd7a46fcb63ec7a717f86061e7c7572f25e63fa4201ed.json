@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "\n        UPDATE tab_profile_state\n        SET tab_profile_id_active = (\n            SELECT tab_profile_id\n            FROM tab_profile\n            WHERE name = ?1\n        )\n        WHERE tab_profile_state_id = 1\n          AND EXISTS (\n            SELECT 1\n            FROM tab_profile\n            WHERE name = ?1\n        )\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "3867b9de1095cbc36dabd7a46fcb63ec7a717f86061e7c7572f25e63fa4201ed"
+}

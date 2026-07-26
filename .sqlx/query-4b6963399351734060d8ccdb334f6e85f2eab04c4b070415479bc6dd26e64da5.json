@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "\n        SELECT\n            tab_profile.tab_profile_id AS \"tab_profile_id!\",\n            tab_profile_tab.position AS \"position!\"\n        FROM tab_profile\n        JOIN tab_profile_tab\n          ON tab_profile_tab.tab_profile_id = tab_profile.tab_profile_id\n        WHERE tab_profile.name = ?1\n          AND tab_profile_tab.session_name = ?2\n        ",
+  "describe": {
+    "columns": [
+      {
+        "name": "tab_profile_id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tab_profile",
+            "name": "tab_profile_id"
+          }
+        }
+      },
+      {
+        "name": "position!",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tab_profile_tab",
+            "name": "position"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "4b6963399351734060d8ccdb334f6e85f2eab04c4b070415479bc6dd26e64da5"
+}

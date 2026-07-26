@@ -1,0 +1,43 @@
+[package]
+name = "sapp-client"
+version = "0.1.0"
+edition = "2024"
+description = "Phone UI for remote terminal sessions and file browsing."
+license = "MIT"
+
+[dependencies]
+fuzzy-matcher = "0.3"
+models = { workspace = true }
+wire = { workspace = true }
+transport = { workspace = true }
+percent-encoding = "2.3"
+leptos = { version = "0.8", features = ["csr"] }
+leptos-use = { workspace = true, features = [
+    "on_click_outside", "storage", "use_clipboard", "use_event_listener", "use_interval_fn", "use_timeout_fn",
+] }
+codee = { version = "0.3", features = ["json_serde"] }
+gloo-net = { version = "0.6", features = ["http", "json"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+console_error_panic_hook = "0.1"
+js-sys = "0.3"
+send_wrapper = "0.6"
+thiserror = { workspace = true }
+biji-ui = { version = "0.5.0", features = ["dialog"] }
+
+[dependencies.web-sys]
+workspace = true
+features = [
+  "Window", "Location", "Storage", "Document", "HtmlElement", "CssStyleDeclaration",
+  "UrlSearchParams", "Element", "Performance",
+  "WebSocket", "MessageEvent", "BinaryType", "Event",
+  "FontFaceSet",
+  "Navigator",
+  "TouchEvent", "Touch", "TouchList", "MouseEvent", "PointerEvent", "HtmlTextAreaElement",
+  "VisualViewport",
+]
+
+[lints]
+workspace = true

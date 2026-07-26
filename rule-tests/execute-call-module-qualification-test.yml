@@ -1,0 +1,8 @@
+id: execute-call-module-qualification
+valid:
+  - "fn call() { list_projects::execute(query); }"
+  - "fn call() { query.execute(pool); }"
+  - "fn execute(query: Query) {}"
+invalid:
+  - "fn call() { execute(query); }"
+  - "fn call() { application::projects::list_projects::execute(query); }"

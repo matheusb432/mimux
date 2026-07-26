@@ -1,0 +1,13 @@
+[package]
+name = "models"
+version = "0.1.0"
+edition = "2024"
+description = "Shared models for mimux: entities, value objects, and invariants without runtime or I/O dependencies."
+license = "MIT"
+
+[dependencies]
+nutype = "0.7"
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

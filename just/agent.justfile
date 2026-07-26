@@ -13,6 +13,6 @@ bootstrap:
     ln -s ../.agents/skills .claude/skills
     echo "linked .claude/skills -> .agents/skills"
 
-# run Rust unit tests for the agent domain
+# run Rust unit tests for the agent crate
 test:
     cargo test --quiet -p xtask agent::

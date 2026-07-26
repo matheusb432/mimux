@@ -1,8 +1,6 @@
-//! `xtask` — this repo's embedded dev/release automation harness (see AGENTS.md).
+//! Repository automation invoked by the root `justfile`.
 //!
-//! Invoked as `cargo run -p xtask -- <verb>` from the justfile; never installed (it is a
-//! workspace member built on demand). Recipe bodies stay one-line forwarders into these verbs;
-//! all automation *logic* lives here in Rust, not in shell. Add verbs to `cli::Command`.
+//! Recipe bodies forward to these Rust verbs. Add commands to `cli::Command`.
 
 use std::path::PathBuf;
 
@@ -10,10 +8,13 @@ use anyhow::Result;
 use clap::Parser;
 
 mod cli;
-mod commands;
 mod env;
-mod proc;
+mod gate;
+mod process;
+mod sqlx_cli;
 mod tailscale;
+mod task;
+mod verbs;
 
 fn main() {
     if let Err(e) = run(cli::Cli::parse()) {
@@ -27,15 +28,21 @@ fn run(cli: cli::Cli) -> Result<()> {
     let root = repo_root();
     match cli.command {
         cli::Command::Bootstrap => bootstrap(),
-        cli::Command::CheckStructure => commands::check_structure::exec(&root),
-        cli::Command::TestBrowser => commands::browser::exec(&root.join("tests/browser")),
-        cli::Command::Tls(args) => commands::tls::dispatch(&args, &root),
-        cli::Command::Agent(args) => commands::agent::dispatch(&args),
-        cli::Command::Test(args) => commands::test::exec(&root, &args),
-        cli::Command::Ship(args) => commands::ship::exec(&root, &args),
-        cli::Command::Up(args) => commands::up::exec(&root, &args),
-        cli::Command::UpdateFonts => commands::fonts::exec(&root),
-        cli::Command::Tailwind => commands::tailwind::exec(&root),
+        cli::Command::Fmt => verbs::format::run(&root),
+        cli::Command::FmtCheck => verbs::format::check(&root),
+        cli::Command::Lint => verbs::lint::run(&root),
+        cli::Command::Fix(args) => verbs::fix::run(&root, &args.args_extra),
+        cli::Command::Check => verbs::check::exec(&root),
+        cli::Command::CheckStructure => verbs::check_structure::exec(&root),
+        cli::Command::Prepare { check } => verbs::prepare::exec(&root, check),
+        cli::Command::TestBrowser(args) => verbs::browser::exec(&root, args.evidences),
+        cli::Command::Tls(args) => verbs::tls::dispatch(&args, &root),
+        cli::Command::Agent(args) => verbs::agent::dispatch(&args),
+        cli::Command::Test(args) => verbs::test::exec(&root, &args),
+        cli::Command::Ship(args) => verbs::ship::exec(&root, &args),
+        cli::Command::Up(args) => verbs::up::exec(&root, &args),
+        cli::Command::UpdateFonts => verbs::fonts::exec(&root),
+        cli::Command::Tailwind => verbs::tailwind::exec(&root),
     }
 }
 
@@ -59,7 +66,7 @@ fn repo_root() -> PathBuf {
 /// The toolchain install itself stays in `bootstrap.sh` (chicken-and-egg — see that file).
 fn bootstrap() -> Result<()> {
     // TODO: replace with the real bring-up steps (e.g. `npm install`, fixtures, links).
-    proc::run("noop", "true", &[])?;
-    proc::result("bootstrap", "PASS");
+    process::run("noop", "true", &[])?;
+    process::result("bootstrap", "PASS");
     Ok(())
 }

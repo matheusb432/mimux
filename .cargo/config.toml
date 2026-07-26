@@ -1,3 +1,6 @@
 [alias]
 # `cargo xtask <verb>` → run the embedded dev-automation harness (xtask/).
 xtask = "run -p xtask --"
+
+[env]
+SQLX_OFFLINE = "true"

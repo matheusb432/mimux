@@ -6,10 +6,10 @@ description = "Pure serde wire-protocol types shared by sapp-serve and the Lepto
 license = "MIT"
 
 [dependencies]
+models = { workspace = true }
 serde = { workspace = true }
-
-[dev-dependencies]
 serde_json = { workspace = true }
+thiserror = { workspace = true }
 
 [lints]
 workspace = true

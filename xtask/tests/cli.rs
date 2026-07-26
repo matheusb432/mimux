@@ -86,6 +86,50 @@ fn check_structure_help_succeeds() {
         .success();
 }
 
+#[test]
+fn check_structure_reports_forbidden_edge_and_exits_3() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nresolver = \"3\"\nmembers = [\"crates/backend/worker\", \"crates/frontend/view\"]\n",
+    )
+    .unwrap();
+    for (directory, package) in [
+        ("crates/backend/worker", "fixture_backend_worker"),
+        ("crates/frontend/view", "fixture_frontend_view"),
+    ] {
+        let directory = root.join(directory);
+        std::fs::create_dir_all(directory.join("src")).unwrap();
+        std::fs::write(directory.join("src/lib.rs"), "").unwrap();
+        let dependency = if package == "fixture_backend_worker" {
+            "\n[dev-dependencies]\nview = { path = \"../../frontend/view\", package = \"fixture_frontend_view\" }\n"
+        } else {
+            ""
+        };
+        std::fs::write(
+            directory.join("Cargo.toml"),
+            format!(
+                "[package]\nname = \"{package}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n{dependency}"
+            ),
+        )
+        .unwrap();
+    }
+
+    Command::cargo_bin("xtask")
+        .unwrap()
+        .arg("check-structure")
+        .env("XTASK_ROOT_OVERRIDE", root)
+        .assert()
+        .code(3)
+        .stderr(predicates::str::contains("crates/backend/worker"))
+        .stderr(predicates::str::contains("crates/frontend/view"))
+        .stderr(predicates::str::contains("development"))
+        .stderr(predicates::str::contains(
+            "backend crates may depend only on application, infra, models, wire, or backend crates",
+        ));
+}
+
 // ── tls subcommand surface ────────────────────────────────────────────────────
 
 #[test]

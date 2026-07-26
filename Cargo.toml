@@ -1,51 +1,76 @@
 [workspace]
-resolver = "2"
+resolver = "3"
 members = [
     "crates/wire",
-    "crates/domain",
-    "crates/application",
-    "crates/infra",
-    "crates/server",
-    "crates/client",
-    "crates/transport",
+    "crates/models",
+    "crates/backend/application",
+    "crates/backend/infra",
+    "crates/backend/server",
+    "crates/frontend/client",
+    "crates/frontend/transport",
+    "tests/e2e",
     "xtask",
 ]
 default-members = [
     "crates/wire",
-    "crates/domain",
-    "crates/application",
-    "crates/infra",
-    "crates/server",
-    "crates/transport",
+    "crates/models",
+    "crates/backend/application",
+    "crates/backend/infra",
+    "crates/backend/server",
+    "crates/frontend/transport",
     "xtask",
 ]
 # The Leptos client is a workspace member so shared deps and Cargo.lock stay
 # unified, but it is intentionally excluded from default host builds/tests.
+# `tests/e2e` is excluded for a harder reason: the playwright-rs build script
+# downloads a ~90 MB browser driver, which the static and unit gates must never
+# pay for. `xtask test-browser` is the only entry point that builds it.
 
 [workspace.dependencies]
 anyhow = "1"
+base64 = "0.22"
+cargo_metadata = "0.23"
 clap = { version = "4", features = ["derive"] }
-cqrsy = { git = "ssh://git@github.com/OWNER/cqrsy.git", tag = "v0.7.0", features = ["derive"] }
+cqrsy = { git = "ssh://git@github.com/OWNER/cqrsy.git", tag = "v0.10.0" }
+indicatif = "0.18.6"
+libc = "0.2"
+leptos-use = { version = "0.19", default-features = false }
+# Pinned exactly: playwright-rs is pre-1.0 with a still-moving API, and the
+# driver it downloads is keyed to this version.
+playwright-rs = "=0.15.0"
+reqwest = { version = "0.13", default-features = false, features = [
+    "blocking",
+    "json",
+] }
+rustix = { version = "1.1.4", features = ["fs"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sqlx = { version = "0.9.0", default-features = false, features = [
+    "runtime-tokio",
+    "sqlite",
+    "macros",
+    "migrate",
+    "sqlx-toml",
+] }
 tempfile = "3"
 thiserror = "2"
-time = { version = "0.3.53", features = ["formatting", "parsing", "macros"] }
+tokio = "1"
+wait-timeout = "0.2.1"
+web-sys = "0.3"
 wire = { path = "crates/wire" }
-domain = { path = "crates/domain" }
-application = { path = "crates/application" }
-infra = { path = "crates/infra" }
-transport = { path = "crates/transport" }
+models = { path = "crates/models" }
+application = { path = "crates/backend/application" }
+infra = { path = "crates/backend/infra" }
+transport = { path = "crates/frontend/transport" }
 
-# Real delta over clippy defaults is `pedantic = warn`; group levels sit low so per-lint overrides win.
+# Avoid tweaking, prefer fixing the lints.
 [workspace.lints.clippy]
 all = { level = "warn", priority = -2 }
 pedantic = { level = "warn", priority = -2 }
-# Stays fatal despite `all = warn`.
 correctness = { level = "deny", priority = -1 }
-# Keeps clippy.toml's disallowed methods hard errors in local runs, not just under `-D warnings`.
-disallowed_methods = "deny"
-# Heuristic and over-flags; real "ignored value" safety is rustc's `unused_must_use`.
+cognitive_complexity = "warn"
+branches_sharing_code = "warn"
+collection_is_never_read = "warn"
 must_use_candidate = "allow"
 missing_errors_doc = "allow"
 

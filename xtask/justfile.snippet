@@ -1,17 +1,13 @@
-# justfile.snippet — add these to the HOST repo's justfile (this crate is an embedded
-# workspace member, NOT a standalone repo: there is no `install` recipe and no install shim).
+# Forward these recipes from a host repository's root justfile.
 #
-# 1. Add the crate to the host workspace's root `Cargo.toml`:
-#        [workspace]
-#        members = [ ..., "xtask" ]
+# Add xtask to the host workspace's `members` list.
 #
-# 2. Add one-line forwarder recipes — recipe bodies stay thin; logic lives in the verbs.
-#    Mirror these into the host's per-domain `just/<domain>.justfile` modules as they grow.
+# Keep recipe bodies thin. Put automation logic in xtask verbs.
 
-# One-time dev-host setup: installs the toolchain (bootstrap.sh) then runs the Rust bootstrap verb.
+# Install the toolchain and run the bootstrap verb.
 bootstrap *args:
     sh xtask/bootstrap.sh {{ args }}
 
-# Example automation verb (replace with the real ones: test / up / ship / …).
+# Example forwarder.
 check *args:
     cargo run --quiet -p xtask -- check {{ args }}

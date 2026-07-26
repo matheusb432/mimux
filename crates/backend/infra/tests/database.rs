@@ -1,0 +1,158 @@
+use std::{fs, path::Path};
+
+async fn migrated_pool(root: &Path) -> sqlx::SqlitePool {
+    let pool = infra::db::build_pool(&infra::db::database_path_in(root))
+        .await
+        .unwrap();
+    infra::db::migrate_database(&pool).await.unwrap();
+    pool
+}
+
+async fn pool_before_file_access_migration(root: &Path) -> sqlx::SqlitePool {
+    let pool = infra::db::build_pool(&infra::db::database_path_in(root))
+        .await
+        .unwrap();
+    let migrations = root.join("migrations");
+    fs::create_dir(&migrations).unwrap();
+    fs::write(
+        migrations.join("20260724000000_create_tab_profiles.sql"),
+        include_str!("../migrations/20260724000000_create_tab_profiles.sql"),
+    )
+    .unwrap();
+    sqlx::migrate::Migrator::new(migrations)
+        .await
+        .unwrap()
+        .run(&pool)
+        .await
+        .unwrap();
+    pool
+}
+
+#[test]
+fn database_path_uses_the_application_name() {
+    assert_eq!(
+        infra::db::database_path_in(Path::new("/data")),
+        std::path::PathBuf::from("/data/mimux/mimux.db")
+    );
+}
+
+#[tokio::test]
+async fn migration_creates_the_singleton_tab_profile_state_row() {
+    let directory = tempfile::tempdir().unwrap();
+    let pool = migrated_pool(directory.path()).await;
+
+    let state_count: i64 = sqlx::query_scalar("SELECT count(*) FROM tab_profile_state")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+    assert_eq!(state_count, 1);
+}
+
+#[tokio::test]
+async fn tab_profile_file_access_defaults_to_disabled_after_upgrade_and_insert() {
+    let directory = tempfile::tempdir().unwrap();
+    let pool = pool_before_file_access_migration(directory.path()).await;
+    sqlx::query("INSERT INTO tab_profile (name, position) VALUES ('work', 0)")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    infra::db::migrate_database(&pool).await.unwrap();
+
+    let migrated_enabled: bool =
+        sqlx::query_scalar("SELECT all_files_enabled FROM tab_profile WHERE name = 'work'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    sqlx::query("INSERT INTO tab_profile (name, position) VALUES ('personal', 1)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let inserted_enabled: bool =
+        sqlx::query_scalar("SELECT all_files_enabled FROM tab_profile WHERE name = 'personal'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+    assert!(!migrated_enabled);
+    assert!(!inserted_enabled);
+}
+
+#[tokio::test]
+async fn tab_profile_tab_rejects_an_unknown_profile() {
+    let directory = tempfile::tempdir().unwrap();
+    let pool = migrated_pool(directory.path()).await;
+
+    let error = sqlx::query(
+        "INSERT INTO tab_profile_tab (tab_profile_id, session_name, position) \
+         VALUES (99, 'shell', 0)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap_err();
+
+    assert!(error.to_string().contains("FOREIGN KEY constraint failed"));
+}
+
+#[tokio::test]
+async fn tab_profile_rejects_duplicate_positions() {
+    let directory = tempfile::tempdir().unwrap();
+    let pool = migrated_pool(directory.path()).await;
+    sqlx::query("INSERT INTO tab_profile (name, position) VALUES ('work', 0)")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    assert!(
+        sqlx::query("INSERT INTO tab_profile (name, position) VALUES ('personal', 0)")
+            .execute(&pool)
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn tab_profile_tab_rejects_duplicate_session_names_within_one_profile() {
+    let directory = tempfile::tempdir().unwrap();
+    let pool = migrated_pool(directory.path()).await;
+    sqlx::query("INSERT INTO tab_profile (name, position) VALUES ('work', 0)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO tab_profile_tab (tab_profile_id, session_name, position) \
+         VALUES (1, 'shell', 0)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    assert!(
+        sqlx::query(
+            "INSERT INTO tab_profile_tab (tab_profile_id, session_name, position) \
+         VALUES (1, 'shell', 1)",
+        )
+        .execute(&pool)
+        .await
+        .is_err()
+    );
+}
+
+#[tokio::test]
+async fn database_pool_enforces_foreign_keys_and_wal_journal_mode() {
+    let directory = tempfile::tempdir().unwrap();
+    let pool = migrated_pool(directory.path()).await;
+
+    let foreign_keys: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let journal_mode: String = sqlx::query_scalar("PRAGMA journal_mode")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+    assert_eq!(foreign_keys, 1);
+    assert_eq!(journal_mode, "wal");
+}

@@ -1,74 +1,122 @@
 # mimux
 
-Attach your phone to an already-running **Codex** (or **Claude Code**, or anything) session on your desktop — a thin, self-hosted terminal mirror, $0, no third-party control plane. It is a **zellij / terminal viewer first**: agnostic to what runs inside the session (Codex, Claude Code, a build, `vim` — all just bytes on the wire). **Linux-first** since ADR-0004; the original Windows stack lives at the `windows-v0.1.0` tag.
+`mimux` lets a phone control terminal sessions and browse files on a Linux workstation. The Rust server listens on loopback, serves an embedded Leptos PWA, and bridges terminal traffic over WebSockets. Tailscale Serve provides the phone-facing HTTPS endpoint.
 
-Server-side multiplexer is **zellij** (tmux retired, SSH-0023). Do not reintroduce tmux.
+## Capabilities
 
-Design spec + phasing live in `docs/planning/specs/`, decisions in `docs/adr/`, diagrams in `docs/diagrams/`, and per-phase handoffs in `docs/handoffs/`.
+- Opens terminal tabs from project profiles. A live multiplexer session is reattached; otherwise the server opens the user's login shell in an explicit working directory, a matching project directory, or the user's home directory.
+- Renders terminals with xterm.js and supports touch input, a configurable keybar, tab switching, font settings, and terminal color schemes.
+- Browses directories and reads text or image files through a read-only Files view.
+- Stores themes and terminal settings locally. Tab profiles use an embedded local SQLite application database and require no external database service.
+- Installs as a PWA. The service worker caches the static application shell while server data remains network-first.
 
-## Status
+The server refuses non-loopback binds. Remote access is expected to pass through `tailscale serve`, which terminates HTTPS and forwards to the local server.
 
-- **Phase 0 — local mirror:** DONE. psmux + `sapp-serve` (our 64-bit Rust ConPTY web bridge; it replaced ttyd — see `docs/adr/0001-ttyd-unusable-on-native-windows.md`) mirror a live session to a desktop browser at `http://127.0.0.1:7681`.
-- **Phase 1 — TLS/WSS over the tailnet:** DONE. `tailscale serve` fronts sapp-serve with a managed cert on the node's MagicDNS name, so the phone gets a no-warning `wss://` terminal at `https://<node>.<tailnet>.ts.net` — no DDNS, no Caddy, no port-forwarding. (History: this began as Caddy + a DDNS ACME DNS-01 cert; see `docs/planning/specs/2026-07-09-native-shell-vs-pwa-evaluation-design.md`.)
-- **Phase 2 — PWA + ergonomics:** code-complete on `main` (pending the on-device gate). Installable PWA (manifest + service worker + Add-to-Home-Screen), fixed **80×24** geometry with pixel-only zoom (the phone never resizes the desktop), a **⋯ command menu** (Interrupt / Close / Send) with double- and send-confirmations, an opt-in raw-key **keybar**, **idle re-auth** (drop the socket + explicit Resume), and **full theming** (Clay/Paper/Slate/Nocturne + a custom creator, encoded in `start_url`). Stack: a thin PWA shell over xterm.js, since superseded by the structured-stream renderer direction (`docs/adr/0003-phone-renderer-structured-stream-app-view.md`). Details: `docs/handoffs/2026-06-04-phase-2-pwa-code-complete.md`.
+## Requirements
 
-## Develop on Linux (primary platform)
+Local development requires:
 
-> Linux-first since `docs/adr/0004-pivot-to-linux-first.md`; the retired Windows op-layer (scoop, psmux, Tabby, the PowerShell `up/down/status` scripts) is preserved at the `windows-v0.1.0` tag.
+- Linux, `rustup`, and stable Rust.
+- `just`, `trunk`, and `leptosfmt`.
+- The `wasm32-unknown-unknown` Rust target.
+- The pinned nightly toolchain in `.rustfmt-nightly` for formatting.
 
-Prereqs: `rustup` (stable toolchain), `zellij`, and `node` for the browser smoke. One-time setup:
+Live terminal use also requires tmux by default. Zellij remains available through `--mux zellij`. Repository-aware terminal profiles use `loom` when it is available. `just ship` additionally requires Tailscale and `curl`. Nothing in the repository requires Node.js or npm: the client build uses the Tailwind v4 standalone CLI and the browser smokes use the Node binary bundled with the Playwright driver, both provisioned under `.cache/`.
+
+Install the Rust-side prerequisites once:
 
 ```bash
 rustup target add wasm32-unknown-unknown
+rustup toolchain install "$(cat .rustfmt-nightly)" --component rustfmt
 cargo install trunk --locked
+cargo install leptosfmt --locked
 ```
 
-Day-to-day:
+## Develop locally
+
+Run the hermetic development server:
 
 ```bash
+just up
+```
+
+This builds the client, embeds it in a debug `sapp-serve`, and runs the server in the foreground at `http://127.0.0.1:7681`. Hermetic mode stores application data under `.run/dev-state/data/` and does not invoke the machine's multiplexer or `loom` installation.
+
+Use the repository gates while editing:
+
+```bash
+just check
 just fmt
 just test
-just --list   # full recipe set
 ```
 
-The op-layer is `sapp-serve` Rust subcommands (`up`/`down`/`status`/`pick`); `just` recipes are bash-runner, POSIX-first glue over the binary and small tested `.sh` wrappers (ADR-0005):
+After a client change, rebuild both embedded halves:
 
 ```bash
-just build           # release sapp-serve (embeds crates/client/dist via RustEmbed)
-just build-client    # Leptos client (Trunk) -> crates/client/dist/
-just ship            # full bring-up: preflights/tests, sapp-serve rebuild, tailscale serve, URL smoke
-just up              # hermetic dev run (debug builds of both halves, scratch state under .run/dev-state/, Ctrl-C to stop); -r for release builds
-just status          # assert loopback-only + list zellij sessions (--json for machine output)
-just pick            # the interactive zellij session picker (same one each connection runs)
-just down            # stop it
-just rebuild-serve   # crates/client + crates/server rebuild, then restart (crates/client/dist is embedded at compile time)
-just test            # binding gate: fmt-check + check-no-legacy-mux + check-structure + workspace/client Rust tests, quiet by default
-just test --e2e      # browser smokes only (xtask test-browser), mutually exclusive with --all
-just test --all      # the gate plus browser smokes
-just test --verbose  # full tool logs instead of the terse default; composes with any of the above
-just tls up          # expose sapp-serve on the tailnet via `tailscale serve` (HTTPS 443)
-just tls status      # verify tailscale serve exposes HTTPS on the tailnet (exit 3 when not)
-just tls down        # stop the HTTPS proxy (`tailscale serve reset`)
+just build-client && just build
 ```
 
-> Phone HTTPS runs over Tailscale. One-time: enable MagicDNS + "Enable HTTPS" in the tailnet admin console and join the phone to the tailnet; then `just tls up` serves the phone URL.
+## Serve the phone build
 
-### Capturing raw terminal output (debugging garbled rendering)
+Create the local environment file and confirm `SAPP_PORT`:
 
-Set `SAPP_TERM_CAPTURE` to a directory before bringing the server up; every terminal attach then tees its raw server→client byte stream to `<dir>/term-<session>-<millis>.bin`. Reproduce the garble on the phone, then inspect/share the `.bin`. Unset by default (zero overhead).
-
+```bash
+cp .env.example .env
+just ship
 ```
+
+`just ship` runs the full gate, rebuilds the release client and server, configures Tailscale Serve, and checks the resulting HTTPS URL. It prints the phone URL when the checks pass. Tailscale MagicDNS and HTTPS must be enabled for the tailnet, and the phone must be joined to that tailnet.
+
+## Commands
+
+| Command | Purpose |
+| -- | -- |
+| `just up` | Builds both halves and runs the hermetic development server in the foreground. |
+| `just check` | Runs read-only formatting, architecture, Clippy, SQLx, and ast-grep checks. |
+| `just fmt` | Formats Rust, Leptos view macros, and Markdown. |
+| `just fmt-check` | Checks Rust, Leptos view macros, and Markdown formatting. |
+| `just test` | Runs the workspace and client host-test suites. |
+| `just test --e2e` | Runs the browser smokes on chromium and webkit; set `SAPP_BROWSER` for one engine. |
+| `just test --all` | Runs the binding gate and browser smokes. |
+| `just rebuild-serve` | Rebuilds both release halves and restarts the detached server. |
+| `just status` | Reports listeners, loopback enforcement, the recorded process, and multiplexer sessions. |
+| `just down` | Stops the detached server recorded in `.run/serve.pid`. |
+| `just ship` | Runs the release bring-up through the Tailscale HTTPS smoke. |
+| `just --list` | Lists the complete recipe surface. |
+
+## Configuration
+
+`.env.example` documents the runtime variables:
+
+- `SAPP_PORT` selects the loopback port. The default is `7681`.
+- `SAPP_SESSION` selects the fixed-session fallback bridge used by detached serve mode. Without it, that fallback opens the interactive picker.
+
+Tmux is the release default. Pass `--mux zellij` before or after an operational subcommand to select Zellij, for example `sapp-serve up --mux zellij`. The JSON status report exposes the selected executable check as `muxOnPath`.
+
+Set `SAPP_TERM_CAPTURE` to a directory to record raw server-to-client terminal bytes for rendering diagnostics:
+
+```bash
 SAPP_TERM_CAPTURE="$PWD/.run/captures" just ship
 ```
 
-`sapp-serve up` resolves the port from `--port`, then `$SAPP_PORT` (env or `.env`), then 7681; `SAPP_SESSION=<name>` switches multiplex (picker per connection) to mirror (one shared session).
+Each terminal bridge writes `term-<session>-<millis>.bin` in that directory. Capture is disabled when the variable is unset.
 
-The phase-1 TLS layer is `tailscale serve` (`just tls up / down / status`): it provisions a managed cert for the node's MagicDNS name and reverse-proxies HTTPS to sapp-serve, with pure arg/JSON helpers covered by `cargo test -p xtask` (ShellSpec retired).
+## Architecture
 
-## Tests
+The workspace keeps decisions separate from transports and external tools:
 
-- **Rust** (`just serve test`): pure logic (picker decisions, /proc/net/tcp parsing, loopback assert, wire adapter) plus behavior tests that run the real binary (`up`/`status`/`down` cycle, picker EOF) and the ws-stream integration test.
-- **xtask** (`just test` / `just tls test` / `just agent test`): `cargo test -p xtask` covers env/dotenv parsing, `tailscale serve` arg/JSON helpers, Codex profile migration, the Claude transcript shim helpers, TLS commands, agent commands, ship orchestration, and browser install logic. The crate lives at repo-root `xtask/`; ShellSpec is retired.
-- **Browser** (`just test --e2e`): `xtask test-browser` — idempotent npm + Playwright Chromium install (flake-guard retry, playwright >= 1.60 pinned), then `r2-app.mjs` and `r3-app.mjs` drive the REAL served Leptos page against a fixture session.
+| Crate | Responsibility |
+| -- | -- |
+| `crates/models` | Validated entities, value objects, and invariants. |
+| `crates/wire` | Serde DTOs shared across HTTP and WebSocket boundaries. |
+| `crates/backend/application` | Feature operations, pure policies, and external ports. |
+| `crates/backend/infra` | Filesystem, multiplexer, PTY, project-source, and configuration adapters. |
+| `crates/backend/server` | Axum process root, endpoint adapters, server-owned stream bridge, and operational CLI. |
+| `crates/frontend/transport` | Client-only sans-I/O connection state machine. |
+| `crates/frontend/client` | Leptos CSR phone interface using `models` and `wire` directly. |
 
-Secrets live in a gitignored `.env` (`.env.example` documents the keys); rendered configs and keys stay in gitignored `secrets/`.
+Dependencies point inward: shared crates do not depend on runtime crates, backend packages do not depend on frontend packages, and frontend packages do not depend on backend packages. Application operations live in operation-named files, and server endpoints call exactly one application operation in the form `<operation>::execute(...)`.
+
+A named terminal request calls `OpenTerminal`. The application selects a live-session attach or opens the user's login shell in the explicit working directory, a matching project directory, the user's home directory, or `/` when no home directory is available. The server owns the bounded PTY/WebSocket bridge; the frontend transport crate owns only the client connection state machine.
+
+Design specifications live in [`docs/planning/specs/`](docs/planning/specs/), and interactive diagrams live in [`docs/diagrams/`](docs/diagrams/).

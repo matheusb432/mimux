@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE tab_profile_tab SET position = position - ?1 - 1 WHERE tab_profile_id = ?2 AND position >= ?3 + ?1 + 1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "329eaf355058ef3d1cd6edebd6dfc136aa1805f5553cedcc73d3e42a92b9e95e"
+}
