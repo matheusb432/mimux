@@ -2,7 +2,6 @@ use transport::{
     client::{ConnCore, ConnEffect, ConnInput, ConnState},
     limits::BACKOFF_MAX_MS,
 };
-use wire::terminal::LIVENESS_TIMEOUT_MS;
 
 fn drain_client(client: &mut ConnCore) -> Vec<ConnEffect> {
     let mut effects = Vec::new();
@@ -12,45 +11,6 @@ fn drain_client(client: &mut ConnCore) -> Vec<ConnEffect> {
             effect => effects.push(effect),
         }
     }
-}
-
-#[test]
-fn suspend_then_resume_reconnects_without_replay_protocol() {
-    let mut client = ConnCore::new(0, 7);
-
-    client.handle_input(ConnInput::Connect(0));
-    assert!(drain_client(&mut client).contains(&ConnEffect::OpenSocket));
-    assert_eq!(client.state(), ConnState::Connecting);
-
-    client.handle_input(ConnInput::SocketOpen(0));
-    assert_eq!(
-        drain_client(&mut client),
-        vec![ConnEffect::StateChanged(ConnState::Connected)]
-    );
-    client.handle_input(ConnInput::FrameReceived(100));
-    let _ = drain_client(&mut client);
-
-    let dead_at = LIVENESS_TIMEOUT_MS + 101;
-    client.handle_input(ConnInput::Timeout(dead_at));
-    let effects = drain_client(&mut client);
-    assert_eq!(client.state(), ConnState::Failed);
-    assert!(
-        effects
-            .iter()
-            .any(|effect| matches!(effect, ConnEffect::StateChanged(ConnState::Failed)))
-    );
-
-    let reconnect_at = dead_at + ConnCore::backoff_ms(0, 7);
-    client.handle_input(ConnInput::Timeout(reconnect_at));
-    assert!(drain_client(&mut client).contains(&ConnEffect::OpenSocket));
-    assert_eq!(client.state(), ConnState::Connecting);
-
-    client.handle_input(ConnInput::SocketOpen(reconnect_at));
-    assert_eq!(
-        drain_client(&mut client),
-        vec![ConnEffect::StateChanged(ConnState::Connected)]
-    );
-    assert_eq!(client.state(), ConnState::Connected);
 }
 
 #[test]

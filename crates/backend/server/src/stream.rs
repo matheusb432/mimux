@@ -26,7 +26,7 @@ pub(crate) mod core;
 pub(crate) mod cwd;
 pub(crate) mod limits;
 
-pub const ECHO_TERM: &str = "__sapp_echo__";
+pub const ECHO_TERM: &str = "__mimux_echo__";
 
 pub(crate) const PICK_CAPTURE_LABEL: &str = "pick";
 const ECHO_CAPTURE_LABEL: &str = "echo";
@@ -47,7 +47,7 @@ pub(crate) async fn echo_attach(mut socket: WebSocket, state: &StreamState) {
     let session = match PtyProcess::spawn_raw(&spec, &state.cwd) {
         Ok(session) => session,
         Err(error) => {
-            let message = format!("sapp-serve: failed to open terminal: {error}\r\n");
+            let message = format!("mimux-serve: failed to open terminal: {error}\r\n");
             let _ = socket.send(Message::binary(message.into_bytes())).await;
             let _ = socket.send(Message::Close(None)).await;
             return;
@@ -88,7 +88,7 @@ impl OutputCapture {
                 Ok(file) => Some(file),
                 Err(error) => {
                     eprintln!(
-                        "sapp-serve: SAPP_TERM_CAPTURE: cannot create {}: {error}",
+                        "mimux-serve: MIMUX_TERM_CAPTURE: cannot create {}: {error}",
                         path.display()
                     );
                     None
@@ -111,7 +111,7 @@ fn spawn_output_reader(
     cancellation: BridgeCancellation,
     capture_label: String,
 ) -> std::thread::JoinHandle<()> {
-    let capture_directory = std::env::var("SAPP_TERM_CAPTURE").ok().map(PathBuf::from);
+    let capture_directory = std::env::var("MIMUX_TERM_CAPTURE").ok().map(PathBuf::from);
     let capture_millis = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |duration| duration.as_millis());
@@ -213,7 +213,7 @@ fn drive_outputs(
             }
             BridgeOutput::Resize { cols, rows } => session.resize(cols, rows),
             BridgeOutput::Stop(reason) => {
-                eprintln!("sapp-serve: bridge stopped: {reason:?}");
+                eprintln!("mimux-serve: bridge stopped: {reason:?}");
                 return None;
             }
         }

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE profile_project SET position = position - ?1 - 1 WHERE profile_id = ?2 AND position >= ?3 + ?1 + 1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "1e8cad732c45e2049d7a18a224771e0b2c3c84b09727a7bc4a019ff0a4f36025"
+}

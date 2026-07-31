@@ -1,8 +1,8 @@
 [package]
-name = "sapp-e2e"
+name = "mimux-e2e"
 version = "0.1.0"
 edition = "2024"
-description = "Browser end-to-end harness and smokes for sapp-serve."
+description = "Browser end-to-end harness and smokes for mimux-serve."
 publish = false
 
 [dependencies]

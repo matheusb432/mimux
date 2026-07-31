@@ -33,7 +33,7 @@ fn stub_failing_loom() -> tempfile::TempDir {
 }
 
 fn spawn_server(port: u16, cwd: &Path, loom: &str) -> Child {
-    Command::new(env!("CARGO_BIN_EXE_sapp-serve"))
+    Command::new(env!("CARGO_BIN_EXE_mimux-serve"))
         .args([
             "--port",
             &port.to_string(),
@@ -45,7 +45,7 @@ fn spawn_server(port: u16, cwd: &Path, loom: &str) -> Child {
         .env("XDG_DATA_HOME", cwd.join("xdg-data"))
         .current_dir(cwd)
         .spawn()
-        .expect("spawn sapp-serve")
+        .expect("spawn mimux-serve")
 }
 
 #[test]
@@ -68,11 +68,11 @@ fn get_projects_returns_tracked_projects_sorted_by_tab() {
         response.json::<Vec<wire::ProjectDto>>().unwrap(),
         vec![
             wire::ProjectDto {
-                tab: "loom".into(),
+                session_name: "loom".into(),
                 path: "/h/projects/loom".into(),
             },
             wire::ProjectDto {
-                tab: "zed".into(),
+                session_name: "zed".into(),
                 path: "/h/projects/zed-cfg".into(),
             },
         ]

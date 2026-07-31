@@ -1,8 +1,6 @@
-//! Command-line surface for `xtask`. Clap derives `--help` from these comments.
-
 use clap::{Parser, Subcommand};
 
-use crate::verbs::{agent::AgentArgs, tls::TlsArgs};
+use crate::verbs::tls::TlsArgs;
 
 /// Repository automation.
 #[derive(Parser)]
@@ -12,91 +10,76 @@ pub struct Cli {
     pub command: Command,
 }
 
-/// Commands forwarded by the root `justfile`.
 #[derive(Subcommand)]
 pub enum Command {
-    /// One-time dev-host setup that runs *after* the toolchain exists (deps, installs, links).
-    /// The toolchain install itself stays in `bootstrap.sh` — see that file.
-    Bootstrap,
-    /// Format Rust (pinned-nightly rustfmt), Leptos `view!` macros (leptosfmt), and
-    /// Markdown (rumdl) in place.
+    /// Build the frontend before the backend server that embeds it.
+    Build(BuildArgs),
+    /// Apply the repository formatters.
     Fmt,
-    /// Check every formatter without modifying files; non-zero on drift.
+    /// Check formatting without modifying files.
     FmtCheck,
-    /// Run clippy across the workspace with warnings denied.
+    /// Run Clippy across the workspace with warnings denied.
     Lint,
     /// Apply clippy fixes, then format.
     Fix(FixArgs),
-    /// Read-only aggregate static gate: formatter checks, clippy `-D warnings`,
-    /// check-structure, the `SQLx` cache check, and `ast-grep scan` when
-    /// `sgconfig.yml` is present. Runs no tests.
+    /// Run the complete read-only static gate.
     Check,
-    /// Enforce the shallow models/application layout and reject framework or I/O
-    /// dependencies in those layers.
+    /// Enforce workspace crate placement and dependency direction.
     CheckStructure,
-    /// Refresh or verify the committed `SQLx` checked-query cache against an
-    /// ephemeral migrated `SQLite` database.
+    /// Refresh or check the committed `SQLx` query cache.
     Prepare {
         /// Verify cache drift without rewriting committed metadata.
         #[arg(long)]
         check: bool,
     },
-    /// Browser smoke tests: idempotent browser install (flake-guard retry), then the
-    /// `sapp-e2e` specs on chromium and webkit. Set `SAPP_BROWSER` to run one engine.
-    /// The real browser run is the certification boundary -- run `just test --e2e`
-    /// manually to certify.
+    /// Run browser smoke tests on chromium and webkit.
     TestBrowser(TestBrowserArgs),
-    /// Tailnet HTTPS management via `tailscale serve`: up, down, status.
+    /// Manage tailnet HTTPS with Tailscale Serve.
     Tls(TlsArgs),
-    /// Agent-stack management: codex-profile.
-    Agent(AgentArgs),
-    /// The test matrix through the captured gate (summary table + `RESULT` line,
-    /// full output in the log): host tests by default, `--e2e` for browser smokes
-    /// only, `--all` for both, `--verbose` to stream live.
+    /// Run host tests, browser tests, or both.
     Test(TestArgs),
-    /// Ship locally: `check` + `test --all` preflight, release rebuild of both
-    /// halves, `tailscale serve` HTTPS proxy, tailnet-URL smoke.
+    /// Run the release gate, rebuild, and verify the tailnet URL.
     Ship(ShipArgs),
-    /// Dev run: debug trunk build of the client, then `sapp-serve --hermetic`
-    /// in the foreground (scratch state under .run/dev-state, null
-    /// zellij/loom adapters). Ctrl-C stops it.
+    /// Build and run the hermetic development server.
     Up(UpArgs),
-    /// Regenerate the embedded terminal webfont CSS (`crates/frontend/client/maple-mono.css`):
-    /// subset Maple Mono Regular (400) + Medium (500) to the console codepoint ranges,
-    /// woff2-encode, and base64-embed. Needs `uv` (fetches fonttools on demand) and the Maple
-    /// Mono TTFs under ~/.local/share/fonts/dotfiles. Forwarded by `just update`.
+    /// Regenerate the embedded Maple Mono stylesheet.
     UpdateFonts,
-    /// Compile the client's Tailwind input stylesheet to `styles/generated.css`,
-    /// provisioning the pinned standalone Tailwind v4 CLI on first use. Run by the
-    /// Trunk `pre_build` hook (replaces the retired stylance CLI).
+    /// Compile the client stylesheet with the pinned Tailwind CLI.
     Tailwind,
+    /// Rasterize the hand-authored PWA SVG icon into its committed PNG derivatives.
+    Icons,
 }
 
-/// Flags for `test`.
+#[derive(clap::Args)]
+pub struct BuildArgs {
+    /// Build both halves with release optimizations.
+    #[arg(long)]
+    pub release: bool,
+}
+
 #[derive(clap::Args)]
 #[allow(
     clippy::struct_excessive_bools,
     reason = "one field per command-line switch; clap owns the shape"
 )]
 pub struct TestArgs {
-    /// Browser e2e smokes only. Conflicts with `--all`.
+    /// Run browser smoke tests only.
     #[arg(long, conflicts_with = "all")]
     pub e2e: bool,
-    /// Host tests plus browser e2e smokes. Conflicts with `--e2e`.
+    /// Run host and browser tests.
     #[arg(long, conflicts_with = "e2e")]
     pub all: bool,
-    /// Keep a screenshot for every browser spec under
-    /// `.artifacts/e2e/success`, and print each engine directory that contains
-    /// screenshots. Failing specs leave screenshots under
-    /// `.artifacts/e2e/fail` either way. Affects the e2e scope only.
+    /// Keep screenshots for passing browser specs.
     #[arg(long)]
     pub evidences: bool,
-    /// Stream full test output live; the log still captures it.
+    /// Stream test output while retaining logs.
     #[arg(long)]
     pub verbose: bool,
+    /// Emit one JSON test report to stdout.
+    #[arg(long)]
+    pub json: bool,
 }
 
-/// Flags for `test-browser`.
 #[derive(clap::Args)]
 pub struct TestBrowserArgs {
     /// Keep a screenshot for every spec, passing or failing.
@@ -104,7 +87,6 @@ pub struct TestBrowserArgs {
     pub evidences: bool,
 }
 
-/// Flags for `fix`.
 #[derive(clap::Args)]
 pub struct FixArgs {
     /// Extra arguments for `cargo clippy --fix`.
@@ -112,19 +94,16 @@ pub struct FixArgs {
     pub args_extra: Vec<String>,
 }
 
-/// Flags for `ship`.
 #[derive(clap::Args)]
 pub struct ShipArgs {
-    /// Skip only the test preflight; release build, tls bring-up, and the
-    /// HTTPS smoke still run.
+    /// Skip the check and test preflight.
     #[arg(short = 'f', long)]
     pub force: bool,
 }
 
-/// Flags for `up`.
 #[derive(clap::Args)]
 pub struct UpArgs {
-    /// Build and run both halves in release mode (still hermetic, still foreground).
+    /// Build and run both halves in release mode.
     #[arg(short = 'r', long)]
     pub release: bool,
 }

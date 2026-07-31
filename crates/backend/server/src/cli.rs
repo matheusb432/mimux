@@ -12,7 +12,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 /// # Examples
 ///
 /// ```
-/// use sapp_serve::cli::MultiplexerKind;
+/// use mimux_serve::cli::MultiplexerKind;
 ///
 /// assert_eq!(MultiplexerKind::Tmux.as_str(), "tmux");
 /// assert_eq!(MultiplexerKind::Zellij.as_str(), "zellij");
@@ -37,8 +37,8 @@ impl MultiplexerKind {
 /// Parses serve flags or an operational subcommand.
 #[derive(Parser, Debug)]
 #[command(
-    name = "sapp-serve",
-    about = "Loopback HTTP and terminal WebSocket server for mimux"
+    name = "mimux-serve",
+    about = "Loopback HTTP and terminal WebSocket server for Mimux"
 )]
 pub struct Cli {
     #[command(subcommand)]
@@ -50,7 +50,7 @@ pub struct Cli {
 /// Configures serve mode.
 #[derive(Args, Debug)]
 pub struct ServeArgs {
-    /// Port. Defaults to `SAPP_PORT`, then 7681.
+    /// Port. Defaults to `MIMUX_PORT`, then 7681.
     #[arg(long)]
     pub port: Option<u16>,
     /// Interface to bind. Only loopback addresses are accepted.
@@ -90,10 +90,10 @@ pub enum Cmd {
 /// Flags for `up`.
 #[derive(Args, Debug)]
 pub struct UpArgs {
-    /// Port. Defaults to `SAPP_PORT` from the environment or `.env`, then 7681.
+    /// Port. Defaults to `MIMUX_PORT` from the environment or `.env`, then 7681.
     #[arg(long)]
     pub port: Option<u16>,
-    /// Fixed fallback multiplexer session. Defaults to `SAPP_SESSION` when set.
+    /// Fixed fallback multiplexer session. Defaults to `MIMUX_SESSION` when set.
     #[arg(long)]
     pub attach: Option<String>,
 }
@@ -114,7 +114,7 @@ mod tests {
 
     #[test]
     fn bare_invocation_is_serve() {
-        let c = Cli::try_parse_from(["sapp-serve", "--interface", "127.0.0.1", "--port", "7777"])
+        let c = Cli::try_parse_from(["mimux-serve", "--interface", "127.0.0.1", "--port", "7777"])
             .unwrap();
         assert!(c.cmd.is_none());
         assert_eq!(c.serve.port, Some(7777));
@@ -122,7 +122,7 @@ mod tests {
 
     #[test]
     fn up_parses_with_port() {
-        let c = Cli::try_parse_from(["sapp-serve", "up", "--port", "7777"]).unwrap();
+        let c = Cli::try_parse_from(["mimux-serve", "up", "--port", "7777"]).unwrap();
         match c.cmd {
             Some(Cmd::Up(a)) => assert_eq!(a.port, Some(7777)),
             other => panic!("expected Up, got {other:?}"),
@@ -130,26 +130,31 @@ mod tests {
     }
 
     #[test]
+    fn up_parses_with_the_mimux_executable_name() {
+        assert!(Cli::try_parse_from(["mimux-serve", "up", "--port", "7777"]).is_ok());
+    }
+
+    #[test]
     fn status_takes_json_flag() {
-        let c = Cli::try_parse_from(["sapp-serve", "status", "--json"]).unwrap();
+        let c = Cli::try_parse_from(["mimux-serve", "status", "--json"]).unwrap();
         assert!(matches!(c.cmd, Some(Cmd::Status { json: true })));
     }
 
     #[test]
     fn down_and_pick_parse() {
         assert!(matches!(
-            Cli::try_parse_from(["sapp-serve", "down"]).unwrap().cmd,
+            Cli::try_parse_from(["mimux-serve", "down"]).unwrap().cmd,
             Some(Cmd::Down)
         ));
         assert!(matches!(
-            Cli::try_parse_from(["sapp-serve", "pick"]).unwrap().cmd,
+            Cli::try_parse_from(["mimux-serve", "pick"]).unwrap().cmd,
             Some(Cmd::Pick(PickArgs { attach: None }))
         ));
     }
 
     #[test]
     fn pick_accepts_one_fixed_session() {
-        let cli = Cli::try_parse_from(["sapp-serve", "--mux", "tmux", "pick", "--attach", "work"])
+        let cli = Cli::try_parse_from(["mimux-serve", "--mux", "tmux", "pick", "--attach", "work"])
             .unwrap();
 
         assert!(matches!(
@@ -160,30 +165,31 @@ mod tests {
 
     #[test]
     fn loom_defaults_and_overrides() {
-        let def = Cli::try_parse_from(["sapp-serve"]).unwrap();
+        let def = Cli::try_parse_from(["mimux-serve"]).unwrap();
         assert_eq!(def.serve.loom, None);
-        let ovr = Cli::try_parse_from(["sapp-serve", "--loom", "/usr/bin/loom"]).unwrap();
+        let ovr = Cli::try_parse_from(["mimux-serve", "--loom", "/usr/bin/loom"]).unwrap();
         assert_eq!(ovr.serve.loom, Some("/usr/bin/loom".into()));
     }
 
     #[test]
     fn mux_accepts_supported_drivers_and_rejects_unknown_values() {
-        let tmux = Cli::try_parse_from(["sapp-serve", "--mux", "tmux"]).unwrap();
+        let tmux = Cli::try_parse_from(["mimux-serve", "--mux", "tmux"]).unwrap();
         assert_eq!(tmux.serve.mux, Some(MultiplexerKind::Tmux));
 
-        let zellij = Cli::try_parse_from(["sapp-serve", "--mux", "zellij"]).unwrap();
+        let zellij = Cli::try_parse_from(["mimux-serve", "--mux", "zellij"]).unwrap();
         assert_eq!(zellij.serve.mux, Some(MultiplexerKind::Zellij));
 
-        let operational = Cli::try_parse_from(["sapp-serve", "status", "--mux", "zellij"]).unwrap();
+        let operational =
+            Cli::try_parse_from(["mimux-serve", "status", "--mux", "zellij"]).unwrap();
         assert_eq!(operational.serve.mux, Some(MultiplexerKind::Zellij));
 
-        assert!(Cli::try_parse_from(["sapp-serve", "--mux", "screen"]).is_err());
-        assert!(Cli::try_parse_from(["sapp-serve", "--zellij", "/bin/true"]).is_err());
+        assert!(Cli::try_parse_from(["mimux-serve", "--mux", "screen"]).is_err());
+        assert!(Cli::try_parse_from(["mimux-serve", "--zellij", "/bin/true"]).is_err());
     }
 
     #[test]
     fn hermetic_parses() {
-        let c = Cli::try_parse_from(["sapp-serve", "--hermetic"]).unwrap();
+        let c = Cli::try_parse_from(["mimux-serve", "--hermetic"]).unwrap();
         assert!(c.serve.hermetic);
     }
 
@@ -194,7 +200,7 @@ mod tests {
             ["--loom", "/bin/true"],
             ["--attach", "somesession"],
         ] {
-            let args = ["sapp-serve", "--hermetic", extra[0], extra[1]];
+            let args = ["mimux-serve", "--hermetic", extra[0], extra[1]];
             assert!(
                 Cli::try_parse_from(args).is_err(),
                 "{extra:?} must conflict"

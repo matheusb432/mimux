@@ -4,17 +4,17 @@
 use std::time::Duration;
 
 use anyhow::Result;
-use playwright_rs::expect;
-use sapp_e2e::{
+use mimux_e2e::{
     app::{self, ServerOptions},
     handles, poll, ws,
 };
+use playwright_rs::expect;
 use serde::Deserialize;
 
 use crate::support::{Spec, assert_terminal_focused, filter_has_text, focus_terminal};
 
 /// Storage key holding the user's configured keybar shortcuts.
-const SHORTCUT_STORAGE_KEY: &str = "sapp.terminal.shortcuts";
+const SHORTCUT_STORAGE_KEY: &str = "mimux.terminal.shortcuts";
 /// Hides Esc and pins the order, so the bar renders a known key set.
 const SHORTCUTS_WITHOUT_ESC: &str = "!esc,tab,ctrl,alt,interrupt,left,up,down,right,home,end";
 /// The simulated iOS soft-keyboard height.
@@ -30,7 +30,8 @@ struct ClosedLayout {
     keybar_visible: bool,
     tabbar_visible: bool,
     tabs_visible: bool,
-    tabs_below_host: bool,
+    tabs_below_appbar: bool,
+    tabs_above_host: bool,
 }
 
 /// Where the keybar and terminal tabs sit once the keyboard is open.
@@ -71,7 +72,8 @@ async fn keybar_bytes_reach_the_echo_pty_and_dock_above_the_keyboard() -> Result
             ))
             .await?;
 
-        page.goto(&server.url("/?term=__sapp_echo__"), None).await?;
+        page.goto(&server.url("/?term=__mimux_echo__"), None)
+            .await?;
 
         expect(page.locator(handles::TERM_HOST))
             .to_be_visible()
@@ -209,8 +211,8 @@ async fn assert_configured_keys_rendered(page: &playwright_rs::protocol::Page) -
 async fn assert_closed_chrome(page: &playwright_rs::protocol::Page) -> Result<()> {
     // Closed chrome: a live TUI navigates through the top appbar, so the
     // bottom tabbar and the accessory keybar stay hidden until a soft
-    // keyboard appears. The terminal quick-switch tabs stay visible and
-    // dock below the TUI viewport.
+    // keyboard appears. The terminal quick-switch tabs stay visible between
+    // the appbar and TUI viewport.
     let closed: ClosedLayout = page
         .evaluate(
             r"() => {
@@ -222,6 +224,7 @@ async fn assert_closed_chrome(page: &playwright_rs::protocol::Page) -> Result<()
                 if (!appbar || !host || !keybar || !tabs) return null;
                 const keybarBox = keybar.getBoundingClientRect();
                 const tabbarBox = tabbar?.getBoundingClientRect();
+                const appbarBox = appbar.getBoundingClientRect();
                 const hostBox = host.getBoundingClientRect();
                 const tabsBox = tabs.getBoundingClientRect();
                 return {
@@ -233,7 +236,8 @@ async fn assert_closed_chrome(page: &playwright_rs::protocol::Page) -> Result<()
                     tabbarVisible: Boolean(
                         tabbarBox && tabbarBox.width > 0 && tabbarBox.height > 0),
                     tabsVisible: tabsBox.width > 0 && tabsBox.height > 0,
-                    tabsBelowHost: tabsBox.top >= hostBox.bottom - 0.5,
+                    tabsBelowAppbar: tabsBox.top >= appbarBox.bottom - 0.5,
+                    tabsAboveHost: tabsBox.bottom <= hostBox.top + 0.5,
                 };
             }",
             None::<&()>,
@@ -243,7 +247,8 @@ async fn assert_closed_chrome(page: &playwright_rs::protocol::Page) -> Result<()
     assert!(!closed.tabbar_visible, "{closed:?}");
     assert!(!closed.keybar_visible, "{closed:?}");
     assert!(closed.tabs_visible, "{closed:?}");
-    assert!(closed.tabs_below_host, "{closed:?}");
+    assert!(closed.tabs_below_appbar, "{closed:?}");
+    assert!(closed.tabs_above_host, "{closed:?}");
     Ok(())
 }
 

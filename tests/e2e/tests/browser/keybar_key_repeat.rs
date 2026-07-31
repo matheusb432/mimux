@@ -7,13 +7,13 @@
 use std::time::Duration;
 
 use anyhow::{Result, bail};
+use mimux_e2e::{
+    app::{self, ServerOptions},
+    handles, poll, ws,
+};
 use playwright_rs::{
     expect,
     protocol::{Locator, Page},
-};
-use sapp_e2e::{
-    app::{self, ServerOptions},
-    handles, poll, ws,
 };
 
 /// Comfortably longer than the 400 ms repeat delay, so a tap that stays inside
@@ -42,7 +42,8 @@ async fn held_arrow_and_backspace_keys_auto_repeat_and_stop_on_release() -> Resu
         let page = &spec.session.page;
         let sent = ws::capture(page).await?.sent;
 
-        page.goto(&server.url("/?term=__sapp_echo__"), None).await?;
+        page.goto(&server.url("/?term=__mimux_echo__"), None)
+            .await?;
         expect(page.locator(handles::TERM_HOST))
             .to_be_visible()
             .await?;

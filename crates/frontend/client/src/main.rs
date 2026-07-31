@@ -1,17 +1,9 @@
-//! Mounts the Leptos CSR application served by `sapp-serve`.
+//! Mounts the Leptos CSR application served by `mimux-serve`.
 
 mod app;
-mod conn;
-mod files;
-mod input;
-mod settings;
+mod entities;
+mod pages;
 mod shared;
-mod tab_profiles;
-mod terminal;
-mod terminal_settings;
-mod theme;
-mod toasts;
-mod transport;
 
 use app::App;
 

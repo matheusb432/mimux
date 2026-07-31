@@ -17,7 +17,7 @@ mod common {
     pub fn spawn_server(port: u16, cwd: &Path, zellij_source: &str, loom: &str) -> Child {
         use std::os::unix::fs::symlink;
 
-        let executable_dir = cwd.join(format!("sapp-test-bin-{port}"));
+        let executable_dir = cwd.join(format!("mimux-test-bin-{port}"));
         std::fs::create_dir(&executable_dir).expect("create fixture executable directory");
         symlink(zellij_source, executable_dir.join("zellij")).expect("link zellij fixture");
         let path = std::iter::once(executable_dir)
@@ -26,7 +26,7 @@ mod common {
             ))
             .collect::<Vec<_>>();
 
-        Command::new(env!("CARGO_BIN_EXE_sapp-serve"))
+        Command::new(env!("CARGO_BIN_EXE_mimux-serve"))
             .args([
                 "--port",
                 &port.to_string(),
@@ -44,7 +44,7 @@ mod common {
             .env("XDG_DATA_HOME", cwd.join("xdg-data"))
             .current_dir(cwd)
             .spawn()
-            .expect("spawn sapp-serve")
+            .expect("spawn mimux-serve")
     }
 
     pub fn stub_zellij_empty() -> &'static str {
@@ -100,7 +100,7 @@ mod common {
                 &std::env::var_os("PATH").unwrap_or_default(),
             ))
             .collect::<Vec<_>>();
-        let mut command = Command::new(env!("CARGO_BIN_EXE_sapp-serve"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_mimux-serve"));
         command.args([
             "--port",
             &port.to_string(),
@@ -122,7 +122,7 @@ mod common {
             .env("XDG_DATA_HOME", cwd.join("xdg-data"))
             .current_dir(cwd)
             .spawn()
-            .expect("spawn sapp-serve")
+            .expect("spawn mimux-serve")
     }
 
     pub fn strict_tmux() -> tempfile::TempDir {
@@ -303,7 +303,7 @@ async fn echo_term_bridges_without_resolving_or_touching_zellij() {
     let url = format!(
         "ws://127.0.0.1:{}/ws?term={}",
         server.port(),
-        sapp_serve::ECHO_TERM
+        mimux_serve::ECHO_TERM
     );
     let (mut ws, _) = tokio_tungstenite::connect_async(&url)
         .await
@@ -364,7 +364,7 @@ async fn echo_term_teardown_kills_and_reaps_child() {
     let url = format!(
         "ws://127.0.0.1:{}/ws?term={}",
         server.port(),
-        sapp_serve::ECHO_TERM
+        mimux_serve::ECHO_TERM
     );
     let (mut ws, _) = tokio_tungstenite::connect_async(&url)
         .await
@@ -436,7 +436,7 @@ async fn echo_term_teardown_survives_nondraining_client() {
     let url = format!(
         "ws://127.0.0.1:{}/ws?term={}",
         server.port(),
-        sapp_serve::ECHO_TERM
+        mimux_serve::ECHO_TERM
     );
     let (mut ws, _) = tokio_tungstenite::connect_async(&url)
         .await
@@ -537,7 +537,7 @@ async fn echo_accepts_input_larger_than_read_buffer() {
     let url = format!(
         "ws://127.0.0.1:{}/ws?term={}",
         server.port(),
-        sapp_serve::ECHO_TERM
+        mimux_serve::ECHO_TERM
     );
     let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
     assert!(matches!(ws.next().await, Some(Ok(Message::Text(_)))));
@@ -589,7 +589,7 @@ async fn oversized_message_closes_socket_and_reaps_echo_child() {
     let url = format!(
         "ws://127.0.0.1:{}/ws?term={}",
         server.port(),
-        sapp_serve::ECHO_TERM
+        mimux_serve::ECHO_TERM
     );
     let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
     assert!(matches!(ws.next().await, Some(Ok(Message::Text(_)))));
@@ -656,7 +656,7 @@ async fn concurrent_echo_rounds_return_children_to_baseline() {
 
 /// Runs a bounded echo-terminal round trip and returns diagnostics to the saturation test.
 async fn echo_roundtrip(port: u16, bound: Duration) -> Result<(), String> {
-    let url = format!("ws://127.0.0.1:{port}/ws?term={}", sapp_serve::ECHO_TERM);
+    let url = format!("ws://127.0.0.1:{port}/ws?term={}", mimux_serve::ECHO_TERM);
     let (mut ws, _) = tokio::time::timeout(bound, tokio_tungstenite::connect_async(&url))
         .await
         .map_err(|_| "connect timed out".to_string())?
@@ -787,7 +787,7 @@ async fn term_invalid_cwd_closes_with_reason() {
         )
     });
 
-    for term in [sapp_serve::ECHO_TERM, "ok"] {
+    for term in [mimux_serve::ECHO_TERM, "ok"] {
         let url = format!(
             "ws://127.0.0.1:{}/ws?term={term}&cwd=/no/such/dir/xyz",
             server.port()

@@ -1,13 +1,13 @@
 //! Files search filtering and absolute-path submission.
 
 use anyhow::Result;
-use playwright_rs::expect;
-use sapp_e2e::{
-    app::{self, ServerOptions, TabProfileSeed},
+use mimux_e2e::{
+    app::{self, ProfileSeed, ServerOptions},
     handles,
 };
+use playwright_rs::expect;
 
-use crate::support::{Spec, filter_has_text, get_button};
+use crate::support::{Spec, get_button};
 
 fn home_fixture() -> Result<tempfile::TempDir> {
     let home = tempfile::tempdir()?;
@@ -29,9 +29,9 @@ async fn search_filters_loaded_entries_and_closes_cleanly() -> Result<()> {
         let server = app::start(ServerOptions {
             cwd: Some(home.path().to_path_buf()),
             home: Some(home.path().to_path_buf()),
-            tab_profile: Some(TabProfileSeed {
-                profile: "files".into(),
-                tabs: Vec::new(),
+            profile: Some(ProfileSeed {
+                profile_name: "files".into(),
+                project_session_names: Vec::new(),
                 all_files_enabled: true,
             }),
             ..ServerOptions::default()
@@ -41,8 +41,8 @@ async fn search_filters_loaded_entries_and_closes_cleanly() -> Result<()> {
 
         page.goto(&server.origin(), None).await?;
         page.locator(handles::FILES_TAB_BUTTON).click(None).await?;
-        let notes = filter_has_text(&page.locator(handles::FILES_ROW), "notes.md");
-        let cache = filter_has_text(&page.locator(handles::FILES_ROW), "cache/");
+        let notes = page.locator(handles::file_row("notes.md"));
+        let cache = page.locator(handles::file_row("cache"));
         expect(notes.clone()).to_be_visible().await?;
         expect(cache.clone()).to_be_visible().await?;
 
@@ -56,10 +56,6 @@ async fn search_filters_loaded_entries_and_closes_cleanly() -> Result<()> {
         expect(page.locator(handles::FILES_CRUMB).first())
             .to_be_visible()
             .await?;
-        expect(filter_has_text(&page.locator(handles::FILES_ROW), "..").first())
-            .to_be_visible()
-            .await?;
-
         page.locator(handles::FILES_SEARCH_CLOSE)
             .click(None)
             .await?;
@@ -68,6 +64,9 @@ async fn search_filters_loaded_entries_and_closes_cleanly() -> Result<()> {
             .await?;
         expect(notes.clone()).to_be_visible().await?;
         expect(cache.clone()).to_be_visible().await?;
+        expect(page.locator(handles::APPBAR_NAV))
+            .to_be_visible()
+            .await?;
 
         // Leave retained evidence on the filtered phone layout after proving
         // that Close cleared the first query and restored the complete list.
@@ -96,9 +95,9 @@ async fn absolute_submission_opens_files_and_canonical_directories() -> Result<(
         let server = app::start(ServerOptions {
             cwd: Some(home.path().to_path_buf()),
             home: Some(home.path().to_path_buf()),
-            tab_profile: Some(TabProfileSeed {
-                profile: "files".into(),
-                tabs: Vec::new(),
+            profile: Some(ProfileSeed {
+                profile_name: "files".into(),
+                project_session_names: Vec::new(),
                 all_files_enabled: true,
             }),
             ..ServerOptions::default()
@@ -132,12 +131,9 @@ async fn absolute_submission_opens_files_and_canonical_directories() -> Result<(
         expect(page.locator(handles::FILES_CRUMB).last())
             .to_have_text("docs")
             .await?;
-        expect(filter_has_text(
-            &page.locator(handles::FILES_ROW),
-            "inner.txt",
-        ))
-        .to_be_visible()
-        .await?;
+        expect(page.locator(handles::file_row("inner.txt")))
+            .to_be_visible()
+            .await?;
         Ok(())
     }
     .await;

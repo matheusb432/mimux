@@ -7,11 +7,11 @@
 use std::time::Duration;
 
 use anyhow::Result;
-use playwright_rs::{expect, protocol::Page};
-use sapp_e2e::{
+use mimux_e2e::{
     app::{self, ServerOptions},
     console, handles, poll, ws,
 };
+use playwright_rs::{expect, protocol::Page};
 
 use crate::support::{Spec, assert_terminal_focused, expect_attached, focus_terminal};
 
@@ -63,7 +63,8 @@ async fn sticky_ctrl_and_alt_arm_apply_and_rearm_across_repeated_taps() -> Resul
         let errors = console::capture_errors(page).await?;
         let traffic = ws::capture(page).await?;
 
-        page.goto(&server.url("/?term=__sapp_echo__"), None).await?;
+        page.goto(&server.url("/?term=__mimux_echo__"), None)
+            .await?;
         open_keyboard_and_focus(page, &traffic).await?;
 
         let ctrl = page.locator(handles::keybar_key("Ctrl"));
@@ -109,7 +110,8 @@ async fn sticky_modifiers_survive_ime_keystrokes() -> Result<()> {
         let errors = console::capture_errors(page).await?;
         let traffic = ws::capture(page).await?;
 
-        page.goto(&server.url("/?term=__sapp_echo__"), None).await?;
+        page.goto(&server.url("/?term=__mimux_echo__"), None)
+            .await?;
         open_keyboard_and_focus(page, &traffic).await?;
 
         let ctrl = page.locator(handles::keybar_key("Ctrl"));

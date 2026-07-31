@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "\n        SELECT profile.name AS \"active_profile?\"\n        FROM profile_state\n        LEFT JOIN profile\n          ON profile.profile_id = profile_state.active_profile_id\n        WHERE profile_state.profile_state_id = 1\n        ",
+  "describe": {
+    "columns": [
+      {
+        "name": "active_profile?",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "profile",
+            "name": "name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "5f7a73f5887af7689e037d65453c96648c5d23818690a4591346ce3b4302ffca"
+}

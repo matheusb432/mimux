@@ -1,57 +1,94 @@
-# Agent Instructions
+# Mimux
 
-`mimux` is a Linux-first phone terminal and file viewer. The workspace contains a Rust server, a Leptos CSR client, shared application layers, and repository automation in `xtask`.
+Mimux is a Linux phone terminal and file viewer. The workspace contains a Rust server, a Leptos CSR client, shared domain crates, and Rust automation.
 
-## Architecture
+## Ownership
 
 | Path | Responsibility |
 | -- | -- |
-| `crates/wire` | Serde request and response types shared across the HTTP boundary. |
-| `crates/models` | Entities, value objects, and invariants. |
-| `crates/backend/application` | Feature operations, pure policies, and external ports. |
-| `crates/backend/infra` | Filesystem, multiplexer, PTY, project-source, and configuration adapters. |
-| `crates/frontend/transport` | Sans-I/O client connection state machine. |
-| `crates/backend/server` | The `sapp-serve` process root, Axum adapters, WebSocket dispatch, stream pumps, and operational subcommands. |
-| `crates/frontend/client` | The Leptos phone UI. |
-| `xtask` | Build, test, TLS, browser, agent, and release automation. |
-| `tests/e2e` | The `playwright-rs` browser harness and the browser smokes. |
+| `crates/models` | Validated entities, value objects, and invariants |
+| `crates/wire` | Serde DTOs for HTTP and WebSocket boundaries |
+| `crates/backend/application` | Feature operations, pure policies, and external ports |
+| `crates/backend/infra` | Filesystem, multiplexer, PTY, project-source, and configuration adapters |
+| `crates/backend/server` | Axum adapters, WebSocket dispatch, stream pumps, operational commands, and process startup |
+| `crates/frontend/transport` | Sans-I/O connection state machine |
+| `crates/frontend/client` | Leptos phone UI |
+| `xtask` | Build, test, TLS, browser, and release automation |
+| `tests/e2e` | `playwright-rs` browser tests |
 
-Dependencies point inward. `models` owns validated entities, value objects, and invariants; `wire` owns the Serde DTOs shared across HTTP and WebSocket boundaries. Backend packages do not depend on frontend packages, frontend packages do not depend on backend packages, `infra` does not depend on `wire`, and `server` does not depend on `transport`.
+## Architecture
 
-Each application operation lives in one operation-named file under `crates/backend/application/src/<feature>/` and exposes one public `execute` function. Server endpoints call exactly one application operation in the form `<operation>::execute(...)`. Private support modules such as `persistence.rs` remain private and do not expose operations.
+Dependencies point toward domain and application policy:
 
-Keep `crates/backend/server` thin. HTTP endpoints translate Axum requests and responses; feature decisions belong in `crates/backend/application`; external I/O belongs in `crates/backend/infra`; long-lived byte and event pumps belong in `crates/backend/server/src/stream`.
+- `models` has no transport, framework, or adapter concerns.
+- `wire` owns boundary serialization, not domain behavior.
+- Backend crates do not depend on frontend crates; frontend crates do not depend on backend crates.
+- `infra` does not depend on `wire`; `server` does not depend on `transport`.
 
-Named terminal opens go through `OpenTerminal`. An existing live session is reattached without `--create`; otherwise the application opens the user's login shell in the explicit working directory, a matching project directory, the user's home directory, or `/` when no home directory is available. `TerminalClient` keeps `crates/backend/application` and `crates/models` multiplexer-agnostic. `xtask check-structure` enforces this boundary.
+Each application operation lives in `crates/backend/application/src/<feature>/<operation>.rs` and exposes one public `execute` function. A server endpoint translates boundary types and calls exactly one operation as `<operation>::execute(...)`. Support modules remain private.
+
+`server` is an adapter and process root. Feature decisions belong in `application`, external I/O belongs in `infra`, and long-lived byte or event pumps belong in `server/src/stream`.
+
+Named terminal opens go through `OpenTerminal`. A live session is reattached without `--create`. A new session opens the login shell in the first available location: the explicit working directory, a matching project directory, the user's home directory, or `/`. `TerminalClient` keeps application and model code independent of the multiplexer.
+
+`xtask check-structure` enforces these boundaries.
 
 ## Client
 
-- Use Leptos 0.8 CSR patterns from `.agents/skills/leptos/`.
-- Style components with literal Tailwind v4 utilities in `view!`. Theme variables, safe-area layout, and keyframes belong in `crates/frontend/client/styles/tailwind.css`.
-- Tailwind scans literal strings in Rust source. Do not construct utility names at runtime.
-- Keep browser APIs in component shells and pure logic in host-testable modules.
-- `sapp-serve` embeds `crates/frontend/client/dist` at compile time. After a client change, run `just build-client && just build`; rebuilding one half leaves the served application stale.
+The client dependency direction is `app -> pages -> entities -> shared`:
 
-## Automation and verification
+- `app` composes providers, routing, persistent navigation, global styles, and application-lifetime listeners.
+- `pages` owns route screens, page state, and page-specific browser adapters.
+- `entities` owns reusable product state and operations.
+- `shared` contains domain-free UI and browser infrastructure.
 
-- Put automation logic in `xtask`. Keep `just` recipes as thin forwarders.
-- Use `just check` plus `just test` for the binding gate. `check` owns every read-only static check (formatter checks, clippy, check-structure, the SQLx cache check, ast-grep rules); `test` runs only tests, through the captured gate (summary table, `RESULT` line, full log under `target/xtask/logs/`). Raw `cargo test` omits the static checks and the client host tests.
-- Use `just test --e2e` for browser smokes only and `just test --all` for the full test matrix.
-- Browser smokes live in `tests/e2e` and run through `cargo test`, which discovers them; a new spec needs a module line in `tests/e2e/tests/browser.rs` and nothing else.
-- Add `--evidences` to keep a screenshot for every spec under `.artifacts/e2e/success/<engine>/`. The run prints each engine directory that contains screenshots once. Failing specs write to `.artifacts/e2e/fail/<engine>/` with or without the flag.
-- Use `just up` for the hermetic development loop. It builds both halves, stores configuration under `.run/dev-state/`, and uses null multiplexer and project adapters.
-- Linux is the supported platform.
+Add no `features` or `widgets` layer until concrete ownership or reuse requires it.
+
+Modules with children use sibling facades: `foo.rs` declares and exposes selected items from `foo/`. Do not add `mod.rs`, import another slice's children, import between sibling slices, or depend upward. Routable components use the name `XView` and live in `x_view.rs` at the page-slice root. Facades contain only module declarations and selected imports or re-exports.
+
+`app::router::AppRoute` owns route paths. Pages receive navigation callbacks instead of importing `app` or sibling pages. Normalize `/?term=<name>` to `/terminal?term=<name>` before router startup.
+
+Use literal Tailwind v4 utilities in `view!`; generated class names are not scanned. Global styles and the application icon live under `src/app/`, xterm assets under `src/pages/terminal/assets/`, and Trunk-managed PWA files under `pwa/`.
+
+Keep browser APIs in component shells and pure decisions in host-testable modules. `mimux-serve` embeds `crates/frontend/client/dist`, serves its index for extensionless HTML navigation, and returns 404 for missing static assets.
+
+## Automation
+
+Implement automation in `xtask`; keep `just` recipes as thin forwarders. Run the binding gate after changes:
+
+```sh
+just fmt
+just check
+just test
+```
+
+`just check` owns static analysis. `just test` runs the binding suite through `xtk_test`, including client host tests. Raw `cargo test` is not the repository gate.
+
+Use `just build-client --release` for a client-only artifact. For client routing, lifecycle, DOM, PWA, or served-client changes, build the embedding server before the browser gate:
+
+```sh
+just build --release
+just test --e2e
+```
+
+Run `just test --all` for the full matrix. Add `--evidences` to retain successful browser screenshots; failures always retain evidence.
+
+Discover the current repository and module recipes from their help:
+
+```sh
+just --list
+just --list frontend
+just --list backend
+```
+
+Use `just up` for the hermetic development loop. It stores configuration under `.run/dev-state/` and uses null multiplexer and project adapters.
 
 ## Repository skills
 
 - Read `.agents/skills/thin-server/` before changing, reviewing, or debugging `crates/backend/server`.
-- Read `.agents/skills/leptos/` before changing Leptos client code.
-- Use `.agents/skills/verify/` when a server or application change needs a runtime drive.
+- Read `.agents/skills/leptos-client/` before changing the Leptos client.
+- Use `.agents/skills/verify/` for runtime verification of server or application changes.
 
 ## Planning
 
-Write a focused spec or plan before significant product, architecture, or workflow changes. Store specs in `docs/planning/specs/` and plans in `docs/planning/plans/`.
-
-## Claude Code skill bridge
-
-Portable skills live in `.agents/skills/`. `just bootstrap` creates the gitignored `.claude/skills` symlink that lets Claude Code discover them. Never replace that symlink with a real directory.
+Write significant product, architecture, or workflow specifications under `docs/planning/specs/`. Store executable plans under `docs/planning/plans/`.

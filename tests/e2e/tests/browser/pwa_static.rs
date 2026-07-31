@@ -10,12 +10,12 @@ use std::{
 };
 
 use anyhow::{Result, bail};
-use playwright_rs::expect;
-use sapp_e2e::{
+use mimux_e2e::{
     app::{self, ServerOptions},
     browser::Engine,
-    dist_dir, handles, poll,
+    console, dist_dir, handles, poll,
 };
+use playwright_rs::expect;
 
 /// Content types the static server answers with, keyed by extension. The
 /// service worker only caches responses it can classify, so a wrong type here
@@ -30,6 +30,40 @@ const CONTENT_TYPES: &[(&str, &str)] = &[
     ("wasm", "application/wasm"),
     ("webmanifest", "application/manifest+json; charset=utf-8"),
 ];
+
+#[tokio::test]
+async fn the_built_client_presents_the_launch_shell_before_mount() -> Result<()> {
+    for required in ["index.html", "app-icon.svg"] {
+        if !dist_dir().join(required).exists() {
+            eprintln!("skipping PWA launch shell: dist/{required} missing");
+            return Ok(());
+        }
+    }
+    let Some(spec) = crate::support::Spec::start_without_app("pwa_launch_shell").await? else {
+        return Ok(());
+    };
+
+    let outcome = async {
+        let server = StaticServer::serve(dist_dir()).await?;
+        let page = &spec.session.page;
+        page.route("**/mimux-client-*.js", |route| async move {
+            route.abort(None).await
+        })
+        .await?;
+        page.goto(&server.origin(), None).await?;
+
+        let splash = page.locator(handles::LAUNCH_SPLASH);
+        expect(splash.clone()).to_be_visible().await?;
+        expect(splash.locator("img"))
+            .to_have_attribute("src", "/app-icon.svg")
+            .await?;
+        expect(splash).to_contain_text("Mimux").await?;
+        Ok(())
+    }
+    .await;
+
+    spec.finish(outcome).await
+}
 
 #[tokio::test]
 async fn the_built_service_worker_serves_the_offline_shell() -> Result<()> {
@@ -66,7 +100,7 @@ async fn the_built_service_worker_serves_the_offline_shell() -> Result<()> {
                             await navigator.serviceWorker?.ready;
                             if (navigator.serviceWorker?.controller == null) return false;
                             const keys = await caches.keys();
-                            return keys.some((key) => key.startsWith('sapp-shell-'));
+                            return keys.some((key) => key.startsWith('mimux-shell-'));
                         }",
                         None::<&()>,
                     )
@@ -101,6 +135,7 @@ async fn the_release_server_negotiates_zstd_and_mounts_the_application() -> Resu
     let outcome = async {
         let server = app::start(ServerOptions::default()).await?;
         let page = &spec.session.page;
+        let errors = console::capture_errors(page).await?;
 
         let Some(response) = page.goto(&server.origin(), None).await? else {
             bail!("initial navigation returned no HTTP response");
@@ -124,6 +159,10 @@ async fn the_release_server_negotiates_zstd_and_mounts_the_application() -> Resu
         expect(page.locator(handles::APP_ROOT))
             .to_be_visible()
             .await?;
+        expect(page.locator(handles::LAUNCH_SPLASH))
+            .to_be_hidden()
+            .await?;
+        errors.assert_silent()?;
         Ok(())
     }
     .await;

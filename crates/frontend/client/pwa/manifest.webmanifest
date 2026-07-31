@@ -1,15 +1,15 @@
 {
-  "name": "sapp phone agent",
-  "short_name": "sapp",
-  "description": "Phone-assisted SSH agent and terminal companion.",
+  "name": "Mimux",
+  "short_name": "Mimux",
+  "description": "Mimux is a pocket-sized terminal multiplexer.",
   "id": "/",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "display_override": ["fullscreen", "standalone"],
   "orientation": "portrait",
-  "background_color": "#0f172a",
-  "theme_color": "#0f172a",
+  "background_color": "#1f2430",
+  "theme_color": "#1f2430",
   "icons": [
     {
       "src": "/icons/apple-touch-icon.png",

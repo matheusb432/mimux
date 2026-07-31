@@ -39,7 +39,7 @@ pub async fn handle(State(state): State<AppState>, Query(query): Query<PathQuery
             query.path.as_deref().unwrap_or_default(),
         ),
         Err(blocking::Error::Join(error)) => {
-            eprintln!("sapp-serve: file listing worker failed: {error}");
+            eprintln!("mimux-serve: file listing worker failed: {error}");
             fs_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "internal server error",

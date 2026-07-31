@@ -31,6 +31,7 @@ pub struct FileEntryDto {
 pub struct FileAccessRootDto {
     pub label: String,
     pub path: String,
+    pub project_session_name: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -84,12 +85,13 @@ mod tests {
             roots: vec![FileAccessRootDto {
                 label: "work".into(),
                 path: "/srv/work".into(),
+                project_session_name: Some("wrk".into()),
             }],
         };
 
         assert_eq!(
             serde_json::to_string(&listing).unwrap(),
-            r#"{"kind":"profile_root","roots":[{"label":"work","path":"/srv/work"}]}"#
+            r#"{"kind":"profile_root","roots":[{"label":"work","path":"/srv/work","project_session_name":"wrk"}]}"#
         );
     }
 
@@ -101,13 +103,14 @@ mod tests {
             root: Some(FileAccessRootDto {
                 label: "work".into(),
                 path: "/srv/work".into(),
+                project_session_name: Some("wrk".into()),
             }),
             entries: Vec::new(),
         };
 
         assert_eq!(
             serde_json::to_string(&listing).unwrap(),
-            r#"{"kind":"directory","path":"/srv/work/src","parent":"/srv/work","root":{"label":"work","path":"/srv/work"},"entries":[]}"#
+            r#"{"kind":"directory","path":"/srv/work/src","parent":"/srv/work","root":{"label":"work","path":"/srv/work","project_session_name":"wrk"},"entries":[]}"#
         );
     }
 

@@ -1,5 +1,7 @@
 //! Serves embedded client assets with optional zstd content encoding.
 
+use std::path::Path;
+
 use axum::{
     http::{HeaderMap, StatusCode, Uri, header},
     response::{IntoResponse, Response},
@@ -15,8 +17,15 @@ pub(crate) struct Asset;
 
 pub(crate) async fn static_handler(headers: HeaderMap, uri: Uri) -> Response {
     let raw = uri.path().trim_start_matches('/');
-    let path = if raw.is_empty() { "index.html" } else { raw };
-    let Some(file) = Asset::get(path) else {
+    let requested_path = if raw.is_empty() { "index.html" } else { raw };
+    let (path, file) = if let Some(file) = Asset::get(requested_path) {
+        (requested_path, file)
+    } else if is_client_navigation(&headers, requested_path) {
+        (
+            "index.html",
+            Asset::get("index.html").expect("embedded client contains index.html"),
+        )
+    } else {
         return (StatusCode::NOT_FOUND, "not found").into_response();
     };
     let mime = mime_guess::from_path(path).first_or_octet_stream();
@@ -44,6 +53,41 @@ pub(crate) async fn static_handler(headers: HeaderMap, uri: Uri) -> Response {
         file.data.into_owned(),
     )
         .into_response()
+}
+
+fn is_client_navigation(headers: &HeaderMap, path: &str) -> bool {
+    Path::new(path).extension().is_none()
+        && headers
+            .get(header::ACCEPT)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.split(',').any(|item| item.trim() == "text/html"))
+}
+
+#[cfg(test)]
+mod navigation_tests {
+    use super::*;
+
+    #[test]
+    fn extensionless_html_requests_use_client_routing() {
+        let headers = HeaderMap::from_iter([(
+            header::ACCEPT,
+            "text/html".parse().expect("valid accept header"),
+        )]);
+
+        assert!(is_client_navigation(&headers, "files"));
+        assert!(is_client_navigation(&headers, "settings/terminal"));
+        assert!(!is_client_navigation(&headers, "missing.js"));
+    }
+
+    #[test]
+    fn extensionless_non_html_requests_remain_missing_assets() {
+        let headers = HeaderMap::from_iter([(
+            header::ACCEPT,
+            "application/json".parse().expect("valid accept header"),
+        )]);
+
+        assert!(!is_client_navigation(&headers, "missing"));
+    }
 }
 
 #[cfg(all(test, not(debug_assertions)))]

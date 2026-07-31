@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "\n        UPDATE profile_project\n        SET appearance_icon = ?3, appearance_color = ?4\n        WHERE profile_id = (\n            SELECT profile_id\n            FROM profile\n            WHERE name = ?1\n        )\n          AND project_session_name = ?2\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "1630245442eb2e9cfac7e26f2a16005ad31bcd327877906e26336cabc950a46a"
+}

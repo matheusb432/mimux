@@ -10,18 +10,18 @@ use std::{
 };
 
 use anyhow::Result;
+use mimux_e2e::{dist_dir, handles, poll};
 use playwright_rs::{
     expect,
     protocol::{AriaRole, GetByRoleOptions},
 };
-use sapp_e2e::{dist_dir, handles, poll};
 
 use crate::support::{Spec, get_button};
 
 const MODE_V2: u8 = 0;
 const MODE_V1_SHELL: u8 = 1;
 const MODE_V1_WITH_RETAINED_SHELL: u8 = 2;
-const LOAD_COUNT_KEY: &str = "sapp-files-rolling-test-load-count";
+const LOAD_COUNT_KEY: &str = "mimux-files-rolling-test-load-count";
 
 #[tokio::test]
 async fn retained_v2_client_reloads_into_the_v1_server_shell() -> Result<()> {
@@ -210,7 +210,7 @@ async fn answer(mut stream: tokio::net::TcpStream, root: &Path, mode: u8) -> Res
                 "204 No Content",
                 "application/octet-stream",
                 &[],
-                &[("x-sapp-files-api-version", "2")],
+                &[("x-mimux-files-api-version", "2")],
             )
         } else {
             response(
@@ -220,7 +220,7 @@ async fn answer(mut stream: tokio::net::TcpStream, root: &Path, mode: u8) -> Res
                 &[],
             )
         }
-    } else if path == "/tab-profiles" {
+    } else if path == "/profiles" {
         response(
             "200 OK",
             "application/json",

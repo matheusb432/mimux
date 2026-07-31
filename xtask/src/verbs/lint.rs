@@ -1,20 +1,15 @@
-//! `xtask lint` and the shared clippy plans.
-
 use std::path::Path;
 
 use anyhow::Result;
 
-use crate::{process, task, task::Step};
+use crate::{task, task::Step};
 
 pub fn run(root: &Path) -> Result<()> {
     task::check_all(&[check_step()], root, "run `just fix`")?;
-    process::result("lint", "PASS");
     Ok(())
 }
 
-/// `--workspace` reaches `sapp-e2e`, whose build script otherwise downloads a
-/// ~90 MB browser driver. The crate builds fine without it; only launching a
-/// browser needs it, which no static check does.
+// Static checks do not need the browser driver downloaded by the E2E build script.
 const SKIP_PLAYWRIGHT_DRIVER: (&str, &str) = ("PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD", "1");
 
 pub(super) fn check_step() -> Step {

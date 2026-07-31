@@ -11,7 +11,7 @@ pub fn HeaderIconButton(
     #[prop(optional)] aria_expanded: Option<Signal<bool>>,
 ) -> impl IntoView {
     let class = class.unwrap_or_else(|| {
-        "grid place-items-center w-10 h-10 rounded-[9px] bg-transparent border-0 text-dim cursor-pointer hover:text-text hover:bg-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+        "grid place-items-center w-11 h-11 rounded-[11px] bg-transparent border-0 text-dim cursor-pointer transition-[transform,background-color,color] duration-150 hover:text-text hover:bg-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-accent active:scale-[0.96]"
             .to_string()
     });
 

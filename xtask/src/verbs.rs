@@ -1,11 +1,13 @@
-pub mod agent;
 pub(crate) mod ast_grep;
 pub mod browser;
+pub mod build;
 pub mod check;
 pub mod check_structure;
+pub(crate) mod client;
 pub mod fix;
 pub mod fonts;
 pub mod format;
+pub mod icons;
 pub(crate) mod lint;
 pub mod prepare;
 pub mod ship;

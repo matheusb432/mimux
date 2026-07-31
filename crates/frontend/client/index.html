@@ -3,19 +3,20 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=overlays-content" />
-  <meta name="theme-color" content="#0f172a" />
+  <meta name="theme-color" content="#1f2430" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-title" content="sapp" />
+  <meta name="apple-mobile-web-app-title" content="Mimux" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <title>sapp</title>
+  <title>Mimux</title>
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link data-trunk rel="copy-dir" href="assets/vendor/xterm" />
+  <link data-trunk rel="copy-dir" href="src/pages/terminal/assets/xterm" />
   <link data-trunk rel="copy-dir" href="pwa/icons" />
+  <link data-trunk rel="copy-file" href="src/app/assets/app-icon.svg" />
   <link data-trunk rel="copy-file" href="pwa/manifest.webmanifest" />
   <link data-trunk rel="copy-file" href="pwa/pwa-register.js" />
   <link data-trunk rel="copy-file" href="pwa/sw.js" />
@@ -24,8 +25,15 @@
   <script src="xterm/addon-fit.js"></script>
   <script src="/pwa-register.js" defer></script>
   <link data-trunk rel="rust" data-wasm-opt-params="--enable-bulk-memory-opt --enable-nontrapping-float-to-int" />
-  <link data-trunk rel="css" href="maple-mono.css" />
-  <link data-trunk rel="css" href="styles/generated.css" />
+  <link data-trunk rel="css" href="src/app/styles/maple-mono.css" />
+  <link data-trunk rel="css" href="src/app/styles/generated.css" />
 </head>
-<body></body>
+<body>
+  <div id="launch-splash" role="status" aria-label="Mimux is starting">
+    <div class="launch-splash__identity">
+      <img class="launch-splash__mark" src="/app-icon.svg" alt="" width="160" height="160" />
+      <div class="launch-splash__name">Mimux</div>
+    </div>
+  </div>
+</body>
 </html>

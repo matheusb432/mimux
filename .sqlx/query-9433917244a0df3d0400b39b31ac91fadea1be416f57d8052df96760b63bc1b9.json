@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE profile_project SET position = ?1 WHERE profile_id = ?2 AND project_session_name = ?3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "9433917244a0df3d0400b39b31ac91fadea1be416f57d8052df96760b63bc1b9"
+}

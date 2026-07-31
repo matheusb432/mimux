@@ -7,15 +7,18 @@
 use std::path::PathBuf;
 
 use anyhow::Result;
-use playwright_rs::protocol::{
-    AriaRole, FilterOptions, GetByRoleOptions, Locator, Page, WaitForOptions, WaitForState,
-};
-use sapp_e2e::{
+use mimux_e2e::{
     app,
     browser::{self, Session},
     evidence::Recording,
     poll,
     ws::Frames,
+};
+use playwright_rs::{
+    expect,
+    protocol::{
+        AriaRole, FilterOptions, GetByRoleOptions, Locator, Page, WaitForOptions, WaitForState,
+    },
 };
 
 /// A running spec: its browser session and its evidence recorder.
@@ -124,6 +127,49 @@ pub fn get_button_within(scope: &Locator, name: &str) -> Locator {
 #[must_use]
 pub fn dialog(page: &Page) -> Locator {
     page.get_by_role(AriaRole::Dialog, None)
+}
+
+/// Opens the compact terminal action menu.
+///
+/// # Errors
+///
+/// Returns an error when the action control cannot be clicked or the menu
+/// does not become visible.
+pub async fn open_terminal_actions(page: &Page) -> Result<()> {
+    page.locator(mimux_e2e::handles::TERMINAL_ACTIONS)
+        .click(None)
+        .await?;
+    expect(page.locator(mimux_e2e::handles::TERMINAL_SELECT))
+        .to_be_visible()
+        .await?;
+    Ok(())
+}
+
+/// Enters terminal text-selection mode through the action menu.
+///
+/// # Errors
+///
+/// Returns an error when the action menu or selection control cannot be used.
+pub async fn enter_terminal_selection(page: &Page) -> Result<()> {
+    open_terminal_actions(page).await?;
+    page.locator(mimux_e2e::handles::TERMINAL_SELECT)
+        .click(None)
+        .await?;
+    expect(page.locator(mimux_e2e::handles::TERMINAL_COPY_SELECTION))
+        .to_be_visible()
+        .await?;
+    Ok(())
+}
+
+/// Opens the terminal command palette through the action menu.
+///
+/// # Errors
+///
+/// Returns an error when either control cannot be clicked.
+pub async fn open_terminal_command_palette(page: &Page) -> Result<()> {
+    open_terminal_actions(page).await?;
+    get_button(page, "Command palette").click(None).await?;
+    Ok(())
 }
 
 /// The button whose accessible name merely contains `text`, searched inside
@@ -272,37 +318,6 @@ pub async fn assert_terminal_focused(page: &Page, label: &str) -> Result<()> {
         ));
     }
     Ok(())
-}
-
-/// Polls until a profile panel's `Move ... up` labels settle on `expected`.
-///
-/// The panel re-renders after a rejected command, so the labels are read again
-/// rather than once.
-///
-/// # Errors
-///
-/// Returns an error when the labels do not settle in time.
-pub async fn expect_texts_eventually(
-    page: &Page,
-    profile_index: usize,
-    expected: &[&str],
-) -> Result<()> {
-    let selector = format!(
-        "#tab-profile-content-{profile_index} button[aria-label^=\"Move \"][aria-label$=\" up\"]"
-    );
-    let deadline = tokio::time::Instant::now() + poll::TIMEOUT;
-    loop {
-        let seen = attribute_values(&page.locator(&selector), "aria-label").await?;
-        if seen == expected {
-            return Ok(());
-        }
-        if tokio::time::Instant::now() >= deadline {
-            return Err(anyhow::anyhow!(
-                "move-up labels read {seen:?}, expected {expected:?}"
-            ));
-        }
-        tokio::time::sleep(poll::INTERVAL).await;
-    }
 }
 
 /// Reads `attribute` from every element `locator` matches, in document order.

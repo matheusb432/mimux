@@ -10,13 +10,13 @@
 use std::time::Duration;
 
 use anyhow::Result;
-use playwright_rs::protocol::Page;
-use sapp_e2e::{
+use mimux_e2e::{
     app::{self, ServerOptions},
     console, handles, poll, ws,
 };
+use playwright_rs::protocol::Page;
 
-use crate::support::{Spec, expect_attached};
+use crate::support::{Spec, expect_attached, get_button, open_terminal_command_palette};
 
 /// `WebSocket.OPEN`.
 const WS_OPEN: u8 = 1;
@@ -41,6 +41,9 @@ const RECONNECT_HARNESS: &str = r"
         if (socket === undefined) throw new Error(`missing WebSocket at ${index}`);
         socket.dispatchEvent(
             new CloseEvent('close', { code: 1000, reason: 'stale test close' }));
+    };
+    window.__dispatchPageShow = (persisted) => {
+        window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted }));
     };
     let hidden = false;
     Object.defineProperty(document, 'hidden', {
@@ -92,7 +95,8 @@ async fn terminal_reconnects_on_resume_though_the_socket_still_reports_open() ->
             .add_init_script(RECONNECT_HARNESS)
             .await?;
 
-        page.goto(&server.url("/?term=__sapp_echo__"), None).await?;
+        page.goto(&server.url("/?term=__mimux_echo__"), None)
+            .await?;
         poll::until_sync(
             "the PTY socket to send its initial resize frame",
             Duration::from_secs(8),
@@ -100,6 +104,10 @@ async fn terminal_reconnects_on_resume_though_the_socket_still_reports_open() ->
         )
         .await?;
         expect_attached(&page.locator(handles::XTERM_HELPER_TEXTAREA)).await?;
+        assert_eq!(socket_count(page).await?, 1);
+
+        page.evaluate::<(), serde_json::Value>("window.__dispatchPageShow(false)", None)
+            .await?;
         assert_eq!(socket_count(page).await?, 1);
 
         // Background the tab without closing the socket. This is the iOS
@@ -173,7 +181,8 @@ async fn an_obsolete_socket_close_after_resume_attaches_no_new_socket() -> Resul
             .add_init_script(RECONNECT_HARNESS)
             .await?;
 
-        page.goto(&server.url("/?term=__sapp_echo__"), None).await?;
+        page.goto(&server.url("/?term=__mimux_echo__"), None)
+            .await?;
         poll::until_sync(
             "the PTY socket to send its initial resize frame",
             Duration::from_secs(8),
@@ -214,6 +223,45 @@ async fn an_obsolete_socket_close_after_resume_attaches_no_new_socket() -> Resul
             .await?;
         assert_eq!(socket_count(page).await?, 2);
         assert_eq!(socket_state(page, 1).await?, WS_OPEN);
+        errors.assert_silent()
+    }
+    .await;
+
+    spec.finish(outcome).await
+}
+
+#[tokio::test]
+async fn manual_reconnect_remounts_the_terminal_without_navigating() -> Result<()> {
+    let Some(spec) = Spec::start("terminal_manual_reconnect").await? else {
+        return Ok(());
+    };
+
+    let outcome = async {
+        let server = app::start(ServerOptions::default()).await?;
+        let page = &spec.session.page;
+        let errors = console::capture_errors(page).await?;
+        spec.session
+            .context
+            .add_init_script(RECONNECT_HARNESS)
+            .await?;
+
+        page.goto(&server.url("/?term=__mimux_echo__"), None)
+            .await?;
+        expect_attached(&page.locator(handles::XTERM_HELPER_TEXTAREA)).await?;
+        assert_eq!(page.url(), server.url("/terminal?term=__mimux_echo__"));
+        assert_eq!(socket_count(page).await?, 1);
+
+        open_terminal_command_palette(page).await?;
+        get_button(page, "Reconnect").click(None).await?;
+        poll::until(
+            "manual reconnect to open a replacement socket",
+            Duration::from_secs(5),
+            || async { Ok(socket_count(page).await? == 2) },
+        )
+        .await?;
+
+        assert_eq!(page.url(), server.url("/terminal?term=__mimux_echo__"));
+        expect_attached(&page.locator(handles::XTERM_HELPER_TEXTAREA)).await?;
         errors.assert_silent()
     }
     .await;

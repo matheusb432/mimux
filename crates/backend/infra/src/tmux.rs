@@ -179,7 +179,7 @@ mod tests {
     #[test]
     fn attach_or_create_reports_process_start_failure() {
         let client = TmuxTerminalClient {
-            tmux_bin: "/no/such/sapp-test-tmux".to_owned(),
+            tmux_bin: "/no/such/mimux-test-tmux".to_owned(),
             home: "/".into(),
         };
 

@@ -1,11 +1,11 @@
 //! Sandboxed rendered HTML and source-mode switching in the Files viewer.
 
 use anyhow::Result;
-use playwright_rs::expect;
-use sapp_e2e::{
-    app::{self, ServerOptions, TabProfileSeed},
+use mimux_e2e::{
+    app::{self, ProfileSeed, ServerOptions},
     handles,
 };
+use playwright_rs::expect;
 
 use crate::support::{Spec, filter_has_text};
 
@@ -33,9 +33,9 @@ async fn renders_html_in_an_empty_sandbox_and_preserves_source_mode() -> Result<
         let server = app::start(ServerOptions {
             cwd: Some(home.path().to_path_buf()),
             home: Some(home.path().to_path_buf()),
-            tab_profile: Some(TabProfileSeed {
-                profile: "files".into(),
-                tabs: Vec::new(),
+            profile: Some(ProfileSeed {
+                profile_name: "files".into(),
+                project_session_names: Vec::new(),
                 all_files_enabled: true,
             }),
             ..ServerOptions::default()
@@ -105,9 +105,9 @@ async fn source_mode_scrolls_inside_the_phone_viewport() -> Result<()> {
         let server = app::start(ServerOptions {
             cwd: Some(home.path().to_path_buf()),
             home: Some(home.path().to_path_buf()),
-            tab_profile: Some(TabProfileSeed {
-                profile: "files".into(),
-                tabs: Vec::new(),
+            profile: Some(ProfileSeed {
+                profile_name: "files".into(),
+                project_session_names: Vec::new(),
                 all_files_enabled: true,
             }),
             ..ServerOptions::default()

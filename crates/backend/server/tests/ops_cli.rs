@@ -10,7 +10,7 @@ use std::{
 static PORT_ALLOCATOR: Mutex<()> = Mutex::new(());
 
 fn bin_with_data_home(data_home: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_sapp-serve"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_mimux-serve"));
     command.env("XDG_DATA_HOME", data_home);
     command
 }
@@ -74,7 +74,7 @@ fn status_json_reports_no_listener_in_fresh_dir() {
     let port = free_port();
     let out = bin_with_data_home(data_home.path())
         .current_dir(dir.path())
-        .env("SAPP_PORT", port.to_string())
+        .env("MIMUX_PORT", port.to_string())
         .env("PATH", path_with(tmux.path()))
         .args(["--mux", "tmux", "status", "--json"])
         .output()
@@ -129,12 +129,7 @@ fn up_status_down_cycle() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(dir.path().join(".run/serve.pid").is_file());
-    assert!(
-        data_home
-            .path()
-            .join("mimux/mimux.db")
-            .is_file()
-    );
+    assert!(data_home.path().join("mimux/mimux.db").is_file());
     assert!(TcpStream::connect(("127.0.0.1", port)).is_ok());
 
     let out2 = bin_with_data_home(data_home.path())
@@ -146,7 +141,7 @@ fn up_status_down_cycle() {
 
     let out = bin_with_data_home(data_home.path())
         .current_dir(dir.path())
-        .env("SAPP_PORT", &ps)
+        .env("MIMUX_PORT", &ps)
         .args(["status", "--json"])
         .output()
         .unwrap();
@@ -177,6 +172,29 @@ fn up_status_down_cycle() {
         .output()
         .unwrap();
     assert!(out.status.success());
+}
+
+#[test]
+fn up_refuses_a_port_owned_by_another_process() {
+    let _port_guard = lock_port_allocator();
+    let directory = tempfile::tempdir().unwrap();
+    let data_home = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+
+    let output = bin_with_data_home(data_home.path())
+        .current_dir(directory.path())
+        .args(["up", "--port", &port.to_string()])
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("already in use"),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!directory.path().join(".run/serve.pid").exists());
 }
 
 #[test]

@@ -38,7 +38,7 @@ pub async fn handle(State(state): State<AppState>, Query(q): Query<PathQuery>) -
             q.path.as_deref().unwrap_or_default(),
         ),
         Err(blocking::Error::Join(error)) => {
-            eprintln!("sapp-serve: file listing worker failed: {error}");
+            eprintln!("mimux-serve: file listing worker failed: {error}");
             fs_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "internal server error",
@@ -60,7 +60,7 @@ pub(super) fn list_error(error: &Error) -> Response {
         Error::ProjectSourceUnavailable { .. } => StatusCode::SERVICE_UNAVAILABLE,
     };
     if status == StatusCode::INTERNAL_SERVER_ERROR {
-        eprintln!("sapp-serve: file listing failed: {error}");
+        eprintln!("mimux-serve: file listing failed: {error}");
         fs_error(status, "internal server error", error.path())
     } else {
         fs_error(status, error.to_string(), error.path())
@@ -90,6 +90,7 @@ fn root_dto(root: application::files::list_directory::FileAccessRoot) -> FileAcc
     FileAccessRootDto {
         label: root.label,
         path: root.path.to_string_lossy().into_owned(),
+        project_session_name: Some(root.project_session_name.as_ref().to_string()),
     }
 }
 

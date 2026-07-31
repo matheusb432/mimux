@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            INSERT INTO profile_project (profile_id, project_session_name, position)\n            SELECT ?1, ?2, COALESCE(MAX(position), -1) + 1\n            FROM profile_project\n            WHERE profile_id = ?1\n            ON CONFLICT (profile_id, project_session_name) DO NOTHING\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "30d6267347265e709e87cef10b71e9b7388d2e9bff64951fb7e10718eb1cc5be"
+}

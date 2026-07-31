@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "\n        SELECT\n            profile.profile_id AS \"profile_id!\",\n            profile_project.position AS \"position!\"\n        FROM profile\n        JOIN profile_project\n          ON profile_project.profile_id = profile.profile_id\n        WHERE profile.name = ?1\n          AND profile_project.project_session_name = ?2\n        ",
+  "describe": {
+    "columns": [
+      {
+        "name": "profile_id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "profile",
+            "name": "profile_id"
+          }
+        }
+      },
+      {
+        "name": "position!",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "profile_project",
+            "name": "position"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "0b4327fd3fbe33da8cf29efd53ce53273027489828954eff422972275e07f301"
+}

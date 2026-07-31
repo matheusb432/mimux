@@ -34,7 +34,7 @@ async fn close_terminal_error(mut socket: WebSocket, error: Error) {
             close_with_reason(socket, &invalid_cwd_reason(path)).await;
         }
         Error::Terminal(_) => {
-            let message = format!("sapp-serve: {error}\r\n");
+            let message = format!("mimux-serve: {error}\r\n");
             let _ = socket.send(Message::binary(message.into_bytes())).await;
             let _ = socket.send(Message::Close(None)).await;
         }
@@ -51,7 +51,7 @@ async fn retain_after_mode_send<E>(
 
     let session = opened.session;
     if let Err(error) = tokio::task::spawn_blocking(move || session.shutdown()).await {
-        eprintln!("sapp-serve: terminal shutdown task failed: {error}");
+        eprintln!("mimux-serve: terminal shutdown task failed: {error}");
     }
     None
 }
@@ -101,7 +101,7 @@ pub(crate) async fn ws_handler(
                             return;
                         }
                         Err(error) => {
-                            eprintln!("sapp-serve: terminal open task failed: {error}");
+                            eprintln!("mimux-serve: terminal open task failed: {error}");
                             close_with_reason(socket, "terminal open failed").await;
                             return;
                         }
@@ -142,10 +142,13 @@ pub(crate) async fn ws_handler(
                 .await;
             }
             Err(e) => {
-                eprintln!("sapp-serve: spawn '{}' failed: {e}", stream.spec.program);
+                eprintln!("mimux-serve: spawn '{}' failed: {e}", stream.spec.program);
                 close_with_reason(
                     socket,
-                    &format!("sapp-serve: failed to start '{}': {e}", stream.spec.program),
+                    &format!(
+                        "mimux-serve: failed to start '{}': {e}",
+                        stream.spec.program
+                    ),
                 )
                 .await;
             }

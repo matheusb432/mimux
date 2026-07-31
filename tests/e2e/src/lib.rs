@@ -1,6 +1,6 @@
-//! Browser end-to-end harness for `sapp-serve`.
+//! Browser end-to-end harness for `mimux-serve`.
 //!
-//! The specs live in `tests/browser.rs` and drive a real `sapp-serve` process
+//! The specs live in `tests/browser.rs` and drive a real `mimux-serve` process
 //! through a real browser. This library owns everything they share: the server
 //! lifecycle, the browser session, the selector registry, and the bounded waits
 //! that stand in for the `wait_for_function` and `to_be_attached` primitives
@@ -24,16 +24,18 @@ pub mod ws;
 
 use std::path::{Path, PathBuf};
 
-/// The workspace root, derived from this crate's manifest directory
-/// (`<root>/tests/e2e`).
+/// The workspace root that contains this harness.
 #[must_use]
 pub fn repo_root() -> &'static Path {
     static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     ROOT.get_or_init(|| {
-        Path::new(env!("CARGO_MANIFEST_DIR"))
+        std::env::current_dir()
+            .expect("resolving the current directory failed")
             .ancestors()
-            .nth(2)
-            .expect("crate manifest sits two levels below the workspace root")
+            .find(|directory| {
+                directory.join("Cargo.toml").is_file() && directory.join("xtask").is_dir()
+            })
+            .expect("resolving the workspace root failed")
             .to_path_buf()
     })
 }
@@ -44,7 +46,7 @@ pub fn client_dir() -> PathBuf {
     repo_root().join("crates/frontend/client")
 }
 
-/// The Trunk output directory `sapp-serve` embeds at compile time.
+/// The Trunk output directory `mimux-serve` embeds at compile time.
 #[must_use]
 pub fn dist_dir() -> PathBuf {
     client_dir().join("dist")

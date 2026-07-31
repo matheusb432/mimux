@@ -1,7 +1,7 @@
 //! Operational subcommands for starting, stopping, and inspecting the detached server.
 
 use std::{
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream},
     os::unix::process::CommandExt,
     path::Path,
     time::{Duration, Instant},
@@ -14,8 +14,8 @@ use crate::{
     is_loopback,
 };
 
-/// Starts `sapp-serve` on loopback, waits up to five seconds for its listener, and records its PID.
-/// The fixed fallback session comes from `--attach` or `SAPP_SESSION`.
+/// Starts `mimux-serve` on loopback, waits up to five seconds for its listener, and records its
+/// PID. The fixed fallback session comes from `--attach` or `MIMUX_SESSION`.
 ///
 /// # Errors
 ///
@@ -26,15 +26,18 @@ pub fn run_up(args: UpArgs, mux: Option<MultiplexerKind>) -> anyhow::Result<()> 
     let port = resolve_port(args.port, |k| std::env::var(k).ok());
     let attach = args
         .attach
-        .or_else(|| std::env::var("SAPP_SESSION").ok())
+        .or_else(|| std::env::var("MIMUX_SESSION").ok())
         .filter(|s| !s.is_empty());
 
     std::fs::create_dir_all(".run")?;
     let pidfile = Path::new(".run/serve.pid");
     if let Some(pid) = read_live_pid(pidfile) {
-        anyhow::bail!("sapp-serve already running (pid {pid}) — run 'sapp-serve down' first");
+        anyhow::bail!("mimux-serve already running (pid {pid}) - run 'mimux-serve down' first");
     }
 
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let port_reservation = TcpListener::bind(addr)
+        .map_err(|error| anyhow::anyhow!("mimux-serve cannot start on {addr}: {error}"))?;
     let log = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -45,14 +48,14 @@ pub fn run_up(args: UpArgs, mux: Option<MultiplexerKind>) -> anyhow::Result<()> 
         .stdout(log.try_clone()?)
         .stderr(log)
         .process_group(0); // Keeps the server alive after the caller exits.
+    drop(port_reservation);
     let mut child = cmd.spawn()?;
 
-    let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         if let Some(status) = child.try_wait()? {
             anyhow::bail!(
-                "sapp-serve exited at startup ({status}) — port {port} in use? See .run/serve.log"
+                "mimux-serve exited at startup ({status}) - port {port} in use? See .run/serve.log"
             );
         }
         if TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok() {
@@ -60,14 +63,14 @@ pub fn run_up(args: UpArgs, mux: Option<MultiplexerKind>) -> anyhow::Result<()> 
         }
         if Instant::now() >= deadline {
             let _ = child.kill();
-            anyhow::bail!("sapp-serve failed to listen on 127.0.0.1:{port} within 5s");
+            anyhow::bail!("mimux-serve failed to listen on 127.0.0.1:{port} within 5s");
         }
         std::thread::sleep(Duration::from_millis(150));
     }
 
     std::fs::write(pidfile, child.id().to_string())?;
     println!(
-        "sapp-serve up: http://127.0.0.1:{port}  ({}, pid {})",
+        "mimux-serve up: http://127.0.0.1:{port}  ({}, pid {})",
         crate::mode_label(attach.as_deref()),
         child.id()
     );
@@ -95,7 +98,7 @@ fn detached_server_args(
     args
 }
 
-/// Stops the recorded sapp-serve: SIGTERM, short grace, SIGKILL fallback.
+/// Stops the recorded mimux-serve: SIGTERM, short grace, SIGKILL fallback.
 /// A stale or foreign pid (comm mismatch) is cleaned up, never killed.
 ///
 /// # Errors
@@ -120,9 +123,9 @@ pub fn run_down() -> anyhow::Result<()> {
             if Path::new(&format!("/proc/{pid}")).exists() {
                 let _ = kill(target, Signal::SIGKILL);
             }
-            println!("sapp-serve stopped (pid {pid}).");
+            println!("mimux-serve stopped (pid {pid}).");
         }
-        None => println!("serve.pid is stale (no live sapp-serve) - removed."),
+        None => println!("serve.pid is stale (no live mimux-serve) - removed."),
     }
     std::fs::remove_file(pidfile)?;
     Ok(())
@@ -140,11 +143,11 @@ pub struct StatusReport {
     pub sessions: Vec<String>,
 }
 
-/// Returns the recorded pid, but only while it is a live sapp-serve process.
+/// Returns the recorded pid, but only while it is a live mimux-serve process.
 pub fn read_live_pid(pidfile: &Path) -> Option<i32> {
     let pid: i32 = std::fs::read_to_string(pidfile).ok()?.trim().parse().ok()?;
     let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok();
-    is_sapp_serve(comm.as_deref()).then_some(pid)
+    is_mimux_serve(comm.as_deref()).then_some(pid)
 }
 
 /// Prints the op status: loopback assertion on the resolved port, recorded
@@ -181,17 +184,17 @@ pub fn run_status(multiplexer: &dyn Multiplexer, json: bool) -> anyhow::Result<(
         return Ok(());
     }
     println!(
-        "sapp-serve port {} listeners: {}",
+        "mimux-serve port {} listeners: {}",
         report.port,
         report.listeners.join(", ")
     );
     if report.loopback_only {
-        println!("OK: sapp-serve is loopback-only.");
+        println!("OK: mimux-serve is loopback-only.");
     } else if report.listeners.is_empty() {
         println!("(not running — no listener on port {})", report.port);
     } else {
         eprintln!(
-            "WARNING: sapp-serve is NOT loopback-only — refuse to expose. Run 'sapp-serve down'."
+            "WARNING: mimux-serve is NOT loopback-only - refuse to expose. Run 'mimux-serve down'."
         );
     }
     match report.pid {
@@ -211,10 +214,10 @@ pub fn run_status(multiplexer: &dyn Multiplexer, json: bool) -> anyhow::Result<(
     Ok(())
 }
 
-/// Resolves the port in precedence order: explicit flag, `SAPP_PORT`, then 7681.
+/// Resolves the port in precedence order: explicit flag, `MIMUX_PORT`, then 7681.
 /// Callers load `.env` with dotenvy, which preserves existing process variables.
 pub fn resolve_port(flag: Option<u16>, env: impl Fn(&str) -> Option<String>) -> u16 {
-    flag.or_else(|| env("SAPP_PORT").and_then(|s| s.trim().parse().ok()))
+    flag.or_else(|| env("MIMUX_PORT").and_then(|s| s.trim().parse().ok()))
         .unwrap_or(7681)
 }
 
@@ -261,10 +264,10 @@ pub fn loopback_only(addrs: &[IpAddr]) -> bool {
     !addrs.is_empty() && addrs.iter().all(|a| is_loopback(*a))
 }
 
-/// Returns whether `/proc/<pid>/comm` identifies `sapp-serve`.
+/// Returns whether `/proc/<pid>/comm` identifies `mimux-serve`.
 /// This guard prevents `down` from killing a process that reused a stale PID.
-pub fn is_sapp_serve(comm: Option<&str>) -> bool {
-    matches!(comm, Some(c) if c.trim() == "sapp-serve")
+pub fn is_mimux_serve(comm: Option<&str>) -> bool {
+    matches!(comm, Some(c) if c.trim() == "mimux-serve")
 }
 
 #[cfg(test)]
@@ -329,7 +332,7 @@ mod tests {
     fn resolve_port_precedence_flag_env_default() {
         assert_eq!(resolve_port(Some(9000), |_| Some("8000".into())), 9000);
         assert_eq!(
-            resolve_port(None, |k| (k == "SAPP_PORT").then(|| "8000".into())),
+            resolve_port(None, |key| (key == "MIMUX_PORT").then(|| "8000".into())),
             8000
         );
         assert_eq!(resolve_port(None, |_| None), 7681);
@@ -357,9 +360,9 @@ mod tests {
     }
 
     #[test]
-    fn pid_is_live_sapp_serve_requires_comm_match() {
-        assert!(is_sapp_serve(Some("sapp-serve\n")));
-        assert!(!is_sapp_serve(Some("nginx\n")));
-        assert!(!is_sapp_serve(None));
+    fn pid_is_live_mimux_serve_requires_comm_match() {
+        assert!(is_mimux_serve(Some("mimux-serve\n")));
+        assert!(!is_mimux_serve(Some("nginx\n")));
+        assert!(!is_mimux_serve(None));
     }
 }

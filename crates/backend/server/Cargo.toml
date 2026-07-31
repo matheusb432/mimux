@@ -1,16 +1,16 @@
 [package]
-name = "sapp-serve"
+name = "mimux-serve"
 version = "0.1.0"
 edition = "2024"
-description = "Loopback HTTP and terminal WebSocket server for mimux."
+description = "Loopback HTTP and terminal WebSocket server for Mimux."
 license = "MIT"
 
 [[bin]]
-name = "sapp-serve"
+name = "mimux-serve"
 path = "src/main.rs"
 
 [lib]
-name = "sapp_serve"
+name = "mimux_serve"
 path = "src/lib.rs"
 
 [dependencies]

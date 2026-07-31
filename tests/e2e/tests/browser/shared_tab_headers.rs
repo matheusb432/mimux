@@ -1,11 +1,11 @@
 //! Header spacing and settings access shared by the top-level tabs.
 
 use anyhow::Result;
-use playwright_rs::expect;
-use sapp_e2e::{
+use mimux_e2e::{
     app::{self, ServerOptions},
     handles,
 };
+use playwright_rs::expect;
 
 use crate::support::{Spec, expect_texts, get_button};
 
@@ -65,7 +65,7 @@ async fn top_level_tabs_share_header_spacing_and_app_settings_access() -> Result
             .to_be_visible()
             .await?;
         expect(page.locator(handles::APP_TITLE))
-            .to_have_text("")
+            .to_have_text("Files")
             .await?;
         expect(get_button(page, "Search files"))
             .to_be_visible()

@@ -28,7 +28,7 @@ impl DataRoot {
 /// ```
 /// use std::path::{Path, PathBuf};
 ///
-/// use sapp_serve::paths::resolve_data_root;
+/// use mimux_serve::paths::resolve_data_root;
 ///
 /// let root = resolve_data_root(
 ///     true,

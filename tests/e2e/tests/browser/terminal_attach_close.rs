@@ -3,11 +3,11 @@
 use std::time::Duration;
 
 use anyhow::Result;
-use playwright_rs::expect;
-use sapp_e2e::{
+use mimux_e2e::{
     app::{self, ServerOptions},
     fixtures, handles, poll, ws,
 };
+use playwright_rs::expect;
 
 use crate::support::{Spec, attach_verdicts, dialog, filter_has_text, get_button_within};
 
@@ -70,7 +70,7 @@ async fn an_attached_live_session_tab_closes_instantly() -> Result<()> {
         expect(dialog(page)).to_have_count(0).await?;
         expect(filter_has_text(
             &page.locator(handles::TERMINAL_PICKER_EYEBROW),
-            "tabs",
+            "projects & shells",
         ))
         .to_be_visible()
         .await?;
@@ -138,7 +138,7 @@ async fn a_plain_shell_tab_confirms_before_closing() -> Result<()> {
         expect(dialog(page)).to_have_count(0).await?;
         expect(filter_has_text(
             &page.locator(handles::TERMINAL_PICKER_EYEBROW),
-            "tabs",
+            "projects & shells",
         ))
         .to_be_visible()
         .await?;

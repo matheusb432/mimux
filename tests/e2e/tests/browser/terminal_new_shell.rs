@@ -3,11 +3,11 @@
 use std::time::Duration;
 
 use anyhow::Result;
-use playwright_rs::expect;
-use sapp_e2e::{
+use mimux_e2e::{
     app::{self, ServerOptions},
     console, handles, poll, ws,
 };
+use playwright_rs::expect;
 
 use crate::support::{
     Spec, attach_verdicts, dialog, filter_has_text, get_button, get_button_within,
@@ -33,14 +33,14 @@ async fn new_shell_opens_in_home_and_closes_through_confirm() -> Result<()> {
         page.goto(&server.origin(), None).await?;
         expect(filter_has_text(
             &page.locator(handles::TERMINAL_PICKER_EYEBROW),
-            "tabs",
+            "projects & shells",
         ))
         .to_be_visible()
         .await?;
 
-        // "+ new shell" opens an ad-hoc shell with no cwd, which the server
+        // The header action opens an ad-hoc shell with no cwd, which the server
         // resolves to a plain shell in $HOME.
-        get_button(page, "+ new shell").click(None).await?;
+        get_button(page, "New shell").click(None).await?;
         expect(page.locator(handles::TERM_HOST))
             .to_be_visible()
             .await?;
@@ -77,11 +77,11 @@ async fn new_shell_opens_in_home_and_closes_through_confirm() -> Result<()> {
         expect(dialog(page)).to_have_count(0).await?;
         expect(filter_has_text(
             &page.locator(handles::TERMINAL_PICKER_EYEBROW),
-            "tabs",
+            "projects & shells",
         ))
         .to_be_visible()
         .await?;
-        expect(page.get_by_text("no tabs yet — open a new shell below", false))
+        expect(page.get_by_text("No tabs yet — open a shell from the header.", false))
             .to_be_visible()
             .await?;
         errors.assert_silent()

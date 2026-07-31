@@ -2,7 +2,7 @@
 name = "application"
 version = "0.1.0"
 edition = "2024"
-description = "Application layer for mimux: one cqrsy operation per feature-slice file, plus the ports those operations call. No concrete adapters, no framework types."
+description = "Application layer for Mimux: one cqrsy operation per feature-slice file, plus the ports those operations call. No concrete adapters, no framework types."
 license = "MIT"
 
 [dependencies]

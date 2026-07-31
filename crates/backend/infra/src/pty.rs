@@ -259,7 +259,7 @@ fn configure_raw_terminal(master: &dyn MasterPty) -> anyhow::Result<()> {
 fn unexpected_signal_message(label: &str, status: &portable_pty::ExitStatus) -> Option<String> {
     status
         .signal()
-        .map(|signal| format!("sapp-serve: {label} exited from signal {signal}"))
+        .map(|signal| format!("mimux-serve: {label} exited from signal {signal}"))
 }
 
 impl application::ports::TerminalSession for PtyProcess {
@@ -313,7 +313,7 @@ mod tests {
         let status = portable_pty::ExitStatus::with_signal("SIGSEGV");
         assert_eq!(
             unexpected_signal_message("login shell", &status).as_deref(),
-            Some("sapp-serve: login shell exited from signal SIGSEGV")
+            Some("mimux-serve: login shell exited from signal SIGSEGV")
         );
     }
 
@@ -331,7 +331,7 @@ mod tests {
         cmd.env("ZELLIJ_PANE_ID", "1");
         cmd.env("TMUX", "/tmp/tmux/default,1,0");
         cmd.env("TMUX_PANE", "%1");
-        cmd.env("SAPP_TEST_KEEP", "keep");
+        cmd.env("MIMUX_TEST_KEEP", "keep");
 
         clear_nested_multiplexer(&mut cmd);
 
@@ -341,7 +341,7 @@ mod tests {
         assert!(cmd.get_env("TMUX").is_none());
         assert!(cmd.get_env("TMUX_PANE").is_none());
         assert_eq!(
-            cmd.get_env("SAPP_TEST_KEEP"),
+            cmd.get_env("MIMUX_TEST_KEEP"),
             Some(std::ffi::OsStr::new("keep"))
         );
     }
@@ -429,7 +429,7 @@ mod tests {
         naturally_signaled.terminate_with_diagnostic(&mut |message| natural.push(message));
         assert_eq!(
             natural,
-            ["sapp-serve: sh exited from signal Terminated".to_string()]
+            ["mimux-serve: sh exited from signal Terminated".to_string()]
         );
 
         let owned_term = messages_for(&ChildSpec {

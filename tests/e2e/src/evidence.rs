@@ -3,7 +3,7 @@
 //! Evidence is human-inspectable proof of what a run did, never the assertion
 //! mechanism. Each spec leaves a final screenshot under
 //! `.artifacts/e2e/<outcome>/<engine>/<spec>.png`. Failures always keep
-//! screenshots; passes keep them only when `SAPP_E2E_EVIDENCE` is set, so the
+//! screenshots; passes keep them only when `MIMUX_E2E_EVIDENCE` is set, so the
 //! fast local loop writes nothing.
 //!
 //! The engine directory is what keeps the second engine of a two-engine run
@@ -22,7 +22,7 @@ const ARTIFACT_ROOT: &str = ".artifacts/e2e";
 /// Whether passing specs should also leave evidence behind.
 #[must_use]
 pub fn requested() -> bool {
-    std::env::var_os("SAPP_E2E_EVIDENCE").is_some()
+    std::env::var_os("MIMUX_E2E_EVIDENCE").is_some()
 }
 
 /// One spec's evidence recorder.

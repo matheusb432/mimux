@@ -16,14 +16,14 @@ mod common {
     use super::*;
 
     pub fn spawn_server(port: u16, home: &Path, workspace: &Path) -> Child {
-        Command::new(env!("CARGO_BIN_EXE_sapp-serve"))
+        Command::new(env!("CARGO_BIN_EXE_mimux-serve"))
             .args(["--port", &port.to_string(), "--interface", "127.0.0.1"])
             .env("HOME", home)
             .env("XDG_DATA_HOME", workspace.join("xdg-data"))
             .env("XDG_STATE_HOME", workspace.join("xdg-state"))
             .current_dir(workspace)
             .spawn()
-            .expect("spawn sapp-serve")
+            .expect("spawn mimux-serve")
     }
 
     pub fn get(home: &Path, path: &str) -> (u16, String, String) {
@@ -34,36 +34,36 @@ mod common {
         let url = |path: &str| format!("http://127.0.0.1:{}{path}", server.port());
         assert_eq!(
             client
-                .post(url("/tab-profiles"))
-                .json(&wire::CreateTabProfileRequest {
-                    name: "files".into(),
+                .post(url("/profiles"))
+                .json(&wire::CreateProfileRequest {
+                    profile_name: "files".into(),
                 })
                 .send()
                 .unwrap()
                 .status(),
-            reqwest::StatusCode::OK
+            reqwest::StatusCode::NO_CONTENT
         );
         assert_eq!(
             client
-                .post(url("/tab-profiles/active"))
-                .json(&wire::SetActiveTabProfileRequest {
-                    profile: "files".into(),
+                .post(url("/profiles/active"))
+                .json(&wire::SetActiveProfileRequest {
+                    profile_name: "files".into(),
                 })
                 .send()
                 .unwrap()
                 .status(),
-            reqwest::StatusCode::OK
+            reqwest::StatusCode::NO_CONTENT
         );
         assert_eq!(
             client
-                .patch(url("/tab-profiles/files/file-access"))
-                .json(&wire::SetTabProfileFileAccessRequest {
+                .patch(url("/profiles/files/file-access"))
+                .json(&wire::SetProfileFileAccessRequest {
                     all_files_enabled: true,
                 })
                 .send()
                 .unwrap()
                 .status(),
-            reqwest::StatusCode::OK
+            reqwest::StatusCode::NO_CONTENT
         );
 
         super::support::http_get(server.port(), path)
@@ -107,7 +107,7 @@ fn stub_failing_loom() -> tempfile::TempDir {
 }
 
 fn spawn_profile_server(port: u16, home: &Path, workspace: &Path, loom: &Path) -> Child {
-    Command::new(env!("CARGO_BIN_EXE_sapp-serve"))
+    Command::new(env!("CARGO_BIN_EXE_mimux-serve"))
         .args([
             "--port",
             &port.to_string(),
@@ -121,60 +121,67 @@ fn spawn_profile_server(port: u16, home: &Path, workspace: &Path, loom: &Path) -
         .env("XDG_STATE_HOME", workspace.join("xdg-state"))
         .current_dir(workspace)
         .spawn()
-        .expect("spawn profile-scoped sapp-serve")
+        .expect("spawn profile-scoped mimux-serve")
 }
 
 fn endpoint_url(port: u16, path: &str) -> String {
     format!("http://127.0.0.1:{port}{path}")
 }
 
-fn create_active_profile(client: &reqwest::blocking::Client, port: u16, tabs: &[&str]) {
+fn create_active_profile(
+    client: &reqwest::blocking::Client,
+    port: u16,
+    project_session_names: &[&str],
+) {
     assert_eq!(
         client
-            .post(endpoint_url(port, "/tab-profiles"))
-            .json(&wire::CreateTabProfileRequest {
-                name: "files".into(),
+            .post(endpoint_url(port, "/profiles"))
+            .json(&wire::CreateProfileRequest {
+                profile_name: "files".into(),
             })
             .send()
             .unwrap()
             .status(),
-        reqwest::StatusCode::OK
+        reqwest::StatusCode::NO_CONTENT
     );
     assert_eq!(
         client
-            .post(endpoint_url(port, "/tab-profiles/files/tabs"))
-            .json(&wire::AddProfileTabsRequest {
-                tabs: tabs.iter().map(|tab| (*tab).to_string()).collect(),
+            .post(endpoint_url(port, "/profiles/files/projects"))
+            .json(&wire::AddProfileProjectsRequest {
+                project_session_names: project_session_names
+                    .iter()
+                    .map(|project_session_name| (*project_session_name).to_string())
+                    .collect(),
             })
             .send()
             .unwrap()
             .status(),
-        reqwest::StatusCode::OK
+        reqwest::StatusCode::NO_CONTENT
     );
     assert_eq!(
         client
-            .post(endpoint_url(port, "/tab-profiles/active"))
-            .json(&wire::SetActiveTabProfileRequest {
-                profile: "files".into(),
+            .post(endpoint_url(port, "/profiles/active"))
+            .json(&wire::SetActiveProfileRequest {
+                profile_name: "files".into(),
             })
             .send()
             .unwrap()
             .status(),
-        reqwest::StatusCode::OK
+        reqwest::StatusCode::NO_CONTENT
     );
 }
 
 fn set_all_files(client: &reqwest::blocking::Client, port: u16) {
     assert_eq!(
         client
-            .patch(endpoint_url(port, "/tab-profiles/files/file-access",))
-            .json(&wire::SetTabProfileFileAccessRequest {
+            .patch(endpoint_url(port, "/profiles/files/file-access",))
+            .json(&wire::SetProfileFileAccessRequest {
                 all_files_enabled: true,
             })
             .send()
             .unwrap()
             .status(),
-        reqwest::StatusCode::OK
+        reqwest::StatusCode::NO_CONTENT
     );
 }
 
@@ -197,7 +204,7 @@ fn assert_api_version_v2(response: &reqwest::blocking::Response) {
     assert_eq!(
         response
             .headers()
-            .get("x-sapp-files-api-version")
+            .get("x-mimux-files-api-version")
             .and_then(|value| value.to_str().ok()),
         Some("2")
     );
@@ -287,7 +294,7 @@ fn profile_scope_fixture() -> ProfileScopeFixture {
 }
 
 #[test]
-fn profile_scope_lists_only_active_tab_roots_and_denies_other_paths() {
+fn profile_scope_lists_only_active_project_roots_and_denies_other_paths() {
     let ProfileScopeFixture {
         server,
         client,
@@ -317,6 +324,7 @@ fn profile_scope_lists_only_active_tab_roots_and_denies_other_paths() {
     let FileListingV2Dto::ProfileRoot { roots } = &listing else {
         panic!("expected profile root listing");
     };
+    let personal = personal.canonicalize().unwrap();
     assert!(
         roots.iter().all(|root| root.label != "archived"),
         "inactive Loom project appeared in profile roots"
@@ -327,15 +335,13 @@ fn profile_scope_lists_only_active_tab_roots_and_denies_other_paths() {
             roots: vec![
                 wire::FileAccessRootDto {
                     label: "personal".into(),
-                    path: personal
-                        .canonicalize()
-                        .unwrap()
-                        .to_string_lossy()
-                        .into_owned(),
+                    path: personal.to_string_lossy().into_owned(),
+                    project_session_name: Some("personal".into()),
                 },
                 wire::FileAccessRootDto {
                     label: "work".into(),
                     path: work.canonicalize().unwrap().to_string_lossy().into_owned(),
+                    project_session_name: Some("work".into()),
                 },
             ],
         }
@@ -510,7 +516,7 @@ fn profile_scope_reports_project_source_failure_as_service_unavailable() {
 }
 
 #[test]
-fn profile_without_tabs_returns_empty_roots_and_denies_reads_when_loom_is_unavailable() {
+fn profile_without_projects_returns_empty_roots_and_denies_reads_when_loom_is_unavailable() {
     let home = seeded_home();
     let loom = stub_failing_loom();
     let workspace = tempfile::tempdir().unwrap();

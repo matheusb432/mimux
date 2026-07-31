@@ -3,17 +3,17 @@
 use std::path::Path;
 
 use anyhow::Result;
+use mimux_e2e::{
+    app::{self, ProfileSeed, ServerOptions},
+    fixtures::{self, RepositoryRow},
+    handles, poll,
+};
 use playwright_rs::{
     expect,
     protocol::{AriaRole, GetByRoleOptions, Locator, Page, Viewport, WaitForOptions, WaitForState},
 };
-use sapp_e2e::{
-    app::{self, ServerOptions, TabProfileSeed},
-    fixtures::{self, RepositoryRow},
-    handles, poll,
-};
 
-use crate::support::{Spec, expect_texts, filter_has_text, get_button};
+use crate::support::{Spec, attribute_values, expect_texts, filter_has_text, get_button};
 
 const HOLD_FILE_REQUESTS: &str = r"
     const nativeFetch = window.fetch.bind(window);
@@ -71,12 +71,15 @@ const HOLD_FILE_REQUESTS: &str = r"
         let completeRequest;
         state.completionPromise = new Promise((resolve) => { completeRequest = resolve; });
         await releasePromise;
-        const response = await nativeFetch(...args);
-        await response.clone().json();
-        state.requestCompletedId = requestId;
-        state.releaseRequest = null;
-        completeRequest();
-        return response;
+        try {
+            const response = await nativeFetch(...args);
+            await response.clone().json();
+            return response;
+        } finally {
+            state.requestCompletedId = requestId;
+            state.releaseRequest = null;
+            completeRequest();
+        }
     };
     window.fetch = async (...args) => {
         const request = args[0] instanceof Request ? args[0] : new Request(...args);
@@ -123,12 +126,12 @@ fn profile_scope_fixture() -> Result<ProfileScopeFixture> {
     let repositories = [
         RepositoryRow {
             path: project_b.clone(),
-            code: String::new(),
+            code: "TERMINAL-B".into(),
             slug: "project-b".into(),
         },
         RepositoryRow {
             path: project_a,
-            code: String::new(),
+            code: "TERMINAL-A".into(),
             slug: "project-a".into(),
         },
         RepositoryRow {
@@ -146,35 +149,23 @@ fn profile_scope_fixture() -> Result<ProfileScopeFixture> {
 }
 
 fn project_button(page: &Page, label: &str) -> Locator {
-    page.get_by_role(
-        AriaRole::Button,
-        Some(GetByRoleOptions::default().name(format!("{label}/"))),
-    )
+    page.locator(handles::file_row(label))
 }
 
-fn tab_profiles_button(page: &Page) -> Locator {
+fn profiles_button(page: &Page) -> Locator {
     page.get_by_role(
         AriaRole::Button,
-        Some(GetByRoleOptions::default().name("Tab profiles")),
+        Some(GetByRoleOptions::default().name("Profiles")),
     )
 }
 
 async fn expect_project_order(page: &Page, labels: &[&str]) -> Result<()> {
-    let buttons = page.get_by_role(
-        AriaRole::Button,
-        Some(GetByRoleOptions::default().name("project-")),
-    );
+    let buttons = page.locator(format!(
+        "{}[data-file-name^=\"project-\"]",
+        handles::FILES_ROW
+    ));
     poll::until("ordered project rows", poll::TIMEOUT, || async {
-        let seen = buttons.all_text_contents().await?;
-        let seen = seen
-            .iter()
-            .map(|text| {
-                text.trim()
-                    .trim_end_matches('\u{203a}')
-                    .trim()
-                    .trim_end_matches('/')
-            })
-            .collect::<Vec<_>>();
+        let seen = attribute_values(&buttons, "data-file-name").await?;
         Ok(seen == labels)
     })
     .await
@@ -280,28 +271,31 @@ async fn assert_restricted_profile_navigation(page: &Page, outside_file: &Path) 
     .to_have_count(0)
     .await?;
 
-    filter_has_text(&page.locator(handles::FILES_ROW), "project-b/")
+    page.locator(handles::file_row("project-b"))
         .click(None)
         .await?;
-    expect_texts(&page.locator(handles::FILES_CRUMB), &["project-b"]).await?;
-    expect(filter_has_text(&page.locator(handles::FILES_ROW), ".."))
-        .to_have_count(0)
+    expect_texts(&page.locator(handles::FILES_CRUMB), &["work", "project-b"]).await?;
+    expect(page.locator(handles::APPBAR_NAV))
+        .to_be_visible()
+        .await?;
+    page.locator(handles::APPBAR_NAV).click(None).await?;
+    expect_project_order(page, &["project-b", "project-a"]).await?;
+    page.locator(handles::file_row("project-b"))
+        .click(None)
         .await?;
 
-    filter_has_text(&page.locator(handles::FILES_ROW), "nested/")
+    page.locator(handles::file_row("nested"))
         .click(None)
         .await?;
     expect_texts(
         &page.locator(handles::FILES_CRUMB),
-        &["project-b", "nested"],
+        &["work", "project-b", "nested"],
     )
     .await?;
-    filter_has_text(&page.locator(handles::FILES_ROW), "..")
-        .click(None)
-        .await?;
-    expect_texts(&page.locator(handles::FILES_CRUMB), &["project-b"]).await?;
-    expect(filter_has_text(&page.locator(handles::FILES_ROW), ".."))
-        .to_have_count(0)
+    page.locator(handles::APPBAR_NAV).click(None).await?;
+    expect_texts(&page.locator(handles::FILES_CRUMB), &["work", "project-b"]).await?;
+    expect(page.locator(handles::APPBAR_NAV))
+        .to_be_visible()
         .await?;
 
     get_button(page, "Search files").click(None).await?;
@@ -374,7 +368,10 @@ async fn switch_active_profile(page: &Page, profile: &str) -> Result<()> {
         files_options.click(None).await?;
     }
     get_button(page, "Settings").click(None).await?;
-    tab_profiles_button(page).click(None).await?;
+    profiles_button(page).click(None).await?;
+    page.locator(handles::profile_trigger(profile))
+        .click(None)
+        .await?;
     get_button(page, &format!("Set {profile} active"))
         .click(None)
         .await?;
@@ -393,7 +390,7 @@ async fn assert_access_key_navigation(page: &Page, project_a: &Path) -> Result<(
         .click(None)
         .await?;
     page.locator(handles::FILES_TAB_BUTTON).click(None).await?;
-    expect_texts(&page.locator(handles::FILES_CRUMB), &["project-b"]).await?;
+    expect_texts(&page.locator(handles::FILES_CRUMB), &["work", "project-b"]).await?;
 
     get_button(page, "Search files").click(None).await?;
     let search = page.locator(handles::FILES_SEARCH_INPUT);
@@ -406,11 +403,11 @@ async fn assert_access_key_navigation(page: &Page, project_a: &Path) -> Result<(
         .click(None)
         .await?;
     switch_active_profile(page, "personal").await?;
-    expect(page.get_by_text("No project folders in the active tab profile.", true))
+    expect(page.get_by_text("No project folders in the active profile.", true))
         .to_be_visible()
         .await?;
     release_path_list(page, path_list_request_id).await?;
-    expect(page.get_by_text("No project folders in the active tab profile.", true))
+    expect(page.get_by_text("No project folders in the active profile.", true))
         .to_be_visible()
         .await?;
 
@@ -486,7 +483,7 @@ async fn confirm_all_files_without_stale_state(page: &Page, held: HeldAccessChan
     get_button(page, "Close file search").click(None).await?;
 
     release_root_list(page, root_list_request_id).await?;
-    filter_has_text(&page.locator(handles::FILES_ROW), "outside/")
+    page.locator(handles::file_row("outside"))
         .wait_for(
             WaitForOptions::builder()
                 .state(WaitForState::Visible)
@@ -552,16 +549,16 @@ async fn active_profile_roots_bound_navigation_and_follow_the_confirmed_header_s
             cwd: Some(home.clone()),
             home: Some(home),
             loom: Some(fixtures::loom(&fixture.repositories)?),
-            tab_profile: Some(TabProfileSeed {
-                profile: "work".into(),
-                tabs: vec!["project-b".into(), "project-a".into()],
+            profile: Some(ProfileSeed {
+                profile_name: "work".into(),
+                project_session_names: vec!["terminal-b".into(), "terminal-a".into()],
                 all_files_enabled: false,
             }),
             ..ServerOptions::default()
         })
         .await?;
         reqwest::Client::new()
-            .post(server.url("/tab-profiles"))
+            .post(server.url("/profiles"))
             .json(&serde_json::json!({ "name": "personal" }))
             .send()
             .await?
@@ -595,9 +592,9 @@ async fn profile_without_matching_projects_explains_the_empty_root() -> Result<(
         let fixture = profile_scope_fixture()?;
         let server = app::start(ServerOptions {
             loom: Some(fixtures::loom(&fixture.repositories)?),
-            tab_profile: Some(TabProfileSeed {
-                profile: "work".into(),
-                tabs: vec!["missing-project".into()],
+            profile: Some(ProfileSeed {
+                profile_name: "work".into(),
+                project_session_names: vec!["missing-project".into()],
                 all_files_enabled: false,
             }),
             ..ServerOptions::default()
@@ -607,16 +604,16 @@ async fn profile_without_matching_projects_explains_the_empty_root() -> Result<(
 
         page.goto(&server.origin(), None).await?;
         page.locator(handles::FILES_TAB_BUTTON).click(None).await?;
-        expect(page.get_by_text("No project folders in the active tab profile.", true))
+        expect(page.get_by_text("No project folders in the active profile.", true))
             .to_be_visible()
             .await?;
         expect(page.get_by_text("Add tracked projects in Settings.", true))
             .to_be_visible()
             .await?;
         get_button(page, "Open Settings").click(None).await?;
-        expect(tab_profiles_button(page)).to_be_visible().await?;
+        expect(profiles_button(page)).to_be_visible().await?;
         page.locator(handles::FILES_TAB_BUTTON).click(None).await?;
-        expect(page.get_by_text("No project folders in the active tab profile.", true))
+        expect(page.get_by_text("No project folders in the active profile.", true))
             .to_be_visible()
             .await?;
         expect(page.get_by_text("Add tracked projects in Settings.", true))
@@ -647,7 +644,7 @@ async fn missing_active_profile_explains_how_to_recover() -> Result<()> {
         page.goto(&server.origin(), None).await?;
         page.locator(handles::FILES_TAB_BUTTON).click(None).await?;
         expect(page.get_by_text(
-            "No active tab profile. Choose one in Settings to browse project folders.",
+            "No active profile. Choose one in Settings to browse project folders.",
             true,
         ))
         .to_be_visible()
@@ -660,10 +657,10 @@ async fn missing_active_profile_explains_how_to_recover() -> Result<()> {
             .await?;
         get_button(page, "Files options").click(None).await?;
         get_button(page, "Open Settings").click(None).await?;
-        expect(tab_profiles_button(page)).to_be_visible().await?;
+        expect(profiles_button(page)).to_be_visible().await?;
         page.locator(handles::FILES_TAB_BUTTON).click(None).await?;
         expect(page.get_by_text(
-            "No active tab profile. Choose one in Settings to browse project folders.",
+            "No active profile. Choose one in Settings to browse project folders.",
             true,
         ))
         .to_be_visible()
@@ -696,9 +693,9 @@ async fn profile_roots_and_header_setting_render_at_desktop_viewport() -> Result
         cwd: Some(fixture_root.clone()),
         home: Some(fixture_root),
         loom: Some(fixtures::loom(&fixture.repositories)?),
-        tab_profile: Some(TabProfileSeed {
-            profile: "work".into(),
-            tabs: vec!["project-b".into(), "project-a".into()],
+        profile: Some(ProfileSeed {
+            profile_name: "work".into(),
+            project_session_names: vec!["terminal-b".into(), "terminal-a".into()],
             all_files_enabled: false,
         }),
         ..ServerOptions::default()
@@ -731,7 +728,7 @@ async fn profile_roots_and_header_setting_render_at_desktop_viewport() -> Result
             .to_be_visible()
             .await?;
         expect(page.locator(handles::FILES_ROW))
-            .to_have_count(4)
+            .to_have_count(3)
             .await?;
         expect(project_button(page, "project-b"))
             .to_be_visible()

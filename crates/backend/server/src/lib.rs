@@ -1,4 +1,4 @@
-//! Server implementation shared by the `sapp-serve` process root and integration tests.
+//! Server implementation shared by the `mimux-serve` process root and integration tests.
 
 pub mod cli;
 pub mod http;
@@ -19,9 +19,9 @@ pub use stream::ECHO_TERM;
 /// # Examples
 ///
 /// ```
-/// use sapp_serve::{build_fallback_child, cli::MultiplexerKind};
+/// use mimux_serve::{build_fallback_child, cli::MultiplexerKind};
 ///
-/// let spec = build_fallback_child("sapp-serve", Some(MultiplexerKind::Tmux), Some("work"));
+/// let spec = build_fallback_child("mimux-serve", Some(MultiplexerKind::Tmux), Some("work"));
 /// assert_eq!(spec.args, ["--mux", "tmux", "pick", "--attach", "work"]);
 /// ```
 #[must_use]
@@ -79,20 +79,20 @@ mod tests {
     #[test]
     fn fallback_child_reenters_the_selected_picker() {
         let spec = build_fallback_child(
-            "/bin/sapp-serve",
+            "/bin/mimux-serve",
             Some(crate::cli::MultiplexerKind::Tmux),
             Some("self"),
         );
 
-        assert_eq!(spec.program, "/bin/sapp-serve");
+        assert_eq!(spec.program, "/bin/mimux-serve");
         assert_eq!(spec.args, ["--mux", "tmux", "pick", "--attach", "self"]);
     }
 
     #[test]
     fn null_fallback_does_not_select_the_operational_default() {
-        let spec = build_fallback_child("/bin/sapp-serve", None, None);
+        let spec = build_fallback_child("/bin/mimux-serve", None, None);
 
-        assert_eq!(spec.program, "/bin/sapp-serve");
+        assert_eq!(spec.program, "/bin/mimux-serve");
         assert_eq!(spec.args, ["--hermetic", "pick"]);
     }
 }

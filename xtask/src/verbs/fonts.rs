@@ -1,39 +1,23 @@
-//! `update-fonts` — regenerate the embedded terminal webfont CSS
-//! (`crates/frontend/client/maple-mono.css`).
-//!
-//! Single source of truth for the terminal's Maple Mono faces: each weight is subset to the
-//! console codepoint ranges, woff2-encoded, and base64-embedded so the phone PWA needs no font
-//! CDN (SSH-0024). Forwarded by `just update`.
-
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 
-/// Codepoint ranges kept in the subset (console/UI glyphs, box-drawing, ligature forms).
 const UNICODES: &str = "U+0020-007E,U+00A0-00FF,U+2000-206F,U+2190-21FF,U+2212,U+2500-25FF,U+2600-26FF,U+2713-2717,U+FB00-FB06";
 
-/// Provenance + do-not-edit header prepended to the generated stylesheet.
 const HEADER: &str = "\
-/* Maple Mono — the terminal's mono (loom CFG-0099/0132: true-mono,
-   upright italics). Regular (400) + Medium (500) faces, subset to the console
-   codepoint ranges, woff2-encoded, then base64-embedded so the phone PWA needs
-   no font CDN (SSH-0024). The terminal renders at 500 (xterm fontWeight) — 400
-   reads too thin (SSH-0033).
-   GENERATED — do not edit by hand. Regenerate: `just update`
-   (xtask `update-fonts`; sources ~/.local/share/fonts/dotfiles/*.ttf). */
+/* Maple Mono Regular (400) and Medium (500), subset to console codepoint
+   ranges and embedded as WOFF2.
+   GENERATED - regenerate with `just frontend update-fonts`. */
 ";
 
-/// One embedded `@font-face`: a single Maple Mono weight sourced from a loom TTF.
 struct Face {
     family: &'static str,
     style: &'static str,
     weight: u16,
-    /// TTF basename under the font source dir (the upright-italic "Normal" build, CFG-0099/0132).
     ttf: &'static str,
 }
 
-/// The faces embedded for the terminal: Regular (400) + Medium (500, SSH-0033).
 const FACES: &[Face] = &[
     Face {
         family: "Maple Mono",
@@ -49,7 +33,6 @@ const FACES: &[Face] = &[
     },
 ];
 
-/// Render one `@font-face` rule with the woff2 payload inlined as base64.
 fn face_block(face: &Face, woff2_b64: &str) -> String {
     format!(
         "@font-face{{font-family:'{}';font-style:{};font-weight:{};font-display:swap;\
@@ -58,10 +41,6 @@ fn face_block(face: &Face, woff2_b64: &str) -> String {
     )
 }
 
-/// Assemble the stylesheet: provenance header + one rule per face.
-///
-/// `subset(face) -> raw woff2 bytes` is injected so assembly + error paths are testable
-/// without spawning `pyftsubset` (see `subset_with_uvx` for the production seam).
 fn build_css(faces: &[Face], subset: &dyn Fn(&Face) -> Result<Vec<u8>>) -> Result<String> {
     let mut css = String::from(HEADER);
     for face in faces {
@@ -73,12 +52,11 @@ fn build_css(faces: &[Face], subset: &dyn Fn(&Face) -> Result<Vec<u8>>) -> Resul
     Ok(css)
 }
 
-/// Subset one TTF to a woff2 byte payload via `pyftsubset` (fonttools, fetched on demand by uvx).
 fn subset_with_uvx(src_dir: &Path, face: &Face) -> Result<Vec<u8>> {
     let ttf = src_dir.join(face.ttf);
     if !ttf.is_file() {
         bail!(
-            "font source not found: {} — provision Maple Mono via loom",
+            "font source not found: {} - provision Maple Mono via loom",
             ttf.display()
         );
     }
@@ -106,26 +84,23 @@ fn subset_with_uvx(src_dir: &Path, face: &Face) -> Result<Vec<u8>> {
     std::fs::read(out.path()).with_context(|| format!("reading subset woff2 for {}", face.ttf))
 }
 
-/// Resolve the font source dir: `SAPP_FONT_SRC_DIR`, else
-/// `$HOME/.local/share/fonts/dotfiles`.
 fn font_src_dir() -> Result<PathBuf> {
-    if let Ok(dir) = std::env::var("SAPP_FONT_SRC_DIR") {
+    if let Ok(dir) = std::env::var("MIMUX_FONT_SRC_DIR") {
         return Ok(PathBuf::from(dir));
     }
     let home = std::env::var("HOME").context("HOME not set; cannot locate the font source dir")?;
     Ok(PathBuf::from(home).join(".local/share/fonts/dotfiles"))
 }
 
-/// Top-level verb: regenerate `crates/frontend/client/maple-mono.css` from the source TTFs.
 pub fn exec(root: &Path) -> Result<()> {
     if which::which("uvx").is_err() {
         bail!(
-            "uvx not found — install uv (https://docs.astral.sh/uv/); it fetches fonttools on demand"
+            "uvx not found - install uv (https://docs.astral.sh/uv/); it fetches fonttools on demand"
         );
     }
     let src_dir = font_src_dir()?;
     let css = build_css(FACES, &|face| subset_with_uvx(&src_dir, face))?;
-    let out = root.join("crates/frontend/client/maple-mono.css");
+    let out = root.join("crates/frontend/client/src/app/styles/maple-mono.css");
     std::fs::write(&out, &css).with_context(|| format!("writing {}", out.display()))?;
     println!(
         "Regenerated {} ({} faces, {} bytes)",
@@ -158,7 +133,6 @@ mod tests {
 
     #[test]
     fn build_css_embeds_every_face_weight() {
-        // Inject deterministic bytes per face — no uvx, no network.
         let css = build_css(FACES, &|f| {
             Ok(format!("woff2-for-{}", f.weight).into_bytes())
         })
@@ -191,9 +165,6 @@ mod tests {
     fn terminal_faces_cover_400_and_500() {
         let weights: Vec<u16> = FACES.iter().map(|f| f.weight).collect();
         assert!(weights.contains(&400), "Regular face must stay embedded");
-        assert!(
-            weights.contains(&500),
-            "Medium face (SSH-0033) must be embedded"
-        );
+        assert!(weights.contains(&500), "Medium face must be embedded");
     }
 }

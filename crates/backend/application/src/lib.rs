@@ -4,6 +4,6 @@
 
 pub mod files;
 pub mod ports;
+pub mod profiles;
 pub mod projects;
-pub mod tab_profiles;
 pub mod terminal;

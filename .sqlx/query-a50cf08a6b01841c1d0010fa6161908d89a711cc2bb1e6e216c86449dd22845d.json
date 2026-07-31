@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE profile SET position = position + ?1 WHERE position > ?2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "a50cf08a6b01841c1d0010fa6161908d89a711cc2bb1e6e216c86449dd22845d"
+}

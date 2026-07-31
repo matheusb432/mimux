@@ -3,17 +3,17 @@
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, ensure};
+use mimux_e2e::{
+    app::{self, ProfileSeed, ServerOptions},
+    browser::Engine,
+    handles, pointer, ws,
+};
 use playwright_rs::{
     expect,
     protocol::{GrantPermissionsOptions, Page},
 };
-use sapp_e2e::{
-    app::{self, ServerOptions, TabProfileSeed},
-    browser::Engine,
-    handles, pointer, ws,
-};
 
-use crate::support::{Spec, filter_has_text, focus_terminal, get_button};
+use crate::support::{Spec, enter_terminal_selection, filter_has_text, focus_terminal, get_button};
 
 const FIXTURE_NAME: &str = "journey.txt";
 const FIXTURE_BODY: &str = "opened from the terminal clipboard journey\n";
@@ -47,9 +47,9 @@ async fn copied_terminal_path_opens_in_files_search() -> Result<()> {
         let server = app::start(ServerOptions {
             cwd: Some(home.path().to_path_buf()),
             home: Some(home.path().to_path_buf()),
-            tab_profile: Some(TabProfileSeed {
-                profile: "files".into(),
-                tabs: Vec::new(),
+            profile: Some(ProfileSeed {
+                profile_name: "files".into(),
+                project_session_names: Vec::new(),
                 all_files_enabled: true,
             }),
             ..ServerOptions::default()
@@ -68,12 +68,13 @@ async fn copied_terminal_path_opens_in_files_search() -> Result<()> {
 
         let page = &spec.session.page;
         let sent = ws::capture(page).await?.sent;
-        page.goto(&server.url("/?term=__sapp_echo__"), None).await?;
+        page.goto(&server.url("/?term=__mimux_echo__"), None)
+            .await?;
         expect(page.locator(handles::TERMINAL_SCREEN))
             .to_be_visible()
             .await?;
-        expect(page.locator(handles::TERMINAL_SELECT))
-            .to_be_enabled()
+        expect(page.locator(handles::TERMINAL_ACTIONS))
+            .to_be_visible()
             .await?;
 
         focus_terminal(page).await?;
@@ -82,7 +83,7 @@ async fn copied_terminal_path_opens_in_files_search() -> Result<()> {
             .to_have_text(&fixture_path)
             .await?;
 
-        page.locator(handles::TERMINAL_SELECT).click(None).await?;
+        enter_terminal_selection(page).await?;
         let before_drag = sent.binary_count();
         pointer::drag_terminal_cells(page, (1, 1), (path_columns, 1)).await?;
         tokio::time::sleep(NO_PTY_FRAME_WINDOW).await;

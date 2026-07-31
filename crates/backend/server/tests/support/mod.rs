@@ -92,11 +92,11 @@ fn wait_until_listening(port: u16, child: &mut Child) {
             return;
         }
         if let Some(status) = child.try_wait().expect("poll child status") {
-            panic!("sapp-serve exited before listening on 127.0.0.1:{port}: {status}");
+            panic!("mimux-serve exited before listening on 127.0.0.1:{port}: {status}");
         }
         assert!(
             Instant::now() < deadline,
-            "sapp-serve did not listen on 127.0.0.1:{port} within 5s"
+            "mimux-serve did not listen on 127.0.0.1:{port} within 5s"
         );
         thread::sleep(Duration::from_millis(20));
     }

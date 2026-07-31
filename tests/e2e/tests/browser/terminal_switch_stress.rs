@@ -7,11 +7,11 @@
 use std::time::Duration;
 
 use anyhow::Result;
-use playwright_rs::expect;
-use sapp_e2e::{
-    app::{self, ServerOptions, TabProfileSeed},
+use mimux_e2e::{
+    app::{self, ProfileSeed, ServerOptions},
     console, fixtures, handles, poll, touch,
 };
+use playwright_rs::expect;
 use serde::Deserialize;
 
 use crate::support::{Spec, expect_attached};
@@ -63,9 +63,9 @@ async fn rapid_switching_settles_to_one_interactive_socket() -> Result<()> {
 
         let server = app::start(ServerOptions {
             multiplexer: Some(fixtures::zellij(&borrowed)?),
-            tab_profile: Some(TabProfileSeed {
-                profile: "stress".into(),
-                tabs: names.clone(),
+            profile: Some(ProfileSeed {
+                profile_name: "stress".into(),
+                project_session_names: names.clone(),
                 all_files_enabled: false,
             }),
             ..ServerOptions::default()

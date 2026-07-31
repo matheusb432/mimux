@@ -1,89 +1,64 @@
-# mimux recipes.
-# Root recipes forward to the embedded xtask or workspace crates.
 set shell := ["bash", "-eu", "-o", "pipefail", "-c"]
+set windows-shell := ["bash", "-eu", "-o", "pipefail", "-c"]
+set dotenv-load
 
-mod serve 'just/serve.justfile'
+mod backend 'just/backend.justfile'
+mod frontend 'just/frontend.justfile'
 mod tls 'just/tls.justfile'
-mod agent 'just/agent.justfile'
 
-# List recipes.
-default:
-    @just --list
+_default:
+    @just --list --unsorted
 
-# build + install sapp-serve into ~/.cargo/bin
-install:
-    @just serve install
+# Build the frontend before the backend server that embeds it.
+build *args:
+    @cargo run --quiet -p xtask -- build {{ args }}
 
-# build the sapp-serve release binary (crates/backend/server/)
-build:
-    @just serve build
+# Build only the Leptos client.
+build-client *args: (frontend::build args)
 
-# build the Leptos client (Trunk -> crates/frontend/client/dist/, embedded by sapp-serve)
-build-client:
-    @just serve build-client
-
-# regenerate the embedded terminal webfont CSS (Maple Mono 400+500) into crates/frontend/client/maple-mono.css
-update *args:
-    @cargo run --quiet -p xtask -- update-fonts {{ args }}
-
-# refresh the committed SQLx query cache; pass --check to verify drift
-prepare *args:
-    @cargo run --quiet -p xtask -- prepare {{ args }}
-
-# Format Rust, Leptos view! macros, and Markdown in place.
+# Apply all repository formatters.
 fmt *args:
     @cargo run --quiet -p xtask -- fmt {{ args }}
 
-# Check Rust/Leptos/Markdown formatting without modifying files; non-zero on drift.
+# Check formatting without modifying files.
 fmt-check *args:
     @cargo run --quiet -p xtask -- fmt-check {{ args }}
 
-# run clippy across the workspace with warnings denied
-lint:
-    @cargo run --quiet -p xtask -- lint
+# Run Clippy across the workspace with warnings denied.
+lint *args:
+    @cargo run --quiet -p xtask -- lint {{ args }}
 
-# read-only static gate: formatter checks + clippy + check-structure + sqlx cache + ast-grep
-check:
-    @cargo run --quiet -p xtask -- check
+# Run the complete read-only static gate.
+check *args:
+    @cargo run --quiet -p xtask -- check {{ args }}
 
-# apply clippy fixes, then format
+# Apply machine-applicable fixes and reformat.
 fix *args:
     @cargo run --quiet -p xtask -- fix {{ args }}
 
-# static gate + full test matrix, release-rebuild both halves, bring up the tailscale serve HTTPS proxy, smoke the tailnet URL (-f/--force skips the gate preflights)
+# Report missing declared mise state without changing the host.
+doctor *args:
+    mise bootstrap status --missing {{ args }}
+
+# Run the release gate, rebuild, and verify the tailnet URL.
 [unix]
 ship *args:
     @cargo run --quiet -p xtask -- ship {{ args }}
 
-# dev run: rebuild the client (debug) + run sapp-serve --hermetic in the foreground; -r/--release for release builds
+# Build and run the hermetic development server.
 [unix]
 up *args:
     @cargo run --quiet -p xtask -- up {{ args }}
 
-# stop sapp-serve
-down:
-    @just serve down
+# Stop the detached server.
+down *args: (backend::down args)
 
-# loopback assertion + multiplexer session list (`just status --json` for machine output)
-status *flags:
-    @just serve status {{ flags }}
+# Report server and multiplexer status.
+status *args: (backend::status args)
 
-# interactive multiplexer session picker (what each multiplex connection runs)
-pick:
-    @just serve pick
+# Select a multiplexer session interactively.
+pick *args: (backend::pick args)
 
-# rebuild client + sapp-serve (re-embeds crates/frontend/client/dist) and restart
-rebuild-serve:
-    @just serve rebuild
-
-# test matrix through the captured gate (tests only; static checks live in `just check`); --e2e = browser only; --all = both; --evidences = keep e2e screenshots under .artifacts/e2e; --verbose = live logs
+# Run the selected test scope through xtk_test.
 test *args:
     @cargo run --quiet -p xtask -- test {{ args }}
-
-# add the hardened codex -p phone profile to ~/.codex/config.toml
-codex-profile:
-    @just agent codex-profile
-
-# One-time repo setup: link .claude/skills -> .agents/skills so Claude Code sees cross-agent skills.
-bootstrap:
-    @just agent bootstrap

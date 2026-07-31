@@ -1,5 +1,7 @@
 use leptos::{html, prelude::*};
 
+use super::LucideIcon;
+
 /// Renders a title bar with optional back and trailing actions.
 ///
 /// `node_ref` supports gestures; `shell-*` classes are stable browser-test selectors.
@@ -21,11 +23,11 @@ pub fn AppBar(
                 .map(|cb| {
                     view! {
                         <button
-                            class="shell-nav grid place-items-center bg-transparent border-0 cursor-pointer text-accent text-2xl font-light leading-none min-w-8 min-h-8"
+                            class="shell-nav grid place-items-center bg-transparent border-0 cursor-pointer text-accent leading-none w-11 h-11 -ml-2 rounded-[11px] focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                             aria-label=back_label
                             on:click=move |_| cb.run(())
                         >
-                            "\u{2039}"
+                            <LucideIcon icon=icondata::LuArrowLeft size=22 />
                         </button>
                     }
                 })}

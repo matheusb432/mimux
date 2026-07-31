@@ -156,6 +156,29 @@ pub async fn tap(page: &Page, selector: &str) -> Result<()> {
     .await
 }
 
+/// Presses the middle of `selector` and leaves the finger down.
+///
+/// # Errors
+///
+/// Returns an error when the element is missing or the page rejects the event.
+pub async fn press_holding(page: &Page, selector: &str) -> Result<()> {
+    dispatch(
+        page,
+        &GestureArg {
+            selector,
+            identifiers: &[7],
+            centered_x: true,
+            horizontal: false,
+            offsets_x: &[0.0],
+            start_fraction_y: 0.5,
+            step_y: 0.0,
+            steps: 0,
+            ends: false,
+        },
+    )
+    .await
+}
+
 /// Presses the middle of `selector` and drags down `distance_y`, leaving the
 /// finger down so a spec can assert mid-drag. Finish with [`release`].
 ///

@@ -25,34 +25,38 @@ pub fn router(state: AppState) -> Router {
         .route("/fs/v2/read", get(endpoints::files::read::handle))
         .route("/projects", get(endpoints::projects::handle))
         .route(
-            "/tab-profiles",
-            get(endpoints::tab_profiles::get::handle).post(endpoints::tab_profiles::create::handle),
+            "/profiles",
+            get(endpoints::profiles::get::handle).post(endpoints::profiles::create::handle),
         )
         .route(
-            "/tab-profiles/tabs",
-            patch(endpoints::tab_profiles::move_tab::handle)
-                .delete(endpoints::tab_profiles::delete::handle_tabs),
+            "/profiles/projects",
+            patch(endpoints::profiles::move_project::handle)
+                .delete(endpoints::profiles::delete::handle_projects),
         )
         .route(
-            "/tab-profiles/{profile}",
-            delete(endpoints::tab_profiles::delete::handle),
+            "/profiles/{profile}",
+            delete(endpoints::profiles::delete::handle),
         )
         .route(
-            "/tab-profiles/{profile}/file-access",
-            patch(endpoints::tab_profiles::set_file_access::handle),
+            "/profiles/{profile}/file-access",
+            patch(endpoints::profiles::set_file_access::handle),
         )
         .route(
-            "/tab-profiles/{profile}/tabs/{tab}",
-            delete(endpoints::tab_profiles::delete_tab::handle),
+            "/profiles/{profile}/projects/{project}",
+            delete(endpoints::profiles::delete_project::handle),
         )
         .route(
-            "/tab-profiles/{profile}/tabs",
-            post(endpoints::tab_profiles::add_tabs::handle),
+            "/profiles/{profile}/projects/{project}/appearance",
+            patch(endpoints::profiles::set_project_appearance::handle),
         )
         .route(
-            "/tab-profiles/active",
-            post(endpoints::tab_profiles::set_active::handle)
-                .delete(endpoints::tab_profiles::delete::handle_active),
+            "/profiles/{profile}/projects",
+            post(endpoints::profiles::add_projects::handle),
+        )
+        .route(
+            "/profiles/active",
+            post(endpoints::profiles::set_active::handle)
+                .delete(endpoints::profiles::delete::handle_active),
         )
         .fallback(assets::static_handler)
         .with_state(state)

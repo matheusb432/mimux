@@ -3,11 +3,11 @@
 use std::time::Duration;
 
 use anyhow::Result;
-use playwright_rs::expect;
-use sapp_e2e::{
+use mimux_e2e::{
     app::{self, ServerOptions},
     console, handles, poll, touch, ws,
 };
+use playwright_rs::expect;
 
 use crate::support::{Spec, dialog, get_button, get_button_within};
 
@@ -34,7 +34,8 @@ async fn touch_gestures_send_no_sgr_mouse_reports_on_a_plain_shell() -> Result<(
         let errors = console::capture_errors(page).await?;
         let sent = ws::capture(page).await?.sent;
 
-        page.goto(&server.url("/?term=__sapp_echo__"), None).await?;
+        page.goto(&server.url("/?term=__mimux_echo__"), None)
+            .await?;
         expect(page.locator(handles::TERM_HOST))
             .to_be_visible()
             .await?;
@@ -98,7 +99,8 @@ async fn cancelling_the_close_confirmation_leaves_the_tab_open() -> Result<()> {
 
         // The echo shell is a plain, non-attach shell, so closing its active
         // tab must confirm first.
-        page.goto(&server.url("/?term=__sapp_echo__"), None).await?;
+        page.goto(&server.url("/?term=__mimux_echo__"), None)
+            .await?;
         expect(page.locator(handles::TERM_HOST))
             .to_be_visible()
             .await?;

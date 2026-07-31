@@ -1,11 +1,3 @@
-//! The browser smokes' evidence root: what a run prunes before it starts and
-//! what it reports after it ends.
-//!
-//! The specs write `.artifacts/e2e/<outcome>/<engine>/<spec>.png`; this module
-//! owns the run-level view of that gitignored tree so no file from an earlier
-//! run is mistaken for a current one, and so the run says which engine
-//! directories contain its evidence.
-
 use std::{
     fmt::Write as _,
     fs, io,
@@ -14,20 +6,10 @@ use std::{
 
 use anyhow::{Context, Result};
 
-/// Gitignored root for browser evidence, matching `sapp_e2e::evidence`.
 const ARTIFACT_ROOT: &str = ".artifacts/e2e";
 
-/// Outcome directories, in report order.
 const OUTCOMES: [&str; 2] = ["success", "fail"];
 
-/// Removes the outcome directories this run can write.
-///
-/// A non-evidence run writes only failures, so it prunes only `fail/` and
-/// leaves whatever evidence a previous run left behind.
-///
-/// # Errors
-///
-/// Returns an error when an existing directory cannot be removed.
 pub(super) fn prune(root: &Path, evidences: bool) -> Result<()> {
     let outcomes: &[&str] = if evidences { &OUTCOMES } else { &["fail"] };
     for outcome in outcomes {
@@ -43,15 +25,6 @@ pub(super) fn prune(root: &Path, evidences: bool) -> Result<()> {
     Ok(())
 }
 
-/// Every PNG-containing engine directory the current mode can write, sorted
-/// relative to the artifact root.
-///
-/// The tree is exactly `<outcome>/<engine>/<file>`, so the walk is two levels
-/// deep rather than recursive.
-///
-/// # Errors
-///
-/// Returns an error when a present directory cannot be read.
 fn collect(root: &Path, evidences: bool) -> Result<Vec<PathBuf>> {
     let artifacts = root.join(ARTIFACT_ROOT);
     let mut directories = Vec::new();
@@ -70,7 +43,6 @@ fn collect(root: &Path, evidences: bool) -> Result<Vec<PathBuf>> {
     Ok(directories)
 }
 
-/// The paths directly inside `directory`, or none when it does not exist.
 fn entries_of(directory: &Path) -> Result<Vec<PathBuf>> {
     let entries = match fs::read_dir(directory) {
         Ok(entries) => entries,
@@ -88,10 +60,6 @@ fn entries_of(directory: &Path) -> Result<Vec<PathBuf>> {
         .collect()
 }
 
-/// Prints the evidence report for a finished run.
-///
-/// An unreadable artifact root is reported on stderr rather than returned: the
-/// run's own verdict is what the caller must propagate.
 pub(crate) fn print_report(root: &Path, evidences: bool) {
     match report(root, evidences) {
         Ok(report) => println!("{report}"),
@@ -99,12 +67,6 @@ pub(crate) fn print_report(root: &Path, evidences: bool) {
     }
 }
 
-/// The evidence report for a finished run: which directories contain PNGs, or
-/// a single line saying the run wrote nothing.
-///
-/// # Errors
-///
-/// Returns an error when the artifact root cannot be read.
 fn report(root: &Path, evidences: bool) -> Result<String> {
     Ok(render(
         &root.join(ARTIFACT_ROOT),

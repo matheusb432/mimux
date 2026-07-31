@@ -1,15 +1,9 @@
-//! `xtask fmt` / `xtask fmt-check` -- every formatter this repo runs: rustfmt
-//! on the workspace and the client manifest (pinned nightly for the unstable
-//! `rustfmt.toml` keys), leptosfmt on the Leptos `view!` macros, and rumdl on
-//! Markdown when `.rumdl.toml` is present.
-
 use std::{ffi::OsString, path::Path};
 
 use anyhow::{Context, Result, bail};
 
 use crate::{process, task, task::Step};
 
-/// The committed pinned-nightly marker `cargo +<pin> fmt` runs under.
 const NIGHTLY_FILE: &str = ".rustfmt-nightly";
 
 const RUMDL_FILE: &str = ".rumdl.toml";
@@ -31,13 +25,11 @@ impl FormatMode {
 
 pub fn run(root: &Path) -> Result<()> {
     task::run_all(&write_steps(root)?, root)?;
-    process::result("fmt", "DONE");
     Ok(())
 }
 
 pub fn check(root: &Path) -> Result<()> {
     task::check_all(&check_steps(root)?, root, "run `just fmt`")?;
-    process::result("fmt-check", "PASS");
     Ok(())
 }
 
@@ -59,8 +51,7 @@ pub(super) fn check_steps(root: &Path) -> Result<Vec<Step>> {
     ))
 }
 
-/// Build the ordered formatter steps (pure: no I/O). Write mode runs rustfmt
-/// twice: `wrap_comments` needs a second pass to converge.
+// `wrap_comments` needs two write passes to converge.
 fn steps(toolchain: &str, markdown_files: Option<&[String]>, mode: FormatMode) -> Vec<Step> {
     let rustfmt_passes = match mode {
         FormatMode::Write => 2,

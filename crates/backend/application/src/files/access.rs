@@ -138,15 +138,15 @@ pub(super) async fn resolve(
     let rows = sqlx::query!(
         r#"
         SELECT
-            tab_profile.all_files_enabled AS "all_files_enabled: bool",
-            tab_profile_tab.session_name AS "session_name?"
-        FROM tab_profile_state
-        JOIN tab_profile
-          ON tab_profile.tab_profile_id = tab_profile_state.tab_profile_id_active
-        LEFT JOIN tab_profile_tab
-          ON tab_profile_tab.tab_profile_id = tab_profile.tab_profile_id
-        WHERE tab_profile_state.tab_profile_state_id = 1
-        ORDER BY tab_profile_tab.position
+            profile.all_files_enabled AS "all_files_enabled: bool",
+            profile_project.project_session_name AS "project_session_name?"
+        FROM profile_state
+        JOIN profile
+          ON profile.profile_id = profile_state.active_profile_id
+        LEFT JOIN profile_project
+          ON profile_project.profile_id = profile.profile_id
+        WHERE profile_state.profile_state_id = 1
+        ORDER BY profile_project.position
         "#,
     )
     .fetch_all(&mut *transaction)
@@ -168,32 +168,40 @@ pub(super) async fn resolve(
         return Ok(FileAccess::AllFiles);
     }
 
-    let tab_names = rows
+    let project_session_names = rows
         .into_iter()
-        .filter_map(|row| row.session_name)
+        .filter_map(|row| row.project_session_name)
         .collect::<Vec<_>>();
-    if tab_names.is_empty() {
+    if project_session_names.is_empty() {
         return Ok(FileAccess::Profile { roots: Vec::new() });
     }
     let projects = projects
         .list_projects()
         .map_err(project_source_unavailable)?;
     let mut roots = Vec::new();
-    for tab_name in tab_names {
+    for project_session_name in project_session_names {
         let Some(project) = projects
             .iter()
-            .find(|project| project.session_name().as_ref() == tab_name)
+            .find(|project| project.session_name().as_ref() == project_session_name)
         else {
             continue;
         };
         match file_system.open_root(project.path()) {
-            Ok(handle) => roots.push(ProfileRoot {
-                listing: FileAccessRoot {
-                    label: tab_name,
-                    path: handle.path().to_path_buf(),
-                },
-                handle,
-            }),
+            Ok(handle) => {
+                let path = handle.path().to_path_buf();
+                let label = path.file_name().map_or_else(
+                    || path.to_string_lossy().into_owned(),
+                    |name| name.to_string_lossy().into_owned(),
+                );
+                roots.push(ProfileRoot {
+                    listing: FileAccessRoot {
+                        label,
+                        path,
+                        project_session_name: project.session_name().clone(),
+                    },
+                    handle,
+                });
+            }
             Err(FileSystemRootError::Unusable(_)) => {}
             Err(FileSystemRootError::CapabilityUnavailable { message }) => {
                 return Err(Error::FileAccessUnavailable { message });

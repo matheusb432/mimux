@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "\n        INSERT INTO profile (name, position)\n        SELECT $1, COALESCE(MAX(position), -1) + 1\n        FROM profile\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "3e8ca5222709486718df086024dab13378d12584c2de0186f86d75ff61220276"
+}

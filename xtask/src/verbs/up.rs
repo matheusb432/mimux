@@ -1,46 +1,27 @@
-//! `xtask up` — the hermetic dev run: debug trunk build of the client, then
-//! `sapp-serve --hermetic` in the foreground (Ctrl-C stops it). `--release`
-//! builds and runs both halves in release mode, still hermetic.
-
 use std::path::Path;
 
 use anyhow::{Result, bail};
 
+use super::client;
 use crate::task::Step;
 
-/// Commands that must be on PATH before the dev run starts.
 const REQUIRED_CMDS: &[&str] = &["cargo", "trunk"];
 
-/// Build the ordered dev-run steps (pure: no I/O).
 pub(crate) fn plan(release: bool) -> Vec<Step> {
-    let mut client_args = vec![
-        "--config".to_string(),
-        "crates/frontend/client/Trunk.toml".to_string(),
-        "build".to_string(),
-    ];
-    if release {
-        client_args.push("--release".to_string());
-    }
     let mut serve_args = vec!["run".to_string(), "--quiet".to_string()];
     if release {
         serve_args.push("--release".to_string());
     }
     serve_args.extend([
         "-p".to_string(),
-        "sapp-serve".to_string(),
+        "mimux-serve".to_string(),
         "--".to_string(),
         "--hermetic".to_string(),
     ]);
     vec![
-        // NO_COLOR scoped to trunk only — its colored output corrupts captured logs.
+        client::build_step(release),
         Step {
-            label: "build client".into(),
-            program: "trunk".into(),
-            args: client_args,
-            env_overrides: vec![("NO_COLOR", "true".into())],
-        },
-        Step {
-            label: "run sapp-serve (hermetic, foreground)".into(),
+            label: "run mimux-serve (hermetic, foreground)".into(),
             program: "cargo".into(),
             args: serve_args,
             env_overrides: vec![],
@@ -48,8 +29,6 @@ pub(crate) fn plan(release: bool) -> Vec<Step> {
     ]
 }
 
-/// Preflight, client build, `.gitkeep` restore (trunk cleans `dist/`, and
-/// `rust_embed` needs the dir tracked), then the foreground serve.
 pub(crate) fn exec_with(
     release: bool,
     have_cmd: &dyn Fn(&str) -> bool,
@@ -73,10 +52,7 @@ pub fn exec(root: &Path, args: &crate::cli::UpArgs) -> Result<()> {
         args.release,
         &|cmd| which::which(cmd).is_ok(),
         &|step| crate::task::run(step, root),
-        &|| {
-            std::fs::write(root.join("crates/frontend/client/dist/.gitkeep"), "")?;
-            Ok(())
-        },
+        &|| client::restore_gitkeep(root),
     )
 }
 
@@ -162,7 +138,7 @@ mod tests {
             vec![
                 "build client".to_string(),
                 "gitkeep".to_string(),
-                "run sapp-serve (hermetic, foreground)".to_string(),
+                "run mimux-serve (hermetic, foreground)".to_string(),
             ]
         );
     }

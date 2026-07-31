@@ -1,6 +1,6 @@
 use leptos::prelude::*;
 
-use super::FieldLabel;
+use super::{FieldLabel, LucideIcon};
 
 /// Renders a row button that navigates to another screen.
 #[component]
@@ -15,7 +15,9 @@ pub fn LinkRow(
             on:click=move |_| on_click.run(())
         >
             <FieldLabel label=label hint=hint />
-            <span>"\u{203a}"</span>
+            <span class="text-faint">
+                <LucideIcon icon=icondata::LuChevronRight size=18 />
+            </span>
         </button>
     }
 }

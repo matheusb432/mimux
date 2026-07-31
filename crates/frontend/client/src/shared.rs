@@ -1,2 +1,7 @@
-//! Shared presentation components with no feature ownership.
-pub mod ui;
+//! Domain-free presentation and browser infrastructure.
+
+pub(crate) mod http;
+pub(crate) mod theme;
+pub(crate) mod toast;
+pub(crate) mod ui;
+pub(crate) mod url;

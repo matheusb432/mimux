@@ -1,6 +1,3 @@
-//! One ordered orchestration step plus the shared process runners the verbs
-//! execute their plans with.
-
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -9,7 +6,6 @@ pub(crate) struct Step {
     pub(crate) label: String,
     pub(crate) program: PathBuf,
     pub(crate) args: Vec<String>,
-    /// Env vars scoped ONLY to this one step; never exported globally.
     pub(crate) env_overrides: Vec<(&'static str, String)>,
 }
 
@@ -28,7 +24,6 @@ impl Step {
     }
 }
 
-/// Run one step as a child process rooted at `root`; fail loud with the label.
 pub(crate) fn run(step: &Step, root: &Path) -> Result<()> {
     if !status(step, root)?.success() {
         bail!("{} failed", step.label);
@@ -36,7 +31,6 @@ pub(crate) fn run(step: &Step, root: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Run every step in order, stopping at the first failure.
 pub(crate) fn run_all(steps: &[Step], root: &Path) -> Result<()> {
     for step in steps {
         eprintln!("==> {}", step.label);
@@ -45,8 +39,6 @@ pub(crate) fn run_all(steps: &[Step], root: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Run every step even after failures, then fail once listing every failed
-/// label with `remediation` — a check verb reports all drift in one pass.
 pub(crate) fn check_all(steps: &[Step], root: &Path, remediation: &str) -> Result<()> {
     let outcomes = steps
         .iter()

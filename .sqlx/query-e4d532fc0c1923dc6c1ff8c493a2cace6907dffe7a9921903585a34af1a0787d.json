@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM profile_project WHERE profile_id = ?1 AND project_session_name = ?2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "e4d532fc0c1923dc6c1ff8c493a2cace6907dffe7a9921903585a34af1a0787d"
+}

@@ -29,6 +29,8 @@ pub const FILES_ROW: &str = "button.fsrow";
 pub const FILES_CRUMB: &str = "button.fscrumb";
 /// The Files search input.
 pub const FILES_SEARCH_INPUT: &str = "input.fssearch";
+/// The visible title in the Files toolbar.
+pub const FILES_TITLE: &str = ".files-title";
 /// The control that closes Files search.
 pub const FILES_SEARCH_CLOSE: &str = "button.fssearch-close";
 /// The file-preview block.
@@ -45,6 +47,8 @@ pub const TERMINAL_PICKER_EYEBROW: &str = ".eyebrow";
 pub const KEYBAR_KEY: &str = "nav.keybar .key";
 /// The element hosting the xterm viewport.
 pub const TERM_HOST: &str = ".termhost";
+/// The control that opens terminal actions.
+pub const TERMINAL_ACTIONS: &str = "button[aria-label=\"Terminal actions\"]";
 /// The control that enters terminal text-selection mode.
 pub const TERMINAL_SELECT: &str = "button.term-select";
 /// The control that copies the current terminal selection.
@@ -65,6 +69,7 @@ pub const XTERM_HELPER_TEXTAREA: &str = ".xterm-helper-textarea";
 pub const XTERM_ROWS: &str = ".xterm-rows";
 /// The Leptos mount point.
 pub const APP_ROOT: &str = "#app";
+pub const LAUNCH_SPLASH: &str = "#launch-splash";
 /// The document's web-manifest link.
 pub const MANIFEST_LINK: &str = "link[rel=\"manifest\"]";
 /// Any dialog, for counting overlays regardless of accessible name.
@@ -80,14 +85,16 @@ pub fn keybar_key(label: &str) -> String {
     format!("{KEYBAR_KEY}:has-text(\"{label}\")")
 }
 
-/// Builds a selector for the expandable trigger row of the tab profile named
-/// `name`.
-///
-/// Matching the trigger's own id prefix excludes the sibling "Set <name>
-/// active" control, which shares the profile name.
+/// Builds a selector for the overview row of the profile named `name`.
 #[must_use]
-pub fn tab_profile_trigger(name: &str) -> String {
-    format!("button[id^=\"tab-profile-trigger-\"]:has-text(\"{name}\")")
+pub fn profile_trigger(name: &str) -> String {
+    format!("button[id^=\"profile-trigger-\"]:has-text(\"{name}\")")
+}
+
+/// Builds a selector for the Files row whose canonical entry name is `name`.
+#[must_use]
+pub fn file_row(name: &str) -> String {
+    format!("{FILES_ROW}[data-file-name=\"{name}\"]")
 }
 
 /// Builds a selector for the terminal quick-switch tab named `name`.

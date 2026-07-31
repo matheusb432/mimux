@@ -7,7 +7,7 @@ pub(crate) mod list;
 pub(crate) mod list_v1;
 pub(crate) mod read;
 
-const API_VERSION_HEADER: &str = "x-sapp-files-api-version";
+const API_VERSION_HEADER: &str = "x-mimux-files-api-version";
 const API_VERSION_V2: &str = "2";
 
 fn with_api_version_v2(mut response: axum::response::Response) -> axum::response::Response {

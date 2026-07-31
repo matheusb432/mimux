@@ -1,29 +1,15 @@
-//! Pure `tailscale serve` CLI helpers: build argv and parse `tailscale` JSON.
-//!
-//! No process I/O lives here — callers inject the command runner (see
-//! `verbs::tls`), so these functions unit-test against captured JSON fixtures
-//! without a live tailnet. The verbs drive `tailscale serve` to expose the
-//! loopback `sapp-serve` on the node's `MagicDNS` name with an auto-provisioned cert.
-
 use anyhow::{Context as _, Result, bail};
 use serde_json::Value;
 
-/// Argv for a background HTTPS reverse proxy: `https_port` → `localhost:<sapp_port>`.
-///
-/// Renders `serve --bg --https=<port> localhost:<sapp_port>`, which `tailscale`
-/// serves on the node's tailnet name with a managed Let's Encrypt certificate.
-pub fn serve_up_args(https_port: u16, sapp_port: &str) -> Vec<String> {
+pub fn serve_up_args(https_port: u16, mimux_port: &str) -> Vec<String> {
     vec![
         "serve".into(),
         "--bg".into(),
         format!("--https={https_port}"),
-        format!("localhost:{sapp_port}"),
+        format!("localhost:{mimux_port}"),
     ]
 }
 
-/// True when `tailscale serve status --json` has a TCP handler on `https_port`.
-///
-/// An idle node returns `{}`; an active one carries `{"TCP":{"443":{…}}, …}`.
 pub fn serve_active_on_port(serve_status_json: &str, https_port: u16) -> Result<bool> {
     let v: Value = serde_json::from_str(serve_status_json)
         .context("parsing `tailscale serve status --json`")?;
@@ -32,18 +18,12 @@ pub fn serve_active_on_port(serve_status_json: &str, https_port: u16) -> Result<
         .is_some_and(|tcp| tcp.contains_key(&https_port.to_string())))
 }
 
-/// True when `tailscale status --json` reports `BackendState == "Running"`
-/// (the daemon is up and the node is connected to the tailnet).
 pub fn backend_running(status_json: &str) -> Result<bool> {
     let v: Value =
         serde_json::from_str(status_json).context("parsing `tailscale status --json`")?;
     Ok(v.get("BackendState").and_then(Value::as_str) == Some("Running"))
 }
 
-/// Build the phone URL from `Self.DNSName` in `tailscale status --json`.
-///
-/// The DNS name carries a trailing dot (`host.tailnet.ts.net.`) which is
-/// stripped; the `:port` suffix is omitted for the canonical 443.
 pub fn self_https_url(status_json: &str, https_port: u16) -> Result<String> {
     let v: Value =
         serde_json::from_str(status_json).context("parsing `tailscale status --json`")?;

@@ -1,20 +1,16 @@
 set shell := ["bash", "-eu", "-o", "pipefail", "-c"]
+set windows-shell := ["bash", "-eu", "-o", "pipefail", "-c"]
 set working-directory := '..'
+set dotenv-load
 
-# expose sapp-serve on the tailnet via `tailscale serve` (HTTPS 443 -> 127.0.0.1:SAPP_PORT)
-up:
-    @cargo run --quiet -p xtask -- tls up
+# Expose mimux-serve on the tailnet with Tailscale Serve.
+up *args:
+    @cargo run --quiet -p xtask -- tls up {{ args }}
 
-# stop the HTTPS proxy (`tailscale serve reset`)
-down:
-    @cargo run --quiet -p xtask -- tls down
+# Stop the tailnet HTTPS proxy.
+down *args:
+    @cargo run --quiet -p xtask -- tls down {{ args }}
 
-# report whether tailscale serve exposes HTTPS on the tailnet; exits 3 when not
-status:
-    @cargo run --quiet -p xtask -- tls status
-
-# run Rust unit tests for the tls verbs and the tailscale/env helpers
-test:
-    @cargo test --quiet -p xtask commands::tls::
-    @cargo test --quiet -p xtask tailscale::
-    @cargo test --quiet -p xtask env::
+# Report whether Tailscale Serve exposes HTTPS.
+status *args:
+    @cargo run --quiet -p xtask -- tls status {{ args }}

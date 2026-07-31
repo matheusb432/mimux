@@ -1,4 +1,4 @@
-//! The `sapp-serve` process under test.
+//! The `mimux-serve` process under test.
 //!
 //! Each spec gets its own server on an ephemeral port with its own
 //! `XDG_DATA_HOME`, so specs running concurrently cannot see each other's
@@ -28,7 +28,7 @@ const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 /// How long the server may take to exit after `SIGKILL`.
 const SHUTDOWN_KILL: Duration = Duration::from_secs(2);
 
-/// How a spec wants its `sapp-serve` configured.
+/// How a spec wants its `mimux-serve` configured.
 #[derive(Default)]
 pub struct ServerOptions {
     /// Binds this exact port instead of an ephemeral one. Only for specs that
@@ -43,21 +43,21 @@ pub struct ServerOptions {
     pub loom: Option<LoomFixture>,
     /// Passes `--mux <kind>` and puts the fixture's executable first on `PATH`.
     pub multiplexer: Option<MultiplexerFixture>,
-    /// Seeds a tab profile over HTTP once the server is listening.
-    pub tab_profile: Option<TabProfileSeed>,
+    /// Seeds a profile over HTTP once the server is listening.
+    pub profile: Option<ProfileSeed>,
 }
 
-/// A tab profile created and activated before the spec navigates.
-pub struct TabProfileSeed {
+/// A profile created and activated before the spec navigates.
+pub struct ProfileSeed {
     /// The profile name.
-    pub profile: String,
-    /// The tabs the profile should contain.
-    pub tabs: Vec<String>,
+    pub profile_name: String,
+    /// The project session names the profile should contain.
+    pub project_session_names: Vec<String>,
     /// Whether the profile can access files outside its project folders.
     pub all_files_enabled: bool,
 }
 
-/// A running `sapp-serve`, reaped on drop.
+/// A running `mimux-serve`, reaped on drop.
 pub struct ServerProcess {
     child: Option<Child>,
     port: u16,
@@ -107,7 +107,7 @@ impl ServerProcess {
             return Ok(());
         }
         bail!(
-            "sapp-serve did not exit within {:?}",
+            "mimux-serve did not exit within {:?}",
             SHUTDOWN_GRACE + SHUTDOWN_KILL
         )
     }
@@ -125,16 +125,16 @@ impl Drop for ServerProcess {
     }
 }
 
-/// Resolves the `sapp-serve` binary, preferring `$SAPP_SERVE_EXE`.
+/// Resolves the `mimux-serve` binary, preferring `$MIMUX_SERVE_EXE`.
 #[must_use]
 pub fn server_exe() -> Option<PathBuf> {
-    if let Some(explicit) = std::env::var_os("SAPP_SERVE_EXE") {
+    if let Some(explicit) = std::env::var_os("MIMUX_SERVE_EXE") {
         let path = PathBuf::from(explicit);
         if path.exists() {
             return Some(path);
         }
     }
-    let release = repo_root().join("target/release/sapp-serve");
+    let release = repo_root().join("target/release/mimux-serve");
     release.exists().then_some(release)
 }
 
@@ -143,10 +143,10 @@ pub fn server_exe() -> Option<PathBuf> {
 #[must_use]
 pub fn built_app_missing_reason() -> Option<String> {
     if server_exe().is_none() {
-        return Some("sapp-serve release exe not built (run `just build`)".into());
+        return Some("mimux-serve release exe not built (run `just build --release`)".into());
     }
     if !dist_dir().join("index.html").exists() {
-        return Some("crates/frontend/client/dist not built (run `just build-client`)".into());
+        return Some("crates/frontend/client/dist not built (run `just build --release`)".into());
     }
     None
 }
@@ -167,7 +167,7 @@ pub fn port_free(port: u16) -> bool {
     TcpStream::connect(("127.0.0.1", port)).is_err()
 }
 
-/// Starts `sapp-serve` on an ephemeral port and waits until it accepts
+/// Starts `mimux-serve` on an ephemeral port and waits until it accepts
 /// connections.
 ///
 /// The server takes ownership of any fixtures in `options`. They live in
@@ -177,9 +177,9 @@ pub fn port_free(port: u16) -> bool {
 /// # Errors
 ///
 /// Returns an error when the binary is missing, the process exits before
-/// listening, or the tab-profile seed fails.
+/// listening, or the profile seed fails.
 pub async fn start(options: ServerOptions) -> Result<ServerProcess> {
-    let exe = server_exe().context("sapp-serve release exe not built")?;
+    let exe = server_exe().context("mimux-serve release exe not built")?;
     let data_home = tempfile::tempdir().context("creating a temporary XDG_DATA_HOME")?;
     let port = options.port.unwrap_or_else(free_port);
 
@@ -204,7 +204,7 @@ pub async fn start(options: ServerOptions) -> Result<ServerProcess> {
         command.env("PATH", multiplexer.path_with_fixture_first());
     }
 
-    let child = command.spawn().context("spawning sapp-serve")?;
+    let child = command.spawn().context("spawning mimux-serve")?;
     let mut server = ServerProcess {
         child: Some(child),
         port,
@@ -213,8 +213,8 @@ pub async fn start(options: ServerOptions) -> Result<ServerProcess> {
     };
     wait_until_listening(&mut server).await?;
 
-    if let Some(seed) = options.tab_profile.as_ref() {
-        seed_tab_profile(&server, seed).await?;
+    if let Some(seed) = options.profile.as_ref() {
+        seed_profile(&server, seed).await?;
     }
     Ok(server)
 }
@@ -227,41 +227,41 @@ async fn wait_until_listening(server: &mut ServerProcess) -> Result<()> {
         if TcpStream::connect(("127.0.0.1", port)).is_ok() {
             return Ok(());
         }
-        if let Some(status) = child.try_wait().context("polling sapp-serve status")? {
-            bail!("sapp-serve exited before listening on 127.0.0.1:{port}: {status}");
+        if let Some(status) = child.try_wait().context("polling mimux-serve status")? {
+            bail!("mimux-serve exited before listening on 127.0.0.1:{port}: {status}");
         }
         if Instant::now() >= deadline {
-            bail!("sapp-serve did not listen on 127.0.0.1:{port} within {LISTEN_TIMEOUT:?}");
+            bail!("mimux-serve did not listen on 127.0.0.1:{port} within {LISTEN_TIMEOUT:?}");
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
 
-async fn seed_tab_profile(server: &ServerProcess, seed: &TabProfileSeed) -> Result<()> {
+async fn seed_profile(server: &ServerProcess, seed: &ProfileSeed) -> Result<()> {
     let client = reqwest::Client::new();
     post_json(
         &client,
-        &server.url("/tab-profiles"),
-        &serde_json::json!({ "name": seed.profile }),
+        &server.url("/profiles"),
+        &serde_json::json!({ "name": seed.profile_name }),
     )
     .await?;
     post_json(
         &client,
-        &server.url("/tab-profiles/active"),
-        &serde_json::json!({ "profile": seed.profile }),
+        &server.url("/profiles/active"),
+        &serde_json::json!({ "profile": seed.profile_name }),
     )
     .await?;
-    let encoded = seed.profile.replace('/', "%2F");
+    let profile_name_encoded = seed.profile_name.replace('/', "%2F");
     post_json(
         &client,
-        &server.url(&format!("/tab-profiles/{encoded}/tabs")),
-        &serde_json::json!({ "tabs": seed.tabs }),
+        &server.url(&format!("/profiles/{profile_name_encoded}/projects")),
+        &serde_json::json!({ "projects": seed.project_session_names }),
     )
     .await?;
     if seed.all_files_enabled {
         patch_json(
             &client,
-            &server.url(&format!("/tab-profiles/{encoded}/file-access")),
+            &server.url(&format!("/profiles/{profile_name_encoded}/file-access")),
             &serde_json::json!({ "all_files_enabled": true }),
         )
         .await?;
@@ -347,8 +347,8 @@ pub async fn wait_for_port_release(port: u16, timeout: Duration) -> Result<()> {
     Ok(())
 }
 
-/// The directory `sapp-serve` writes launcher state into, under a data home.
+/// The directory `mimux-serve` writes launcher state into, under a data home.
 #[must_use]
 pub fn launcher_state_dir(data_home: &Path) -> PathBuf {
-    data_home.join("sapp")
+    data_home.join("mimux")
 }

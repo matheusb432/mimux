@@ -1,15 +1,9 @@
-//! `tls down` — stop the HTTPS proxy via `tailscale serve reset`.
-//!
-//! v1.98 has no per-port `off`; `reset` clears the node's serve config, which is
-//! correct here because this app is the node's only serve consumer.
 use std::path::Path;
 
 use anyhow::{Result, bail};
 
 use super::{RunServe, run_tailscale};
 
-/// `tls down` core with the injected `run_serve` seam
-/// (`tailscale <args>` -> `(success, combined_output)`).
 pub fn run_down(run_serve: &RunServe<'_>) -> Result<()> {
     let (ok, output) = run_serve(&["serve".into(), "reset".into()])?;
     if !ok {
@@ -19,9 +13,8 @@ pub fn run_down(run_serve: &RunServe<'_>) -> Result<()> {
     Ok(())
 }
 
-/// Production entry point — wires real `tailscale` I/O into [`run_down`].
 pub fn exec(root: &Path) -> Result<()> {
-    let _ = root; // serve config is node-global; the repo root is unused.
+    let _ = root;
     run_down(&run_tailscale)
 }
 

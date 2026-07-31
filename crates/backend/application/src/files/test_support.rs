@@ -38,25 +38,25 @@ impl TestDatabase {
             .expect("connect in-memory test database");
 
         for statement in [
-            "CREATE TABLE tab_profile (
-                tab_profile_id INTEGER PRIMARY KEY,
+            "CREATE TABLE profile (
+                profile_id INTEGER PRIMARY KEY,
                 name TEXT NOT NULL UNIQUE,
                 position INTEGER NOT NULL UNIQUE CHECK (position >= 0),
                 all_files_enabled INTEGER NOT NULL DEFAULT 0 CHECK (all_files_enabled IN (0, 1))
             ) STRICT",
-            "CREATE TABLE tab_profile_tab (
-                tab_profile_tab_id INTEGER PRIMARY KEY,
-                tab_profile_id INTEGER NOT NULL REFERENCES tab_profile (tab_profile_id) ON DELETE CASCADE,
-                session_name TEXT NOT NULL,
+            "CREATE TABLE profile_project (
+                profile_project_id INTEGER PRIMARY KEY,
+                profile_id INTEGER NOT NULL REFERENCES profile (profile_id) ON DELETE CASCADE,
+                project_session_name TEXT NOT NULL,
                 position INTEGER NOT NULL CHECK (position >= 0),
-                UNIQUE (tab_profile_id, position),
-                UNIQUE (tab_profile_id, session_name)
+                UNIQUE (profile_id, position),
+                UNIQUE (profile_id, project_session_name)
             ) STRICT",
-            "CREATE TABLE tab_profile_state (
-                tab_profile_state_id INTEGER PRIMARY KEY CHECK (tab_profile_state_id = 1),
-                tab_profile_id_active INTEGER REFERENCES tab_profile (tab_profile_id) ON DELETE SET NULL
+            "CREATE TABLE profile_state (
+                profile_state_id INTEGER PRIMARY KEY CHECK (profile_state_id = 1),
+                active_profile_id INTEGER REFERENCES profile (profile_id) ON DELETE SET NULL
             ) STRICT",
-            "INSERT INTO tab_profile_state (tab_profile_state_id, tab_profile_id_active) VALUES (1, NULL)",
+            "INSERT INTO profile_state (profile_state_id, active_profile_id) VALUES (1, NULL)",
         ] {
             sqlx::query(statement)
                 .execute(&pool)
@@ -69,8 +69,8 @@ impl TestDatabase {
 
     pub(super) async fn create_profile(&self, name: &str, all_files_enabled: bool) {
         sqlx::query(
-            "INSERT INTO tab_profile (name, position, all_files_enabled)
-             SELECT ?1, COALESCE(MAX(position), -1) + 1, ?2 FROM tab_profile",
+            "INSERT INTO profile (name, position, all_files_enabled)
+             SELECT ?1, COALESCE(MAX(position), -1) + 1, ?2 FROM profile",
         )
         .bind(name)
         .bind(all_files_enabled)
@@ -79,34 +79,33 @@ impl TestDatabase {
         .expect("create test profile");
     }
 
-    pub(super) async fn seed_tabs(&self, profile: &str, tabs: &[&str]) {
-        let profile_id: i64 =
-            sqlx::query_scalar("SELECT tab_profile_id FROM tab_profile WHERE name = ?1")
-                .bind(profile)
-                .fetch_one(&self.pool)
-                .await
-                .expect("resolve test profile");
-        for (position, tab) in tabs.iter().enumerate() {
+    pub(super) async fn seed_projects(&self, profile: &str, projects: &[&str]) {
+        let profile_id: i64 = sqlx::query_scalar("SELECT profile_id FROM profile WHERE name = ?1")
+            .bind(profile)
+            .fetch_one(&self.pool)
+            .await
+            .expect("resolve test profile");
+        for (position, project) in projects.iter().enumerate() {
             sqlx::query(
-                "INSERT INTO tab_profile_tab (tab_profile_id, session_name, position)
+                "INSERT INTO profile_project (profile_id, project_session_name, position)
                  VALUES (?1, ?2, ?3)",
             )
             .bind(profile_id)
-            .bind(tab)
-            .bind(i64::try_from(position).expect("test tab position fits i64"))
+            .bind(project)
+            .bind(i64::try_from(position).expect("test project position fits i64"))
             .execute(&self.pool)
             .await
-            .expect("seed profile tab");
+            .expect("seed profile project");
         }
     }
 
     pub(super) async fn activate(&self, profile: &str) {
         sqlx::query(
-            "UPDATE tab_profile_state
-             SET tab_profile_id_active = (
-                 SELECT tab_profile_id FROM tab_profile WHERE name = ?1
+            "UPDATE profile_state
+             SET active_profile_id = (
+                 SELECT profile_id FROM profile WHERE name = ?1
              )
-             WHERE tab_profile_state_id = 1",
+             WHERE profile_state_id = 1",
         )
         .bind(profile)
         .execute(&self.pool)

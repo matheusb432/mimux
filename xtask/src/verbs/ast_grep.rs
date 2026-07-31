@@ -1,5 +1,3 @@
-//! ast-grep source-policy gate, active only when the repository carries `sgconfig.yml`.
-
 use std::path::Path;
 
 use crate::task::Step;

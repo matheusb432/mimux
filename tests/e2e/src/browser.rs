@@ -23,15 +23,15 @@ pub const PHONE_VIEWPORT: Viewport = Viewport {
 pub enum Engine {
     /// The pinned default.
     Chromium,
-    /// Selected by `SAPP_BROWSER=webkit`.
+    /// Selected by `MIMUX_BROWSER=webkit`.
     Webkit,
 }
 
 impl Engine {
-    /// Reads the engine from `SAPP_BROWSER`, defaulting to chromium.
+    /// Reads the engine from `MIMUX_BROWSER`, defaulting to chromium.
     #[must_use]
     pub fn from_env() -> Self {
-        match std::env::var("SAPP_BROWSER").as_deref() {
+        match std::env::var("MIMUX_BROWSER").as_deref() {
             Ok("webkit") => Self::Webkit,
             _ => Self::Chromium,
         }

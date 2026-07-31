@@ -3,14 +3,17 @@
 use std::time::Duration;
 
 use anyhow::{Result, bail};
-use playwright_rs::{expect, protocol::Page};
-use sapp_e2e::{
+use mimux_e2e::{
     app::{self, ServerOptions},
     browser::Engine,
     handles, pointer, poll, touch, ws,
 };
+use playwright_rs::{expect, protocol::Page};
 
-use crate::support::{Spec, assert_terminal_focused, filter_has_text, focus_terminal};
+use crate::support::{
+    Spec, assert_terminal_focused, enter_terminal_selection, filter_has_text, focus_terminal,
+    open_terminal_actions,
+};
 
 const FIRST_LINE: &str = "alpha7";
 const SECOND_LINE: &str = "beta8";
@@ -59,8 +62,10 @@ async fn select_enables_only_after_xterm_mounts() -> Result<()> {
             .await?;
         let server = app::start(ServerOptions::default()).await?;
         let page = &spec.session.page;
-        page.goto(&server.url("/?term=__sapp_echo__"), None).await?;
+        page.goto(&server.url("/?term=__mimux_echo__"), None)
+            .await?;
 
+        open_terminal_actions(page).await?;
         let select = page.locator(handles::TERMINAL_SELECT);
         expect(select.clone()).to_be_disabled().await?;
         page.evaluate::<(), serde_json::Value>("() => window.__releaseTerminalFont()", None)
@@ -90,7 +95,7 @@ async fn forward_and_reverse_selection_preserve_text_without_pty_mouse_bytes() -
         open_echo(page, &server).await?;
         let first_row = seed_adjacent_lines(page).await?;
 
-        page.locator(handles::TERMINAL_SELECT).click(None).await?;
+        enter_terminal_selection(page).await?;
         let before_drag = sent.binary_count();
         pointer::drag_terminal_cells(
             page,
@@ -110,7 +115,7 @@ async fn forward_and_reverse_selection_preserve_text_without_pty_mouse_bytes() -
         wait_for_clipboard_writes(page, 1).await?;
         assert_eq!(clipboard_writes(page).await?, [EXPECTED_SELECTION]);
 
-        page.locator(handles::TERMINAL_SELECT).click(None).await?;
+        enter_terminal_selection(page).await?;
         pointer::drag_terminal_cells(
             page,
             (u32::try_from(SECOND_LINE.len())?, first_row + 1),
@@ -125,27 +130,17 @@ async fn forward_and_reverse_selection_preserve_text_without_pty_mouse_bytes() -
             clipboard_writes(page).await?,
             [EXPECTED_SELECTION, EXPECTED_SELECTION]
         );
+        expect(page.locator(handles::TERMINAL_ACTIONS))
+            .to_be_visible()
+            .await?;
 
-        page.locator(handles::TERMINAL_SELECT).click(None).await?;
+        enter_terminal_selection(page).await?;
         pointer::drag_terminal_cells(page, (1, first_row), (3, first_row)).await?;
         page.locator(handles::TERMINAL_CANCEL_SELECTION)
             .click(None)
             .await?;
-        expect(page.locator(handles::TERMINAL_SELECT))
+        expect(page.locator(handles::TERMINAL_ACTIONS))
             .to_be_visible()
-            .await?;
-        page.locator(handles::TERMINAL_SELECT).click(None).await?;
-        page.locator(handles::TERMINAL_COPY_SELECTION)
-            .click(None)
-            .await?;
-        expect(filter_has_text(
-            &page.locator(handles::TOAST_BUTTON),
-            "Select terminal text first",
-        ))
-        .to_be_visible()
-        .await?;
-        page.locator(handles::TERMINAL_CANCEL_SELECTION)
-            .click(None)
             .await?;
         touch::tap(page, handles::TERM_HOST).await?;
         assert_terminal_focused(page, "terminal tap after selection cancel").await?;
@@ -171,7 +166,7 @@ async fn empty_copy_warns_without_invoking_the_clipboard() -> Result<()> {
         let page = &spec.session.page;
         open_echo(page, &server).await?;
 
-        page.locator(handles::TERMINAL_SELECT).click(None).await?;
+        enter_terminal_selection(page).await?;
         page.locator(handles::TERMINAL_COPY_SELECTION)
             .click(None)
             .await?;
@@ -212,7 +207,7 @@ async fn user_activated_clipboard_write_preserves_embedded_newlines() -> Result<
         open_echo(page, &server).await?;
         let first_row = seed_adjacent_lines(page).await?;
 
-        page.locator(handles::TERMINAL_SELECT).click(None).await?;
+        enter_terminal_selection(page).await?;
         pointer::drag_terminal_cells(
             page,
             (1, first_row),
@@ -235,7 +230,7 @@ async fn user_activated_clipboard_write_preserves_embedded_newlines() -> Result<
                 .await?;
             assert_eq!(copied, EXPECTED_SELECTION);
         }
-        expect(page.locator(handles::TERMINAL_SELECT))
+        expect(page.locator(handles::TERMINAL_ACTIONS))
             .to_be_visible()
             .await?;
         Ok(())
@@ -261,7 +256,7 @@ async fn rejected_clipboard_write_retains_selection_without_success() -> Result<
         open_echo(page, &server).await?;
         let first_row = seed_adjacent_lines(page).await?;
 
-        page.locator(handles::TERMINAL_SELECT).click(None).await?;
+        enter_terminal_selection(page).await?;
         pointer::drag_terminal_cells(page, (1, first_row), (3, first_row)).await?;
         page.locator(handles::TERMINAL_COPY_SELECTION)
             .click(None)
@@ -274,7 +269,7 @@ async fn rejected_clipboard_write_retains_selection_without_success() -> Result<
         .await?;
 
         expect(page.locator(handles::TERMINAL_COPY_SELECTION))
-            .to_be_visible()
+            .to_be_enabled()
             .await?;
         expect(filter_has_text(
             &page.locator(handles::TOAST_BUTTON),
@@ -290,12 +285,13 @@ async fn rejected_clipboard_write_retains_selection_without_success() -> Result<
 }
 
 async fn open_echo(page: &Page, server: &app::ServerProcess) -> Result<()> {
-    page.goto(&server.url("/?term=__sapp_echo__"), None).await?;
+    page.goto(&server.url("/?term=__mimux_echo__"), None)
+        .await?;
     expect(page.locator(handles::TERMINAL_SCREEN))
         .to_be_visible()
         .await?;
-    expect(page.locator(handles::TERMINAL_SELECT))
-        .to_be_enabled()
+    expect(page.locator(handles::TERMINAL_ACTIONS))
+        .to_be_visible()
         .await?;
     Ok(())
 }

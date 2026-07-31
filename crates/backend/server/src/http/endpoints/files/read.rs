@@ -35,7 +35,7 @@ pub async fn handle(State(state): State<AppState>, Query(q): Query<PathQuery>) -
             q.path.as_deref().unwrap_or_default(),
         ),
         Err(blocking::Error::Join(error)) => {
-            eprintln!("sapp-serve: file read worker failed: {error}");
+            eprintln!("mimux-serve: file read worker failed: {error}");
             fs_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "internal server error",
@@ -58,7 +58,7 @@ fn read_error(error: &Error) -> Response {
         Error::Unexpected { .. } | Error::Database { .. } => StatusCode::INTERNAL_SERVER_ERROR,
     };
     if status == StatusCode::INTERNAL_SERVER_ERROR {
-        eprintln!("sapp-serve: file read failed: {error}");
+        eprintln!("mimux-serve: file read failed: {error}");
         fs_error(status, "internal server error", error.path())
     } else {
         fs_error(status, error.to_string(), error.path())

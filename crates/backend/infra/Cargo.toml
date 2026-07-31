@@ -2,7 +2,7 @@
 name = "infra"
 version = "0.1.0"
 edition = "2024"
-description = "Infrastructure layer for mimux: the application database and concrete adapters for terminal multiplexers, loom, PTYs, and the local filesystem."
+description = "Infrastructure layer for Mimux: the application database and concrete adapters for terminal multiplexers, loom, PTYs, and the local filesystem."
 license = "MIT"
 
 [dependencies]

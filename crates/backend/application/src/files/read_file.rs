@@ -315,7 +315,7 @@ mod tests {
         std::fs::write(&file, "inside").unwrap();
         let database = TestDatabase::new().await;
         database.create_profile("phone", false).await;
-        database.seed_tabs("phone", &["work"]).await;
+        database.seed_projects("phone", &["work"]).await;
         database.activate("phone").await;
         let projects = ProjectClientStub::with_projects(vec![project(&root, "work")]);
         let file_system = TempFileSystem::new(home.path());
@@ -370,7 +370,7 @@ mod tests {
         std::fs::write(&file, "inside").unwrap();
         let database = TestDatabase::new().await;
         database.create_profile("phone", false).await;
-        database.seed_tabs("phone", &["work"]).await;
+        database.seed_projects("phone", &["work"]).await;
         database.activate("phone").await;
         let projects = ProjectClientStub::with_projects(vec![project(&root, "work")]);
         let file_system = TempFileSystem::with_root_error(
@@ -411,7 +411,7 @@ mod tests {
         symlink(&outside, &escape).unwrap();
         let database = TestDatabase::new().await;
         database.create_profile("phone", false).await;
-        database.seed_tabs("phone", &["work"]).await;
+        database.seed_projects("phone", &["work"]).await;
         database.activate("phone").await;
         let projects = ProjectClientStub::with_projects(vec![project(&root, "work")]);
         let file_system = TempFileSystem::new(home.path());
@@ -444,7 +444,7 @@ mod tests {
         symlink(&target, &link).unwrap();
         let database = TestDatabase::new().await;
         database.create_profile("phone", false).await;
-        database.seed_tabs("phone", &["work"]).await;
+        database.seed_projects("phone", &["work"]).await;
         database.activate("phone").await;
         let projects = ProjectClientStub::with_projects(vec![project(&root, "work")]);
         let file_system = TempFileSystem::new(home.path());

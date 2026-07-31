@@ -14,14 +14,14 @@ use tokio_tungstenite::tungstenite::Message;
 mod support;
 
 fn start_server_with_home(port: u16, home: &std::path::Path, xdg_state: &std::path::Path) -> Child {
-    Command::new(env!("CARGO_BIN_EXE_sapp-serve"))
+    Command::new(env!("CARGO_BIN_EXE_mimux-serve"))
         .args(["--port", &port.to_string(), "--interface", "127.0.0.1"])
         .current_dir(home)
         .env("HOME", home)
         .env("XDG_DATA_HOME", home.join("xdg-data"))
         .env("XDG_STATE_HOME", xdg_state)
         .spawn()
-        .expect("spawn sapp-serve")
+        .expect("spawn mimux-serve")
 }
 
 #[tokio::test]

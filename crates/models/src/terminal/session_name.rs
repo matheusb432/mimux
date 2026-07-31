@@ -9,7 +9,7 @@ use nutype::nutype;
 #[nutype(
     sanitize(with = sanitize_name),
     validate(predicate = |s: &str| !s.is_empty()),
-    derive(Debug, Clone, PartialEq, Eq, AsRef, Display)
+    derive(Debug, Clone, PartialEq, Eq, Hash, AsRef, Display)
 )]
 pub struct SessionName(String);
 

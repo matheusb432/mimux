@@ -1,13 +1,13 @@
 ---
 name: thin-server
-description: Use in mimux when adding, changing, reviewing, or debugging Rust in crates/backend/server (the sapp-serve binary) — HTTP endpoints, WebSocket dispatch, the stream/PTY bridge, ops subcommands — and before verifying or committing any such change.
+description: Use in Mimux when adding, changing, reviewing, or debugging Rust in crates/backend/server (the mimux-serve binary) — HTTP endpoints, WebSocket dispatch, the stream/PTY bridge, ops subcommands — and before verifying or committing any such change.
 ---
 
 # Thin Server
 
 ## Overview
 
-`crates/backend/server` is the process shell of `sapp-serve`: transport, process lifetime, composition. If a handler contains a decision, it is in the wrong layer.
+`crates/backend/server` is the process shell of `mimux-serve`: transport, process lifetime, composition. If a handler contains a decision, it is in the wrong layer.
 
 ## Binding gate
 
@@ -46,7 +46,7 @@ Filtering, mapping, or validation logic inline in an endpoint handler is a place
 
 ## Hermetic tests
 
-Unit-test pure logic near the code. Server surface tests spawn the real binary (`CARGO_BIN_EXE_sapp-serve`) on an ephemeral port. Put a strict `--mux` executable fixture on child `PATH`; point `--loom` at a tempdir fixture (see `tests/support`, `tests/common`). Never inject in-process mocks or fake ports. Guard children with kill-on-drop. PTY children strip tmux and Zellij marker variables.
+Unit-test pure logic near the code. Server surface tests spawn the real binary (`CARGO_BIN_EXE_mimux-serve`) on an ephemeral port. Put a strict `--mux` executable fixture on child `PATH`; point `--loom` at a tempdir fixture (see `tests/support`, `tests/common`). Never inject in-process mocks or fake ports. Guard children with kill-on-drop. PTY children strip tmux and Zellij marker variables.
 
 ## Common mistakes
 

@@ -1,9 +1,10 @@
-const CACHE_VERSION = '2026-07-03';
-const SHELL_CACHE = `sapp-shell-${CACHE_VERSION}`;
+const CACHE_VERSION = '2026-07-30-mux-0075';
+const SHELL_CACHE = `mimux-shell-${CACHE_VERSION}`;
 const STATIC_SHELL = [
   '/',
   '/index.html',
   '/manifest.webmanifest',
+  '/app-icon.svg',
   '/pwa-register.js',
   '/xterm/xterm.css',
   '/xterm/xterm.js',

@@ -12,7 +12,7 @@ use crate::cli::MultiplexerKind;
 /// # Examples
 ///
 /// ```
-/// use sapp_serve::{cli::MultiplexerKind, mux::resolve_serve_kind};
+/// use mimux_serve::{cli::MultiplexerKind, mux::resolve_serve_kind};
 ///
 /// assert_eq!(
 ///     resolve_serve_kind(None, false, false),
@@ -41,7 +41,7 @@ pub fn resolve_serve_kind(
 /// # Examples
 ///
 /// ```
-/// use sapp_serve::mux::compose_terminal;
+/// use mimux_serve::mux::compose_terminal;
 ///
 /// let terminal = compose_terminal(None, "/home/user".into());
 /// assert!(terminal.live_sessions().is_empty());
@@ -66,7 +66,7 @@ pub fn compose_terminal(kind: Option<MultiplexerKind>, home: PathBuf) -> Arc<dyn
 /// # Examples
 ///
 /// ```
-/// use sapp_serve::{cli::MultiplexerKind, mux::compose_driver};
+/// use mimux_serve::{cli::MultiplexerKind, mux::compose_driver};
 ///
 /// let driver = compose_driver(MultiplexerKind::Tmux, "/home/user".into());
 /// assert_eq!(driver.label(), "tmux");

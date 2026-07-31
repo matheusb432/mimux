@@ -20,8 +20,7 @@ pub fn real_data_root() -> Option<PathBuf> {
 }
 
 pub fn database_path_in(root: &Path) -> PathBuf {
-    root.join("mimux")
-        .join("mimux.db")
+    root.join("mimux").join("mimux.db")
 }
 
 pub async fn build_pool(path: &Path) -> anyhow::Result<SqlitePool> {

@@ -1,4 +1,4 @@
-//! `sapp-serve` process root. Composes adapters, serves the embedded Leptos client, and dispatches
+//! `mimux-serve` process root. Composes adapters, serves the embedded Leptos client, and dispatches
 //! operational subcommands.
 
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
@@ -6,7 +6,7 @@ use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 use anyhow::Context;
 use application::ports::FileSystem;
 use clap::Parser;
-use sapp_serve::{
+use mimux_serve::{
     build_fallback_child,
     cli::{Cli, Cmd, MultiplexerKind, ServeArgs},
     is_loopback, mode_label,
@@ -19,8 +19,8 @@ async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     match cli.cmd {
         None => run_serve(cli.serve).await,
-        Some(Cmd::Up(a)) => sapp_serve::ops::run_up(a, cli.serve.mux),
-        Some(Cmd::Down) => sapp_serve::ops::run_down(),
+        Some(Cmd::Up(a)) => mimux_serve::ops::run_up(a, cli.serve.mux),
+        Some(Cmd::Down) => mimux_serve::ops::run_down(),
         Some(Cmd::Status { json }) => {
             if cli.serve.hermetic {
                 anyhow::bail!("hermetic mode has no multiplexer");
@@ -29,7 +29,7 @@ async fn main() -> anyhow::Result<()> {
                 cli.serve.mux.unwrap_or(MultiplexerKind::Tmux),
                 resolved_home(),
             );
-            sapp_serve::ops::run_status(multiplexer.as_ref(), json)
+            mimux_serve::ops::run_status(multiplexer.as_ref(), json)
         }
         Some(Cmd::Pick(args)) => {
             if cli.serve.hermetic {
@@ -39,7 +39,7 @@ async fn main() -> anyhow::Result<()> {
                 cli.serve.mux.unwrap_or(MultiplexerKind::Tmux),
                 resolved_home(),
             );
-            sapp_serve::picker::run_pick(multiplexer.as_ref(), args.attach.as_deref())
+            mimux_serve::picker::run_pick(multiplexer.as_ref(), args.attach.as_deref())
         }
     }
 }
@@ -61,19 +61,19 @@ async fn run_serve(args: ServeArgs) -> anyhow::Result<()> {
     // Loopback is the security boundary; Tailscale provides remote access.
     if !is_loopback(args.interface) {
         eprintln!(
-            "sapp-serve: refusing to bind non-loopback interface {} (Phase 0 has no tunnel)",
+            "mimux-serve: refusing to bind non-loopback interface {} (Phase 0 has no tunnel)",
             args.interface
         );
         std::process::exit(2);
     }
 
     let _ = dotenvy::dotenv();
-    let port = sapp_serve::ops::resolve_port(args.port, |k| std::env::var(k).ok());
+    let port = mimux_serve::ops::resolve_port(args.port, |k| std::env::var(k).ok());
     let self_exe = std::env::current_exe()?.to_string_lossy().into_owned();
     let cwd = std::env::current_dir()?;
 
     let debug_build = cfg!(debug_assertions);
-    let data_root = sapp_serve::paths::resolve_data_root(
+    let data_root = mimux_serve::paths::resolve_data_root(
         args.hermetic,
         xdg_data_home_for_platform(
             std::env::var("XDG_DATA_HOME").ok(),
@@ -92,7 +92,7 @@ async fn run_serve(args: ServeArgs) -> anyhow::Result<()> {
 
     let mux = resolve_serve_kind(args.mux, args.hermetic, debug_build);
     let loom =
-        sapp_serve::paths::resolve_backend(args.loom.clone(), args.hermetic, debug_build, "loom");
+        mimux_serve::paths::resolve_backend(args.loom.clone(), args.hermetic, debug_build, "loom");
 
     let home = resolved_home();
     let terminal: DynTerminal = compose_terminal(mux, home);
@@ -110,21 +110,21 @@ async fn run_serve(args: ServeArgs) -> anyhow::Result<()> {
         terminal,
     );
 
-    let app = sapp_serve::http::router(state);
+    let app = mimux_serve::http::router(state);
 
     let addr = SocketAddr::new(args.interface, port);
     // Bind before reporting success so port conflicts fail the process.
     let listener = tokio::net::TcpListener::bind(addr).await.map_err(|e| {
-        eprintln!("sapp-serve: failed to bind {addr}: {e}");
+        eprintln!("mimux-serve: failed to bind {addr}: {e}");
         e
     })?;
     println!(
-        "sapp-serve up: http://{addr}  ({})",
+        "mimux-serve up: http://{addr}  ({})",
         mode_label(args.attach.as_deref())
     );
     if args.hermetic {
         eprintln!(
-            "sapp-serve hermetic: data={} port={port}",
+            "mimux-serve hermetic: data={} port={port}",
             data_root.as_path().display()
         );
     }

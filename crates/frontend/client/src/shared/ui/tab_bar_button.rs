@@ -4,17 +4,19 @@ use leptos::prelude::*;
 #[component]
 pub fn TabBarButton(
     #[prop(into)] label: String,
+    icon: icondata::Icon,
     active: Signal<bool>,
     on_click: Callback<()>,
 ) -> impl IntoView {
     view! {
         <button
-            class="flex-1 flex items-center justify-center px-2 pt-2.5 pb-3 text-[10.5px] font-bold tracking-[0.08em] uppercase bg-transparent border-0 cursor-pointer transition-colors duration-150"
+            class="flex-1 flex flex-col gap-0.5 items-center justify-center px-2 py-1 text-[10px] font-bold tracking-[0.08em] uppercase bg-transparent border-0 cursor-pointer transition-colors duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
             class:text-accent=move || active.get()
             class:text-dim=move || !active.get()
             on:click=move |_| on_click.run(())
         >
-            {label}
+            <super::LucideIcon icon=icon size=20 />
+            <span>{label}</span>
         </button>
     }
 }

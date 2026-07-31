@@ -1,7 +1,7 @@
-//! Executable stand-ins for the tools `sapp-serve` shells out to.
+//! Executable stand-ins for the tools `mimux-serve` shells out to.
 //!
 //! Both fixtures are real executables placed first on the child's `PATH`, so
-//! `sapp-serve` runs its production adapter code against a scripted response
+//! `mimux-serve` runs its production adapter code against a scripted response
 //! instead of a live multiplexer or repository index.
 
 use std::{
@@ -13,7 +13,7 @@ use anyhow::{Context, Result};
 
 /// A scripted multiplexer executable and the `--mux` kind it answers as.
 pub struct MultiplexerFixture {
-    /// The `--mux` value `sapp-serve` should be started with.
+    /// The `--mux` value `mimux-serve` should be started with.
     pub kind: &'static str,
     /// Directory holding the fixture executable, prepended to `PATH`.
     pub directory: tempfile::TempDir,
@@ -33,7 +33,7 @@ impl MultiplexerFixture {
 /// A `zellij` that reports `live` as its running sessions and, on `attach`,
 /// holds the PTY open by exec'ing `cat`.
 ///
-/// `sapp-serve` resolves any name in `live` to a reattach plan and streams the
+/// `mimux-serve` resolves any name in `live` to a reattach plan and streams the
 /// `{"type":"mode","attach":true}` frame, which is the only way to drive a
 /// live-session reattach without a real multiplexer on the box.
 ///
@@ -74,7 +74,7 @@ pub struct RepositoryRow {
     pub path: PathBuf,
     /// The editor launch code, which may be empty.
     pub code: String,
-    /// The short slug `sapp-serve` matches terminal names against.
+    /// The short slug `mimux-serve` matches terminal names against.
     pub slug: String,
 }
 
@@ -101,9 +101,9 @@ pub fn loom(repositories: &[RepositoryRow]) -> Result<LoomFixture> {
         "#!/bin/sh
 case \"$*\" in
 'repos list')
-  cat <<'SAPP_LOOM_REPOSITORIES'
+  cat <<'MIMUX_LOOM_REPOSITORIES'
 {manifest}
-SAPP_LOOM_REPOSITORIES
+MIMUX_LOOM_REPOSITORIES
   ;;
 *)
   exit 1

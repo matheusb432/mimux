@@ -3,6 +3,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use models::SessionName;
+
 use super::{
     absolute_path,
     access::{self, AuthorizedPath, FileAccess, OpenError},
@@ -38,6 +40,7 @@ pub struct DirectoryEntry {
 pub struct FileAccessRoot {
     pub label: String,
     pub path: PathBuf,
+    pub project_session_name: SessionName,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -312,10 +315,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn profile_roots_follow_tab_order_and_omit_unusable_projects() {
+    async fn profile_roots_preserve_project_identity_and_use_directory_names() {
         let home = tempfile::tempdir().unwrap();
-        let work = home.path().join("work");
-        let personal = home.path().join("personal");
+        let work = home.path().join("work-folder");
+        let personal = home.path().join("personal-folder");
         let file = home.path().join("not-a-directory");
         std::fs::create_dir(&work).unwrap();
         std::fs::create_dir(&personal).unwrap();
@@ -324,7 +327,7 @@ mod tests {
         let database = TestDatabase::new().await;
         database.create_profile("phone", false).await;
         database
-            .seed_tabs(
+            .seed_projects(
                 "phone",
                 &["personal", "missing", "file", "work", "unmatched"],
             )
@@ -352,12 +355,14 @@ mod tests {
             DirectoryListing::ProfileRoot {
                 roots: vec![
                     FileAccessRoot {
-                        label: "personal".into(),
+                        label: "personal-folder".into(),
                         path: personal.canonicalize().unwrap(),
+                        project_session_name: SessionName::try_new("personal").unwrap(),
                     },
                     FileAccessRoot {
-                        label: "work".into(),
+                        label: "work-folder".into(),
                         path: work.canonicalize().unwrap(),
+                        project_session_name: SessionName::try_new("work").unwrap(),
                     },
                 ],
             }
@@ -369,7 +374,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let database = TestDatabase::new().await;
         database.create_profile("phone", false).await;
-        database.seed_tabs("phone", &["work"]).await;
+        database.seed_projects("phone", &["work"]).await;
         database.activate("phone").await;
         let projects = ProjectClientStub::unavailable("loom failed");
         let file_system = TempFileSystem::new(home.path());
@@ -398,7 +403,7 @@ mod tests {
         std::fs::create_dir(&root).unwrap();
         let database = TestDatabase::new().await;
         database.create_profile("phone", false).await;
-        database.seed_tabs("phone", &["work"]).await;
+        database.seed_projects("phone", &["work"]).await;
         database.activate("phone").await;
         let projects = ProjectClientStub::with_projects(vec![project(&root, "work")]);
         let file_system = TempFileSystem::with_root_error(
@@ -476,7 +481,7 @@ mod tests {
         let child = child.canonicalize().unwrap();
         let database = TestDatabase::new().await;
         database.create_profile("phone", false).await;
-        database.seed_tabs("phone", &["work"]).await;
+        database.seed_projects("phone", &["work"]).await;
         database.activate("phone").await;
         let projects = ProjectClientStub::with_projects(vec![project(&root, "work")]);
         let file_system = TempFileSystem::new(home.path());
@@ -506,17 +511,30 @@ mod tests {
             root_listing,
             DirectoryListing::Directory {
                 parent: None,
-                root: Some(FileAccessRoot { label, path }),
+                root: Some(FileAccessRoot {
+                    label,
+                    path,
+                    project_session_name,
+                }),
                 ..
-            } if label == "work" && path == root
+            } if label == "work"
+                && path == root
+                && project_session_name.as_ref() == "work"
         ));
         assert!(matches!(
             child_listing,
             DirectoryListing::Directory {
                 parent: Some(parent),
-                root: Some(FileAccessRoot { label, path }),
+                root: Some(FileAccessRoot {
+                    label,
+                    path,
+                    project_session_name,
+                }),
                 ..
-            } if parent == root && label == "work" && path == root
+            } if parent == root
+                && label == "work"
+                && path == root
+                && project_session_name.as_ref() == "work"
         ));
     }
 
@@ -531,10 +549,10 @@ mod tests {
         let nested = nested.canonicalize().unwrap();
         let child = child.canonicalize().unwrap();
 
-        for tabs in [["outer", "nested"], ["nested", "outer"]] {
+        for projects in [["outer", "nested"], ["nested", "outer"]] {
             let database = TestDatabase::new().await;
             database.create_profile("phone", false).await;
-            database.seed_tabs("phone", &tabs).await;
+            database.seed_projects("phone", &projects).await;
             database.activate("phone").await;
             let projects = ProjectClientStub::with_projects(vec![
                 project(&outer, "outer"),
@@ -567,17 +585,30 @@ mod tests {
                 root_listing,
                 DirectoryListing::Directory {
                     parent: None,
-                    root: Some(FileAccessRoot { label, path }),
+                    root: Some(FileAccessRoot {
+                        label,
+                        path,
+                        project_session_name,
+                    }),
                     ..
-                } if label == "nested" && path == nested
+                } if label == "nested"
+                    && path == nested
+                    && project_session_name.as_ref() == "nested"
             ));
             assert!(matches!(
                 child_listing,
                 DirectoryListing::Directory {
                     parent: Some(parent),
-                    root: Some(FileAccessRoot { label, path }),
+                    root: Some(FileAccessRoot {
+                        label,
+                        path,
+                        project_session_name,
+                    }),
                     ..
-                } if parent == nested && label == "nested" && path == nested
+                } if parent == nested
+                    && label == "nested"
+                    && path == nested
+                    && project_session_name.as_ref() == "nested"
             ));
         }
     }
@@ -593,7 +624,7 @@ mod tests {
         symlink(&outside, root.join("escape")).unwrap();
         let database = TestDatabase::new().await;
         database.create_profile("phone", false).await;
-        database.seed_tabs("phone", &["work"]).await;
+        database.seed_projects("phone", &["work"]).await;
         database.activate("phone").await;
         let projects = ProjectClientStub::with_projects(vec![project(&root, "work")]);
         let file_system = TempFileSystem::new(home.path());
@@ -624,7 +655,7 @@ mod tests {
         symlink(&child, root.join("src-link")).unwrap();
         let database = TestDatabase::new().await;
         database.create_profile("phone", false).await;
-        database.seed_tabs("phone", &["work"]).await;
+        database.seed_projects("phone", &["work"]).await;
         database.activate("phone").await;
         let projects = ProjectClientStub::with_projects(vec![project(&root, "work")]);
         let file_system = TempFileSystem::new(home.path());
