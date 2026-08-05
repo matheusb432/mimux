@@ -12,7 +12,7 @@ fn backend_build_step(release: bool) -> Step {
     }
     arguments.extend([
         "--manifest-path".to_owned(),
-        "crates/backend/server/Cargo.toml".to_owned(),
+        "crates/backend/mimux-server/Cargo.toml".to_owned(),
     ]);
     Step::new("build backend", "cargo", arguments)
 }

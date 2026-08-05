@@ -1,0 +1,9 @@
+[package]
+name = "mimux-ui-contracts"
+version = "0.1.0"
+edition = "2024"
+description = "Shared browser-facing UI contracts for mimux client and end-to-end tests."
+license = "MIT"
+
+[lints]
+workspace = true

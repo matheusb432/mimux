@@ -59,6 +59,14 @@ status *args: (backend::status args)
 # Select a multiplexer session interactively.
 pick *args: (backend::pick args)
 
-# Run the selected test scope through xtk_test.
+# Run tests, or use `just test coverage`; coverage defaults to quiet and forwards cargo-llvm-cov arguments.
 test *args:
     @cargo run --quiet -p xtask -- test {{ args }}
+
+# Run named Criterion terminal benchmarks; --fast selects the bounded preset.
+bench *args:
+    @cargo run --quiet -p xtask -- bench {{ args }}
+
+# Measure the vendored xterm renderer in a pinned Playwright browser.
+bench-browser *args:
+    @cargo run --quiet -p xtask -- bench-browser {{ args }}

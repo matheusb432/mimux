@@ -1,0 +1,84 @@
+schema_version = 1
+benchmark_name = "terminal-wire"
+benchmark_source = "benchmarks/benches/terminal_wire.rs"
+measurement_commands = ["just bench --benchmark terminal-wire --sample-size 100 -- --warm-up-time 2 --measurement-time 3 --noplot --color never"]
+measurement_commit = "6c328bf087e9b06fcddf1584baeabf54324f3b57"
+measurement_date = 2026-08-02
+criterion_version = "0.8.2"
+rust_version = "1.97.1"
+cargo_version = "1.97.1"
+target_triple = "x86_64-unknown-linux-gnu"
+runner_identifier = "amd-ryzen-7-5700g"
+runner_class = "interactive-workstation"
+operating_system = "Zorin OS 18.1"
+kernel_version = "Linux 7.0.0-28-generic"
+processor_model = "AMD Ryzen 7 5700G with Radeon Graphics"
+processor_logical_count = 16
+power_profile = "balanced"
+processor_frequency_governor = "powersave"
+processor_energy_performance_preference = "balance_performance"
+load_average_context = "Interactive workstation; load average sampled after each run; no competing benchmark process was started."
+confidence_level = 0.95
+repeatability_status = "measured_three_runs; reference only; no optimization claim"
+
+[[case]]
+name = "mode"
+output_bytes = 30
+
+[[case.run]]
+run_number = 1
+sample_count = 100
+outlier_count = 0
+load_average_1m = 2.68
+latency_nanoseconds_slope_confidence_interval_lower = 92.726
+latency_nanoseconds_slope = 93.091
+latency_nanoseconds_slope_confidence_interval_upper = 93.527
+
+[[case.run]]
+run_number = 2
+sample_count = 100
+outlier_count = 8
+load_average_1m = 2.16
+latency_nanoseconds_slope_confidence_interval_lower = 91.143
+latency_nanoseconds_slope = 91.312
+latency_nanoseconds_slope_confidence_interval_upper = 91.494
+
+[[case.run]]
+run_number = 3
+sample_count = 100
+outlier_count = 0
+load_average_1m = 2.04
+latency_nanoseconds_slope_confidence_interval_lower = 91.782
+latency_nanoseconds_slope = 92.116
+latency_nanoseconds_slope_confidence_interval_upper = 92.500
+
+[[case]]
+name = "cwd/256"
+output_bytes = 260
+
+[[case.run]]
+run_number = 1
+sample_count = 100
+outlier_count = 4
+load_average_1m = 2.68
+latency_nanoseconds_slope_confidence_interval_lower = 176.06
+latency_nanoseconds_slope = 176.48
+latency_nanoseconds_slope_confidence_interval_upper = 176.95
+
+[[case.run]]
+run_number = 2
+sample_count = 100
+outlier_count = 2
+load_average_1m = 2.16
+latency_nanoseconds_slope_confidence_interval_lower = 175.89
+latency_nanoseconds_slope = 176.47
+latency_nanoseconds_slope_confidence_interval_upper = 177.08
+
+[[case.run]]
+run_number = 3
+sample_count = 100
+outlier_count = 0
+load_average_1m = 2.04
+latency_nanoseconds_slope_confidence_interval_lower = 176.20
+latency_nanoseconds_slope = 176.71
+latency_nanoseconds_slope_confidence_interval_upper = 177.20

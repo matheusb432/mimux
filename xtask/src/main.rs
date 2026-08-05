@@ -1,6 +1,6 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::Parser;
 
 mod cli;
@@ -19,7 +19,7 @@ fn main() {
 }
 
 fn run(cli: cli::Cli) -> Result<()> {
-    let root = repo_root();
+    let root = repo_root()?;
     match cli.command {
         cli::Command::Build(args) => verbs::build::exec(&root, args.release),
         cli::Command::Fmt => verbs::format::run(&root),
@@ -32,6 +32,8 @@ fn run(cli: cli::Cli) -> Result<()> {
         cli::Command::TestBrowser(args) => verbs::browser::exec(&root, args.evidences),
         cli::Command::Tls(args) => verbs::tls::dispatch(&args, &root),
         cli::Command::Test(args) => verbs::test::exec(&root, &args),
+        cli::Command::Bench(args) => verbs::bench::run(&args, &root),
+        cli::Command::BenchBrowser(args) => verbs::bench_browser::run(&args, &root),
         cli::Command::Ship(args) => verbs::ship::exec(&root, &args),
         cli::Command::Up(args) => verbs::up::exec(&root, &args),
         cli::Command::UpdateFonts => verbs::fonts::exec(&root),
@@ -40,17 +42,16 @@ fn run(cli: cli::Cli) -> Result<()> {
     }
 }
 
-fn repo_root() -> PathBuf {
+fn repo_root() -> Result<PathBuf> {
     if let Ok(override_path) = std::env::var("XTASK_ROOT_OVERRIDE") {
-        return PathBuf::from(override_path);
+        return Ok(PathBuf::from(override_path));
     }
-    let current_directory =
-        std::env::current_dir().expect("resolving the current directory failed");
+    let current_directory = std::env::current_dir().context("resolving the current directory")?;
     current_directory
         .ancestors()
         .find(|directory| {
             directory.join("Cargo.toml").is_file() && directory.join("xtask").is_dir()
         })
-        .expect("resolving the workspace root failed")
-        .to_path_buf()
+        .map(Path::to_path_buf)
+        .context("resolving the workspace root")
 }

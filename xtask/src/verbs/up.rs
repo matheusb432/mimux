@@ -14,14 +14,14 @@ pub(crate) fn plan(release: bool) -> Vec<Step> {
     }
     serve_args.extend([
         "-p".to_string(),
-        "mimux-serve".to_string(),
+        "mimux-server".to_string(),
         "--".to_string(),
         "--hermetic".to_string(),
     ]);
     vec![
         client::build_step(release),
         Step {
-            label: "run mimux-serve (hermetic, foreground)".into(),
+            label: "run mimux-server (hermetic, foreground)".into(),
             program: "cargo".into(),
             args: serve_args,
             env_overrides: vec![],
@@ -69,7 +69,11 @@ mod tests {
         assert_eq!(steps[0].program, Path::new("trunk"));
         assert_eq!(
             steps[0].args,
-            ["--config", "crates/frontend/client/Trunk.toml", "build",]
+            [
+                "--config",
+                "crates/frontend/mimux-client/Trunk.toml",
+                "build",
+            ]
         );
         assert!(!steps[0].args.iter().any(|a| a == "--release"));
         assert_eq!(steps[1].program, Path::new("cargo"));
@@ -138,7 +142,7 @@ mod tests {
             vec![
                 "build client".to_string(),
                 "gitkeep".to_string(),
-                "run mimux-serve (hermetic, foreground)".to_string(),
+                "run mimux-server (hermetic, foreground)".to_string(),
             ]
         );
     }

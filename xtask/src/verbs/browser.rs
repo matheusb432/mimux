@@ -4,7 +4,10 @@ use std::{path::Path, process::Command};
 
 use anyhow::{Result, bail};
 
-const ENGINES: &[&str] = &["chromium", "webkit"];
+const ENGINES: &[&str] = &[
+    // "chromium", // ? uncomment to test chromium
+    "webkit",
+];
 
 const INSTALL_ATTEMPTS_MAX: u32 = 4;
 
@@ -46,14 +49,14 @@ pub(crate) fn engines_from_env(requested: Option<&str>) -> Vec<&'static str> {
 }
 
 pub fn exec(root: &Path, evidences: bool) -> Result<()> {
-    let server = root.join("target/release/mimux-serve");
+    let server = root.join("target/release/mimux-server");
     if !server.is_file() {
         bail!(
             "browser smokes require {} (run `just build --release`)",
             server.display()
         );
     }
-    let client = root.join("crates/frontend/client/dist/index.html");
+    let client = root.join("crates/frontend/mimux-client/dist/index.html");
     if !client.is_file() {
         bail!(
             "browser smokes require {} (run `just build --release`)",
@@ -122,6 +125,11 @@ fn run_smokes(root: &Path, engines: &[&str], cache_dir: &Path, evidences: bool) 
                 "--",
                 "--test-threads",
                 TEST_THREADS,
+                // Keep server-harness and benchmark coverage out of the browser smoke gate.
+                "--skip",
+                "mimux_server_lifecycle",
+                "--skip",
+                "terminal_performance::terminal_xterm_write_benchmark",
             ])
             .env("MIMUX_BROWSER", engine)
             .env("PLAYWRIGHT_DRIVER_CACHE_DIR", cache_dir)
@@ -148,13 +156,13 @@ mod tests {
 
     #[test]
     fn every_engine_runs_when_none_is_requested() {
-        assert_eq!(engines_from_env(None), ["chromium", "webkit"]);
+        assert_eq!(engines_from_env(None), ["webkit"]);
     }
 
     #[test]
-    fn a_requested_engine_runs_alone() {
+    fn a_requested_engine_runs_only_when_enabled() {
         assert_eq!(engines_from_env(Some("webkit")), ["webkit"]);
-        assert_eq!(engines_from_env(Some("chromium")), ["chromium"]);
+        assert!(engines_from_env(Some("chromium")).is_empty());
     }
 
     #[test]

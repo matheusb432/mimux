@@ -50,7 +50,7 @@ fn prepare_arguments(check: bool) -> Vec<&'static str> {
         "--no-dotenv",
         "--",
         "--package",
-        "application",
+        "mimux-application",
     ]);
     arguments
 }
@@ -60,7 +60,7 @@ fn database_setup_arguments() -> [&'static str; 4] {
         "database",
         "setup",
         "--source",
-        "crates/backend/infra/migrations",
+        "crates/backend/mimux-infra/migrations",
     ]
 }
 
@@ -83,7 +83,7 @@ mod tests {
                 "database",
                 "setup",
                 "--source",
-                "crates/backend/infra/migrations",
+                "crates/backend/mimux-infra/migrations",
             ]
         );
     }
@@ -98,7 +98,7 @@ mod tests {
                 "--no-dotenv",
                 "--",
                 "--package",
-                "application",
+                "mimux-application",
             ]
         );
         assert_eq!(
@@ -110,7 +110,7 @@ mod tests {
                 "--no-dotenv",
                 "--",
                 "--package",
-                "application",
+                "mimux-application",
             ]
         );
     }

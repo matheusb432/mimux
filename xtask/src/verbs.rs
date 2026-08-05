@@ -1,4 +1,6 @@
 pub(crate) mod ast_grep;
+pub(crate) mod bench;
+pub(crate) mod bench_browser;
 pub mod browser;
 pub mod build;
 pub mod check;

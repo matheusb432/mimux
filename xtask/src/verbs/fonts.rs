@@ -100,7 +100,7 @@ pub fn exec(root: &Path) -> Result<()> {
     }
     let src_dir = font_src_dir()?;
     let css = build_css(FACES, &|face| subset_with_uvx(&src_dir, face))?;
-    let out = root.join("crates/frontend/client/src/app/styles/maple-mono.css");
+    let out = root.join("crates/frontend/mimux-client/src/app/styles/maple-mono.css");
     std::fs::write(&out, &css).with_context(|| format!("writing {}", out.display()))?;
     println!(
         "Regenerated {} ({} faces, {} bytes)",

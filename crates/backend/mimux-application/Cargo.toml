@@ -1,0 +1,22 @@
+[package]
+name = "mimux-application"
+version = "0.1.0"
+edition = "2024"
+description = "Application layer for Mimux: one cqrsy operation per feature-slice file, plus the ports those operations call. No concrete adapters, no framework types."
+license = "MIT"
+
+[dependencies]
+anyhow = { workspace = true }
+cqrsy = { workspace = true }
+mimux-models = { workspace = true }
+mime_guess = "2"
+sqlx = { workspace = true }
+thiserror = { workspace = true }
+mimux-wire = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+
+[lints]
+workspace = true

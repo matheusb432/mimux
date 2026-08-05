@@ -1,0 +1,56 @@
+use leptos::prelude::*;
+use leptos_router::{components::Outlet, hooks::use_location};
+use mimux_ui_contracts::test_ids;
+
+use super::application_router::AppRoute;
+use crate::shared::ui::TabBarButton;
+
+#[component]
+pub(super) fn AppLayout() -> impl IntoView {
+    view! {
+        <Outlet />
+        <TabBar />
+    }
+}
+
+#[component]
+fn TabBar() -> impl IntoView {
+    let location = use_location();
+    let terminal_active =
+        Signal::derive(move || location.pathname.get() == AppRoute::TerminalPicker.path());
+    let files_active = Signal::derive(move || location.pathname.get() == AppRoute::Files.path());
+    let navigate = leptos_router::hooks::use_navigate();
+    let files_navigation = navigate.clone();
+
+    view! {
+        <nav
+            data-testid=test_ids::APPLICATION_TAB_BAR.value()
+            class="fixed bottom-0 left-0 right-0 z-(--z-navigation) flex border-t border-line bg-surface pb-safe-area-bottom"
+        >
+            <TabBarButton
+                label="Terminal"
+                icon=icondata::LuSquareTerminal
+                active=terminal_active
+                test_id=test_ids::TERMINAL_TAB_BUTTON.value()
+                on_click=Callback::new(move |()| {
+                    navigate(
+                        AppRoute::TerminalPicker.path(),
+                        leptos_router::NavigateOptions::default(),
+                    );
+                })
+            />
+            <TabBarButton
+                label="Files"
+                icon=icondata::LuFolder
+                active=files_active
+                test_id=test_ids::FILES_TAB_BUTTON.value()
+                on_click=Callback::new(move |()| {
+                    files_navigation(
+                        AppRoute::Files.path(),
+                        leptos_router::NavigateOptions::default(),
+                    );
+                })
+            />
+        </nav>
+    }
+}

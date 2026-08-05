@@ -1,6 +1,0 @@
-mod terminal_renderer_contract;
-mod xterm_renderer;
-
-pub(in crate::pages::terminal) use terminal_renderer_contract::{
-    TerminalRenderer, TerminalRendererConfig, TerminalRendererTheme, create_terminal_renderer,
-};

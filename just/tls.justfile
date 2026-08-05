@@ -3,7 +3,7 @@ set windows-shell := ["bash", "-eu", "-o", "pipefail", "-c"]
 set working-directory := '..'
 set dotenv-load
 
-# Expose mimux-serve on the tailnet with Tailscale Serve.
+# Expose mimux-server on the tailnet with Tailscale Serve.
 up *args:
     @cargo run --quiet -p xtask -- tls up {{ args }}
 

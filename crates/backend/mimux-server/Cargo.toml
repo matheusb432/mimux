@@ -1,0 +1,45 @@
+[package]
+name = "mimux-server"
+version = "0.1.0"
+edition = "2024"
+description = "Loopback HTTP and terminal WebSocket server for Mimux."
+license = "MIT"
+
+[features]
+benchmark-support = []
+
+[[bin]]
+name = "mimux-server"
+path = "src/main.rs"
+
+[lib]
+name = "mimux_server"
+path = "src/lib.rs"
+
+[dependencies]
+mimux-application = { workspace = true }
+mimux-models = { workspace = true }
+mimux-infra = { workspace = true }
+axum = { version = "0.8", features = ["ws"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "net"] }
+tokio-util = "0.7.18"
+rust-embed = { version = "8", features = ["compression"] }
+http_encoding_headers = { version = "0.2", default-features = false }
+mime_guess = "2"
+serde = { workspace = true }
+mimux-wire = { workspace = true }
+serde_json = { workspace = true }
+clap = { workspace = true }
+futures-util = "0.3"
+anyhow = { workspace = true }
+dotenvy = "0.15.7"
+nix = { version = "0.31.3", features = ["signal"] }
+
+[dev-dependencies]
+tokio-tungstenite = "0.29"
+tempfile = { workspace = true }
+reqwest = { workspace = true }
+sqlx = { workspace = true }
+
+[lints]
+workspace = true

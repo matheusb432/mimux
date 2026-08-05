@@ -1,0 +1,44 @@
+[package]
+name = "mimux-e2e"
+version = "0.1.0"
+edition = "2024"
+description = "Browser end-to-end harness and smokes for mimux-server."
+publish = false
+
+[dependencies]
+anyhow = { workspace = true }
+base64 = { workspace = true }
+mimux-benchmarks = { workspace = true }
+mimux-ui-contracts = { workspace = true }
+parking_lot = "0.12.5"
+playwright-rs = { workspace = true }
+reqwest.workspace = true
+serde = { workspace = true }
+serde_json = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = [
+    "macros",
+    "rt-multi-thread",
+    "time",
+    "net",
+    "fs",
+    "io-util",
+    "sync",
+] }
+
+[[bin]]
+name = "install-browsers"
+path = "src/bin/install_browsers.rs"
+
+[[test]]
+name = "browser"
+path = "tests/browser.rs"
+
+[lints]
+workspace = true
+
+[target."cfg(unix)".dependencies]
+libc = { workspace = true }
+
+[dev-dependencies]
+reqwest.workspace = true

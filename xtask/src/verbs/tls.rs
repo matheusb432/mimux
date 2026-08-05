@@ -14,7 +14,7 @@ pub(super) type RunServe<'a> = dyn Fn(&[String]) -> Result<(bool, String)> + 'a;
 
 #[derive(Subcommand)]
 pub enum TlsCommand {
-    /// Expose mimux-serve on the tailnet.
+    /// Expose mimux-server on the tailnet.
     Up,
     /// Stop the HTTPS proxy.
     Down,

@@ -1,6 +1,6 @@
 use clap::{Parser, Subcommand};
 
-use crate::verbs::tls::TlsArgs;
+use crate::verbs::{bench::BenchArguments, bench_browser::BenchBrowserArguments, tls::TlsArgs};
 
 /// Repository automation.
 #[derive(Parser)]
@@ -38,6 +38,10 @@ pub enum Command {
     Tls(TlsArgs),
     /// Run host tests, browser tests, or both.
     Test(TestArgs),
+    /// Run named Rust Criterion terminal benchmarks.
+    Bench(BenchArguments),
+    /// Measure the vendored xterm renderer in a Playwright browser.
+    BenchBrowser(BenchBrowserArguments),
     /// Run the release gate, rebuild, and verify the tailnet URL.
     Ship(ShipArgs),
     /// Build and run the hermetic development server.
@@ -62,7 +66,10 @@ pub struct BuildArgs {
     clippy::struct_excessive_bools,
     reason = "one field per command-line switch; clap owns the shape"
 )]
+#[command(args_conflicts_with_subcommands = true)]
 pub struct TestArgs {
+    #[command(subcommand)]
+    pub command: Option<TestCommand>,
     /// Run browser smoke tests only.
     #[arg(long, conflicts_with = "all")]
     pub e2e: bool,
@@ -78,6 +85,20 @@ pub struct TestArgs {
     /// Emit one JSON test report to stdout.
     #[arg(long)]
     pub json: bool,
+}
+
+#[derive(Subcommand)]
+pub enum TestCommand {
+    /// Collect workspace test coverage with cargo-llvm-cov.
+    Coverage(TestCoverageArguments),
+}
+
+#[derive(clap::Args)]
+#[command(disable_help_flag = true)]
+pub struct TestCoverageArguments {
+    /// Extra cargo-llvm-cov arguments; output defaults to --quiet when unspecified.
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+    pub arguments_extra: Vec<String>,
 }
 
 #[derive(clap::Args)]

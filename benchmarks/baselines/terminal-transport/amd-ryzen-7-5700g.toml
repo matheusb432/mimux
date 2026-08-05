@@ -1,0 +1,84 @@
+schema_version = 1
+benchmark_name = "terminal-transport"
+benchmark_source = "benchmarks/benches/terminal_transport.rs"
+measurement_commands = ["just bench --benchmark terminal-transport --sample-size 100 -- --warm-up-time 2 --measurement-time 3 --noplot --color never"]
+measurement_commit = "6c328bf087e9b06fcddf1584baeabf54324f3b57"
+measurement_date = 2026-08-02
+criterion_version = "0.8.2"
+rust_version = "1.97.1"
+cargo_version = "1.97.1"
+target_triple = "x86_64-unknown-linux-gnu"
+runner_identifier = "amd-ryzen-7-5700g"
+runner_class = "interactive-workstation"
+operating_system = "Zorin OS 18.1"
+kernel_version = "Linux 7.0.0-28-generic"
+processor_model = "AMD Ryzen 7 5700G with Radeon Graphics"
+processor_logical_count = 16
+power_profile = "balanced"
+processor_frequency_governor = "powersave"
+processor_energy_performance_preference = "balance_performance"
+load_average_context = "Interactive workstation; load average sampled after each run; no competing benchmark process was started."
+confidence_level = 0.95
+repeatability_status = "measured_three_runs; reconnect spread is noisy; reference only; no optimization claim"
+
+[[case]]
+name = "reconnect-cycle"
+timed_input_events = 3
+
+[[case.run]]
+run_number = 1
+sample_count = 100
+outlier_count = 2
+load_average_1m = 3.15
+latency_nanoseconds_slope_confidence_interval_lower = 48.672
+latency_nanoseconds_slope = 48.909
+latency_nanoseconds_slope_confidence_interval_upper = 49.175
+
+[[case.run]]
+run_number = 2
+sample_count = 100
+outlier_count = 0
+load_average_1m = 2.93
+latency_nanoseconds_slope_confidence_interval_lower = 49.456
+latency_nanoseconds_slope = 49.708
+latency_nanoseconds_slope_confidence_interval_upper = 49.952
+
+[[case.run]]
+run_number = 3
+sample_count = 100
+outlier_count = 5
+load_average_1m = 3.08
+latency_nanoseconds_slope_confidence_interval_lower = 51.049
+latency_nanoseconds_slope = 51.461
+latency_nanoseconds_slope_confidence_interval_upper = 51.897
+
+[[case]]
+name = "heartbeat-cycle"
+timed_input_events = 1
+
+[[case.run]]
+run_number = 1
+sample_count = 100
+outlier_count = 9
+load_average_1m = 3.15
+latency_nanoseconds_slope_confidence_interval_lower = 30.188
+latency_nanoseconds_slope = 30.341
+latency_nanoseconds_slope_confidence_interval_upper = 30.547
+
+[[case.run]]
+run_number = 2
+sample_count = 100
+outlier_count = 4
+load_average_1m = 2.93
+latency_nanoseconds_slope_confidence_interval_lower = 30.552
+latency_nanoseconds_slope = 30.676
+latency_nanoseconds_slope_confidence_interval_upper = 30.819
+
+[[case.run]]
+run_number = 3
+sample_count = 100
+outlier_count = 4
+load_average_1m = 3.08
+latency_nanoseconds_slope_confidence_interval_lower = 30.523
+latency_nanoseconds_slope = 30.751
+latency_nanoseconds_slope_confidence_interval_upper = 30.983

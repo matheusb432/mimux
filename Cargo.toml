@@ -1,44 +1,41 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/wire",
-    "crates/models",
-    "crates/backend/application",
-    "crates/backend/infra",
-    "crates/backend/server",
-    "crates/frontend/client",
-    "crates/frontend/transport",
-    "tests/e2e",
+    "benchmarks",
+    "crates/mimux-wire",
+    "crates/mimux-models",
+    "crates/backend/mimux-application",
+    "crates/backend/mimux-infra",
+    "crates/backend/mimux-server",
+    "crates/frontend/mimux-ui-contracts",
+    "crates/frontend/mimux-client",
+    "crates/frontend/mimux-transport",
+    "tests/mimux-e2e",
     "xtask",
 ]
 default-members = [
-    "crates/wire",
-    "crates/models",
-    "crates/backend/application",
-    "crates/backend/infra",
-    "crates/backend/server",
-    "crates/frontend/transport",
+    "crates/mimux-wire",
+    "crates/mimux-models",
+    "crates/backend/mimux-application",
+    "crates/backend/mimux-infra",
+    "crates/backend/mimux-server",
+    "crates/frontend/mimux-ui-contracts",
+    "crates/frontend/mimux-transport",
     "xtask",
 ]
-# The Leptos client is a workspace member so shared deps and Cargo.lock stay
-# unified, but it is intentionally excluded from default host builds/tests.
-# `tests/e2e` is excluded for a harder reason: the playwright-rs build script
-# downloads a ~90 MB browser driver, which the static and unit gates must never
-# pay for. `xtask test-browser` is the only entry point that builds it.
 
 [workspace.dependencies]
 anyhow = "1"
 base64 = "0.22"
 cargo_metadata = "0.23"
 clap = { version = "4", features = ["derive"] }
+criterion = "0.8.2"
 cqrsy = { git = "ssh://git@github.com/OWNER/cqrsy.git", tag = "v0.10.0" }
 libc = "0.2"
 leptos = { version = "0.8", features = ["csr"] }
 leptos-fetch = "=0.4.10"
 leptos_router = "0.8.15"
 leptos-use = { version = "0.19", default-features = false }
-# Pinned exactly: playwright-rs is pre-1.0 with a still-moving API, and the
-# driver it downloads is keyed to this version.
 playwright-rs = "=0.15.0"
 reqwest = { version = "0.13", default-features = false, features = [
     "blocking",
@@ -60,18 +57,27 @@ thiserror = "2.0.19"
 tokio = "1"
 wait-timeout = "0.2.1"
 web-sys = "0.3"
-wire = { path = "crates/wire" }
-models = { path = "crates/models" }
-application = { path = "crates/backend/application" }
-infra = { path = "crates/backend/infra" }
-transport = { path = "crates/frontend/transport" }
-xtk_test = { git = "ssh://git@github.com/OWNER/xtk-test.git", tag = "v0.2.0", version = "0.2.0" }
-
-# Avoid tweaking, prefer fixing the lints.
+mimux-wire = { path = "crates/mimux-wire" }
+mimux-models = { path = "crates/mimux-models" }
+mimux-application = { path = "crates/backend/mimux-application" }
+mimux-infra = { path = "crates/backend/mimux-infra" }
+mimux-server = { path = "crates/backend/mimux-server" }
+mimux-transport = { path = "crates/frontend/mimux-transport" }
+mimux-ui-contracts = { path = "crates/frontend/mimux-ui-contracts" }
+mimux-benchmarks = { path = "benchmarks" }
+xtk_test = { git = "ssh://git@github.com/OWNER/xtk-test.git", tag = "v0.4.0", version = "0.4.0" }
 [workspace.lints.clippy]
 all = { level = "warn", priority = -2 }
 pedantic = { level = "warn", priority = -2 }
 correctness = { level = "deny", priority = -1 }
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+todo = "warn"
+unimplemented = "warn"
+unreachable = "warn"
+dbg_macro = "warn"
+disallowed_methods = "deny"
 cognitive_complexity = "warn"
 branches_sharing_code = "warn"
 collection_is_never_read = "warn"

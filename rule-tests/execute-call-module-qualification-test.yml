@@ -5,4 +5,4 @@ valid:
   - "fn execute(query: Query) {}"
 invalid:
   - "fn call() { execute(query); }"
-  - "fn call() { application::projects::list_projects::execute(query); }"
+  - "fn call() { mimux_application::projects::list_projects::execute(query); }"

@@ -66,7 +66,7 @@ fn steps(toolchain: &str, markdown_files: Option<&[String]>, mode: FormatMode) -
             [
                 "fmt",
                 "--manifest-path",
-                "crates/frontend/client/Cargo.toml",
+                "crates/frontend/mimux-client/Cargo.toml",
             ],
             mode,
         ));
@@ -74,7 +74,7 @@ fn steps(toolchain: &str, markdown_files: Option<&[String]>, mode: FormatMode) -
     let mut leptosfmt_args = Vec::new();
     leptosfmt_args.push("--quiet");
     leptosfmt_args.extend(mode.check_argument());
-    leptosfmt_args.push("crates/frontend/client/src");
+    leptosfmt_args.push("crates/frontend/mimux-client/src");
     steps.push(Step::new("leptosfmt", "leptosfmt", leptosfmt_args));
     if let Some(markdown_files) = markdown_files.filter(|files| !files.is_empty()) {
         let mut rumdl_args = vec!["fmt"];
@@ -128,6 +128,7 @@ fn git_files(root: &Path) -> Result<Vec<String>> {
     Ok(stdout
         .split('\0')
         .filter(|path| !path.is_empty())
+        .filter(|path| root.join(path).is_file())
         .map(str::to_string)
         .collect())
 }
@@ -148,6 +149,8 @@ fn parse_nightly_pin(contents: &str) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::{fs, process::Command};
+
     use super::*;
 
     fn args_of(step: &Step) -> Vec<&str> {
@@ -170,13 +173,13 @@ mod tests {
                 "+nightly-x",
                 "fmt",
                 "--manifest-path",
-                "crates/frontend/client/Cargo.toml",
+                "crates/frontend/mimux-client/Cargo.toml",
                 "--check"
             ]
         );
         assert_eq!(
             args_of(&steps[2]),
-            ["--quiet", "--check", "crates/frontend/client/src"]
+            ["--quiet", "--check", "crates/frontend/mimux-client/src"]
         );
         assert_eq!(args_of(&steps[3]), ["fmt", "--check", "docs/notes.md"]);
     }
@@ -200,7 +203,7 @@ mod tests {
         assert!(steps.iter().all(|s| !s.args.iter().any(|a| a == "--check")));
         assert_eq!(
             args_of(&steps[4]),
-            ["--quiet", "crates/frontend/client/src"]
+            ["--quiet", "crates/frontend/mimux-client/src"]
         );
     }
 
@@ -217,5 +220,26 @@ mod tests {
             "nightly-2026-06-23"
         );
         assert!(parse_nightly_pin("   \n").is_err());
+    }
+
+    #[test]
+    fn git_files_excludes_deleted_markdown() -> Result<()> {
+        let repository = tempfile::tempdir()?;
+        fs::write(repository.path().join("deleted.md"), "deleted")?;
+        let init_status = Command::new("git")
+            .args(["init", "--quiet"])
+            .current_dir(repository.path())
+            .status()?;
+        assert!(init_status.success());
+        let add_status = Command::new("git")
+            .args(["add", "deleted.md"])
+            .current_dir(repository.path())
+            .status()?;
+        assert!(add_status.success());
+        fs::remove_file(repository.path().join("deleted.md"))?;
+        fs::write(repository.path().join("present.md"), "present")?;
+
+        assert_eq!(git_files(repository.path())?, ["present.md"]);
+        Ok(())
     }
 }

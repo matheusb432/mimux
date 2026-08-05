@@ -1,0 +1,63 @@
+# Project architecture
+
+The root `Cargo.toml` owns current workspace membership. This document owns the stable semantic boundaries. The architecture gate run by `just check` reads Cargo metadata and enforces dependency direction; file placement and boundary thickness remain review concerns.
+
+## System shape
+
+| Role | Responsibility |
+| -- | -- |
+| Models | Validated domain vocabulary, entities, value objects, and local invariants |
+| Wire | Serializable HTTP and WebSocket boundary types |
+| Application | Feature operations, business decisions, checked data access, and external capability ports |
+| Infrastructure | Concrete database, filesystem, project-source, multiplexer, and PTY adapters |
+| Server | HTTP, WebSocket, CLI, process composition, and long-lived stream lifecycles |
+| Frontend transport | Sans-I/O client connection state |
+| Frontend libraries | Reusable client support independent of the client process root |
+| Client | Leptos application composition, views, reusable product state, and shared browser UI |
+| Automation and tests | Repository tasks and process-level verification |
+
+Models and application policy sit inside adapter and presentation concerns. Backend crates do not depend on frontend crates, and frontend crates do not depend on backend crates.
+
+## Dependency policy
+
+Within the workspace crate graph:
+
+- Models do not depend on other workspace crates.
+- Wire depends only on models.
+- Application depends only on models and wire.
+- Infrastructure depends only on models and application.
+- Backend libraries and the server may depend on top-level and backend crates, never frontend crates.
+- Frontend transport depends only on wire.
+- Frontend libraries and the client may depend on top-level and frontend crates, never backend crates.
+- Automation does not depend on product crates. Test harnesses may drive the complete product.
+
+Keep this policy at crate granularity. Source layout, operation names, handler thickness, and purity inside a crate require semantic review rather than source-scanning gates.
+
+## Backend functional architecture
+
+Application feature slices own use cases. Keep an operation's request, result, error, decisions, checked reads and writes, external calls, and private support in one request-named module with one public `execute` entrypoint.
+
+Keep the gather-decide-act flow visible:
+
+1. Gather the exact external values needed by the decision.
+2. Decide from local values without effects when the decision has enough substance to stand alone.
+3. Apply the result through explicit database or external capability calls.
+
+Keep readable decisions inline. Extract a pure policy only when substantial complexity or a second production caller earns it. Keep support private until an owning parent or existing crate-level caller requires wider visibility.
+
+Application ports represent meaningful application-facing capabilities. Infrastructure supplies their concrete adapters. Do not introduce repository-shaped or generic executor abstractions only to enable substitution or mocking.
+
+The server is the process root and a transport adapter. An endpoint translates boundary values, calls exactly one application operation, and maps the result to the protocol response. If a request needs multiple operations or a feature decision, compose that behavior in a new application operation. Long-lived byte and event pumps remain in the server because they own connection and process lifecycles rather than feature policy.
+
+Wire DTOs own serialization. Do not put domain decisions in wire types or expose server/framework types to application and model crates.
+
+## Frontend architecture
+
+The client dependency direction is `app -> views -> entities -> shared`:
+
+- `app` owns composition, routing, persistent navigation, global styles, and application-lifetime listeners.
+- `views` owns route screens, view state, and view-specific browser adapters.
+- `entities` owns reusable product state and operations.
+- `shared` owns domain-free UI and browser infrastructure.
+
+Frontend transport keeps connection state independent of the browser framework. The client consumes models and wire contracts without depending on backend implementation crates.

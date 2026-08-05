@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use assert_cmd::Command;
 use predicates::prelude::*;
 
@@ -113,6 +115,28 @@ fn test_help_succeeds() {
 }
 
 #[test]
+fn bench_help_succeeds() {
+    Command::cargo_bin("xtask")
+        .unwrap()
+        .args(["bench", "--help"])
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("--benchmark"))
+        .stdout(predicates::str::contains("--fast"));
+}
+
+#[test]
+fn bench_browser_help_succeeds() {
+    Command::cargo_bin("xtask")
+        .unwrap()
+        .args(["bench-browser", "--help"])
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("--case"))
+        .stdout(predicates::str::contains("--fast"));
+}
+
+#[test]
 fn test_e2e_and_all_conflict() {
     Command::cargo_bin("xtask")
         .unwrap()
@@ -178,7 +202,7 @@ fn build_release_builds_frontend_before_backend() {
     let bin = dir.path().join("bin");
     let log = dir.path().join("sequence.log");
     fs::create_dir_all(&bin).unwrap();
-    fs::create_dir_all(dir.path().join("crates/frontend/client/dist")).unwrap();
+    fs::create_dir_all(dir.path().join("crates/frontend/mimux-client/dist")).unwrap();
 
     for executable in [&bin.join("cargo"), &bin.join("trunk")] {
         fs::write(
@@ -205,12 +229,12 @@ fn build_release_builds_frontend_before_backend() {
 
     assert_eq!(
         fs::read_to_string(log).unwrap(),
-        "trunk --config crates/frontend/client/Trunk.toml build --release\n\
-         cargo build --release --manifest-path crates/backend/server/Cargo.toml\n"
+        "trunk --config crates/frontend/mimux-client/Trunk.toml build --release\n\
+         cargo build --release --manifest-path crates/backend/mimux-server/Cargo.toml\n"
     );
     assert!(
         dir.path()
-            .join("crates/frontend/client/dist/.gitkeep")
+            .join("crates/frontend/mimux-client/dist/.gitkeep")
             .is_file()
     );
 }

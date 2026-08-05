@@ -28,9 +28,9 @@ fn preflight(env_file: &Path, have_command: &dyn Fn(&str) -> bool) -> Result<()>
 }
 
 fn restart(root: &Path) -> Result<()> {
-    let server = root.join("target/release/mimux-serve");
-    task::run(&Step::new("stop mimux-serve", &server, ["down"]), root)?;
-    task::run(&Step::new("start mimux-serve", server, ["up"]), root)
+    let server = root.join("target/release/mimux-server");
+    task::run(&Step::new("stop mimux-server", &server, ["down"]), root)?;
+    task::run(&Step::new("start mimux-server", server, ["up"]), root)
 }
 
 pub fn exec(root: &Path, args: &crate::cli::ShipArgs) -> Result<()> {
@@ -53,6 +53,7 @@ pub fn exec(root: &Path, args: &crate::cli::ShipArgs) -> Result<()> {
         test::exec(
             root,
             &TestArgs {
+                command: None,
                 e2e: false,
                 all: true,
                 evidences: false,

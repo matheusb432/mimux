@@ -22,7 +22,7 @@ fn verify_sha256(bytes: &[u8], expected_hex: &str) -> Result<()> {
     let digest = Sha256::digest(bytes);
     let mut got = String::with_capacity(digest.len() * 2);
     for byte in digest {
-        write!(&mut got, "{byte:02x}").expect("writing to a String cannot fail");
+        write!(&mut got, "{byte:02x}").context("formatting Tailwind checksum")?;
     }
     if got != expected_hex {
         bail!("Tailwind CLI checksum mismatch: expected {expected_hex}, got {got}");
@@ -49,11 +49,12 @@ fn ensure_cli(
     expected_sha: &str,
     fetch: &dyn Fn(&str, &Path) -> Result<()>,
 ) -> Result<PathBuf> {
-    let bin = cache_dir.join(version).join("tailwindcss");
+    let version_dir = cache_dir.join(version);
+    let bin = version_dir.join("tailwindcss");
     if bin.is_file() {
         return Ok(bin);
     }
-    std::fs::create_dir_all(bin.parent().unwrap()).context("creating Tailwind cache dir")?;
+    std::fs::create_dir_all(&version_dir).context("creating Tailwind cache dir")?;
     // Promote only a checksum-verified download into the trusted cache path.
     let tmp = bin.with_extension("download");
     let promote = || -> Result<()> {
@@ -97,8 +98,8 @@ pub fn exec(root: &Path) -> Result<()> {
     let cache = root.join(".cache/tailwind");
     let (_, expected_sha) = host_asset()?;
     let bin = ensure_cli(&cache, TAILWIND_VERSION, expected_sha, &fetch_with_curl)?;
-    let input = root.join("crates/frontend/client/src/app/styles/tailwind.css");
-    let output = root.join("crates/frontend/client/src/app/styles/generated.css");
+    let input = root.join("crates/frontend/mimux-client/src/app/styles/tailwind.css");
+    let output = root.join("crates/frontend/mimux-client/src/app/styles/generated.css");
     let minify = should_minify(std::env::var("TRUNK_PROFILE").ok().as_deref());
     let args = tailwind_args(&input.to_string_lossy(), &output.to_string_lossy(), minify);
     let status = std::process::Command::new(&bin)

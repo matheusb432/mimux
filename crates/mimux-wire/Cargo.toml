@@ -1,0 +1,15 @@
+[package]
+name = "mimux-wire"
+version = "0.1.0"
+edition = "2024"
+description = "Pure serde wire-protocol types shared by mimux-server and the Leptos client. No I/O."
+license = "MIT"
+
+[dependencies]
+mimux-models = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

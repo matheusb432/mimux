@@ -1,0 +1,70 @@
+schema_version = 1
+benchmark_name = "terminal-xterm"
+benchmark_source = "tests/mimux-e2e/tests/browser/terminal_performance.rs"
+measurement_commands = ["just build --release", "MIMUX_BROWSER=chromium just bench-browser"]
+measurement_commit = "6c328bf087e9b06fcddf1584baeabf54324f3b57"
+measurement_date = 2026-08-02
+rust_version = "1.97.1"
+cargo_version = "1.97.1"
+target_triple = "x86_64-unknown-linux-gnu"
+runner_identifier = "amd-ryzen-7-5700g-chromium"
+runner_class = "interactive-workstation; browser engine is part of runner identity"
+operating_system = "Zorin OS 18.1"
+kernel_version = "Linux 7.0.0-28-generic"
+processor_model = "AMD Ryzen 7 5700G with Radeon Graphics"
+processor_logical_count = 16
+power_profile = "balanced"
+processor_frequency_governor = "powersave"
+processor_energy_performance_preference = "balance_performance"
+browser_engine = "chromium"
+xterm_bundle_version = "5.5.0"
+load_average_context = "Interactive workstation; load average was 1.40, 2.67, 2.93 at baseline preparation; browser animation-frame scheduling was not isolated."
+repeatability_status = "inconclusive; three runs completed per case but frame scheduling produced a wide spread; reference only"
+
+[[case]]
+name = "write/4k"
+payload_bytes = 4096
+repetitions = 16
+output_bytes = 65536
+
+[[case.run]]
+run_number = 1
+sample_count = 1
+outlier_count = 0
+elapsed_milliseconds = 6.3
+
+[[case.run]]
+run_number = 2
+sample_count = 1
+outlier_count = 0
+elapsed_milliseconds = 13.3
+
+[[case.run]]
+run_number = 3
+sample_count = 1
+outlier_count = 0
+elapsed_milliseconds = 15.1
+
+[[case]]
+name = "write/64k"
+payload_bytes = 65536
+repetitions = 16
+output_bytes = 1048576
+
+[[case.run]]
+run_number = 1
+sample_count = 1
+outlier_count = 0
+elapsed_milliseconds = 20.6
+
+[[case.run]]
+run_number = 2
+sample_count = 1
+outlier_count = 0
+elapsed_milliseconds = 33.4
+
+[[case.run]]
+run_number = 3
+sample_count = 1
+outlier_count = 0
+elapsed_milliseconds = 25.1

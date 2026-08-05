@@ -12,7 +12,7 @@ pub fn exec(root: &Path) -> Result<()> {
     }
     if !violations.is_empty() {
         eprintln!(
-            "\n{} architecture violation(s) -- workspace dependencies must follow AGENTS.md",
+            "\n{} architecture violation(s) -- workspace dependencies must follow the architecture policy",
             violations.len()
         );
         std::process::exit(3);
@@ -132,13 +132,13 @@ enum Role {
 
 fn classify(directory: &str) -> Option<Role> {
     match directory {
-        "crates/models" => Some(Role::Models),
-        "crates/wire" => Some(Role::Wire),
-        "crates/backend/application" => Some(Role::Application),
-        "crates/backend/infra" => Some(Role::Infra),
-        "crates/backend/server" => Some(Role::Server),
-        "crates/frontend/transport" => Some(Role::Transport),
-        "crates/frontend/client" => Some(Role::Client),
+        "crates/mimux-models" => Some(Role::Models),
+        "crates/mimux-wire" => Some(Role::Wire),
+        "crates/backend/mimux-application" => Some(Role::Application),
+        "crates/backend/mimux-infra" => Some(Role::Infra),
+        "crates/backend/mimux-server" => Some(Role::Server),
+        "crates/frontend/mimux-transport" => Some(Role::Transport),
+        "crates/frontend/mimux-client" => Some(Role::Client),
         "xtask" => Some(Role::Automation),
         _ if direct_child(directory, "crates") => Some(Role::Shared),
         _ if direct_child(directory, "crates/backend") => Some(Role::Backend),
