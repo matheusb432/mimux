@@ -9,7 +9,7 @@ use leptos::{prelude::*, task::spawn_local};
 use send_wrapper::SendWrapper;
 
 use super::super::{
-    TerminalSessionState,
+    TerminalSessionsContext,
     terminal_model::{TerminalGridCell, TerminalSelectionDrag, TerminalSelectionEndpoints},
     terminal_runtime::{ClipboardWriteError, ClipboardWriteRequest, request_clipboard_write},
 };
@@ -24,7 +24,7 @@ struct TerminalSelectionInteractionState {
     drag: RefCell<TerminalSelectionDrag>,
     captured_host: RefCell<Option<web_sys::HtmlElement>>,
     alive: Cell<bool>,
-    terminal_session_state: TerminalSessionState,
+    terminal_sessions_ctx: TerminalSessionsContext,
     toasts: ToastContext,
 }
 
@@ -52,22 +52,16 @@ impl TerminalSelectionInteractionState {
     }
 
     fn select(&self, endpoints: TerminalSelectionEndpoints) {
-        self.terminal_session_state
-            .mounted_capabilities
-            .with_untracked(|mounted| {
-                if let Some(capabilities) = mounted.as_ref() {
-                    (capabilities.select)(endpoints.anchor, endpoints.focus);
-                }
+        self.terminal_sessions_ctx
+            .with_active_capabilities_untracked(|capabilities| {
+                (capabilities.select)(endpoints.anchor, endpoints.focus);
             });
     }
 
     fn clear_renderer_selection(&self) {
-        self.terminal_session_state
-            .mounted_capabilities
-            .with_untracked(|mounted| {
-                if let Some(capabilities) = mounted.as_ref() {
-                    (capabilities.clear_selection)();
-                }
+        self.terminal_sessions_ctx
+            .with_active_capabilities_untracked(|capabilities| {
+                (capabilities.clear_selection)();
             });
     }
 
@@ -103,7 +97,7 @@ pub(in crate::views::terminal) struct TerminalSelectionInteraction {
 
 impl TerminalSelectionInteraction {
     pub(in crate::views::terminal) fn new(
-        terminal_session_state: TerminalSessionState,
+        terminal_sessions_ctx: TerminalSessionsContext,
         toasts: ToastContext,
     ) -> Self {
         let state = Rc::new(TerminalSelectionInteractionState {
@@ -113,7 +107,7 @@ impl TerminalSelectionInteraction {
             drag: RefCell::new(TerminalSelectionDrag::default()),
             captured_host: RefCell::new(None),
             alive: Cell::new(true),
-            terminal_session_state,
+            terminal_sessions_ctx,
             toasts,
         });
         let interaction = Self {
@@ -139,23 +133,15 @@ impl TerminalSelectionInteraction {
     }
 
     pub(in crate::views::terminal) fn can_begin_selection(&self) -> bool {
-        self.state
-            .terminal_session_state
-            .mounted_capabilities
-            .with(Option::is_some)
+        self.state.terminal_sessions_ctx.has_active_capabilities()
     }
 
     pub(in crate::views::terminal) fn begin_selection(&self) -> bool {
         let ready = self
             .state
-            .terminal_session_state
-            .mounted_capabilities
-            .with_untracked(|mounted| {
-                let Some(capabilities) = mounted.as_ref() else {
-                    return false;
-                };
+            .terminal_sessions_ctx
+            .try_with_active_capabilities_untracked(|capabilities| {
                 (capabilities.clear_selection)();
-                true
             });
         if ready {
             self.state.selecting.set(true);
@@ -166,13 +152,8 @@ impl TerminalSelectionInteraction {
     pub(in crate::views::terminal) fn copy_selection(&self) {
         let Some(text) = self
             .state
-            .terminal_session_state
-            .mounted_capabilities
-            .with_untracked(|mounted| {
-                mounted
-                    .as_ref()
-                    .map(|capabilities| (capabilities.selection_text)())
-            })
+            .terminal_sessions_ctx
+            .map_active_capabilities_untracked(|capabilities| (capabilities.selection_text)())
         else {
             return;
         };
@@ -196,6 +177,13 @@ impl TerminalSelectionInteraction {
 
     pub(in crate::views::terminal) fn cancel_selection(&self) {
         self.state.finish_selection();
+    }
+
+    /// Resets pointer and copy interaction while preserving xterm's visible selection.
+    pub(in crate::views::terminal) fn suspend(&self) {
+        self.state.pending_write_generation.set(None);
+        self.state.reset_drag();
+        self.state.selecting.set(false);
     }
 
     pub(in crate::views::terminal) fn pointer_down<F>(

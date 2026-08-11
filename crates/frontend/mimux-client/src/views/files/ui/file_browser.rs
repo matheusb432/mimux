@@ -11,7 +11,7 @@ use super::{
 };
 use crate::{
     app::use_app_navigation,
-    entities::profiles::{ProjectAppearanceMark, use_get_profiles},
+    entities::profiles::{ProjectAppearanceMark, use_get_profiles, use_list_projects},
     shared::ui::{
         AppBar, Button, ButtonSize, ButtonVariant, Chevron, Eyebrow, HeaderIconButton, IconButton,
         IconButtonTone, IconTile, IconTileTone, ListItemText, ListItemTextPresentation, ListRow,
@@ -336,6 +336,7 @@ fn project_session_name(project: Option<String>) -> Option<SessionName> {
 #[component]
 fn ProjectRootMark(project: Option<SessionName>) -> impl IntoView {
     let profiles_query = use_get_profiles();
+    let projects_query = use_list_projects();
 
     view! {
         {move || {
@@ -344,7 +345,19 @@ fn ProjectRootMark(project: Option<SessionName>) -> impl IntoView {
                 .and_then(Result::ok)
                 .and_then(|profiles| {
                     let profile = profiles.active_profile()?;
-                    profile.project_appearance(project.as_ref()?)
+                    let project_session_name = project.as_ref()?;
+                    let projects = projects_query.get().and_then(Result::ok)?;
+                    let project_id = projects
+                        .iter()
+                        .find(|project| {
+                            project.mux_session_name().as_ref() == project_session_name.as_ref()
+                        })?
+                        .id();
+                    profile
+                        .projects()
+                        .iter()
+                        .find(|profile_project| profile_project.id() == project_id)
+                        .map(|profile_project| profile_project.appearance().clone())
                 })
                 .map_or_else(
                     || {

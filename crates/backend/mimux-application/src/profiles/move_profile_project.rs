@@ -1,5 +1,5 @@
 use anyhow::Context;
-use mimux_wire::{MoveProfileProjectRequest, ProjectMoveDirection};
+use mimux_models::{ProfileName, ProjectId, ProjectMoveDirection};
 use thiserror::Error;
 
 use crate::ports::AppDbStore;
@@ -15,15 +15,19 @@ enum MoveState {
 
 #[derive(Debug)]
 pub struct MoveProfileProject {
-    pub request: MoveProfileProjectRequest,
+    pub profile_name: ProfileName,
+    pub project_id: ProjectId,
+    pub position: u32,
+    pub direction: ProjectMoveDirection,
+    pub adjacent_project_id: ProjectId,
 }
 
 #[derive(Debug, Error)]
-pub enum Error {
-    #[error("project not found: {profile_name}/{project_session_name}")]
+pub enum MoveProfileProjectError {
+    #[error("project not found: {profile_name}/{project_id}")]
     ProjectNotFound {
-        profile_name: String,
-        project_session_name: String,
+        profile_name: ProfileName,
+        project_id: ProjectId,
     },
     #[error("project ordering changed")]
     Conflict,
@@ -33,9 +37,12 @@ pub enum Error {
 
 /// Moves one project by one position when the persisted ordering matches the request.
 #[cqrsy::command]
-pub async fn execute(command: MoveProfileProject, database: &impl AppDbStore) -> Result<(), Error> {
-    if command.request.adjacent_project_session_name == command.request.project_session_name {
-        return Err(Error::Conflict);
+pub async fn execute(
+    command: MoveProfileProject,
+    database: &impl AppDbStore,
+) -> Result<(), MoveProfileProjectError> {
+    if command.adjacent_project_id == command.project_id {
+        return Err(MoveProfileProjectError::Conflict);
     }
 
     let mut transaction = database
@@ -51,30 +58,31 @@ pub async fn execute(command: MoveProfileProject, database: &impl AppDbStore) ->
         FROM profile
         LEFT JOIN profile_project AS target
           ON target.profile_id = profile.profile_id
-         AND target.project_session_name = ?1
+         AND target.project_id = ?1
         LEFT JOIN profile_project AS adjacent
           ON adjacent.profile_id = profile.profile_id
-         AND adjacent.project_session_name = ?2
+         AND adjacent.project_id = ?2
         WHERE profile.name = ?3
         "#,
-        command.request.project_session_name,
-        command.request.adjacent_project_session_name,
-        command.request.profile_name,
+        command.project_id.as_ref(),
+        command.adjacent_project_id.as_ref(),
+        command.profile_name.as_str(),
     )
     .fetch_optional(&mut *transaction)
     .await
     .context("resolving project move rows")?;
     let Some(rows) = rows else {
-        return Err(project_not_found(&command.request));
+        return Err(project_not_found(&command));
     };
     let (Some(target_position_actual), Some(adjacent_position_actual)) =
         (rows.target_position, rows.adjacent_position)
     else {
-        return Err(project_not_found(&command.request));
+        return Err(project_not_found(&command));
     };
 
     match classify_move(
-        &command.request,
+        command.position,
+        command.direction,
         target_position_actual,
         adjacent_position_actual,
     )? {
@@ -86,8 +94,8 @@ pub async fn execute(command: MoveProfileProject, database: &impl AppDbStore) ->
             swap_project_positions(
                 &mut transaction,
                 rows.profile_id,
-                &command.request.project_session_name,
-                &command.request.adjacent_project_session_name,
+                command.project_id.as_ref(),
+                command.adjacent_project_id.as_ref(),
                 target_position,
                 adjacent_position,
             )
@@ -106,8 +114,8 @@ pub async fn execute(command: MoveProfileProject, database: &impl AppDbStore) ->
 async fn swap_project_positions(
     transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     profile_id: i64,
-    target_project_session_name: &str,
-    adjacent_project_session_name: &str,
+    target_project_id: &str,
+    adjacent_project_id: &str,
     target_position: i64,
     adjacent_position: i64,
 ) -> anyhow::Result<()> {
@@ -126,10 +134,10 @@ async fn swap_project_positions(
     sqlx::query!(
         "UPDATE profile_project \
          SET position = ?1 \
-         WHERE profile_id = ?2 AND project_session_name = ?3",
+         WHERE profile_id = ?2 AND project_id = ?3",
         temporary_position,
         profile_id,
-        target_project_session_name,
+        target_project_id,
     )
     .execute(&mut **transaction)
     .await
@@ -137,10 +145,10 @@ async fn swap_project_positions(
     sqlx::query!(
         "UPDATE profile_project \
          SET position = ?1 \
-         WHERE profile_id = ?2 AND project_session_name = ?3",
+         WHERE profile_id = ?2 AND project_id = ?3",
         target_position,
         profile_id,
-        adjacent_project_session_name,
+        adjacent_project_id,
     )
     .execute(&mut **transaction)
     .await
@@ -148,10 +156,10 @@ async fn swap_project_positions(
     sqlx::query!(
         "UPDATE profile_project \
          SET position = ?1 \
-         WHERE profile_id = ?2 AND project_session_name = ?3",
+         WHERE profile_id = ?2 AND project_id = ?3",
         adjacent_position,
         profile_id,
-        target_project_session_name,
+        target_project_id,
     )
     .execute(&mut **transaction)
     .await
@@ -160,22 +168,21 @@ async fn swap_project_positions(
 }
 
 fn classify_move(
-    command: &MoveProfileProjectRequest,
+    position: u32,
+    direction: ProjectMoveDirection,
     target_position_actual: i64,
     adjacent_position_actual: i64,
-) -> Result<MoveState, Error> {
-    let target_position_observed = i64::from(command.position);
-    let adjacent_position_observed = match command.direction {
-        ProjectMoveDirection::Up => command
-            .position
+) -> Result<MoveState, MoveProfileProjectError> {
+    let target_position_observed = i64::from(position);
+    let adjacent_position_observed = match direction {
+        ProjectMoveDirection::Up => position
             .checked_sub(1)
             .map(i64::from)
-            .ok_or(Error::Conflict)?,
-        ProjectMoveDirection::Down => command
-            .position
+            .ok_or(MoveProfileProjectError::Conflict)?,
+        ProjectMoveDirection::Down => position
             .checked_add(1)
             .map(i64::from)
-            .ok_or(Error::Conflict)?,
+            .ok_or(MoveProfileProjectError::Conflict)?,
     };
 
     if (target_position_actual, adjacent_position_actual)
@@ -191,13 +198,13 @@ fn classify_move(
     {
         return Ok(MoveState::Applied);
     }
-    Err(Error::Conflict)
+    Err(MoveProfileProjectError::Conflict)
 }
 
-fn project_not_found(command: &MoveProfileProjectRequest) -> Error {
-    Error::ProjectNotFound {
+fn project_not_found(command: &MoveProfileProject) -> MoveProfileProjectError {
+    MoveProfileProjectError::ProjectNotFound {
         profile_name: command.profile_name.clone(),
-        project_session_name: command.project_session_name.clone(),
+        project_id: command.project_id.clone(),
     }
 }
 
@@ -207,14 +214,9 @@ mod tests {
 
     #[test]
     fn classifies_the_exact_post_state_as_already_applied() {
-        let request = MoveProfileProjectRequest {
-            profile_name: "work".into(),
-            project_session_name: "two".into(),
-            position: 1,
-            direction: ProjectMoveDirection::Up,
-            adjacent_project_session_name: "one".into(),
-        };
-
-        assert_eq!(classify_move(&request, 0, 1).unwrap(), MoveState::Applied);
+        assert_eq!(
+            classify_move(1, ProjectMoveDirection::Up, 0, 1).unwrap(),
+            MoveState::Applied
+        );
     }
 }

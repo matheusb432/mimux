@@ -133,7 +133,6 @@ pub fn run_down() -> anyhow::Result<()> {
 
 /// Contains local listener, PID, and multiplexer status for `status --json`.
 #[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct StatusReport {
     pub port: u16,
     pub listeners: Vec<String>,

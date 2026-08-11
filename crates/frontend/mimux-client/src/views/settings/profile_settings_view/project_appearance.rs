@@ -1,5 +1,5 @@
 use leptos::prelude::*;
-use mimux_models::{ProfileName, ProjectAppearance, ProjectColor, ProjectIcon, SessionName};
+use mimux_models::{ProfileName, ProjectAppearance, ProjectColor, ProjectIcon, ProjectId};
 use mimux_ui_contracts::test_ids;
 
 use super::profile_helpers::{
@@ -7,8 +7,8 @@ use super::profile_helpers::{
 };
 use crate::{
     entities::profiles::{
-        PROJECT_ICON_OPTIONS, ProjectAppearanceMark, SetProfileProjectAppearance,
-        project_color_css, project_color_label, project_icon_label,
+        PROJECT_COLOR_OPTIONS, PROJECT_ICON_OPTIONS, ProjectAppearanceMark,
+        SetProfileProjectAppearance, project_color_css, project_icon_label,
         use_set_profile_project_appearance,
     },
     shared::{
@@ -28,15 +28,17 @@ use crate::{
 #[component]
 pub(super) fn ProjectAppearanceDialog(
     profile_name: ProfileName,
-    project_session_name: SessionName,
+    project_id: ProjectId,
     appearance: Signal<Option<ProjectAppearance>>,
+    inherited_color: ProjectColor,
 ) -> impl IntoView {
     view! {
         <DialogRoot>
             <ProjectAppearanceDialogContent
                 profile_name=profile_name.clone()
-                project_session_name=project_session_name.clone()
+                project_id=project_id.clone()
                 appearance
+                inherited_color
             />
         </DialogRoot>
     }
@@ -45,11 +47,12 @@ pub(super) fn ProjectAppearanceDialog(
 #[component]
 fn ProjectAppearanceDialogContent(
     profile_name: ProfileName,
-    project_session_name: SessionName,
+    project_id: ProjectId,
     appearance: Signal<Option<ProjectAppearance>>,
+    inherited_color: ProjectColor,
 ) -> impl IntoView {
     let draft = use_project_appearance_draft(appearance);
-    let project_label = project_session_name.to_string();
+    let project_label = project_id.to_string();
 
     view! {
         <DialogTrigger
@@ -60,13 +63,14 @@ fn ProjectAppearanceDialogContent(
         </DialogTrigger>
         <DialogSheet
             title="Project appearance"
-            description="Pick an icon that makes this project feel like yours."
+            description="Choose an icon and inherit the project color or set an override."
             presentation=DialogSheetPresentation::Floating
         >
             <ProjectAppearanceEditor
                 profile_name=profile_name.clone()
-                project_session_name=project_session_name.clone()
+                project_id=project_id.clone()
                 draft
+                inherited_color
             />
         </DialogSheet>
     }
@@ -94,8 +98,9 @@ fn use_project_appearance_draft(
 #[component]
 fn ProjectAppearanceEditor(
     profile_name: ProfileName,
-    project_session_name: SessionName,
+    project_id: ProjectId,
     draft: RwSignal<ProjectAppearance>,
+    inherited_color: ProjectColor,
 ) -> impl IntoView {
     let dialog = use_dialog_control();
     let toasts = expect_context::<ToastContext>();
@@ -104,6 +109,7 @@ fn ProjectAppearanceEditor(
     let filtered_icons = Signal::derive(move || {
         let query = icon_query.get().trim().to_ascii_lowercase();
         let filter = icon_filter.get();
+        // TODO: optimize to use BTreeMap? 2k+ items array here
         PROJECT_ICON_OPTIONS
             .iter()
             .filter(|option| project_icon_matches(option, &query, filter))
@@ -114,7 +120,7 @@ fn ProjectAppearanceEditor(
     let pagination_data = use_pagination(
         filtered_icon_count,
         PROJECT_ICON_PAGE_SIZE,
-        project_icon_page(&draft.get_untracked().icon()),
+        project_icon_page(draft.get_untracked().icon()),
     );
     Effect::new(
         move |previous_filter: Option<(String, ProjectIconFilter)>| {
@@ -125,34 +131,32 @@ fn ProjectAppearanceEditor(
             current_filter
         },
     );
-    let saved_project_session_name = project_session_name.to_string();
+    let saved_project_id = project_id.to_string();
     let set_profile_project_appearance = use_set_profile_project_appearance(
         move |result: Result<(), ClientApiError>| match result {
             Ok(()) => {
-                toasts.success(format!(
-                    "Updated appearance for \"{saved_project_session_name}\""
-                ));
+                toasts.success(format!("Updated appearance for \"{saved_project_id}\""));
                 dialog.close();
             }
             Err(error) => toasts.error(error.to_string()),
         },
     );
     let save_profile_name = profile_name;
-    let save_project_session_name = project_session_name.clone();
+    let save_project_id = project_id.clone();
 
     view! {
         <>
             <div class="absolute right-4 top-4 flex min-w-0 items-center gap-2 rounded-xl border border-line bg-surface px-2.5 py-2">
                 {move || {
                     let appearance = draft.get();
-                    let icon_label = project_icon_label(&appearance.icon());
+                    let icon_label = project_icon_label(appearance.icon());
                     view! {
                         <ProjectAppearanceMark appearance=appearance size=20 />
                         <span class="sr-only">{icon_label}</span>
                     }
                 }}
                 <span class="max-w-24 truncate text-xs font-semibold">
-                    {project_session_name.to_string()}
+                    {project_id.to_string()}
                 </span>
             </div>
 
@@ -170,7 +174,7 @@ fn ProjectAppearanceEditor(
                         let appearance = draft.get();
                         view! {
                             <Badge tone=BadgeTone::Muted>
-                                {project_icon_label(&appearance.icon())}
+                                {project_icon_label(appearance.icon())}
                             </Badge>
                         }
                     }}
@@ -241,10 +245,7 @@ fn ProjectAppearanceEditor(
                                             };
                                             draft
                                                 .update(|appearance| {
-                                                    *appearance = ProjectAppearance::new(
-                                                        icon,
-                                                        appearance.color(),
-                                                    );
+                                                    *appearance = appearance.clone().with_icon(icon);
                                                 });
                                         })
                                     >
@@ -289,38 +290,79 @@ fn ProjectAppearanceEditor(
                 <p class="mb-2 mt-4">
                     <Overline>"Color"</Overline>
                 </p>
-                <div class="grid grid-cols-5 gap-2" role="group" aria-label="Project color">
-                    {ProjectColor::ALL
-                        .into_iter()
-                        .map(|color| {
-                            let css = project_color_css(color);
-                            view! {
-                                <SelectableTile
-                                    presentation=SelectableTilePresentation::Color
-                                    aria_label=project_color_label(color)
-                                    selected=Signal::derive(move || draft.get().color() == color)
-                                    on_click=Callback::new(move |()| {
-                                        draft
-                                            .update(|appearance| {
-                                                *appearance = ProjectAppearance::new(
-                                                    appearance.icon(),
-                                                    color,
-                                                );
-                                            });
-                                    })
-                                >
-                                    <span
-                                        class="h-5 w-5 rounded-full border-2 border-white/30"
-                                        style=format!("background:{css}")
-                                        aria-hidden="true"
-                                    ></span>
-                                    <span class="max-w-full truncate px-1 text-xs font-semibold text-dim">
-                                        {project_color_label(color)}
-                                    </span>
-                                </SelectableTile>
-                            }
-                        })
-                        .collect_view()}
+                <p class="text-xs leading-relaxed text-faint">
+                    "Inherit from Loom, with Mimux orange as the fallback, or choose an override."
+                </p>
+                <div role="group" aria-label="Project color">
+                    <div class="mt-2 grid">
+                        <SelectableTile
+                            presentation=SelectableTilePresentation::Color
+                            aria_label="Use project color"
+                            title="Inherit from Loom, then Mimux orange"
+                            selected=Signal::derive(move || {
+                                draft.get().color_override().is_none()
+                            })
+                            on_click=Callback::new(move |()| {
+                                draft
+                                    .update(|appearance| {
+                                        *appearance = ProjectAppearance::with_inherited_color(
+                                            appearance.icon().clone(),
+                                            inherited_color,
+                                        );
+                                    });
+                            })
+                        >
+                            <span class="flex items-center gap-2">
+                                <span
+                                    class="h-5 w-5 rounded-full border-2 border-white/30"
+                                    style=format!(
+                                        "background:{}",
+                                        project_color_css(inherited_color),
+                                    )
+                                    aria-hidden="true"
+                                ></span>
+                                <span class="max-w-full truncate px-1 text-xs font-semibold text-dim">
+                                    "Project color"
+                                </span>
+                            </span>
+                        </SelectableTile>
+                    </div>
+                    <div class="mt-2 grid grid-cols-5 gap-2">
+                        {PROJECT_COLOR_OPTIONS
+                            .into_iter()
+                            .map(|option| {
+                                let color = option.color;
+                                let css = project_color_css(color);
+                                view! {
+                                    <SelectableTile
+                                        presentation=SelectableTilePresentation::Color
+                                        aria_label=option.label
+                                        selected=Signal::derive(move || {
+                                            draft.get().color_override() == Some(color)
+                                        })
+                                        on_click=Callback::new(move |()| {
+                                            draft
+                                                .update(|appearance| {
+                                                    *appearance = ProjectAppearance::with_color_override(
+                                                        appearance.icon().clone(),
+                                                        color,
+                                                    );
+                                                });
+                                        })
+                                    >
+                                        <span
+                                            class="h-5 w-5 rounded-full border-2 border-white/30"
+                                            style=format!("background:{css}")
+                                            aria-hidden="true"
+                                        ></span>
+                                        <span class="max-w-full truncate px-1 text-xs font-semibold text-dim">
+                                            {option.label}
+                                        </span>
+                                    </SelectableTile>
+                                }
+                            })
+                            .collect_view()}
+                    </div>
                 </div>
             </div>
 
@@ -333,7 +375,7 @@ fn ProjectAppearanceEditor(
                         set_profile_project_appearance
                             .dispatch_local(SetProfileProjectAppearance {
                                 profile_name: save_profile_name.clone(),
-                                project_session_name: save_project_session_name.clone(),
+                                project_id: save_project_id.clone(),
                                 appearance: draft.get_untracked(),
                             });
                     })

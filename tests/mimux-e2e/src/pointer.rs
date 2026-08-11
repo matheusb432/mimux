@@ -3,9 +3,7 @@
 use anyhow::{Context as _, Result, ensure};
 use playwright_rs::protocol::{DragToOptions, Page, Position};
 
-use crate::handles;
-
-const CHARACTER_MEASURE: &str = ".xterm-char-measure-element";
+use crate::{handles, terminal};
 
 /// Drags between the centers of two one-based visible terminal cells.
 ///
@@ -24,39 +22,18 @@ pub async fn drag_terminal_cells(page: &Page, start: (u32, u32), end: (u32, u32)
         .bounding_box()
         .await?
         .context("terminal screen has no layout box")?;
-    let measure = page.locator(CHARACTER_MEASURE).first();
-    let measure_box = measure
-        .bounding_box()
-        .await?
-        .context("terminal character measure has no layout box")?;
+    let snapshot = terminal::snapshot(page).await?;
     ensure!(
-        screen_box.width > 0.0
-            && screen_box.height > 0.0
-            && measure_box.width > 0.0
-            && measure_box.height > 0.0,
+        screen_box.width > 0.0 && screen_box.height > 0.0,
         "terminal pointer geometry is zero"
     );
-
-    let measured_characters = u32::try_from(
-        measure
-            .text_content()
-            .await?
-            .context("terminal character measure has no text")?
-            .chars()
-            .count(),
-    )?;
-    let visible_rows = u32::try_from(
-        page.locator(format!("{} > div", handles::XTERM_ROWS))
-            .count()
-            .await?,
-    )?;
     ensure!(
-        measured_characters > 0 && visible_rows > 0,
+        snapshot.columns > 0 && snapshot.rows > 0,
         "terminal cell geometry is empty"
     );
 
-    let cell_width = measure_box.width / f64::from(measured_characters);
-    let cell_height = screen_box.height / f64::from(visible_rows);
+    let cell_width = screen_box.width / f64::from(snapshot.columns);
+    let cell_height = screen_box.height / f64::from(snapshot.rows);
     let position = |(column, row): (u32, u32)| Position {
         x: (f64::from(column) - 0.5) * cell_width,
         y: (f64::from(row) - 0.5) * cell_height,

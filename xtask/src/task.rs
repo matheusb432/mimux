@@ -1,4 +1,7 @@
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    process::Child,
+};
 
 use anyhow::{Context, Result, bail};
 
@@ -31,9 +34,19 @@ pub(crate) fn run(step: &Step, root: &Path) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn spawn(step: &Step, root: &Path) -> Result<Child> {
+    let mut command = std::process::Command::new(&step.program);
+    command.args(&step.args).current_dir(root);
+    for (key, value) in &step.env_overrides {
+        command.env(key, value);
+    }
+    command
+        .spawn()
+        .with_context(|| format!("spawning {}", step.label))
+}
+
 pub(crate) fn run_all(steps: &[Step], root: &Path) -> Result<()> {
     for step in steps {
-        eprintln!("==> {}", step.label);
         run(step, root)?;
     }
     Ok(())
@@ -42,10 +55,7 @@ pub(crate) fn run_all(steps: &[Step], root: &Path) -> Result<()> {
 pub(crate) fn check_all(steps: &[Step], root: &Path, remediation: &str) -> Result<()> {
     let outcomes = steps
         .iter()
-        .map(|step| {
-            eprintln!("==> {}", step.label);
-            status(step, root).map(|status| (step.label.as_str(), status.success()))
-        })
+        .map(|step| status(step, root).map(|status| (step.label.as_str(), status.success())))
         .collect::<Result<Vec<_>>>()?;
     if let Some(message) = failure_message(&outcomes, remediation) {
         bail!(message);

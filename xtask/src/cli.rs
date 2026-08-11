@@ -44,7 +44,7 @@ pub enum Command {
     BenchBrowser(BenchBrowserArguments),
     /// Run the release gate, rebuild, and verify the tailnet URL.
     Ship(ShipArgs),
-    /// Build and run the hermetic development server.
+    /// Run the hot-reloading hermetic development server.
     Up(UpArgs),
     /// Regenerate the embedded Maple Mono stylesheet.
     UpdateFonts,

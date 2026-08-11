@@ -37,7 +37,7 @@ impl MultiplexerFixture {
 /// holds the PTY open by exec'ing `cat`.
 ///
 /// `mimux-server` resolves any name in `live` to a reattach plan and streams the
-/// `{"type":"mode","attach":true}` frame, which is the only way to drive a
+/// `{"type":"Mode","attach":true}` frame, which is the only way to drive a
 /// live-session reattach without a real multiplexer on the box.
 ///
 /// # Errors
@@ -70,14 +70,16 @@ esac
     })
 }
 
-/// One project row an `loom` fixture reports.
+/// One project record an `loom` fixture reports.
 pub struct ProjectRow {
     /// Absolute path to the project.
     pub path: PathBuf,
-    /// The editor launch code, which may be empty.
-    pub code: String,
-    /// The short slug `mimux-server` matches terminal names against.
-    pub slug: String,
+    /// Stable Loom project ID.
+    pub id: String,
+    /// Human-readable Loom project title.
+    pub title: String,
+    /// Canonical Loom multiplexer session name.
+    pub mux_session_name: String,
 }
 
 /// A scripted `loom` executable and the directory holding it.
@@ -88,7 +90,7 @@ pub struct LoomFixture {
     _directory: tempfile::TempDir,
 }
 
-/// An `loom` that answers `projects list` with `projects` and fails otherwise.
+/// An `loom` that answers `project list --json` with `projects` and fails otherwise.
 ///
 /// # Errors
 ///
@@ -96,13 +98,22 @@ pub struct LoomFixture {
 pub fn loom(projects: &[ProjectRow]) -> Result<LoomFixture> {
     let manifest = projects
         .iter()
-        .map(|row| format!("{}\t{}\t{}", row.path.display(), row.code, row.slug))
-        .collect::<Vec<_>>()
-        .join("\n");
+        .map(|row| {
+            serde_json::json!({
+                "id": row.id,
+                "title": row.title,
+                "mux_session_name": row.mux_session_name,
+                "source": {"kind": "directory", "value": row.path},
+                "is_paused": false,
+                "color": null
+            })
+        })
+        .collect::<Vec<_>>();
+    let manifest = serde_json::to_string(&manifest).context("serializing Loom fixture projects")?;
     let script = format!(
         "#!/bin/sh
 case \"$*\" in
-'projects list')
+'project list --json')
   cat <<'MIMUX_LOOM_PROJECTS'
 {manifest}
 MIMUX_LOOM_PROJECTS
@@ -116,22 +127,6 @@ esac
     let directory = tempfile::tempdir().context("creating the loom fixture directory")?;
     let executable = directory.path().join("loom");
     write_executable(&executable, &script)?;
-    Ok(LoomFixture {
-        executable,
-        _directory: directory,
-    })
-}
-
-/// An `loom` that succeeds while reporting no projects at all, for the
-/// empty-source path.
-///
-/// # Errors
-///
-/// Returns an error when the fixture cannot be written or made executable.
-pub fn loom_without_projects() -> Result<LoomFixture> {
-    let directory = tempfile::tempdir().context("creating the loom fixture directory")?;
-    let executable = directory.path().join("loom");
-    write_executable(&executable, "#!/bin/sh\nexit 0\n")?;
     Ok(LoomFixture {
         executable,
         _directory: directory,

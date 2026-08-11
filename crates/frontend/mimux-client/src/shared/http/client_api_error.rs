@@ -41,3 +41,37 @@ impl ClientApiError {
         )
     }
 }
+
+#[derive(Clone, Debug, Error, Eq, PartialEq)]
+pub enum EndpointApiError<ApiError> {
+    #[error(transparent)]
+    Client(#[from] ClientApiError),
+    #[error("server error ({status}): {error}")]
+    Api { status: u16, error: ApiError },
+}
+
+impl<ApiError> EndpointApiError<ApiError> {
+    #[must_use]
+    pub const fn requires_reconciliation(&self) -> bool {
+        match self {
+            Self::Client(error) => error.requires_reconciliation(),
+            Self::Api { .. } => false,
+        }
+    }
+}
+
+pub(crate) trait RequestError {
+    fn requires_reconciliation(&self) -> bool;
+}
+
+impl RequestError for ClientApiError {
+    fn requires_reconciliation(&self) -> bool {
+        self.requires_reconciliation()
+    }
+}
+
+impl<ApiError> RequestError for EndpointApiError<ApiError> {
+    fn requires_reconciliation(&self) -> bool {
+        self.requires_reconciliation()
+    }
+}

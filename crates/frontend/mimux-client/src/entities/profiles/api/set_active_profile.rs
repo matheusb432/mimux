@@ -24,9 +24,7 @@ pub(crate) fn use_set_active_profile(
             let result = http_client
                 .post_json(
                     "/profiles/active",
-                    &SetActiveProfileRequest {
-                        profile_name: profile_name.as_str().to_owned(),
-                    },
+                    &SetActiveProfileRequest { profile_name },
                 )
                 .await;
             reconcile_profile_queries_after_mutation(query_client, &result).await;

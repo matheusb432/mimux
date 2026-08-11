@@ -1,4 +1,4 @@
-const CACHE_VERSION = '2026-07-30-mux-0075';
+const CACHE_VERSION = '2026-08-10-xterm-6';
 const SHELL_CACHE = `mimux-shell-${CACHE_VERSION}`;
 const STATIC_SHELL = [
   '/',
@@ -9,6 +9,7 @@ const STATIC_SHELL = [
   '/xterm/xterm.css',
   '/xterm/xterm.js',
   '/xterm/addon-fit.js',
+  '/xterm/addon-webgl.js',
   '/icons/apple-touch-icon.png',
   '/icons/icon-192.png',
   '/icons/icon-512.png',

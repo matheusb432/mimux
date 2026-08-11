@@ -1,7 +1,7 @@
 use reqwest::header::HeaderMap;
 use serde::de::DeserializeOwned;
 
-use super::ClientApiError;
+use super::{ClientApiError, EndpointApiError};
 
 #[derive(Clone, Debug)]
 pub struct HttpResponse {
@@ -51,6 +51,33 @@ impl HttpResponse {
         }
     }
 
+    pub fn require_api_success<ApiError>(&self) -> Result<(), EndpointApiError<ApiError>>
+    where
+        ApiError: DeserializeOwned,
+    {
+        if self.is_success() {
+            return Ok(());
+        }
+
+        let error = self.json().map_err(EndpointApiError::Client)?;
+        Err(EndpointApiError::Api {
+            status: self.status,
+            error,
+        })
+    }
+
+    pub fn require_api_no_content<ApiError>(&self) -> Result<(), EndpointApiError<ApiError>>
+    where
+        ApiError: DeserializeOwned,
+    {
+        self.require_api_success()?;
+        if self.status == 204 && self.body.is_empty() {
+            Ok(())
+        } else {
+            Err(ClientApiError::InvalidResponse.into())
+        }
+    }
+
     pub fn json<Response>(&self) -> Result<Response, ClientApiError>
     where
         Response: DeserializeOwned,
@@ -74,6 +101,9 @@ fn server_error_message(status: u16, body: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use mimux_models::ProfileName;
+    use mimux_wire::CreateProfileApiError;
+
     use super::*;
 
     #[test]
@@ -102,6 +132,35 @@ mod tests {
         assert_eq!(
             HttpResponse::new(204, HeaderMap::new(), b"unexpected".to_vec()).require_no_content(),
             Err(ClientApiError::InvalidResponse)
+        );
+    }
+
+    #[test]
+    fn typed_api_error_preserves_status_and_server_details() {
+        let response = HttpResponse::new(
+            409,
+            HeaderMap::new(),
+            br#"{"code":"already_exists","details":{"profile_name":"work"}}"#.to_vec(),
+        );
+
+        assert_eq!(
+            response.require_api_success::<CreateProfileApiError>(),
+            Err(EndpointApiError::Api {
+                status: 409,
+                error: CreateProfileApiError::AlreadyExists {
+                    profile_name: ProfileName::try_new("work").unwrap(),
+                },
+            }),
+        );
+    }
+
+    #[test]
+    fn malformed_typed_api_error_is_an_invalid_response() {
+        let response = HttpResponse::new(500, HeaderMap::new(), b"not json".to_vec());
+
+        assert_eq!(
+            response.require_api_success::<CreateProfileApiError>(),
+            Err(EndpointApiError::Client(ClientApiError::InvalidResponse)),
         );
     }
 }

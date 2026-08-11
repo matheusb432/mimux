@@ -8,9 +8,11 @@ license = "MIT"
 [dependencies]
 fuzzy-matcher = "0.3"
 mimux-models = { workspace = true }
+mimux-i18n = { workspace = true }
 mimux-wire = { workspace = true }
 mimux-transport = { workspace = true }
 mimux-ui-contracts = { workspace = true }
+nutype = "0.7"
 percent-encoding = "2.3"
 leptos = { workspace = true }
 leptos-fetch = { workspace = true }
@@ -30,6 +32,7 @@ console_error_panic_hook = "0.1"
 js-sys = "0.3"
 send_wrapper = "0.6"
 thiserror = { workspace = true }
+url = "2.5.8"
 biji-ui = { version = "0.5.0", features = ["alert_dialog", "drawer"] }
 leptos_icons = "0.7.1"
 icondata = { version = "0.7.0", default-features = false, features = ["lucide"] }

@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use leptos::prelude::*;
 use leptos_fetch::QueryClient;
-use mimux_models::{ProfileName, SessionName};
+use mimux_models::{ProfileName, ProjectId};
 use mimux_wire::AddProfileProjectsRequest;
 
 use super::{ProfileApiPath, reconcile_profile_queries_after_mutation};
@@ -11,7 +11,7 @@ use crate::shared::http::{ClientApiError, HttpClient};
 #[derive(Clone)]
 pub(crate) struct AddProfileProjects {
     pub profile_name: ProfileName,
-    pub project_session_names: Vec<SessionName>,
+    pub project_ids: Vec<ProjectId>,
 }
 
 pub(crate) fn use_add_profile_projects(
@@ -34,11 +34,7 @@ pub(crate) fn use_add_profile_projects(
                     }
                     .to_string(),
                     &AddProfileProjectsRequest {
-                        project_session_names: input
-                            .project_session_names
-                            .iter()
-                            .map(|project_session_name| project_session_name.as_ref().to_owned())
-                            .collect(),
+                        project_ids: input.project_ids,
                     },
                 )
                 .await;

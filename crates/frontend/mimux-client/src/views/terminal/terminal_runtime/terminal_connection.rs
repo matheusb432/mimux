@@ -16,6 +16,8 @@ use mimux_wire::terminal::TerminalClientMessage;
 use wasm_bindgen::{JsCast, JsValue, prelude::Closure};
 use web_sys::{BinaryType, Event, EventTarget, MessageEvent, PageTransitionEvent, WebSocket};
 
+use super::super::api::TerminalWebsocketUrl;
+
 type EventClosure = Closure<dyn FnMut(Event)>;
 type MessageClosure = Closure<dyn FnMut(MessageEvent)>;
 type PageTransitionClosure = Closure<dyn FnMut(PageTransitionEvent)>;
@@ -23,8 +25,6 @@ type TickClosure = Closure<dyn FnMut()>;
 
 /// Sends bytes through the current socket, including after reconnection.
 pub type TerminalBinarySink = Rc<dyn Fn(&[u8])>;
-/// Builds the WebSocket URL for each connection attempt.
-pub type ConnectionUrlBuilder = Box<dyn Fn() -> String>;
 /// Handles an inbound frame after liveness has been refreshed.
 pub type TerminalFrameHandler = Box<dyn Fn(&TerminalConnectionHandle, &MessageEvent)>;
 /// Runs after each socket opens.
@@ -34,7 +34,7 @@ pub type ConnectionStateHandler = Box<dyn Fn(ConnState)>;
 
 /// Terminal-specific behavior supplied to the connection driver.
 struct TerminalConnectionHandlers {
-    url: ConnectionUrlBuilder,
+    url: TerminalWebsocketUrl,
     on_frame: TerminalFrameHandler,
     on_open: TerminalOpenHandler,
     on_state: ConnectionStateHandler,
@@ -65,6 +65,22 @@ impl TerminalConnectionHandle {
     pub fn send_message(&self, message: &TerminalClientMessage) {
         send_message(&self.connection, message);
     }
+
+    /// Enables or disables reconnect after the current socket closes.
+    pub fn set_automatic_reconnect(&self, enabled: bool) {
+        self.connection
+            .core
+            .borrow_mut()
+            .handle_input(ConnInput::AutomaticReconnectChanged(enabled));
+    }
+
+    /// Marks the current open attempt as rejected by the server.
+    pub fn reject(&self) {
+        self.connection
+            .core
+            .borrow_mut()
+            .handle_input(ConnInput::Rejected);
+    }
 }
 
 /// A cloneable handle to one connection lifecycle.
@@ -75,7 +91,7 @@ pub struct TerminalConnection {
 
 /// Configuration for [`TerminalConnection::start`].
 pub struct TerminalConnectionConfig {
-    pub url: ConnectionUrlBuilder,
+    pub url: TerminalWebsocketUrl,
     pub on_frame: TerminalFrameHandler,
     pub on_open: TerminalOpenHandler,
     pub on_state: ConnectionStateHandler,
@@ -136,6 +152,16 @@ impl TerminalConnection {
         send_message(&self.connection, message);
     }
 
+    /// Starts a fresh bounded reconnect cycle.
+    pub fn retry(&self) {
+        clear_timer(&self.connection);
+        self.connection
+            .core
+            .borrow_mut()
+            .handle_input(ConnInput::Retry(now_ms()));
+        apply_pending_effects(&self.connection);
+    }
+
     /// Removes listeners and timers, closes the socket, and releases callbacks.
     ///
     /// Listener removal precedes callback drops because browsers retain raw callback references.
@@ -173,8 +199,7 @@ fn apply_pending_effects(connection: &Rc<TerminalConnectionInner>) {
 
 /// Replaces the current socket after detaching its callbacks.
 fn open_socket(connection: &Rc<TerminalConnectionInner>) {
-    let url = (connection.handlers.url)();
-    let Ok(web_socket) = WebSocket::new(&url) else {
+    let Ok(web_socket) = WebSocket::new(connection.handlers.url.as_ref()) else {
         // Construction failures emit no close event, so synthesize one to schedule retry.
         connection
             .core

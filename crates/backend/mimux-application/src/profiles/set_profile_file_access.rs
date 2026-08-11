@@ -1,19 +1,19 @@
 use anyhow::Context;
-use mimux_wire::SetProfileFileAccessRequest;
+use mimux_models::ProfileName;
 use thiserror::Error;
 
 use crate::ports::AppDbStore;
 
 #[derive(Debug)]
 pub struct SetProfileFileAccess {
-    pub profile_name: String,
-    pub request: SetProfileFileAccessRequest,
+    pub profile_name: ProfileName,
+    pub all_files_enabled: bool,
 }
 
 #[derive(Debug, Error)]
-pub enum Error {
-    #[error("profile not found: {profile_name}")]
-    ProfileNotFound { profile_name: String },
+pub enum SetProfileFileAccessError {
+    #[error("profile not found: {0}")]
+    ProfileNotFound(ProfileName),
     #[error(transparent)]
     Unexpected(#[from] anyhow::Error),
 }
@@ -23,7 +23,7 @@ pub enum Error {
 pub async fn execute(
     command: SetProfileFileAccess,
     database: &impl AppDbStore,
-) -> Result<(), Error> {
+) -> Result<(), SetProfileFileAccessError> {
     let mut transaction = database
         .begin_write()
         .await
@@ -34,16 +34,16 @@ pub async fn execute(
         SET all_files_enabled = ?2
         WHERE name = ?1
         "#,
-        command.profile_name,
-        command.request.all_files_enabled,
+        command.profile_name.as_str(),
+        command.all_files_enabled,
     )
     .execute(&mut *transaction)
     .await
     .context("setting profile file access")?;
     if result.rows_affected() == 0 {
-        return Err(Error::ProfileNotFound {
-            profile_name: command.profile_name,
-        });
+        return Err(SetProfileFileAccessError::ProfileNotFound(
+            command.profile_name,
+        ));
     }
 
     transaction

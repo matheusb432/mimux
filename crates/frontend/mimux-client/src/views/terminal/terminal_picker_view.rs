@@ -3,7 +3,9 @@ use mimux_models::SessionName;
 use mimux_ui_contracts::test_ids;
 
 use super::{
-    OpenTerminalSessions, TerminalSessionLabels, TerminalTarget, terminal_model::visible_tabs,
+    TerminalSessionsContext, TerminalTarget,
+    terminal_model::{project_matches_session, visible_tabs},
+    ui::TerminalSessionStatusGlyph,
 };
 use crate::{
     app::use_app_navigation,
@@ -26,8 +28,7 @@ use crate::{
 pub fn TerminalPickerView() -> impl IntoView {
     let app_navigation = use_app_navigation();
     let profiles_resource = use_get_profiles();
-    let open_terminals = expect_context::<OpenTerminalSessions>().0;
-    let terminal_labels = expect_context::<TerminalSessionLabels>().0;
+    let terminal_sessions = expect_context::<TerminalSessionsContext>().sessions;
     let projects_resource = use_list_projects();
 
     let visible = move || {
@@ -35,17 +36,20 @@ pub fn TerminalPickerView() -> impl IntoView {
         let active_profile = profiles
             .as_ref()
             .and_then(mimux_models::Profiles::active_profile);
-        let open_tabs = open_terminals.get();
+        let projects = projects_resource
+            .get()
+            .and_then(Result::ok)
+            .unwrap_or_default();
+        let open_tabs = terminal_sessions.with(super::TerminalSessions::names);
         visible_tabs(
             active_profile.map(mimux_models::Profile::projects),
+            &projects,
             &open_tabs,
         )
     };
     let label_for = move |id: SessionName| {
-        terminal_labels
-            .get()
-            .get(&id)
-            .cloned()
+        terminal_sessions
+            .with(|sessions| sessions.find(&id).map(|session| session.label.clone()))
             .unwrap_or_else(|| id.to_string())
     };
     // Display home until the server reports the shell's first working directory.
@@ -53,9 +57,6 @@ pub fn TerminalPickerView() -> impl IntoView {
         let Some(id) = new_shell_name() else {
             return;
         };
-        terminal_labels.update(|labels| {
-            labels.insert(id.clone(), "~".to_string());
-        });
         app_navigation.terminal.terminal(TerminalTarget {
             name: id,
             cwd: None,
@@ -68,6 +69,9 @@ pub fn TerminalPickerView() -> impl IntoView {
                 <div class="ml-auto flex items-center gap-1">
                     <HeaderIconButton
                         aria_label="New shell"
+                        disabled=Signal::derive(move || {
+                            terminal_sessions.with(super::TerminalSessions::at_capacity)
+                        })
                         on_click=Callback::new(move |()| on_new_shell(()))
                     >
                         <LucideIcon icon=icondata::LuPlus size=22 />
@@ -145,6 +149,8 @@ pub fn TerminalPickerView() -> impl IntoView {
                                                 let id = tab.name.clone();
                                                 let appearance_name = id.clone();
                                                 let path_name = id.clone();
+                                                let status_name = id.clone();
+                                                let glyph_name = id.clone();
                                                 let tab_name_attribute = id.clone();
                                                 view! {
                                                     <ListRow
@@ -164,14 +170,21 @@ pub fn TerminalPickerView() -> impl IntoView {
                                                                 .get()
                                                                 .and_then(Result::ok)
                                                                 .and_then(|profiles| {
+                                                                    let projects = projects_resource
+                                                                        .get()
+                                                                        .and_then(Result::ok)?;
                                                                     let profile = profiles.active_profile()?;
-                                                                    let project_session_name = profile
+                                                                    profile
                                                                         .projects()
                                                                         .iter()
-                                                                        .find(|project_session_name| {
-                                                                            **project_session_name == appearance_name
-                                                                        })?;
-                                                                    profile.project_appearance(project_session_name)
+                                                                        .find(|project| {
+                                                                            project_matches_session(
+                                                                                project,
+                                                                                &projects,
+                                                                                &appearance_name,
+                                                                            )
+                                                                        })
+                                                                        .map(|project| project.appearance().clone())
                                                                 })
                                                                 .map_or_else(
                                                                     || {
@@ -199,31 +212,53 @@ pub fn TerminalPickerView() -> impl IntoView {
                                                             </span>
                                                             <span>
                                                                 {move || {
-                                                                    projects_resource
+                                                                    let path = projects_resource
                                                                         .get()
                                                                         .and_then(Result::ok)
                                                                         .and_then(|projects| {
                                                                             projects
                                                                                 .iter()
-                                                                                .find(|project| { project.session_name() == &path_name })
+                                                                                .find(|project| {
+                                                                                    project.mux_session_name().as_ref() == path_name.as_ref()
+                                                                                })
                                                                                 .map(|project| { project.path().display().to_string() })
-                                                                        })
-                                                                        .unwrap_or_else(|| {
-                                                                            if tab.is_open {
-                                                                                "Open shell".to_string()
-                                                                            } else {
-                                                                                "Project".to_string()
-                                                                            }
-                                                                        })
+                                                                        });
+                                                                    if tab.is_open {
+                                                                        let status = terminal_sessions
+                                                                            .with(|sessions| {
+                                                                                sessions
+                                                                                    .find(&status_name)
+                                                                                    .map(|session| session.status().label)
+                                                                            })
+                                                                            .unwrap_or_else(|| "Connecting".to_owned());
+                                                                        path.map_or(
+                                                                            status.clone(),
+                                                                            |path| { format!("{path} \u{b7} {status}") },
+                                                                        )
+                                                                    } else {
+                                                                        path.map_or_else(
+                                                                            || "Project \u{b7} Ready".to_owned(),
+                                                                            |path| { format!("{path} \u{b7} Ready") },
+                                                                        )
+                                                                    }
                                                                 }}
                                                             </span>
                                                         </ListItemText>
-                                                        <span
-                                                            class="h-2 w-2 shrink-0 rounded-full"
-                                                            class:bg-accent=tab.is_open
-                                                            class:bg-faint=!tab.is_open
-                                                            aria-label=if tab.is_open { "Open" } else { "Ready" }
-                                                        ></span>
+                                                        {if tab.is_open {
+                                                            view! { <TerminalSessionStatusGlyph name=glyph_name /> }
+                                                                .into_any()
+                                                        } else {
+                                                            view! {
+                                                                <span
+                                                                    class="inline-flex shrink-0 text-faint"
+                                                                    aria-hidden="true"
+                                                                    title="Ready"
+                                                                >
+                                                                    <LucideIcon icon=icondata::LuCircleDashed size=16 />
+                                                                </span>
+                                                            }
+                                                                .into_any()
+                                                        }}
                                                         <Chevron />
                                                     </ListRow>
                                                 }

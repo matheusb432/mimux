@@ -46,6 +46,29 @@ impl ConsoleErrors {
         }
         Err(anyhow::anyhow!("browser console errors: {messages:?}"))
     }
+
+    /// Fails when a captured error does not contain an allowed fragment.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error listing every message outside `allowed_fragments`.
+    pub fn assert_no_unexpected(&self, allowed_fragments: &[&str]) -> Result<()> {
+        let unexpected = self
+            .messages()
+            .into_iter()
+            .filter(|message| {
+                !allowed_fragments
+                    .iter()
+                    .any(|fragment| message.contains(fragment))
+            })
+            .collect::<Vec<_>>();
+        if unexpected.is_empty() {
+            return Ok(());
+        }
+        Err(anyhow::anyhow!(
+            "unexpected browser console errors: {unexpected:?}"
+        ))
+    }
 }
 
 /// Starts capturing error-level console messages from `page`.
@@ -69,4 +92,25 @@ pub async fn capture_errors(page: &Page) -> Result<ConsoleErrors> {
     })
     .await?;
     Ok(errors)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ConsoleErrors;
+
+    #[test]
+    fn allowed_console_errors_do_not_hide_other_failures() {
+        let errors = ConsoleErrors::default();
+        errors
+            .messages
+            .lock()
+            .extend(["request returned 500".into(), "wasm panic".into()]);
+
+        let result = errors.assert_no_unexpected(&["returned 500"]);
+
+        assert_eq!(
+            result.err().map(|error| error.to_string()),
+            Some("unexpected browser console errors: [\"wasm panic\"]".into())
+        );
+    }
 }

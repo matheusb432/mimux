@@ -7,19 +7,18 @@ use crate::ports::{ProjectClient, ProjectClientError};
 pub struct ListProjects;
 
 #[derive(Debug, Error)]
-pub enum Error {
+pub enum ListProjectsError {
     #[error(transparent)]
-    ProjectClient(#[from] ProjectClientError),
+    Unexpected(#[from] ProjectClientError),
 }
 
 #[cqrsy::query]
-pub fn execute(_query: ListProjects, projects: &impl ProjectClient) -> Result<Vec<Project>, Error> {
-    let mut projects = projects.list_projects()?;
-    projects.sort_by(|left, right| {
-        left.session_name()
-            .as_ref()
-            .cmp(right.session_name().as_ref())
-    });
+pub async fn execute(
+    _query: ListProjects,
+    projects: &impl ProjectClient,
+) -> Result<Vec<Project>, ListProjectsError> {
+    let mut projects = projects.list_projects().await?;
+    projects.sort_by(|left, right| left.id().cmp(right.id()));
     Ok(projects)
 }
 
@@ -27,9 +26,9 @@ pub fn execute(_query: ListProjects, projects: &impl ProjectClient) -> Result<Ve
 mod tests {
     use std::{path::PathBuf, sync::Mutex};
 
-    use mimux_models::Project;
+    use mimux_models::{Project, ProjectColor, ProjectId, ProjectMuxSessionName, ProjectName};
 
-    use super::{Error, ListProjects};
+    use super::{ListProjects, ListProjectsError};
     use crate::{
         ports::{ProjectClient, ProjectClientError},
         projects::list_projects,
@@ -48,7 +47,7 @@ mod tests {
     }
 
     impl ProjectClient for ProjectClientStub {
-        fn list_projects(&self) -> Result<Vec<Project>, ProjectClientError> {
+        async fn list_projects(&self) -> Result<Vec<Project>, ProjectClientError> {
             self.response
                 .lock()
                 .expect("project client response lock")
@@ -57,39 +56,51 @@ mod tests {
         }
     }
 
-    fn project(path: &str, session_name: &str) -> Project {
-        Project::try_new(PathBuf::from(path), session_name).expect("valid project")
+    fn project(path: &str, id: &str, title: &str) -> Project {
+        Project::try_new(
+            ProjectId::try_new(id).expect("valid project ID"),
+            ProjectName::try_new(title).expect("valid project name"),
+            ProjectMuxSessionName::try_new(id.to_ascii_lowercase())
+                .expect("valid project mux session name"),
+            PathBuf::from(path),
+            ProjectColor::default(),
+        )
+        .expect("valid project")
     }
 
-    #[test]
-    fn lists_projects_sorted_by_terminal_identity() {
+    #[tokio::test]
+    async fn lists_projects_sorted_by_project_id() {
         let client = ProjectClientStub::new(Ok(vec![
-            project("/home/user/projects/zed", "zed"),
-            project("/home/user/projects/loom", "loom"),
+            project("/home/user/projects/zed", "ZED", "zed"),
+            project("/home/user/projects/loom", "LOM", "loom"),
         ]));
 
-        let projects = list_projects::execute(ListProjects, &client).expect("project discovery");
+        let projects = list_projects::execute(ListProjects, &client)
+            .await
+            .expect("project discovery");
 
         assert_eq!(
             projects,
             vec![
-                project("/home/user/projects/loom", "loom"),
-                project("/home/user/projects/zed", "zed"),
+                project("/home/user/projects/loom", "LOM", "loom"),
+                project("/home/user/projects/zed", "ZED", "zed"),
             ]
         );
     }
 
-    #[test]
-    fn propagates_typed_discovery_failure() {
+    #[tokio::test]
+    async fn propagates_typed_discovery_failure() {
         let client = ProjectClientStub::new(Err(ProjectClientError::Unavailable {
             message: "loom exited unsuccessfully".into(),
         }));
 
-        let error = list_projects::execute(ListProjects, &client).expect_err("discovery failure");
+        let error = list_projects::execute(ListProjects, &client)
+            .await
+            .expect_err("discovery failure");
 
         assert!(matches!(
             error,
-            Error::ProjectClient(ProjectClientError::Unavailable { message })
+            ListProjectsError::Unexpected(ProjectClientError::Unavailable { message })
             if message == "loom exited unsuccessfully"
         ));
     }

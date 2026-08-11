@@ -7,7 +7,7 @@
 
 use std::{
     net::{TcpListener, TcpStream},
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::{Child, Command, Stdio},
     thread,
     time::{Duration, Instant},
@@ -17,7 +17,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::{
     dist_dir,
-    fixtures::{LoomFixture, MultiplexerFixture},
+    fixtures::{self, LoomFixture, MultiplexerFixture, ProjectRow},
     repo_root,
 };
 
@@ -25,16 +25,10 @@ use crate::{
 const LISTEN_TIMEOUT: Duration = Duration::from_secs(6);
 /// How long the server may take to exit after `SIGTERM` before it is killed.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
-/// How long the server may take to exit after `SIGKILL`.
-const SHUTDOWN_KILL: Duration = Duration::from_secs(2);
 
 /// How a spec wants its `mimux-server` configured.
 #[derive(Default)]
 pub struct ServerOptions {
-    /// Binds this exact port instead of an ephemeral one. Only for specs that
-    /// assert on port reuse across a restart; everything else must stay
-    /// ephemeral so concurrent specs cannot collide.
-    pub port: Option<u16>,
     /// Working directory for the child, which seeds the terminal's start directory.
     pub cwd: Option<PathBuf>,
     /// Overrides `$HOME`, the Files tab's default listing root.
@@ -47,12 +41,101 @@ pub struct ServerOptions {
     pub profile: Option<ProfileSeed>,
 }
 
+impl ServerOptions {
+    /// Configures one coherent Loom project catalog and multiplexer session set.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when either executable fixture cannot be created.
+    pub fn tracked_projects(projects: Vec<TrackedProjectSeed>) -> Result<Self> {
+        let (loom, multiplexer, _) = tracked_project_fixtures(projects)?;
+        Ok(Self {
+            loom: Some(loom),
+            multiplexer: Some(multiplexer),
+            ..Self::default()
+        })
+    }
+
+    /// Configures tracked projects and seeds one profile with their project IDs.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when either executable fixture cannot be created.
+    pub fn tracked_profile(
+        profile_name: impl Into<String>,
+        projects: Vec<TrackedProjectSeed>,
+        all_files_enabled: bool,
+    ) -> Result<Self> {
+        let (loom, multiplexer, project_ids) = tracked_project_fixtures(projects)?;
+        Ok(Self {
+            loom: Some(loom),
+            multiplexer: Some(multiplexer),
+            profile: Some(ProfileSeed {
+                profile_name: profile_name.into(),
+                project_ids,
+                all_files_enabled,
+            }),
+            ..Self::default()
+        })
+    }
+}
+
+/// One tracked project whose catalog identity and terminal session must agree.
+pub struct TrackedProjectSeed {
+    path: PathBuf,
+    project_id: String,
+    title: String,
+    mux_session_name: String,
+}
+
+impl TrackedProjectSeed {
+    /// Creates one tracked project fixture entry.
+    pub fn new(
+        path: impl Into<PathBuf>,
+        project_id: impl Into<String>,
+        title: impl Into<String>,
+        mux_session_name: impl Into<String>,
+    ) -> Self {
+        Self {
+            path: path.into(),
+            project_id: project_id.into(),
+            title: title.into(),
+            mux_session_name: mux_session_name.into(),
+        }
+    }
+}
+
+fn tracked_project_fixtures(
+    projects: Vec<TrackedProjectSeed>,
+) -> Result<(LoomFixture, MultiplexerFixture, Vec<String>)> {
+    let session_names = projects
+        .iter()
+        .map(|project| project.mux_session_name.as_str())
+        .collect::<Vec<_>>();
+    let multiplexer = fixtures::tmux(&session_names)?;
+    let project_ids = projects
+        .iter()
+        .map(|project| project.project_id.clone())
+        .collect();
+    let rows = projects
+        .into_iter()
+        .map(|project| ProjectRow {
+            path: project.path,
+            id: project.project_id,
+            title: project.title,
+            mux_session_name: project.mux_session_name,
+        })
+        .collect::<Vec<_>>();
+    let loom = fixtures::loom(&rows)?;
+    Ok((loom, multiplexer, project_ids))
+}
+
 /// A profile created and activated before the spec navigates.
 pub struct ProfileSeed {
     /// The profile name.
     pub profile_name: String,
-    /// The project session names the profile should contain.
-    pub project_session_names: Vec<String>,
+    /// The project IDs the profile should contain.
+    pub project_ids: Vec<String>,
     /// Whether the profile can access files outside its project folders.
     pub all_files_enabled: bool,
 }
@@ -69,12 +152,6 @@ pub struct ServerProcess {
 }
 
 impl ServerProcess {
-    /// The loopback port the server is listening on.
-    #[must_use]
-    pub fn port(&self) -> u16 {
-        self.port
-    }
-
     /// The server's loopback origin, for example `http://127.0.0.1:7701`.
     #[must_use]
     pub fn origin(&self) -> String {
@@ -85,31 +162,6 @@ impl ServerProcess {
     #[must_use]
     pub fn url(&self, suffix: &str) -> String {
         format!("{}{suffix}", self.origin())
-    }
-
-    /// Stops the server and waits for it to exit, escalating `SIGTERM` to
-    /// `SIGKILL`. Dropping the value does the same thing without reporting
-    /// failures; call this when a spec asserts on shutdown behavior.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the process does not exit after being killed.
-    pub fn stop(&mut self) -> Result<()> {
-        let Some(mut child) = self.child.take() else {
-            return Ok(());
-        };
-        terminate(&mut child);
-        if wait_for_exit(&mut child, SHUTDOWN_GRACE) {
-            return Ok(());
-        }
-        let _ = child.kill();
-        if wait_for_exit(&mut child, SHUTDOWN_KILL) {
-            return Ok(());
-        }
-        bail!(
-            "mimux-server did not exit within {:?}",
-            SHUTDOWN_GRACE + SHUTDOWN_KILL
-        )
     }
 }
 
@@ -158,18 +210,12 @@ pub fn built_app_missing_reason() -> Option<String> {
 /// # Errors
 ///
 /// Returns an error when the loopback socket cannot be bound or queried.
-pub fn free_port() -> Result<u16> {
+fn free_port() -> Result<u16> {
     TcpListener::bind("127.0.0.1:0")
         .context("binding an ephemeral loopback port")?
         .local_addr()
         .context("reading the ephemeral loopback address")
         .map(|address| address.port())
-}
-
-/// Reports whether nothing is listening on `port`.
-#[must_use]
-pub fn port_free(port: u16) -> bool {
-    TcpStream::connect(("127.0.0.1", port)).is_err()
 }
 
 /// Starts `mimux-server` on an ephemeral port and waits until it accepts
@@ -186,7 +232,7 @@ pub fn port_free(port: u16) -> bool {
 pub async fn start(options: ServerOptions) -> Result<ServerProcess> {
     let exe = server_exe().context("mimux-server release exe not built")?;
     let data_home = tempfile::tempdir().context("creating a temporary XDG_DATA_HOME")?;
-    let port = options.port.map_or_else(free_port, Ok)?;
+    let port = free_port()?;
 
     let mut command = Command::new(exe);
     command
@@ -250,20 +296,20 @@ async fn seed_profile(server: &ServerProcess, seed: &ProfileSeed) -> Result<()> 
     post_json(
         &client,
         &server.url("/profiles"),
-        &serde_json::json!({ "name": seed.profile_name }),
+        &serde_json::json!({ "profile_name": seed.profile_name }),
     )
     .await?;
     post_json(
         &client,
         &server.url("/profiles/active"),
-        &serde_json::json!({ "profile": seed.profile_name }),
+        &serde_json::json!({ "profile_name": seed.profile_name }),
     )
     .await?;
     let profile_name_encoded = seed.profile_name.replace('/', "%2F");
     post_json(
         &client,
         &server.url(&format!("/profiles/{profile_name_encoded}/projects")),
-        &serde_json::json!({ "projects": seed.project_session_names }),
+        &serde_json::json!({ "project_ids": seed.project_ids }),
     )
     .await?;
     if seed.all_files_enabled {
@@ -336,27 +382,4 @@ fn wait_for_exit(child: &mut Child, timeout: Duration) -> bool {
         }
         thread::sleep(Duration::from_millis(20));
     }
-}
-
-/// Waits until nothing is listening on `port`, for specs that assert the server
-/// released it.
-///
-/// # Errors
-///
-/// Returns an error when the port is still accepting connections at `timeout`.
-pub async fn wait_for_port_release(port: u16, timeout: Duration) -> Result<()> {
-    let deadline = Instant::now() + timeout;
-    while !port_free(port) {
-        if Instant::now() >= deadline {
-            bail!("port {port} still accepting connections after {timeout:?}");
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    Ok(())
-}
-
-/// The directory `mimux-server` writes launcher state into, under a data home.
-#[must_use]
-pub fn launcher_state_dir(data_home: &Path) -> PathBuf {
-    data_home.join("mimux")
 }

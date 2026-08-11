@@ -1,15 +1,15 @@
 use std::num::NonZeroUsize;
 
-use mimux_models::{ProfileName, Profiles, ProjectIcon, SessionName};
-
-use crate::entities::profiles::{
-    MoveProfileProject, MoveProfileProjectDirection, PROJECT_ICON_OPTIONS, ProjectIconOption,
+use mimux_models::{
+    ProfileName, ProfileProject, Profiles, ProjectIcon, ProjectId, ProjectMoveDirection,
 };
+
+use crate::entities::profiles::{MoveProfileProject, PROJECT_ICON_OPTIONS, ProjectIconOption};
 
 pub(super) const PROJECT_ICON_PAGE_SIZE: NonZeroUsize = NonZeroUsize::new(30).unwrap();
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum ProfileNameError {
+pub(super) enum ProfileNameInputError {
     Blank,
     Duplicate(String),
 }
@@ -141,11 +141,11 @@ pub(super) fn project_icon_page(icon: &ProjectIcon) -> u32 {
 pub(super) fn validate_profile_name(
     profiles: &Profiles,
     profile_name_input: &str,
-) -> Result<ProfileName, ProfileNameError> {
+) -> Result<ProfileName, ProfileNameInputError> {
     let profile_name = ProfileName::try_new(profile_name_input.to_string())
-        .map_err(|_| ProfileNameError::Blank)?;
-    if profiles.profile(profile_name.as_str()).is_some() {
-        return Err(ProfileNameError::Duplicate(
+        .map_err(|_| ProfileNameInputError::Blank)?;
+    if profiles.profile(&profile_name).is_some() {
+        return Err(ProfileNameInputError::Duplicate(
             profile_name.as_str().to_string(),
         ));
     }
@@ -153,49 +153,56 @@ pub(super) fn validate_profile_name(
 }
 
 pub(super) fn move_command(
-    profile_name: &str,
-    project_session_names: &[SessionName],
+    profile_name: &ProfileName,
+    projects: &[ProfileProject],
     position: usize,
-    direction: MoveProfileProjectDirection,
+    direction: ProjectMoveDirection,
 ) -> Option<MoveProfileProject> {
-    let project_session_name = project_session_names.get(position)?.clone();
+    let project_id = projects.get(position)?.id().clone();
     let adjacent_position = match direction {
-        MoveProfileProjectDirection::Up => position.checked_sub(1)?,
-        MoveProfileProjectDirection::Down => position.checked_add(1)?,
+        ProjectMoveDirection::Up => position.checked_sub(1)?,
+        ProjectMoveDirection::Down => position.checked_add(1)?,
     };
-    let adjacent_project_session_name = project_session_names.get(adjacent_position)?.clone();
+    let adjacent_project_id = projects.get(adjacent_position)?.id().clone();
 
     Some(MoveProfileProject {
-        profile_name: ProfileName::try_new(profile_name).ok()?,
-        project_session_name,
+        profile_name: profile_name.clone(),
+        project_id,
         position: position.try_into().ok()?,
         direction,
-        adjacent_project_session_name,
+        adjacent_project_id,
     })
 }
 
 pub(super) fn move_command_from_profiles(
     profiles: &Profiles,
-    profile_name: &str,
-    project_session_name: &str,
-    direction: MoveProfileProjectDirection,
+    profile_name: &ProfileName,
+    project_id: &ProjectId,
+    direction: ProjectMoveDirection,
 ) -> Option<MoveProfileProject> {
-    let project_session_names = profiles.profile(profile_name)?.projects();
-    let position = project_session_names
+    let projects = profiles.profile(profile_name)?.projects();
+    let position = projects
         .iter()
-        .position(|candidate| candidate.as_ref() == project_session_name)?;
-    move_command(profile_name, project_session_names, position, direction)
+        .position(|candidate| candidate.id() == project_id)?;
+    move_command(profile_name, projects, position, direction)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn project_session_names() -> Vec<SessionName> {
-        ["proj-a", "proj-b", "proj-c"]
+    fn project_id(value: &str) -> ProjectId {
+        ProjectId::try_new(value).unwrap()
+    }
+
+    fn profile_projects() -> Vec<ProfileProject> {
+        ["PRA", "PRB", "PRC"]
             .into_iter()
-            .map(|project_session_name| {
-                SessionName::try_new(project_session_name.to_string()).unwrap()
+            .map(|project_id| {
+                ProfileProject::new(
+                    self::project_id(project_id),
+                    mimux_models::ProjectAppearance::default(),
+                )
             })
             .collect()
     }
@@ -204,13 +211,13 @@ mod tests {
         ProfileName::try_new(value).unwrap()
     }
 
-    fn profiles(active_profile_name: Option<&str>, project_session_names: Vec<&str>) -> Profiles {
+    fn profiles(active_profile_name: Option<&str>, project_ids: Vec<&str>) -> Profiles {
         Profiles::try_new(
-            active_profile_name.map(str::to_string),
+            active_profile_name.map(profile_name),
             vec![
                 mimux_models::Profile::try_new(
-                    "work",
-                    project_session_names.into_iter().map(str::to_string),
+                    profile_name("work"),
+                    project_ids.into_iter().map(self::project_id),
                     false,
                 )
                 .unwrap(),
@@ -233,11 +240,11 @@ mod tests {
 
         assert_eq!(
             validate_profile_name(&profiles, "   "),
-            Err(ProfileNameError::Blank)
+            Err(ProfileNameInputError::Blank)
         );
         assert_eq!(
             validate_profile_name(&profiles, " work "),
-            Err(ProfileNameError::Duplicate("work".into()))
+            Err(ProfileNameInputError::Duplicate("work".into()))
         );
     }
 
@@ -245,17 +252,17 @@ mod tests {
     fn move_command_carries_the_upward_neighbor_and_observed_position() {
         assert_eq!(
             move_command(
-                "work",
-                &project_session_names(),
+                &profile_name("work"),
+                &profile_projects(),
                 1,
-                MoveProfileProjectDirection::Up,
+                ProjectMoveDirection::Up,
             ),
             Some(MoveProfileProject {
                 profile_name: profile_name("work"),
-                project_session_name: SessionName::try_new("proj-b".to_string()).unwrap(),
+                project_id: project_id("PRB"),
                 position: 1,
-                direction: MoveProfileProjectDirection::Up,
-                adjacent_project_session_name: SessionName::try_new("proj-a".to_string()).unwrap(),
+                direction: ProjectMoveDirection::Up,
+                adjacent_project_id: project_id("PRA"),
             })
         );
     }
@@ -264,17 +271,17 @@ mod tests {
     fn move_command_carries_the_downward_neighbor_and_observed_position() {
         assert_eq!(
             move_command(
-                "work",
-                &project_session_names(),
+                &profile_name("work"),
+                &profile_projects(),
                 1,
-                MoveProfileProjectDirection::Down,
+                ProjectMoveDirection::Down,
             ),
             Some(MoveProfileProject {
                 profile_name: profile_name("work"),
-                project_session_name: SessionName::try_new("proj-b".to_string()).unwrap(),
+                project_id: project_id("PRB"),
                 position: 1,
-                direction: MoveProfileProjectDirection::Down,
-                adjacent_project_session_name: SessionName::try_new("proj-c".to_string()).unwrap(),
+                direction: ProjectMoveDirection::Down,
+                adjacent_project_id: project_id("PRC"),
             })
         );
     }
@@ -283,19 +290,19 @@ mod tests {
     fn move_command_rejects_collection_boundaries() {
         assert_eq!(
             move_command(
-                "work",
-                &project_session_names(),
+                &profile_name("work"),
+                &profile_projects(),
                 0,
-                MoveProfileProjectDirection::Up,
+                ProjectMoveDirection::Up,
             ),
             None
         );
         assert_eq!(
             move_command(
-                "work",
-                &project_session_names(),
+                &profile_name("work"),
+                &profile_projects(),
                 2,
-                MoveProfileProjectDirection::Down,
+                ProjectMoveDirection::Down,
             ),
             None
         );
@@ -303,21 +310,21 @@ mod tests {
 
     #[test]
     fn refreshed_move_command_uses_the_current_project_order() {
-        let profiles = profiles(Some("work"), vec!["proj-b", "proj-c"]);
+        let profiles = profiles(Some("work"), vec!["PRB", "PRC"]);
 
         assert_eq!(
             move_command_from_profiles(
                 &profiles,
-                "work",
-                "proj-c",
-                MoveProfileProjectDirection::Up,
+                &profile_name("work"),
+                &project_id("PRC"),
+                ProjectMoveDirection::Up,
             ),
             Some(MoveProfileProject {
                 profile_name: profile_name("work"),
-                project_session_name: SessionName::try_new("proj-c".to_string()).unwrap(),
+                project_id: project_id("PRC"),
                 position: 1,
-                direction: MoveProfileProjectDirection::Up,
-                adjacent_project_session_name: SessionName::try_new("proj-b".to_string()).unwrap(),
+                direction: ProjectMoveDirection::Up,
+                adjacent_project_id: project_id("PRB"),
             })
         );
     }

@@ -1,8 +1,12 @@
 use anyhow::Context;
-use mimux_models::{Profile, Profiles, ProjectAppearance};
+use mimux_models::{
+    Profile, ProfileName, Profiles, Project, ProjectAppearance, ProjectColor, ProjectIcon,
+    ProjectId,
+};
 
 pub(super) async fn load_profiles(
     connection: &mut sqlx::SqliteConnection,
+    projects: &[Project],
 ) -> anyhow::Result<Profiles> {
     let active_profile_name = sqlx::query_scalar!(
         r#"
@@ -16,6 +20,10 @@ pub(super) async fn load_profiles(
     .fetch_one(&mut *connection)
     .await
     .context("reading active profile")?;
+    let active_profile_name = active_profile_name
+        .map(ProfileName::try_new)
+        .transpose()
+        .context("validating stored active profile name")?;
 
     let rows = sqlx::query!(
         r#"
@@ -23,7 +31,7 @@ pub(super) async fn load_profiles(
             profile.profile_id AS "profile_id!",
             profile.name AS "profile_name!",
             profile.all_files_enabled AS "all_files_enabled: bool",
-            profile_project.project_session_name AS "project_session_name?",
+            profile_project.project_id AS "project_id?",
             profile_project.appearance_icon AS "appearance_icon?",
             profile_project.appearance_color AS "appearance_color?"
         FROM profile
@@ -36,19 +44,30 @@ pub(super) async fn load_profiles(
     .await
     .context("reading ordered profiles")?;
 
-    let mut profiles = Vec::<(String, Vec<(String, ProjectAppearance)>, bool)>::new();
+    let mut profiles = Vec::<(ProfileName, Vec<(ProjectId, ProjectAppearance)>, bool)>::new();
     let mut profile_id = None;
     for row in rows {
-        let project = match (
-            row.project_session_name,
-            row.appearance_icon,
-            row.appearance_color,
-        ) {
+        let project = match (row.project_id, row.appearance_icon, row.appearance_color) {
             (None, None, None) => None,
-            (Some(project_session_name), Some(appearance_icon), Some(appearance_color)) => {
-                let appearance = ProjectAppearance::try_new(appearance_icon, appearance_color)
-                    .context("validating stored project appearance")?;
-                Some((project_session_name, appearance))
+            (Some(project_id), Some(appearance_icon), appearance_color) => {
+                let project_id =
+                    ProjectId::try_new(project_id).context("validating stored project identity")?;
+                let color_override = appearance_color
+                    .map(ProjectColor::try_new)
+                    .transpose()
+                    .context("validating stored project color override")?;
+                let project_color = projects
+                    .iter()
+                    .find(|project| project.id() == &project_id)
+                    .map(Project::color);
+                let icon = ProjectIcon::try_new(appearance_icon)
+                    .context("validating stored project icon")?;
+                let color = ProjectColor::resolve(color_override, project_color);
+                let appearance = match color_override {
+                    Some(_) => ProjectAppearance::with_color_override(icon, color),
+                    None => ProjectAppearance::with_inherited_color(icon, color),
+                };
+                Some((project_id, appearance))
             }
             _ => anyhow::bail!(
                 "stored project row for profile {} has incomplete fields",
@@ -58,7 +77,9 @@ pub(super) async fn load_profiles(
 
         if profile_id != Some(row.profile_id) {
             profile_id = Some(row.profile_id);
-            profiles.push((row.profile_name, Vec::new(), row.all_files_enabled));
+            let profile_name =
+                ProfileName::try_new(row.profile_name).context("validating stored profile name")?;
+            profiles.push((profile_name, Vec::new(), row.all_files_enabled));
         }
         if let Some(project) = project {
             profiles
@@ -71,12 +92,8 @@ pub(super) async fn load_profiles(
 
     let profiles = profiles
         .into_iter()
-        .map(|(profile_name, project_session_names, all_files_enabled)| {
-            Profile::try_new_with_appearances(
-                profile_name,
-                project_session_names,
-                all_files_enabled,
-            )
+        .map(|(profile_name, project_ids, all_files_enabled)| {
+            Profile::try_new_with_appearances(profile_name, project_ids, all_files_enabled)
         })
         .collect::<Result<Vec<_>, _>>()
         .context("validating stored profiles")?;

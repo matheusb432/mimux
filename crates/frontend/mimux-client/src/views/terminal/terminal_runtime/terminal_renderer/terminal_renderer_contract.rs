@@ -74,6 +74,8 @@ pub trait TerminalRenderer {
     fn mount(&self, node: &web_sys::Element);
     /// Move browser focus back to the terminal's input surface.
     fn focus(&self);
+    /// Release browser focus before the terminal's input surface is hidden.
+    fn blur(&self);
     /// Write PTY output bytes to the screen.
     fn write(&self, bytes: &js_sys::Uint8Array);
     /// Paste text through xterm's terminal-aware input path.

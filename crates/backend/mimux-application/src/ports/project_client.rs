@@ -1,14 +1,9 @@
 use mimux_models::Project;
 use thiserror::Error;
 
+#[allow(async_fn_in_trait)]
 pub trait ProjectClient: Send + Sync + 'static {
-    fn list_projects(&self) -> Result<Vec<Project>, ProjectClientError>;
-}
-
-impl<T: ProjectClient + ?Sized> ProjectClient for std::sync::Arc<T> {
-    fn list_projects(&self) -> Result<Vec<Project>, ProjectClientError> {
-        (**self).list_projects()
-    }
+    async fn list_projects(&self) -> Result<Vec<Project>, ProjectClientError>;
 }
 
 #[derive(Debug, Error)]

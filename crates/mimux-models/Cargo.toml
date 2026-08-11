@@ -6,8 +6,10 @@ description = "Shared models for Mimux: entities, value objects, and invariants 
 license = "MIT"
 
 [dependencies]
-nutype = "0.7"
+nutype = { version = "0.7", features = ["serde"] }
+serde = { workspace = true }
 thiserror = { workspace = true }
+utoipa = { workspace = true }
 
 [lints]
 workspace = true

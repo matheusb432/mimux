@@ -3,7 +3,6 @@
 //! Drives file endpoints through a real server with an isolated `HOME` tree.
 
 use std::{
-    fmt::Write as _,
     fs::File,
     os::unix::fs::{PermissionsExt, symlink},
     path::{Path, PathBuf},
@@ -13,6 +12,14 @@ use std::{
 mod support;
 
 use mimux_wire::{FileListingV1Dto, FileListingV2Dto};
+
+fn profile_name(value: &str) -> mimux_models::ProfileName {
+    mimux_models::ProfileName::try_new(value).unwrap()
+}
+
+fn project_id(value: &str) -> mimux_models::ProjectId {
+    mimux_models::ProjectId::try_new(value).unwrap()
+}
 
 mod common {
     use super::*;
@@ -38,7 +45,7 @@ mod common {
             client
                 .post(url("/profiles"))
                 .json(&mimux_wire::CreateProfileRequest {
-                    profile_name: "files".into(),
+                    profile_name: profile_name("files"),
                 })
                 .send()
                 .unwrap()
@@ -49,7 +56,7 @@ mod common {
             client
                 .post(url("/profiles/active"))
                 .json(&mimux_wire::SetActiveProfileRequest {
-                    profile_name: "files".into(),
+                    profile_name: profile_name("files"),
                 })
                 .send()
                 .unwrap()
@@ -84,14 +91,27 @@ fn seeded_home() -> tempfile::TempDir {
 fn stub_loom(projects: &[(&Path, &str)]) -> tempfile::TempDir {
     let directory = tempfile::tempdir().expect("temporary loom fixture");
     let executable = directory.path().join("loom");
-    let mut rows = String::new();
-    for (path, session_name) in projects {
-        writeln!(rows, "{}\t\t{session_name}", path.display()).expect("write loom project row");
-    }
-    std::fs::write(executable.with_extension("projects"), rows).expect("write loom project rows");
+    let records = projects
+        .iter()
+        .map(|(path, id)| {
+            serde_json::json!({
+                "id": id,
+                "title": path.file_name().and_then(|name| name.to_str()).unwrap(),
+                "mux_session_name": id.to_ascii_lowercase(),
+                "source": {"kind": "directory", "value": path},
+                "is_paused": false,
+                "color": null
+            })
+        })
+        .collect::<Vec<_>>();
+    std::fs::write(
+        executable.with_extension("projects"),
+        serde_json::to_vec(&records).expect("serialize Loom project rows"),
+    )
+    .expect("write Loom project rows");
     std::fs::write(
         &executable,
-        "#!/bin/sh\ncase \"$*\" in\n  'projects list') cat \"${0}.projects\" ;;\n  *) exit 64 ;;\nesac\n",
+        "#!/bin/sh\n[ \"$*\" = \"project list --json\" ] || exit 64\ncat \"${0}.projects\"\n",
     )
     .expect("write loom fixture");
     std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755))
@@ -130,16 +150,12 @@ fn endpoint_url(port: u16, path: &str) -> String {
     format!("http://127.0.0.1:{port}{path}")
 }
 
-fn create_active_profile(
-    client: &reqwest::blocking::Client,
-    port: u16,
-    project_session_names: &[&str],
-) {
+fn create_active_profile(client: &reqwest::blocking::Client, port: u16, project_ids: &[&str]) {
     assert_eq!(
         client
             .post(endpoint_url(port, "/profiles"))
             .json(&mimux_wire::CreateProfileRequest {
-                profile_name: "files".into(),
+                profile_name: profile_name("files"),
             })
             .send()
             .unwrap()
@@ -150,10 +166,7 @@ fn create_active_profile(
         client
             .post(endpoint_url(port, "/profiles/files/projects"))
             .json(&mimux_wire::AddProfileProjectsRequest {
-                project_session_names: project_session_names
-                    .iter()
-                    .map(|project_session_name| (*project_session_name).to_string())
-                    .collect(),
+                project_ids: project_ids.iter().map(|value| project_id(value)).collect(),
             })
             .send()
             .unwrap()
@@ -164,7 +177,7 @@ fn create_active_profile(
         client
             .post(endpoint_url(port, "/profiles/active"))
             .json(&mimux_wire::SetActiveProfileRequest {
-                profile_name: "files".into(),
+                profile_name: profile_name("files"),
             })
             .send()
             .unwrap()
@@ -259,11 +272,7 @@ fn profile_scope_fixture() -> ProfileScopeFixture {
     symlink(home.path(), &escape_directory).unwrap();
     symlink(&outside_file, &escape_file).unwrap();
 
-    let loom = stub_loom(&[
-        (&work, "work"),
-        (&personal, "personal"),
-        (&archived, "archived"),
-    ]);
+    let loom = stub_loom(&[(&work, "WORK"), (&personal, "PERS"), (&archived, "ARCH")]);
     let workspace = tempfile::tempdir().unwrap();
     let server = support::spawn_on_free_port(|port| {
         spawn_profile_server(
@@ -315,7 +324,7 @@ fn profile_scope_lists_only_active_project_roots_and_denies_other_paths() {
         escape_directory,
         escape_file,
     } = profile_scope_fixture();
-    create_active_profile(&client, server.port(), &["personal", "work"]);
+    create_active_profile(&client, server.port(), &["PERS", "WORK"]);
 
     let response = client
         .get(endpoint_url(server.port(), "/fs/v2/list"))
@@ -338,7 +347,7 @@ fn profile_scope_lists_only_active_project_roots_and_denies_other_paths() {
                 mimux_wire::FileAccessRootDto {
                     label: "personal".into(),
                     path: personal.to_string_lossy().into_owned(),
-                    project_session_name: Some("personal".into()),
+                    project_session_name: Some("pers".into()),
                 },
                 mimux_wire::FileAccessRootDto {
                     label: "work".into(),
@@ -464,7 +473,7 @@ fn v2_compatibility_route_identifies_the_file_protocol() {
 fn all_files_override_restores_home_listing_and_outside_reads() {
     let fixture = profile_scope_fixture();
     let port = fixture.server.port();
-    create_active_profile(&fixture.client, port, &["personal", "work"]);
+    create_active_profile(&fixture.client, port, &["PERS", "WORK"]);
     set_all_files(&fixture.client, port);
 
     let response = fixture

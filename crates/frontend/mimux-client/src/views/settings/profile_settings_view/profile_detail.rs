@@ -1,6 +1,6 @@
 use leptos::prelude::*;
 use leptos_router::hooks::use_params_map;
-use mimux_models::{ProfileName, Profiles, SessionName};
+use mimux_models::{ProfileName, Profiles, ProjectColor, ProjectId, ProjectMoveDirection};
 
 use super::{
     profile_helpers::move_command_from_profiles, project_appearance::ProjectAppearanceDialog,
@@ -8,10 +8,10 @@ use super::{
 use crate::{
     app::use_app_navigation,
     entities::profiles::{
-        DeleteProfileProject, MoveProfileProject, MoveProfileProjectDirection,
-        ProjectAppearanceMark, SetProfileFileAccess, use_delete_profile,
-        use_delete_profile_project, use_get_profiles, use_list_projects, use_move_profile_project,
-        use_set_active_profile, use_set_profile_file_access,
+        DeleteProfileProject, GetProfilesRequestError, MoveProfileProject, ProjectAppearanceMark,
+        SetProfileFileAccess, use_delete_profile, use_delete_profile_project, use_get_profiles,
+        use_list_projects, use_move_profile_project, use_set_active_profile,
+        use_set_profile_file_access,
     },
     shared::{
         http::ClientApiError,
@@ -50,8 +50,9 @@ pub fn ProfileDetailView() -> impl IntoView {
 
 #[derive(Clone)]
 struct ProfileProjectItem {
-    project_session_name: SessionName,
+    project_id: ProjectId,
     path: Option<String>,
+    inherited_color: ProjectColor,
 }
 
 #[component]
@@ -61,13 +62,19 @@ fn ProfileDetail(profile_name: ProfileName) -> impl IntoView {
     let editing = RwSignal::new(false);
     let catalog = use_list_projects();
     let profile_name_for_projects = profile_name.clone();
-    let project_session_names = Signal::derive(move || {
+    let project_ids = Signal::derive(move || {
         profiles_resource.with(|profiles_result| {
             profiles_result
                 .as_ref()
                 .and_then(|result| result.as_ref().ok())
-                .and_then(|profiles| profiles.profile(profile_name_for_projects.as_str()))
-                .map(|profile| profile.projects().to_vec())
+                .and_then(|profiles| profiles.profile(&profile_name_for_projects))
+                .map(|profile| {
+                    profile
+                        .projects()
+                        .iter()
+                        .map(|project| project.id().clone())
+                        .collect::<Vec<_>>()
+                })
                 .unwrap_or_default()
         })
     });
@@ -87,7 +94,7 @@ fn ProfileDetail(profile_name: ProfileName) -> impl IntoView {
             profiles_result
                 .as_ref()
                 .and_then(|result| result.as_ref().ok())
-                .and_then(|profiles| profiles.profile(profile_name_for_file_access.as_str()))
+                .and_then(|profiles| profiles.profile(&profile_name_for_file_access))
                 .is_some_and(mimux_models::Profile::all_files_enabled)
         })
     });
@@ -189,17 +196,20 @@ fn ProfileDetail(profile_name: ProfileName) -> impl IntoView {
                 <Eyebrow>"projects"</Eyebrow>
                 {move || {
                     let catalog = catalog.get().and_then(Result::ok).unwrap_or_default();
-                    let items = project_session_names
+                    let items = project_ids
                         .get()
                         .into_iter()
-                        .map(|project_session_name| {
-                            let path = catalog
+                        .map(|project_id| {
+                            let project = catalog
                                 .iter()
-                                .find(|project| { project.session_name() == &project_session_name })
-                                .map(|project| project.path().display().to_string());
+                                .find(|project| project.id() == &project_id);
+                            let path = project.map(|project| project.path().display().to_string());
+                            let inherited_color = project
+                                .map_or_else(ProjectColor::default, mimux_models::Project::color);
                             ProfileProjectItem {
-                                project_session_name,
+                                project_id,
                                 path,
+                                inherited_color,
                             }
                         })
                         .collect::<Vec<_>>();
@@ -217,7 +227,7 @@ fn ProfileDetail(profile_name: ProfileName) -> impl IntoView {
                             <Card presentation=CardPresentation::List>
                                 <For
                                     each=move || items.clone()
-                                    key=|item| item.project_session_name.clone()
+                                    key=|item| item.project_id.clone()
                                     let:item
                                 >
                                     <ProfileProjectRow
@@ -239,7 +249,7 @@ fn ProfileDetail(profile_name: ProfileName) -> impl IntoView {
                                 <div class="mt-3 flex items-center gap-2">
                                     <AddProjectDialog
                                         profile_name=edit_profile_name.clone()
-                                        profile_project_session_names=project_session_names
+                                        profile_project_ids=project_ids
                                     />
                                     <DeleteProfileDialog profile_name=edit_profile_name.clone() />
                                 </div>
@@ -260,62 +270,62 @@ fn ProfileProjectRow(
     let profiles_resource = use_get_profiles();
     let toasts = expect_context::<ToastContext>();
     let appearance_profile_name = profile_name.clone();
-    let appearance_project_session_name = item.project_session_name.clone();
+    let appearance_project_id = item.project_id.clone();
     let appearance = Signal::derive(move || {
         profiles_resource.with(|profiles_result| {
             let profiles = profiles_result.as_ref()?.as_ref().ok()?;
-            let profile = profiles.profile(appearance_profile_name.as_str())?;
-            profile.project_appearance(&appearance_project_session_name)
+            let profile = profiles.profile(&appearance_profile_name)?;
+            profile.project_appearance(&appearance_project_id).cloned()
         })
     });
     let remove_profile_name = profile_name.clone();
-    let remove_project_session_name = item.project_session_name.clone();
-    let removed_project_session_name = item.project_session_name.clone();
+    let remove_project_id = item.project_id.clone();
+    let removed_project_id = item.project_id.clone();
     let delete_profile_project =
         use_delete_profile_project(move |result: Result<(), ClientApiError>| match result {
             Ok(()) => {
-                toasts.success(format!("Removed \"{removed_project_session_name}\""));
+                toasts.success(format!("Removed \"{removed_project_id}\""));
             }
             Err(error) => toasts.error(error.to_string()),
         });
     let on_remove = Callback::new(move |()| {
         delete_profile_project.dispatch_local(DeleteProfileProject {
             profile_name: remove_profile_name.clone(),
-            project_session_name: remove_project_session_name.clone(),
+            project_id: remove_project_id.clone(),
         });
     });
-    let project_session_name = item.project_session_name.clone();
-    let moved_project_session_name = project_session_name.clone();
+    let project_id = item.project_id.clone();
+    let moved_project_id = project_id.clone();
     let move_profile_project =
         use_move_profile_project(move |result: Result<(), ClientApiError>| match result {
-            Ok(()) => toasts.success(format!("Moved \"{moved_project_session_name}\"")),
+            Ok(()) => toasts.success(format!("Moved \"{moved_project_id}\"")),
             Err(error) => toasts.error(error.to_string()),
         });
     let can_move_up = can_move_signal(
         profiles_resource,
         profile_name.clone(),
-        project_session_name.clone(),
-        MoveProfileProjectDirection::Up,
+        project_id.clone(),
+        ProjectMoveDirection::Up,
     );
     let can_move_down = can_move_signal(
         profiles_resource,
         profile_name.clone(),
-        project_session_name.clone(),
-        MoveProfileProjectDirection::Down,
+        project_id.clone(),
+        ProjectMoveDirection::Down,
     );
     let move_up = move_callback(
         profiles_resource,
         move_profile_project,
         profile_name.clone(),
-        project_session_name.clone(),
-        MoveProfileProjectDirection::Up,
+        project_id.clone(),
+        ProjectMoveDirection::Up,
     );
     let move_down = move_callback(
         profiles_resource,
         move_profile_project,
         profile_name.clone(),
-        project_session_name.clone(),
-        MoveProfileProjectDirection::Down,
+        project_id.clone(),
+        ProjectMoveDirection::Down,
     );
 
     view! {
@@ -327,7 +337,7 @@ fn ProfileProjectRow(
                         view! { <ProjectAppearanceMark appearance=appearance size=20 /> }.into_any()
                     })
             }} <ListItemText presentation=ListItemTextPresentation::MonospaceDetail>
-                <span>{item.project_session_name.to_string()}</span>
+                <span>{item.project_id.to_string()}</span>
                 <span>{item.path.unwrap_or_else(|| "Project tab".to_string())}</span>
             </ListItemText>
             {move || {
@@ -338,12 +348,13 @@ fn ProfileProjectRow(
                             <div class="flex items-center gap-1">
                                 <ProjectAppearanceDialog
                                     profile_name=profile_name.clone()
-                                    project_session_name=project_session_name.clone()
+                                    project_id=project_id.clone()
                                     appearance=appearance
+                                    inherited_color=item.inherited_color
                                 />
                                 <IconButton
                                     compact=true
-                                    aria_label=format!("Move {project_session_name} up")
+                                    aria_label=format!("Move {project_id} up")
                                     aria_busy=move_profile_project.pending()
                                     disabled=Signal::derive(move || {
                                         !can_move_up.get() || move_profile_project.pending().get()
@@ -354,7 +365,7 @@ fn ProfileProjectRow(
                                 </IconButton>
                                 <IconButton
                                     compact=true
-                                    aria_label=format!("Move {project_session_name} down")
+                                    aria_label=format!("Move {project_id} down")
                                     aria_busy=move_profile_project.pending()
                                     disabled=Signal::derive(move || {
                                         !can_move_down.get() || move_profile_project.pending().get()
@@ -367,7 +378,7 @@ fn ProfileProjectRow(
                                     compact=true
                                     tone=IconButtonTone::Danger
                                     aria_label=format!(
-                                        "Remove {project_session_name} from {}",
+                                        "Remove {project_id} from {}",
                                         profile_name.as_str(),
                                     )
                                     aria_busy=delete_profile_project.pending()
@@ -386,10 +397,10 @@ fn ProfileProjectRow(
 
 /// Tracks whether the project currently has a neighbor in the given direction.
 fn can_move_signal(
-    profiles_resource: LocalResource<Result<Profiles, ClientApiError>>,
+    profiles_resource: LocalResource<Result<Profiles, GetProfilesRequestError>>,
     profile_name: ProfileName,
-    project_session_name: SessionName,
-    direction: MoveProfileProjectDirection,
+    project_id: ProjectId,
+    direction: ProjectMoveDirection,
 ) -> Signal<bool> {
     Signal::derive(move || {
         profiles_resource.with(|profiles_result| {
@@ -397,12 +408,7 @@ fn can_move_signal(
                 .as_ref()
                 .and_then(|result| result.as_ref().ok())
                 .and_then(|profiles| {
-                    move_command_from_profiles(
-                        profiles,
-                        profile_name.as_str(),
-                        project_session_name.as_ref(),
-                        direction,
-                    )
+                    move_command_from_profiles(profiles, &profile_name, &project_id, direction)
                 })
                 .is_some()
         })
@@ -411,11 +417,11 @@ fn can_move_signal(
 
 /// Issues the move built from the profiles current at click time.
 fn move_callback(
-    profiles_resource: LocalResource<Result<Profiles, ClientApiError>>,
+    profiles_resource: LocalResource<Result<Profiles, GetProfilesRequestError>>,
     move_profile_project: Action<MoveProfileProject, ()>,
     profile_name: ProfileName,
-    project_session_name: SessionName,
-    direction: MoveProfileProjectDirection,
+    project_id: ProjectId,
+    direction: ProjectMoveDirection,
 ) -> Callback<()> {
     Callback::new(move |()| {
         let command = profiles_resource.with_untracked(|profiles_result| {
@@ -423,12 +429,7 @@ fn move_callback(
                 .as_ref()
                 .and_then(|result| result.as_ref().ok())
                 .and_then(|profiles| {
-                    move_command_from_profiles(
-                        profiles,
-                        profile_name.as_str(),
-                        project_session_name.as_ref(),
-                        direction,
-                    )
+                    move_command_from_profiles(profiles, &profile_name, &project_id, direction)
                 })
         });
         if let Some(command) = command {

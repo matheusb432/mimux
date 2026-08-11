@@ -6,10 +6,12 @@ use leptos::{html, prelude::*};
 use leptos_use::use_event_listener;
 use mimux_models::SessionName;
 use mimux_ui_contracts::test_ids;
-use wasm_bindgen::JsCast;
 
 use super::{
-    super::{OpenTerminalSessions, TerminalTarget, terminal_model::step_session},
+    super::{
+        TerminalSessions, TerminalSessionsContext, TerminalStatusKind, TerminalTarget,
+        terminal_model::step_session,
+    },
     TerminalSelectionInteraction,
 };
 use crate::{
@@ -29,8 +31,12 @@ pub(in crate::views::terminal) fn TerminalAppBar(
     let app_navigation = use_app_navigation();
     let app_bar = NodeRef::<html::Div>::new();
     let title = active.to_string();
-    use_terminal_app_bar_gestures(app_bar, active);
+    use_terminal_app_bar_gestures(app_bar, active.clone());
     let selecting = selection_interaction.clone();
+    let terminal_sessions = expect_context::<TerminalSessionsContext>().sessions;
+    let status_name = active.clone();
+    let announced_status_name = active.clone();
+    let interaction_name = active;
 
     view! {
         <AppBar
@@ -39,8 +45,35 @@ pub(in crate::views::terminal) fn TerminalAppBar(
             on_back=Callback::new(move |()| app_navigation.terminal.picker())
             node_ref=app_bar
         >
+            <span class="ml-auto text-xs font-semibold text-dim" aria-hidden="true">
+                {move || {
+                    terminal_sessions
+                        .with(|sessions| {
+                            let status = sessions.find(&status_name)?.status();
+                            (status.kind != TerminalStatusKind::Connected).then_some(status.label)
+                        })
+                }}
+            </span>
+            <span class="sr-only" aria-live="polite" role="status">
+                {move || {
+                    terminal_sessions
+                        .with(|sessions| {
+                            sessions
+                                .find(&announced_status_name)
+                                .map(|session| session.status().label)
+                        })
+                }}
+            </span>
             {move || {
-                if selecting.is_selecting() {
+                let interactive = terminal_sessions
+                    .with(|sessions| {
+                        sessions
+                            .find(&interaction_name)
+                            .is_some_and(super::super::TerminalSession::is_interactive)
+                    });
+                if !interactive {
+                    ().into_any()
+                } else if selecting.is_selecting() {
                     view! {
                         <TerminalSelectionActions selection_interaction=selection_interaction
                             .clone() />
@@ -100,7 +133,7 @@ fn TerminalCommandPaletteTrigger() -> impl IntoView {
 
 fn use_terminal_app_bar_gestures(app_bar: NodeRef<html::Div>, active: SessionName) {
     let app_navigation = use_app_navigation();
-    let open_terminals = expect_context::<OpenTerminalSessions>().0;
+    let terminal_sessions = expect_context::<TerminalSessionsContext>().sessions;
     let touch_start = Rc::new(Cell::new((0.0_f64, 0.0_f64)));
 
     {
@@ -126,25 +159,18 @@ fn use_terminal_app_bar_gestures(app_bar: NodeRef<html::Div>, active: SessionNam
             let (start_x, start_y) = touch_start.get();
             let delta_x = f64::from(touch.client_x()) - start_x;
             let delta_y = f64::from(touch.client_y()) - start_y;
-            if delta_x.abs() < 40.0 && delta_y.abs() < 40.0 {
+            if delta_x.abs() < 40.0 || delta_x.abs() < delta_y.abs() {
                 return;
             }
-            if delta_x.abs() >= delta_y.abs() {
-                if let Some(next) =
-                    step_session(&open_terminals.get_untracked(), &active, delta_x < 0.0)
-                {
-                    app_navigation.terminal.terminal(TerminalTarget {
-                        name: next,
-                        cwd: None,
-                    });
-                }
-            } else if delta_y > 0.0
-                && let Some(document) = web_sys::window().and_then(|window| window.document())
-                && let Some(active_element) = document.active_element()
-            {
-                let _ = active_element
-                    .unchecked_into::<web_sys::HtmlElement>()
-                    .blur();
+            if let Some(next) = step_session(
+                &terminal_sessions.with_untracked(TerminalSessions::names),
+                &active,
+                delta_x < 0.0,
+            ) {
+                app_navigation.terminal.terminal(TerminalTarget {
+                    name: next,
+                    cwd: None,
+                });
             }
         },
     );

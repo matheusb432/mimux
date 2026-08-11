@@ -12,7 +12,7 @@ use mimux_application::ports::{
 pub struct NullProjectClient;
 
 impl ProjectClient for NullProjectClient {
-    fn list_projects(&self) -> Result<Vec<mimux_models::Project>, ProjectClientError> {
+    async fn list_projects(&self) -> Result<Vec<mimux_models::Project>, ProjectClientError> {
         Ok(Vec::new())
     }
 }
@@ -52,9 +52,9 @@ impl TerminalClient for NullTerminalClient {
 mod tests {
     use super::*;
 
-    #[test]
-    fn null_adapters_list_nothing() {
-        assert!(NullProjectClient.list_projects().unwrap().is_empty());
+    #[tokio::test]
+    async fn null_adapters_list_nothing() {
+        assert!(NullProjectClient.list_projects().await.unwrap().is_empty());
         assert!(NullTerminalClient.live_sessions().is_empty());
     }
 

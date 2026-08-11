@@ -93,7 +93,7 @@ impl Error {
 pub async fn execute(
     query: ReadFile,
     database: &impl AppDbStore,
-    projects: &dyn ProjectClient,
+    projects: &impl ProjectClient,
     file_system: &dyn FileSystem,
 ) -> Result<FileContents, Error> {
     let raw = query.path.ok_or(Error::MissingPath)?;

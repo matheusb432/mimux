@@ -1,25 +1,26 @@
-//! What every spec sets up and tears down.
-//!
-//! [`Spec`] bundles the two things each smoke needs around its assertions: a
-//! skip when the built application is absent, and evidence that survives a
-//! failure. Specs read as their assertions plus a `start` and a `finish`.
+//! Browser journey setup, interaction helpers, and evidence capture.
 
 use std::path::PathBuf;
 
-use anyhow::{Context as _, Result};
+use anyhow::Result;
 use mimux_e2e::{
     app,
     browser::{self, Session},
     evidence::Recording,
-    handles, poll,
-    ws::Frames,
+    handles,
 };
 use playwright_rs::{
     expect,
-    protocol::{
-        AriaRole, FilterOptions, GetByRoleOptions, Locator, Page, WaitForOptions, WaitForState,
-    },
+    protocol::{AriaRole, FilterOptions, GetByRoleOptions, Locator, Page},
 };
+
+// playwright-rs 0.15 has no WebKit clipboard setter, and paste is a retained user journey.
+const WEBKIT_CLIPBOARD_READ_SCRIPT: &str = r"(text) => {
+    Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { readText: () => Promise.resolve(text) },
+    });
+}";
 
 /// A running spec: its browser session and its evidence recorder.
 pub struct Spec {
@@ -56,18 +57,6 @@ impl Spec {
             return Ok(None);
         }
         let session = browser::open_with(configure).await?;
-        let recording = Recording::new(&session, name);
-        Ok(Some(Self { session, recording }))
-    }
-
-    /// Opens a session without requiring the built application, for specs that
-    /// serve their own content.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the browser cannot be started.
-    pub async fn start_without_app(name: &str) -> Result<Option<Self>> {
-        let session = browser::open().await?;
         let recording = Recording::new(&session, name);
         Ok(Some(Self { session, recording }))
     }
@@ -155,12 +144,55 @@ pub async fn open_terminal_command_palette(page: &Page) -> Result<()> {
         .tap(None)
         .await?;
     expect(dialog(page)).to_be_visible().await?;
-    expect(page.locator(r#"[role="dialog"].bg-surface"#))
-        .to_be_visible()
-        .await?;
     expect(page.locator(mimux_e2e::handles::TERMINAL_COMMAND_PALETTE_QUERY))
         .to_be_focused()
         .await?;
+    Ok(())
+}
+
+/// Seeds the next clipboard read through browser state supported by the active engine.
+///
+/// Chromium receives a real keyboard copy. `WebKit` needs a scoped read shim because
+/// `playwright-rs` exposes no clipboard setter for that engine.
+///
+/// # Errors
+///
+/// Returns an error when the active engine cannot seed the clipboard or restore the application
+/// page.
+pub async fn seed_clipboard(page: &Page, text: &str) -> Result<()> {
+    let engine = browser::Engine::from_env();
+    if engine == browser::Engine::Webkit {
+        page.evaluate::<String, serde_json::Value>(
+            WEBKIT_CLIPBOARD_READ_SCRIPT,
+            Some(&text.to_owned()),
+        )
+        .await?;
+        return Ok(());
+    }
+    let context = page.context()?;
+    context
+        .grant_permissions(&["clipboard-read", "clipboard-write"], None)
+        .await?;
+
+    let clipboard_page = context.new_page().await?;
+    let seed_result = async {
+        clipboard_page
+            .set_content(r#"<textarea aria-label="Clipboard seed"></textarea>"#, None)
+            .await?;
+        let seed =
+            clipboard_page.get_by_role(AriaRole::Textbox, Some(named_exactly("Clipboard seed")));
+        seed.fill(text, None).await?;
+        seed.focus().await?;
+        seed.press("Control+A", None).await?;
+        seed.press("Control+C", None).await?;
+        Ok::<(), anyhow::Error>(())
+    }
+    .await;
+    let close_result = clipboard_page.close().await;
+
+    seed_result?;
+    close_result?;
+    page.bring_to_front().await?;
     Ok(())
 }
 
@@ -178,74 +210,6 @@ fn named_exactly(name: &str) -> GetByRoleOptions {
     GetByRoleOptions::default().name(name).exact(true)
 }
 
-/// The `attach` verdicts the server streamed over the PTY socket.
-///
-/// The server sends `{"type":"mode","attach":<bool>}` before any output,
-/// telling the client whether closing the tab detaches a live session or kills
-/// a shell. Waiting for the real verdict beats racing it.
-#[must_use]
-pub fn attach_verdicts(received: &Frames) -> Vec<bool> {
-    received
-        .text_frames()
-        .iter()
-        .filter_map(|frame| {
-            let rest = frame.split_once(r#""type":"mode","attach":"#)?.1;
-            if rest.starts_with("true") {
-                Some(true)
-            } else if rest.starts_with("false") {
-                Some(false)
-            } else {
-                None
-            }
-        })
-        .collect()
-}
-
-/// Polls until `locator` matches exactly `expected`, in order.
-///
-/// `to_have_text` compares one element against one string, so an ordered
-/// multi-element assertion is polled here instead.
-///
-/// # Errors
-///
-/// Returns an error when the texts do not settle on `expected` in time.
-pub async fn expect_texts(locator: &Locator, expected: &[&str]) -> Result<()> {
-    let deadline = tokio::time::Instant::now() + poll::TIMEOUT;
-    loop {
-        let seen = locator.all_text_contents().await?;
-        let trimmed: Vec<&str> = seen.iter().map(|text| text.trim()).collect();
-        if trimmed == expected {
-            return Ok(());
-        }
-        if tokio::time::Instant::now() >= deadline {
-            return Err(anyhow::anyhow!(
-                "elements read {trimmed:?}, expected {expected:?}"
-            ));
-        }
-        tokio::time::sleep(poll::INTERVAL).await;
-    }
-}
-
-/// Waits until `locator` is present in the DOM, visible or not.
-///
-/// `playwright-rs` 0.15 has no `to_be_attached` assertion, and `to_be_visible`
-/// is the wrong question for deliberately offscreen elements such as xterm's
-/// helper textarea.
-///
-/// # Errors
-///
-/// Returns an error when the element does not attach in time.
-pub async fn expect_attached(locator: &Locator) -> Result<()> {
-    locator
-        .wait_for(
-            WaitForOptions::builder()
-                .state(WaitForState::Attached)
-                .build(),
-        )
-        .await
-        .map_err(Into::into)
-}
-
 /// Moves focus to xterm's helper textarea, which owns terminal input.
 ///
 /// # Errors
@@ -258,23 +222,6 @@ pub async fn focus_terminal(page: &Page) -> Result<()> {
         textarea.is_focused().await?,
         "xterm helper textarea could not be focused"
     );
-    Ok(())
-}
-
-/// Asserts focus is still on the terminal after `label`.
-///
-/// Keybar presses must never steal focus, or the soft keyboard detaches from
-/// the terminal on a phone.
-///
-/// # Errors
-///
-/// Returns an error naming the element that took focus instead.
-pub async fn assert_terminal_focused(page: &Page, label: &str) -> Result<()> {
-    let textarea = page.locator(handles::XTERM_HELPER_TEXTAREA);
-    expect(textarea.clone())
-        .to_be_focused()
-        .await
-        .with_context(|| format!("{label} moved focus away from xterm"))?;
     Ok(())
 }
 

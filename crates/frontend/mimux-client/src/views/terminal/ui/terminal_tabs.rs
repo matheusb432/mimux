@@ -4,13 +4,16 @@ use leptos::{prelude::*, task::spawn_local};
 use mimux_models::SessionName;
 use mimux_ui_contracts::test_ids;
 
-use super::super::{
-    OpenTerminalSessions, TerminalSessionLabels, TerminalSessionState, TerminalTarget,
-    terminal_model::{close_tab, next_active, visible_tabs},
+use super::{
+    super::{
+        TerminalMode, TerminalSessions, TerminalSessionsContext, TerminalTarget,
+        terminal_model::visible_tabs,
+    },
+    TerminalSessionStatusGlyph,
 };
 use crate::{
     app::use_app_navigation,
-    entities::profiles::{ProjectAppearanceMark, use_get_profiles},
+    entities::profiles::{ProjectAppearanceMark, use_get_profiles, use_list_projects},
     shared::ui::{
         Button, ButtonVariant, ConfirmationCancelButton, ConfirmationDialog,
         ConfirmationDialogContent, ConfirmationDialogTrigger,
@@ -18,24 +21,27 @@ use crate::{
     },
 };
 
-/// Renders profile-ordered terminal tabs and their close controls.
-///
-/// Only the active tab owns a PTY. Closing its plain shell requires confirmation; attachments and
-/// inactive tabs close immediately.
+/// Renders every open terminal runtime and its close control.
 #[component]
 pub(in crate::views::terminal) fn TerminalTabs(active: Memo<Option<SessionName>>) -> impl IntoView {
     let app_navigation = use_app_navigation();
-    let open_terminals = expect_context::<OpenTerminalSessions>().0;
+    let terminal_sessions = expect_context::<TerminalSessionsContext>().sessions;
     let profiles_resource = use_get_profiles();
+    let projects_resource = use_list_projects();
     let visible_terminal_tabs = move || {
         let profiles = profiles_resource.get().and_then(Result::ok);
         let active_profile = profiles
             .as_ref()
             .and_then(mimux_models::Profiles::active_profile);
-        let open_tabs = open_terminals.get();
+        let projects = projects_resource
+            .get()
+            .and_then(Result::ok)
+            .unwrap_or_default();
+        let open = terminal_sessions.with(TerminalSessions::names);
         visible_tabs(
             active_profile.map(mimux_models::Profile::projects),
-            &open_tabs,
+            &projects,
+            &open,
         )
     };
 
@@ -62,26 +68,24 @@ pub(in crate::views::terminal) fn TerminalTabs(active: Memo<Option<SessionName>>
 #[component]
 fn TerminalTab(name: SessionName, active: Memo<Option<SessionName>>) -> impl IntoView {
     let app_navigation = use_app_navigation();
-    let open_terminals = expect_context::<OpenTerminalSessions>().0;
-    let terminal_labels = expect_context::<TerminalSessionLabels>().0;
+    let terminal_sessions = expect_context::<TerminalSessionsContext>().sessions;
     let open_terminal_name = name.clone();
-    let is_open =
-        Memo::new(move |_| open_terminals.with(|open| open.contains(&open_terminal_name)));
+    let is_open = Memo::new(move |_| {
+        terminal_sessions.with(|sessions| sessions.find(&open_terminal_name).is_some())
+    });
     let active_terminal_name = name.clone();
     let is_active =
         Memo::new(move |_| active.with(|active| active.as_ref() == Some(&active_terminal_name)));
     let tab_name = name;
     let terminal_to_close = tab_name.clone();
     let close_terminal_tab = Callback::new(move |terminal_to_close: SessionName| {
-        let next = next_active(&open_terminals.get(), &terminal_to_close);
         let closed_active_terminal = is_active.get_untracked();
         // Defer mutation until the handler unwinds; synchronous navigation disposes this reactive
         // scope reentrantly.
         spawn_local(async move {
-            open_terminals.update(|terminals| close_tab(terminals, &terminal_to_close));
-            terminal_labels.update(|labels| {
-                labels.remove(&terminal_to_close);
-            });
+            let next = terminal_sessions
+                .try_update(|sessions| sessions.close(&terminal_to_close))
+                .flatten();
             if closed_active_terminal {
                 match next {
                     Some(name) => app_navigation
@@ -105,12 +109,7 @@ fn TerminalTab(name: SessionName, active: Memo<Option<SessionName>>) -> impl Int
             class=("border-dashed", move || !is_open.get())
         >
             <TerminalTabTrigger name=tab_name.clone() is_open is_active />
-            <TerminalTabClose
-                name=terminal_to_close
-                is_open
-                is_active
-                on_close=close_terminal_tab
-            />
+            <TerminalTabClose name=terminal_to_close is_open on_close=close_terminal_tab />
         </div>
     }
 }
@@ -118,6 +117,7 @@ fn TerminalTab(name: SessionName, active: Memo<Option<SessionName>>) -> impl Int
 #[component]
 fn TerminalTabAppearance(name: SessionName) -> impl IntoView {
     let profiles_resource = use_get_profiles();
+    let projects_resource = use_list_projects();
 
     view! {
         {move || {
@@ -125,14 +125,19 @@ fn TerminalTabAppearance(name: SessionName) -> impl IntoView {
                 .get()
                 .and_then(Result::ok)
                 .and_then(|profiles| {
+                    let projects = projects_resource.get().and_then(Result::ok)?;
                     let profile = profiles.active_profile()?;
-                    let project_session_name = profile
+                    profile
                         .projects()
                         .iter()
-                        .find(|project_session_name| {
-                            project_session_name.as_ref() == name.as_ref()
-                        })?;
-                    profile.project_appearance(project_session_name)
+                        .find(|project| {
+                            super::super::terminal_model::project_matches_session(
+                                project,
+                                &projects,
+                                &name,
+                            )
+                        })
+                        .map(|project| project.appearance().clone())
                 })
                 .map_or_else(
                     || {
@@ -158,15 +163,19 @@ fn TerminalTabTrigger(
     is_active: Memo<bool>,
 ) -> impl IntoView {
     let app_navigation = use_app_navigation();
-    let terminal_labels = expect_context::<TerminalSessionLabels>().0;
+    let terminal_sessions = expect_context::<TerminalSessionsContext>().sessions;
     let terminal_to_open = name.clone();
     let label_name = name.clone();
-    let aria_label = format!("Open terminal tab {name}");
+    let status_name = name.clone();
+    let accessible_name = name.clone();
+    let accessible_status_name = name.clone();
     let label = move || {
-        terminal_labels
-            .get()
-            .get(&label_name)
-            .cloned()
+        terminal_sessions
+            .with(|sessions| {
+                sessions
+                    .find(&label_name)
+                    .map(|session| session.label.clone())
+            })
             .unwrap_or_else(|| label_name.to_string())
     };
 
@@ -177,7 +186,20 @@ fn TerminalTabTrigger(
             class=("text-accent", move || is_active.get())
             class=("text-dim", move || is_open.get() && !is_active.get())
             class=("text-faint", move || !is_open.get())
-            aria-label=aria_label
+            aria-label=move || {
+                let status = if is_open.get() {
+                    terminal_sessions
+                        .with(|sessions| {
+                            sessions
+                                .find(&accessible_status_name)
+                                .map(|session| session.status().label)
+                        })
+                        .unwrap_or_else(|| "Connecting".to_owned())
+                } else {
+                    "Ready".to_owned()
+                };
+                format!("Open terminal tab {accessible_name}, {status}")
+            }
             on:click=move |_| {
                 app_navigation
                     .terminal
@@ -191,6 +213,23 @@ fn TerminalTabTrigger(
             <span class="min-w-0 max-w-26 overflow-hidden text-ellipsis whitespace-nowrap py-2 pr-1.5 pl-2 text-xs font-semibold">
                 {label}
             </span>
+            {move || {
+                if is_open.get() {
+                    view! { <TerminalSessionStatusGlyph name=status_name.clone() size=14 /> }
+                        .into_any()
+                } else {
+                    view! {
+                        <span
+                            class="inline-flex shrink-0 text-faint"
+                            aria-hidden="true"
+                            title="Ready"
+                        >
+                            <LucideIcon icon=icondata::LuCircleDashed size=14 />
+                        </span>
+                    }
+                        .into_any()
+                }
+            }}
         </button>
     }
 }
@@ -199,16 +238,15 @@ fn TerminalTabTrigger(
 fn TerminalTabClose(
     name: SessionName,
     is_open: Memo<bool>,
-    is_active: Memo<bool>,
     on_close: Callback<SessionName>,
 ) -> impl IntoView {
-    let terminal_session_state = expect_context::<TerminalSessionState>();
+    let terminal_sessions = expect_context::<TerminalSessionsContext>().sessions;
 
     view! {
         {move || {
             let name = name.clone();
             if !is_open.get() {
-                view! {
+                return view! {
                     <TabCloseButton
                         aria_label="Close terminal tab"
                         disabled=true
@@ -216,11 +254,16 @@ fn TerminalTabClose(
                         on_click=Callback::new(move |()| on_close.run(name.clone()))
                     />
                 }
-                    .into_any()
-            } else if is_active.get() && terminal_session_state.attach_mode.get() == Some(false) {
-                // The mode frame arrives after render, so the active tab's close policy stays reactive.
-                view! { <ConfirmCloseButton name on_confirm=on_close /> }
-                    .into_any()
+                    .into_any();
+            }
+            let plain_shell = terminal_sessions
+                .with(|sessions| {
+                    sessions
+                        .find(&name)
+                        .is_some_and(|session| session.mode == Some(TerminalMode::Shell))
+                });
+            if plain_shell {
+                view! { <ConfirmCloseButton name on_confirm=on_close /> }.into_any()
             } else {
                 view! {
                     <TabCloseButton

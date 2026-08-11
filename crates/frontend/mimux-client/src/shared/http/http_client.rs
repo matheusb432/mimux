@@ -7,7 +7,7 @@ use reqwest::{Method, RequestBuilder, Url};
 use serde::{Serialize, de::DeserializeOwned};
 use thiserror::Error;
 
-use super::{ClientApiError, HttpResponse};
+use super::{ClientApiError, EndpointApiError, HttpResponse};
 
 const REQUEST_TIMEOUT_MS: u32 = 15_000;
 
@@ -60,6 +60,23 @@ impl HttpClient {
         self.send_json(self.request(Method::GET, path)?).await
     }
 
+    pub async fn get_json_with_api_error<Response, ApiError>(
+        &self,
+        path: &str,
+    ) -> Result<Response, EndpointApiError<ApiError>>
+    where
+        Response: DeserializeOwned,
+        ApiError: DeserializeOwned,
+    {
+        let request = self.request(Method::GET, path)?;
+        let response = self
+            .send_response(request)
+            .await
+            .map_err(EndpointApiError::Client)?;
+        response.require_api_success()?;
+        response.json().map_err(EndpointApiError::Client)
+    }
+
     pub async fn get_response(&self, path: &str) -> Result<HttpResponse, ClientApiError> {
         self.send_response(self.request(Method::GET, path)?).await
     }
@@ -70,6 +87,22 @@ impl HttpClient {
     {
         self.send_no_content(self.request(Method::POST, path)?.json(body))
             .await
+    }
+
+    pub async fn post_json_with_api_error<Body, ApiError>(
+        &self,
+        path: &str,
+        body: &Body,
+    ) -> Result<(), EndpointApiError<ApiError>>
+    where
+        Body: Serialize + ?Sized,
+        ApiError: DeserializeOwned,
+    {
+        let request = self.request(Method::POST, path)?.json(body);
+        self.send_response(request)
+            .await
+            .map_err(EndpointApiError::Client)?
+            .require_api_no_content()
     }
 
     pub async fn patch_json<Body>(&self, path: &str, body: &Body) -> Result<(), ClientApiError>

@@ -4,9 +4,6 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
-[package.metadata.xtk_test.evidences]
-TEST_EVIDENCES_OUTPUT_PATH = ".artifacts/e2e"
-
 [[bin]]
 name = "xtask"
 path = "src/main.rs"
@@ -24,7 +21,7 @@ tempfile = { workspace = true }
 cargo_metadata = { workspace = true }
 mimux-benchmarks = { workspace = true }
 resvg = { workspace = true }
-xtk_test = { workspace = true }
+xtk-test = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }

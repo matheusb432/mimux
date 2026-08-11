@@ -13,8 +13,7 @@ pub mod fixtures;
 pub mod handles;
 pub mod pointer;
 pub mod poll;
-pub mod touch;
-pub mod ws;
+pub mod terminal;
 
 use std::path::{Path, PathBuf};
 

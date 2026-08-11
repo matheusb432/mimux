@@ -125,7 +125,7 @@ fn lexical_normalize(path: &Path) -> PathBuf {
 
 pub(super) async fn resolve(
     database: &impl AppDbStore,
-    projects: &dyn ProjectClient,
+    projects: &impl ProjectClient,
     file_system: &dyn FileSystem,
 ) -> Result<FileAccess, Error> {
     let mut transaction = database
@@ -139,7 +139,7 @@ pub(super) async fn resolve(
         r#"
         SELECT
             profile.all_files_enabled AS "all_files_enabled: bool",
-            profile_project.project_session_name AS "project_session_name?"
+            profile_project.project_id AS "project_id?"
         FROM profile_state
         JOIN profile
           ON profile.profile_id = profile_state.active_profile_id
@@ -168,36 +168,33 @@ pub(super) async fn resolve(
         return Ok(FileAccess::AllFiles);
     }
 
-    let project_session_names = rows
+    let project_ids = rows
         .into_iter()
-        .filter_map(|row| row.project_session_name)
+        .filter_map(|row| row.project_id)
         .collect::<Vec<_>>();
-    if project_session_names.is_empty() {
+    if project_ids.is_empty() {
         return Ok(FileAccess::Profile { roots: Vec::new() });
     }
     let projects = projects
         .list_projects()
+        .await
         .map_err(project_source_unavailable)?;
     let mut roots = Vec::new();
-    for project_session_name in project_session_names {
+    for project_id in project_ids {
         let Some(project) = projects
             .iter()
-            .find(|project| project.session_name().as_ref() == project_session_name)
+            .find(|project| project.id().as_ref() == project_id)
         else {
             continue;
         };
         match file_system.open_root(project.path()) {
             Ok(handle) => {
                 let path = handle.path().to_path_buf();
-                let label = path.file_name().map_or_else(
-                    || path.to_string_lossy().into_owned(),
-                    |name| name.to_string_lossy().into_owned(),
-                );
                 roots.push(ProfileRoot {
                     listing: FileAccessRoot {
-                        label,
+                        label: project.title().to_string(),
                         path,
-                        project_session_name: project.session_name().clone(),
+                        project_session_name: project.mux_session_name().clone(),
                     },
                     handle,
                 });

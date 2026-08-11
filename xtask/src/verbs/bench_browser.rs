@@ -6,7 +6,8 @@ use mimux_benchmarks::{Benchmark, BenchmarkCase};
 
 use crate::{task, task::Step};
 
-const TEST_NAME: &str = "terminal_performance::terminal_xterm_write_benchmark";
+const BENCH_PACKAGE: &str = "mimux-e2e";
+const BENCH_TARGET: &str = "terminal_xterm";
 const DRIVER_CACHE_DIR: &str = ".cache/playwright-driver";
 
 #[derive(Args, Debug)]
@@ -44,22 +45,15 @@ pub(crate) fn run(arguments: &BenchBrowserArguments, root: &Path) -> Result<()> 
     ));
     task::run(&install, root)?;
 
+    let benchmark = benchmark_step(engine, case, root);
+    task::run(&benchmark, root)
+}
+
+fn benchmark_step(engine: &str, case: Option<BenchmarkCase>, root: &Path) -> Step {
     let mut benchmark = Step::new(
         "browser terminal benchmark",
         "cargo",
-        [
-            "test",
-            "-p",
-            "mimux-e2e",
-            "--test",
-            "browser",
-            TEST_NAME,
-            "--",
-            "--exact",
-            "--nocapture",
-            "--test-threads",
-            "1",
-        ],
+        ["bench", "-p", BENCH_PACKAGE, "--bench", BENCH_TARGET],
     );
     benchmark
         .env_overrides
@@ -73,7 +67,7 @@ pub(crate) fn run(arguments: &BenchBrowserArguments, root: &Path) -> Result<()> 
             .env_overrides
             .push(("MIMUX_BENCH_CASE", case.to_string()));
     }
-    task::run(&benchmark, root)
+    benchmark
 }
 
 fn ensure_release_artifacts(root: &Path) -> Result<()> {
@@ -106,4 +100,31 @@ fn selected_case(arguments: &BenchBrowserArguments) -> Result<Option<BenchmarkCa
         return Ok(Benchmark::Xterm.fast_cases().first().copied());
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn benchmark_step_runs_the_xterm_cargo_bench_target() {
+        let root = Path::new("/workspace/mimux");
+        let step = benchmark_step("chromium", Some(BenchmarkCase::XtermWrite4k), root);
+
+        assert_eq!(
+            step.args,
+            ["bench", "-p", "mimux-e2e", "--bench", "terminal_xterm",]
+        );
+        assert_eq!(
+            step.env_overrides,
+            [
+                ("MIMUX_BROWSER", "chromium".to_owned()),
+                (
+                    "PLAYWRIGHT_DRIVER_CACHE_DIR",
+                    "/workspace/mimux/.cache/playwright-driver".to_owned(),
+                ),
+                ("MIMUX_BENCH_CASE", "write/4k".to_owned()),
+            ]
+        );
+    }
 }

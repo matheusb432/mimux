@@ -1,25 +1,23 @@
 use anyhow::Context;
-use mimux_models::{ProjectAppearance, ProjectAppearanceError};
-use mimux_wire::SetProfileProjectAppearanceRequest;
+use mimux_models::{ProfileName, ProjectColor, ProjectIcon, ProjectId};
 use thiserror::Error;
 
 use crate::ports::AppDbStore;
 
 #[derive(Debug)]
 pub struct SetProfileProjectAppearance {
-    pub profile_name: String,
-    pub project_session_name: String,
-    pub request: SetProfileProjectAppearanceRequest,
+    pub profile_name: ProfileName,
+    pub project_id: ProjectId,
+    pub icon: ProjectIcon,
+    pub color_override: Option<ProjectColor>,
 }
 
 #[derive(Debug, Error)]
-pub enum Error {
-    #[error(transparent)]
-    InvalidAppearance(#[from] ProjectAppearanceError),
-    #[error("project \"{project_session_name}\" does not belong to profile \"{profile_name}\"")]
+pub enum SetProfileProjectAppearanceError {
+    #[error("project \"{project_id}\" does not belong to profile \"{profile_name}\"")]
     ProjectNotFound {
-        profile_name: String,
-        project_session_name: String,
+        profile_name: ProfileName,
+        project_id: ProjectId,
     },
     #[error(transparent)]
     Unexpected(#[from] anyhow::Error),
@@ -30,10 +28,8 @@ pub enum Error {
 pub async fn execute(
     command: SetProfileProjectAppearance,
     database: &impl AppDbStore,
-) -> Result<(), Error> {
-    let appearance = ProjectAppearance::try_new(command.request.icon, command.request.color)?;
-    let icon = appearance.icon();
-    let color = appearance.color();
+) -> Result<(), SetProfileProjectAppearanceError> {
+    let color_override = command.color_override.map(|color| color.to_string());
     let mut transaction = database
         .begin_write()
         .await
@@ -47,20 +43,20 @@ pub async fn execute(
             FROM profile
             WHERE name = ?1
         )
-          AND project_session_name = ?2
+          AND project_id = ?2
         "#,
-        command.profile_name,
-        command.project_session_name,
-        icon.as_str(),
-        color.as_str(),
+        command.profile_name.as_str(),
+        command.project_id.as_ref(),
+        command.icon.as_str(),
+        color_override,
     )
     .execute(&mut *transaction)
     .await
     .context("setting project appearance")?;
     if result.rows_affected() == 0 {
-        return Err(Error::ProjectNotFound {
+        return Err(SetProfileProjectAppearanceError::ProjectNotFound {
             profile_name: command.profile_name,
-            project_session_name: command.project_session_name,
+            project_id: command.project_id,
         });
     }
 

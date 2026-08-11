@@ -3,7 +3,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use mimux_models::SessionName;
+use mimux_models::ProjectMuxSessionName;
 
 use super::{
     absolute_path,
@@ -40,7 +40,7 @@ pub struct DirectoryEntry {
 pub struct FileAccessRoot {
     pub label: String,
     pub path: PathBuf,
-    pub project_session_name: SessionName,
+    pub project_session_name: ProjectMuxSessionName,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -127,7 +127,7 @@ impl Error {
 pub async fn execute(
     query: ListDirectory,
     database: &impl AppDbStore,
-    projects: &dyn ProjectClient,
+    projects: &impl ProjectClient,
     file_system: &dyn FileSystem,
 ) -> Result<DirectoryListing, Error> {
     let requested = query
@@ -315,7 +315,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn profile_roots_preserve_project_identity_and_use_directory_names() {
+    async fn profile_roots_preserve_project_identity_and_use_project_titles() {
         let home = tempfile::tempdir().unwrap();
         let work = home.path().join("work-folder");
         let personal = home.path().join("personal-folder");
@@ -327,17 +327,14 @@ mod tests {
         let database = TestDatabase::new().await;
         database.create_profile("phone", false).await;
         database
-            .seed_projects(
-                "phone",
-                &["personal", "missing", "file", "work", "unmatched"],
-            )
+            .seed_projects("phone", &["PERS", "MISS", "FILE", "WORK", "NONE"])
             .await;
         database.activate("phone").await;
         let projects = ProjectClientStub::with_projects(vec![
-            project(&work, "work"),
-            project(&file, "file"),
-            project(home.path().join("missing"), "missing"),
-            project(&personal, "personal"),
+            project(&work, "WORK"),
+            project(&file, "FILE"),
+            project(home.path().join("missing"), "MISS"),
+            project(&personal, "PERS"),
         ]);
         let file_system = TempFileSystem::new(home.path());
 
@@ -355,14 +352,14 @@ mod tests {
             DirectoryListing::ProfileRoot {
                 roots: vec![
                     FileAccessRoot {
-                        label: "personal-folder".into(),
+                        label: "pers".into(),
                         path: personal.canonicalize().unwrap(),
-                        project_session_name: SessionName::try_new("personal").unwrap(),
+                        project_session_name: ProjectMuxSessionName::try_new("pers").unwrap(),
                     },
                     FileAccessRoot {
-                        label: "work-folder".into(),
+                        label: "work".into(),
                         path: work.canonicalize().unwrap(),
-                        project_session_name: SessionName::try_new("work").unwrap(),
+                        project_session_name: ProjectMuxSessionName::try_new("work").unwrap(),
                     },
                 ],
             }
@@ -549,14 +546,14 @@ mod tests {
         let nested = nested.canonicalize().unwrap();
         let child = child.canonicalize().unwrap();
 
-        for projects in [["outer", "nested"], ["nested", "outer"]] {
+        for projects in [["OUTR", "NEST"], ["NEST", "OUTR"]] {
             let database = TestDatabase::new().await;
             database.create_profile("phone", false).await;
             database.seed_projects("phone", &projects).await;
             database.activate("phone").await;
             let projects = ProjectClientStub::with_projects(vec![
-                project(&outer, "outer"),
-                project(&nested, "nested"),
+                project(&outer, "OUTR"),
+                project(&nested, "NEST"),
             ]);
             let file_system = TempFileSystem::new(home.path());
 
@@ -591,9 +588,9 @@ mod tests {
                         project_session_name,
                     }),
                     ..
-                } if label == "nested"
+                } if label == "nest"
                     && path == nested
-                    && project_session_name.as_ref() == "nested"
+                    && project_session_name.as_ref() == "nest"
             ));
             assert!(matches!(
                 child_listing,
@@ -606,9 +603,9 @@ mod tests {
                     }),
                     ..
                 } if parent == nested
-                    && label == "nested"
+                    && label == "nest"
                     && path == nested
-                    && project_session_name.as_ref() == "nested"
+                    && project_session_name.as_ref() == "nest"
             ));
         }
     }

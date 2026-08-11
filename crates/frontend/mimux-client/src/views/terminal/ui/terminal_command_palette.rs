@@ -5,7 +5,7 @@ use mimux_ui_contracts::test_ids;
 
 use super::{
     super::{
-        TerminalSessionState,
+        TerminalSessionsContext,
         terminal_model::{PaletteAction, PaletteEntry, PaletteGroup, fuzzy_palette_entry_indices},
     },
     TerminalPasteInteraction, TerminalSelectionInteraction,
@@ -44,16 +44,14 @@ fn build_command_palette_entries() -> Vec<PaletteEntry> {
 }
 
 fn command_palette_rows(
-    terminal_session_state: TerminalSessionState,
+    terminal_sessions_ctx: TerminalSessionsContext,
     query: RwSignal<String>,
     paste_interaction: StoredValue<TerminalPasteInteraction>,
     selection_interaction: StoredValue<TerminalSelectionInteraction>,
     run_action: Callback<PaletteAction>,
 ) -> impl IntoView {
     let entries = build_command_palette_entries();
-    let terminal_mounted = terminal_session_state
-        .mounted_capabilities
-        .with(Option::is_some);
+    let terminal_mounted = terminal_sessions_ctx.has_active_capabilities();
     fuzzy_palette_entry_indices(&query.get(), &entries)
         .into_iter()
         .filter_map(|index| {
@@ -103,25 +101,19 @@ pub fn TerminalCommandPalette(
     selection_interaction: TerminalSelectionInteraction,
 ) -> impl IntoView {
     let dialog = use_dialog_control();
-    let terminal_session_state = expect_context::<TerminalSessionState>();
-    let mounted_capabilities = terminal_session_state.mounted_capabilities;
+    let terminal_sessions_ctx = expect_context::<TerminalSessionsContext>();
     let app_navigation = use_app_navigation();
     let toasts = expect_context::<ToastContext>();
-    let paste_interaction = StoredValue::new(TerminalPasteInteraction::new(
-        terminal_session_state,
-        toasts,
-    ));
+    let paste_interaction =
+        StoredValue::new(TerminalPasteInteraction::new(terminal_sessions_ctx, toasts));
     let selection_interaction = StoredValue::new(selection_interaction);
     let query = RwSignal::new(String::new());
 
     let run_action = Callback::new(move |action: PaletteAction| {
         match action {
             PaletteAction::SendBytes(bytes) => {
-                mounted_capabilities.with_untracked(|mounted| {
-                    if let Some(capabilities) = mounted.as_ref() {
-                        (capabilities.send)(&bytes);
-                    }
-                });
+                terminal_sessions_ctx
+                    .with_active_capabilities_untracked(|capabilities| (capabilities.send)(&bytes));
             }
             PaletteAction::OpenSettings => {
                 app_navigation.terminal.settings();
@@ -144,7 +136,7 @@ pub fn TerminalCommandPalette(
 
     let rows = move || {
         command_palette_rows(
-            terminal_session_state,
+            terminal_sessions_ctx,
             query,
             paste_interaction,
             selection_interaction,

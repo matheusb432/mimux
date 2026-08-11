@@ -1,7 +1,7 @@
 //! `mimux-server` process root. Composes adapters, serves the embedded Leptos client, and
 //! dispatches operational subcommands.
 
-use std::{net::SocketAddr, path::PathBuf, sync::Arc};
+use std::{net::SocketAddr, path::PathBuf};
 
 use anyhow::Context;
 use clap::Parser;
@@ -11,7 +11,7 @@ use mimux_server::{
     cli::{Cli, Cmd, MultiplexerKind, ServeArgs},
     is_loopback, mode_label,
     mux::{compose_driver, compose_terminal, resolve_serve_kind},
-    state::{AppState, DynProjects, DynTerminal, StreamState},
+    state::{AppState, ConfiguredProjectClient, DynTerminal, StreamState},
 };
 
 #[tokio::main]
@@ -95,10 +95,12 @@ async fn run_serve(args: ServeArgs) -> anyhow::Result<()> {
         mimux_server::paths::resolve_backend(args.loom.clone(), args.hermetic, debug_build, "loom");
 
     let home = resolved_home();
-    let terminal: DynTerminal = compose_terminal(mux, home);
-    let projects: DynProjects = match loom {
-        Some(bin) => Arc::new(mimux_infra::loom::LoomProjectClient::new(bin)),
-        None => Arc::new(mimux_infra::hermetic::NullProjectClient),
+    let terminal: DynTerminal = compose_terminal(mux, home.clone());
+    let projects = match loom {
+        Some(bin) => ConfiguredProjectClient::Loom(
+            mimux_infra::loom_project_client::LoomProjectClient::new(bin, home),
+        ),
+        None => ConfiguredProjectClient::None(mimux_infra::hermetic::NullProjectClient),
     };
 
     let spec = build_fallback_child(&self_exe, mux, args.attach.as_deref());
@@ -118,14 +120,18 @@ async fn run_serve(args: ServeArgs) -> anyhow::Result<()> {
         eprintln!("mimux-server: failed to bind {addr}: {e}");
         e
     })?;
+    let bound_addr = listener
+        .local_addr()
+        .context("reading the mimux-server listener address")?;
     println!(
-        "mimux-server up: http://{addr}  ({})",
+        "mimux-server up: http://{bound_addr}  ({})",
         mode_label(args.attach.as_deref())
     );
     if args.hermetic {
         eprintln!(
-            "mimux-server hermetic: data={} port={port}",
-            data_root.as_path().display()
+            "mimux-server hermetic: data={} port={}",
+            data_root.as_path().display(),
+            bound_addr.port()
         );
     }
     axum::serve(listener, app).await?;

@@ -1,7 +1,7 @@
 //! Infrastructure adapters for the application database, external processes,
 //! PTYs, and the local filesystem.
 
-pub mod loom;
+pub mod loom_project_client;
 pub mod db;
 pub mod fs;
 pub mod hermetic;

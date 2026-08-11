@@ -4,10 +4,9 @@ use std::{path::Path, process::Command};
 
 use anyhow::{Result, bail};
 
-const ENGINES: &[&str] = &[
-    // "chromium", // ? uncomment to test chromium
-    "webkit",
-];
+const CHROMIUM: &str = "chromium";
+const WEBKIT: &str = "webkit";
+const PWA_JOURNEY_FILTER: &str = "pwa_journey::";
 
 const INSTALL_ATTEMPTS_MAX: u32 = 4;
 
@@ -21,6 +20,19 @@ const DRIVER_CACHE_DIR: &str = ".cache/playwright-driver";
 pub(crate) enum InstallOutcome {
     Installed { attempt: u32 },
     Failed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BrowserRunSelection {
+    All,
+    Exclude(&'static str),
+    Only(&'static str),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BrowserRun {
+    engine: &'static str,
+    selection: BrowserRunSelection,
 }
 
 pub(crate) fn decide_install(try_install: &dyn Fn() -> bool, attempts_max: u32) -> InstallOutcome {
@@ -37,40 +49,64 @@ pub(crate) fn decide_install(try_install: &dyn Fn() -> bool, attempts_max: u32) 
     }
 }
 
-pub(crate) fn engines_from_env(requested: Option<&str>) -> Vec<&'static str> {
+fn browser_runs_from_env(requested: Option<&str>) -> Vec<BrowserRun> {
     match requested {
-        Some(name) => ENGINES
-            .iter()
-            .copied()
-            .filter(|engine| *engine == name)
-            .collect(),
-        None => ENGINES.to_vec(),
+        None => vec![
+            BrowserRun {
+                engine: WEBKIT,
+                selection: BrowserRunSelection::Exclude(PWA_JOURNEY_FILTER),
+            },
+            BrowserRun {
+                engine: CHROMIUM,
+                selection: BrowserRunSelection::Only(PWA_JOURNEY_FILTER),
+            },
+        ],
+        Some(WEBKIT) => vec![BrowserRun {
+            engine: WEBKIT,
+            selection: BrowserRunSelection::Exclude(PWA_JOURNEY_FILTER),
+        }],
+        Some(CHROMIUM) => vec![BrowserRun {
+            engine: CHROMIUM,
+            selection: BrowserRunSelection::All,
+        }],
+        Some(_) => Vec::new(),
     }
+}
+
+fn engines_for_runs(runs: &[BrowserRun]) -> Vec<&'static str> {
+    let mut engines = Vec::new();
+    for run in runs {
+        if !engines.contains(&run.engine) {
+            engines.push(run.engine);
+        }
+    }
+    engines
 }
 
 pub fn exec(root: &Path, evidences: bool) -> Result<()> {
     let server = root.join("target/release/mimux-server");
     if !server.is_file() {
         bail!(
-            "browser smokes require {} (run `just build --release`)",
+            "browser journeys require {} (run `just build --release`)",
             server.display()
         );
     }
     let client = root.join("crates/frontend/mimux-client/dist/index.html");
     if !client.is_file() {
         bail!(
-            "browser smokes require {} (run `just build --release`)",
+            "browser journeys require {} (run `just build --release`)",
             client.display()
         );
     }
     let requested = std::env::var("MIMUX_BROWSER").ok();
-    let engines = engines_from_env(requested.as_deref());
-    if engines.is_empty() {
+    let runs = browser_runs_from_env(requested.as_deref());
+    if runs.is_empty() {
         bail!(
-            "MIMUX_BROWSER={} is not one of {ENGINES:?}",
+            "MIMUX_BROWSER={} is not one of [{CHROMIUM:?}, {WEBKIT:?}]",
             requested.unwrap_or_default()
         );
     }
+    let engines = engines_for_runs(&runs);
 
     let cache_dir = root.join(DRIVER_CACHE_DIR);
     let outcome = decide_install(
@@ -104,16 +140,16 @@ pub fn exec(root: &Path, evidences: bool) -> Result<()> {
     }
 
     evidence::prune(root, evidences)?;
-    let smokes = run_smokes(root, &engines, &cache_dir, evidences);
+    let journeys = run_journeys(root, &runs, &cache_dir, evidences);
     evidence::print_report(root, evidences);
-    smokes?;
+    journeys?;
 
     Ok(())
 }
 
-fn run_smokes(root: &Path, engines: &[&str], cache_dir: &Path, evidences: bool) -> Result<()> {
-    for engine in engines {
-        println!("==> browser smokes on {engine}");
+fn run_journeys(root: &Path, runs: &[BrowserRun], cache_dir: &Path, evidences: bool) -> Result<()> {
+    for run in runs {
+        println!("==> browser journeys on {}", run.engine);
         let mut command = Command::new("cargo");
         command
             .args([
@@ -125,18 +161,22 @@ fn run_smokes(root: &Path, engines: &[&str], cache_dir: &Path, evidences: bool) 
                 "--",
                 "--test-threads",
                 TEST_THREADS,
-                // Keep server-harness and benchmark coverage out of the browser smoke gate.
-                "--skip",
-                "mimux_server_lifecycle",
-                "--skip",
-                "terminal_performance::terminal_xterm_write_benchmark",
             ])
-            .env("MIMUX_BROWSER", engine)
+            .env("MIMUX_BROWSER", run.engine)
             .env("PLAYWRIGHT_DRIVER_CACHE_DIR", cache_dir)
             .current_dir(root);
+        match run.selection {
+            BrowserRunSelection::All => {}
+            BrowserRunSelection::Exclude(filter) => {
+                command.args(["--skip", filter]);
+            }
+            BrowserRunSelection::Only(filter) => {
+                command.arg(filter);
+            }
+        }
         configure_evidence(&mut command, evidences);
         if !command.status()?.success() {
-            bail!("browser smokes failed on {engine}");
+            bail!("browser journeys failed on {}", run.engine);
         }
     }
     Ok(())
@@ -155,19 +195,66 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_engine_runs_when_none_is_requested() {
-        assert_eq!(engines_from_env(None), ["webkit"]);
+    fn default_runs_cover_webkit_journeys_and_the_chromium_pwa() {
+        assert_eq!(
+            browser_runs_from_env(None),
+            [
+                BrowserRun {
+                    engine: WEBKIT,
+                    selection: BrowserRunSelection::Exclude(PWA_JOURNEY_FILTER),
+                },
+                BrowserRun {
+                    engine: CHROMIUM,
+                    selection: BrowserRunSelection::Only(PWA_JOURNEY_FILTER),
+                },
+            ]
+        );
     }
 
     #[test]
-    fn a_requested_engine_runs_only_when_enabled() {
-        assert_eq!(engines_from_env(Some("webkit")), ["webkit"]);
-        assert!(engines_from_env(Some("chromium")).is_empty());
+    fn requested_webkit_excludes_the_unsupported_pwa_journey() {
+        assert_eq!(
+            browser_runs_from_env(Some(WEBKIT)),
+            [BrowserRun {
+                engine: WEBKIT,
+                selection: BrowserRunSelection::Exclude(PWA_JOURNEY_FILTER),
+            }]
+        );
+    }
+
+    #[test]
+    fn requested_chromium_runs_every_journey() {
+        assert_eq!(
+            browser_runs_from_env(Some(CHROMIUM)),
+            [BrowserRun {
+                engine: CHROMIUM,
+                selection: BrowserRunSelection::All,
+            }]
+        );
     }
 
     #[test]
     fn an_unknown_engine_selects_nothing_so_the_verb_can_report_it() {
-        assert!(engines_from_env(Some("firefox")).is_empty());
+        assert!(browser_runs_from_env(Some("firefox")).is_empty());
+    }
+
+    #[test]
+    fn browser_installation_deduplicates_engines_across_runs() {
+        let runs = [
+            BrowserRun {
+                engine: CHROMIUM,
+                selection: BrowserRunSelection::Only("first"),
+            },
+            BrowserRun {
+                engine: CHROMIUM,
+                selection: BrowserRunSelection::Only("second"),
+            },
+            BrowserRun {
+                engine: WEBKIT,
+                selection: BrowserRunSelection::All,
+            },
+        ];
+        assert_eq!(engines_for_runs(&runs), [CHROMIUM, WEBKIT]);
     }
 
     #[test]

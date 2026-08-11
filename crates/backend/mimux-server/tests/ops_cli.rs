@@ -88,9 +88,9 @@ fn status_json_reports_no_listener_in_fresh_dir() {
     );
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["port"], port);
-    assert_eq!(v["loopbackOnly"], false);
+    assert_eq!(v["loopback_only"], false);
     assert!(v["pid"].is_null());
-    assert_eq!(v["muxOnPath"], true);
+    assert_eq!(v["mux_on_path"], true);
     assert_eq!(v["sessions"], serde_json::json!(["work"]));
 }
 
@@ -147,7 +147,7 @@ fn up_status_down_cycle() {
         .output()
         .unwrap();
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(v["loopbackOnly"], true, "status: {v}");
+    assert_eq!(v["loopback_only"], true, "status: {v}");
     assert!(v["pid"].is_number());
 
     let out = bin_with_data_home(data_home.path())

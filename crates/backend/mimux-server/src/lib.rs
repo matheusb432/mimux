@@ -14,6 +14,12 @@ use std::net::IpAddr;
 pub use mimux_infra::pty::ChildSpec;
 pub use stream::ECHO_TERM;
 
+/// Builds the complete `OpenAPI` document from the application HTTP route registry.
+#[must_use]
+pub fn openapi_document() -> utoipa::openapi::OpenApi {
+    http::openapi_document()
+}
+
 /// Builds the fallback child that reenters the configured picker.
 ///
 /// # Examples

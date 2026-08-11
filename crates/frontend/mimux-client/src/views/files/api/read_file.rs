@@ -1,5 +1,5 @@
 use leptos::prelude::*;
-use mimux_wire::FileErrorDto;
+use mimux_wire::ApiErrorBody;
 use percent_encoding::utf8_percent_encode;
 
 use super::check_files_api_compatibility::accept_response;
@@ -31,7 +31,7 @@ async fn read_file(http_client: &HttpClient, path: &str) -> Result<FileContent, 
         return Err(ClientApiError::InvalidResponse);
     }
     if !response.is_success() {
-        let message = response.json::<FileErrorDto>().map_or_else(
+        let message = response.json::<ApiErrorBody>().map_or_else(
             |_| format!("HTTP {}", response.status()),
             |error| error.error,
         );

@@ -73,6 +73,21 @@ mod common {
         dir.keep().join("tmux")
     }
 
+    /// Reports `itest` as live, then exits cleanly after emitting one marker.
+    pub fn stub_tmux_exits() -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let script = dir.path().join("tmux");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\ncase \"$1\" in\n  list-sessions) printf 'itest\\n' ;;\n  *) printf 'TMUX_EXITED\\n' ;;\nesac\n",
+        )
+        .expect("write exiting tmux stub");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod exiting tmux stub");
+        dir.keep().join("tmux")
+    }
+
     /// Records every invocation in a marker file before failing.
     pub fn stub_tmux_marks_calls() -> (tempfile::TempDir, PathBuf) {
         use std::os::unix::fs::PermissionsExt;
@@ -185,7 +200,7 @@ async fn tmux_named_session_bridges_the_real_server_boundary() {
         .expect("valid mode frame");
     assert_eq!(
         mode,
-        Message::Text(r#"{"type":"mode","attach":true}"#.into())
+        Message::Text(r#"{"type":"Mode","attach":true}"#.into())
     );
 
     ws.send(Message::binary(b"hello\n".to_vec()))
@@ -201,6 +216,49 @@ async fn tmux_named_session_bridges_the_real_server_boundary() {
         String::from_utf8_lossy(&output).contains("TMUX_EXISTING_READY"),
         "expected the strict tmux attach branch, got: {output:?}"
     );
+}
+
+#[tokio::test]
+async fn clean_terminal_exit_is_announced_before_socket_close() {
+    let stub = common::stub_tmux_exits();
+    let cwd = tempfile::tempdir().expect("tempdir");
+    let server = support::spawn_on_free_port(|port| {
+        common::spawn_server(
+            port,
+            cwd.path(),
+            stub.to_str().expect("stub path"),
+            common::stub_loom_empty(),
+        )
+    });
+
+    let url = format!("ws://127.0.0.1:{}/ws?term=itest", server.port());
+    let (mut ws, _) = tokio_tungstenite::connect_async(&url)
+        .await
+        .expect("connect to exiting terminal");
+
+    assert_eq!(
+        ws.next().await.expect("mode frame").expect("valid mode"),
+        Message::Text(r#"{"type":"Mode","attach":true}"#.into())
+    );
+
+    let mut ended = false;
+    let mut closed = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while tokio::time::Instant::now() < deadline {
+        match tokio::time::timeout(Duration::from_millis(500), ws.next()).await {
+            Ok(Some(Ok(Message::Text(text)))) if text == r#"{"type":"Ended"}"# => {
+                ended = true;
+            }
+            Ok(Some(Ok(Message::Close(_)) | Err(_)) | None) => {
+                closed = true;
+                break;
+            }
+            _ => {}
+        }
+    }
+
+    assert!(ended, "clean terminal exit was not announced");
+    assert!(closed, "socket did not close after terminal exit");
 }
 
 #[tokio::test]
@@ -253,7 +311,7 @@ async fn term_attach_bridges_bytes_through_stub_tmux() {
         Ok(Some(Ok(Message::Text(t)))) => t,
         other => panic!("expected a mode text frame first, got {other:?}"),
     };
-    assert_eq!(mode, r#"{"type":"mode","attach":true}"#);
+    assert_eq!(mode, r#"{"type":"Mode","attach":true}"#);
 
     // Newline flushes `cat`; PTY echo can duplicate the token.
     ws.send(Message::binary(b"hello\n".to_vec()))
@@ -316,7 +374,7 @@ async fn echo_term_bridges_without_resolving_or_touching_tmux() {
         Ok(Some(Ok(Message::Text(t)))) => t,
         other => panic!("expected a mode text frame first, got {other:?}"),
     };
-    assert_eq!(mode, r#"{"type":"mode","attach":false}"#);
+    assert_eq!(mode, r#"{"type":"Mode","attach":false}"#);
 
     ws.send(Message::binary(b"hi\n".to_vec()))
         .await
@@ -377,7 +435,7 @@ async fn echo_term_teardown_kills_and_reaps_child() {
         Ok(Some(Ok(Message::Text(t)))) => t,
         other => panic!("expected a mode text frame first, got {other:?}"),
     };
-    assert_eq!(mode, r#"{"type":"mode","attach":false}"#);
+    assert_eq!(mode, r#"{"type":"Mode","attach":false}"#);
 
     // Confirm the child is serving before measuring teardown.
     ws.send(Message::binary(b"hi\n".to_vec()))
@@ -449,7 +507,7 @@ async fn echo_term_teardown_survives_nondraining_client() {
         Ok(Some(Ok(Message::Text(t)))) => t,
         other => panic!("expected a mode text frame first, got {other:?}"),
     };
-    assert_eq!(mode, r#"{"type":"mode","attach":false}"#);
+    assert_eq!(mode, r#"{"type":"Mode","attach":false}"#);
 
     // Establish a working bridge before applying backpressure.
     ws.send(Message::binary(b"hi\n".to_vec()))
@@ -666,7 +724,7 @@ async fn echo_roundtrip(port: u16, bound: Duration) -> Result<(), String> {
         .map_err(|e| format!("connect failed: {e}"))?;
 
     match tokio::time::timeout(bound, ws.next()).await {
-        Ok(Some(Ok(Message::Text(t)))) if t == r#"{"type":"mode","attach":false}"# => {}
+        Ok(Some(Ok(Message::Text(t)))) if t == r#"{"type":"Mode","attach":false}"# => {}
         other => return Err(format!("expected echo mode frame, got {other:?}")),
     }
 
@@ -820,7 +878,7 @@ async fn term_invalid_cwd_closes_with_reason() {
 
         assert_eq!(
             reason.as_deref(),
-            Some("repo path not found: /no/such/dir/xyz"),
+            Some(r#"{"type":"Rejected","reason":"repo path not found: /no/such/dir/xyz"}"#),
             "unexpected invalid-cwd reason for {term}"
         );
         assert!(
@@ -861,6 +919,6 @@ async fn project_discovery_failure_falls_back_to_a_plain_shell() {
 
     assert_eq!(
         mode,
-        Message::Text(r#"{"type":"mode","attach":false}"#.into())
+        Message::Text(r#"{"type":"Mode","attach":false}"#.into())
     );
 }

@@ -6,7 +6,7 @@ use leptos::{prelude::*, task::spawn_local};
 use send_wrapper::SendWrapper;
 
 use super::super::{
-    TerminalSessionState,
+    TerminalSessionsContext,
     terminal_runtime::{ClipboardReadError, ClipboardReadRequest, request_clipboard_read},
 };
 use crate::shared::toast::ToastContext;
@@ -17,7 +17,7 @@ struct TerminalPasteInteractionState {
     pending_read_generation: RwSignal<Option<u64>>,
     next_read_generation: Cell<u64>,
     alive: Cell<bool>,
-    terminal_session_state: TerminalSessionState,
+    terminal_sessions_ctx: TerminalSessionsContext,
     toasts: ToastContext,
 }
 
@@ -43,16 +43,6 @@ impl TerminalPasteInteractionState {
         self.pending_read_generation.set(None);
         true
     }
-
-    fn focus_terminal(&self) {
-        self.terminal_session_state
-            .mounted_capabilities
-            .with_untracked(|mounted| {
-                if let Some(capabilities) = mounted.as_ref() {
-                    (capabilities.focus)();
-                }
-            });
-    }
 }
 
 #[derive(Clone)]
@@ -61,13 +51,16 @@ pub(super) struct TerminalPasteInteraction {
 }
 
 impl TerminalPasteInteraction {
-    pub(super) fn new(terminal_session_state: TerminalSessionState, toasts: ToastContext) -> Self {
+    pub(super) fn new(
+        terminal_sessions_ctx: TerminalSessionsContext,
+        toasts: ToastContext,
+    ) -> Self {
         let interaction = Self {
             state: SendWrapper::new(Rc::new(TerminalPasteInteractionState {
                 pending_read_generation: RwSignal::new(None),
                 next_read_generation: Cell::new(0),
                 alive: Cell::new(true),
-                terminal_session_state,
+                terminal_sessions_ctx,
                 toasts,
             })),
         };
@@ -83,23 +76,17 @@ impl TerminalPasteInteraction {
     }
 
     pub(super) fn can_paste(&self) -> bool {
-        !self.is_pending()
-            && self
-                .state
-                .terminal_session_state
-                .mounted_capabilities
-                .with(Option::is_some)
+        !self.is_pending() && self.state.terminal_sessions_ctx.has_active_capabilities()
     }
 
     pub(super) fn paste_clipboard(&self) -> bool {
         if self.state.pending_read_generation.get_untracked().is_some() {
             return false;
         }
-        if self
+        if !self
             .state
-            .terminal_session_state
-            .mounted_capabilities
-            .with_untracked(Option::is_none)
+            .terminal_sessions_ctx
+            .has_active_capabilities_untracked()
         {
             self.state.toasts.warning("Terminal is not ready for paste");
             return true;
@@ -110,7 +97,7 @@ impl TerminalPasteInteraction {
             Ok(request) => request,
             Err(error) => {
                 self.report_clipboard_error(error);
-                self.state.focus_terminal();
+                self.state.terminal_sessions_ctx.restore_keyboard_focus();
                 return true;
             }
         };
@@ -144,14 +131,9 @@ impl TerminalPasteInteraction {
             Ok(text) => {
                 let pasted = self
                     .state
-                    .terminal_session_state
-                    .mounted_capabilities
-                    .with_untracked(|mounted| {
-                        let Some(capabilities) = mounted.as_ref() else {
-                            return false;
-                        };
+                    .terminal_sessions_ctx
+                    .try_with_active_capabilities_untracked(|capabilities| {
                         (capabilities.paste)(&text);
-                        true
                     });
                 if !pasted {
                     self.state.toasts.warning("Terminal is not ready for paste");
@@ -159,7 +141,7 @@ impl TerminalPasteInteraction {
             }
             Err(error) => self.report_clipboard_error(error),
         }
-        self.state.focus_terminal();
+        self.state.terminal_sessions_ctx.restore_keyboard_focus();
     }
 
     fn handle_clipboard_read_timeout(&self, generation: u64) {
@@ -167,7 +149,7 @@ impl TerminalPasteInteraction {
             return;
         }
         self.state.toasts.warning("Clipboard read timed out");
-        self.state.focus_terminal();
+        self.state.terminal_sessions_ctx.restore_keyboard_focus();
     }
 
     fn report_clipboard_error(&self, error: ClipboardReadError) {

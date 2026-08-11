@@ -7,6 +7,7 @@ members = [
     "crates/backend/mimux-application",
     "crates/backend/mimux-infra",
     "crates/backend/mimux-server",
+    "crates/frontend/mimux-i18n",
     "crates/frontend/mimux-ui-contracts",
     "crates/frontend/mimux-client",
     "crates/frontend/mimux-transport",
@@ -26,17 +27,18 @@ default-members = [
 
 [workspace.dependencies]
 anyhow = "1"
+axum = "0.8"
 base64 = "0.22"
 cargo_metadata = "0.23"
 clap = { version = "4", features = ["derive"] }
 criterion = "0.8.2"
-cqrsy = { git = "ssh://git@github.com/OWNER/cqrsy.git", tag = "v0.10.0" }
+cqrsy = { git = "ssh://git@github.com/OWNER/cqrsy.git", tag = "v0.10.1" }
 libc = "0.2"
 leptos = { version = "0.8", features = ["csr"] }
 leptos-fetch = "=0.4.10"
 leptos_router = "0.8.15"
 leptos-use = { version = "0.19", default-features = false }
-playwright-rs = "=0.15.0"
+playwright-rs = "=0.15.1"
 reqwest = { version = "0.13", default-features = false, features = [
     "blocking",
     "json",
@@ -55,17 +57,22 @@ sqlx = { version = "0.9.0", default-features = false, features = [
 tempfile = "3"
 thiserror = "2.0.19"
 tokio = "1"
+utoipa = "5"
+utoipa-axum = "0.2.0"
 wait-timeout = "0.2.1"
 web-sys = "0.3"
 mimux-wire = { path = "crates/mimux-wire" }
 mimux-models = { path = "crates/mimux-models" }
+mimux-i18n = { path = "crates/frontend/mimux-i18n" }
 mimux-application = { path = "crates/backend/mimux-application" }
 mimux-infra = { path = "crates/backend/mimux-infra" }
 mimux-server = { path = "crates/backend/mimux-server" }
 mimux-transport = { path = "crates/frontend/mimux-transport" }
 mimux-ui-contracts = { path = "crates/frontend/mimux-ui-contracts" }
 mimux-benchmarks = { path = "benchmarks" }
-xtk_test = { git = "ssh://git@github.com/OWNER/xtk-test.git", tag = "v0.4.0", version = "0.4.0" }
+xtk-test = { git = "ssh://git@github.com/OWNER/xtk-test.git", tag = "v0.7.0", version = "0.7.0", features = [
+    "json",
+] }
 [workspace.lints.clippy]
 all = { level = "warn", priority = -2 }
 pedantic = { level = "warn", priority = -2 }
@@ -83,6 +90,12 @@ branches_sharing_code = "warn"
 collection_is_never_read = "warn"
 must_use_candidate = "allow"
 missing_errors_doc = "allow"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.test.package."*"]
+debug = false
 
 [profile.release]
 strip = true

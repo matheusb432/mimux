@@ -46,6 +46,41 @@ fn index_html_declares_the_installable_pwa_contract() {
 }
 
 #[test]
+fn xterm_bundle_is_source_owned_and_available_offline() {
+    let index = read("index.html");
+    assert!(
+        index.contains("<script src=\"xterm/addon-webgl.js\"></script>"),
+        "index.html must load the vendored xterm WebGL addon"
+    );
+
+    let worker = read("pwa/sw.js");
+    assert!(
+        worker.contains("'/xterm/addon-webgl.js'"),
+        "the xterm WebGL addon must be available offline"
+    );
+
+    let provenance = read("src/views/terminal/assets/xterm/PROVENANCE.txt");
+    for package_version in [
+        "@xterm/xterm       6.0.0",
+        "@xterm/addon-fit   0.11.0",
+        "@xterm/addon-webgl 0.19.0",
+    ] {
+        assert!(
+            provenance.contains(package_version),
+            "xterm provenance must identify {package_version}"
+        );
+    }
+    let bundle = client_dir().join("src/views/terminal/assets/xterm/addon-webgl.js");
+    let metadata = std::fs::metadata(&bundle)
+        .unwrap_or_else(|error| panic!("vendored xterm WebGL addon missing: {error}"));
+    assert!(
+        metadata.len() > 100_000,
+        "vendored xterm WebGL addon is unexpectedly small at {} bytes",
+        metadata.len()
+    );
+}
+
+#[test]
 fn the_launch_shell_uses_the_shared_vector_mark() {
     let index = read("index.html");
     for required in [

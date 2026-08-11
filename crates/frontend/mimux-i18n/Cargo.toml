@@ -1,0 +1,28 @@
+[package]
+name = "mimux-i18n"
+version = "0.1.0"
+edition = "2024"
+description = "Compile-time English and Brazilian Portuguese translations for the Mimux client."
+license = "MIT"
+
+[dependencies]
+leptos = { workspace = true }
+leptos_i18n = { version = "=0.6.2", default-features = false, features = [
+    "csr",
+    "icu_compiled_data",
+    "plurals",
+] }
+mimux-wire = { workspace = true }
+
+[dev-dependencies]
+mimux-models = { workspace = true }
+
+[build-dependencies]
+leptos_i18n_build = { version = "=0.6.2", features = [
+    "csr",
+    "plurals",
+    "pretty_print",
+] }
+
+[lints]
+workspace = true

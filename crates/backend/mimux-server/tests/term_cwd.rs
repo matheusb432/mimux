@@ -53,7 +53,7 @@ async fn plain_shell_pushes_a_cwd_label_frame_after_cd() {
     while tokio::time::Instant::now() < deadline {
         if let Ok(Some(Ok(Message::Text(t)))) =
             tokio::time::timeout(Duration::from_millis(500), ws.next()).await
-            && t.contains(r#""type":"cwd""#)
+            && t.contains(r#""type":"Cwd""#)
             && t.contains("workbench-xyz")
         {
             saw_label = true;

@@ -4,18 +4,20 @@ pub const HEARTBEAT_PERIOD_MS: u64 = 20_000;
 pub const LIVENESS_TIMEOUT_MS: u64 = 45_000;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(tag = "type")]
 pub enum TerminalClientMessage {
     Resize { cols: u16, rows: u16 },
     HeartbeatAck,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(tag = "type")]
 pub enum TerminalServerMessage {
     Mode { attach: bool },
     Cwd { label: String },
     Heartbeat,
+    Rejected { reason: String },
+    Ended,
 }
 
 #[must_use]
@@ -46,7 +48,7 @@ mod tests {
         };
         let json = serde_json::to_string(&message).expect("client message serializes");
 
-        assert_eq!(json, r#"{"type":"resize","cols":120,"rows":40}"#);
+        assert_eq!(json, r#"{"type":"Resize","cols":120,"rows":40}"#);
         assert_eq!(
             serde_json::from_str::<TerminalClientMessage>(&json)
                 .expect("client message deserializes"),
@@ -59,7 +61,7 @@ mod tests {
         let json = serde_json::to_string(&TerminalClientMessage::HeartbeatAck)
             .expect("client message serializes");
 
-        assert_eq!(json, r#"{"type":"heartbeat_ack"}"#);
+        assert_eq!(json, r#"{"type":"HeartbeatAck"}"#);
         assert_eq!(
             serde_json::from_str::<TerminalClientMessage>(&json)
                 .expect("client message deserializes"),
@@ -72,7 +74,7 @@ mod tests {
         let message = TerminalServerMessage::Mode { attach: true };
         let json = encode_terminal_server_message(&message)?;
 
-        assert_eq!(json, r#"{"type":"mode","attach":true}"#);
+        assert_eq!(json, r#"{"type":"Mode","attach":true}"#);
         assert_eq!(decode_terminal_server_message(&json), Some(message));
         Ok(())
     }
@@ -84,7 +86,7 @@ mod tests {
         };
         let json = encode_terminal_server_message(&message)?;
 
-        assert_eq!(json, r#"{"type":"cwd","label":"~/projects"}"#);
+        assert_eq!(json, r#"{"type":"Cwd","label":"~/projects"}"#);
         assert_eq!(decode_terminal_server_message(&json), Some(message));
         Ok(())
     }
@@ -94,7 +96,32 @@ mod tests {
         let message = TerminalServerMessage::Heartbeat;
         let json = encode_terminal_server_message(&message)?;
 
-        assert_eq!(json, r#"{"type":"heartbeat"}"#);
+        assert_eq!(json, r#"{"type":"Heartbeat"}"#);
+        assert_eq!(decode_terminal_server_message(&json), Some(message));
+        Ok(())
+    }
+
+    #[test]
+    fn server_rejection_has_exact_json() -> serde_json::Result<()> {
+        let message = TerminalServerMessage::Rejected {
+            reason: "repo path not found: /missing".to_owned(),
+        };
+        let json = encode_terminal_server_message(&message)?;
+
+        assert_eq!(
+            json,
+            r#"{"type":"Rejected","reason":"repo path not found: /missing"}"#
+        );
+        assert_eq!(decode_terminal_server_message(&json), Some(message));
+        Ok(())
+    }
+
+    #[test]
+    fn server_ended_has_exact_json() -> serde_json::Result<()> {
+        let message = TerminalServerMessage::Ended;
+        let json = encode_terminal_server_message(&message)?;
+
+        assert_eq!(json, r#"{"type":"Ended"}"#);
         assert_eq!(decode_terminal_server_message(&json), Some(message));
         Ok(())
     }
@@ -104,7 +131,7 @@ mod tests {
         assert!(serde_json::from_str::<TerminalClientMessage>(r#"{"type":"bogus"}"#).is_err());
         assert!(
             serde_json::from_str::<TerminalClientMessage>(
-                r#"{"type":"resize","cols":"120","rows":40}"#
+                r#"{"type":"Resize","cols":"120","rows":40}"#
             )
             .is_err()
         );

@@ -3,13 +3,15 @@ use std::rc::Rc;
 use leptos::prelude::*;
 use leptos_fetch::QueryClient;
 use mimux_models::ProfileName;
-use mimux_wire::CreateProfileRequest;
+use mimux_wire::{CreateProfileApiError, CreateProfileRequest};
 
 use super::reconcile_profile_queries_after_mutation;
-use crate::shared::http::{ClientApiError, HttpClient};
+use crate::shared::http::{EndpointApiError, HttpClient};
+
+pub(crate) type CreateProfileRequestError = EndpointApiError<CreateProfileApiError>;
 
 pub(crate) fn use_create_profile(
-    on_result: impl Fn(Result<(), ClientApiError>) + 'static,
+    on_result: impl Fn(Result<(), CreateProfileRequestError>) + 'static,
 ) -> Action<ProfileName, ()> {
     let http_client = expect_context::<HttpClient>();
     let query_client = expect_context::<QueryClient>();
@@ -22,12 +24,7 @@ pub(crate) fn use_create_profile(
         let on_result = Rc::clone(&on_result);
         async move {
             let result = http_client
-                .post_json(
-                    "/profiles",
-                    &CreateProfileRequest {
-                        profile_name: profile_name.as_str().to_owned(),
-                    },
-                )
+                .post_json_with_api_error("/profiles", &CreateProfileRequest { profile_name })
                 .await;
             reconcile_profile_queries_after_mutation(query_client, &result).await;
             on_result(result);

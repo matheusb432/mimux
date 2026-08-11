@@ -20,8 +20,13 @@ path = "src/lib.rs"
 mimux-application = { workspace = true }
 mimux-models = { workspace = true }
 mimux-infra = { workspace = true }
-axum = { version = "0.8", features = ["ws"] }
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "net"] }
+axum = { workspace = true, features = ["ws"] }
+tokio = { workspace = true, features = [
+    "rt-multi-thread",
+    "macros",
+    "sync",
+    "net",
+] }
 tokio-util = "0.7.18"
 rust-embed = { version = "8", features = ["compression"] }
 http_encoding_headers = { version = "0.2", default-features = false }
@@ -32,8 +37,11 @@ serde_json = { workspace = true }
 clap = { workspace = true }
 futures-util = "0.3"
 anyhow = { workspace = true }
+const_format = "0.2.36"
 dotenvy = "0.15.7"
 nix = { version = "0.31.3", features = ["signal"] }
+utoipa = { workspace = true }
+utoipa-axum = { workspace = true }
 
 [dev-dependencies]
 tokio-tungstenite = "0.29"

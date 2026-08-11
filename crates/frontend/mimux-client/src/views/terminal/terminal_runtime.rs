@@ -8,4 +8,6 @@ pub(super) use terminal_clipboard::{
     request_clipboard_read, request_clipboard_write,
 };
 pub(super) use terminal_renderer::{TerminalRendererConfig, TerminalRendererTheme};
-pub(super) use terminal_session_runtime::{await_terminal_font, mount_terminal_session};
+pub(super) use terminal_session_runtime::{
+    TerminalRuntimeRegistration, await_terminal_font, mount_terminal_session,
+};

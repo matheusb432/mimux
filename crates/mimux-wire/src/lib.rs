@@ -1,17 +1,19 @@
-//! Shared HTTP and terminal-control DTOs. Pure serde only - no I/O.
+//! Shared HTTP and terminal-control types, including `OpenAPI` schemas for HTTP types.
 
+pub mod error;
 pub mod files;
 pub mod profiles;
 pub mod projects;
 pub mod terminal;
 
+pub use error::ApiErrorBody;
 pub use files::{
-    FileAccessRootDto, FileEntryDto, FileEntryKindDto, FileErrorDto, FileListingV1Dto,
-    FileListingV2Dto,
+    FileAccessRootDto, FileEntryDto, FileEntryKindDto, FileListingV1Dto, FileListingV2Dto,
 };
+pub use mimux_models::ProjectMoveDirection;
 pub use profiles::{
-    AddProfileProjectsRequest, CreateProfileRequest, MoveProfileProjectRequest, ProfileDto,
-    ProfilesDto, ProjectAppearanceDto, ProjectMoveDirection, SetActiveProfileRequest,
-    SetProfileFileAccessRequest, SetProfileProjectAppearanceRequest,
+    AddProfileProjectsRequest, CreateProfileApiError, CreateProfileRequest, GetProfilesApiError,
+    MoveProfileProjectRequest, ProfileDto, ProfilesDto, ProjectAppearanceDto,
+    SetActiveProfileRequest, SetProfileFileAccessRequest, SetProfileProjectAppearanceRequest,
 };
 pub use projects::ProjectDto;

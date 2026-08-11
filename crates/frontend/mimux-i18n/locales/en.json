@@ -1,0 +1,40 @@
+{
+  "profile_overview": {
+    "title": "Profiles",
+    "profiles_eyebrow": "profiles",
+    "loading": "Loading profiles",
+    "retry": "Retry",
+    "empty": "No profiles yet - add one below.",
+    "project_count_empty": "{{ count }} projects",
+    "project_count_one": "{{ count }} project",
+    "project_count_other": "{{ count }} projects",
+    "active": "Active",
+    "new_profile_eyebrow": "new profile",
+    "new_profile_trigger": "+ New profile",
+    "new_profile_title": "New profile",
+    "new_profile_description": "Add projects to it from the profile list.",
+    "name": "Name",
+    "name_placeholder": "e.g. work",
+    "name_aria_label": "Profile name",
+    "cancel": "Cancel",
+    "add": "Add",
+    "added": "Added \"{{ profile_name }}\"",
+    "blank_name": "Enter a profile name",
+    "duplicate_name": "A profile named \"{{ profile_name }}\" already exists"
+  },
+  "errors": {
+    "get_profiles": {
+      "unexpected": "Profiles could not be loaded. Try again."
+    },
+    "create_profile": {
+      "already_exists": "A profile named \"{{ profile_name }}\" already exists.",
+      "unexpected": "The profile could not be created. Try again."
+    },
+    "client": {
+      "invalid_request": "This action could not be sent.",
+      "timeout": "The request timed out. Try again.",
+      "transport": "Mimux could not reach the server.",
+      "invalid_response": "The server returned an unexpected response."
+    }
+  }
+}

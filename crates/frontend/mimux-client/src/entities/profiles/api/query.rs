@@ -3,18 +3,21 @@ use std::time::Duration;
 use leptos::prelude::*;
 use leptos_fetch::{QueryClient, QueryOptions, QueryScopeLocal};
 use mimux_models::{Profiles, Project};
-use mimux_wire::{ProfilesDto, ProjectDto};
+use mimux_wire::{GetProfilesApiError, ProfilesDto, ProjectDto};
 
-use crate::shared::http::{ClientApiError, HttpClient};
+use crate::shared::http::{ClientApiError, EndpointApiError, HttpClient, RequestError};
 
-fn get_profiles_query() -> QueryScopeLocal<(), Result<Profiles, ClientApiError>> {
+pub(crate) type GetProfilesRequestError = EndpointApiError<GetProfilesApiError>;
+
+fn get_profiles_query() -> QueryScopeLocal<(), Result<Profiles, GetProfilesRequestError>> {
     QueryScopeLocal::new(|| async {
-        let profiles_dto: ProfilesDto =
-            expect_context::<HttpClient>().get_json("/profiles").await?;
+        let profiles_dto: ProfilesDto = expect_context::<HttpClient>()
+            .get_json_with_api_error("/profiles")
+            .await?;
 
         profiles_dto
             .try_into()
-            .map_err(|_| ClientApiError::InvalidResponse)
+            .map_err(|_| ClientApiError::InvalidResponse.into())
     })
     .with_options(profile_query_options())
 }
@@ -33,7 +36,7 @@ fn list_projects_query() -> QueryScopeLocal<(), Result<Vec<Project>, ClientApiEr
     .with_options(profile_query_options())
 }
 
-pub(crate) fn use_get_profiles() -> LocalResource<Result<Profiles, ClientApiError>> {
+pub(crate) fn use_get_profiles() -> LocalResource<Result<Profiles, GetProfilesRequestError>> {
     expect_context::<QueryClient>().local_resource(get_profiles_query(), || ())
 }
 
@@ -47,10 +50,12 @@ pub(crate) fn invalidate_profile_queries() {
     query_client.invalidate_query_scope(list_projects_query());
 }
 
-pub(super) async fn reconcile_profile_queries_after_mutation(
+pub(super) async fn reconcile_profile_queries_after_mutation<Error>(
     query_client: QueryClient,
-    result: &Result<(), ClientApiError>,
-) {
+    result: &Result<(), Error>,
+) where
+    Error: RequestError,
+{
     let requires_reconciliation = match result {
         Ok(()) => true,
         Err(error) => error.requires_reconciliation(),

@@ -1,0 +1,40 @@
+{
+  "profile_overview": {
+    "title": "Perfis",
+    "profiles_eyebrow": "perfis",
+    "loading": "Carregando perfis",
+    "retry": "Tentar novamente",
+    "empty": "Nenhum perfil ainda - adicione um abaixo.",
+    "project_count_empty": "{{ count }} projetos",
+    "project_count_one": "{{ count }} projeto",
+    "project_count_other": "{{ count }} projetos",
+    "active": "Ativo",
+    "new_profile_eyebrow": "novo perfil",
+    "new_profile_trigger": "+ Novo perfil",
+    "new_profile_title": "Novo perfil",
+    "new_profile_description": "Adicione projetos a ele pela lista de perfis.",
+    "name": "Nome",
+    "name_placeholder": "ex.: trabalho",
+    "name_aria_label": "Nome do perfil",
+    "cancel": "Cancelar",
+    "add": "Adicionar",
+    "added": "Perfil \"{{ profile_name }}\" adicionado",
+    "blank_name": "Digite um nome de perfil",
+    "duplicate_name": "Um perfil chamado \"{{ profile_name }}\" já existe"
+  },
+  "errors": {
+    "get_profiles": {
+      "unexpected": "Não foi possível carregar os perfis. Tente novamente."
+    },
+    "create_profile": {
+      "already_exists": "Um perfil chamado \"{{ profile_name }}\" já existe.",
+      "unexpected": "Não foi possível criar o perfil. Tente novamente."
+    },
+    "client": {
+      "invalid_request": "Não foi possível enviar esta ação.",
+      "timeout": "A solicitação expirou. Tente novamente.",
+      "transport": "O Mimux não conseguiu acessar o servidor.",
+      "invalid_response": "O servidor retornou uma resposta inesperada."
+    }
+  }
+}

@@ -17,7 +17,7 @@ use tokio::sync::mpsc::{Receiver, Sender, error::TrySendError};
 
 use self::{
     cancellation::BridgeCancellation,
-    core::{BridgeCore, BridgeInput, BridgeOutput, PeerFrame},
+    core::{BridgeCore, BridgeInput, BridgeOutput, BridgeStopReason, PeerFrame},
 };
 use crate::state::StreamState;
 
@@ -61,8 +61,12 @@ pub(crate) async fn echo_attach(mut socket: WebSocket, state: &StreamState) {
     let session = match PtyProcess::spawn_raw(&spec, &state.cwd) {
         Ok(session) => session,
         Err(error) => {
-            let message = format!("mimux-server: failed to open terminal: {error}\r\n");
-            let _ = socket.send(Message::binary(message.into_bytes())).await;
+            let rejection = TerminalServerMessage::Rejected {
+                reason: format!("terminal open failed: {error}"),
+            };
+            if let Ok(frame) = encode_terminal_server_message(&rejection) {
+                let _ = socket.send(Message::text(frame)).await;
+            }
             let _ = socket.send(Message::Close(None)).await;
             return;
         }
@@ -207,19 +211,25 @@ fn forward_send(
     }
 }
 
+enum DriveOutcome {
+    WaitUntil(u64),
+    Stop(BridgeStopReason),
+    Aborted,
+}
+
 fn drive_outputs(
     core: &mut BridgeCore,
     output_sender: &Sender<Message>,
     cancellation: &BridgeCancellation,
     session: &mut dyn TerminalSession,
     input: &std::sync::mpsc::Sender<Vec<u8>>,
-) -> Option<u64> {
+) -> DriveOutcome {
     loop {
         match core.poll_output() {
-            BridgeOutput::Timeout(deadline) => return Some(deadline),
+            BridgeOutput::Timeout(deadline) => return DriveOutcome::WaitUntil(deadline),
             BridgeOutput::ToPeerBinary(bytes) => {
                 if forward_send(output_sender, cancellation, Message::binary(bytes)) {
-                    return None;
+                    return DriveOutcome::Aborted;
                 }
             }
             BridgeOutput::ToPeerControl(message) => {
@@ -228,23 +238,23 @@ fn drive_outputs(
                     Err(error) => {
                         eprintln!("mimux-server: failed to encode terminal control: {error}");
                         cancellation.cancel();
-                        return None;
+                        return DriveOutcome::Aborted;
                     }
                 };
                 if forward_send(output_sender, cancellation, frame) {
-                    return None;
+                    return DriveOutcome::Aborted;
                 }
             }
             BridgeOutput::ToPty(bytes) => {
                 if input.send(bytes).is_err() {
                     cancellation.cancel();
-                    return None;
+                    return DriveOutcome::Aborted;
                 }
             }
             BridgeOutput::Resize { cols, rows } => session.resize(cols, rows),
             BridgeOutput::Stop(reason) => {
                 eprintln!("mimux-server: bridge stopped: {reason:?}");
-                return None;
+                return DriveOutcome::Stop(reason);
             }
         }
     }
@@ -290,6 +300,7 @@ pub(crate) async fn bridge(
     tracking: cwd::CwdTracking,
 ) {
     let clock_base = tokio::time::Instant::now();
+    let close_grace = Duration::from_millis(limits::CLOSE_GRACE_MS);
     let now_ms = move || u64::try_from(clock_base.elapsed().as_millis()).unwrap_or(u64::MAX);
 
     let Some(io) = session.take_io() else {
@@ -317,18 +328,20 @@ pub(crate) async fn bridge(
 
     let mut core = BridgeCore::new(0);
 
-    'drive: loop {
+    let stop_reason = 'drive: loop {
         let depth = output_sender.max_capacity() - output_sender.capacity();
         core.handle_input(BridgeInput::OutputDepth(now_ms(), depth));
 
-        let Some(deadline) = drive_outputs(
+        let deadline = match drive_outputs(
             &mut core,
             &output_sender,
             &cancellation,
             session.as_mut(),
             &input,
-        ) else {
-            break 'drive;
+        ) {
+            DriveOutcome::WaitUntil(deadline) => deadline,
+            DriveOutcome::Stop(reason) => break 'drive Some(reason),
+            DriveOutcome::Aborted => break 'drive None,
         };
 
         let wake = {
@@ -343,7 +356,7 @@ pub(crate) async fn bridge(
         };
 
         tokio::select! {
-            () = cancellation.cancelled() => break,
+            () = cancellation.cancelled() => break 'drive None,
             _ = cwd_poll.tick(), if tracking == cwd::CwdTracking::Enabled => {
                 poll_cwd(
                     session.as_mut(),
@@ -375,16 +388,23 @@ pub(crate) async fn bridge(
                 }
             }
         }
-    }
+    };
 
-    cancellation.cancel();
+    if stop_reason != Some(BridgeStopReason::PtyReaderExited) {
+        cancellation.cancel();
+    }
+    drop(output_sender);
+    drop(input);
     let _ = tokio::task::spawn_blocking(move || {
         session.shutdown();
         reader_handle.join()
     })
     .await;
-    drop(output_sender);
     let _ = forward_handle.await;
+    if stop_reason == Some(BridgeStopReason::PtyReaderExited) {
+        let _ = tokio::time::timeout(close_grace, socket_receiver.next()).await;
+    }
+    cancellation.cancel();
 }
 
 #[cfg(test)]

@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "\n        SELECT\n            profile.all_files_enabled AS \"all_files_enabled: bool\",\n            profile_project.project_id AS \"project_id?\"\n        FROM profile_state\n        JOIN profile\n          ON profile.profile_id = profile_state.active_profile_id\n        LEFT JOIN profile_project\n          ON profile_project.profile_id = profile.profile_id\n        WHERE profile_state.profile_state_id = 1\n        ORDER BY profile_project.position\n        ",
+  "describe": {
+    "columns": [
+      {
+        "name": "all_files_enabled: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "profile",
+            "name": "all_files_enabled"
+          }
+        }
+      },
+      {
+        "name": "project_id?",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "profile_project",
+            "name": "project_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "9dcd7fbbaf02e2bd7faa5bbabdde49162bf4f40847a769b3dee526d67fa60751"
+}

@@ -31,10 +31,10 @@ pub enum Error {
     Terminal(#[from] TerminalClientError),
 }
 
-pub fn execute(
+pub async fn execute(
     command: OpenTerminal,
     terminal: &dyn TerminalClient,
-    projects: &dyn ProjectClient,
+    projects: &impl ProjectClient,
     file_system: &dyn FileSystem,
 ) -> Result<OpenedTerminal, Error> {
     let OpenTerminal { name, cwd } = command;
@@ -50,7 +50,7 @@ pub fn execute(
     }
 
     let live_sessions = terminal.live_sessions();
-    let projects = projects.list_projects().unwrap_or_default();
+    let projects = projects.list_projects().await.unwrap_or_default();
     let home = file_system.home_dir();
     let target = choose_target(
         &name,
@@ -85,7 +85,7 @@ fn choose_target(
     }
     let cwd = projects
         .iter()
-        .find(|project| project.session_name() == name)
+        .find(|project| project.mux_session_name().as_ref() == name.as_ref())
         .map_or_else(
             || home.map_or_else(|| PathBuf::from("/"), Path::to_path_buf),
             |project| project.path().to_path_buf(),
@@ -101,7 +101,9 @@ mod tests {
         sync::{Arc, Mutex},
     };
 
-    use mimux_models::{Project, SessionName};
+    use mimux_models::{
+        Project, ProjectColor, ProjectId, ProjectMuxSessionName, ProjectName, SessionName,
+    };
 
     use super::{Error, OpenTerminal, TerminalMode};
     use crate::{
@@ -126,7 +128,7 @@ mod tests {
     }
 
     impl ProjectClient for ProjectClientStub {
-        fn list_projects(&self) -> Result<Vec<Project>, ProjectClientError> {
+        async fn list_projects(&self) -> Result<Vec<Project>, ProjectClientError> {
             self.response
                 .lock()
                 .expect("project response lock")
@@ -267,8 +269,16 @@ mod tests {
         SessionName::try_new(raw.to_owned()).expect("test session name is valid")
     }
 
-    fn project(path: &str, session_name: &str) -> Project {
-        Project::try_new(PathBuf::from(path), session_name).expect("test project is valid")
+    fn project(path: &str, id: &str, mux_session_name: &str) -> Project {
+        Project::try_new(
+            ProjectId::try_new(id).expect("valid project ID"),
+            ProjectName::try_new(id).expect("valid project name"),
+            ProjectMuxSessionName::try_new(mux_session_name)
+                .expect("valid project mux session name"),
+            PathBuf::from(path),
+            ProjectColor::default(),
+        )
+        .expect("test project is valid")
     }
 
     fn command(name: &str, cwd: Option<&str>) -> OpenTerminal {
@@ -282,8 +292,8 @@ mod tests {
         ProjectClientStub::returning(Ok(Vec::new()))
     }
 
-    #[test]
-    fn explicit_valid_cwd_opens_login_shell_there() {
+    #[tokio::test]
+    async fn explicit_valid_cwd_opens_login_shell_there() {
         let terminal = TerminalClientStub::new(&["work"]);
         let projects = no_projects();
         let file_system = FileSystemStub::new(Some("/home/user"), &["/requested"]);
@@ -294,6 +304,7 @@ mod tests {
             &projects,
             &file_system,
         )
+        .await
         .expect("valid working directory opens");
 
         assert_eq!(opened.mode, TerminalMode::Shell);
@@ -305,8 +316,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn explicit_missing_cwd_returns_working_directory_not_found() {
+    #[tokio::test]
+    async fn explicit_missing_cwd_returns_working_directory_not_found() {
         let terminal = TerminalClientStub::new(&[]);
         let projects = no_projects();
         let file_system = FileSystemStub::new(Some("/home/user"), &[]);
@@ -316,7 +327,9 @@ mod tests {
             &terminal,
             &projects,
             &file_system,
-        ) else {
+        )
+        .await
+        else {
             panic!("missing working directory is rejected");
         };
 
@@ -333,14 +346,15 @@ mod tests {
         );
     }
 
-    #[test]
-    fn live_session_attaches_without_creating() {
+    #[tokio::test]
+    async fn live_session_attaches_without_creating() {
         let terminal = TerminalClientStub::new(&["work"]);
         let projects = no_projects();
         let file_system = FileSystemStub::new(Some("/home/user"), &[]);
 
         let opened =
             open_terminal::execute(command("work", None), &terminal, &projects, &file_system)
+                .await
                 .expect("live session attaches");
 
         assert_eq!(opened.mode, TerminalMode::Attach);
@@ -350,15 +364,16 @@ mod tests {
         );
     }
 
-    #[test]
-    fn project_match_opens_its_directory() {
+    #[tokio::test]
+    async fn project_match_opens_its_directory() {
         let terminal = TerminalClientStub::new(&[]);
         let projects =
-            ProjectClientStub::returning(Ok(vec![project("/home/user/projects/work", "work")]));
+            ProjectClientStub::returning(Ok(vec![project("/home/user/projects/work", "LOM", "work")]));
         let file_system = FileSystemStub::new(Some("/home/user"), &[]);
 
         let opened =
             open_terminal::execute(command("work", None), &terminal, &projects, &file_system)
+                .await
                 .expect("project terminal opens");
 
         assert_eq!(opened.mode, TerminalMode::Shell);
@@ -370,8 +385,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn project_discovery_failure_falls_through_to_home() {
+    #[tokio::test]
+    async fn project_discovery_failure_falls_through_to_home() {
         let terminal = TerminalClientStub::new(&[]);
         let projects = ProjectClientStub::returning(Err(ProjectClientError::Unavailable {
             message: "loom unavailable".to_owned(),
@@ -380,6 +395,7 @@ mod tests {
 
         let opened =
             open_terminal::execute(command("work", None), &terminal, &projects, &file_system)
+                .await
                 .expect("project failure falls back");
 
         assert_eq!(opened.mode, TerminalMode::Shell);
@@ -391,15 +407,19 @@ mod tests {
         );
     }
 
-    #[test]
-    fn no_project_match_opens_home() {
+    #[tokio::test]
+    async fn no_project_match_opens_home() {
         let terminal = TerminalClientStub::new(&[]);
-        let projects =
-            ProjectClientStub::returning(Ok(vec![project("/home/user/projects/other", "other")]));
+        let projects = ProjectClientStub::returning(Ok(vec![project(
+            "/home/user/projects/other",
+            "OTHR",
+            "other-project",
+        )]));
         let file_system = FileSystemStub::new(Some("/home/user"), &[]);
 
         let opened =
             open_terminal::execute(command("work", None), &terminal, &projects, &file_system)
+                .await
                 .expect("unknown terminal opens at home");
 
         assert_eq!(opened.mode, TerminalMode::Shell);
@@ -411,14 +431,15 @@ mod tests {
         );
     }
 
-    #[test]
-    fn missing_home_opens_root() {
+    #[tokio::test]
+    async fn missing_home_opens_root() {
         let terminal = TerminalClientStub::new(&[]);
         let projects = no_projects();
         let file_system = FileSystemStub::new(None, &[]);
 
         let opened =
             open_terminal::execute(command("work", None), &terminal, &projects, &file_system)
+                .await
                 .expect("missing home falls back to root");
 
         assert_eq!(opened.mode, TerminalMode::Shell);
@@ -430,14 +451,14 @@ mod tests {
         );
     }
 
-    #[test]
-    fn terminal_open_failure_propagates() {
+    #[tokio::test]
+    async fn terminal_open_failure_propagates() {
         let terminal = TerminalClientStub::failing("pty unavailable");
         let projects = no_projects();
         let file_system = FileSystemStub::new(Some("/home/user"), &[]);
 
         let Err(error) =
-            open_terminal::execute(command("work", None), &terminal, &projects, &file_system)
+            open_terminal::execute(command("work", None), &terminal, &projects, &file_system).await
         else {
             panic!("terminal failure propagates");
         };

@@ -2,25 +2,19 @@ use std::rc::Rc;
 
 use leptos::prelude::*;
 use leptos_fetch::QueryClient;
-use mimux_models::{ProfileName, SessionName};
-use mimux_wire::{MoveProfileProjectRequest, ProjectMoveDirection};
+use mimux_models::{ProfileName, ProjectId, ProjectMoveDirection};
+use mimux_wire::MoveProfileProjectRequest;
 
 use super::reconcile_profile_queries_after_mutation;
 use crate::shared::http::{ClientApiError, HttpClient};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum MoveProfileProjectDirection {
-    Up,
-    Down,
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct MoveProfileProject {
     pub profile_name: ProfileName,
-    pub project_session_name: SessionName,
+    pub project_id: ProjectId,
     pub position: u32,
-    pub direction: MoveProfileProjectDirection,
-    pub adjacent_project_session_name: SessionName,
+    pub direction: ProjectMoveDirection,
+    pub adjacent_project_id: ProjectId,
 }
 
 pub(crate) fn use_move_profile_project(
@@ -40,17 +34,11 @@ pub(crate) fn use_move_profile_project(
                 .patch_json(
                     "/profiles/projects",
                     &MoveProfileProjectRequest {
-                        profile_name: input.profile_name.as_str().to_owned(),
-                        project_session_name: input.project_session_name.as_ref().to_owned(),
+                        profile_name: input.profile_name,
+                        project_id: input.project_id,
                         position: input.position,
-                        direction: match input.direction {
-                            MoveProfileProjectDirection::Up => ProjectMoveDirection::Up,
-                            MoveProfileProjectDirection::Down => ProjectMoveDirection::Down,
-                        },
-                        adjacent_project_session_name: input
-                            .adjacent_project_session_name
-                            .as_ref()
-                            .to_owned(),
+                        direction: input.direction,
+                        adjacent_project_id: input.adjacent_project_id,
                     },
                 )
                 .await;

@@ -68,7 +68,11 @@ impl BridgeCore {
             BridgeInput::FromPty(_, bytes) => {
                 self.pending.push_back(BridgeOutput::ToPeerBinary(bytes));
             }
-            BridgeInput::PtyEof(_) => self.stop(BridgeStopReason::PtyReaderExited),
+            BridgeInput::PtyEof(_) => {
+                self.pending
+                    .push_back(BridgeOutput::ToPeerControl(TerminalServerMessage::Ended));
+                self.stop(BridgeStopReason::PtyReaderExited);
+            }
             BridgeInput::Timeout(now) => self.on_tick(now),
             BridgeInput::OutputDepth(_, depth) => {
                 if depth >= WATERMARK_HIGH {
@@ -210,5 +214,22 @@ mod tests {
         let (output, _) = drain(&mut core);
 
         assert!(output.contains(&BridgeOutput::Stop(BridgeStopReason::LivenessTimeout)));
+    }
+
+    #[test]
+    fn terminal_exit_announces_completion_before_stopping() {
+        let mut core = BridgeCore::new(0);
+        let _ = drain(&mut core);
+
+        core.handle_input(BridgeInput::PtyEof(1));
+        let (output, _) = drain(&mut core);
+
+        assert_eq!(
+            output,
+            vec![
+                BridgeOutput::ToPeerControl(TerminalServerMessage::Ended),
+                BridgeOutput::Stop(BridgeStopReason::PtyReaderExited),
+            ]
+        );
     }
 }

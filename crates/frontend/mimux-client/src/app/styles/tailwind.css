@@ -38,6 +38,10 @@
   --spacing-safe-area-right: env(safe-area-inset-right, 0px);
   --spacing-safe-area-bottom: env(safe-area-inset-bottom, 0px);
   --spacing-safe-area-left: env(safe-area-inset-left, 0px);
+  --spacing-visible-safe-area-bottom: max(
+    0px,
+    calc(var(--spacing-safe-area-bottom) - var(--software-keyboard-inset-height, 0px))
+  );
   --spacing-tab-bar: 3.375rem;
   --spacing-touch-target: 2.75rem;
   --shadow-dialog: 0 20px 48px rgb(0 0 0 / 40%);

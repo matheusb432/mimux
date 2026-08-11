@@ -1,7 +1,8 @@
 //! WebSocket upgrade handler for terminal PTY streams.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Duration};
 
+use anyhow::Context as _;
 use axum::{
     extract::{
         Query, State,
@@ -15,45 +16,69 @@ use mimux_application::terminal::open_terminal::{
 use mimux_models::terminal::SessionName;
 use mimux_wire::terminal::{TerminalServerMessage, encode_terminal_server_message};
 
-use crate::{ECHO_TERM, state::AppState, stream};
+use crate::{
+    ECHO_TERM,
+    state::{AppState, StreamState},
+    stream,
+};
 
 mod limits;
 
-async fn close_with_reason(mut socket: WebSocket, reason: &str) {
-    let _ = socket.send(Message::text(reason)).await;
-    let _ = socket.send(Message::Close(None)).await;
+async fn reject(mut socket: WebSocket, reason: &str) -> anyhow::Result<()> {
+    let frame = encode_terminal_server_message(&TerminalServerMessage::Rejected {
+        reason: reason.to_owned(),
+    })
+    .context("failed to encode terminal rejection")?;
+    socket
+        .send(Message::text(frame))
+        .await
+        .context("failed to send terminal rejection")?;
+    socket
+        .send(Message::Close(None))
+        .await
+        .context("failed to close rejected terminal socket")?;
+    match tokio::time::timeout(
+        Duration::from_millis(stream::limits::CLOSE_GRACE_MS),
+        socket.recv(),
+    )
+    .await
+    .context("timed out awaiting rejected terminal peer close")?
+    {
+        Some(Ok(Message::Close(_))) | None => Ok(()),
+        Some(Ok(_)) => anyhow::bail!("received a terminal message while awaiting peer close"),
+        Some(Err(error)) => Err(error).context("failed while awaiting peer close"),
+    }
 }
 
 fn invalid_cwd_reason(path: &str) -> String {
     format!("repo path not found: {path}")
 }
 
-async fn close_terminal_error(mut socket: WebSocket, error: Error) {
+async fn close_terminal_error(socket: WebSocket, error: Error) -> anyhow::Result<()> {
     match &error {
-        Error::WorkingDirectoryNotFound { path } => {
-            close_with_reason(socket, &invalid_cwd_reason(path)).await;
-        }
-        Error::Terminal(_) => {
-            let message = format!("mimux-server: {error}\r\n");
-            let _ = socket.send(Message::binary(message.into_bytes())).await;
-            let _ = socket.send(Message::Close(None)).await;
-        }
+        Error::WorkingDirectoryNotFound { path } => reject(socket, &invalid_cwd_reason(path)).await,
+        Error::Terminal(_) => reject(socket, &format!("terminal open failed: {error}")).await,
+    }
+}
+
+async fn shutdown_opened_terminal(opened: OpenedTerminal) {
+    let session = opened.session;
+    if let Err(error) = tokio::task::spawn_blocking(move || session.shutdown()).await {
+        eprintln!("mimux-server: terminal shutdown task failed: {error}");
     }
 }
 
 async fn retain_after_mode_send<E>(
     result: Result<(), E>,
     opened: OpenedTerminal,
-) -> Option<OpenedTerminal> {
-    if result.is_ok() {
-        return Some(opened);
+) -> Result<OpenedTerminal, E> {
+    match result {
+        Ok(()) => Ok(opened),
+        Err(error) => {
+            shutdown_opened_terminal(opened).await;
+            Err(error)
+        }
     }
-
-    let session = opened.session;
-    if let Err(error) = tokio::task::spawn_blocking(move || session.shutdown()).await {
-        eprintln!("mimux-server: terminal shutdown task failed: {error}");
-    }
-    None
 }
 
 async fn encode_terminal_mode(opened: OpenedTerminal) -> Option<(String, OpenedTerminal)> {
@@ -62,8 +87,108 @@ async fn encode_terminal_mode(opened: OpenedTerminal) -> Option<(String, OpenedT
         Ok(mode) => Some((mode, opened)),
         Err(error) => {
             eprintln!("mimux-server: failed to encode terminal mode: {error}");
-            let _ = retain_after_mode_send::<()>(Err(()), opened).await;
+            shutdown_opened_terminal(opened).await;
             None
+        }
+    }
+}
+
+async fn handle_named_terminal_socket(
+    socket: WebSocket,
+    query: HashMap<String, String>,
+    state: AppState,
+    raw_name: String,
+) -> anyhow::Result<()> {
+    let Ok(name) = SessionName::try_new(raw_name) else {
+        reject(socket, "invalid session name").await?;
+        return Ok(());
+    };
+    let stream = state.stream.clone();
+    if name.as_ref() == ECHO_TERM {
+        if let Some(cwd) = query.get("cwd")
+            && stream::validate_cwd(cwd).is_none()
+        {
+            reject(socket, &invalid_cwd_reason(cwd)).await?;
+            return Ok(());
+        }
+        stream::echo_attach(socket, &stream).await;
+        return Ok(());
+    }
+
+    let terminal = state.terminal.clone();
+    let projects = state.projects.clone();
+    let file_system = state.file_system;
+    let open_name = name.clone();
+    let cwd = query.get("cwd").cloned();
+    let runtime = tokio::runtime::Handle::current();
+    let opened = match tokio::task::spawn_blocking(move || {
+        runtime.block_on(open_terminal::execute(
+            OpenTerminal {
+                name: open_name,
+                cwd,
+            },
+            terminal.as_ref(),
+            &projects,
+            &file_system,
+        ))
+    })
+    .await
+    {
+        Ok(Ok(opened)) => opened,
+        Ok(Err(error)) => {
+            close_terminal_error(socket, error).await?;
+            return Ok(());
+        }
+        Err(error) => {
+            eprintln!("mimux-server: terminal open task failed: {error}");
+            reject(socket, "terminal open failed").await?;
+            return Ok(());
+        }
+    };
+    let mut socket = socket;
+    let Some((mode, opened)) = encode_terminal_mode(opened).await else {
+        return Ok(());
+    };
+    let opened = retain_after_mode_send(socket.send(Message::text(mode)).await, opened)
+        .await
+        .context("failed to send terminal mode")?;
+    let tracking = match opened.mode {
+        TerminalMode::Attach => stream::cwd::CwdTracking::Disabled,
+        TerminalMode::Shell => stream::cwd::CwdTracking::Enabled,
+    };
+    let label = name.as_ref().to_string();
+    stream::bridge(socket, opened.session, label, tracking).await;
+    Ok(())
+}
+
+async fn handle_fallback_terminal_socket(
+    socket: WebSocket,
+    stream: StreamState,
+) -> anyhow::Result<()> {
+    match mimux_infra::pty::PtyProcess::spawn(&stream.spec, &stream.cwd) {
+        Ok(pty) => {
+            stream::bridge(
+                socket,
+                Box::new(pty),
+                stream::PICK_CAPTURE_LABEL.to_string(),
+                stream::cwd::CwdTracking::Disabled,
+            )
+            .await;
+            Ok(())
+        }
+        Err(error) => {
+            eprintln!(
+                "mimux-server: spawn '{}' failed: {error}",
+                stream.spec.program
+            );
+            reject(
+                socket,
+                &format!(
+                    "mimux-server: failed to start '{}': {error}",
+                    stream.spec.program
+                ),
+            )
+            .await
         }
     }
 }
@@ -77,93 +202,14 @@ pub(crate) async fn ws_handler(
     let stream = state.stream.clone();
     if let Some(raw_name) = q.get("term").cloned() {
         return ws.on_upgrade(move |socket| async move {
-            match SessionName::try_new(raw_name) {
-                Ok(name) => {
-                    if name.as_ref() == ECHO_TERM {
-                        if let Some(cwd) = q.get("cwd")
-                            && stream::validate_cwd(cwd).is_none()
-                        {
-                            close_with_reason(socket, &invalid_cwd_reason(cwd)).await;
-                            return;
-                        }
-                        stream::echo_attach(socket, &stream).await;
-                        return;
-                    }
-                    let terminal = state.terminal.clone();
-                    let projects = state.projects.clone();
-                    let file_system = state.file_system;
-                    let open_name = name.clone();
-                    let cwd = q.get("cwd").cloned();
-                    let opened = match tokio::task::spawn_blocking(move || {
-                        open_terminal::execute(
-                            OpenTerminal {
-                                name: open_name,
-                                cwd,
-                            },
-                            terminal.as_ref(),
-                            projects.as_ref(),
-                            &file_system,
-                        )
-                    })
-                    .await
-                    {
-                        Ok(Ok(opened)) => opened,
-                        Ok(Err(error)) => {
-                            close_terminal_error(socket, error).await;
-                            return;
-                        }
-                        Err(error) => {
-                            eprintln!("mimux-server: terminal open task failed: {error}");
-                            close_with_reason(socket, "terminal open failed").await;
-                            return;
-                        }
-                    };
-                    let mut socket = socket;
-                    let Some((mode, opened)) = encode_terminal_mode(opened).await else {
-                        return;
-                    };
-                    let Some(opened) =
-                        retain_after_mode_send(socket.send(Message::text(mode)).await, opened)
-                            .await
-                    else {
-                        return;
-                    };
-                    let tracking = match opened.mode {
-                        TerminalMode::Attach => stream::cwd::CwdTracking::Disabled,
-                        TerminalMode::Shell => stream::cwd::CwdTracking::Enabled,
-                    };
-                    let label = name.as_ref().to_string();
-                    stream::bridge(socket, opened.session, label, tracking).await;
-                }
-                Err(_) => {
-                    close_with_reason(socket, "invalid session name").await;
-                }
+            if let Err(error) = handle_named_terminal_socket(socket, q, state, raw_name).await {
+                eprintln!("mimux-server: terminal websocket failed: {error:#}");
             }
         });
     }
-    // Requests without `term` use the fixed-session or interactive-picker fallback.
     ws.on_upgrade(move |socket| async move {
-        match mimux_infra::pty::PtyProcess::spawn(&stream.spec, &stream.cwd) {
-            Ok(pty) => {
-                stream::bridge(
-                    socket,
-                    Box::new(pty),
-                    stream::PICK_CAPTURE_LABEL.to_string(),
-                    stream::cwd::CwdTracking::Disabled,
-                )
-                .await;
-            }
-            Err(e) => {
-                eprintln!("mimux-server: spawn '{}' failed: {e}", stream.spec.program);
-                close_with_reason(
-                    socket,
-                    &format!(
-                        "mimux-server: failed to start '{}': {e}",
-                        stream.spec.program
-                    ),
-                )
-                .await;
-            }
+        if let Err(error) = handle_fallback_terminal_socket(socket, stream).await {
+            eprintln!("mimux-server: terminal websocket failed: {error:#}");
         }
     })
 }
@@ -218,7 +264,7 @@ mod tests {
 
         let retained = retain_after_mode_send::<()>(Err(()), opened).await;
 
-        assert!(retained.is_none());
+        assert!(retained.is_err());
         let shutdown_thread = shutdown_thread
             .lock()
             .expect("shutdown thread lock")

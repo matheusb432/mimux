@@ -14,6 +14,7 @@ use super::super::{
 use crate::{
     entities::terminal_settings::{ShortcutId, TerminalSettingsContext},
     shared::ui::{Keycap, KeycapVariant},
+    views::terminal::TerminalSessionsContext,
 };
 
 /// Hold-to-repeat timing for editing keys: one press immediately, the first
@@ -38,33 +39,26 @@ fn haptic() {
     }
 }
 
-fn focus_terminal(terminal_session_state: TerminalSessionState) {
-    terminal_session_state
-        .mounted_capabilities
-        .with_untracked(|mounted| {
-            if let Some(capabilities) = mounted.as_ref() {
-                (capabilities.focus)();
-            }
-        });
-}
-
-fn send_bytes(terminal_session_state: TerminalSessionState, bytes: &[u8]) {
+fn send_bytes(
+    terminal_session_state: TerminalSessionState,
+    terminal_sessions_ctx: TerminalSessionsContext,
+    bytes: &[u8],
+) {
     let armed_modifier = terminal_session_state.armed_modifier.get_untracked();
     let (output_bytes, next_modifier) = apply_armed_modifier(armed_modifier, bytes);
     if armed_modifier != next_modifier {
         terminal_session_state.armed_modifier.set(next_modifier);
     }
-    terminal_session_state
-        .mounted_capabilities
-        .with_untracked(|mounted| {
-            if let Some(capabilities) = mounted.as_ref() {
-                (capabilities.send)(&output_bytes);
-                (capabilities.focus)();
-            }
-        });
+    terminal_sessions_ctx
+        .with_active_capabilities_untracked(|capabilities| (capabilities.send)(&output_bytes));
+    terminal_sessions_ctx.restore_keyboard_focus();
 }
 
-fn toggle_modifier(terminal_session_state: TerminalSessionState, modifier: TerminalModifier) {
+fn toggle_modifier(
+    terminal_session_state: TerminalSessionState,
+    terminal_sessions_ctx: TerminalSessionsContext,
+    modifier: TerminalModifier,
+) {
     terminal_session_state.armed_modifier.update(|current| {
         *current = if *current == Some(modifier) {
             None
@@ -73,15 +67,8 @@ fn toggle_modifier(terminal_session_state: TerminalSessionState, modifier: Termi
         };
     });
     haptic();
-    focus_terminal(terminal_session_state);
+    terminal_sessions_ctx.restore_keyboard_focus();
 }
-
-const TERMINAL_KEYBAR_CLASSES: &str = "flex max-h-0 -translate-y-1 items-stretch gap-1 overflow-hidden \
-    px-2 opacity-0 pointer-events-none transition-[transform,opacity] duration-[180ms] ease-out \
-    motion-reduce:transition-none in-[html[data-keyboard=open]]:max-h-[60px] \
-    in-[html[data-keyboard=open]]:translate-y-0 in-[html[data-keyboard=open]]:pt-1 \
-    in-[html[data-keyboard=open]]:pb-1.5 in-[html[data-keyboard=open]]:opacity-100 \
-    in-[html[data-keyboard=open]]:pointer-events-auto";
 
 /// A keybar key that sends on press and auto-repeats while held.
 ///
@@ -91,11 +78,18 @@ const TERMINAL_KEYBAR_CLASSES: &str = "flex max-h-0 -translate-y-1 items-stretch
 #[component]
 fn RepeatKey(label: &'static str, key: TerminalKey) -> impl IntoView {
     let terminal_session_state = expect_context::<TerminalSessionState>();
+    let terminal_sessions_ctx = expect_context::<TerminalSessionsContext>();
 
     // The first repeat fires when the delay elapses (immediate_callback on resume),
     // then one per interval.
     let Pausable { pause, resume, .. } = use_interval_fn_with_options(
-        move || send_bytes(terminal_session_state, &terminal_key_bytes(key)),
+        move || {
+            send_bytes(
+                terminal_session_state,
+                terminal_sessions_ctx,
+                &terminal_key_bytes(key),
+            );
+        },
         KEY_REPEAT_INTERVAL_MS,
         UseIntervalFnOptions::default()
             .immediate(false)
@@ -108,7 +102,11 @@ fn RepeatKey(label: &'static str, key: TerminalKey) -> impl IntoView {
         // Cancelling pointerdown keeps focus on xterm's textarea (no click follows,
         // and none is handled here).
         event.prevent_default();
-        send_bytes(terminal_session_state, &terminal_key_bytes(key));
+        send_bytes(
+            terminal_session_state,
+            terminal_sessions_ctx,
+            &terminal_key_bytes(key),
+        );
         start(());
     });
     let release = Callback::new(move |_: web_sys::PointerEvent| {
@@ -128,31 +126,31 @@ fn RepeatKey(label: &'static str, key: TerminalKey) -> impl IntoView {
     }
 }
 
-fn render_fixed_key(
-    label: &'static str,
-    key: TerminalKey,
-    session_state: TerminalSessionState,
-) -> AnyView {
+#[component]
+fn TerminalFixedKey(label: &'static str, key: TerminalKey) -> impl IntoView {
+    let terminal_session_state = expect_context::<TerminalSessionState>();
+    let terminal_sessions_ctx = expect_context::<TerminalSessionsContext>();
+
     view! {
         <Keycap
             variant=KeycapVariant::Default
             test_id=test_ids::TERMINAL_KEY.value()
             on_click=Callback::new(move |()| {
-                send_bytes(session_state, &terminal_key_bytes(key));
+                send_bytes(terminal_session_state, terminal_sessions_ctx, &terminal_key_bytes(key));
             })
         >
             {label}
         </Keycap>
     }
-    .into_any()
 }
 
-fn render_modifier_key(
-    label: &'static str,
-    modifier: TerminalModifier,
-    session_state: TerminalSessionState,
-) -> AnyView {
-    let active = Signal::derive(move || session_state.armed_modifier.get() == Some(modifier));
+#[component]
+fn TerminalModifierKey(label: &'static str, modifier: TerminalModifier) -> impl IntoView {
+    let terminal_session_state = expect_context::<TerminalSessionState>();
+    let terminal_sessions_ctx = expect_context::<TerminalSessionsContext>();
+    let active =
+        Signal::derive(move || terminal_session_state.armed_modifier.get() == Some(modifier));
+
     view! {
         <Keycap
             variant=Signal::derive(move || {
@@ -160,37 +158,50 @@ fn render_modifier_key(
             })
             aria_pressed=active
             test_id=test_ids::TERMINAL_KEY.value()
-            on_click=Callback::new(move |()| toggle_modifier(session_state, modifier))
+            on_click=Callback::new(move |()| {
+                toggle_modifier(terminal_session_state, terminal_sessions_ctx, modifier);
+            })
         >
             {label}
         </Keycap>
     }
-    .into_any()
 }
 
-fn render_interrupt_key(session_state: TerminalSessionState) -> AnyView {
+#[component]
+fn TerminalInterruptKey() -> impl IntoView {
+    let terminal_session_state = expect_context::<TerminalSessionState>();
+    let terminal_sessions_ctx = expect_context::<TerminalSessionsContext>();
+
     view! {
         <Keycap
             variant=KeycapVariant::Danger
             test_id=test_ids::TERMINAL_KEY.value()
             on_click=Callback::new(move |()| {
-                send_bytes(session_state, &[0x03]);
+                send_bytes(terminal_session_state, terminal_sessions_ctx, &[0x03]);
                 haptic();
             })
         >
             "^C"
         </Keycap>
     }
-    .into_any()
 }
 
-fn render_shortcut(shortcut_id: ShortcutId, session_state: TerminalSessionState) -> AnyView {
+fn render_shortcut(shortcut_id: ShortcutId) -> AnyView {
     match shortcut_id {
-        ShortcutId::Esc => render_fixed_key("Esc", TerminalKey::Esc, session_state),
-        ShortcutId::Tab => render_fixed_key("Tab", TerminalKey::Tab, session_state),
-        ShortcutId::Ctrl => render_modifier_key("Ctrl", TerminalModifier::Ctrl, session_state),
-        ShortcutId::Alt => render_modifier_key("Alt", TerminalModifier::Alt, session_state),
-        ShortcutId::Interrupt => render_interrupt_key(session_state),
+        ShortcutId::Esc => {
+            view! { <TerminalFixedKey label="Esc" key=TerminalKey::Esc /> }.into_any()
+        }
+        ShortcutId::Tab => {
+            view! { <TerminalFixedKey label="Tab" key=TerminalKey::Tab /> }.into_any()
+        }
+        ShortcutId::Ctrl => {
+            view! { <TerminalModifierKey label="Ctrl" modifier=TerminalModifier::Ctrl /> }
+                .into_any()
+        }
+        ShortcutId::Alt => {
+            view! { <TerminalModifierKey label="Alt" modifier=TerminalModifier::Alt /> }.into_any()
+        }
+        ShortcutId::Interrupt => view! { <TerminalInterruptKey /> }.into_any(),
         ShortcutId::Backspace => {
             view! { <RepeatKey label="\u{232b}" key=TerminalKey::Backspace /> }.into_any()
         }
@@ -204,20 +215,23 @@ fn render_shortcut(shortcut_id: ShortcutId, session_state: TerminalSessionState)
         ShortcutId::Right => {
             view! { <RepeatKey label="\u{2192}" key=TerminalKey::Right /> }.into_any()
         }
-        ShortcutId::Home => render_fixed_key("Home", TerminalKey::Home, session_state),
-        ShortcutId::End => render_fixed_key("End", TerminalKey::End, session_state),
+        ShortcutId::Home => {
+            view! { <TerminalFixedKey label="Home" key=TerminalKey::Home /> }.into_any()
+        }
+        ShortcutId::End => {
+            view! { <TerminalFixedKey label="End" key=TerminalKey::End /> }.into_any()
+        }
     }
 }
 
 #[component]
 pub fn TerminalKeybar() -> impl IntoView {
-    let terminal_session_state = expect_context::<TerminalSessionState>();
     let terminal_settings = expect_context::<TerminalSettingsContext>();
 
     view! {
-        // Prevent mousedown from blurring xterm's textarea. Cancelling pointerdown also suppresses click on WebKit.
+        // Prevent mousedown from blurring xterm's textarea before the key action runs.
         <nav
-            class=TERMINAL_KEYBAR_CLASSES
+            class="flex items-stretch gap-1 overflow-hidden px-2 pb-1.5 pt-1"
             data-testid=test_ids::TERMINAL_KEYBAR.value()
             on:mousedown=|event| event.prevent_default()
         >
@@ -228,7 +242,7 @@ pub fn TerminalKeybar() -> impl IntoView {
                         .get()
                         .shortcuts()
                         .enabled()
-                        .map(|slot| render_shortcut(slot.id(), terminal_session_state))
+                        .map(|slot| render_shortcut(slot.id()))
                         .collect_view()
                 }}
             </div>

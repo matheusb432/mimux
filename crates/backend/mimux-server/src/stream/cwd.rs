@@ -117,7 +117,7 @@ mod tests {
         let label = TabLabel::for_cwd(Path::new("/home/u/app"), Some(Path::new("/home/u")));
         assert!(matches!(
             cwd_frame(&label).as_deref(),
-            Ok(r#"{"type":"cwd","label":"app"}"#)
+            Ok(r#"{"type":"Cwd","label":"app"}"#)
         ));
     }
 }

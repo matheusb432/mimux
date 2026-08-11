@@ -14,7 +14,7 @@ use crate::{
             ApplicationSettingsView, ProfileDetailView, ProfileOverview, ProfileSettingsView,
             TerminalSettingsView,
         },
-        terminal::{TerminalPickerView, TerminalView},
+        terminal::TerminalPickerView,
     },
 };
 
@@ -81,7 +81,7 @@ pub(super) fn AppRoutes() -> impl IntoView {
                     </ParentRoute>
                 </ParentRoute>
             </ParentRoute>
-            <Route path=StaticSegment(AppRoute::TerminalSession) view=TerminalView />
+            <Route path=StaticSegment(AppRoute::TerminalSession) view=|| () />
         </Routes>
     }
 }

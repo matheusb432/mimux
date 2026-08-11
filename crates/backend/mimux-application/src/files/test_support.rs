@@ -9,7 +9,7 @@ use std::{
     },
 };
 
-use mimux_models::Project;
+use mimux_models::{Project, ProjectColor, ProjectId, ProjectMuxSessionName, ProjectName};
 use sqlx::{
     SqlitePool,
     sqlite::{SqliteConnectOptions, SqlitePoolOptions},
@@ -47,10 +47,10 @@ impl TestDatabase {
             "CREATE TABLE profile_project (
                 profile_project_id INTEGER PRIMARY KEY,
                 profile_id INTEGER NOT NULL REFERENCES profile (profile_id) ON DELETE CASCADE,
-                project_session_name TEXT NOT NULL,
+                project_id TEXT NOT NULL,
                 position INTEGER NOT NULL CHECK (position >= 0),
                 UNIQUE (profile_id, position),
-                UNIQUE (profile_id, project_session_name)
+                UNIQUE (profile_id, project_id)
             ) STRICT",
             "CREATE TABLE profile_state (
                 profile_state_id INTEGER PRIMARY KEY CHECK (profile_state_id = 1),
@@ -86,12 +86,13 @@ impl TestDatabase {
             .await
             .expect("resolve test profile");
         for (position, project) in projects.iter().enumerate() {
+            let project_id = ProjectId::try_new(*project).expect("valid test project ID");
             sqlx::query(
-                "INSERT INTO profile_project (profile_id, project_session_name, position)
+                "INSERT INTO profile_project (profile_id, project_id, position)
                  VALUES (?1, ?2, ?3)",
             )
             .bind(profile_id)
-            .bind(project)
+            .bind(project_id.to_string())
             .bind(i64::try_from(position).expect("test project position fits i64"))
             .execute(&self.pool)
             .await
@@ -146,7 +147,7 @@ impl ProjectClientStub {
 }
 
 impl ProjectClient for ProjectClientStub {
-    fn list_projects(&self) -> Result<Vec<Project>, ProjectClientError> {
+    async fn list_projects(&self) -> Result<Vec<Project>, ProjectClientError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.projects
             .clone()
@@ -306,8 +307,16 @@ impl OpenedPath for TempOpenedPath {
     }
 }
 
-pub(super) fn project(path: impl Into<PathBuf>, session_name: &str) -> Project {
-    Project::try_new(path.into(), session_name).expect("valid test project")
+pub(super) fn project(path: impl Into<PathBuf>, id: &str) -> Project {
+    Project::try_new(
+        ProjectId::try_new(id).expect("valid test project ID"),
+        ProjectName::try_new(id.to_ascii_lowercase()).expect("valid test project name"),
+        ProjectMuxSessionName::try_new(id.to_ascii_lowercase())
+            .expect("valid test project mux session name"),
+        path.into(),
+        ProjectColor::default(),
+    )
+    .expect("valid test project")
 }
 
 fn file_system_error(error: &io::Error) -> FileSystemError {

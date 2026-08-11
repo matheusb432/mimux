@@ -1,6 +1,6 @@
 use std::fmt::{self, Display, Formatter};
 
-use mimux_models::{ProfileName, SessionName};
+use mimux_models::{ProfileName, ProjectId};
 use percent_encoding::utf8_percent_encode;
 
 use crate::shared::url::URI_COMPONENT;
@@ -14,14 +14,14 @@ pub(super) enum ProfileApiPath<'a> {
     },
     ProfileProject {
         profile_name: &'a ProfileName,
-        project_session_name: &'a SessionName,
+        project_id: &'a ProjectId,
     },
     ProfileFileAccess {
         profile_name: &'a ProfileName,
     },
     ProfileProjectAppearance {
         profile_name: &'a ProfileName,
-        project_session_name: &'a SessionName,
+        project_id: &'a ProjectId,
     },
 }
 
@@ -38,13 +38,13 @@ impl Display for ProfileApiPath<'_> {
             }
             Self::ProfileProject {
                 profile_name,
-                project_session_name,
+                project_id,
             } => {
                 write!(
                     f,
                     "/profiles/{}/projects/{}",
                     encode(profile_name.as_str()),
-                    encode(project_session_name.as_ref()),
+                    encode(project_id.as_ref()),
                 )
             }
             Self::ProfileFileAccess { profile_name } => {
@@ -52,13 +52,13 @@ impl Display for ProfileApiPath<'_> {
             }
             Self::ProfileProjectAppearance {
                 profile_name,
-                project_session_name,
+                project_id,
             } => {
                 write!(
                     f,
                     "/profiles/{}/projects/{}/appearance",
                     encode(profile_name.as_str()),
-                    encode(project_session_name.as_ref()),
+                    encode(project_id.as_ref()),
                 )
             }
         }
@@ -72,7 +72,7 @@ mod tests {
     #[test]
     fn profile_api_paths_encode_each_dynamic_segment() {
         let profile_name = ProfileName::try_new("work / focus").unwrap();
-        let project_session_name = SessionName::try_new("project #1".to_owned()).unwrap();
+        let project_id = ProjectId::try_new("LOM").unwrap();
 
         assert_eq!(
             ProfileApiPath::Profile {
@@ -91,10 +91,10 @@ mod tests {
         assert_eq!(
             ProfileApiPath::ProfileProject {
                 profile_name: &profile_name,
-                project_session_name: &project_session_name,
+                project_id: &project_id,
             }
             .to_string(),
-            "/profiles/work%20%2F%20focus/projects/project__1"
+            "/profiles/work%20%2F%20focus/projects/ARC"
         );
         assert_eq!(
             ProfileApiPath::ProfileFileAccess {
@@ -106,10 +106,10 @@ mod tests {
         assert_eq!(
             ProfileApiPath::ProfileProjectAppearance {
                 profile_name: &profile_name,
-                project_session_name: &project_session_name,
+                project_id: &project_id,
             }
             .to_string(),
-            "/profiles/work%20%2F%20focus/projects/project__1/appearance"
+            "/profiles/work%20%2F%20focus/projects/ARC/appearance"
         );
     }
 }

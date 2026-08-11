@@ -3,7 +3,6 @@
 /// A mouse button in an SGR report. Codes 64 and 65 represent wheel movement.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MouseButton {
-    Left,
     WheelUp,
     WheelDown,
 }
@@ -11,14 +10,13 @@ pub enum MouseButton {
 impl MouseButton {
     fn code(self) -> u16 {
         match self {
-            Self::Left => 0,
             Self::WheelUp => 64,
             Self::WheelDown => 65,
         }
     }
 }
 
-/// The terminal host's pixel rect, used to map a touch point to a cell.
+/// The terminal host's pixel rect, used to map a viewport point to a cell.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CellRect {
     pub left: f64,
@@ -36,7 +34,7 @@ pub fn sgr_mouse(button: MouseButton, col: u16, row: u16, press: bool) -> Vec<u8
 /// Maps a viewport point to a 1-based terminal cell, clamped to the grid.
 ///
 /// Degenerate rectangles and grids return `(1, 1)`.
-pub fn touch_to_cell(x: f64, y: f64, rect: CellRect, cols: u16, rows: u16) -> (u16, u16) {
+pub fn point_to_cell(x: f64, y: f64, rect: CellRect, cols: u16, rows: u16) -> (u16, u16) {
     if cols == 0 || rows == 0 || rect.width <= 0.0 || rect.height <= 0.0 {
         return (1, 1);
     }
@@ -57,24 +55,6 @@ fn axis_to_cell(pos: f64, origin: f64, cell_px: f64, max: u16) -> u16 {
     )]
     let cell = clamped as u16;
     cell
-}
-
-/// A completed touch interaction on the terminal host.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Gesture {
-    Tap { x: f64, y: f64 },
-    Scroll { dy: f64 },
-    None,
-}
-
-/// Classifies a completed touch as a tap, two-finger scroll, or ignored gesture.
-pub fn classify(fingers: usize, start: (f64, f64), end: (f64, f64), tap_px: f64) -> Gesture {
-    let (dx, dy) = (end.0 - start.0, end.1 - start.1);
-    match fingers {
-        2 => Gesture::Scroll { dy },
-        1 if dx.hypot(dy) <= tap_px => Gesture::Tap { x: end.0, y: end.1 },
-        _ => Gesture::None,
-    }
 }
 
 /// Converts a roller offset to `-1.0..=1.0`, with a center dead zone.
@@ -168,14 +148,25 @@ pub enum WheelAction {
     Idle,
 }
 
-/// Selects SGR reporting or local scrollback from the current mouse mode.
-pub fn wheel_action(tracking: MouseTracking, ticks: WheelTicks) -> WheelAction {
-    if ticks.is_idle() {
-        WheelAction::Idle
-    } else if tracking.reports_enabled() {
-        WheelAction::Report(ticks)
-    } else {
-        WheelAction::Scrollback(ticks.scrollback_lines())
+/// Wheel-routing decision retained for one continuous pointer gesture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WheelGesture {
+    tracking: MouseTracking,
+}
+
+impl WheelGesture {
+    pub fn begin(tracking: MouseTracking) -> Self {
+        Self { tracking }
+    }
+
+    pub fn action(self, ticks: WheelTicks) -> WheelAction {
+        if ticks.is_idle() {
+            WheelAction::Idle
+        } else if self.tracking.reports_enabled() {
+            WheelAction::Report(ticks)
+        } else {
+            WheelAction::Scrollback(ticks.scrollback_lines())
+        }
     }
 }
 
@@ -195,18 +186,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sgr_left_click_press_and_release() {
-        assert_eq!(
-            sgr_mouse(MouseButton::Left, 3, 7, true),
-            b"\x1b[<0;3;7M".to_vec()
-        );
-        assert_eq!(
-            sgr_mouse(MouseButton::Left, 3, 7, false),
-            b"\x1b[<0;3;7m".to_vec()
-        );
-    }
-
-    #[test]
     fn sgr_wheel_up_and_down_buttons() {
         assert_eq!(
             sgr_mouse(MouseButton::WheelUp, 1, 1, true),
@@ -219,39 +198,39 @@ mod tests {
     }
 
     #[test]
-    fn touch_maps_to_one_based_cell() {
+    fn point_maps_to_one_based_cell() {
         let rect = CellRect {
             left: 0.0,
             top: 0.0,
             width: 100.0,
             height: 40.0,
         };
-        assert_eq!(touch_to_cell(25.0, 15.0, rect, 10, 4), (3, 2));
-        assert_eq!(touch_to_cell(0.0, 0.0, rect, 10, 4), (1, 1));
+        assert_eq!(point_to_cell(25.0, 15.0, rect, 10, 4), (3, 2));
+        assert_eq!(point_to_cell(0.0, 0.0, rect, 10, 4), (1, 1));
     }
 
     #[test]
-    fn touch_clamps_out_of_bounds_and_offset_rect() {
+    fn point_clamps_out_of_bounds_and_offset_rect() {
         let rect = CellRect {
             left: 50.0,
             top: 20.0,
             width: 100.0,
             height: 40.0,
         };
-        assert_eq!(touch_to_cell(9_999.0, 9_999.0, rect, 10, 4), (10, 4));
-        assert_eq!(touch_to_cell(-9_999.0, -9_999.0, rect, 10, 4), (1, 1));
-        assert_eq!(touch_to_cell(60.0, 25.0, rect, 10, 4), (2, 1));
+        assert_eq!(point_to_cell(9_999.0, 9_999.0, rect, 10, 4), (10, 4));
+        assert_eq!(point_to_cell(-9_999.0, -9_999.0, rect, 10, 4), (1, 1));
+        assert_eq!(point_to_cell(60.0, 25.0, rect, 10, 4), (2, 1));
     }
 
     #[test]
-    fn touch_to_cell_is_safe_for_degenerate_grid() {
+    fn point_to_cell_is_safe_for_degenerate_grid() {
         let rect = CellRect {
             left: 0.0,
             top: 0.0,
             width: 0.0,
             height: 0.0,
         };
-        assert_eq!(touch_to_cell(5.0, 5.0, rect, 0, 0), (1, 1));
+        assert_eq!(point_to_cell(5.0, 5.0, rect, 0, 0), (1, 1));
     }
 
     #[test]
@@ -270,18 +249,31 @@ mod tests {
     }
 
     #[test]
-    fn wheel_action_idle_reports_or_scrolls() {
+    fn wheel_gesture_idles_reports_or_scrolls() {
         assert_eq!(
-            wheel_action(MouseTracking::Active, WheelTicks(0)),
+            WheelGesture::begin(MouseTracking::Active).action(WheelTicks(0)),
             WheelAction::Idle
         );
         assert_eq!(
-            wheel_action(MouseTracking::Active, WheelTicks(3)),
+            WheelGesture::begin(MouseTracking::Active).action(WheelTicks(3)),
             WheelAction::Report(WheelTicks(3))
         );
         assert_eq!(
-            wheel_action(MouseTracking::Inactive, WheelTicks(-2)),
+            WheelGesture::begin(MouseTracking::Inactive).action(WheelTicks(-2)),
             WheelAction::Scrollback(-2 * LINES_PER_WHEEL_TICK)
+        );
+    }
+
+    #[test]
+    fn wheel_gesture_keeps_the_mouse_mode_from_its_start() {
+        let live_tracking = std::cell::Cell::new(MouseTracking::Active);
+        let gesture = WheelGesture::begin(live_tracking.get());
+
+        live_tracking.set(MouseTracking::Inactive);
+
+        assert_eq!(
+            gesture.action(WheelTicks(-2)),
+            WheelAction::Report(WheelTicks(-2))
         );
     }
 
@@ -301,29 +293,8 @@ mod tests {
 }
 
 #[cfg(test)]
-mod gesture_tests {
+mod roller_tests {
     use super::*;
-
-    #[test]
-    fn one_finger_small_move_is_tap() {
-        assert_eq!(
-            classify(1, (10.0, 10.0), (13.0, 12.0), 8.0),
-            Gesture::Tap { x: 13.0, y: 12.0 }
-        );
-    }
-
-    #[test]
-    fn one_finger_large_move_is_none() {
-        assert_eq!(classify(1, (10.0, 10.0), (60.0, 80.0), 8.0), Gesture::None);
-    }
-
-    #[test]
-    fn two_fingers_is_scroll_with_dy() {
-        assert_eq!(
-            classify(2, (10.0, 100.0), (12.0, 40.0), 8.0),
-            Gesture::Scroll { dy: -60.0 }
-        );
-    }
 
     #[test]
     fn roller_velocity_deadzone_sign_and_clamp() {

@@ -1,43 +1,29 @@
 use anyhow::Context;
-use mimux_models::{SessionName, SessionNameError};
-use mimux_wire::AddProfileProjectsRequest;
+use mimux_models::{ProfileName, ProjectId};
 use thiserror::Error;
 
 use crate::ports::AppDbStore;
 
 #[derive(Debug)]
 pub struct AddProfileProjects {
-    pub profile_name: String,
-    pub request: AddProfileProjectsRequest,
+    pub profile_name: ProfileName,
+    pub project_ids: Vec<ProjectId>,
 }
 
 #[derive(Debug, Error)]
-pub enum Error {
+pub enum AddProfileProjectsError {
     #[error("no profile named \"{0}\"")]
-    ProfileNotFound(String),
-    #[error("invalid terminal session name: {value}")]
-    InvalidProject {
-        value: String,
-        #[source]
-        source: SessionNameError,
-    },
+    ProfileNotFound(ProfileName),
     #[error(transparent)]
     Unexpected(#[from] anyhow::Error),
 }
 
 /// Appends the given projects to the named profile, skipping ones it already has.
 #[cqrsy::command]
-pub async fn execute(command: AddProfileProjects, database: &impl AppDbStore) -> Result<(), Error> {
-    let project_session_names = command
-        .request
-        .project_session_names
-        .into_iter()
-        .map(|value| {
-            SessionName::try_new(value.clone())
-                .map(|project_session_name| project_session_name.as_ref().to_string())
-                .map_err(|source| Error::InvalidProject { value, source })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+pub async fn execute(
+    command: AddProfileProjects,
+    database: &impl AppDbStore,
+) -> Result<(), AddProfileProjectsError> {
     let mut transaction = database
         .begin_write()
         .await
@@ -48,24 +34,24 @@ pub async fn execute(command: AddProfileProjects, database: &impl AppDbStore) ->
         FROM profile
         WHERE name = ?1
         "#,
-        command.profile_name,
+        command.profile_name.as_str(),
     )
     .fetch_optional(&mut *transaction)
     .await
     .context("resolving profile for project append")?
-    .ok_or_else(|| Error::ProfileNotFound(command.profile_name.clone()))?;
+    .ok_or_else(|| AddProfileProjectsError::ProfileNotFound(command.profile_name.clone()))?;
 
-    for project_session_name in &project_session_names {
+    for project_id in &command.project_ids {
         sqlx::query!(
             r#"
-            INSERT INTO profile_project (profile_id, project_session_name, position)
+            INSERT INTO profile_project (profile_id, project_id, position)
             SELECT ?1, ?2, COALESCE(MAX(position), -1) + 1
             FROM profile_project
             WHERE profile_id = ?1
-            ON CONFLICT (profile_id, project_session_name) DO NOTHING
+            ON CONFLICT (profile_id, project_id) DO NOTHING
             "#,
             profile_id,
-            project_session_name,
+            project_id.as_ref(),
         )
         .execute(&mut *transaction)
         .await

@@ -9,6 +9,26 @@ use std::{
 
 mod support;
 
+fn profile_name(value: &str) -> mimux_models::ProfileName {
+    mimux_models::ProfileName::try_new(value).unwrap()
+}
+
+fn project_id(value: &str) -> mimux_models::ProjectId {
+    mimux_models::ProjectId::try_new(value).unwrap()
+}
+
+fn project_icon(value: &str) -> mimux_models::ProjectIcon {
+    mimux_models::ProjectIcon::try_new(value).unwrap()
+}
+
+fn project_color(value: &str) -> mimux_models::ProjectColor {
+    mimux_models::ProjectColor::try_new(value).unwrap()
+}
+
+fn response_project_ids(profile: &mimux_wire::ProfileDto) -> Vec<&str> {
+    profile.project_ids.iter().map(AsRef::as_ref).collect()
+}
+
 fn spawn_server(port: u16, data_root: &Path, state_root: &Path) -> Child {
     Command::new(env!("CARGO_BIN_EXE_mimux-server"))
         .args(["--port", &port.to_string(), "--interface", "127.0.0.1"])
@@ -39,7 +59,7 @@ fn create_profile(
     client
         .post(url(port, "/profiles"))
         .json(&mimux_wire::CreateProfileRequest {
-            profile_name: profile_name.to_string(),
+            profile_name: self::profile_name(profile_name),
         })
         .send()
         .unwrap()
@@ -49,7 +69,7 @@ fn set_active(client: &reqwest::blocking::Client, port: u16, profile_name: &str)
     let response = client
         .post(url(port, "/profiles/active"))
         .json(&mimux_wire::SetActiveProfileRequest {
-            profile_name: profile_name.to_string(),
+            profile_name: self::profile_name(profile_name),
         })
         .send()
         .unwrap();
@@ -60,15 +80,12 @@ fn add_projects(
     client: &reqwest::blocking::Client,
     port: u16,
     profile_name: &str,
-    project_session_names: &[&str],
+    project_ids: &[&str],
 ) -> reqwest::blocking::Response {
     client
         .post(url(port, &format!("/profiles/{profile_name}/projects")))
         .json(&mimux_wire::AddProfileProjectsRequest {
-            project_session_names: project_session_names
-                .iter()
-                .map(|project_session_name| (*project_session_name).to_string())
-                .collect(),
+            project_ids: project_ids.iter().map(|value| project_id(value)).collect(),
         })
         .send()
         .unwrap()
@@ -91,18 +108,18 @@ fn set_project_appearance(
     client: &reqwest::blocking::Client,
     port: u16,
     profile_name: &str,
-    project_session_name: &str,
+    project_id: &str,
     icon: &str,
-    color: &str,
+    color_override: Option<&str>,
 ) -> reqwest::blocking::Response {
     client
         .patch(url(
             port,
-            &format!("/profiles/{profile_name}/projects/{project_session_name}/appearance"),
+            &format!("/profiles/{profile_name}/projects/{project_id}/appearance"),
         ))
         .json(&mimux_wire::SetProfileProjectAppearanceRequest {
-            icon: icon.to_string(),
-            color: color.to_string(),
+            icon: project_icon(icon),
+            color_override: color_override.map(project_color),
         })
         .send()
         .unwrap()
@@ -112,10 +129,10 @@ fn seed_projects(
     client: &reqwest::blocking::Client,
     port: u16,
     profile_name: &str,
-    project_session_names: &[&str],
+    project_ids: &[&str],
 ) {
     assert_eq!(
-        add_projects(client, port, profile_name, project_session_names).status(),
+        add_projects(client, port, profile_name, project_ids).status(),
         reqwest::StatusCode::NO_CONTENT
     );
 }
@@ -148,21 +165,39 @@ fn get_returns_200_with_an_empty_ordered_config_and_creates_the_application_data
 }
 
 #[test]
-fn post_profile_returns_400_for_blank_409_for_duplicate_and_204_for_trimmed_create() {
+fn post_profile_validates_during_deserialization_and_creates_typed_names() {
     let data_root = tempfile::tempdir().unwrap();
     let state_root = tempfile::tempdir().unwrap();
     let (server, client) = start_server(data_root.path(), state_root.path());
     let port = server.port();
 
-    let blank = create_profile(&client, port, "   ");
-    assert_eq!(blank.status(), reqwest::StatusCode::BAD_REQUEST);
+    let blank = client
+        .post(url(port, "/profiles"))
+        .header("content-type", "application/json")
+        .body(r#"{"profile_name":"   "}"#)
+        .send()
+        .unwrap();
+    assert_eq!(blank.status(), reqwest::StatusCode::UNPROCESSABLE_ENTITY);
 
     let created = create_profile(&client, port, "  work  ");
     assert_eq!(created.status(), reqwest::StatusCode::NO_CONTENT);
-    assert_eq!(get_profiles(&client, port).profiles[0].profile_name, "work");
+    assert_eq!(
+        get_profiles(&client, port).profiles[0]
+            .profile_name
+            .as_str(),
+        "work"
+    );
 
     let duplicate = create_profile(&client, port, "work");
     assert_eq!(duplicate.status(), reqwest::StatusCode::CONFLICT);
+    assert_eq!(
+        duplicate
+            .json::<mimux_wire::CreateProfileApiError>()
+            .unwrap(),
+        mimux_wire::CreateProfileApiError::AlreadyExists {
+            profile_name: mimux_models::ProfileName::try_new("work").unwrap(),
+        },
+    );
     assert_eq!(get_profiles(&client, port).profiles.len(), 1);
 }
 
@@ -190,7 +225,7 @@ fn reserved_profile_names_can_be_deleted_through_their_static_routes() {
             get_profiles(&client, port)
                 .profiles
                 .iter()
-                .all(|profile| profile.profile_name != profile_name)
+                .all(|profile| profile.profile_name.as_str() != profile_name)
         );
     }
 }
@@ -209,7 +244,7 @@ fn unknown_profiles_and_projects_return_404_without_mutating_rows() {
     let unknown_active = client
         .post(url(port, "/profiles/active"))
         .json(&mimux_wire::SetActiveProfileRequest {
-            profile_name: "ghost".into(),
+            profile_name: profile_name("ghost"),
         })
         .send()
         .unwrap();
@@ -219,7 +254,7 @@ fn unknown_profiles_and_projects_return_404_without_mutating_rows() {
     assert_eq!(unknown_profile.status(), reqwest::StatusCode::NOT_FOUND);
 
     let unknown_tab = client
-        .delete(url(port, "/profiles/work/projects/ghost"))
+        .delete(url(port, "/profiles/work/projects/GHO"))
         .send()
         .unwrap();
     assert_eq!(unknown_tab.status(), reqwest::StatusCode::NOT_FOUND);
@@ -227,11 +262,11 @@ fn unknown_profiles_and_projects_return_404_without_mutating_rows() {
     let unknown_move_target = client
         .patch(url(port, "/profiles/projects"))
         .json(&mimux_wire::MoveProfileProjectRequest {
-            profile_name: "work".into(),
-            project_session_name: "ghost".into(),
+            profile_name: profile_name("work"),
+            project_id: project_id("GHO"),
             position: 0,
             direction: mimux_wire::ProjectMoveDirection::Down,
-            adjacent_project_session_name: "other".into(),
+            adjacent_project_id: project_id("OTHR"),
         })
         .send()
         .unwrap();
@@ -250,16 +285,16 @@ fn patch_move_returns_409_for_stale_and_boundary_requests_and_204_for_exact_retr
         reqwest::StatusCode::NO_CONTENT
     );
     set_active(&client, port, "work");
-    seed_projects(&client, port, "work", &["proj-a", "proj-b"]);
+    seed_projects(&client, port, "work", &["PRA", "PRB"]);
 
     let stale = client
         .patch(url(port, "/profiles/projects"))
         .json(&mimux_wire::MoveProfileProjectRequest {
-            profile_name: "work".into(),
-            project_session_name: "proj-b".into(),
+            profile_name: profile_name("work"),
+            project_id: project_id("PRB"),
             position: 8,
             direction: mimux_wire::ProjectMoveDirection::Up,
-            adjacent_project_session_name: "proj-a".into(),
+            adjacent_project_id: project_id("PRA"),
         })
         .send()
         .unwrap();
@@ -268,22 +303,22 @@ fn patch_move_returns_409_for_stale_and_boundary_requests_and_204_for_exact_retr
     let boundary = client
         .patch(url(port, "/profiles/projects"))
         .json(&mimux_wire::MoveProfileProjectRequest {
-            profile_name: "work".into(),
-            project_session_name: "proj-a".into(),
+            profile_name: profile_name("work"),
+            project_id: project_id("PRA"),
             position: 0,
             direction: mimux_wire::ProjectMoveDirection::Up,
-            adjacent_project_session_name: "proj-b".into(),
+            adjacent_project_id: project_id("PRB"),
         })
         .send()
         .unwrap();
     assert_eq!(boundary.status(), reqwest::StatusCode::CONFLICT);
 
     let command = mimux_wire::MoveProfileProjectRequest {
-        profile_name: "work".into(),
-        project_session_name: "proj-b".into(),
+        profile_name: profile_name("work"),
+        project_id: project_id("PRB"),
         position: 1,
         direction: mimux_wire::ProjectMoveDirection::Up,
-        adjacent_project_session_name: "proj-a".into(),
+        adjacent_project_id: project_id("PRA"),
     };
     for _ in 0..2 {
         let response = client
@@ -294,13 +329,13 @@ fn patch_move_returns_409_for_stale_and_boundary_requests_and_204_for_exact_retr
         assert_eq!(response.status(), reqwest::StatusCode::NO_CONTENT);
     }
     assert_eq!(
-        get_profiles(&client, port).profiles[0].project_session_names,
-        ["proj-b", "proj-a"]
+        response_project_ids(&get_profiles(&client, port).profiles[0]),
+        ["PRB", "PRA"]
     );
 }
 
 #[test]
-fn percent_encoded_profile_and_project_segments_reach_the_named_rows() {
+fn percent_encoded_profile_segments_reach_the_named_rows() {
     let data_root = tempfile::tempdir().unwrap();
     let state_root = tempfile::tempdir().unwrap();
     let (server, client) = start_server(data_root.path(), state_root.path());
@@ -310,16 +345,16 @@ fn percent_encoded_profile_and_project_segments_reach_the_named_rows() {
         reqwest::StatusCode::NO_CONTENT
     );
     set_active(&client, port, "work/focus");
-    seed_projects(&client, port, "work%2Ffocus", &["project/one"]);
+    seed_projects(&client, port, "work%2Ffocus", &["PONE"]);
 
     let deleted_project = client
-        .delete(url(port, "/profiles/work%2Ffocus/projects/project_one"))
+        .delete(url(port, "/profiles/work%2Ffocus/projects/PONE"))
         .send()
         .unwrap();
     assert_eq!(deleted_project.status(), reqwest::StatusCode::NO_CONTENT);
     assert!(
         get_profiles(&client, port).profiles[0]
-            .project_session_names
+            .project_ids
             .is_empty()
     );
 
@@ -344,15 +379,12 @@ fn post_profile_projects_appends_in_order_and_404s_for_an_unknown_profile() {
         reqwest::StatusCode::NO_CONTENT
     );
 
-    let response = add_projects(&client, port, "work%2Ffocus", &["proj-a", "proj-b"]);
+    let response = add_projects(&client, port, "work%2Ffocus", &["PRA", "PRB"]);
     assert_eq!(response.status(), reqwest::StatusCode::NO_CONTENT);
     let profiles = get_profiles(&client, port);
-    assert_eq!(
-        profiles.profiles[0].project_session_names,
-        ["proj-a", "proj-b"]
-    );
+    assert_eq!(response_project_ids(&profiles.profiles[0]), ["PRA", "PRB"]);
 
-    let missing = add_projects(&client, port, "ghost", &["proj-a"]);
+    let missing = add_projects(&client, port, "ghost", &["PRA"]);
     assert_eq!(missing.status(), reqwest::StatusCode::NOT_FOUND);
 }
 
@@ -375,9 +407,9 @@ fn patch_file_access_updates_one_profile_idempotently_and_404s_for_an_unknown_pr
     assert_eq!(updated.status(), reqwest::StatusCode::NO_CONTENT);
     let profiles = get_profiles(&client, port);
     assert_eq!(profiles.profiles.len(), 2);
-    assert_eq!(profiles.profiles[0].profile_name, "work/focus");
+    assert_eq!(profiles.profiles[0].profile_name.as_str(), "work/focus");
     assert!(profiles.profiles[0].all_files_enabled);
-    assert_eq!(profiles.profiles[1].profile_name, "personal");
+    assert_eq!(profiles.profiles[1].profile_name.as_str(), "personal");
     assert!(!profiles.profiles[1].all_files_enabled);
 
     assert_eq!(
@@ -419,7 +451,10 @@ fn patch_file_access_rejects_invalid_json_with_bad_request() {
         .body("{}")
         .send()
         .unwrap();
-    assert_eq!(missing_field.status(), reqwest::StatusCode::BAD_REQUEST);
+    assert_eq!(
+        missing_field.status(),
+        reqwest::StatusCode::UNPROCESSABLE_ENTITY
+    );
 
     let wrong_type = client
         .patch(path)
@@ -427,11 +462,14 @@ fn patch_file_access_rejects_invalid_json_with_bad_request() {
         .body(r#"{"all_files_enabled":"true"}"#)
         .send()
         .unwrap();
-    assert_eq!(wrong_type.status(), reqwest::StatusCode::BAD_REQUEST);
+    assert_eq!(
+        wrong_type.status(),
+        reqwest::StatusCode::UNPROCESSABLE_ENTITY
+    );
 }
 
 #[test]
-fn patch_project_appearance_updates_the_encoded_member_and_validates_input() {
+fn patch_project_appearance_sets_and_clears_the_override_and_validates_input() {
     let data_root = tempfile::tempdir().unwrap();
     let state_root = tempfile::tempdir().unwrap();
     let (server, client) = start_server(data_root.path(), state_root.path());
@@ -440,55 +478,79 @@ fn patch_project_appearance_updates_the_encoded_member_and_validates_input() {
         create_profile(&client, port, "work/focus").status(),
         reqwest::StatusCode::NO_CONTENT
     );
-    seed_projects(&client, port, "work%2Ffocus", &["project/one"]);
+    seed_projects(&client, port, "work%2Ffocus", &["PONE"]);
 
     let updated = set_project_appearance(
         &client,
         port,
         "work%2Ffocus",
-        "project_one",
+        "PONE",
         "database",
-        "teal",
+        Some("#39a89f"),
     );
     assert_eq!(updated.status(), reqwest::StatusCode::NO_CONTENT);
     let profiles = get_profiles(&client, port);
     assert_eq!(
         profiles.profiles[0].project_appearances,
         [mimux_wire::ProjectAppearanceDto {
-            project_session_name: "project_one".into(),
-            icon: "database".into(),
-            color: "teal".into(),
+            project_id: project_id("PONE"),
+            icon: project_icon("database"),
+            color: project_color("#39a89f"),
+            color_override: Some(project_color("#39a89f")),
         }]
     );
 
+    let cleared = set_project_appearance(&client, port, "work%2Ffocus", "PONE", "database", None);
+    assert_eq!(cleared.status(), reqwest::StatusCode::NO_CONTENT);
+    let profiles = get_profiles(&client, port);
+    assert_eq!(
+        profiles.profiles[0].project_appearances,
+        [mimux_wire::ProjectAppearanceDto {
+            project_id: project_id("PONE"),
+            icon: project_icon("database"),
+            color: project_color("#f47700"),
+            color_override: None,
+        }]
+    );
+
+    let invalid_icon = client
+        .patch(url(port, "/profiles/work%2Ffocus/projects/PONE/appearance"))
+        .header("content-type", "application/json")
+        .body(r##"{"icon":"not a lucide icon","color_override":"#39a89f"}"##)
+        .send()
+        .unwrap();
+    assert_eq!(
+        invalid_icon.status(),
+        reqwest::StatusCode::UNPROCESSABLE_ENTITY
+    );
     assert_eq!(
         set_project_appearance(
             &client,
             port,
             "work%2Ffocus",
-            "project_one",
-            "not a lucide icon",
-            "teal",
+            "GHO",
+            "database",
+            Some("#39a89f"),
         )
         .status(),
-        reqwest::StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
-        set_project_appearance(&client, port, "work%2Ffocus", "ghost", "database", "teal",)
-            .status(),
         reqwest::StatusCode::NOT_FOUND
     );
 
     let malformed = client
-        .patch(url(
-            port,
-            "/profiles/work%2Ffocus/projects/project_one/appearance",
-        ))
+        .patch(url(port, "/profiles/work%2Ffocus/projects/PONE/appearance"))
         .header("content-type", "application/json")
         .body(r#"{"icon":"database""#)
         .send()
         .unwrap();
     assert_eq!(malformed.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    let omitted_override = client
+        .patch(url(port, "/profiles/work%2Ffocus/projects/PONE/appearance"))
+        .header("content-type", "application/json")
+        .body(r#"{"icon":"database"}"#)
+        .send()
+        .unwrap();
+    assert_eq!(omitted_override.status(), reqwest::StatusCode::NO_CONTENT);
 }
 
 #[test]
@@ -501,7 +563,7 @@ fn mutation_routes_reject_malformed_and_trailing_json_and_put_is_not_registered(
     let malformed = client
         .post(url(port, "/profiles"))
         .header("content-type", "application/json")
-        .body(r#"{"name":"work""#)
+        .body(r#"{"profile_name":"work""#)
         .send()
         .unwrap();
     assert_eq!(malformed.status(), reqwest::StatusCode::BAD_REQUEST);
@@ -510,7 +572,7 @@ fn mutation_routes_reject_malformed_and_trailing_json_and_put_is_not_registered(
         .patch(url(port, "/profiles/projects"))
         .header("content-type", "application/json")
         .body(
-            r#"{"profile":"work","project":"b","position":1,"move":"up","adjacent_project":"a"} trailing"#,
+            r#"{"profile_name":"work","project_id":"PRB","position":1,"direction":"Up","adjacent_project_id":"PRA"} trailing"#,
         )
         .send()
         .unwrap();
@@ -537,15 +599,21 @@ fn rows_survive_a_process_restart_against_the_same_data_root() {
             reqwest::StatusCode::NO_CONTENT
         );
         set_active(&client, port, "work");
-        seed_projects(&client, port, "work", &["proj-a"]);
+        seed_projects(&client, port, "work", &["PRA"]);
     }
 
     let (server, client) = start_server(data_root.path(), state_root.path());
     let profiles = get_profiles(&client, server.port());
 
-    assert_eq!(profiles.active_profile_name.as_deref(), Some("work"));
-    assert_eq!(profiles.profiles[0].profile_name, "work");
-    assert_eq!(profiles.profiles[0].project_session_names, ["proj-a"]);
+    assert_eq!(
+        profiles
+            .active_profile_name
+            .as_ref()
+            .map(mimux_models::ProfileName::as_str),
+        Some("work")
+    );
+    assert_eq!(profiles.profiles[0].profile_name.as_str(), "work");
+    assert_eq!(response_project_ids(&profiles.profiles[0]), ["PRA"]);
 }
 
 #[test]
@@ -570,7 +638,7 @@ fn file_access_survives_a_process_restart_against_the_same_data_root() {
     let profiles = get_profiles(&client, server.port());
 
     assert_eq!(profiles.profiles.len(), 1);
-    assert_eq!(profiles.profiles[0].profile_name, "work");
+    assert_eq!(profiles.profiles[0].profile_name.as_str(), "work");
     assert!(profiles.profiles[0].all_files_enabled);
 }
 

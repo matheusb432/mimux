@@ -1,22 +1,6 @@
-//! Pure terminal-tab ordering, visibility, and focus selection.
-//!
-//! The active route mounts one terminal connection; inactive tabs are identities only.
+//! Pure terminal-tab visibility and focus selection.
 
-use mimux_models::SessionName;
-
-/// Appends a missing tab without changing existing order.
-///
-/// Returns whether the tab was inserted.
-pub(in crate::views::terminal) fn open_tab(
-    tabs: &mut Vec<SessionName>,
-    name: &SessionName,
-) -> bool {
-    if tabs.contains(name) {
-        return false;
-    }
-    tabs.push(name.clone());
-    true
-}
+use mimux_models::{ProfileProject, Project, SessionName};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::views::terminal) struct VisibleTerminalTab {
@@ -42,7 +26,8 @@ impl VisibleTerminalTab {
 
 /// Builds visible tabs in profile order, followed by open ad-hoc tabs.
 pub(in crate::views::terminal) fn visible_tabs(
-    profile_projects: Option<&[SessionName]>,
+    profile_projects: Option<&[ProfileProject]>,
+    projects: &[Project],
     open: &[SessionName],
 ) -> Vec<VisibleTerminalTab> {
     let Some(profile_projects) = profile_projects else {
@@ -51,48 +36,23 @@ pub(in crate::views::terminal) fn visible_tabs(
 
     let mut visible = profile_projects
         .iter()
-        .map(|name| {
-            if is_profile_project(open, name) {
-                VisibleTerminalTab::open(name.clone())
+        .filter_map(|project| {
+            let name = session_name_for_project(project, projects)?;
+            if open.contains(&name) {
+                Some(VisibleTerminalTab::open(name))
             } else {
-                VisibleTerminalTab::pinned(name.clone())
+                Some(VisibleTerminalTab::pinned(name))
             }
         })
         .collect::<Vec<_>>();
 
     visible.extend(
         open.iter()
-            .filter(|name| !is_profile_project(profile_projects, name))
+            .filter(|name| !is_profile_project(profile_projects, projects, name))
             .cloned()
             .map(VisibleTerminalTab::open),
     );
     visible
-}
-
-/// Remove `name` from `tabs` (no-op if absent).
-pub(in crate::views::terminal) fn close_tab(tabs: &mut Vec<SessionName>, name: &SessionName) {
-    tabs.retain(|tab| tab != name);
-}
-
-/// Selects the right neighbor after close, falling back to the left neighbor.
-///
-/// Returns `None` when the closing tab is absent or no tabs remain.
-pub(in crate::views::terminal) fn next_active(
-    tabs: &[SessionName],
-    closing: &SessionName,
-) -> Option<SessionName> {
-    let closing_index = tabs.iter().position(|tab| tab == closing)?;
-    let remaining = tabs.len() - 1;
-    if remaining == 0 {
-        return None;
-    }
-    // After removal, the right neighbor shifts into the closed tab's index.
-    let next_index = closing_index.min(remaining - 1);
-    tabs.iter()
-        .enumerate()
-        .filter(|(index, _)| *index != closing_index)
-        .nth(next_index)
-        .map(|(_, name)| name.clone())
 }
 
 /// Selects a neighboring tab with wraparound.
@@ -117,12 +77,41 @@ pub(in crate::views::terminal) fn step_session(
 }
 
 /// Whether `name` belongs to the active profile's project list.
-fn is_profile_project(profile_projects: &[SessionName], name: &SessionName) -> bool {
-    profile_projects.contains(name)
+fn is_profile_project(
+    profile_projects: &[ProfileProject],
+    projects: &[Project],
+    name: &SessionName,
+) -> bool {
+    profile_projects
+        .iter()
+        .any(|project| project_matches_session(project, projects, name))
+}
+
+fn session_name_for_project(project: &ProfileProject, projects: &[Project]) -> Option<SessionName> {
+    projects
+        .iter()
+        .find(|candidate| candidate.id() == project.id())
+        .map(|project| project.mux_session_name().clone().into())
+}
+
+pub(in crate::views::terminal) fn project_matches_session(
+    project: &ProfileProject,
+    projects: &[Project],
+    name: &SessionName,
+) -> bool {
+    projects.iter().any(|candidate| {
+        candidate.id() == project.id() && candidate.mux_session_name().as_ref() == name.as_ref()
+    })
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
+    use mimux_models::{
+        Project, ProjectAppearance, ProjectColor, ProjectId, ProjectMuxSessionName, ProjectName,
+    };
+
     use super::*;
 
     fn name(value: &str) -> SessionName {
@@ -133,25 +122,45 @@ mod tests {
         names.iter().map(|value| name(value)).collect()
     }
 
-    #[test]
-    fn open_and_close_tabs_preserve_unique_order() {
-        let mut tabs = v(&["a"]);
+    fn profile_projects(names: &[&str]) -> Vec<ProfileProject> {
+        names
+            .iter()
+            .map(|value| {
+                ProfileProject::new(
+                    ProjectId::try_new(*value).unwrap(),
+                    ProjectAppearance::default(),
+                )
+            })
+            .collect()
+    }
 
-        assert!(open_tab(&mut tabs, &name("b")));
-        assert!(!open_tab(&mut tabs, &name("b")));
-        close_tab(&mut tabs, &name("a"));
+    fn tracked_projects(ids: &[&str]) -> Vec<Project> {
+        ids.iter()
+            .map(|id| tracked_project(id, &id.to_ascii_lowercase()))
+            .collect()
+    }
 
-        assert_eq!(tabs, v(&["b"]));
+    fn tracked_project(id: &str, mux_session_name: &str) -> Project {
+        Project::try_new(
+            ProjectId::try_new(id).unwrap(),
+            ProjectName::try_new(id).unwrap(),
+            ProjectMuxSessionName::try_new(mux_session_name).unwrap(),
+            PathBuf::from(format!("/projects/{id}")),
+            ProjectColor::default(),
+        )
+        .unwrap()
     }
 
     #[test]
-    fn next_active_prefers_right_then_left() {
-        let tabs = v(&["a", "b", "c"]);
-
-        assert_eq!(next_active(&tabs, &name("b")), Some(name("c")));
-        assert_eq!(next_active(&tabs, &name("c")), Some(name("b")));
-        assert_eq!(next_active(&v(&["a"]), &name("a")), None);
-        assert_eq!(next_active(&tabs, &name("z")), None);
+    fn visible_tabs_uses_the_canonical_project_mux_session_name() {
+        assert_eq!(
+            visible_tabs(
+                Some(&profile_projects(&["LOM"])),
+                &[tracked_project("LOM", "loom-tools")],
+                &[],
+            ),
+            vec![VisibleTerminalTab::pinned(name("loom-tools"))]
+        );
     }
 
     #[test]
@@ -168,11 +177,15 @@ mod tests {
     #[test]
     fn visible_tabs_keeps_profile_order_when_a_middle_tab_is_closed() {
         assert_eq!(
-            visible_tabs(Some(&v(&["a", "b", "c"])), &v(&["a", "c"])),
+            visible_tabs(
+                Some(&profile_projects(&["AA", "BB", "CC"])),
+                &tracked_projects(&["AA", "BB", "CC"]),
+                &v(&["aa", "cc"]),
+            ),
             vec![
-                VisibleTerminalTab::open(name("a")),
-                VisibleTerminalTab::pinned(name("b")),
-                VisibleTerminalTab::open(name("c"))
+                VisibleTerminalTab::open(name("aa")),
+                VisibleTerminalTab::pinned(name("bb")),
+                VisibleTerminalTab::open(name("cc"))
             ]
         );
     }
@@ -180,10 +193,14 @@ mod tests {
     #[test]
     fn visible_tabs_appends_ad_hoc_open_tabs_after_profile_projects() {
         assert_eq!(
-            visible_tabs(Some(&v(&["a", "b"])), &v(&["scratch", "b", "a"])),
+            visible_tabs(
+                Some(&profile_projects(&["AA", "BB"])),
+                &tracked_projects(&["AA", "BB"]),
+                &v(&["scratch", "bb", "aa"]),
+            ),
             vec![
-                VisibleTerminalTab::open(name("a")),
-                VisibleTerminalTab::open(name("b")),
+                VisibleTerminalTab::open(name("aa")),
+                VisibleTerminalTab::open(name("bb")),
                 VisibleTerminalTab::open(name("scratch"))
             ]
         );
@@ -192,7 +209,7 @@ mod tests {
     #[test]
     fn visible_tabs_without_profile_matches_open_tabs() {
         assert_eq!(
-            visible_tabs(None, &v(&["scratch", "logs"])),
+            visible_tabs(None, &[], &v(&["scratch", "logs"])),
             vec![
                 VisibleTerminalTab::open(name("scratch")),
                 VisibleTerminalTab::open(name("logs"))

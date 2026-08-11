@@ -1,7 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, utoipa::ToSchema)]
 pub enum FileEntryKindDto {
     Dir,
     File,
@@ -17,7 +16,7 @@ impl FileEntryKindDto {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, utoipa::ToSchema)]
 pub struct FileEntryDto {
     pub name: String,
     pub kind: FileEntryKindDto,
@@ -27,22 +26,22 @@ pub struct FileEntryDto {
     pub modified: Option<u64>,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, utoipa::ToSchema)]
 pub struct FileAccessRootDto {
     pub label: String,
     pub path: String,
     pub project_session_name: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, utoipa::ToSchema)]
 pub struct FileListingV1Dto {
     pub path: String,
     pub parent: Option<String>,
     pub entries: Vec<FileEntryDto>,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, utoipa::ToSchema)]
+#[serde(tag = "kind")]
 pub enum FileListingV2Dto {
     ProfileRoot {
         roots: Vec<FileAccessRootDto>,
@@ -53,12 +52,6 @@ pub enum FileListingV2Dto {
         root: Option<FileAccessRootDto>,
         entries: Vec<FileEntryDto>,
     },
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct FileErrorDto {
-    pub error: String,
-    pub path: String,
 }
 
 #[cfg(test)]
@@ -91,7 +84,7 @@ mod tests {
 
         assert_eq!(
             serde_json::to_string(&listing).unwrap(),
-            r#"{"kind":"profile_root","roots":[{"label":"work","path":"/srv/work","project_session_name":"wrk"}]}"#
+            r#"{"kind":"ProfileRoot","roots":[{"label":"work","path":"/srv/work","project_session_name":"wrk"}]}"#
         );
     }
 
@@ -110,14 +103,14 @@ mod tests {
 
         assert_eq!(
             serde_json::to_string(&listing).unwrap(),
-            r#"{"kind":"directory","path":"/srv/work/src","parent":"/srv/work","root":{"label":"work","path":"/srv/work","project_session_name":"wrk"},"entries":[]}"#
+            r#"{"kind":"Directory","path":"/srv/work/src","parent":"/srv/work","root":{"label":"work","path":"/srv/work","project_session_name":"wrk"},"entries":[]}"#
         );
     }
 
     #[test]
     fn v2_directory_listing_defaults_omitted_entry_metadata_to_none() {
         let listing: FileListingV2Dto = serde_json::from_str(
-            r#"{"kind":"directory","path":"/home/u","parent":null,"root":null,"entries":[{"name":"notes","kind":"file"}]}"#,
+            r#"{"kind":"Directory","path":"/home/u","parent":null,"root":null,"entries":[{"name":"notes","kind":"File"}]}"#,
         )
         .unwrap();
 
@@ -131,11 +124,11 @@ mod tests {
     #[test]
     fn file_entry_kind_dto_serializes_every_contract_tag() {
         let cases = [
-            (FileEntryKindDto::Dir, r#""dir""#),
-            (FileEntryKindDto::File, r#""file""#),
-            (FileEntryKindDto::SymlinkDir, r#""symlink_dir""#),
-            (FileEntryKindDto::SymlinkFile, r#""symlink_file""#),
-            (FileEntryKindDto::Other, r#""other""#),
+            (FileEntryKindDto::Dir, r#""Dir""#),
+            (FileEntryKindDto::File, r#""File""#),
+            (FileEntryKindDto::SymlinkDir, r#""SymlinkDir""#),
+            (FileEntryKindDto::SymlinkFile, r#""SymlinkFile""#),
+            (FileEntryKindDto::Other, r#""Other""#),
         ];
 
         for (kind, expected) in cases {
@@ -150,18 +143,5 @@ mod tests {
         assert!(!FileEntryKindDto::File.is_dir_like());
         assert!(!FileEntryKindDto::SymlinkFile.is_dir_like());
         assert!(!FileEntryKindDto::Other.is_dir_like());
-    }
-
-    #[test]
-    fn file_error_dto_round_trips() {
-        let error = FileErrorDto {
-            error: "not a directory".into(),
-            path: "/etc/hosts".into(),
-        };
-
-        let json = serde_json::to_string(&error).unwrap();
-        assert_eq!(json, r#"{"error":"not a directory","path":"/etc/hosts"}"#);
-        let round_trip: FileErrorDto = serde_json::from_str(&json).unwrap();
-        assert_eq!(round_trip, error);
     }
 }

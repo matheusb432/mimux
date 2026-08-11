@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use leptos::prelude::*;
 use leptos_fetch::QueryClient;
-use mimux_models::{ProfileName, SessionName};
+use mimux_models::{ProfileName, ProjectId};
 
 use super::{ProfileApiPath, reconcile_profile_queries_after_mutation};
 use crate::shared::http::{ClientApiError, HttpClient};
@@ -10,7 +10,7 @@ use crate::shared::http::{ClientApiError, HttpClient};
 #[derive(Clone)]
 pub(crate) struct DeleteProfileProject {
     pub profile_name: ProfileName,
-    pub project_session_name: SessionName,
+    pub project_id: ProjectId,
 }
 
 pub(crate) fn use_delete_profile_project(
@@ -30,7 +30,7 @@ pub(crate) fn use_delete_profile_project(
                 .delete(
                     &ProfileApiPath::ProfileProject {
                         profile_name: &input.profile_name,
-                        project_session_name: &input.project_session_name,
+                        project_id: &input.project_id,
                     }
                     .to_string(),
                 )

@@ -29,7 +29,7 @@ pub fn DialogSheet(
             "relative mx-auto max-h-full max-w-md rounded-3xl border bg-bg"
         }
         DialogSheetPresentation::KeyboardDocked => {
-            "max-h-[70dvh] rounded-t-2xl border-t bg-surface px-3 pb-[calc(12px+var(--spacing-safe-area-bottom))] pt-3"
+            "max-h-[70dvh] rounded-t-2xl border-t bg-surface px-3 pb-[calc(12px+var(--spacing-visible-safe-area-bottom))] pt-3"
         }
     };
 
@@ -38,14 +38,17 @@ pub fn DialogSheet(
             {
                 let children = children.clone();
                 view! {
-                    <DialogSheetOverlay {..} class=("bottom-[var(--kb)]", keyboard_docked) />
+                    <DialogSheetOverlay
+                        {..}
+                        class=("bottom-[var(--software-keyboard-inset-height)]", keyboard_docked)
+                    />
                     <div
                         class="pointer-events-none fixed inset-x-0 z-(--z-dialog-surface) flex items-end"
                         class=("top-[calc(12px+var(--spacing-safe-area-top))]", floating)
                         class=("bottom-[calc(12px+var(--spacing-safe-area-bottom))]", floating)
                         class:px-3=floating
                         class:top-0=keyboard_docked
-                        class=("bottom-[var(--kb)]", keyboard_docked)
+                        class=("bottom-[var(--software-keyboard-inset-height)]", keyboard_docked)
                     >
                         <DialogSheetSurface class=surface_class>
                             <div

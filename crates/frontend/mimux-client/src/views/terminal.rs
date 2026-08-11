@@ -14,7 +14,10 @@ mod ui;
 pub(crate) use terminal_navigation::TerminalTarget;
 pub(crate) use terminal_picker_view::TerminalPickerView;
 use terminal_session_renderer_host::TerminalSessionRendererHost;
-use terminal_session_state::{MountedTerminalCapabilities, TerminalSessionState};
+use terminal_session_state::TerminalSessionState;
 pub(crate) use terminal_state::provide_terminal_state;
-use terminal_state::{OpenTerminalSessions, TerminalSessionLabels};
-pub(crate) use terminal_view::TerminalView;
+use terminal_state::{
+    MountedTerminalCapabilities, SessionGeneration, TerminalFailure, TerminalMode, TerminalSession,
+    TerminalSessions, TerminalSessionsContext, TerminalStatusKind, TerminalWheelGesture,
+};
+pub(crate) use terminal_view::TerminalWorkspace;

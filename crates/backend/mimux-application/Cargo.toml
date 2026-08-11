@@ -12,7 +12,6 @@ mimux-models = { workspace = true }
 mime_guess = "2"
 sqlx = { workspace = true }
 thiserror = { workspace = true }
-mimux-wire = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

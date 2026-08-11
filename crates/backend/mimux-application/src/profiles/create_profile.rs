@@ -1,6 +1,5 @@
 use anyhow::Context;
-use mimux_models::{ProfileError, ProfileName};
-use mimux_wire::CreateProfileRequest;
+use mimux_models::ProfileName;
 use sqlx::error::ErrorKind;
 use thiserror::Error;
 
@@ -8,24 +7,23 @@ use crate::ports::AppDbStore;
 
 #[derive(Debug)]
 pub struct CreateProfile {
-    pub request: CreateProfileRequest,
+    pub profile_name: ProfileName,
 }
 
 #[derive(Debug, Error)]
-pub enum Error {
-    #[error(transparent)]
-    InvalidProfileName(#[from] ProfileError),
-    #[error("profile already exists: {profile_name}")]
-    AlreadyExists { profile_name: String },
+pub enum CreateProfileError {
+    #[error("profile already exists: {0}")]
+    AlreadyExists(ProfileName),
     #[error(transparent)]
     Unexpected(#[from] anyhow::Error),
 }
 
 /// Creates an empty profile at the end of the ordered collection.
 #[cqrsy::command]
-pub async fn execute(command: CreateProfile, database: &impl AppDbStore) -> Result<(), Error> {
-    let profile_name = ProfileName::try_new(command.request.profile_name)?;
-
+pub async fn execute(
+    command: CreateProfile,
+    database: &impl AppDbStore,
+) -> Result<(), CreateProfileError> {
     let mut transaction = database
         .begin_write()
         .await
@@ -36,7 +34,7 @@ pub async fn execute(command: CreateProfile, database: &impl AppDbStore) -> Resu
         SELECT $1, COALESCE(MAX(position), -1) + 1
         FROM profile
         "#,
-        profile_name.as_str(),
+        command.profile_name.as_str(),
     )
     .execute(&mut *transaction)
     .await;
@@ -45,9 +43,7 @@ pub async fn execute(command: CreateProfile, database: &impl AppDbStore) -> Resu
             .as_database_error()
             .is_some_and(|database_error| database_error.kind() == ErrorKind::UniqueViolation)
         {
-            return Err(Error::AlreadyExists {
-                profile_name: profile_name.as_str().to_owned(),
-            });
+            return Err(CreateProfileError::AlreadyExists(command.profile_name));
         }
         return Err(anyhow::Error::new(error)
             .context("inserting profile")

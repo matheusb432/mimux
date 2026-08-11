@@ -11,10 +11,10 @@ pub(super) use terminal_input::{
     TerminalKey, TerminalModifier, apply_armed_modifier, terminal_key_bytes,
 };
 pub(super) use terminal_pointer_input::{
-    CellRect, Gesture, MouseButton, MouseTracking, WheelAction, WheelTicks, classify,
-    roller_velocity, sgr_mouse, touch_to_cell, velocity_to_ticks, wheel_action, wheel_report_bytes,
+    CellRect, MouseTracking, WheelAction, WheelGesture, WheelTicks, point_to_cell, roller_velocity,
+    velocity_to_ticks, wheel_report_bytes,
 };
 pub(super) use terminal_selection::{
     TerminalGridCell, TerminalSelectionDrag, TerminalSelectionEndpoints, to_xterm_selection,
 };
-pub(super) use terminal_tabs::{close_tab, next_active, open_tab, step_session, visible_tabs};
+pub(super) use terminal_tabs::{project_matches_session, step_session, visible_tabs};

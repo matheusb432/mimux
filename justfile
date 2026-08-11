@@ -36,16 +36,16 @@ check *args:
 fix *args:
     @cargo run --quiet -p xtask -- fix {{ args }}
 
-# Report missing declared mise state without changing the host.
-doctor *args:
-    mise bootstrap status --missing {{ args }}
+# Report missing repository-scoped mise tools without changing the host.
+doctor:
+    @mise ls --local --missing --locked --no-header
 
 # Run the release gate, rebuild, and verify the tailnet URL.
 [unix]
 ship *args:
     @cargo run --quiet -p xtask -- ship {{ args }}
 
-# Build and run the hermetic development server.
+# Run the hot-reloading hermetic development server.
 [unix]
 up *args:
     @cargo run --quiet -p xtask -- up {{ args }}

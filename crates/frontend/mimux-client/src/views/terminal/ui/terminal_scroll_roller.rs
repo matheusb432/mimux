@@ -13,7 +13,7 @@ use send_wrapper::SendWrapper;
 use wasm_bindgen::prelude::*;
 
 use super::super::{
-    TerminalSessionState,
+    TerminalSessionsContext, TerminalWheelGesture,
     terminal_model::{roller_velocity, velocity_to_ticks},
 };
 
@@ -27,7 +27,7 @@ type AnimationFrameCallbackHolder = Rc<RefCell<Option<Closure<dyn FnMut()>>>>;
 /// Renders a fixed drag control that emits signed wheel ticks and recenters on release.
 #[component]
 pub fn ScrollRoller() -> impl IntoView {
-    let terminal_session_state = expect_context::<TerminalSessionState>();
+    let terminal_sessions_ctx = expect_context::<TerminalSessionsContext>();
     let roller_offset_px = RwSignal::new(0.0_f64);
     let drag_active = RwSignal::new(false);
     let drag_center_y_px = Rc::new(Cell::new(0.0_f64));
@@ -49,10 +49,17 @@ pub fn ScrollRoller() -> impl IntoView {
                 drag_center_y_px.set(f64::from(touch.client_y()));
             }
             let was_active = drag_active.get_untracked();
-            drag_active.set(true);
             if !was_active {
+                let Some(wheel_gesture) =
+                    terminal_sessions_ctx.map_active_capabilities_untracked(|capabilities| {
+                        (capabilities.begin_wheel_gesture)()
+                    })
+                else {
+                    return;
+                };
+                drag_active.set(true);
                 start_scroll_drive(
-                    terminal_session_state,
+                    wheel_gesture,
                     roller_offset_px,
                     drag_active,
                     Rc::clone(&component_alive),
@@ -105,7 +112,7 @@ fn schedule_animation_frame(callback: &Closure<dyn FnMut()>) {
 ///
 /// The callback retains itself between frames and clears that reference when it stops.
 fn start_scroll_drive(
-    terminal_session_state: TerminalSessionState,
+    wheel_gesture: TerminalWheelGesture,
     roller_offset_px: RwSignal<f64>,
     drag_active: RwSignal<bool>,
     component_alive: Rc<Cell<bool>>,
@@ -130,13 +137,7 @@ fn start_scroll_drive(
         let ticks = velocity_to_ticks(velocity, MAX_TICKS_PER_SEC, FRAME_MS, &mut remainder);
         tick_remainder.set(remainder);
         if ticks != 0 {
-            terminal_session_state
-                .mounted_capabilities
-                .with_untracked(|mounted| {
-                    if let Some(capabilities) = mounted.as_ref() {
-                        (capabilities.scroll_wheel)(ticks);
-                    }
-                });
+            wheel_gesture(ticks);
         }
         if let Some(callback) = retained_callback.borrow().as_ref() {
             schedule_animation_frame(callback);

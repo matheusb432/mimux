@@ -1,9 +1,9 @@
-schema_version = 1
+schema_version = 2
 benchmark_name = "terminal-xterm"
-benchmark_source = "tests/mimux-e2e/tests/browser/terminal_performance.rs"
+benchmark_source = "tests/mimux-e2e/benches/terminal_xterm.rs"
 measurement_commands = ["just build --release", "MIMUX_BROWSER=chromium just bench-browser"]
-measurement_commit = "6c328bf087e9b06fcddf1584baeabf54324f3b57"
-measurement_date = 2026-08-02
+measurement_date = 2026-08-10
+measurement_commit = "64f8bdbecac72c441862a2bbbd37f71e0d5b368d"
 rust_version = "1.97.1"
 cargo_version = "1.97.1"
 target_triple = "x86_64-unknown-linux-gnu"
@@ -17,54 +17,89 @@ power_profile = "balanced"
 processor_frequency_governor = "powersave"
 processor_energy_performance_preference = "balance_performance"
 browser_engine = "chromium"
-xterm_bundle_version = "5.5.0"
-load_average_context = "Interactive workstation; load average was 1.40, 2.67, 2.93 at baseline preparation; browser animation-frame scheduling was not isolated."
-repeatability_status = "inconclusive; three runs completed per case but frame scheduling produced a wide spread; reference only"
+browser_version = "149.0.7827.55"
+browser_user_agent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/149.0.7827.55 Safari/537.36"
+device_pixel_ratio = 1.0
+xterm_bundle_version = "6.0.0"
+fit_addon_version = "0.11.0"
+webgl_addon_version = "0.19.0"
+load_average_after = "1.63, 1.68, 1.72"
+competing_load_context = "Interactive workstation without browser-frame isolation; release build and benchmark ran serially."
+repeatability_status = "measured_three_runs; write/4k has 29.199% elapsed CV; reference only; no optimization claim"
+measurement_scope = "The recorded commit includes gesture-stable mouse routing; this renderer workload does not exercise pointer input."
 
-[[case]]
+[[measurement]]
+renderer = "webgl"
+renderer_evidence = "renderer=webgl; canvas_count=2; webgl_canvas=true on every run"
+
+[[measurement.case]]
 name = "write/4k"
 payload_bytes = 4096
 repetitions = 16
 output_bytes = 65536
+write_latency_ms_mean = 11.033
+frame_delay_ms_mean = 2.500
+elapsed_ms_mean = 13.533
+elapsed_ms_median = 12.200
+elapsed_ms_min = 9.500
+elapsed_ms_max = 18.900
+elapsed_cv_percent = 29.199
+throughput_mib_s_mean = 5.003
+throughput_mib_s_median = 5.123
 
-[[case.run]]
+[[measurement.case.run]]
 run_number = 1
-sample_count = 1
-outlier_count = 0
-elapsed_milliseconds = 6.3
+write_latency_ms = 9.400
+frame_delay_ms = 0.100
+elapsed_ms = 9.500
+throughput_mib_s = 6.579
 
-[[case.run]]
+[[measurement.case.run]]
 run_number = 2
-sample_count = 1
-outlier_count = 0
-elapsed_milliseconds = 13.3
+write_latency_ms = 11.700
+frame_delay_ms = 7.200
+elapsed_ms = 18.900
+throughput_mib_s = 3.307
 
-[[case.run]]
+[[measurement.case.run]]
 run_number = 3
-sample_count = 1
-outlier_count = 0
-elapsed_milliseconds = 15.1
+write_latency_ms = 12.000
+frame_delay_ms = 0.200
+elapsed_ms = 12.200
+throughput_mib_s = 5.123
 
-[[case]]
+[[measurement.case]]
 name = "write/64k"
 payload_bytes = 65536
 repetitions = 16
 output_bytes = 1048576
+write_latency_ms_mean = 22.200
+frame_delay_ms_mean = 0.133
+elapsed_ms_mean = 22.333
+elapsed_ms_median = 23.400
+elapsed_ms_min = 19.600
+elapsed_ms_max = 24.000
+elapsed_cv_percent = 8.723
+throughput_mib_s_mean = 45.141
+throughput_mib_s_median = 42.735
 
-[[case.run]]
+[[measurement.case.run]]
 run_number = 1
-sample_count = 1
-outlier_count = 0
-elapsed_milliseconds = 20.6
+write_latency_ms = 23.900
+frame_delay_ms = 0.100
+elapsed_ms = 24.000
+throughput_mib_s = 41.667
 
-[[case.run]]
+[[measurement.case.run]]
 run_number = 2
-sample_count = 1
-outlier_count = 0
-elapsed_milliseconds = 33.4
+write_latency_ms = 19.400
+frame_delay_ms = 0.200
+elapsed_ms = 19.600
+throughput_mib_s = 51.020
 
-[[case.run]]
+[[measurement.case.run]]
 run_number = 3
-sample_count = 1
-outlier_count = 0
-elapsed_milliseconds = 25.1
+write_latency_ms = 23.300
+frame_delay_ms = 0.100
+elapsed_ms = 23.400
+throughput_mib_s = 42.735

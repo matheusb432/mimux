@@ -27,7 +27,7 @@ The native cases measure these production boundaries:
 
 ## Browser measurement
 
-xterm.js owns terminal parsing and canvas rendering in the browser, so it is measured with the production vendored bundle instead of a Rust substitute. Build the release server and client first:
+xterm.js owns terminal parsing and rendering in the browser, so it is measured with the production vendored bundle instead of a Rust substitute. Build the release server and client first:
 
 ```bash
 just build --release
@@ -35,7 +35,13 @@ MIMUX_BROWSER=chromium just bench-browser --fast
 MIMUX_BROWSER=chromium just bench-browser
 ```
 
-The browser cases use fresh xterm instances, deterministic ANSI payloads, bounded batches, and three independent runs. The browser engine is part of the runner identity. `MIMUX_BROWSER=webkit` measures the WebKit series separately.
+The browser workload is a harness-free Cargo bench and can also be invoked directly:
+
+```bash
+MIMUX_BROWSER=chromium cargo bench -p mimux-e2e --bench terminal_xterm
+```
+
+The browser cases use fresh xterm instances, deterministic ANSI payloads, bounded batches, and three independent runs. They report write-callback latency, animation-frame delay, total latency, throughput, active renderer, and repeatability statistics. The release bundle selects DOM when no WebGL addon is present and requires an active WebGL2 canvas when the addon is present, so a silent fallback cannot be recorded as a WebGL result. The browser engine is part of the runner identity. `MIMUX_BROWSER=webkit` measures the WebKit series separately.
 
 ## Baselines
 

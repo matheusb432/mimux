@@ -9,7 +9,7 @@ use mimux_wire::terminal::{HEARTBEAT_PERIOD_MS, LIVENESS_TIMEOUT_MS};
 
 use crate::{
     Millis,
-    limits::{BACKOFF_BASE_MS, BACKOFF_MAX_MS},
+    limits::{BACKOFF_BASE_MS, BACKOFF_MAX_MS, RECONNECT_ATTEMPTS_MAX},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,15 +18,19 @@ pub enum ConnState {
     Connecting,
     Connected,
     Degraded,
+    Reconnecting { attempt: u32, attempts_max: u32 },
     Failed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConnInput {
     Connect(Millis),
+    Retry(Millis),
     SocketOpen(Millis),
     SocketClosed(Millis),
     FrameReceived(Millis),
+    AutomaticReconnectChanged(bool),
+    Rejected,
     VisibilityResumed(Millis),
     Timeout(Millis),
 }
@@ -46,6 +50,7 @@ pub struct ConnCore {
     attempt: u32,
     jitter_seed: u64,
     reconnect_at: Option<Millis>,
+    automatic_reconnect: bool,
     pending: VecDeque<ConnEffect>,
 }
 
@@ -59,6 +64,7 @@ impl ConnCore {
             attempt: 0,
             jitter_seed,
             reconnect_at: None,
+            automatic_reconnect: true,
             pending: VecDeque::new(),
         }
     }
@@ -78,7 +84,25 @@ impl ConnCore {
 
     pub fn handle_input(&mut self, input: ConnInput) {
         match input {
-            ConnInput::Connect(now) | ConnInput::VisibilityResumed(now) => {
+            ConnInput::Connect(now) => {
+                self.transition(ConnState::Connecting);
+                self.last_seen = now;
+                self.pending.push_back(ConnEffect::OpenSocket);
+            }
+            ConnInput::VisibilityResumed(now) => {
+                if !self.automatic_reconnect
+                    || !matches!(self.state, ConnState::Connected | ConnState::Degraded)
+                {
+                    return;
+                }
+                self.transition(ConnState::Connecting);
+                self.last_seen = now;
+                self.pending.push_back(ConnEffect::OpenSocket);
+            }
+            ConnInput::Retry(now) => {
+                self.attempt = 0;
+                self.reconnect_at = None;
+                self.automatic_reconnect = true;
                 self.transition(ConnState::Connecting);
                 self.last_seen = now;
                 self.pending.push_back(ConnEffect::OpenSocket);
@@ -95,7 +119,6 @@ impl ConnCore {
                 self.transition(ConnState::Connected);
             }
             ConnInput::SocketClosed(now) => {
-                self.transition(ConnState::Connecting);
                 self.schedule_reconnect(now);
             }
             ConnInput::FrameReceived(now) => {
@@ -103,6 +126,14 @@ impl ConnCore {
                 if self.state == ConnState::Degraded {
                     self.transition(ConnState::Connected);
                 }
+            }
+            ConnInput::AutomaticReconnectChanged(enabled) => {
+                self.automatic_reconnect = enabled;
+            }
+            ConnInput::Rejected => {
+                self.automatic_reconnect = false;
+                self.reconnect_at = None;
+                self.transition(ConnState::Failed);
             }
             ConnInput::Timeout(now) => self.on_tick(now),
         }
@@ -120,12 +151,11 @@ impl ConnCore {
             && now >= at
         {
             self.reconnect_at = None;
-            self.handle_input(ConnInput::Connect(now));
+            self.pending.push_back(ConnEffect::OpenSocket);
             return;
         }
         if self.state == ConnState::Connected || self.state == ConnState::Degraded {
             if now.saturating_sub(self.last_seen) > LIVENESS_TIMEOUT_MS {
-                self.transition(ConnState::Failed);
                 self.schedule_reconnect(now);
             } else if now.saturating_sub(self.last_seen) > HEARTBEAT_PERIOD_MS {
                 self.transition(ConnState::Degraded);
@@ -141,12 +171,21 @@ impl ConnCore {
     }
 
     fn schedule_reconnect(&mut self, now: Millis) {
+        if !self.automatic_reconnect || self.attempt >= RECONNECT_ATTEMPTS_MAX {
+            self.reconnect_at = None;
+            self.transition(ConnState::Failed);
+            return;
+        }
         let delay = Self::backoff_ms(
             self.attempt,
             self.jitter_seed.wrapping_add(u64::from(self.attempt)),
         );
         self.attempt = self.attempt.saturating_add(1);
         self.reconnect_at = Some(now + delay);
+        self.transition(ConnState::Reconnecting {
+            attempt: self.attempt,
+            attempts_max: RECONNECT_ATTEMPTS_MAX,
+        });
     }
 
     fn transition(&mut self, s: ConnState) {
@@ -207,14 +246,8 @@ mod tests {
         assert_eq!(c.state(), ConnState::Connected);
     }
 
-    /// Exercises the full name-promised path: Connected -> Degraded (missed one
-    /// heartbeat window) -> Failed (missed the liveness bound) -> reconnect
-    /// actually fires (`OpenSocket` re-emitted) once the clock reaches the
-    /// scheduled backoff deadline. A single jump straight past both bounds would
-    /// skip Degraded entirely (`on_tick`'s branches are exclusive per tick), so
-    /// this drives two ticks to cover the real transition sequence.
     #[test]
-    fn missing_heartbeat_degrades_then_fails_and_reconnects() {
+    fn missing_heartbeat_degrades_then_starts_bounded_reconnect() {
         let mut c = ConnCore::new(0, 1);
         c.handle_input(ConnInput::Connect(0));
         let _ = drain(&mut c);
@@ -232,10 +265,14 @@ mod tests {
         let fail_at = LIVENESS_TIMEOUT_MS + 1;
         c.handle_input(ConnInput::Timeout(fail_at));
         let fx = drain(&mut c);
-        assert_eq!(c.state(), ConnState::Failed);
+        let reconnecting = ConnState::Reconnecting {
+            attempt: 1,
+            attempts_max: RECONNECT_ATTEMPTS_MAX,
+        };
+        assert_eq!(c.state(), reconnecting);
         assert!(
             fx.iter()
-                .any(|e| matches!(e, ConnEffect::StateChanged(ConnState::Failed)))
+                .any(|effect| effect == &ConnEffect::StateChanged(reconnecting))
         );
 
         // The scheduled reconnect (attempt 0, jitter_seed 1) actually fires.
@@ -243,7 +280,7 @@ mod tests {
         c.handle_input(ConnInput::Timeout(fail_at + delay));
         let fx = drain(&mut c);
         assert!(fx.contains(&ConnEffect::OpenSocket));
-        assert_eq!(c.state(), ConnState::Connecting);
+        assert_eq!(c.state(), reconnecting);
     }
 
     #[test]
@@ -285,7 +322,10 @@ mod tests {
 
         c.handle_input(ConnInput::SocketClosed(100));
         let _ = drain(&mut c);
-        assert_eq!(c.state(), ConnState::Connecting);
+        assert!(matches!(
+            c.state(),
+            ConnState::Reconnecting { attempt: 1, .. }
+        ));
 
         let delay = ConnCore::backoff_ms(0, 1);
         let old_reconnect_at = 100 + delay;
@@ -307,7 +347,7 @@ mod tests {
     }
 
     #[test]
-    fn socket_closed_transitions_to_connecting_and_schedules_reconnect() {
+    fn socket_closed_reports_first_reconnect_attempt() {
         let mut c = ConnCore::new(0, 1);
         c.handle_input(ConnInput::Connect(0));
         let _ = drain(&mut c);
@@ -315,10 +355,14 @@ mod tests {
         let _ = drain(&mut c);
         c.handle_input(ConnInput::SocketClosed(100));
         let fx = drain(&mut c);
-        assert_eq!(c.state(), ConnState::Connecting);
+        let reconnecting = ConnState::Reconnecting {
+            attempt: 1,
+            attempts_max: RECONNECT_ATTEMPTS_MAX,
+        };
+        assert_eq!(c.state(), reconnecting);
         assert!(
             fx.iter()
-                .any(|e| matches!(e, ConnEffect::StateChanged(ConnState::Connecting)))
+                .any(|effect| effect == &ConnEffect::StateChanged(reconnecting))
         );
     }
 }
