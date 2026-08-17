@@ -16,9 +16,11 @@ const SNAPSHOT_SCRIPT: &str = r"(host) => {
     for (let index = 0; index < buffer.length; index += 1) {
         lines.push(buffer.getLine(index)?.translateToString(true).replaceAll('\u00a0', ' ') ?? '');
     }
+    const cursorLine = buffer.getLine(buffer.baseY + buffer.cursorY);
     return {
         columns: terminal.cols,
         rows: terminal.rows,
+        cursor_line: cursorLine?.translateToString(true).replaceAll('\u00a0', ' ') ?? '',
         lines,
     };
 }";
@@ -28,6 +30,7 @@ const SNAPSHOT_SCRIPT: &str = r"(host) => {
 pub struct Snapshot {
     pub columns: u32,
     pub rows: u32,
+    pub cursor_line: String,
     pub lines: Vec<String>,
 }
 

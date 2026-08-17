@@ -34,6 +34,17 @@ pub(crate) fn run(step: &Step, root: &Path) -> Result<()> {
     Ok(())
 }
 
+fn status(step: &Step, root: &Path) -> Result<std::process::ExitStatus> {
+    let mut command = std::process::Command::new(&step.program);
+    command.args(&step.args).current_dir(root);
+    for (key, value) in &step.env_overrides {
+        command.env(key, value);
+    }
+    command
+        .status()
+        .with_context(|| format!("spawning {}", step.label))
+}
+
 pub(crate) fn spawn(step: &Step, root: &Path) -> Result<Child> {
     let mut command = std::process::Command::new(&step.program);
     command.args(&step.args).current_dir(root);
@@ -43,62 +54,4 @@ pub(crate) fn spawn(step: &Step, root: &Path) -> Result<Child> {
     command
         .spawn()
         .with_context(|| format!("spawning {}", step.label))
-}
-
-pub(crate) fn run_all(steps: &[Step], root: &Path) -> Result<()> {
-    for step in steps {
-        run(step, root)?;
-    }
-    Ok(())
-}
-
-pub(crate) fn check_all(steps: &[Step], root: &Path, remediation: &str) -> Result<()> {
-    let outcomes = steps
-        .iter()
-        .map(|step| status(step, root).map(|status| (step.label.as_str(), status.success())))
-        .collect::<Result<Vec<_>>>()?;
-    if let Some(message) = failure_message(&outcomes, remediation) {
-        bail!(message);
-    }
-    Ok(())
-}
-
-fn status(step: &Step, root: &Path) -> Result<std::process::ExitStatus> {
-    let mut cmd = std::process::Command::new(&step.program);
-    cmd.args(&step.args).current_dir(root);
-    for (k, v) in &step.env_overrides {
-        cmd.env(k, v);
-    }
-    cmd.status()
-        .with_context(|| format!("spawning {}", step.label))
-}
-
-fn failure_message(outcomes: &[(&str, bool)], remediation: &str) -> Option<String> {
-    let failed = outcomes
-        .iter()
-        .filter_map(|(label, success)| (!*success).then_some(*label))
-        .collect::<Vec<_>>();
-    if failed.is_empty() {
-        None
-    } else {
-        Some(format!(
-            "check failed in: {} -- {remediation}",
-            failed.join(", ")
-        ))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn failure_message_lists_failed_steps() {
-        let outcomes = [("format", false), ("docs", true), ("lint", false)];
-        assert_eq!(
-            failure_message(&outcomes, "repair it").as_deref(),
-            Some("check failed in: format, lint -- repair it")
-        );
-        assert_eq!(failure_message(&[("format", true)], "repair it"), None);
-    }
 }

@@ -1,6 +1,7 @@
 use std::{
     collections::HashSet,
     fmt::{self, Display, Formatter},
+    str::FromStr,
 };
 
 use serde::{Deserialize, Serialize};
@@ -8,12 +9,46 @@ use thiserror::Error;
 
 use crate::{ProjectColor, ProjectId};
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProfileFileFilter {
+    #[default]
+    ProfileProjects,
+    AllFiles,
+}
+
+impl ProfileFileFilter {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ProfileProjects => "profile_projects",
+            Self::AllFiles => "all_files",
+        }
+    }
+}
+
+impl Display for ProfileFileFilter {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+impl FromStr for ProfileFileFilter {
+    type Err = ProfileFileFilterError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "profile_projects" => Ok(Self::ProfileProjects),
+            "all_files" => Ok(Self::AllFiles),
+            _ => Err(ProfileFileFilterError::Invalid {
+                value: value.to_string(),
+            }),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, utoipa::ToSchema)]
 #[serde(try_from = "String", into = "String")]
-#[schema(
-    value_type = String,
-    pattern = "^(?=.{1,64}$)[a-z0-9]+(?:-[a-z0-9]+)*$"
-)]
 pub struct ProjectIcon(String);
 
 impl Default for ProjectIcon {
@@ -142,7 +177,6 @@ impl ProjectAppearance {
 
 #[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize, utoipa::ToSchema)]
 #[serde(try_from = "String", into = "String")]
-#[schema(value_type = String)]
 pub struct ProfileName(String);
 
 impl ProfileName {
@@ -214,28 +248,28 @@ impl ProfileProject {
 pub struct Profile {
     name: ProfileName,
     projects: Vec<ProfileProject>,
-    all_files_enabled: bool,
+    file_filter: ProfileFileFilter,
 }
 
 impl Profile {
     pub fn try_new(
         name: ProfileName,
         projects: impl IntoIterator<Item = ProjectId>,
-        all_files_enabled: bool,
+        file_filter: ProfileFileFilter,
     ) -> Result<Self, ProfileError> {
         Self::try_new_with_appearances(
             name,
             projects
                 .into_iter()
                 .map(|project_id| (project_id, ProjectAppearance::default())),
-            all_files_enabled,
+            file_filter,
         )
     }
 
     pub fn try_new_with_appearances(
         name: ProfileName,
         projects: impl IntoIterator<Item = (ProjectId, ProjectAppearance)>,
-        all_files_enabled: bool,
+        file_filter: ProfileFileFilter,
     ) -> Result<Self, ProfileError> {
         let projects = projects
             .into_iter()
@@ -253,7 +287,7 @@ impl Profile {
         Ok(Self {
             name,
             projects,
-            all_files_enabled,
+            file_filter,
         })
     }
 
@@ -276,8 +310,8 @@ impl Profile {
     }
 
     #[must_use]
-    pub fn all_files_enabled(&self) -> bool {
-        self.all_files_enabled
+    pub const fn file_filter(&self) -> ProfileFileFilter {
+        self.file_filter
     }
 }
 
@@ -348,6 +382,12 @@ pub enum ProfileError {
 }
 
 #[derive(Debug, Error)]
+pub enum ProfileFileFilterError {
+    #[error("invalid profile file filter: {value}")]
+    Invalid { value: String },
+}
+
+#[derive(Debug, Error)]
 pub enum ProfileNameError {
     #[error("profile name cannot be blank")]
     Blank,
@@ -370,8 +410,9 @@ pub enum ProfilesError {
 #[cfg(test)]
 mod tests {
     use super::{
-        Profile, ProfileError, ProfileName, ProfileNameError, Profiles, ProfilesError,
-        ProjectAppearance, ProjectIcon, ProjectIconError,
+        Profile, ProfileError, ProfileFileFilter, ProfileFileFilterError, ProfileName,
+        ProfileNameError, Profiles, ProfilesError, ProjectAppearance, ProjectIcon,
+        ProjectIconError,
     };
     use crate::{ProjectColor, ProjectId};
 
@@ -397,7 +438,7 @@ mod tests {
         let profile = Profile::try_new(
             profile_name("work"),
             [project_id("ONE"), project_id("TWO")],
-            false,
+            ProfileFileFilter::ProfileProjects,
         )
         .unwrap();
 
@@ -458,7 +499,7 @@ mod tests {
         let profile = Profile::try_new_with_appearances(
             profile_name("work"),
             [(project_id("ONE"), appearance.clone())],
-            false,
+            ProfileFileFilter::ProfileProjects,
         )
         .unwrap();
 
@@ -484,12 +525,36 @@ mod tests {
     }
 
     #[test]
-    fn profile_preserves_file_access_setting() {
-        let disabled = Profile::try_new(profile_name("work"), Vec::new(), false).unwrap();
-        let enabled = Profile::try_new(profile_name("personal"), Vec::new(), true).unwrap();
+    fn profile_file_filter_has_stable_storage_values() {
+        assert_eq!(
+            ProfileFileFilter::default(),
+            ProfileFileFilter::ProfileProjects
+        );
+        assert_eq!(
+            ProfileFileFilter::ProfileProjects.as_str(),
+            "profile_projects"
+        );
+        assert_eq!(ProfileFileFilter::AllFiles.as_str(), "all_files");
+        assert_eq!(
+            "profile_projects".parse::<ProfileFileFilter>().unwrap(),
+            ProfileFileFilter::ProfileProjects
+        );
+        assert!(matches!(
+            "restricted".parse::<ProfileFileFilter>(),
+            Err(ProfileFileFilterError::Invalid { value }) if value == "restricted"
+        ));
+    }
 
-        assert!(!disabled.all_files_enabled());
-        assert!(enabled.all_files_enabled());
+    #[test]
+    fn profile_preserves_its_file_filter() {
+        let profile = Profile::try_new(
+            profile_name("work"),
+            Vec::new(),
+            ProfileFileFilter::AllFiles,
+        )
+        .unwrap();
+
+        assert_eq!(profile.file_filter(), ProfileFileFilter::AllFiles);
     }
 
     #[test]
@@ -498,7 +563,7 @@ mod tests {
             Profile::try_new(
                 profile_name("work"),
                 [project_id("ONE"), project_id("one")],
-                false,
+                ProfileFileFilter::ProfileProjects,
             ),
             Err(ProfileError::DuplicateProject(project_id)) if project_id.as_ref() == "ONE"
         ));
@@ -506,7 +571,12 @@ mod tests {
 
     #[test]
     fn aggregate_rejects_duplicate_profile_names() {
-        let profile = Profile::try_new(profile_name("work"), [project_id("ONE")], false).unwrap();
+        let profile = Profile::try_new(
+            profile_name("work"),
+            [project_id("ONE")],
+            ProfileFileFilter::ProfileProjects,
+        )
+        .unwrap();
 
         assert!(matches!(
             Profiles::try_new(None, vec![profile.clone(), profile]),

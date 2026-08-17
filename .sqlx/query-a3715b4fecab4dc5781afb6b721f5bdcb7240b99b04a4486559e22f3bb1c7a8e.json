@@ -1,0 +1,74 @@
+{
+  "db_name": "SQLite",
+  "query": "\n        SELECT\n            cmd_palette_menu_id AS \"cmd_palette_menu_id!\",\n            position AS \"position!\",\n            cmd_palette_action_id,\n            built_in_action,\n            child_cmd_palette_menu_id\n        FROM cmd_palette_menu_entry\n        WHERE profile_id = ?1\n        ORDER BY cmd_palette_menu_id, position\n        ",
+  "describe": {
+    "columns": [
+      {
+        "name": "cmd_palette_menu_id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "cmd_palette_menu_entry",
+            "name": "cmd_palette_menu_id"
+          }
+        }
+      },
+      {
+        "name": "position!",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "cmd_palette_menu_entry",
+            "name": "position"
+          }
+        }
+      },
+      {
+        "name": "cmd_palette_action_id",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "cmd_palette_menu_entry",
+            "name": "cmd_palette_action_id"
+          }
+        }
+      },
+      {
+        "name": "built_in_action",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cmd_palette_menu_entry",
+            "name": "built_in_action"
+          }
+        }
+      },
+      {
+        "name": "child_cmd_palette_menu_id",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "cmd_palette_menu_entry",
+            "name": "child_cmd_palette_menu_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "a3715b4fecab4dc5781afb6b721f5bdcb7240b99b04a4486559e22f3bb1c7a8e"
+}

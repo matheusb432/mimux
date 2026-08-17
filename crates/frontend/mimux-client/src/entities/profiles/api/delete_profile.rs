@@ -3,12 +3,15 @@ use std::rc::Rc;
 use leptos::prelude::*;
 use leptos_fetch::QueryClient;
 use mimux_models::ProfileName;
+use mimux_wire::DeleteProfileApiError;
 
-use super::{ProfileApiPath, reconcile_profile_queries_after_mutation};
-use crate::shared::http::{ClientApiError, HttpClient};
+use super::{paths::ProfileApiPath, query::reconcile_profile_queries_after_mutation};
+use crate::shared::http::{client_api_error::EndpointApiError, http_client::HttpClient};
+
+pub(crate) type DeleteProfileRequestError = EndpointApiError<DeleteProfileApiError>;
 
 pub(crate) fn use_delete_profile(
-    on_result: impl Fn(Result<(), ClientApiError>) + 'static,
+    on_result: impl Fn(Result<(), DeleteProfileRequestError>) + 'static,
 ) -> Action<ProfileName, ()> {
     let http_client = expect_context::<HttpClient>();
     let query_client = expect_context::<QueryClient>();
@@ -21,7 +24,7 @@ pub(crate) fn use_delete_profile(
         let on_result = Rc::clone(&on_result);
         async move {
             let result = http_client
-                .delete(
+                .delete_with_api_error(
                     &ProfileApiPath::Profile {
                         profile_name: &profile_name,
                     }

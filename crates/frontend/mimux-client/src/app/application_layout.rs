@@ -1,9 +1,11 @@
 use leptos::prelude::*;
+use leptos_i18n::t_string;
 use leptos_router::{components::Outlet, hooks::use_location};
+use mimux_i18n::use_i18n;
 use mimux_ui_contracts::test_ids;
 
 use super::application_router::AppRoute;
-use crate::shared::ui::TabBarButton;
+use crate::shared::ui::tab_bar_button::TabBarButton;
 
 #[component]
 pub(super) fn AppLayout() -> impl IntoView {
@@ -15,6 +17,7 @@ pub(super) fn AppLayout() -> impl IntoView {
 
 #[component]
 fn TabBar() -> impl IntoView {
+    let i18n = use_i18n();
     let location = use_location();
     let terminal_active =
         Signal::derive(move || location.pathname.get() == AppRoute::TerminalPicker.path());
@@ -28,7 +31,7 @@ fn TabBar() -> impl IntoView {
             class="fixed bottom-0 left-0 right-0 z-(--z-navigation) flex border-t border-line bg-surface pb-safe-area-bottom"
         >
             <TabBarButton
-                label="Terminal"
+                label=t_string!(i18n, navigation.terminal)
                 icon=icondata::LuSquareTerminal
                 active=terminal_active
                 test_id=test_ids::TERMINAL_TAB_BUTTON.value()
@@ -40,7 +43,7 @@ fn TabBar() -> impl IntoView {
                 })
             />
             <TabBarButton
-                label="Files"
+                label=t_string!(i18n, navigation.files)
                 icon=icondata::LuFolder
                 active=files_active
                 test_id=test_ids::FILES_TAB_BUTTON.value()

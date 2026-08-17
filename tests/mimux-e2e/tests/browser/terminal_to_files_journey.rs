@@ -2,7 +2,7 @@
 
 use anyhow::{Context as _, Result, ensure};
 use mimux_e2e::{
-    app::{self, ProfileSeed, ServerOptions},
+    app::{self, ProfileFileFilterSeed, ProfileSeed, ServerOptions},
     browser::Engine,
     handles, pointer, terminal,
 };
@@ -45,7 +45,7 @@ async fn copied_terminal_path_opens_in_files() -> Result<()> {
             profile: Some(ProfileSeed {
                 profile_name: "files".into(),
                 project_ids: Vec::new(),
-                all_files_enabled: true,
+                file_filter: ProfileFileFilterSeed::AllFiles,
             }),
             ..ServerOptions::default()
         })
@@ -83,7 +83,9 @@ async fn copied_terminal_path_opens_in_files() -> Result<()> {
         .to_be_visible()
         .await?;
 
-        page.locator(handles::APPBAR_NAV).click(None).await?;
+        page.locator(handles::TERMINAL_PICKER_NAVIGATION)
+            .click(None)
+            .await?;
         page.locator(handles::FILES_TAB_BUTTON).click(None).await?;
         get_button(page, "Search files").click(None).await?;
         let search = page.locator(handles::FILES_SEARCH_INPUT);
@@ -93,7 +95,13 @@ async fn copied_terminal_path_opens_in_files() -> Result<()> {
         search.press("Enter", None).await?;
 
         expect(page.locator(handles::APP_TITLE))
-            .to_have_text(FIXTURE_NAME)
+            .to_have_text("Files")
+            .await?;
+        expect(page.locator(handles::FILES_TITLE))
+            .to_be_visible()
+            .await?;
+        expect(page.locator(handles::APPBAR_NAV))
+            .to_have_count(0)
             .await?;
         expect(page.locator(handles::FILES_PRE))
             .to_contain_text(FIXTURE_BODY.trim())

@@ -1,8 +1,15 @@
 pub(crate) mod evidence;
 
-use std::{path::Path, process::Command};
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 use anyhow::{Result, bail};
+use xtk_test::TEST_EVIDENCES_OUTPUT_PATH_ENV;
+
+use crate::cli::TestBrowserArgs;
 
 const CHROMIUM: &str = "chromium";
 const WEBKIT: &str = "webkit";
@@ -15,6 +22,36 @@ const TEST_THREADS: &str = "4";
 
 // Keep the driver outside target so cargo clean does not force a new download.
 const DRIVER_CACHE_DIR: &str = ".cache/playwright-driver";
+const EVIDENCE_OUTPUT_PATH_ENV: &str = "MIMUX_E2E_EVIDENCE_OUTPUT_PATH";
+const EVIDENCE_OUTPUT_PATH_DEFAULT: &str = ".artifacts/e2e";
+
+#[derive(Debug, Eq, PartialEq)]
+struct EvidenceOutput {
+    root: PathBuf,
+    requested: bool,
+}
+
+impl EvidenceOutput {
+    fn from_environment(repository_root: &Path, requested: bool) -> Self {
+        Self::new(
+            repository_root,
+            requested,
+            std::env::var_os(TEST_EVIDENCES_OUTPUT_PATH_ENV),
+        )
+    }
+
+    fn new(repository_root: &Path, requested: bool, injected: Option<OsString>) -> Self {
+        let injected = injected.map(PathBuf::from);
+        let requested = requested || injected.is_some();
+        let root = injected.unwrap_or_else(|| PathBuf::from(EVIDENCE_OUTPUT_PATH_DEFAULT));
+        let root = if root.is_absolute() {
+            root
+        } else {
+            repository_root.join(root)
+        };
+        Self { root, requested }
+    }
+}
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum InstallOutcome {
@@ -33,6 +70,12 @@ enum BrowserRunSelection {
 struct BrowserRun {
     engine: &'static str,
     selection: BrowserRunSelection,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BrowserHarnessAction {
+    List,
+    Run,
 }
 
 pub(crate) fn decide_install(try_install: &dyn Fn() -> bool, attempts_max: u32) -> InstallOutcome {
@@ -83,20 +126,9 @@ fn engines_for_runs(runs: &[BrowserRun]) -> Vec<&'static str> {
     engines
 }
 
-pub fn exec(root: &Path, evidences: bool) -> Result<()> {
-    let server = root.join("target/release/mimux-server");
-    if !server.is_file() {
-        bail!(
-            "browser journeys require {} (run `just build --release`)",
-            server.display()
-        );
-    }
-    let client = root.join("crates/frontend/mimux-client/dist/index.html");
-    if !client.is_file() {
-        bail!(
-            "browser journeys require {} (run `just build --release`)",
-            client.display()
-        );
+pub fn exec(root: &Path, arguments: &TestBrowserArgs) -> Result<()> {
+    if !arguments.list {
+        require_browser_artifacts(root)?;
     }
     let requested = std::env::var("MIMUX_BROWSER").ok();
     let runs = browser_runs_from_env(requested.as_deref());
@@ -106,7 +138,11 @@ pub fn exec(root: &Path, evidences: bool) -> Result<()> {
             requested.unwrap_or_default()
         );
     }
+    if arguments.list {
+        return list_journeys(root, &runs);
+    }
     let engines = engines_for_runs(&runs);
+    let evidence_output = EvidenceOutput::from_environment(root, arguments.evidences);
 
     let cache_dir = root.join(DRIVER_CACHE_DIR);
     let outcome = decide_install(
@@ -139,42 +175,59 @@ pub fn exec(root: &Path, evidences: bool) -> Result<()> {
         }
     }
 
-    evidence::prune(root, evidences)?;
-    let journeys = run_journeys(root, &runs, &cache_dir, evidences);
-    evidence::print_report(root, evidences);
+    evidence::prune(&evidence_output.root, evidence_output.requested)?;
+    let journeys = run_journeys(root, &runs, &cache_dir, &evidence_output);
+    evidence::print_report(&evidence_output.root, evidence_output.requested);
     journeys?;
 
     Ok(())
 }
 
-fn run_journeys(root: &Path, runs: &[BrowserRun], cache_dir: &Path, evidences: bool) -> Result<()> {
+fn require_browser_artifacts(root: &Path) -> Result<()> {
+    let server = root.join("target/release/mimux-server");
+    if !server.is_file() {
+        bail!(
+            "browser journeys require {} (run `just build --release`)",
+            server.display()
+        );
+    }
+    let client = root.join("crates/frontend/mimux-client/dist/index.html");
+    if !client.is_file() {
+        bail!(
+            "browser journeys require {} (run `just build --release`)",
+            client.display()
+        );
+    }
+    Ok(())
+}
+
+fn list_journeys(root: &Path, runs: &[BrowserRun]) -> Result<()> {
+    for run in runs {
+        if !browser_harness_command(root, *run, BrowserHarnessAction::List)
+            .status()?
+            .success()
+        {
+            bail!("browser journey listing failed on {}", run.engine);
+        }
+    }
+    Ok(())
+}
+
+fn run_journeys(
+    root: &Path,
+    runs: &[BrowserRun],
+    cache_dir: &Path,
+    evidence_output: &EvidenceOutput,
+) -> Result<()> {
     for run in runs {
         println!("==> browser journeys on {}", run.engine);
-        let mut command = Command::new("cargo");
-        command
-            .args([
-                "test",
-                "-p",
-                "mimux-e2e",
-                "--test",
-                "browser",
-                "--",
-                "--test-threads",
-                TEST_THREADS,
-            ])
-            .env("MIMUX_BROWSER", run.engine)
-            .env("PLAYWRIGHT_DRIVER_CACHE_DIR", cache_dir)
-            .current_dir(root);
-        match run.selection {
-            BrowserRunSelection::All => {}
-            BrowserRunSelection::Exclude(filter) => {
-                command.args(["--skip", filter]);
-            }
-            BrowserRunSelection::Only(filter) => {
-                command.arg(filter);
-            }
-        }
-        configure_evidence(&mut command, evidences);
+        let mut command = browser_harness_command(root, *run, BrowserHarnessAction::Run);
+        command.env("PLAYWRIGHT_DRIVER_CACHE_DIR", cache_dir);
+        configure_evidence(
+            &mut command,
+            &evidence_output.root,
+            evidence_output.requested,
+        );
         if !command.status()?.success() {
             bail!("browser journeys failed on {}", run.engine);
         }
@@ -182,11 +235,38 @@ fn run_journeys(root: &Path, runs: &[BrowserRun], cache_dir: &Path, evidences: b
     Ok(())
 }
 
-fn configure_evidence(command: &mut Command, evidences: bool) {
+fn browser_harness_command(root: &Path, run: BrowserRun, action: BrowserHarnessAction) -> Command {
+    let mut command = Command::new("cargo");
+    command
+        .args(["test", "-p", "mimux-e2e", "--test", "browser", "--"])
+        .env("MIMUX_BROWSER", run.engine)
+        .current_dir(root);
+    match action {
+        BrowserHarnessAction::List => {
+            command.arg("--list");
+        }
+        BrowserHarnessAction::Run => {
+            command.args(["--test-threads", TEST_THREADS]);
+        }
+    }
+    match run.selection {
+        BrowserRunSelection::All => {}
+        BrowserRunSelection::Exclude(filter) => {
+            command.args(["--skip", filter]);
+        }
+        BrowserRunSelection::Only(filter) => {
+            command.arg(filter);
+        }
+    }
+    command
+}
+
+fn configure_evidence(command: &mut Command, evidence_root: &Path, evidences: bool) {
+    command.env(EVIDENCE_OUTPUT_PATH_ENV, evidence_root);
     if evidences {
-        command.env("MIMUX_E2E_EVIDENCE", "1");
+        command.env(TEST_EVIDENCES_OUTPUT_PATH_ENV, evidence_root);
     } else {
-        command.env_remove("MIMUX_E2E_EVIDENCE");
+        command.env_remove(TEST_EVIDENCES_OUTPUT_PATH_ENV);
     }
 }
 
@@ -298,21 +378,46 @@ mod tests {
 
     #[test]
     fn evidence_environment_is_explicit_for_both_modes() {
+        let evidence_root = Path::new("/tmp/mimux-evidence");
         let mut disabled = Command::new("true");
-        disabled.env("MIMUX_E2E_EVIDENCE", "inherited");
-        configure_evidence(&mut disabled, false);
-        let disabled_value = disabled
+        disabled.env("TEST_EVIDENCES_OUTPUT_PATH", "inherited");
+        configure_evidence(&mut disabled, evidence_root, false);
+        let disabled_request = disabled
             .get_envs()
-            .find(|(name, _)| *name == "MIMUX_E2E_EVIDENCE")
+            .find(|(name, _)| *name == "TEST_EVIDENCES_OUTPUT_PATH")
             .map(|(_, value)| value);
-        assert_eq!(disabled_value, Some(None));
+        assert_eq!(disabled_request, Some(None));
+        assert_eq!(
+            disabled
+                .get_envs()
+                .find(|(name, _)| *name == "MIMUX_E2E_EVIDENCE_OUTPUT_PATH")
+                .and_then(|(_, value)| value),
+            Some(evidence_root.as_os_str())
+        );
 
         let mut enabled = Command::new("true");
-        configure_evidence(&mut enabled, true);
-        let enabled_value = enabled
+        configure_evidence(&mut enabled, evidence_root, true);
+        let enabled_request = enabled
             .get_envs()
-            .find(|(name, _)| *name == "MIMUX_E2E_EVIDENCE")
+            .find(|(name, _)| *name == "TEST_EVIDENCES_OUTPUT_PATH")
             .and_then(|(_, value)| value);
-        assert_eq!(enabled_value, Some(std::ffi::OsStr::new("1")));
+        assert_eq!(enabled_request, Some(evidence_root.as_os_str()));
+    }
+
+    #[test]
+    fn injected_evidence_path_selects_the_output_root_and_requests_successes() {
+        let output = EvidenceOutput::new(
+            Path::new("/workspace"),
+            false,
+            Some(OsString::from("execution-evidence")),
+        );
+
+        assert_eq!(
+            output,
+            EvidenceOutput {
+                root: PathBuf::from("/workspace/execution-evidence"),
+                requested: true,
+            }
+        );
     }
 }

@@ -6,8 +6,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     println!("cargo::rerun-if-changed=build.rs");
     println!("cargo::rerun-if-changed=Cargo.toml");
 
-    let output =
-        PathBuf::from(std::env::var_os("OUT_DIR").ok_or("OUT_DIR is not set")?).join("i18n");
+    let output_dir = PathBuf::from(
+        std::env::var_os("OUT_DIR").ok_or_else(|| std::io::Error::other("OUT_DIR is not set"))?,
+    );
+    let output = output_dir.join("i18n");
     let config = Config::new("en")?
         .add_locale("pt-BR")?
         .parse_options(ParseOptions::new().interpolate_display(true));
@@ -21,11 +23,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         clippy::ignored_unit_patterns,
         clippy::match_same_arms,
         clippy::single_match_else,
+        clippy::too_many_lines,
         clippy::used_underscore_binding
     )]"
     .parse()?;
     let codegen = CodegenOptions::new().top_level_attributes(Some(attributes));
     translations.generate_i18n_module_with_options(output, codegen)?;
-
     Ok(())
 }

@@ -1,3 +1,5 @@
+use std::fmt::Display;
+
 use thiserror::Error;
 
 #[derive(Clone, Debug, Error, Eq, PartialEq)]
@@ -8,8 +10,6 @@ pub enum ClientApiError {
     Timeout,
     #[error("network error - is the box reachable?")]
     Transport,
-    #[error("{message}")]
-    Server { status: u16, message: String },
     #[error("unexpected response from the server")]
     InvalidResponse,
 }
@@ -74,4 +74,12 @@ impl<ApiError> RequestError for EndpointApiError<ApiError> {
     fn requires_reconciliation(&self) -> bool {
         self.requires_reconciliation()
     }
+}
+
+pub(crate) fn log_request_error(context: &str, error: &impl Display) {
+    let message = format!("{context}: {error}");
+    #[cfg(target_arch = "wasm32")]
+    web_sys::console::error_1(&message.into());
+    #[cfg(not(target_arch = "wasm32"))]
+    eprintln!("{message}");
 }

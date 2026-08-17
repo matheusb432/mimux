@@ -6,7 +6,7 @@ pub const PACKAGE_NAME: &str = "mimux-benchmarks";
 
 const TERMINAL_BRIDGE_FAST_CASES: &[BenchmarkCase] = &[BenchmarkCase::BridgePtyOutput4k];
 const TERMINAL_TRANSPORT_FAST_CASES: &[BenchmarkCase] = &[BenchmarkCase::TransportReconnectCycle];
-const TERMINAL_WIRE_FAST_CASES: &[BenchmarkCase] = &[BenchmarkCase::WireCwd256];
+const TERMINAL_WIRE_FAST_CASES: &[BenchmarkCase] = &[BenchmarkCase::WireSessionNotFound];
 const TERMINAL_XTERM_FAST_CASES: &[BenchmarkCase] = &[BenchmarkCase::XtermWrite4k];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -77,8 +77,8 @@ pub enum BenchmarkCase {
     BridgePtyOutput32x4k,
     TransportReconnectCycle,
     TransportHeartbeatCycle,
-    WireMode,
-    WireCwd256,
+    WireHeartbeat,
+    WireSessionNotFound,
     XtermWrite4k,
     XtermWrite64k,
 }
@@ -89,8 +89,8 @@ impl BenchmarkCase {
         Self::BridgePtyOutput32x4k,
         Self::TransportReconnectCycle,
         Self::TransportHeartbeatCycle,
-        Self::WireMode,
-        Self::WireCwd256,
+        Self::WireHeartbeat,
+        Self::WireSessionNotFound,
         Self::XtermWrite4k,
         Self::XtermWrite64k,
     ];
@@ -105,8 +105,8 @@ impl BenchmarkCase {
             Self::BridgePtyOutput32x4k => "pty-output/32x4k",
             Self::TransportReconnectCycle => "reconnect-cycle",
             Self::TransportHeartbeatCycle => "heartbeat-cycle",
-            Self::WireMode => "mode",
-            Self::WireCwd256 => "cwd/256",
+            Self::WireHeartbeat => "heartbeat",
+            Self::WireSessionNotFound => "rejection/session-not-found",
             Self::XtermWrite4k => "write/4k",
             Self::XtermWrite64k => "write/64k",
         }
@@ -116,7 +116,7 @@ impl BenchmarkCase {
         match self {
             Self::BridgePtyOutput4k | Self::BridgePtyOutput32x4k => Benchmark::Bridge,
             Self::TransportReconnectCycle | Self::TransportHeartbeatCycle => Benchmark::Transport,
-            Self::WireMode | Self::WireCwd256 => Benchmark::Wire,
+            Self::WireHeartbeat | Self::WireSessionNotFound => Benchmark::Wire,
             Self::XtermWrite4k | Self::XtermWrite64k => Benchmark::Xterm,
         }
     }

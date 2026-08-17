@@ -9,7 +9,9 @@ use std::{
     },
 };
 
-use mimux_models::{Project, ProjectColor, ProjectId, ProjectMuxSessionName, ProjectName};
+use mimux_models::{
+    ProfileFileFilter, Project, ProjectColor, ProjectId, ProjectMuxSessionName, ProjectName,
+};
 use sqlx::{
     SqlitePool,
     sqlite::{SqliteConnectOptions, SqlitePoolOptions},
@@ -17,7 +19,7 @@ use sqlx::{
 
 use crate::ports::{
     AppDbStore, FileDirectoryEntry, FileMetadata, FileSystem, FileSystemError, FileSystemErrorKind,
-    FileSystemRoot, FileSystemRootError, OpenedPath, ProjectClient, ProjectClientError,
+    OpenedPath, ProjectClient, ProjectClientError,
 };
 
 #[derive(Clone)]
@@ -42,7 +44,8 @@ impl TestDatabase {
                 profile_id INTEGER PRIMARY KEY,
                 name TEXT NOT NULL UNIQUE,
                 position INTEGER NOT NULL UNIQUE CHECK (position >= 0),
-                all_files_enabled INTEGER NOT NULL DEFAULT 0 CHECK (all_files_enabled IN (0, 1))
+                file_filter TEXT NOT NULL DEFAULT 'profile_projects'
+                    CHECK (file_filter IN ('profile_projects', 'all_files'))
             ) STRICT",
             "CREATE TABLE profile_project (
                 profile_project_id INTEGER PRIMARY KEY,
@@ -67,13 +70,13 @@ impl TestDatabase {
         Self { pool }
     }
 
-    pub(super) async fn create_profile(&self, name: &str, all_files_enabled: bool) {
+    pub(super) async fn create_profile(&self, name: &str, file_filter: ProfileFileFilter) {
         sqlx::query(
-            "INSERT INTO profile (name, position, all_files_enabled)
+            "INSERT INTO profile (name, position, file_filter)
              SELECT ?1, COALESCE(MAX(position), -1) + 1, ?2 FROM profile",
         )
         .bind(name)
-        .bind(all_files_enabled)
+        .bind(file_filter.as_str())
         .execute(&self.pool)
         .await
         .expect("create test profile");
@@ -149,30 +152,19 @@ impl ProjectClientStub {
 impl ProjectClient for ProjectClientStub {
     async fn list_projects(&self) -> Result<Vec<Project>, ProjectClientError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        self.projects
-            .clone()
-            .map_err(|message| ProjectClientError::Unavailable { message })
+        self.projects.clone().map_err(|message| {
+            ProjectClientError::unavailable(message.clone(), std::io::Error::other(message))
+        })
     }
 }
 
 pub(super) struct TempFileSystem {
     home: PathBuf,
-    root_error: Option<FileSystemRootError>,
 }
 
 impl TempFileSystem {
     pub(super) fn new(home: impl Into<PathBuf>) -> Self {
-        Self {
-            home: home.into(),
-            root_error: None,
-        }
-    }
-
-    pub(super) fn with_root_error(home: impl Into<PathBuf>, error: FileSystemRootError) -> Self {
-        Self {
-            home: home.into(),
-            root_error: Some(error),
-        }
+        Self { home: home.into() }
     }
 }
 
@@ -181,62 +173,14 @@ impl FileSystem for TempFileSystem {
         Some(self.home.clone())
     }
 
-    fn canonicalize(&self, path: &Path) -> Result<PathBuf, FileSystemError> {
-        path.canonicalize()
-            .map_err(|error| file_system_error(&error))
-    }
-
     fn metadata(&self, path: &Path) -> Result<FileMetadata, FileSystemError> {
         path.metadata()
             .map(|metadata| file_metadata(&metadata))
             .map_err(|error| file_system_error(&error))
     }
 
-    fn read_dir(&self, path: &Path) -> Result<Vec<FileDirectoryEntry>, FileSystemError> {
-        TempOpenedPath::open(path)?.read_dir()
-    }
-
-    fn read(&self, path: &Path) -> Result<Vec<u8>, FileSystemError> {
-        std::fs::read(path).map_err(|error| file_system_error(&error))
-    }
-
     fn open(&self, path: &Path) -> Result<Box<dyn OpenedPath>, FileSystemError> {
         TempOpenedPath::open(path).map(|opened| Box::new(opened) as Box<dyn OpenedPath>)
-    }
-
-    fn open_root(&self, path: &Path) -> Result<Arc<dyn FileSystemRoot>, FileSystemRootError> {
-        if let Some(error) = &self.root_error {
-            return Err(error.clone());
-        }
-        let path = path
-            .canonicalize()
-            .map_err(|error| FileSystemRootError::Unusable(file_system_error(&error)))?;
-        if !path
-            .metadata()
-            .map_err(|error| FileSystemRootError::Unusable(file_system_error(&error)))?
-            .is_dir()
-        {
-            return Err(FileSystemRootError::Unusable(FileSystemError::new(
-                FileSystemErrorKind::Unexpected,
-                "test root is not a directory",
-            )));
-        }
-        Ok(Arc::new(TempFileRoot { path }))
-    }
-}
-
-struct TempFileRoot {
-    path: PathBuf,
-}
-
-impl FileSystemRoot for TempFileRoot {
-    fn path(&self) -> &Path {
-        &self.path
-    }
-
-    fn open(&self, relative_path: &Path) -> Result<Box<dyn OpenedPath>, FileSystemError> {
-        TempOpenedPath::open(&self.path.join(relative_path))
-            .map(|opened| Box::new(opened) as Box<dyn OpenedPath>)
     }
 }
 
@@ -308,15 +252,14 @@ impl OpenedPath for TempOpenedPath {
 }
 
 pub(super) fn project(path: impl Into<PathBuf>, id: &str) -> Project {
-    Project::try_new(
+    Project::new(
         ProjectId::try_new(id).expect("valid test project ID"),
         ProjectName::try_new(id.to_ascii_lowercase()).expect("valid test project name"),
         ProjectMuxSessionName::try_new(id.to_ascii_lowercase())
             .expect("valid test project mux session name"),
-        path.into(),
+        mimux_models::ProjectPath::try_new(path).expect("valid test project path"),
         ProjectColor::default(),
     )
-    .expect("valid test project")
 }
 
 fn file_system_error(error: &io::Error) -> FileSystemError {

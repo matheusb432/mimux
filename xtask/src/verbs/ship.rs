@@ -3,11 +3,10 @@ use std::path::Path;
 use anyhow::{Result, bail};
 
 use super::{
-    build, check, test, tls,
+    build, test, tls,
     tls::{HTTPS_PORT, tailscale_json},
 };
 use crate::{
-    cli::TestArgs,
     env, tailscale,
     task::{self, Step},
 };
@@ -44,23 +43,13 @@ pub fn exec(root: &Path, args: &crate::cli::ShipArgs) -> Result<()> {
     let url = tailscale::self_https_url(&tailscale_json(&["status", "--json"])?, HTTPS_PORT)?;
 
     if !args.force {
-        check::exec(root)?;
+        task::run(&Step::new("quality check", "just", ["check"]), root)?;
     }
 
     build::exec(root, true)?;
 
     if !args.force {
-        test::exec(
-            root,
-            &TestArgs {
-                command: None,
-                e2e: false,
-                all: true,
-                evidences: false,
-                verbose: false,
-                json: false,
-            },
-        )?;
+        test::exec_all(root)?;
     }
 
     restart(root)?;

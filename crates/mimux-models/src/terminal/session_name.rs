@@ -3,12 +3,14 @@
 
 use std::fmt::{self, Display, Formatter};
 
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 /// A multiplexer session name. The multiplexer forbids whitespace and path
 /// separators, so we map anything outside `[A-Za-z0-9_-]` to `_` and reject an
 /// empty result.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct SessionName(String);
 
 impl SessionName {
@@ -31,6 +33,20 @@ impl AsRef<str> for SessionName {
 impl Display for SessionName {
     fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
         formatter.write_str(&self.0)
+    }
+}
+
+impl TryFrom<String> for SessionName {
+    type Error = SessionNameError;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::try_new(value)
+    }
+}
+
+impl From<SessionName> for String {
+    fn from(value: SessionName) -> Self {
+        value.0
     }
 }
 

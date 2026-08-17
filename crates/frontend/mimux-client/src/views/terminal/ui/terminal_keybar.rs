@@ -1,26 +1,25 @@
 //! Terminal keybar for control keys, sticky modifiers, and command-palette access.
 
 use leptos::prelude::*;
+use leptos_i18n::t_string;
 use leptos_use::{
     UseIntervalFnOptions, UseTimeoutFnReturn, use_interval_fn_with_options, use_timeout_fn,
     utils::Pausable,
 };
+use mimux_i18n::use_i18n;
 use mimux_ui_contracts::test_ids;
 
-use super::super::{
-    TerminalSessionState,
-    terminal_model::{TerminalKey, TerminalModifier, apply_armed_modifier, terminal_key_bytes},
+use super::super::terminal_model::terminal_input::{
+    TERMINAL_KEY_REPEAT_DELAY_MS, TERMINAL_KEY_REPEAT_INTERVAL_MS, TerminalKey, TerminalModifier,
+    apply_armed_modifier, terminal_key_bytes,
 };
 use crate::{
-    entities::terminal_settings::{ShortcutId, TerminalSettingsContext},
-    shared::ui::{Keycap, KeycapVariant},
-    views::terminal::TerminalSessionsContext,
+    entities::terminal_settings::{
+        terminal_settings_model::ShortcutId, terminal_settings_storage::TerminalSettingsContext,
+    },
+    shared::ui::keycap::{KeyTray, Keycap, KeycapVariant},
+    views::terminal::terminal_state::TerminalSessionsContext,
 };
-
-/// Hold-to-repeat timing for editing keys: one press immediately, the first
-/// repeat after the delay, then one per interval until release.
-const KEY_REPEAT_DELAY_MS: f64 = 400.0;
-const KEY_REPEAT_INTERVAL_MS: u64 = 100;
 
 /// Requests light haptic feedback when the browser supports it.
 fn haptic() {
@@ -39,27 +38,19 @@ fn haptic() {
     }
 }
 
-fn send_bytes(
-    terminal_session_state: TerminalSessionState,
-    terminal_sessions_ctx: TerminalSessionsContext,
-    bytes: &[u8],
-) {
-    let armed_modifier = terminal_session_state.armed_modifier.get_untracked();
+fn send_bytes(terminal_sessions_ctx: TerminalSessionsContext, bytes: &[u8]) {
+    let armed_modifier = terminal_sessions_ctx.armed_modifier.get_untracked();
     let (output_bytes, next_modifier) = apply_armed_modifier(armed_modifier, bytes);
     if armed_modifier != next_modifier {
-        terminal_session_state.armed_modifier.set(next_modifier);
+        terminal_sessions_ctx.armed_modifier.set(next_modifier);
     }
     terminal_sessions_ctx
         .with_active_capabilities_untracked(|capabilities| (capabilities.send)(&output_bytes));
     terminal_sessions_ctx.restore_keyboard_focus();
 }
 
-fn toggle_modifier(
-    terminal_session_state: TerminalSessionState,
-    terminal_sessions_ctx: TerminalSessionsContext,
-    modifier: TerminalModifier,
-) {
-    terminal_session_state.armed_modifier.update(|current| {
+fn toggle_modifier(terminal_sessions_ctx: TerminalSessionsContext, modifier: TerminalModifier) {
+    terminal_sessions_ctx.armed_modifier.update(|current| {
         *current = if *current == Some(modifier) {
             None
         } else {
@@ -77,36 +68,27 @@ fn toggle_modifier(
 /// starts scrolling), or `pointerleave` stops the repeat.
 #[component]
 fn RepeatKey(label: &'static str, key: TerminalKey) -> impl IntoView {
-    let terminal_session_state = expect_context::<TerminalSessionState>();
     let terminal_sessions_ctx = expect_context::<TerminalSessionsContext>();
 
     // The first repeat fires when the delay elapses (immediate_callback on resume),
     // then one per interval.
     let Pausable { pause, resume, .. } = use_interval_fn_with_options(
         move || {
-            send_bytes(
-                terminal_session_state,
-                terminal_sessions_ctx,
-                &terminal_key_bytes(key),
-            );
+            send_bytes(terminal_sessions_ctx, &terminal_key_bytes(key));
         },
-        KEY_REPEAT_INTERVAL_MS,
+        u64::from(TERMINAL_KEY_REPEAT_INTERVAL_MS),
         UseIntervalFnOptions::default()
             .immediate(false)
             .immediate_callback(true),
     );
     let UseTimeoutFnReturn { start, stop, .. } =
-        use_timeout_fn(move |()| resume(), KEY_REPEAT_DELAY_MS);
+        use_timeout_fn(move |()| resume(), f64::from(TERMINAL_KEY_REPEAT_DELAY_MS));
 
     let press = Callback::new(move |event: web_sys::PointerEvent| {
         // Cancelling pointerdown keeps focus on xterm's textarea (no click follows,
         // and none is handled here).
         event.prevent_default();
-        send_bytes(
-            terminal_session_state,
-            terminal_sessions_ctx,
-            &terminal_key_bytes(key),
-        );
+        send_bytes(terminal_sessions_ctx, &terminal_key_bytes(key));
         start(());
     });
     let release = Callback::new(move |_: web_sys::PointerEvent| {
@@ -128,7 +110,6 @@ fn RepeatKey(label: &'static str, key: TerminalKey) -> impl IntoView {
 
 #[component]
 fn TerminalFixedKey(label: &'static str, key: TerminalKey) -> impl IntoView {
-    let terminal_session_state = expect_context::<TerminalSessionState>();
     let terminal_sessions_ctx = expect_context::<TerminalSessionsContext>();
 
     view! {
@@ -136,7 +117,7 @@ fn TerminalFixedKey(label: &'static str, key: TerminalKey) -> impl IntoView {
             variant=KeycapVariant::Default
             test_id=test_ids::TERMINAL_KEY.value()
             on_click=Callback::new(move |()| {
-                send_bytes(terminal_session_state, terminal_sessions_ctx, &terminal_key_bytes(key));
+                send_bytes(terminal_sessions_ctx, &terminal_key_bytes(key));
             })
         >
             {label}
@@ -146,10 +127,9 @@ fn TerminalFixedKey(label: &'static str, key: TerminalKey) -> impl IntoView {
 
 #[component]
 fn TerminalModifierKey(label: &'static str, modifier: TerminalModifier) -> impl IntoView {
-    let terminal_session_state = expect_context::<TerminalSessionState>();
     let terminal_sessions_ctx = expect_context::<TerminalSessionsContext>();
     let active =
-        Signal::derive(move || terminal_session_state.armed_modifier.get() == Some(modifier));
+        Signal::derive(move || terminal_sessions_ctx.armed_modifier.get() == Some(modifier));
 
     view! {
         <Keycap
@@ -159,7 +139,7 @@ fn TerminalModifierKey(label: &'static str, modifier: TerminalModifier) -> impl 
             aria_pressed=active
             test_id=test_ids::TERMINAL_KEY.value()
             on_click=Callback::new(move |()| {
-                toggle_modifier(terminal_session_state, terminal_sessions_ctx, modifier);
+                toggle_modifier(terminal_sessions_ctx, modifier);
             })
         >
             {label}
@@ -169,7 +149,6 @@ fn TerminalModifierKey(label: &'static str, modifier: TerminalModifier) -> impl 
 
 #[component]
 fn TerminalInterruptKey() -> impl IntoView {
-    let terminal_session_state = expect_context::<TerminalSessionState>();
     let terminal_sessions_ctx = expect_context::<TerminalSessionsContext>();
 
     view! {
@@ -177,7 +156,7 @@ fn TerminalInterruptKey() -> impl IntoView {
             variant=KeycapVariant::Danger
             test_id=test_ids::TERMINAL_KEY.value()
             on_click=Callback::new(move |()| {
-                send_bytes(terminal_session_state, terminal_sessions_ctx, &[0x03]);
+                send_bytes(terminal_sessions_ctx, &[0x03]);
                 haptic();
             })
         >
@@ -226,26 +205,23 @@ fn render_shortcut(shortcut_id: ShortcutId) -> AnyView {
 
 #[component]
 pub fn TerminalKeybar() -> impl IntoView {
+    let i18n = use_i18n();
     let terminal_settings = expect_context::<TerminalSettingsContext>();
 
     view! {
-        // Prevent mousedown from blurring xterm's textarea before the key action runs.
-        <nav
-            class="flex items-stretch gap-1 overflow-hidden px-2 pb-1.5 pt-1"
-            data-testid=test_ids::TERMINAL_KEYBAR.value()
-            on:mousedown=|event| event.prevent_default()
+        <KeyTray
+            test_id=test_ids::TERMINAL_KEYBAR.value()
+            aria_label=t_string!(i18n, terminal_controls.shortcut_keys)
         >
-            <div class="flex-1 flex gap-1.5 overflow-x-auto overscroll-contain [-webkit-overflow-scrolling:touch]">
-                {move || {
-                    terminal_settings
-                        .settings
-                        .get()
-                        .shortcuts()
-                        .enabled()
-                        .map(|slot| render_shortcut(slot.id()))
-                        .collect_view()
-                }}
-            </div>
-        </nav>
+            {move || {
+                terminal_settings
+                    .settings
+                    .get()
+                    .shortcuts()
+                    .enabled()
+                    .map(|slot| render_shortcut(slot.id()))
+                    .collect_view()
+            }}
+        </KeyTray>
     }
 }

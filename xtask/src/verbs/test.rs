@@ -1,7 +1,7 @@
 use std::path::Path;
 
-use anyhow::{Context, Result};
-use xtk_test::{OutputPath, Run, RunConfig, Test, surface};
+use anyhow::{Context, Result, bail};
+use xtk_test::{OutputPath, Run, Test, TestCountDiscovery, surface};
 
 use crate::{
     cli::TestCommand,
@@ -15,6 +15,16 @@ pub(crate) enum Scope {
     All,
 }
 
+impl Scope {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Unit => "test",
+            Self::E2e => "e2e",
+            Self::All => "all",
+        }
+    }
+}
+
 pub(crate) fn scope_of(e2e: bool, all: bool) -> Scope {
     if e2e {
         Scope::E2e
@@ -25,11 +35,26 @@ pub(crate) fn scope_of(e2e: bool, all: bool) -> Scope {
     }
 }
 
-fn unit_tests() -> Result<Vec<Test>> {
-    Ok(vec![
-        cargo_test("workspace", [])?,
-        cargo_test("client", ["-p", "mimux-client"])?,
-    ])
+fn unit_tests(cargo_arguments: &[String]) -> Result<Vec<Test>> {
+    let emits_summary = cargo_test_emits_summary(cargo_arguments);
+    let test = Test::try_new(
+        "workspace",
+        if emits_summary {
+            surface::CARGO
+        } else {
+            surface::OPAQUE
+        },
+        "cargo",
+    )
+    .context("defining workspace Cargo test")?
+    .args(cargo_test_arguments(cargo_arguments));
+    let test = if emits_summary {
+        test.test_count_discovery(TestCountDiscovery::CARGO_TEST_HARNESS)
+            .verbose_arguments(["--", "--nocapture"])
+    } else {
+        test
+    };
+    Ok(vec![test])
 }
 
 fn e2e_tests(evidences: bool) -> Result<Vec<Test>> {
@@ -41,43 +66,47 @@ fn e2e_tests(evidences: bool) -> Result<Vec<Test>> {
         Test::try_new("browser", surface::CARGO, "cargo")
             .context("defining browser test")?
             .args(args)
+            .test_count_discovery(TestCountDiscovery::CARGO_TEST_HARNESS)
             .accepts_evidences(),
     ])
 }
 
-fn all_tests(evidences: bool) -> Result<Vec<Test>> {
-    let mut tests = unit_tests()?;
-    tests.extend(e2e_tests(evidences)?);
-    Ok(tests)
+fn selected_tests(scope: Scope, cargo_arguments: &[String], evidences: bool) -> Result<Vec<Test>> {
+    match scope {
+        Scope::Unit => unit_tests(cargo_arguments),
+        Scope::E2e if cargo_arguments.is_empty() => e2e_tests(evidences),
+        Scope::E2e => bail!("focused Cargo arguments are not supported with --e2e"),
+        Scope::All => {
+            let mut tests = unit_tests(cargo_arguments)?;
+            tests.extend(e2e_tests(evidences)?);
+            Ok(tests)
+        }
+    }
 }
 
-fn cargo_test(label: &str, selection: impl IntoIterator<Item = &'static str>) -> Result<Test> {
-    let mut args = vec!["test"];
-    args.extend(selection);
-    Ok(Test::try_new(label, surface::CARGO, "cargo")
-        .with_context(|| format!("defining {label} Cargo test"))?
-        .args(args)
-        .verbose_arguments(["--", "--nocapture"]))
-}
-
-fn run_scope(
-    scope: &str,
-    tests: Vec<Test>,
+fn run_tests(
+    scope: Scope,
+    cargo_arguments: &[String],
     root: &Path,
-    args: &crate::cli::TestArgs,
+    evidences: bool,
+    verbose: bool,
+    json: bool,
 ) -> Result<()> {
-    let tests = tests
+    let tests = selected_tests(scope, cargo_arguments, evidences)?
         .into_iter()
         .map(|test| test.current_dir(root))
         .collect::<Vec<_>>();
-    Run::try_new(scope, tests)?
-        .config(RunConfig::default())
-        .verbose(args.verbose)
-        .json(args.json)
+    Run::try_new(scope.name(), tests)?
+        .verbose(verbose)
+        .json(json)
         .output_path(OutputPath::default())
-        .try_with_evidences(args.evidences)?
+        .try_with_evidences(evidences)?
         .execute()?;
     Ok(())
+}
+
+pub(crate) fn exec_all(root: &Path) -> Result<()> {
+    run_tests(Scope::All, &[], root, false, false, false)
 }
 
 pub fn exec(root: &Path, args: &crate::cli::TestArgs) -> Result<()> {
@@ -96,20 +125,62 @@ pub fn exec(root: &Path, args: &crate::cli::TestArgs) -> Result<()> {
         return Ok(());
     }
 
-    match scope_of(args.e2e, args.all) {
-        Scope::Unit => run_scope("test", unit_tests()?, root, args),
-        Scope::E2e => run_scope("e2e", e2e_tests(args.evidences)?, root, args),
-        Scope::All => run_scope("all", all_tests(args.evidences)?, root, args),
-    }
+    run_tests(
+        scope_of(args.e2e, args.all),
+        &args.cargo_arguments,
+        root,
+        args.evidences,
+        args.verbose,
+        args.json,
+    )
 }
 
 fn test_coverage_step(arguments_extra: &[String]) -> Step {
-    let mut arguments = vec!["llvm-cov".to_string(), "--workspace".to_string()];
+    let mut arguments = vec!["llvm-cov".to_string()];
+    if !cargo_package_scope_is_explicit(arguments_extra) {
+        arguments.push("--workspace".to_string());
+    }
     if !coverage_output_is_explicit(arguments_extra) {
         arguments.push("--quiet".to_string());
     }
     arguments.extend(arguments_extra.iter().cloned());
     Step::new("test coverage", "cargo", arguments)
+}
+
+fn cargo_test_arguments(arguments_extra: &[String]) -> Vec<String> {
+    let mut arguments = vec!["test".to_string()];
+    if !cargo_package_scope_is_explicit(arguments_extra) {
+        arguments.extend(
+            ["--workspace", "--exclude", "mimux-e2e"]
+                .into_iter()
+                .map(str::to_string),
+        );
+    }
+    arguments.extend(arguments_extra.iter().cloned());
+    arguments
+}
+
+fn cargo_package_scope_is_explicit(arguments: &[String]) -> bool {
+    arguments
+        .iter()
+        .take_while(|argument| argument.as_str() != "--")
+        .any(|argument| {
+            matches!(
+                argument.as_str(),
+                "-p" | "--package" | "--workspace" | "--all" | "--manifest-path"
+            ) || argument.starts_with("-p=")
+                || argument.starts_with("--package=")
+                || argument.starts_with("--manifest-path=")
+        })
+}
+
+fn cargo_test_emits_summary(arguments: &[String]) -> bool {
+    !arguments.iter().any(|argument| {
+        matches!(
+            argument.as_str(),
+            "-h" | "--help" | "--list" | "--no-run" | "--version"
+        )
+    })
 }
 
 fn coverage_cleanup_is_required(arguments: &[String]) -> bool {
@@ -143,10 +214,57 @@ mod tests {
     }
 
     #[test]
-    fn test_coverage_defaults_to_quiet_and_forwards_arguments() {
+    fn cargo_test_defaults_to_non_e2e_workspace_members() {
+        assert_eq!(
+            cargo_test_arguments(&["--no-run".to_string()]),
+            ["test", "--workspace", "--exclude", "mimux-e2e", "--no-run"]
+        );
+    }
+
+    #[test]
+    fn cargo_test_preserves_an_explicit_package_scope() {
+        assert_eq!(
+            cargo_test_arguments(&[
+                "-p".to_string(),
+                "xtask".to_string(),
+                "--no-run".to_string()
+            ]),
+            ["test", "-p", "xtask", "--no-run"]
+        );
+    }
+
+    #[test]
+    fn cargo_test_execution_only_modes_do_not_require_a_summary() {
+        for argument in ["--help", "--list", "--no-run", "--version"] {
+            assert!(!cargo_test_emits_summary(&[argument.to_string()]));
+        }
+        assert!(cargo_test_emits_summary(&["selected_test".to_string()]));
+    }
+
+    #[test]
+    fn all_scope_combines_focused_host_and_browser_tests() {
+        assert_eq!(
+            selected_tests(Scope::All, &["-p=xtask".to_string()], false)
+                .unwrap()
+                .len(),
+            2
+        );
+        assert!(selected_tests(Scope::E2e, &["-p=xtask".to_string()], false).is_err());
+    }
+
+    #[test]
+    fn test_coverage_defaults_to_workspace_and_quiet() {
         assert_eq!(
             test_coverage_step(&["--show-missing-lines".to_string()]).args,
             ["llvm-cov", "--workspace", "--quiet", "--show-missing-lines"]
+        );
+    }
+
+    #[test]
+    fn test_coverage_preserves_an_explicit_package_scope() {
+        assert_eq!(
+            test_coverage_step(&["--package=xtask".to_string()]).args,
+            ["llvm-cov", "--quiet", "--package=xtask"]
         );
     }
 

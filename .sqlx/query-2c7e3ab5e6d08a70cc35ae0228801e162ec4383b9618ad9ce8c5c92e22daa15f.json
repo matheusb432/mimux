@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "\n        SELECT\n            cmd_palette_menu_id AS \"cmd_palette_menu_id!\",\n            display_name AS \"display_name!\",\n            icon_id AS \"icon_id!\"\n        FROM cmd_palette_menu\n        WHERE profile_id = ?1\n        ORDER BY cmd_palette_menu_id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "name": "cmd_palette_menu_id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "cmd_palette_menu",
+            "name": "cmd_palette_menu_id"
+          }
+        }
+      },
+      {
+        "name": "display_name!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cmd_palette_menu",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "name": "icon_id!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cmd_palette_menu",
+            "name": "icon_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "2c7e3ab5e6d08a70cc35ae0228801e162ec4383b9618ad9ce8c5c92e22daa15f"
+}

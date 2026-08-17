@@ -98,7 +98,7 @@ async fn run_serve(args: ServeArgs) -> anyhow::Result<()> {
     let terminal: DynTerminal = compose_terminal(mux, home.clone());
     let projects = match loom {
         Some(bin) => ConfiguredProjectClient::Loom(
-            mimux_infra::loom_project_client::LoomProjectClient::new(bin, home),
+            mimux_infra::managed_project_client::ManagedProjectClient::new(bin, home),
         ),
         None => ConfiguredProjectClient::None(mimux_infra::hermetic::NullProjectClient),
     };

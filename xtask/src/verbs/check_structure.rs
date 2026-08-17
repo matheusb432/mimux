@@ -12,7 +12,7 @@ pub fn exec(root: &Path) -> Result<()> {
     }
     if !violations.is_empty() {
         eprintln!(
-            "\n{} architecture violation(s) -- workspace dependencies must follow the architecture policy",
+            "\n{} architecture violation(s) -- workspace packages must follow the architecture policy",
             violations.len()
         );
         std::process::exit(3);
@@ -24,7 +24,7 @@ pub fn exec(root: &Path) -> Result<()> {
 
 pub(super) fn top_level_library_packages(root: &Path) -> Result<Vec<String>> {
     let metadata = load_metadata(root)?;
-    let mut packages = workspace_crates(&metadata)
+    let mut packages = workspace_crates(&metadata)?
         .into_values()
         .filter(|workspace_crate| {
             matches!(
@@ -40,12 +40,18 @@ pub(super) fn top_level_library_packages(root: &Path) -> Result<Vec<String>> {
 
 fn collect_violations(root: &Path) -> Result<Vec<Violation>> {
     let metadata = load_metadata(root)?;
-    let workspace_crates = workspace_crates(&metadata);
+    let workspace_crates = workspace_crates(&metadata)?;
+    let mut violations = workspace_crates
+        .values()
+        .filter(|workspace_crate| workspace_crate.role == Role::Unclassified)
+        .map(|workspace_crate| Violation::Unclassified {
+            directory: workspace_crate.directory.clone(),
+        })
+        .collect::<Vec<_>>();
     let Some(resolve) = &metadata.resolve else {
-        return Ok(Vec::new());
+        return Ok(violations);
     };
 
-    let mut violations = Vec::new();
     for node in &resolve.nodes {
         let Some(source) = workspace_crates.get(&node.id) else {
             continue;
@@ -56,7 +62,7 @@ fn collect_violations(root: &Path) -> Result<Vec<Violation>> {
             };
             for kind in dependency_kinds(dependency) {
                 if let Some(rule) = forbidden_rule(source.role, target.role) {
-                    violations.push(Violation {
+                    violations.push(Violation::Dependency {
                         source: source.directory.clone(),
                         target: target.directory.clone(),
                         kind,
@@ -74,36 +80,39 @@ fn load_metadata(root: &Path) -> Result<Metadata> {
     MetadataCommand::new()
         .manifest_path(root.join("Cargo.toml"))
         .features(CargoOpt::AllFeatures)
+        .other_options(vec!["--locked".to_owned()])
         .exec()
         .with_context(|| format!("reading the crate graph under {}", root.display()))
 }
 
-fn workspace_crates(metadata: &Metadata) -> HashMap<PackageId, WorkspaceCrate<'_>> {
+fn workspace_crates(metadata: &Metadata) -> Result<HashMap<PackageId, WorkspaceCrate<'_>>> {
     metadata
         .workspace_packages()
         .into_iter()
-        .filter_map(|package| {
-            let directory = package
+        .map(|package| {
+            let manifest_directory = package
                 .manifest_path
-                .parent()?
+                .parent()
+                .with_context(|| format!("finding the manifest directory for {}", package.name))?;
+            let directory = manifest_directory
                 .strip_prefix(&metadata.workspace_root)
-                .ok()?
+                .with_context(|| {
+                    format!(
+                        "classifying {} relative to {}",
+                        package.manifest_path, metadata.workspace_root
+                    )
+                })?
                 .as_str()
                 .replace(std::path::MAIN_SEPARATOR, "/");
-            Some((package, directory))
-        })
-        .filter_map(|(package, directory)| {
-            classify(&directory).map(|role| (package, directory, role))
-        })
-        .map(|(package, directory, role)| {
-            (
+            let role = classify(&directory).unwrap_or(Role::Unclassified);
+            Ok((
                 package.id.clone(),
                 WorkspaceCrate {
                     package,
                     directory,
                     role,
                 },
-            )
+            ))
         })
         .collect()
 }
@@ -128,6 +137,7 @@ enum Role {
     Client,
     Automation,
     TestHarness,
+    Unclassified,
 }
 
 fn classify(directory: &str) -> Option<Role> {
@@ -139,6 +149,7 @@ fn classify(directory: &str) -> Option<Role> {
         "crates/backend/mimux-server" => Some(Role::Server),
         "crates/frontend/mimux-transport" => Some(Role::Transport),
         "crates/frontend/mimux-client" => Some(Role::Client),
+        "benchmarks" => Some(Role::TestHarness),
         "xtask" => Some(Role::Automation),
         _ if direct_child(directory, "crates") => Some(Role::Shared),
         _ if direct_child(directory, "crates/backend") => Some(Role::Backend),
@@ -156,6 +167,9 @@ fn direct_child(directory: &str, parent: &str) -> bool {
 }
 
 fn forbidden_rule(source: Role, target: Role) -> Option<&'static str> {
+    if matches!(source, Role::Unclassified) || matches!(target, Role::Unclassified) {
+        return None;
+    }
     if allowed(source, target) {
         return None;
     }
@@ -178,33 +192,43 @@ fn forbidden_rule(source: Role, target: Role) -> Option<&'static str> {
         (Role::Frontend, _) => "frontend crates may not depend on the client process root",
         (Role::Client, _) => "client may depend only on top-level or frontend crates",
         (Role::Automation, _) => "automation may not depend on product crates",
-        (Role::TestHarness, _) => return None,
+        (Role::TestHarness | Role::Unclassified, _) => return None,
     })
 }
 
 fn allowed(source: Role, target: Role) -> bool {
     match source {
-        Role::Models => false,
+        Role::Models | Role::Unclassified => false,
         Role::Wire => target == Role::Models,
         Role::Shared => matches!(target, Role::Models | Role::Wire | Role::Shared),
         Role::Application => matches!(target, Role::Models | Role::Wire),
         Role::Infra => matches!(target, Role::Models | Role::Application),
         Role::Backend => matches!(
             target,
-            Role::Models | Role::Wire | Role::Application | Role::Infra | Role::Backend
+            Role::Models
+                | Role::Wire
+                | Role::Shared
+                | Role::Application
+                | Role::Infra
+                | Role::Backend
         ),
         Role::Server => matches!(
             target,
-            Role::Models | Role::Wire | Role::Application | Role::Infra | Role::Backend
+            Role::Models
+                | Role::Wire
+                | Role::Shared
+                | Role::Application
+                | Role::Infra
+                | Role::Backend
         ),
         Role::Transport => target == Role::Wire,
         Role::Frontend => matches!(
             target,
-            Role::Models | Role::Wire | Role::Transport | Role::Frontend
+            Role::Models | Role::Wire | Role::Shared | Role::Transport | Role::Frontend
         ),
         Role::Client => matches!(
             target,
-            Role::Models | Role::Wire | Role::Transport | Role::Frontend
+            Role::Models | Role::Wire | Role::Shared | Role::Transport | Role::Frontend
         ),
         Role::Automation => matches!(target, Role::Automation | Role::TestHarness),
         Role::TestHarness => true,
@@ -240,20 +264,35 @@ fn has_library_target(package: &Package) -> bool {
 }
 
 #[derive(Eq, Ord, PartialEq, PartialOrd)]
-struct Violation {
-    source: String,
-    target: String,
-    kind: &'static str,
-    rule: &'static str,
+enum Violation {
+    Dependency {
+        source: String,
+        target: String,
+        kind: &'static str,
+        rule: &'static str,
+    },
+    Unclassified {
+        directory: String,
+    },
 }
 
 impl fmt::Display for Violation {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            formatter,
-            "[crate graph] {} -> {} ({}) -- {}",
-            self.source, self.target, self.kind, self.rule
-        )
+        match self {
+            Self::Dependency {
+                source,
+                target,
+                kind,
+                rule,
+            } => write!(
+                formatter,
+                "[crate graph] {source} -> {target} ({kind}) -- {rule}"
+            ),
+            Self::Unclassified { directory } => write!(
+                formatter,
+                "[workspace] {directory} -- workspace packages must have an architecture role"
+            ),
+        }
     }
 }
 
@@ -263,5 +302,22 @@ const fn dependency_kind_name(kind: DependencyKind) -> &'static str {
         DependencyKind::Development => "development",
         DependencyKind::Build => "build",
         _ => "unknown",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Role, allowed, classify};
+
+    #[test]
+    fn backend_and_frontend_crates_may_depend_on_top_level_shared_crates() {
+        for role in [Role::Backend, Role::Server, Role::Frontend, Role::Client] {
+            assert!(allowed(role, Role::Shared));
+        }
+    }
+
+    #[test]
+    fn benchmark_package_is_a_test_harness() {
+        assert!(matches!(classify("benchmarks"), Some(Role::TestHarness)));
     }
 }

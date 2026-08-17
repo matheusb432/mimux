@@ -31,11 +31,11 @@ pub fn StatusState(
     };
 
     view! {
-        <div class="px-3 py-10 text-center text-[13px]" role=role aria-live=aria_live>
+        <div class="px-3 py-10 text-center text-sm" role=role aria-live=aria_live>
             <p class:text-danger=error class:text-faint=!error>
                 {message}
             </p>
-            {detail.map(|detail| view! { <p class="mt-1.5 text-[11.5px] text-faint">{detail}</p> })}
+            {detail.map(|detail| view! { <p class="mt-1.5 text-xs text-faint">{detail}</p> })}
             {action.map(|action| view! { <div class="mx-auto mt-3 w-fit">{action()}</div> })}
         </div>
     }

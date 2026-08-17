@@ -3,7 +3,7 @@ use leptos::{context::Provider, html, portal::Portal, prelude::*};
 use mimux_ui_contracts::test_ids;
 
 use super::{
-    super::{Button, ButtonVariant},
+    super::button::{Button, ButtonVariant},
     modal::{
         DIALOG_DESCRIPTION_CLASS, DIALOG_MODAL_SURFACE_CLASS, DIALOG_MODAL_VIEWPORT_CLASS,
         DIALOG_TITLE_CLASS,
@@ -72,14 +72,15 @@ pub fn ConfirmationDialogTrigger(
             class=("hover:border-danger", danger_action)
             class=("focus-visible:ring-danger", danger_action)
             class:grid=tab_close
-            class:h-6=tab_close
-            class:w-6=tab_close
+            class:h-touch-target=tab_close
+            class:w-7=tab_close
             class:flex-none=tab_close
             class:place-items-center=tab_close
             class:border-0=tab_close
             class:leading-none=tab_close
             class:text-faint=tab_close
             class=("hover:text-danger", tab_close)
+            class=("focus-visible:ring-inset", tab_close)
             class=("focus-visible:ring-accent", tab_close)
         >
             {children()}

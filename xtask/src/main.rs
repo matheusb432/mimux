@@ -22,14 +22,10 @@ fn run(cli: cli::Cli) -> Result<()> {
     let root = repo_root()?;
     match cli.command {
         cli::Command::Build(args) => verbs::build::exec(&root, args.release),
-        cli::Command::Fmt => verbs::format::run(&root),
-        cli::Command::FmtCheck => verbs::format::check(&root),
-        cli::Command::Lint => verbs::lint::run(&root),
-        cli::Command::Fix(args) => verbs::fix::run(&root, &args.args_extra),
-        cli::Command::Check => verbs::check::exec(&root),
         cli::Command::CheckStructure => verbs::check_structure::exec(&root),
+        cli::Command::CheckSharedLibraries => verbs::shared_libraries::exec(&root),
         cli::Command::Prepare { check } => verbs::prepare::exec(&root, check),
-        cli::Command::TestBrowser(args) => verbs::browser::exec(&root, args.evidences),
+        cli::Command::TestBrowser(args) => verbs::browser::exec(&root, &args),
         cli::Command::Tls(args) => verbs::tls::dispatch(&args, &root),
         cli::Command::Test(args) => verbs::test::exec(&root, &args),
         cli::Command::Bench(args) => verbs::bench::run(&args, &root),

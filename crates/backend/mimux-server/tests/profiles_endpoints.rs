@@ -91,15 +91,15 @@ fn add_projects(
         .unwrap()
 }
 
-fn set_file_access(
+fn set_file_filter(
     client: &reqwest::blocking::Client,
     port: u16,
     profile_name: &str,
-    all_files_enabled: bool,
+    file_filter: mimux_models::ProfileFileFilter,
 ) -> reqwest::blocking::Response {
     client
-        .patch(url(port, &format!("/profiles/{profile_name}/file-access")))
-        .json(&mimux_wire::SetProfileFileAccessRequest { all_files_enabled })
+        .patch(url(port, &format!("/profiles/{profile_name}/file-filter")))
+        .json(&mimux_wire::SetProfileFileFilterRequest { file_filter })
         .send()
         .unwrap()
 }
@@ -389,7 +389,7 @@ fn post_profile_projects_appends_in_order_and_404s_for_an_unknown_profile() {
 }
 
 #[test]
-fn patch_file_access_updates_one_profile_idempotently_and_404s_for_an_unknown_profile() {
+fn patch_file_filter_updates_one_profile_idempotently_and_404s_for_an_unknown_profile() {
     let data_root = tempfile::tempdir().unwrap();
     let state_root = tempfile::tempdir().unwrap();
     let (server, client) = start_server(data_root.path(), state_root.path());
@@ -403,36 +403,59 @@ fn patch_file_access_updates_one_profile_idempotently_and_404s_for_an_unknown_pr
         reqwest::StatusCode::NO_CONTENT
     );
 
-    let updated = set_file_access(&client, port, "work%2Ffocus", true);
+    let updated = set_file_filter(
+        &client,
+        port,
+        "work%2Ffocus",
+        mimux_models::ProfileFileFilter::AllFiles,
+    );
     assert_eq!(updated.status(), reqwest::StatusCode::NO_CONTENT);
     let profiles = get_profiles(&client, port);
     assert_eq!(profiles.profiles.len(), 2);
     assert_eq!(profiles.profiles[0].profile_name.as_str(), "work/focus");
-    assert!(profiles.profiles[0].all_files_enabled);
+    assert_eq!(
+        profiles.profiles[0].file_filter,
+        mimux_models::ProfileFileFilter::AllFiles
+    );
     assert_eq!(profiles.profiles[1].profile_name.as_str(), "personal");
-    assert!(!profiles.profiles[1].all_files_enabled);
+    assert_eq!(
+        profiles.profiles[1].file_filter,
+        mimux_models::ProfileFileFilter::ProfileProjects
+    );
 
     assert_eq!(
-        set_file_access(&client, port, "work%2Ffocus", true).status(),
+        set_file_filter(
+            &client,
+            port,
+            "work%2Ffocus",
+            mimux_models::ProfileFileFilter::AllFiles,
+        )
+        .status(),
         reqwest::StatusCode::NO_CONTENT
     );
     assert_eq!(
-        set_file_access(&client, port, "ghost", true).status(),
+        set_file_filter(
+            &client,
+            port,
+            "ghost",
+            mimux_models::ProfileFileFilter::AllFiles,
+        )
+        .status(),
         reqwest::StatusCode::NOT_FOUND
     );
 }
 
 #[test]
-fn patch_file_access_rejects_invalid_json_with_bad_request() {
+fn patch_file_filter_rejects_invalid_json_with_bad_request() {
     let data_root = tempfile::tempdir().unwrap();
     let state_root = tempfile::tempdir().unwrap();
     let (server, client) = start_server(data_root.path(), state_root.path());
-    let path = url(server.port(), "/profiles/work/file-access");
+    let path = url(server.port(), "/profiles/work/file-filter");
 
     let malformed = client
         .patch(&path)
         .header("content-type", "application/json")
-        .body(r#"{"all_files_enabled":true"#)
+        .body(r#"{"file_filter":"all_files""#)
         .send()
         .unwrap();
     assert_eq!(malformed.status(), reqwest::StatusCode::BAD_REQUEST);
@@ -440,7 +463,7 @@ fn patch_file_access_rejects_invalid_json_with_bad_request() {
     let trailing = client
         .patch(&path)
         .header("content-type", "application/json")
-        .body(r#"{"all_files_enabled":true} trailing"#)
+        .body(r#"{"file_filter":"all_files"} trailing"#)
         .send()
         .unwrap();
     assert_eq!(trailing.status(), reqwest::StatusCode::BAD_REQUEST);
@@ -459,7 +482,7 @@ fn patch_file_access_rejects_invalid_json_with_bad_request() {
     let wrong_type = client
         .patch(path)
         .header("content-type", "application/json")
-        .body(r#"{"all_files_enabled":"true"}"#)
+        .body(r#"{"file_filter":"restricted"}"#)
         .send()
         .unwrap();
     assert_eq!(
@@ -617,7 +640,7 @@ fn rows_survive_a_process_restart_against_the_same_data_root() {
 }
 
 #[test]
-fn file_access_survives_a_process_restart_against_the_same_data_root() {
+fn file_filter_survives_a_process_restart_against_the_same_data_root() {
     let data_root = tempfile::tempdir().unwrap();
     let state_root = tempfile::tempdir().unwrap();
 
@@ -629,7 +652,13 @@ fn file_access_survives_a_process_restart_against_the_same_data_root() {
             reqwest::StatusCode::NO_CONTENT
         );
         assert_eq!(
-            set_file_access(&client, port, "work", true).status(),
+            set_file_filter(
+                &client,
+                port,
+                "work",
+                mimux_models::ProfileFileFilter::AllFiles,
+            )
+            .status(),
             reqwest::StatusCode::NO_CONTENT
         );
     }
@@ -639,7 +668,10 @@ fn file_access_survives_a_process_restart_against_the_same_data_root() {
 
     assert_eq!(profiles.profiles.len(), 1);
     assert_eq!(profiles.profiles[0].profile_name.as_str(), "work");
-    assert!(profiles.profiles[0].all_files_enabled);
+    assert_eq!(
+        profiles.profiles[0].file_filter,
+        mimux_models::ProfileFileFilter::AllFiles
+    );
 }
 
 #[test]

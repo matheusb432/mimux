@@ -12,12 +12,14 @@ use mimux_application::{
     ports::{AppDbStore, ProjectClient, ProjectClientError},
     profiles::{
         add_profile_projects, create_profile, delete_profile, delete_profile_project, get_profiles,
-        move_profile_project, set_active_profile, set_profile_file_access,
+        move_profile_project, set_active_profile, set_profile_file_filter,
         set_profile_project_appearance,
     },
 };
 use mimux_infra::SqliteStore;
-use mimux_models::{ProfileName, ProjectColor, ProjectIcon, ProjectId, ProjectMoveDirection};
+use mimux_models::{
+    ProfileFileFilter, ProfileName, ProjectColor, ProjectIcon, ProjectId, ProjectMoveDirection,
+};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 
 #[derive(Clone)]
@@ -29,9 +31,10 @@ struct ProjectClientStub {
 impl ProjectClient for ProjectClientStub {
     async fn list_projects(&self) -> Result<Vec<mimux_models::Project>, ProjectClientError> {
         if self.unavailable {
-            return Err(ProjectClientError::Unavailable {
-                message: "Loom unavailable".into(),
-            });
+            return Err(ProjectClientError::unavailable(
+                "Loom unavailable",
+                std::io::Error::other("fixture Loom failure"),
+            ));
         }
         Ok(self.projects.clone())
     }
@@ -71,14 +74,14 @@ fn move_project(
 
 fn project(id: &str, color: &str) -> mimux_models::Project {
     let id = mimux_models::ProjectId::try_new(id).unwrap();
-    mimux_models::Project::try_new(
+    mimux_models::Project::new(
         id.clone(),
         mimux_models::ProjectName::try_new(id.as_ref().to_ascii_lowercase()).unwrap(),
         mimux_models::ProjectMuxSessionName::try_new(id.as_ref().to_ascii_lowercase()).unwrap(),
-        std::path::PathBuf::from(format!("/tmp/{}", id.as_ref().to_ascii_lowercase())),
+        mimux_models::ProjectPath::try_new(format!("/tmp/{}", id.as_ref().to_ascii_lowercase()))
+            .unwrap(),
         mimux_models::ProjectColor::try_new(color).unwrap(),
     )
-    .unwrap()
 }
 
 fn appearance_color(profile: &mimux_models::Profile, id: &str) -> mimux_models::ProjectColor {
@@ -176,11 +179,15 @@ async fn activate(database: &TestDatabase, profile_name: &str) {
     .unwrap();
 }
 
-async fn set_file_access(database: &TestDatabase, profile_name: &str, all_files_enabled: bool) {
-    set_profile_file_access::execute(
-        set_profile_file_access::SetProfileFileAccess {
+async fn set_file_filter(
+    database: &TestDatabase,
+    profile_name: &str,
+    file_filter: ProfileFileFilter,
+) {
+    set_profile_file_filter::execute(
+        set_profile_file_filter::SetProfileFileFilter {
             profile_name: self::profile_name(profile_name),
-            all_files_enabled,
+            file_filter,
         },
         &database.store,
     )
@@ -324,25 +331,27 @@ async fn appends_projects_in_order_and_skips_duplicates() {
 }
 
 #[tokio::test]
-async fn file_access_updates_one_profile_idempotently() {
+async fn file_filter_updates_one_profile_idempotently() {
     let database = database().await;
     create(&database, "work").await;
     create(&database, "personal").await;
 
     for _ in 0..2 {
-        set_file_access(&database, "work", true).await;
+        set_file_filter(&database, "work", ProfileFileFilter::AllFiles).await;
         let profiles = profiles(&database).await;
-        assert!(
+        assert_eq!(
             profiles
                 .profile(&profile_name("work"))
                 .unwrap()
-                .all_files_enabled()
+                .file_filter(),
+            ProfileFileFilter::AllFiles,
         );
-        assert!(
-            !profiles
+        assert_eq!(
+            profiles
                 .profile(&profile_name("personal"))
                 .unwrap()
-                .all_files_enabled()
+                .file_filter(),
+            ProfileFileFilter::ProfileProjects,
         );
     }
 }
@@ -388,9 +397,9 @@ async fn project_appearance_is_scoped_to_one_profile_project_and_persists() {
 async fn effective_colors_use_override_then_project_color_then_mimux_default() {
     let database = database().await;
     create(&database, "work").await;
-    add_projects(&database, "work", &["LOM", "PWF", "MUX"]).await;
+    add_projects(&database, "work", &["LOM", "SMP", "MUX"]).await;
     let project_source = ProjectClientStub {
-        projects: vec![project("LOM", "#112233"), project("PWF", "#445566")],
+        projects: vec![project("LOM", "#112233"), project("SMP", "#445566")],
         unavailable: false,
     };
 
@@ -400,7 +409,7 @@ async fn effective_colors_use_override_then_project_color_then_mimux_default() {
             .unwrap();
     let profile = sourced.profile(&profile_name("work")).unwrap();
     assert_eq!(appearance_color(profile, "LOM").to_string(), "#112233");
-    assert_eq!(appearance_color(profile, "PWF").to_string(), "#445566");
+    assert_eq!(appearance_color(profile, "SMP").to_string(), "#445566");
     assert_eq!(
         appearance_color(profile, "MUX"),
         mimux_models::ProjectColor::default()
@@ -469,7 +478,7 @@ async fn effective_colors_use_override_then_project_color_then_mimux_default() {
         mimux_models::ProjectColor::default()
     );
     assert_eq!(
-        appearance_color(profile, "PWF"),
+        appearance_color(profile, "SMP"),
         mimux_models::ProjectColor::default()
     );
     assert_eq!(

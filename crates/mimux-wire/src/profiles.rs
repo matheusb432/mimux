@@ -1,6 +1,6 @@
 use mimux_models::{
-    Profile, ProfileError, ProfileName, Profiles, ProfilesError, ProjectAppearance, ProjectColor,
-    ProjectIcon, ProjectId, ProjectMoveDirection,
+    Profile, ProfileError, ProfileFileFilter, ProfileName, Profiles, ProfilesError,
+    ProjectAppearance, ProjectColor, ProjectIcon, ProjectId, ProjectMoveDirection,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -23,12 +23,93 @@ pub enum CreateProfileApiError {
     Unexpected,
 }
 
+/// Errors returned by `PATCH /profiles/projects`.
+#[derive(Clone, Debug, Deserialize, Eq, Error, PartialEq, Serialize, utoipa::ToSchema)]
+#[serde(tag = "code", content = "details", rename_all = "snake_case")]
+pub enum MoveProfileProjectApiError {
+    #[error("profile project does not exist: {profile_name}/{project_id}")]
+    ProjectNotFound {
+        profile_name: ProfileName,
+        project_id: ProjectId,
+    },
+    #[error("profile project ordering changed")]
+    Conflict,
+    #[error("unexpected failure while moving a profile project")]
+    Unexpected,
+}
+
+/// Errors returned by `DELETE /profiles/{profile_name}`.
+#[derive(Clone, Debug, Deserialize, Eq, Error, PartialEq, Serialize, utoipa::ToSchema)]
+#[serde(tag = "code", content = "details", rename_all = "snake_case")]
+pub enum DeleteProfileApiError {
+    #[error("profile does not exist: {profile_name}")]
+    ProfileNotFound { profile_name: ProfileName },
+    #[error("unexpected failure while deleting a profile")]
+    Unexpected,
+}
+
+/// Errors returned by `PATCH /profiles/{profile_name}/file-filter`.
+#[derive(Clone, Debug, Deserialize, Eq, Error, PartialEq, Serialize, utoipa::ToSchema)]
+#[serde(tag = "code", content = "details", rename_all = "snake_case")]
+pub enum SetProfileFileFilterApiError {
+    #[error("profile does not exist: {profile_name}")]
+    ProfileNotFound { profile_name: ProfileName },
+    #[error("unexpected failure while setting profile file filter")]
+    Unexpected,
+}
+
+/// Errors returned by `DELETE /profiles/{profile_name}/projects/{project_id}`.
+#[derive(Clone, Debug, Deserialize, Eq, Error, PartialEq, Serialize, utoipa::ToSchema)]
+#[serde(tag = "code", content = "details", rename_all = "snake_case")]
+pub enum DeleteProfileProjectApiError {
+    #[error("profile project does not exist: {profile_name}/{project_id}")]
+    ProjectNotFound {
+        profile_name: ProfileName,
+        project_id: ProjectId,
+    },
+    #[error("unexpected failure while deleting a profile project")]
+    Unexpected,
+}
+
+/// Errors returned by `PATCH /profiles/{profile_name}/projects/{project_id}/appearance`.
+#[derive(Clone, Debug, Deserialize, Eq, Error, PartialEq, Serialize, utoipa::ToSchema)]
+#[serde(tag = "code", content = "details", rename_all = "snake_case")]
+pub enum SetProfileProjectAppearanceApiError {
+    #[error("profile project does not exist: {profile_name}/{project_id}")]
+    ProjectNotFound {
+        profile_name: ProfileName,
+        project_id: ProjectId,
+    },
+    #[error("unexpected failure while setting profile project appearance")]
+    Unexpected,
+}
+
+/// Errors returned by `POST /profiles/{profile_name}/projects`.
+#[derive(Clone, Debug, Deserialize, Eq, Error, PartialEq, Serialize, utoipa::ToSchema)]
+#[serde(tag = "code", content = "details", rename_all = "snake_case")]
+pub enum AddProfileProjectsApiError {
+    #[error("profile does not exist: {profile_name}")]
+    ProfileNotFound { profile_name: ProfileName },
+    #[error("unexpected failure while adding profile projects")]
+    Unexpected,
+}
+
+/// Errors returned by `POST /profiles/active`.
+#[derive(Clone, Debug, Deserialize, Eq, Error, PartialEq, Serialize, utoipa::ToSchema)]
+#[serde(tag = "code", content = "details", rename_all = "snake_case")]
+pub enum SetActiveProfileApiError {
+    #[error("profile does not exist: {profile_name}")]
+    ProfileNotFound { profile_name: ProfileName },
+    #[error("unexpected failure while setting the active profile")]
+    Unexpected,
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, utoipa::ToSchema)]
 pub struct ProfileDto {
     pub profile_name: ProfileName,
     pub project_ids: Vec<ProjectId>,
     pub project_appearances: Vec<ProjectAppearanceDto>,
-    pub all_files_enabled: bool,
+    pub file_filter: ProfileFileFilter,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, utoipa::ToSchema)]
@@ -70,8 +151,8 @@ pub struct SetActiveProfileRequest {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, utoipa::ToSchema)]
-pub struct SetProfileFileAccessRequest {
-    pub all_files_enabled: bool,
+pub struct SetProfileFileFilterRequest {
+    pub file_filter: ProfileFileFilter,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, utoipa::ToSchema)]
@@ -108,7 +189,7 @@ impl From<&Profile> for ProfileDto {
                     color_override: project.appearance().color_override(),
                 })
                 .collect(),
-            all_files_enabled: profile.all_files_enabled(),
+            file_filter: profile.file_filter(),
         }
     }
 }
@@ -121,7 +202,7 @@ impl TryFrom<ProfileDto> for Profile {
             profile_name,
             project_ids,
             project_appearances,
-            all_files_enabled,
+            file_filter,
         } = profile;
         Self::try_new_with_appearances(
             profile_name,
@@ -132,7 +213,7 @@ impl TryFrom<ProfileDto> for Profile {
                     .map_or_else(ProjectAppearance::default, ProjectAppearanceDto::to_model);
                 (project_id, appearance)
             }),
-            all_files_enabled,
+            file_filter,
         )
     }
 }
@@ -173,9 +254,11 @@ mod tests {
     use mimux_models::{ProfileName, ProjectColor, ProjectIcon, ProjectId};
 
     use super::{
-        AddProfileProjectsRequest, CreateProfileApiError, CreateProfileRequest,
-        GetProfilesApiError, MoveProfileProjectRequest, ProfileDto, ProfilesDto,
-        ProjectAppearanceDto, ProjectMoveDirection, SetActiveProfileRequest,
+        AddProfileProjectsApiError, AddProfileProjectsRequest, CreateProfileApiError,
+        CreateProfileRequest, DeleteProfileApiError, DeleteProfileProjectApiError,
+        GetProfilesApiError, MoveProfileProjectApiError, MoveProfileProjectRequest, ProfileDto,
+        ProfilesDto, ProjectAppearanceDto, ProjectMoveDirection, SetActiveProfileApiError,
+        SetActiveProfileRequest, SetProfileFileFilterApiError, SetProfileProjectAppearanceApiError,
         SetProfileProjectAppearanceRequest,
     };
 
@@ -216,13 +299,13 @@ mod tests {
                         color_override: Some(color("#39a89f")),
                     },
                 ],
-                all_files_enabled: false,
+                file_filter: mimux_models::ProfileFileFilter::ProfileProjects,
             }],
         };
 
         assert_eq!(
             serde_json::to_string(&response).unwrap(),
-            r##"{"active_profile_name":"work","profiles":[{"profile_name":"work","project_ids":["ONE","TWO"],"project_appearances":[{"project_id":"ONE","icon":"folder-git-2","color":"#f47700","color_override":null},{"project_id":"TWO","icon":"database","color":"#39a89f","color_override":"#39a89f"}],"all_files_enabled":false}]}"##
+            r##"{"active_profile_name":"work","profiles":[{"profile_name":"work","project_ids":["ONE","TWO"],"project_appearances":[{"project_id":"ONE","icon":"folder-git-2","color":"#f47700","color_override":null},{"project_id":"TWO","icon":"database","color":"#39a89f","color_override":"#39a89f"}],"file_filter":"profile_projects"}]}"##
         );
         let profiles = mimux_models::Profiles::try_from(response).unwrap();
         let work = profile_name("work");
@@ -355,6 +438,58 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<CreateProfileApiError>(r#"{"code":"unexpected"}"#).unwrap(),
             create_unexpected,
+        );
+
+        for json in [
+            serde_json::to_string(&AddProfileProjectsApiError::ProfileNotFound {
+                profile_name: profile_name("work"),
+            })
+            .unwrap(),
+            serde_json::to_string(&DeleteProfileApiError::ProfileNotFound {
+                profile_name: profile_name("work"),
+            })
+            .unwrap(),
+            serde_json::to_string(&SetProfileFileFilterApiError::ProfileNotFound {
+                profile_name: profile_name("work"),
+            })
+            .unwrap(),
+            serde_json::to_string(&SetActiveProfileApiError::ProfileNotFound {
+                profile_name: profile_name("work"),
+            })
+            .unwrap(),
+        ] {
+            assert_eq!(
+                json,
+                r#"{"code":"profile_not_found","details":{"profile_name":"work"}}"#,
+            );
+        }
+
+        for json in [
+            serde_json::to_string(&MoveProfileProjectApiError::ProjectNotFound {
+                profile_name: profile_name("work"),
+                project_id: project_id("MUX"),
+            })
+            .unwrap(),
+            serde_json::to_string(&DeleteProfileProjectApiError::ProjectNotFound {
+                profile_name: profile_name("work"),
+                project_id: project_id("MUX"),
+            })
+            .unwrap(),
+            serde_json::to_string(&SetProfileProjectAppearanceApiError::ProjectNotFound {
+                profile_name: profile_name("work"),
+                project_id: project_id("MUX"),
+            })
+            .unwrap(),
+        ] {
+            assert_eq!(
+                json,
+                r#"{"code":"project_not_found","details":{"profile_name":"work","project_id":"MUX"}}"#,
+            );
+        }
+
+        assert_eq!(
+            serde_json::to_string(&MoveProfileProjectApiError::Conflict).unwrap(),
+            r#"{"code":"conflict"}"#,
         );
     }
 }

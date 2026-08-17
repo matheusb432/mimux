@@ -44,6 +44,9 @@ pub enum MultiplexerError {
 /// }
 /// ```
 pub trait Multiplexer: mimux_application::ports::TerminalClient {
+    /// Lists currently available sessions for interactive CLI presentation.
+    fn live_sessions(&self) -> Vec<SessionName>;
+
     /// Returns the stable configuration and presentation name.
     fn label(&self) -> &'static str;
 

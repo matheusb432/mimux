@@ -25,10 +25,16 @@ default-members = [
     "xtask",
 ]
 
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
 [workspace.dependencies]
 anyhow = "1"
+loom-client = { git = "ssh://git@github.com/OWNER/dotfiles.git", rev = "915e6ef661c0b5f2102ae3ba3099813225da55f9", features = ["cli"] }
 axum = "0.8"
-base64 = "0.22"
 cargo_metadata = "0.23"
 clap = { version = "4", features = ["derive"] }
 criterion = "0.8.2"
@@ -38,9 +44,14 @@ leptos = { version = "0.8", features = ["csr"] }
 leptos-fetch = "=0.4.10"
 leptos_router = "0.8.15"
 leptos-use = { version = "0.19", default-features = false }
+leptos_i18n = { version = "=0.6.2", default-features = false, features = [
+    "csr",
+    "icu_compiled_data",
+    "plurals",
+] }
+nutype = "0.7"
 playwright-rs = "=0.15.1"
 reqwest = { version = "0.13", default-features = false, features = [
-    "blocking",
     "json",
 ] }
 resvg = { version = "0.47.0", default-features = false }
@@ -70,7 +81,7 @@ mimux-server = { path = "crates/backend/mimux-server" }
 mimux-transport = { path = "crates/frontend/mimux-transport" }
 mimux-ui-contracts = { path = "crates/frontend/mimux-ui-contracts" }
 mimux-benchmarks = { path = "benchmarks" }
-xtk-test = { git = "ssh://git@github.com/OWNER/xtk-test.git", tag = "v0.7.0", version = "0.7.0", features = [
+xtk-test = { version = "0.10", features = [
     "json",
 ] }
 [workspace.lints.clippy]

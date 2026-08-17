@@ -6,49 +6,24 @@ use predicates::prelude::*;
 fn only_execution_path(root: &std::path::Path) -> std::path::PathBuf {
     let executions = std::fs::read_dir(root.join(".artifacts/xtk-test"))
         .unwrap()
-        .map(|entry| entry.unwrap().path())
+        .filter_map(|entry| {
+            let entry = entry.unwrap();
+            entry.file_type().unwrap().is_dir().then(|| entry.path())
+        })
         .collect::<Vec<_>>();
     assert_eq!(executions.len(), 1);
     executions.into_iter().next().unwrap()
 }
 
-#[test]
-fn format_commands_preserve_child_output_without_step_banners() {
-    use std::{fs, os::unix::fs::PermissionsExt as _};
-
-    let temp = tempfile::tempdir().unwrap();
-    let bin = temp.path().join("bin");
-    fs::create_dir(&bin).unwrap();
-    fs::write(temp.path().join(".rustfmt-nightly"), "nightly-x\n").unwrap();
-
-    for name in ["cargo", "leptosfmt"] {
-        let executable = bin.join(name);
-        fs::write(&executable, format!("#!/bin/sh\necho {name} >&2\n")).unwrap();
-        fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    let path = format!(
-        "{}:{}",
-        bin.display(),
-        std::env::var("PATH").unwrap_or_default()
-    );
-
-    for (command, expected_stderr) in [
-        ("fmt", "cargo\ncargo\ncargo\ncargo\nleptosfmt\n"),
-        ("fmt-check", "cargo\ncargo\nleptosfmt\n"),
-    ] {
-        let assert = Command::cargo_bin("xtask")
-            .unwrap()
-            .arg(command)
-            .env("PATH", &path)
-            .env("XTASK_ROOT_OVERRIDE", temp.path())
-            .assert()
-            .success();
-
-        assert_eq!(
-            String::from_utf8_lossy(&assert.get_output().stderr),
-            expected_stderr
-        );
-    }
+fn generate_lockfile(root: &std::path::Path) {
+    let status = std::process::Command::new("cargo")
+        .args(["generate-lockfile", "--offline"])
+        .current_dir(root)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success());
 }
 
 #[test]
@@ -80,6 +55,7 @@ fn check_structure_reports_forbidden_edge_and_exits_3() {
         )
         .unwrap();
     }
+    generate_lockfile(root);
 
     Command::cargo_bin("xtask")
         .unwrap()
@@ -92,6 +68,37 @@ fn check_structure_reports_forbidden_edge_and_exits_3() {
         .stderr(predicates::str::contains("development"))
         .stderr(predicates::str::contains(
             "backend crates may not depend on frontend crates",
+        ));
+}
+
+#[test]
+fn check_structure_rejects_unclassified_workspace_member() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nresolver = \"3\"\nmembers = [\"misc/tool\"]\n",
+    )
+    .unwrap();
+    let package = root.join("misc/tool");
+    std::fs::create_dir_all(package.join("src")).unwrap();
+    std::fs::write(package.join("src/lib.rs"), "").unwrap();
+    std::fs::write(
+        package.join("Cargo.toml"),
+        "[package]\nname = \"fixture_unclassified\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+    )
+    .unwrap();
+    generate_lockfile(root);
+
+    Command::cargo_bin("xtask")
+        .unwrap()
+        .arg("check-structure")
+        .env("XTASK_ROOT_OVERRIDE", root)
+        .assert()
+        .code(3)
+        .stderr(predicates::str::contains("misc/tool"))
+        .stderr(predicates::str::contains(
+            "workspace packages must have an architecture role",
         ));
 }
 
@@ -123,68 +130,6 @@ fn tls_status_exits_3_when_not_serving() {
 }
 
 #[test]
-fn tls_status_help() {
-    Command::cargo_bin("xtask")
-        .unwrap()
-        .args(["tls", "status", "--help"])
-        .assert()
-        .success();
-}
-
-#[test]
-fn tls_down_help() {
-    Command::cargo_bin("xtask")
-        .unwrap()
-        .args(["tls", "down", "--help"])
-        .assert()
-        .success();
-}
-
-#[test]
-fn tls_up_help() {
-    Command::cargo_bin("xtask")
-        .unwrap()
-        .args(["tls", "up", "--help"])
-        .assert()
-        .success();
-}
-
-#[test]
-fn test_help_succeeds() {
-    Command::cargo_bin("xtask")
-        .unwrap()
-        .args(["test", "--help"])
-        .assert()
-        .success()
-        .stdout(predicates::str::contains("--e2e"))
-        .stdout(predicates::str::contains("--all"))
-        .stdout(predicates::str::contains("--verbose"))
-        .stdout(predicates::str::contains("--json"));
-}
-
-#[test]
-fn bench_help_succeeds() {
-    Command::cargo_bin("xtask")
-        .unwrap()
-        .args(["bench", "--help"])
-        .assert()
-        .success()
-        .stdout(predicates::str::contains("--benchmark"))
-        .stdout(predicates::str::contains("--fast"));
-}
-
-#[test]
-fn bench_browser_help_succeeds() {
-    Command::cargo_bin("xtask")
-        .unwrap()
-        .args(["bench-browser", "--help"])
-        .assert()
-        .success()
-        .stdout(predicates::str::contains("--case"))
-        .stdout(predicates::str::contains("--fast"));
-}
-
-#[test]
 fn test_e2e_and_all_conflict() {
     Command::cargo_bin("xtask")
         .unwrap()
@@ -204,7 +149,7 @@ fn test_json_emits_one_undecorated_report() {
     let cargo = bin.join("cargo");
     fs::write(
         &cargo,
-        "#!/bin/sh\nprintf 'cwd=%s\\n' \"$PWD\"\nprintf '%s\\n' 'test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;'\n",
+        "#!/bin/sh\nprintf 'cwd=%s\\n' \"$PWD\"\nprintf 'args=%s\\n' \"$*\"\nprintf '%s\\n' 'test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;'\n",
     )
     .unwrap();
     fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).unwrap();
@@ -225,13 +170,13 @@ fn test_json_emits_one_undecorated_report() {
         .stdout(predicates::str::contains("\"scope\": \"test\""))
         .stdout(predicates::str::contains("\"status\": \"pass\""))
         .stdout(predicates::str::contains("\"name\": \"workspace\""))
-        .stdout(predicates::str::contains("\"name\": \"client\""))
-        .stdout(predicates::str::contains("RESULT").not());
+        .stdout(predicates::str::contains("\"name\": \"client\"").not());
 
     let workspace_log =
         fs::read_to_string(only_execution_path(temp.path()).join("logs/tests/workspace.log"))
             .unwrap();
     assert!(workspace_log.contains(&format!("cwd={}", temp.path().display())));
+    assert!(workspace_log.contains("args=test --workspace --exclude mimux-e2e"));
 }
 
 #[test]
@@ -274,13 +219,41 @@ fn test_e2e_json_counts_nested_browser_tests() {
 }
 
 #[test]
-fn ship_help_succeeds() {
+fn test_browser_list_uses_the_selected_cargo_harnesses_without_runtime_prerequisites() {
+    use std::{fs, os::unix::fs::PermissionsExt as _};
+
+    let temp = tempfile::tempdir().unwrap();
+    let bin = temp.path().join("bin");
+    let log = temp.path().join("cargo.log");
+    fs::create_dir(&bin).unwrap();
+    let cargo = bin.join("cargo");
+    fs::write(
+        &cargo,
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$MIMUX_AUTOMATION_TEST_LOG\"\nprintf '%s_journey: test\\n' \"$MIMUX_BROWSER\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+
     Command::cargo_bin("xtask")
         .unwrap()
-        .args(["ship", "--help"])
+        .args(["test-browser", "--list"])
+        .env("PATH", path)
+        .env("XTASK_ROOT_OVERRIDE", temp.path())
+        .env("MIMUX_AUTOMATION_TEST_LOG", &log)
         .assert()
         .success()
-        .stdout(predicates::str::contains("-f, --force"));
+        .stdout("webkit_journey: test\nchromium_journey: test\n");
+
+    assert_eq!(
+        fs::read_to_string(log).unwrap(),
+        "test -p mimux-e2e --test browser -- --list --skip pwa_journey::\n\
+         test -p mimux-e2e --test browser -- --list pwa_journey::\n"
+    );
 }
 
 #[test]

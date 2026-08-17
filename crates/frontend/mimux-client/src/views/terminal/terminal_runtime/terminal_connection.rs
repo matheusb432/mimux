@@ -10,7 +10,7 @@ use std::{
 
 use mimux_transport::{
     Millis,
-    client::{ConnCore, ConnEffect, ConnInput, ConnState},
+    client::{ConnCore, ConnEffect, ConnInput, ConnState, ConnectionDeadline},
 };
 use mimux_wire::terminal::TerminalClientMessage;
 use wasm_bindgen::{JsCast, JsValue, prelude::Closure};
@@ -22,6 +22,7 @@ type EventClosure = Closure<dyn FnMut(Event)>;
 type MessageClosure = Closure<dyn FnMut(MessageEvent)>;
 type PageTransitionClosure = Closure<dyn FnMut(PageTransitionEvent)>;
 type TickClosure = Closure<dyn FnMut()>;
+const RENDERER_RESUME_LAYOUT_SETTLE_MS: i32 = 120;
 
 /// Sends bytes through the current socket, including after reconnection.
 pub type TerminalBinarySink = Rc<dyn Fn(&[u8])>;
@@ -29,6 +30,8 @@ pub type TerminalBinarySink = Rc<dyn Fn(&[u8])>;
 pub type TerminalFrameHandler = Box<dyn Fn(&TerminalConnectionHandle, &MessageEvent)>;
 /// Runs after each socket opens.
 pub type TerminalOpenHandler = Box<dyn Fn(&TerminalConnectionHandle)>;
+/// Reconciles browser renderer state after page resume layout settles.
+pub type TerminalResumeHandler = Box<dyn Fn(&TerminalConnectionHandle)>;
 /// Observes connection-state changes.
 pub type ConnectionStateHandler = Box<dyn Fn(ConnState)>;
 
@@ -37,6 +40,7 @@ struct TerminalConnectionHandlers {
     url: TerminalWebsocketUrl,
     on_frame: TerminalFrameHandler,
     on_open: TerminalOpenHandler,
+    on_resume: TerminalResumeHandler,
     on_state: ConnectionStateHandler,
 }
 
@@ -44,6 +48,7 @@ struct TerminalConnectionInner {
     core: RefCell<ConnCore>,
     web_socket: RefCell<Option<WebSocket>>,
     timer: Cell<Option<i32>>,
+    renderer_resume_timer: Cell<Option<i32>>,
     /// Set during shutdown so late browser events cannot reconnect.
     suspended: Cell<bool>,
     handlers: TerminalConnectionHandlers,
@@ -51,6 +56,7 @@ struct TerminalConnectionInner {
     close_callback: RefCell<Option<EventClosure>>,
     message_callback: RefCell<Option<MessageClosure>>,
     timeout_callback: RefCell<Option<TickClosure>>,
+    renderer_resume_callback: RefCell<Option<TickClosure>>,
     on_visibility_change: RefCell<Option<EventClosure>>,
     on_page_show: RefCell<Option<PageTransitionClosure>>,
 }
@@ -94,6 +100,7 @@ pub struct TerminalConnectionConfig {
     pub url: TerminalWebsocketUrl,
     pub on_frame: TerminalFrameHandler,
     pub on_open: TerminalOpenHandler,
+    pub on_resume: TerminalResumeHandler,
     pub on_state: ConnectionStateHandler,
 }
 
@@ -105,6 +112,7 @@ impl TerminalConnection {
             url,
             on_frame,
             on_open,
+            on_resume,
             on_state,
         } = config;
 
@@ -112,17 +120,20 @@ impl TerminalConnection {
             core: RefCell::new(ConnCore::new(now_ms(), jitter_seed())),
             web_socket: RefCell::new(None),
             timer: Cell::new(None),
+            renderer_resume_timer: Cell::new(None),
             suspended: Cell::new(false),
             handlers: TerminalConnectionHandlers {
                 url,
                 on_frame,
                 on_open,
+                on_resume,
                 on_state,
             },
             open_callback: RefCell::new(None),
             close_callback: RefCell::new(None),
             message_callback: RefCell::new(None),
             timeout_callback: RefCell::new(None),
+            renderer_resume_callback: RefCell::new(None),
             on_visibility_change: RefCell::new(None),
             on_page_show: RefCell::new(None),
         });
@@ -168,6 +179,7 @@ impl TerminalConnection {
     pub fn shutdown(&self) {
         self.connection.suspended.set(true);
         clear_timer(&self.connection);
+        clear_renderer_resume_timer(&self.connection);
         remove_visibility_listeners(&self.connection);
         detach_and_close(self.connection.web_socket.borrow_mut().take());
         // All browser references are detached before callback storage is dropped.
@@ -175,22 +187,29 @@ impl TerminalConnection {
         self.connection.close_callback.borrow_mut().take();
         self.connection.message_callback.borrow_mut().take();
         self.connection.timeout_callback.borrow_mut().take();
+        self.connection.renderer_resume_callback.borrow_mut().take();
         self.connection.on_visibility_change.borrow_mut().take();
         self.connection.on_page_show.borrow_mut().take();
     }
 }
 
-/// Executes core effects until only a future deadline remains.
+/// Executes core effects until the core reports its next deadline state.
 fn apply_pending_effects(connection: &Rc<TerminalConnectionInner>) {
     loop {
         let effect = connection.core.borrow_mut().poll_effect();
         match effect {
             ConnEffect::OpenSocket => open_socket(connection),
+            ConnEffect::CloseSocket => {
+                detach_and_close(connection.web_socket.borrow_mut().take());
+            }
             // The server initiates heartbeats; the client only acknowledges inbound probes.
             ConnEffect::SendHeartbeat => {}
+            ConnEffect::ReconcileRendererAfterResume => {
+                schedule_renderer_resume(connection);
+            }
             ConnEffect::StateChanged(state) => (connection.handlers.on_state)(state),
-            ConnEffect::Timeout(deadline) => {
-                schedule_timer(connection, deadline);
+            ConnEffect::Deadline(deadline) => {
+                set_connection_timer(connection, deadline);
                 return;
             }
         }
@@ -220,14 +239,11 @@ fn open_socket(connection: &Rc<TerminalConnectionInner>) {
     detach_and_close(connection.web_socket.borrow_mut().replace(web_socket));
 }
 
-/// Replaces the reconnect timer with the core's next deadline.
-///
-/// [`Millis::MAX`] means no timer is needed.
-fn schedule_timer(connection: &Rc<TerminalConnectionInner>, deadline: Millis) {
+fn set_connection_timer(connection: &Rc<TerminalConnectionInner>, deadline: ConnectionDeadline) {
     clear_timer(connection);
-    if deadline == Millis::MAX {
+    let ConnectionDeadline::At(deadline) = deadline else {
         return;
-    }
+    };
     let Some(window) = web_sys::window() else {
         return;
     };
@@ -249,6 +265,42 @@ fn clear_timer(connection: &TerminalConnectionInner) {
     {
         window.clear_timeout_with_handle(handle);
     }
+}
+
+fn schedule_renderer_resume(connection: &Rc<TerminalConnectionInner>) {
+    clear_renderer_resume_timer(connection);
+    let Some(window) = web_sys::window() else {
+        reconcile_renderer_after_resume(connection);
+        return;
+    };
+    let renderer_resume_callback = connection.renderer_resume_callback.borrow();
+    let Some(callback) = renderer_resume_callback.as_ref() else {
+        return;
+    };
+    match window.set_timeout_with_callback_and_timeout_and_arguments_0(
+        callback.as_ref().unchecked_ref(),
+        RENDERER_RESUME_LAYOUT_SETTLE_MS,
+    ) {
+        Ok(handle) => connection.renderer_resume_timer.set(Some(handle)),
+        Err(_) => reconcile_renderer_after_resume(connection),
+    }
+}
+
+fn clear_renderer_resume_timer(connection: &TerminalConnectionInner) {
+    if let Some(handle) = connection.renderer_resume_timer.take()
+        && let Some(window) = web_sys::window()
+    {
+        window.clear_timeout_with_handle(handle);
+    }
+}
+
+fn reconcile_renderer_after_resume(connection: &Rc<TerminalConnectionInner>) {
+    if connection.suspended.get() {
+        return;
+    }
+    (connection.handlers.on_resume)(&TerminalConnectionHandle {
+        connection: Rc::clone(connection),
+    });
 }
 
 /// Detaches a superseded socket before closing it so late events are inert.
@@ -356,11 +408,22 @@ fn install_callbacks(connection: &Rc<TerminalConnectionInner>) {
             apply_pending_effects(&connection);
         }
     });
+    let renderer_resume_callback = TickClosure::new({
+        let weak_connection = weak_connection.clone();
+        move || {
+            let Some(connection) = weak_connection.upgrade() else {
+                return;
+            };
+            connection.renderer_resume_timer.set(None);
+            reconcile_renderer_after_resume(&connection);
+        }
+    });
 
     *connection.open_callback.borrow_mut() = Some(open_callback);
     *connection.close_callback.borrow_mut() = Some(close_callback);
     *connection.message_callback.borrow_mut() = Some(message_callback);
     *connection.timeout_callback.borrow_mut() = Some(timeout_callback);
+    *connection.renderer_resume_callback.borrow_mut() = Some(renderer_resume_callback);
 }
 
 fn is_current_socket(
@@ -381,7 +444,7 @@ fn is_current_socket(
         })
 }
 
-/// Feeds page-resume events to the core so it can detect half-open iOS sockets.
+/// Feeds browser-resume events to the core for renderer repair and half-open socket recovery.
 fn install_visibility_listeners(connection: &Rc<TerminalConnectionInner>) {
     let weak_connection: Weak<TerminalConnectionInner> = Rc::downgrade(connection);
     let on_visibility_change = EventClosure::new(move |_event: Event| {
@@ -394,7 +457,7 @@ fn install_visibility_listeners(connection: &Rc<TerminalConnectionInner>) {
         if !visible {
             return;
         }
-        reconnect_after_resume(&connection);
+        handle_browser_resume(&connection);
     });
     let weak_connection: Weak<TerminalConnectionInner> = Rc::downgrade(connection);
     let on_page_show = PageTransitionClosure::new(move |event: PageTransitionEvent| {
@@ -404,7 +467,7 @@ fn install_visibility_listeners(connection: &Rc<TerminalConnectionInner>) {
         let Some(connection) = weak_connection.upgrade() else {
             return;
         };
-        reconnect_after_resume(&connection);
+        handle_browser_resume(&connection);
     });
     if let Some(document) = web_sys::window().and_then(|window| window.document()) {
         let _ = document.add_event_listener_with_callback(
@@ -420,7 +483,7 @@ fn install_visibility_listeners(connection: &Rc<TerminalConnectionInner>) {
     *connection.on_page_show.borrow_mut() = Some(on_page_show);
 }
 
-fn reconnect_after_resume(connection: &Rc<TerminalConnectionInner>) {
+fn handle_browser_resume(connection: &Rc<TerminalConnectionInner>) {
     if connection.suspended.get() {
         return;
     }

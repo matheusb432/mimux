@@ -3,10 +3,13 @@ use std::rc::Rc;
 use leptos::prelude::*;
 use leptos_fetch::QueryClient;
 use mimux_models::{ProfileName, ProjectAppearance, ProjectId};
-use mimux_wire::SetProfileProjectAppearanceRequest;
+use mimux_wire::{SetProfileProjectAppearanceApiError, SetProfileProjectAppearanceRequest};
 
-use super::{ProfileApiPath, reconcile_profile_queries_after_mutation};
-use crate::shared::http::{ClientApiError, HttpClient};
+use super::{paths::ProfileApiPath, query::reconcile_profile_queries_after_mutation};
+use crate::shared::http::{client_api_error::EndpointApiError, http_client::HttpClient};
+
+pub(crate) type SetProfileProjectAppearanceRequestError =
+    EndpointApiError<SetProfileProjectAppearanceApiError>;
 
 #[derive(Clone)]
 pub(crate) struct SetProfileProjectAppearance {
@@ -16,7 +19,7 @@ pub(crate) struct SetProfileProjectAppearance {
 }
 
 pub(crate) fn use_set_profile_project_appearance(
-    on_result: impl Fn(Result<(), ClientApiError>) + 'static,
+    on_result: impl Fn(Result<(), SetProfileProjectAppearanceRequestError>) + 'static,
 ) -> Action<SetProfileProjectAppearance, ()> {
     let http_client = expect_context::<HttpClient>();
     let query_client = expect_context::<QueryClient>();
@@ -29,7 +32,7 @@ pub(crate) fn use_set_profile_project_appearance(
         let on_result = Rc::clone(&on_result);
         async move {
             let result = http_client
-                .patch_json(
+                .patch_json_with_api_error(
                     &ProfileApiPath::ProfileProjectAppearance {
                         profile_name: &input.profile_name,
                         project_id: &input.project_id,

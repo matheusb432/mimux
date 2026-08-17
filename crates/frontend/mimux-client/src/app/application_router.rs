@@ -1,20 +1,26 @@
 use leptos::prelude::*;
+use leptos_i18n::t_string;
 use leptos_router::{
     AsPath, ParamSegment, StaticSegment,
     components::{Outlet, ParentRoute, Route, Routes},
 };
+use mimux_i18n::use_i18n;
 use mimux_models::{ProfileName, SessionName};
 
 use super::application_layout::AppLayout;
 use crate::{
-    shared::ui::{Screen, StatusState},
+    shared::ui::{screen::Screen, status_state::StatusState},
     views::{
-        files::FilesView,
+        files::files_view::FilesView,
         settings::{
-            ApplicationSettingsView, ProfileDetailView, ProfileOverview, ProfileSettingsView,
-            TerminalSettingsView,
+            application_settings_view::ApplicationSettingsView,
+            profile_settings_view::{
+                ProfileSettingsView, profile_detail::ProfileDetailView,
+                profile_overview::ProfileOverview,
+            },
+            terminal_settings_view::TerminalSettingsView,
         },
-        terminal::TerminalPickerView,
+        terminal::terminal_picker_view::TerminalPickerView,
     },
 };
 
@@ -115,9 +121,10 @@ pub(super) fn canonicalize_legacy_terminal_route() {
 
 #[component]
 fn NotFoundView() -> impl IntoView {
+    let i18n = use_i18n();
     view! {
         <Screen>
-            <StatusState message="view not found" />
+            <StatusState message=t_string!(i18n, application.view_not_found) />
         </Screen>
     }
 }

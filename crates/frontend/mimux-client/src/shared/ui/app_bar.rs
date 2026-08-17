@@ -1,7 +1,12 @@
 use leptos::{html, prelude::*};
+use leptos_i18n::t_string;
+use mimux_i18n::use_i18n;
 use mimux_ui_contracts::test_ids;
 
-use super::LucideIcon;
+use super::{
+    header_icon_button::{HeaderIconButton, HeaderIconButtonTone},
+    lucide_icon::LucideIcon,
+};
 
 /// Renders a title bar with optional back and trailing actions.
 ///
@@ -15,23 +20,27 @@ pub fn AppBar(
     #[prop(optional)] node_ref: NodeRef<html::Div>,
     #[prop(optional)] children: Option<Children>,
 ) -> impl IntoView {
+    let i18n = use_i18n();
     view! {
         <div
             node_ref=node_ref
             data-testid=test_ids::APP_BAR.value()
-            class="flex items-center gap-3 border-b border-line px-3 pb-2 pt-[calc(12px+var(--spacing-safe-area-top))] touch-pan-y select-none"
+            class="flex items-center gap-3 border-b border-line px-3 pb-2 pt-safe-area-top-gutter touch-pan-y select-none"
         >
             {on_back
                 .map(|cb| {
                     view! {
-                        <button
-                            data-testid=test_ids::APP_BAR_NAVIGATION.value()
-                            class="-ml-2 grid h-11 w-11 place-items-center rounded-xl border-0 bg-transparent leading-none text-accent cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-                            aria-label=back_label
-                            on:click=move |_| cb.run(())
-                        >
-                            <LucideIcon icon=icondata::LuArrowLeft size=22 />
-                        </button>
+                        <span class="-ml-2 flex-none">
+                            <HeaderIconButton
+                                test_id=test_ids::APP_BAR_NAVIGATION.value()
+                                tone=HeaderIconButtonTone::Accent
+                                aria_label=back_label
+                                    .unwrap_or_else(|| t_string!(i18n, common.back).to_owned())
+                                on_click=cb
+                            >
+                                <LucideIcon icon=icondata::LuArrowLeft size=22 />
+                            </HeaderIconButton>
+                        </span>
                     }
                 })}
             <span
@@ -44,7 +53,7 @@ pub fn AppBar(
                 class:whitespace-nowrap=!title_visually_hidden
                 class:text-base=!title_visually_hidden
                 class:font-bold=!title_visually_hidden
-                class=("tracking-[-0.01em]", !title_visually_hidden)
+                class:tracking-tight=!title_visually_hidden
             >
                 {title}
             </span>

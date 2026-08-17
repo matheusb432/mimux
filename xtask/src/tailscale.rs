@@ -84,19 +84,19 @@ mod tests {
 
     #[test]
     fn self_https_url_strips_dot_and_omits_443() {
-        let json = r#"{"Self":{"DNSName":"desk.tail1234.ts.net."}}"#;
+        let json = r#"{"Self":{"DNSName":"host.example-tailnet.ts.net."}}"#;
         assert_eq!(
             self_https_url(json, 443).unwrap(),
-            "https://desk.tail1234.ts.net"
+            "https://host.example-tailnet.ts.net"
         );
     }
 
     #[test]
     fn self_https_url_appends_nondefault_port() {
-        let json = r#"{"Self":{"DNSName":"desk.tail1234.ts.net."}}"#;
+        let json = r#"{"Self":{"DNSName":"host.example-tailnet.ts.net."}}"#;
         assert_eq!(
             self_https_url(json, 8443).unwrap(),
-            "https://desk.tail1234.ts.net:8443"
+            "https://host.example-tailnet.ts.net:8443"
         );
     }
 

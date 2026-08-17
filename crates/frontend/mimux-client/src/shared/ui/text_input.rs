@@ -57,7 +57,7 @@ pub fn TextInput(
                 node_ref=node_ref
                 data-testid=test_id
                 type=input_type.as_html_type()
-                class="block min-h-touch-target w-full cursor-text appearance-none border border-line px-3 py-2 text-input text-text outline-none placeholder:text-faint transition-colors duration-150 focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/25 disabled:cursor-default disabled:opacity-60"
+                class="block min-h-touch-target w-full cursor-text appearance-none border border-line px-3 py-2 text-input text-text outline-none placeholder:text-faint focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/25 disabled:cursor-default disabled:opacity-60"
                 class=("rounded-lg", inset)
                 class=("bg-bg", inset)
                 class=("rounded-xl", raised)

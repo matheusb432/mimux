@@ -213,7 +213,7 @@ mod tests {
         let result = benchmark_step(
             Benchmark::Bridge,
             BenchmarkSelection::Standard {
-                case: Some(BenchmarkCase::WireMode),
+                case: Some(BenchmarkCase::WireHeartbeat),
                 sample_size: None,
             },
             &[],
@@ -224,7 +224,7 @@ mod tests {
 
         assert_eq!(
             error.to_string(),
-            "benchmark case mode belongs to terminal-wire"
+            "benchmark case heartbeat belongs to terminal-wire"
         );
     }
 }

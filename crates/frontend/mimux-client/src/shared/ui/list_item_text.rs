@@ -27,15 +27,12 @@ pub fn ListItemText(
 
     view! {
         <span
-            class="min-w-0 flex-1 [&>span:first-child]:block [&>span:first-child]:truncate [&>span:first-child]:font-semibold [&>span:nth-child(2)]:mt-0.5 [&>span:nth-child(2)]:block [&>span:nth-child(2)]:text-faint"
-            class=("[&>span:first-child]:text-sm", standard || compact_menu)
-            class=("[&>span:first-child]:text-[13.5px]", truncated || monospace_detail)
-            class=("[&>span:first-child]:tracking-[-0.01em]", truncated)
+            class="min-w-0 flex-1 [&>span:first-child]:block [&>span:first-child]:truncate [&>span:first-child]:text-sm [&>span:first-child]:font-semibold [&>span:nth-child(2)]:mt-0.5 [&>span:nth-child(2)]:block [&>span:nth-child(2)]:text-faint"
+            class=("[&>span:first-child]:tracking-tight", truncated)
             class=("[&>span:nth-child(2)]:truncate", truncated || monospace_detail || compact_menu)
-            class=("[&>span:nth-child(2)]:text-xs", standard)
-            class=("[&>span:nth-child(2)]:text-[11.5px]", truncated)
+            class=("[&>span:nth-child(2)]:text-xs", standard || truncated)
             class=("[&>span:nth-child(2)]:font-mono", monospace_detail)
-            class=("[&>span:nth-child(2)]:text-[11px]", monospace_detail || compact_menu)
+            class=("[&>span:nth-child(2)]:text-caption", monospace_detail || compact_menu)
         >
             {children()}
         </span>

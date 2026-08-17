@@ -64,7 +64,7 @@ pub fn ToastLayer() -> impl IntoView {
     view! {
         <div
             class="fixed top-0 left-0 right-0 z-(--z-toast) flex flex-col gap-2
-            pt-[calc(var(--spacing-safe-area-top)+10px)] px-3 pointer-events-none"
+            pt-toast-safe-area-top px-3 pointer-events-none"
             role="status"
             aria-live="polite"
         >
@@ -76,10 +76,11 @@ pub fn ToastLayer() -> impl IntoView {
                         <button
                             class="pointer-events-auto w-full cursor-pointer rounded-xl border
                             border-l-4 border-line bg-surface2 px-3 py-2.5 text-left text-text
-                            shadow-toast [font:inherit] motion-safe:animate-toast-in"
+                            shadow-toast motion-safe:animate-toast-in focus:outline-none
+                            focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
                             class=("border-l-accent", level == ToastLevel::Success)
                             class=("border-l-danger", level == ToastLevel::Error)
-                            class=("border-l-amber", level == ToastLevel::Warning)
+                            class=("border-l-warning", level == ToastLevel::Warning)
                             on:click=move |_| toast_context.dismiss(id)
                         >
                             {toast.message.clone()}

@@ -6,14 +6,20 @@ use std::{
 use futures_util::future::{Either, select};
 use gloo_timers::future::TimeoutFuture;
 use leptos::{prelude::*, task::spawn_local};
+use leptos_i18n::td_string;
+use mimux_i18n::Locale;
 use send_wrapper::SendWrapper;
 
 use super::super::{
-    TerminalSessionsContext,
-    terminal_model::{TerminalGridCell, TerminalSelectionDrag, TerminalSelectionEndpoints},
-    terminal_runtime::{ClipboardWriteError, ClipboardWriteRequest, request_clipboard_write},
+    terminal_model::terminal_selection::{
+        TerminalGridCell, TerminalSelectionDrag, TerminalSelectionEndpoints,
+    },
+    terminal_runtime::terminal_clipboard::{
+        ClipboardWriteError, ClipboardWriteRequest, request_clipboard_write,
+    },
+    terminal_state::TerminalSessionsContext,
 };
-use crate::shared::toast::ToastContext;
+use crate::shared::toast::toast_context::ToastContext;
 
 const CLIPBOARD_WRITE_TIMEOUT_MS: u32 = 5_000;
 
@@ -26,6 +32,7 @@ struct TerminalSelectionInteractionState {
     alive: Cell<bool>,
     terminal_sessions_ctx: TerminalSessionsContext,
     toasts: ToastContext,
+    locale: Locale,
 }
 
 impl TerminalSelectionInteractionState {
@@ -99,6 +106,7 @@ impl TerminalSelectionInteraction {
     pub(in crate::views::terminal) fn new(
         terminal_sessions_ctx: TerminalSessionsContext,
         toasts: ToastContext,
+        locale: Locale,
     ) -> Self {
         let state = Rc::new(TerminalSelectionInteractionState {
             selecting: RwSignal::new(false),
@@ -109,6 +117,7 @@ impl TerminalSelectionInteraction {
             alive: Cell::new(true),
             terminal_sessions_ctx,
             toasts,
+            locale,
         });
         let interaction = Self {
             state: SendWrapper::new(state),
@@ -158,7 +167,10 @@ impl TerminalSelectionInteraction {
             return;
         };
         if text.is_empty() {
-            self.state.toasts.warning("Select terminal text first");
+            self.state.toasts.warning(td_string!(
+                self.state.locale,
+                terminal_selection.select_first
+            ));
             return;
         }
         let Some(generation) = self.state.begin_write() else {
@@ -307,7 +319,9 @@ impl TerminalSelectionInteraction {
         match result {
             Ok(()) => {
                 self.state.finish_selection();
-                self.state.toasts.success("Terminal selection copied");
+                self.state
+                    .toasts
+                    .success(td_string!(self.state.locale, terminal_selection.copied));
             }
             Err(error) => {
                 self.state.clear_current_write(generation);
@@ -320,17 +334,23 @@ impl TerminalSelectionInteraction {
         if !self.state.clear_current_write(generation) {
             return;
         }
-        self.state.toasts.warning("Clipboard write timed out");
+        self.state.toasts.warning(td_string!(
+            self.state.locale,
+            terminal_clipboard.write_timed_out
+        ));
     }
 
     fn report_clipboard_error(&self, error: ClipboardWriteError) {
         match error {
-            ClipboardWriteError::Unsupported => self
-                .state
-                .toasts
-                .warning("Clipboard copy is unavailable in this browser"),
+            ClipboardWriteError::Unsupported => self.state.toasts.warning(td_string!(
+                self.state.locale,
+                terminal_clipboard.copy_unavailable
+            )),
             ClipboardWriteError::Rejected => {
-                self.state.toasts.warning("Clipboard access was denied");
+                self.state.toasts.warning(td_string!(
+                    self.state.locale,
+                    terminal_clipboard.access_denied
+                ));
             }
         }
     }

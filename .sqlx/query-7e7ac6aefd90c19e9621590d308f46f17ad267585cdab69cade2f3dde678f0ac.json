@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "\n        SELECT\n            profile.profile_id AS \"profile_id!\",\n            profile_cmd_palette.cmd_palette_menu_id AS \"root_cmd_palette_menu_id?\"\n        FROM profile\n        LEFT JOIN profile_cmd_palette\n          ON profile_cmd_palette.profile_id = profile.profile_id\n        WHERE profile.name = ?1\n        ",
+  "describe": {
+    "columns": [
+      {
+        "name": "profile_id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "profile",
+            "name": "profile_id"
+          }
+        }
+      },
+      {
+        "name": "root_cmd_palette_menu_id?",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "profile_cmd_palette",
+            "name": "cmd_palette_menu_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "7e7ac6aefd90c19e9621590d308f46f17ad267585cdab69cade2f3dde678f0ac"
+}

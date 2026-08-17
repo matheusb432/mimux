@@ -21,11 +21,8 @@ fn run_command(label: &str, command: &mut Command) -> Result<()> {
 }
 
 pub fn output_path(label: &str, program: &Path, args: &[OsString]) -> Result<Output> {
-    output_command(label, Command::new(program).args(args))
-}
-
-fn output_command(label: &str, command: &mut Command) -> Result<Output> {
-    command
+    Command::new(program)
+        .args(args)
         .output()
         .with_context(|| format!("{label} could not start"))
 }

@@ -1,5 +1,10 @@
 //! Pure translation from UI key intents to PTY input bytes.
 
+/// Delay before a held terminal key starts repetition.
+pub(in crate::views::terminal) const TERMINAL_KEY_REPEAT_DELAY_MS: u32 = 150;
+/// Interval between held terminal-key repetitions.
+pub(in crate::views::terminal) const TERMINAL_KEY_REPEAT_INTERVAL_MS: u32 = 50;
+
 /// Non-printable keys emitted by the keybar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TerminalKey {
@@ -83,6 +88,12 @@ mod tests {
         assert_eq!(terminal_key_bytes(TerminalKey::Left), b"\x1b[D".to_vec());
         assert_eq!(terminal_key_bytes(TerminalKey::Home), b"\x1b[H".to_vec());
         assert_eq!(terminal_key_bytes(TerminalKey::End), b"\x1b[F".to_vec());
+    }
+
+    #[test]
+    fn terminal_key_repeat_uses_the_phone_keybar_timing() {
+        assert_eq!(TERMINAL_KEY_REPEAT_DELAY_MS, 150);
+        assert_eq!(TERMINAL_KEY_REPEAT_INTERVAL_MS, 50);
     }
 
     #[test]

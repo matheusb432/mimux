@@ -7,9 +7,13 @@ use reqwest::{Method, RequestBuilder, Url};
 use serde::{Serialize, de::DeserializeOwned};
 use thiserror::Error;
 
-use super::{ClientApiError, EndpointApiError, HttpResponse};
+use super::{
+    client_api_error::{ClientApiError, EndpointApiError},
+    http_response::HttpResponse,
+};
 
 const REQUEST_TIMEOUT_MS: u32 = 15_000;
+const UPLOAD_REQUEST_TIMEOUT_MS: u32 = 300_000;
 
 #[derive(Clone, Debug)]
 pub struct HttpClient {
@@ -53,13 +57,6 @@ impl HttpClient {
         Ok(Self { client, origin })
     }
 
-    pub async fn get_json<Response>(&self, path: &str) -> Result<Response, ClientApiError>
-    where
-        Response: DeserializeOwned,
-    {
-        self.send_json(self.request(Method::GET, path)?).await
-    }
-
     pub async fn get_json_with_api_error<Response, ApiError>(
         &self,
         path: &str,
@@ -81,14 +78,6 @@ impl HttpClient {
         self.send_response(self.request(Method::GET, path)?).await
     }
 
-    pub async fn post_json<Body>(&self, path: &str, body: &Body) -> Result<(), ClientApiError>
-    where
-        Body: Serialize + ?Sized,
-    {
-        self.send_no_content(self.request(Method::POST, path)?.json(body))
-            .await
-    }
-
     pub async fn post_json_with_api_error<Body, ApiError>(
         &self,
         path: &str,
@@ -105,17 +94,52 @@ impl HttpClient {
             .require_api_no_content()
     }
 
-    pub async fn patch_json<Body>(&self, path: &str, body: &Body) -> Result<(), ClientApiError>
+    pub async fn post_multipart_json_with_api_error<Response, ApiError>(
+        &self,
+        path: &str,
+        form: reqwest::multipart::Form,
+    ) -> Result<Response, EndpointApiError<ApiError>>
     where
-        Body: Serialize + ?Sized,
+        Response: DeserializeOwned,
+        ApiError: DeserializeOwned,
     {
-        self.send_no_content(self.request(Method::PATCH, path)?.json(body))
+        let request = self.request(Method::POST, path)?.multipart(form);
+        let response = self
+            .send_response_with_timeout(request, UPLOAD_REQUEST_TIMEOUT_MS)
             .await
+            .map_err(EndpointApiError::Client)?;
+        response.require_api_success()?;
+        response.json().map_err(EndpointApiError::Client)
     }
 
-    pub async fn delete(&self, path: &str) -> Result<(), ClientApiError> {
-        self.send_no_content(self.request(Method::DELETE, path)?)
+    pub async fn patch_json_with_api_error<Body, ApiError>(
+        &self,
+        path: &str,
+        body: &Body,
+    ) -> Result<(), EndpointApiError<ApiError>>
+    where
+        Body: Serialize + ?Sized,
+        ApiError: DeserializeOwned,
+    {
+        let request = self.request(Method::PATCH, path)?.json(body);
+        self.send_response(request)
             .await
+            .map_err(EndpointApiError::Client)?
+            .require_api_no_content()
+    }
+
+    pub async fn delete_with_api_error<ApiError>(
+        &self,
+        path: &str,
+    ) -> Result<(), EndpointApiError<ApiError>>
+    where
+        ApiError: DeserializeOwned,
+    {
+        let request = self.request(Method::DELETE, path)?;
+        self.send_response(request)
+            .await
+            .map_err(EndpointApiError::Client)?
+            .require_api_no_content()
     }
 
     fn request(&self, method: Method, path: &str) -> Result<RequestBuilder, ClientApiError> {
@@ -135,20 +159,16 @@ impl HttpClient {
             })
     }
 
-    async fn send_json<Response>(&self, request: RequestBuilder) -> Result<Response, ClientApiError>
-    where
-        Response: DeserializeOwned,
-    {
-        let response = self.send_response(request).await?;
-        response.require_success()?;
-        response.json()
-    }
-
-    async fn send_no_content(&self, request: RequestBuilder) -> Result<(), ClientApiError> {
-        self.send_response(request).await?.require_no_content()
-    }
-
     async fn send_response(&self, request: RequestBuilder) -> Result<HttpResponse, ClientApiError> {
+        self.send_response_with_timeout(request, REQUEST_TIMEOUT_MS)
+            .await
+    }
+
+    async fn send_response_with_timeout(
+        &self,
+        request: RequestBuilder,
+        timeout_ms: u32,
+    ) -> Result<HttpResponse, ClientApiError> {
         let request = async {
             let response = request
                 .send()
@@ -164,7 +184,7 @@ impl HttpClient {
 
             Ok(HttpResponse::new(status, headers, body))
         };
-        let timeout = TimeoutFuture::new(REQUEST_TIMEOUT_MS);
+        let timeout = TimeoutFuture::new(timeout_ms);
         pin_mut!(request, timeout);
         match select(request, timeout).await {
             Either::Left((result, _)) => result,

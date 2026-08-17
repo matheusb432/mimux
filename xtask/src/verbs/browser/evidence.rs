@@ -6,14 +6,12 @@ use std::{
 
 use anyhow::{Context, Result};
 
-const ARTIFACT_ROOT: &str = ".artifacts/e2e";
-
 const OUTCOMES: [&str; 2] = ["success", "fail"];
 
-pub(super) fn prune(root: &Path, evidences: bool) -> Result<()> {
+pub(super) fn prune(artifacts: &Path, evidences: bool) -> Result<()> {
     let outcomes: &[&str] = if evidences { &OUTCOMES } else { &["fail"] };
     for outcome in outcomes {
-        let directory = root.join(ARTIFACT_ROOT).join(outcome);
+        let directory = artifacts.join(outcome);
         match fs::remove_dir_all(&directory) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -25,8 +23,7 @@ pub(super) fn prune(root: &Path, evidences: bool) -> Result<()> {
     Ok(())
 }
 
-fn collect(root: &Path, evidences: bool) -> Result<Vec<PathBuf>> {
-    let artifacts = root.join(ARTIFACT_ROOT);
+fn collect(artifacts: &Path, evidences: bool) -> Result<Vec<PathBuf>> {
     let mut directories = Vec::new();
     let outcomes: &[&str] = if evidences { &OUTCOMES } else { &["fail"] };
     for outcome in outcomes {
@@ -34,7 +31,7 @@ fn collect(root: &Path, evidences: bool) -> Result<Vec<PathBuf>> {
             let contains_png = entries_of(&engine)?
                 .iter()
                 .any(|path| path.extension().is_some_and(|extension| extension == "png"));
-            if contains_png && let Ok(relative) = engine.strip_prefix(&artifacts) {
+            if contains_png && let Ok(relative) = engine.strip_prefix(artifacts) {
                 directories.push(relative.to_path_buf());
             }
         }
@@ -60,18 +57,15 @@ fn entries_of(directory: &Path) -> Result<Vec<PathBuf>> {
         .collect()
 }
 
-pub(crate) fn print_report(root: &Path, evidences: bool) {
-    match report(root, evidences) {
+pub(crate) fn print_report(artifacts: &Path, evidences: bool) {
+    match report(artifacts, evidences) {
         Ok(report) => println!("{report}"),
         Err(error) => eprintln!("evidence report unavailable: {error:#}"),
     }
 }
 
-fn report(root: &Path, evidences: bool) -> Result<String> {
-    Ok(render(
-        &root.join(ARTIFACT_ROOT),
-        &collect(root, evidences)?,
-    ))
+fn report(artifacts: &Path, evidences: bool) -> Result<String> {
+    Ok(render(artifacts, &collect(artifacts, evidences)?))
 }
 
 fn render(artifacts: &Path, directories: &[PathBuf]) -> String {
@@ -94,7 +88,7 @@ mod tests {
     use super::*;
 
     fn write(root: &Path, relative: &str) -> PathBuf {
-        let path = root.join(ARTIFACT_ROOT).join(relative);
+        let path = root.join(relative);
         fs::create_dir_all(path.parent().expect("evidence files sit in a directory"))
             .expect("creating an evidence directory");
         fs::write(&path, "evidence").expect("writing an evidence file");
@@ -146,7 +140,7 @@ mod tests {
             report,
             format!(
                 "evidence: 2 directories under {}\n  success/chromium\n  success/webkit",
-                root.path().join(ARTIFACT_ROOT).display()
+                root.path().display()
             )
         );
     }
@@ -165,10 +159,7 @@ mod tests {
 
         assert_eq!(
             report(root.path(), false).expect("report"),
-            format!(
-                "evidence: none written under {}",
-                root.path().join(ARTIFACT_ROOT).display()
-            )
+            format!("evidence: none written under {}", root.path().display())
         );
     }
 }

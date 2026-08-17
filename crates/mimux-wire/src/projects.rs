@@ -1,96 +1,123 @@
 use mimux_models::{
-    Project, ProjectColor, ProjectColorError, ProjectError, ProjectId, ProjectIdError,
-    ProjectMuxSessionName, ProjectMuxSessionNameError, ProjectName, ProjectNameError,
+    Project, ProjectColor, ProjectId, ProjectMuxSessionName, ProjectName, ProjectPath,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+/// Errors returned by `GET /projects`.
+#[derive(Clone, Debug, Deserialize, Eq, Error, PartialEq, Serialize, utoipa::ToSchema)]
+#[serde(tag = "code", rename_all = "snake_case")]
+pub enum ListProjectsApiError {
+    #[error("the managed project source is unavailable")]
+    Unavailable,
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, utoipa::ToSchema)]
+#[expect(
+    clippy::struct_field_names,
+    reason = "wire fields retain their semantic project qualifier"
+)]
 pub struct ProjectDto {
-    pub id: String,
-    pub title: String,
-    pub mux_session_name: String,
-    pub path: String,
-    pub color: String,
+    pub project_id: ProjectId,
+    pub project_name: ProjectName,
+    pub project_mux_session_name: ProjectMuxSessionName,
+    pub project_path: ProjectPath,
+    pub project_color: ProjectColor,
 }
 
 impl From<&Project> for ProjectDto {
     fn from(project: &Project) -> Self {
         Self {
-            id: project.id().to_string(),
-            title: project.title().to_string(),
-            mux_session_name: project.mux_session_name().to_string(),
-            path: project.path().display().to_string(),
-            color: project.color().to_string(),
+            project_id: project.id().clone(),
+            project_name: project.title().clone(),
+            project_mux_session_name: project.mux_session_name().clone(),
+            project_path: project.path().clone(),
+            project_color: project.color(),
         }
     }
 }
 
-impl TryFrom<ProjectDto> for Project {
-    type Error = ProjectDtoError;
-
-    fn try_from(project: ProjectDto) -> Result<Self, Self::Error> {
-        Ok(Self::try_new(
-            ProjectId::try_new(project.id)?,
-            ProjectName::try_new(project.title)?,
-            ProjectMuxSessionName::try_new(project.mux_session_name)?,
-            project.path.into(),
-            ProjectColor::try_new(project.color)?,
-        )?)
+impl From<ProjectDto> for Project {
+    fn from(project: ProjectDto) -> Self {
+        Self::new(
+            project.project_id,
+            project.project_name,
+            project.project_mux_session_name,
+            project.project_path,
+            project.project_color,
+        )
     }
-}
-
-#[derive(Debug, Error)]
-pub enum ProjectDtoError {
-    #[error(transparent)]
-    Color(#[from] ProjectColorError),
-    #[error(transparent)]
-    Id(#[from] ProjectIdError),
-    #[error(transparent)]
-    Name(#[from] ProjectNameError),
-    #[error(transparent)]
-    MuxSessionName(#[from] ProjectMuxSessionNameError),
-    #[error(transparent)]
-    Project(#[from] ProjectError),
 }
 
 #[cfg(test)]
 mod tests {
-    use super::ProjectDto;
+    use std::path::Path;
+
+    use mimux_models::{ProjectColor, ProjectId, ProjectMuxSessionName, ProjectName, ProjectPath};
+
+    use super::{ListProjectsApiError, ProjectDto};
 
     #[test]
-    fn serializes_the_project_json_shape() {
-        let project = ProjectDto {
-            id: "LOM".into(),
-            title: "loom".into(),
-            mux_session_name: "loom-tools".into(),
-            path: "/home/user/projects/loom".into(),
-            color: "#ef7c1a".into(),
-        };
+    fn deserializes_validated_project_values() {
+        let project = serde_json::from_str::<ProjectDto>(
+            r##"{"project_id":"LOM","project_name":"loom","project_mux_session_name":"loom-tools","project_path":"/home/user/projects/loom","project_color":"#ef7c1a"}"##,
+        )
+        .expect("project JSON");
 
+        assert_eq!(project.project_id, ProjectId::try_new("LOM").unwrap());
+        assert_eq!(project.project_name, ProjectName::try_new("loom").unwrap());
         assert_eq!(
-            serde_json::to_string(&project).expect("project JSON"),
-            r##"{"id":"LOM","title":"loom","mux_session_name":"loom-tools","path":"/home/user/projects/loom","color":"#ef7c1a"}"##
+            project.project_mux_session_name,
+            ProjectMuxSessionName::try_new("loom-tools").unwrap()
         );
         assert_eq!(
-            serde_json::from_str::<ProjectDto>(
-                r##"{"id":"LOM","title":"loom","mux_session_name":"loom-tools","path":"/home/user/projects/loom","color":"#ef7c1a"}"##,
-            )
-            .expect("project JSON"),
-            project
+            project.project_path.as_ref(),
+            Path::new("/home/user/projects/loom")
+        );
+        assert_eq!(
+            project.project_color,
+            ProjectColor::try_new("#ef7c1a").unwrap()
         );
     }
 
     #[test]
-    fn conversion_into_a_model_rejects_relative_paths() {
+    fn deserialization_rejects_invalid_project_values() {
+        for json in [
+            r##"{"project_id":"INVALID","project_name":"loom","project_mux_session_name":"loom-tools","project_path":"/home/user/projects/loom","project_color":"#ef7c1a"}"##,
+            r##"{"project_id":"LOM","project_name":"project","project_mux_session_name":"loom-tools","project_path":"/home/user/projects/loom","project_color":"#ef7c1a"}"##,
+            r##"{"project_id":"LOM","project_name":"loom","project_mux_session_name":"Loom Tools","project_path":"/home/user/projects/loom","project_color":"#ef7c1a"}"##,
+            r##"{"project_id":"LOM","project_name":"loom","project_mux_session_name":"loom-tools","project_path":"projects/loom","project_color":"#ef7c1a"}"##,
+            r#"{"project_id":"LOM","project_name":"loom","project_mux_session_name":"loom-tools","project_path":"/home/user/projects/loom","project_color":"orange"}"#,
+        ] {
+            assert!(serde_json::from_str::<ProjectDto>(json).is_err(), "{json}");
+        }
+    }
+
+    #[test]
+    fn serializes_semantically_qualified_field_names() {
         let project = ProjectDto {
-            id: "LOM".into(),
-            title: "loom".into(),
-            mux_session_name: "loom-tools".into(),
-            path: "projects/loom".into(),
-            color: "#ef7c1a".into(),
+            project_id: ProjectId::try_new("LOM").unwrap(),
+            project_name: ProjectName::try_new("loom").unwrap(),
+            project_mux_session_name: ProjectMuxSessionName::try_new("loom-tools").unwrap(),
+            project_path: ProjectPath::try_new("/home/user/projects/loom").unwrap(),
+            project_color: ProjectColor::try_new("#ef7c1a").unwrap(),
         };
 
-        assert!(mimux_models::Project::try_from(project).is_err());
+        assert_eq!(
+            serde_json::to_string(&project).expect("project JSON"),
+            r##"{"project_id":"LOM","project_name":"loom","project_mux_session_name":"loom-tools","project_path":"/home/user/projects/loom","project_color":"#ef7c1a"}"##
+        );
+    }
+
+    #[test]
+    fn list_projects_error_uses_a_stable_semantic_code() {
+        assert_eq!(
+            serde_json::to_string(&ListProjectsApiError::Unavailable).unwrap(),
+            r#"{"code":"unavailable"}"#,
+        );
+        assert_eq!(
+            serde_json::from_str::<ListProjectsApiError>(r#"{"code":"unavailable"}"#).unwrap(),
+            ListProjectsApiError::Unavailable,
+        );
     }
 }

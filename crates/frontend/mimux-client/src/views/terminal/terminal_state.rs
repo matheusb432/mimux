@@ -1,10 +1,18 @@
 use std::{collections::HashMap, rc::Rc};
 
 use leptos::prelude::*;
+use leptos_i18n::td_string;
+use mimux_i18n::{Locale, terminal_rejection_message};
 use mimux_models::SessionName;
-use mimux_transport::client::ConnState;
+use mimux_transport::{
+    client::ConnState,
+    limits::{RECONNECT_ATTEMPTS_MAX, ReconnectAttempt},
+};
+use mimux_wire::terminal::TerminalRejection;
 
-use super::{TerminalTarget, terminal_model::TerminalGridCell};
+use super::terminal_model::{
+    terminal_input::TerminalModifier, terminal_selection::TerminalGridCell,
+};
 
 pub(in crate::views::terminal) const MAX_OPEN_TERMINALS: usize = 8;
 
@@ -30,17 +38,10 @@ pub(in crate::views::terminal) struct MountedTerminalCapabilities {
     pub retry: Rc<dyn Fn()>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(in crate::views::terminal) enum TerminalMode {
-    Attachment,
-    Shell,
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(in crate::views::terminal) enum TerminalFailure {
-    ConnectionLost,
     RetryExhausted,
-    Rejected(String),
+    Rejected(TerminalRejection),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -52,24 +53,66 @@ pub(in crate::views::terminal) enum TerminalStatusKind {
     Failed,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(in crate::views::terminal) struct TerminalStatus {
-    pub kind: TerminalStatusKind,
-    pub label: String,
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::views::terminal) enum TerminalStatus {
+    Connecting,
+    Connected,
+    Degraded,
+    Reconnecting { attempt: ReconnectAttempt },
+    Failed,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(in crate::views::terminal) enum TerminalRecoveryAction {
-    Retry,
-    StartNewShell,
+impl TerminalStatus {
+    #[must_use]
+    pub const fn kind(self) -> TerminalStatusKind {
+        match self {
+            Self::Connecting => TerminalStatusKind::Connecting,
+            Self::Connected => TerminalStatusKind::Connected,
+            Self::Degraded => TerminalStatusKind::Degraded,
+            Self::Reconnecting { .. } => TerminalStatusKind::Reconnecting,
+            Self::Failed => TerminalStatusKind::Failed,
+        }
+    }
+}
+
+#[must_use]
+pub(in crate::views::terminal) fn terminal_status_label(
+    locale: Locale,
+    status: TerminalStatus,
+) -> String {
+    match status {
+        TerminalStatus::Connecting => td_string!(locale, terminal_status.connecting).to_owned(),
+        TerminalStatus::Connected => td_string!(locale, terminal_status.connected).to_owned(),
+        TerminalStatus::Degraded => td_string!(locale, terminal_status.degraded).to_owned(),
+        TerminalStatus::Reconnecting { attempt } => td_string!(
+            locale,
+            terminal_status.reconnecting,
+            attempt = attempt.number(),
+            attempts_max = RECONNECT_ATTEMPTS_MAX
+        ),
+        TerminalStatus::Failed => td_string!(locale, terminal_status.failed).to_owned(),
+    }
+}
+
+#[must_use]
+pub(in crate::views::terminal) fn terminal_failure_message(
+    locale: Locale,
+    failure: &TerminalFailure,
+) -> String {
+    match failure {
+        TerminalFailure::RetryExhausted => td_string!(
+            locale,
+            terminal_errors.retry_exhausted,
+            attempts_max = RECONNECT_ATTEMPTS_MAX
+        ),
+        TerminalFailure::Rejected(error) => terminal_rejection_message(locale, error),
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(in crate::views::terminal) struct TerminalSession {
-    pub target: TerminalTarget,
+    pub name: SessionName,
     pub generation: SessionGeneration,
-    pub label: String,
-    pub mode: Option<TerminalMode>,
     pub connection: ConnState,
     pub failure: Option<TerminalFailure>,
 }
@@ -78,29 +121,11 @@ impl TerminalSession {
     #[must_use]
     pub fn status(&self) -> TerminalStatus {
         match self.connection {
-            ConnState::New | ConnState::Connecting => TerminalStatus {
-                kind: TerminalStatusKind::Connecting,
-                label: "Connecting".to_owned(),
-            },
-            ConnState::Connected => TerminalStatus {
-                kind: TerminalStatusKind::Connected,
-                label: "Connected".to_owned(),
-            },
-            ConnState::Degraded => TerminalStatus {
-                kind: TerminalStatusKind::Degraded,
-                label: "Degraded".to_owned(),
-            },
-            ConnState::Reconnecting {
-                attempt,
-                attempts_max,
-            } => TerminalStatus {
-                kind: TerminalStatusKind::Reconnecting,
-                label: format!("Reconnecting {attempt}/{attempts_max}"),
-            },
-            ConnState::Failed => TerminalStatus {
-                kind: TerminalStatusKind::Failed,
-                label: "Failed".to_owned(),
-            },
+            ConnState::New | ConnState::Connecting => TerminalStatus::Connecting,
+            ConnState::Connected => TerminalStatus::Connected,
+            ConnState::Degraded => TerminalStatus::Degraded,
+            ConnState::Reconnecting { attempt } => TerminalStatus::Reconnecting { attempt },
+            ConnState::Failed => TerminalStatus::Failed,
         }
     }
 
@@ -110,22 +135,8 @@ impl TerminalSession {
     }
 
     #[must_use]
-    pub fn failure_message(&self) -> Option<&str> {
-        match self.failure.as_ref()? {
-            TerminalFailure::ConnectionLost => Some("Connection lost; shell ended"),
-            TerminalFailure::RetryExhausted => Some("Connection failed after 5 retries"),
-            TerminalFailure::Rejected(reason) => Some(reason),
-        }
-    }
-
-    #[must_use]
-    pub fn recovery_action(&self) -> Option<TerminalRecoveryAction> {
-        match self.failure.as_ref()? {
-            TerminalFailure::ConnectionLost => Some(TerminalRecoveryAction::StartNewShell),
-            TerminalFailure::RetryExhausted | TerminalFailure::Rejected(_) => {
-                Some(TerminalRecoveryAction::Retry)
-            }
-        }
+    pub fn failure(&self) -> Option<&TerminalFailure> {
+        self.failure.as_ref()
     }
 }
 
@@ -147,11 +158,8 @@ pub(in crate::views::terminal) struct TerminalSessions {
 }
 
 impl TerminalSessions {
-    pub fn open(
-        &mut self,
-        target: TerminalTarget,
-    ) -> Result<OpenTerminalResult, OpenTerminalError> {
-        if let Some(session) = self.find(&target.name) {
+    pub fn open(&mut self, name: SessionName) -> Result<OpenTerminalResult, OpenTerminalError> {
+        if let Some(session) = self.find(&name) {
             return Ok(OpenTerminalResult {
                 generation: session.generation,
                 opened: false,
@@ -165,12 +173,9 @@ impl TerminalSessions {
 
         self.next_generation = self.next_generation.saturating_add(1);
         let generation = SessionGeneration(self.next_generation);
-        let label = target.name.to_string();
         self.sessions.push(TerminalSession {
-            target,
+            name,
             generation,
-            label,
-            mode: None,
             connection: ConnState::Connecting,
             failure: None,
         });
@@ -178,11 +183,6 @@ impl TerminalSessions {
             generation,
             opened: true,
         })
-    }
-
-    #[must_use]
-    pub fn at_capacity(&self) -> bool {
-        self.sessions.len() >= MAX_OPEN_TERMINALS
     }
 
     #[must_use]
@@ -194,22 +194,20 @@ impl TerminalSessions {
     pub fn names(&self) -> Vec<SessionName> {
         self.sessions
             .iter()
-            .map(|session| session.target.name.clone())
+            .map(|session| session.name.clone())
             .collect()
     }
 
     #[must_use]
     pub fn find(&self, name: &SessionName) -> Option<&TerminalSession> {
-        self.sessions
-            .iter()
-            .find(|session| &session.target.name == name)
+        self.sessions.iter().find(|session| &session.name == name)
     }
 
     pub fn close(&mut self, name: &SessionName) -> Option<SessionName> {
         let closing_index = self
             .sessions
             .iter()
-            .position(|session| &session.target.name == name)?;
+            .position(|session| &session.name == name)?;
         self.sessions.remove(closing_index);
         self.sessions
             .get(closing_index)
@@ -218,23 +216,7 @@ impl TerminalSessions {
                     .checked_sub(1)
                     .and_then(|index| self.sessions.get(index))
             })
-            .map(|session| session.target.name.clone())
-    }
-
-    pub fn restart(&mut self, name: &SessionName) -> Option<SessionGeneration> {
-        let index = self
-            .sessions
-            .iter()
-            .position(|session| &session.target.name == name)?;
-        self.next_generation = self.next_generation.saturating_add(1);
-        let generation = SessionGeneration(self.next_generation);
-        let session = &mut self.sessions[index];
-        session.generation = generation;
-        session.label = session.target.name.to_string();
-        session.mode = None;
-        session.connection = ConnState::Connecting;
-        session.failure = None;
-        Some(generation)
+            .map(|session| session.name.clone())
     }
 
     pub fn set_connection(
@@ -250,32 +232,6 @@ impl TerminalSessions {
         if connection != ConnState::Failed {
             session.failure = None;
         }
-        true
-    }
-
-    pub fn set_mode(
-        &mut self,
-        name: &SessionName,
-        generation: SessionGeneration,
-        mode: TerminalMode,
-    ) -> bool {
-        let Some(session) = self.find_matching_mut(name, generation) else {
-            return false;
-        };
-        session.mode = Some(mode);
-        true
-    }
-
-    pub fn set_label(
-        &mut self,
-        name: &SessionName,
-        generation: SessionGeneration,
-        label: String,
-    ) -> bool {
-        let Some(session) = self.find_matching_mut(name, generation) else {
-            return false;
-        };
-        session.label = label;
         true
     }
 
@@ -300,14 +256,18 @@ impl TerminalSessions {
     ) -> Option<&mut TerminalSession> {
         self.sessions
             .iter_mut()
-            .find(|session| &session.target.name == name && session.generation == generation)
+            .find(|session| &session.name == name && session.generation == generation)
     }
 }
 
-/// Application-lifetime session registry and active-generation capability router.
+/// Application-lifetime session registry, interaction state, and active capability router.
 #[derive(Clone, Copy)]
 pub(in crate::views::terminal) struct TerminalSessionsContext {
     pub sessions: RwSignal<TerminalSessions>,
+    pub active_terminal: RwSignal<Option<SessionName>>,
+    pub armed_modifier: RwSignal<Option<TerminalModifier>>,
+    pub input_focused: RwSignal<bool>,
+    pub missing_session_dialog_open: RwSignal<bool>,
     active_generation: RwSignal<Option<SessionGeneration>>,
     mounted_capabilities:
         RwSignal<HashMap<SessionGeneration, MountedTerminalCapabilities>, LocalStorage>,
@@ -356,6 +316,8 @@ impl TerminalSessionsContext {
         }
         self.release_keyboard_focus();
         self.active_generation.set(Some(generation));
+        self.armed_modifier.set(None);
+        self.input_focused.set(false);
     }
 
     pub(in crate::views::terminal) fn deactivate(self, generation: SessionGeneration) {
@@ -364,6 +326,18 @@ impl TerminalSessionsContext {
         }
         self.release_keyboard_focus();
         self.active_generation.set(None);
+        self.armed_modifier.set(None);
+        self.input_focused.set(false);
+    }
+
+    pub(in crate::views::terminal) fn set_input_focused_for(
+        self,
+        generation: SessionGeneration,
+        focused: bool,
+    ) {
+        if self.is_generation_active_untracked(generation) {
+            self.input_focused.set(focused);
+        }
     }
 
     pub(in crate::views::terminal) fn has_active_capabilities(self) -> bool {
@@ -451,12 +425,17 @@ impl TerminalSessionsContext {
 
     fn release_keyboard_focus(self) {
         self.with_active_capabilities_untracked(|capabilities| (capabilities.blur)());
+        self.input_focused.set(false);
     }
 }
 
 pub(crate) fn provide_terminal_state() {
     provide_context(TerminalSessionsContext {
         sessions: RwSignal::new(TerminalSessions::default()),
+        active_terminal: RwSignal::new(None),
+        armed_modifier: RwSignal::new(None),
+        input_focused: RwSignal::new(false),
+        missing_session_dialog_open: RwSignal::new(false),
         active_generation: RwSignal::new(None),
         mounted_capabilities: RwSignal::new_local(HashMap::new()),
         keyboard_minimized: RwSignal::new(false),
@@ -470,17 +449,12 @@ mod tests {
     use mimux_transport::client::ConnState;
 
     use super::*;
-    use crate::views::terminal::TerminalTarget;
-
     fn name(value: &str) -> SessionName {
         SessionName::try_new(value.to_owned()).expect("valid session name")
     }
 
-    fn target(value: &str) -> TerminalTarget {
-        TerminalTarget {
-            name: name(value),
-            cwd: None,
-        }
+    fn target(value: &str) -> SessionName {
+        name(value)
     }
 
     type CapabilityEvents = Rc<RefCell<Vec<&'static str>>>;
@@ -549,9 +523,15 @@ mod tests {
             assert!(terminal_sessions_ctx.is_generation_active_untracked(first));
             assert!(!terminal_sessions_ctx.is_generation_active(second));
             terminal_sessions_ctx.show_keyboard();
+            terminal_sessions_ctx
+                .armed_modifier
+                .set(Some(TerminalModifier::Ctrl));
+            terminal_sessions_ctx.input_focused.set(true);
             terminal_sessions_ctx.activate(second);
             assert!(!terminal_sessions_ctx.is_generation_active_untracked(first));
             assert!(terminal_sessions_ctx.is_generation_active(second));
+            assert_eq!(terminal_sessions_ctx.armed_modifier.get_untracked(), None);
+            assert!(!terminal_sessions_ctx.input_focused.get_untracked());
             terminal_sessions_ctx.refit_and_restore_keyboard_focus(second);
             terminal_sessions_ctx.refit_and_restore_keyboard_focus(first);
             terminal_sessions_ctx.unregister_mounted_capabilities(first);
@@ -661,23 +641,24 @@ mod tests {
     }
 
     #[test]
-    fn mode_label_and_failure_are_owned_by_the_matching_runtime() {
+    fn failure_is_owned_by_the_matching_runtime() {
         let mut sessions = TerminalSessions::default();
-        let opened = sessions.open(target("shell")).expect("open shell");
+        let opened = sessions.open(target("work")).expect("open session");
 
-        assert!(sessions.set_mode(&name("shell"), opened.generation, TerminalMode::Shell,));
-        assert!(sessions.set_label(&name("shell"), opened.generation, "~/projects".to_owned(),));
+        assert!(!sessions.set_failure(
+            &name("work"),
+            SessionGeneration(0),
+            TerminalFailure::RetryExhausted,
+        ));
         assert!(sessions.set_failure(
-            &name("shell"),
+            &name("work"),
             opened.generation,
-            TerminalFailure::ConnectionLost,
+            TerminalFailure::RetryExhausted,
         ));
 
-        let session = sessions.find(&name("shell")).expect("session remains");
-        assert_eq!(session.mode, Some(TerminalMode::Shell));
-        assert_eq!(session.label, "~/projects");
+        let session = sessions.find(&name("work")).expect("session remains");
         assert_eq!(session.connection, ConnState::Failed);
-        assert_eq!(session.failure, Some(TerminalFailure::ConnectionLost));
+        assert_eq!(session.failure, Some(TerminalFailure::RetryExhausted));
     }
 
     #[test]
@@ -687,88 +668,64 @@ mod tests {
 
         assert_eq!(
             sessions.find(&name("a")).expect("session").status(),
-            TerminalStatus {
-                kind: TerminalStatusKind::Connecting,
-                label: "Connecting".to_owned(),
-            }
+            TerminalStatus::Connecting
         );
 
         sessions.set_connection(
             &name("a"),
             opened.generation,
             ConnState::Reconnecting {
-                attempt: 3,
-                attempts_max: 5,
+                attempt: ReconnectAttempt::Third,
             },
         );
         assert_eq!(
             sessions.find(&name("a")).expect("session").status(),
-            TerminalStatus {
-                kind: TerminalStatusKind::Reconnecting,
-                label: "Reconnecting 3/5".to_owned(),
+            TerminalStatus::Reconnecting {
+                attempt: ReconnectAttempt::Third,
             }
         );
     }
 
     #[test]
-    fn failures_select_an_actionable_recovery() {
+    fn rejected_failure_is_retained_for_presentation() {
         let mut sessions = TerminalSessions::default();
         let opened = sessions.open(target("a")).expect("open session");
 
         sessions.set_failure(
             &name("a"),
             opened.generation,
-            TerminalFailure::ConnectionLost,
+            TerminalFailure::Rejected(TerminalRejection::SessionInspectionFailed),
         );
         let session = sessions.find(&name("a")).expect("session");
         assert_eq!(
-            session.failure_message(),
-            Some("Connection lost; shell ended")
-        );
-        assert_eq!(
-            session.recovery_action(),
-            Some(TerminalRecoveryAction::StartNewShell)
-        );
-
-        sessions.set_failure(
-            &name("a"),
-            opened.generation,
-            TerminalFailure::Rejected("repo path not found".to_owned()),
-        );
-        let session = sessions.find(&name("a")).expect("session");
-        assert_eq!(session.failure_message(), Some("repo path not found"));
-        assert_eq!(
-            session.recovery_action(),
-            Some(TerminalRecoveryAction::Retry)
+            session.failure(),
+            Some(&TerminalFailure::Rejected(
+                TerminalRejection::SessionInspectionFailed
+            ))
         );
     }
 
     #[test]
-    fn restarting_a_shell_replaces_its_runtime_in_place() {
-        let mut sessions = TerminalSessions::default();
-        sessions.open(target("left")).expect("open left");
-        let opened = sessions.open(target("shell")).expect("open shell");
-        sessions.set_mode(&name("shell"), opened.generation, TerminalMode::Shell);
-        sessions.set_label(
-            &name("shell"),
-            opened.generation,
-            "previous-directory".to_owned(),
+    fn terminal_status_and_failures_are_presented_in_both_locales() {
+        let reconnecting = TerminalStatus::Reconnecting {
+            attempt: ReconnectAttempt::Third,
+        };
+        assert_eq!(
+            terminal_status_label(Locale::en, reconnecting),
+            "Reconnecting 3/5",
         );
-        sessions.set_failure(
-            &name("shell"),
-            opened.generation,
-            TerminalFailure::ConnectionLost,
+        assert_eq!(
+            terminal_status_label(Locale::pt_BR, reconnecting),
+            "Reconectando 3/5",
         );
 
-        let replacement = sessions.restart(&name("shell")).expect("restart shell");
-
-        assert_ne!(replacement, opened.generation);
-        assert_eq!(sessions.names(), vec![name("left"), name("shell")]);
-        let session = sessions.find(&name("shell")).expect("replacement session");
-        assert_eq!(session.generation, replacement);
-        assert_eq!(session.label, "shell");
-        assert_eq!(session.mode, None);
-        assert_eq!(session.connection, ConnState::Connecting);
-        assert_eq!(session.failure, None);
+        assert_eq!(
+            terminal_failure_message(Locale::en, &TerminalFailure::RetryExhausted),
+            "Connection failed after 5 retries",
+        );
+        assert_eq!(
+            terminal_failure_message(Locale::pt_BR, &TerminalFailure::RetryExhausted),
+            "A conexão falhou após 5 tentativas",
+        );
     }
 }

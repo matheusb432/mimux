@@ -1,31 +1,52 @@
 use leptos::prelude::*;
-use mimux_models::SessionName;
+use leptos_i18n::{t_string, td_string};
+use mimux_i18n::{Locale, get_profiles_error_message, list_projects_error_message, use_i18n};
 use mimux_ui_contracts::test_ids;
 
 use super::{
-    TerminalSessionsContext, TerminalTarget,
-    terminal_model::{project_matches_session, visible_tabs},
-    ui::TerminalSessionStatusGlyph,
+    terminal_model::terminal_tabs::{project_matches_session, visible_tabs},
+    terminal_state::{TerminalSessions, TerminalSessionsContext, terminal_status_label},
+    ui::{
+        add_project_action::{AddProjectAction, AddProjectActionPresentation},
+        terminal_status::TerminalSessionStatusGlyph,
+    },
 };
 use crate::{
-    app::use_app_navigation,
+    app::application_navigation::use_app_navigation,
     entities::profiles::{
-        ProjectAppearanceMark, invalidate_profile_queries, use_get_profiles, use_list_projects,
+        api::query::{
+            GetProfilesRequestError, ListProjectsRequestError, invalidate_profile_queries,
+            use_get_profiles, use_list_projects,
+        },
+        project_appearance::ProjectAppearanceMark,
     },
-    shared::ui::{
-        AppBar, Button, ButtonSize, ButtonVariant, Chevron, Eyebrow, HeaderIconButton, IconTile,
-        ListItemText, ListItemTextPresentation, ListRow, LucideIcon, Screen, ScreenBody,
-        ScreenBodyPresentation, StatusState, StatusStateVariant,
+    shared::{
+        http::client_api_error::{ClientApiError, EndpointApiError, log_request_error},
+        ui::{
+            app_bar::AppBar,
+            button::{Button, ButtonSize, ButtonVariant},
+            chevron::Chevron,
+            eyebrow::Eyebrow,
+            header_icon_button::HeaderIconButton,
+            icon_tile::IconTile,
+            list_item_text::{ListItemText, ListItemTextPresentation},
+            list_row::ListRow,
+            lucide_icon::LucideIcon,
+            screen::Screen,
+            screen_body::{ScreenBody, ScreenBodyPresentation},
+            status_state::{StatusState, StatusStateVariant},
+        },
     },
 };
 
-/// Lists profile and ad-hoc tabs and offers a new home-directory shell.
+/// Lists profile sessions and open direct-session tabs.
 #[component]
 #[expect(
     clippy::too_many_lines,
     reason = "the picker keeps its one list-row rendering boundary next to the reactive resources it reads"
 )]
-pub fn TerminalPickerView() -> impl IntoView {
+pub(crate) fn TerminalPickerView() -> impl IntoView {
+    let i18n = use_i18n();
     let app_navigation = use_app_navigation();
     let profiles_resource = use_get_profiles();
     let terminal_sessions = expect_context::<TerminalSessionsContext>().sessions;
@@ -40,44 +61,20 @@ pub fn TerminalPickerView() -> impl IntoView {
             .get()
             .and_then(Result::ok)
             .unwrap_or_default();
-        let open_tabs = terminal_sessions.with(super::TerminalSessions::names);
+        let open_tabs = terminal_sessions.with(TerminalSessions::names);
         visible_tabs(
             active_profile.map(mimux_models::Profile::projects),
             &projects,
             &open_tabs,
         )
     };
-    let label_for = move |id: SessionName| {
-        terminal_sessions
-            .with(|sessions| sessions.find(&id).map(|session| session.label.clone()))
-            .unwrap_or_else(|| id.to_string())
-    };
-    // Display home until the server reports the shell's first working directory.
-    let on_new_shell = move |()| {
-        let Some(id) = new_shell_name() else {
-            return;
-        };
-        app_navigation.terminal.terminal(TerminalTarget {
-            name: id,
-            cwd: None,
-        });
-    };
-
     view! {
         <Screen>
-            <AppBar title="Terminal">
+            <AppBar title=t_string!(i18n, terminal.title)>
                 <div class="ml-auto flex items-center gap-1">
+                    <AddProjectAction presentation=AddProjectActionPresentation::Header />
                     <HeaderIconButton
-                        aria_label="New shell"
-                        disabled=Signal::derive(move || {
-                            terminal_sessions.with(super::TerminalSessions::at_capacity)
-                        })
-                        on_click=Callback::new(move |()| on_new_shell(()))
-                    >
-                        <LucideIcon icon=icondata::LuPlus size=22 />
-                    </HeaderIconButton>
-                    <HeaderIconButton
-                        aria_label="Settings"
+                        aria_label=t_string!(i18n, common.settings)
                         on_click=Callback::new(move |()| app_navigation.terminal.settings())
                     >
                         <LucideIcon icon=icondata::LuSettings size=21 />
@@ -85,12 +82,22 @@ pub fn TerminalPickerView() -> impl IntoView {
                 </div>
             </AppBar>
             <ScreenBody presentation=ScreenBodyPresentation::Picker>
-                <Eyebrow>"projects & shells"</Eyebrow>
+                <Eyebrow>{move || t_string!(i18n, terminal.projects)}</Eyebrow>
                 {move || {
-                    profiles_resource
+                    let profile_error = profiles_resource
                         .get()
                         .and_then(Result::err)
-                        .map(|error| {
+                        .map(|error| get_profiles_request_error_message(i18n.get_locale(), &error));
+                    let project_error = projects_resource
+                        .get()
+                        .and_then(Result::err)
+                        .map(|error| list_projects_request_error_message(
+                            i18n.get_locale(),
+                            &error,
+                        ));
+                    profile_error
+                        .or(project_error)
+                        .map(|message| {
                             let action: Children = Box::new(move || {
                                 view! {
                                     <Button
@@ -100,14 +107,14 @@ pub fn TerminalPickerView() -> impl IntoView {
                                             invalidate_profile_queries();
                                         })
                                     >
-                                        "Retry"
+                                        {move || t_string!(i18n, common.retry)}
                                     </Button>
                                 }
                                     .into_any()
                             });
                             view! {
                                 <StatusState
-                                    message=error.to_string()
+                                    message
                                     action=Some(action)
                                     variant=StatusStateVariant::Error
                                 />
@@ -116,22 +123,24 @@ pub fn TerminalPickerView() -> impl IntoView {
                 }}
                 {move || {
                     let tabs = visible();
-                    match profiles_resource.get() {
-                        None if tabs.is_empty() => {
+                    let profiles = profiles_resource.get();
+                    let projects = projects_resource.get();
+                    match (profiles, projects) {
+                        (None, _) | (_, None) if tabs.is_empty() => {
                             view! {
                                 <StatusState
-                                    message="Loading terminal sessions"
+                                    message=t_string!(i18n, terminal.loading_sessions)
                                     variant=StatusStateVariant::Loading
                                 />
                             }
                                 .into_any()
                         }
-                        Some(Err(_)) if tabs.is_empty() => ().into_any(),
+                        (Some(Err(_)), _) | (_, Some(Err(_))) if tabs.is_empty() => ().into_any(),
                         _ => {
                             if tabs.is_empty() {
                                 view! {
                                     <StatusState
-                                        message="No tabs yet. Open a shell from the header."
+                                        message=t_string!(i18n, terminal.empty_sessions)
                                         variant=StatusStateVariant::Empty
                                     />
                                 }
@@ -157,12 +166,7 @@ pub fn TerminalPickerView() -> impl IntoView {
                                                         test_id=test_ids::SESSION_BUTTON.value()
                                                         data_tab_name=tab_name_attribute.to_string()
                                                         on_click=Callback::new(move |()| {
-                                                            app_navigation
-                                                                .terminal
-                                                                .terminal(TerminalTarget {
-                                                                    name: target.clone(),
-                                                                    cwd: None,
-                                                                });
+                                                            app_navigation.terminal.terminal(target.clone());
                                                         })
                                                     >
                                                         {move || {
@@ -207,7 +211,7 @@ pub fn TerminalPickerView() -> impl IntoView {
                                                             <span>
                                                                 {
                                                                     let id = id.clone();
-                                                                    move || label_for(id.clone())
+                                                                    move || id.to_string()
                                                                 }
                                                             </span>
                                                             <span>
@@ -221,24 +225,50 @@ pub fn TerminalPickerView() -> impl IntoView {
                                                                                 .find(|project| {
                                                                                     project.mux_session_name().as_ref() == path_name.as_ref()
                                                                                 })
-                                                                                .map(|project| { project.path().display().to_string() })
+                                                                                .map(|project| project.path().to_string())
                                                                         });
                                                                     if tab.is_open {
                                                                         let status = terminal_sessions
                                                                             .with(|sessions| {
                                                                                 sessions
                                                                                     .find(&status_name)
-                                                                                    .map(|session| session.status().label)
+                                                                                    .map(|session| {
+                                                                                        terminal_status_label(i18n.get_locale(), session.status())
+                                                                                    })
                                                                             })
-                                                                            .unwrap_or_else(|| "Connecting".to_owned());
+                                                                            .unwrap_or_else(|| {
+                                                                                t_string!(i18n, terminal_status.connecting).to_owned()
+                                                                            });
                                                                         path.map_or(
                                                                             status.clone(),
-                                                                            |path| { format!("{path} \u{b7} {status}") },
+                                                                            |path| {
+                                                                                td_string!(
+                                                                                    i18n.get_locale(),
+                                                                                    terminal.project_status,
+                                                                                    project = path.as_str(),
+                                                                                    status = status.as_str()
+                                                                                )
+                                                                            },
                                                                         )
                                                                     } else {
+                                                                        let ready = t_string!(i18n, terminal_status.ready);
                                                                         path.map_or_else(
-                                                                            || "Project \u{b7} Ready".to_owned(),
-                                                                            |path| { format!("{path} \u{b7} Ready") },
+                                                                            || {
+                                                                                td_string!(
+                                                                                    i18n.get_locale(),
+                                                                                    terminal.project_status,
+                                                                                    project = t_string!(i18n, terminal.project),
+                                                                                    status = ready
+                                                                                )
+                                                                            },
+                                                                            |path| {
+                                                                                td_string!(
+                                                                                    i18n.get_locale(),
+                                                                                    terminal.project_status,
+                                                                                    project = path.as_str(),
+                                                                                    status = ready
+                                                                                )
+                                                                            },
                                                                         )
                                                                     }
                                                                 }}
@@ -252,7 +282,7 @@ pub fn TerminalPickerView() -> impl IntoView {
                                                                 <span
                                                                     class="inline-flex shrink-0 text-faint"
                                                                     aria-hidden="true"
-                                                                    title="Ready"
+                                                                    title=t_string!(i18n, terminal_status.ready)
                                                                 >
                                                                     <LucideIcon icon=icondata::LuCircleDashed size=16 />
                                                                 </span>
@@ -276,15 +306,31 @@ pub fn TerminalPickerView() -> impl IntoView {
     }
 }
 
-fn new_shell_name() -> Option<SessionName> {
-    let raw_name = format!("shell-{:016x}", js_sys::Math::random().to_bits());
-    match SessionName::try_new(raw_name) {
-        Ok(name) => Some(name),
-        Err(error) => {
-            web_sys::console::error_1(
-                &format!("failed to construct generated shell name: {error}").into(),
-            );
-            None
+fn get_profiles_request_error_message(locale: Locale, error: &GetProfilesRequestError) -> String {
+    log_request_error("loading profiles for terminal picker failed", error);
+    match error {
+        EndpointApiError::Api { error, .. } => get_profiles_error_message(locale, error),
+        EndpointApiError::Client(error) => client_error_message(locale, error),
+    }
+}
+
+fn list_projects_request_error_message(locale: Locale, error: &ListProjectsRequestError) -> String {
+    log_request_error("loading projects for terminal picker failed", error);
+    match error {
+        EndpointApiError::Api { error, .. } => list_projects_error_message(locale, error),
+        EndpointApiError::Client(error) => client_error_message(locale, error),
+    }
+}
+
+fn client_error_message(locale: Locale, error: &ClientApiError) -> String {
+    match error {
+        ClientApiError::InvalidRequest { .. } => {
+            td_string!(locale, errors.client.invalid_request).to_owned()
+        }
+        ClientApiError::Timeout => td_string!(locale, errors.client.timeout).to_owned(),
+        ClientApiError::Transport => td_string!(locale, errors.client.transport).to_owned(),
+        ClientApiError::InvalidResponse => {
+            td_string!(locale, errors.client.invalid_response).to_owned()
         }
     }
 }

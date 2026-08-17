@@ -11,7 +11,12 @@ use std::{
 
 mod support;
 
-use mimux_wire::{FileListingV1Dto, FileListingV2Dto};
+use mimux_wire::{
+    FileListingDto, ListFilesApiError, ReadFileApiError, UploadFileApiError,
+    UploadFileConstraintsDto, UploadedFileDto,
+};
+
+const MULTIPART_BOUNDARY: &str = "mimux-file-upload-test-boundary";
 
 fn profile_name(value: &str) -> mimux_models::ProfileName {
     mimux_models::ProfileName::try_new(value).unwrap()
@@ -19,6 +24,14 @@ fn profile_name(value: &str) -> mimux_models::ProfileName {
 
 fn project_id(value: &str) -> mimux_models::ProjectId {
     mimux_models::ProjectId::try_new(value).unwrap()
+}
+
+fn project_name(value: &str) -> mimux_models::ProjectName {
+    mimux_models::ProjectName::try_new(value).unwrap()
+}
+
+fn project_mux_session_name(value: &str) -> mimux_models::ProjectMuxSessionName {
+    mimux_models::ProjectMuxSessionName::try_new(value).unwrap()
 }
 
 mod common {
@@ -65,9 +78,9 @@ mod common {
         );
         assert_eq!(
             client
-                .patch(url("/profiles/files/file-access"))
-                .json(&mimux_wire::SetProfileFileAccessRequest {
-                    all_files_enabled: true,
+                .patch(url("/profiles/files/file-filter"))
+                .json(&mimux_wire::SetProfileFileFilterRequest {
+                    file_filter: mimux_models::ProfileFileFilter::AllFiles,
                 })
                 .send()
                 .unwrap()
@@ -88,19 +101,25 @@ fn seeded_home() -> tempfile::TempDir {
     home
 }
 
-fn stub_loom(projects: &[(&Path, &str)]) -> tempfile::TempDir {
+fn stub_loom(home: &Path, projects: &[(&Path, &str)]) -> tempfile::TempDir {
     let directory = tempfile::tempdir().expect("temporary loom fixture");
     let executable = directory.path().join("loom");
     let records = projects
         .iter()
         .map(|(path, id)| {
+            let relative = path
+                .strip_prefix(home)
+                .expect("fixture project belongs to HOME");
             serde_json::json!({
                 "id": id,
                 "title": path.file_name().and_then(|name| name.to_str()).unwrap(),
                 "mux_session_name": id.to_ascii_lowercase(),
-                "source": {"kind": "directory", "value": path},
+                "source": {"kind": "directory", "value": format!("~/{}", relative.display())},
+                "git_remote": null,
                 "is_paused": false,
-                "color": null
+                "affiliation": "personal",
+                "color": null,
+                "groups": []
             })
         })
         .collect::<Vec<_>>();
@@ -186,12 +205,12 @@ fn create_active_profile(client: &reqwest::blocking::Client, port: u16, project_
     );
 }
 
-fn set_all_files(client: &reqwest::blocking::Client, port: u16) {
+fn set_all_files_filter(client: &reqwest::blocking::Client, port: u16) {
     assert_eq!(
         client
-            .patch(endpoint_url(port, "/profiles/files/file-access",))
-            .json(&mimux_wire::SetProfileFileAccessRequest {
-                all_files_enabled: true,
+            .patch(endpoint_url(port, "/profiles/files/file-filter",))
+            .json(&mimux_wire::SetProfileFileFilterRequest {
+                file_filter: mimux_models::ProfileFileFilter::AllFiles,
             })
             .send()
             .unwrap()
@@ -215,26 +234,45 @@ fn get_path(
         .expect("GET file endpoint")
 }
 
-fn assert_api_version_v2(response: &reqwest::blocking::Response) {
-    assert_eq!(
-        response
-            .headers()
-            .get("x-mimux-files-api-version")
-            .and_then(|value| value.to_str().ok()),
-        Some("2")
-    );
+fn assert_ok(response: &reqwest::blocking::Response) {
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
 }
 
-fn assert_v2_ok(response: &reqwest::blocking::Response) {
-    assert_eq!(response.status(), reqwest::StatusCode::OK);
-    assert_api_version_v2(response);
+fn post_upload(
+    client: &reqwest::blocking::Client,
+    port: u16,
+    directory: &Path,
+    file_name: &str,
+    bytes: &[u8],
+) -> reqwest::blocking::Response {
+    let directory = directory.to_string_lossy().into_owned();
+    let mut url = reqwest::Url::parse(&endpoint_url(port, "/fs/upload")).unwrap();
+    url.query_pairs_mut().append_pair("path", &directory);
+    client
+        .post(url)
+        .header(
+            reqwest::header::CONTENT_TYPE,
+            format!("multipart/form-data; boundary={MULTIPART_BOUNDARY}"),
+        )
+        .body(multipart_body(file_name, bytes))
+        .send()
+        .expect("POST file upload")
+}
+
+fn multipart_body(file_name: &str, bytes: &[u8]) -> Vec<u8> {
+    let mut body = format!(
+        "--{MULTIPART_BOUNDARY}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{file_name}\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+    )
+    .into_bytes();
+    body.extend_from_slice(bytes);
+    body.extend_from_slice(format!("\r\n--{MULTIPART_BOUNDARY}--\r\n").as_bytes());
+    body
 }
 
 struct ProfileScopeFixture {
     server: support::ServerProcess,
     client: reqwest::blocking::Client,
     home: tempfile::TempDir,
-    _projects: tempfile::TempDir,
     _loom: tempfile::TempDir,
     _workspace: tempfile::TempDir,
     work: PathBuf,
@@ -251,11 +289,12 @@ struct ProfileScopeFixture {
 
 fn profile_scope_fixture() -> ProfileScopeFixture {
     let home = seeded_home();
-    let projects = tempfile::tempdir().unwrap();
-    let work = projects.path().join("work");
-    let personal = projects.path().join("personal");
-    let archived = projects.path().join("archived");
-    let work_prefix_collision = projects.path().join("work-private");
+    let projects = home.path().join("projects");
+    let work = projects.join("work");
+    let personal = projects.join("personal");
+    let archived = projects.join("archived");
+    let work_prefix_collision = projects.join("work-private");
+    std::fs::create_dir(&projects).unwrap();
     std::fs::create_dir(&work).unwrap();
     std::fs::create_dir(&personal).unwrap();
     std::fs::create_dir(&archived).unwrap();
@@ -272,7 +311,14 @@ fn profile_scope_fixture() -> ProfileScopeFixture {
     symlink(home.path(), &escape_directory).unwrap();
     symlink(&outside_file, &escape_file).unwrap();
 
-    let loom = stub_loom(&[(&work, "WORK"), (&personal, "PERS"), (&archived, "ARCH")]);
+    let loom = stub_loom(
+        home.path(),
+        &[
+            (work.as_path(), "WORK"),
+            (personal.as_path(), "PERS"),
+            (archived.as_path(), "ARCH"),
+        ],
+    );
     let workspace = tempfile::tempdir().unwrap();
     let server = support::spawn_on_free_port(|port| {
         spawn_profile_server(
@@ -288,7 +334,6 @@ fn profile_scope_fixture() -> ProfileScopeFixture {
         server,
         client,
         home,
-        _projects: projects,
         _loom: loom,
         _workspace: workspace,
         work,
@@ -305,12 +350,11 @@ fn profile_scope_fixture() -> ProfileScopeFixture {
 }
 
 #[test]
-fn profile_scope_lists_only_active_project_roots_and_denies_other_paths() {
+fn profile_filter_sets_initial_roots_without_blocking_explicit_paths() {
     let ProfileScopeFixture {
         server,
         client,
         home,
-        _projects,
         _loom,
         _workspace,
         work,
@@ -327,173 +371,221 @@ fn profile_scope_lists_only_active_project_roots_and_denies_other_paths() {
     create_active_profile(&client, server.port(), &["PERS", "WORK"]);
 
     let response = client
-        .get(endpoint_url(server.port(), "/fs/v2/list"))
+        .get(endpoint_url(server.port(), "/fs/list"))
         .send()
         .unwrap();
-    assert_v2_ok(&response);
-    let listing = response.json::<FileListingV2Dto>().unwrap();
-    let FileListingV2Dto::ProfileRoot { roots } = &listing else {
-        panic!("expected profile root listing");
+    assert_ok(&response);
+    let listing = response.json::<FileListingDto>().unwrap();
+    let FileListingDto::ProfileFilter { roots } = &listing else {
+        panic!("expected profile-filter listing");
     };
     let personal = personal.canonicalize().unwrap();
     assert!(
-        roots.iter().all(|root| root.label != "archived"),
-        "inactive Loom project appeared in profile roots"
+        roots
+            .iter()
+            .all(|root| root.project_name.as_ref() != "archived"),
+        "inactive Loom project appeared in profile-filter roots"
     );
     assert_eq!(
         listing,
-        FileListingV2Dto::ProfileRoot {
+        FileListingDto::ProfileFilter {
             roots: vec![
-                mimux_wire::FileAccessRootDto {
-                    label: "personal".into(),
+                mimux_wire::ProfileFileFilterRootDto {
+                    project_name: project_name("personal"),
                     path: personal.to_string_lossy().into_owned(),
-                    project_session_name: Some("pers".into()),
+                    project_mux_session_name: project_mux_session_name("pers"),
                 },
-                mimux_wire::FileAccessRootDto {
-                    label: "work".into(),
+                mimux_wire::ProfileFileFilterRootDto {
+                    project_name: project_name("work"),
                     path: work.canonicalize().unwrap().to_string_lossy().into_owned(),
-                    project_session_name: Some("work".into()),
+                    project_mux_session_name: project_mux_session_name("work"),
                 },
             ],
         }
     );
 
-    assert_eq!(
-        get_path(&client, server.port(), "/fs/v2/list", &work).status(),
-        reqwest::StatusCode::OK
-    );
-    let response = get_path(&client, server.port(), "/fs/v2/read", &work_file);
-    assert_v2_ok(&response);
-    assert_eq!(
-        get_path(&client, server.port(), "/fs/v2/list", &archived).status(),
-        reqwest::StatusCode::FORBIDDEN
-    );
-    assert_eq!(
-        get_path(&client, server.port(), "/fs/v2/read", &archived_file).status(),
-        reqwest::StatusCode::FORBIDDEN
-    );
-    assert_eq!(
-        get_path(
-            &client,
-            server.port(),
-            "/fs/v2/list",
-            &work_prefix_collision,
-        )
-        .status(),
-        reqwest::StatusCode::FORBIDDEN
-    );
-    assert_eq!(
-        get_path(
-            &client,
-            server.port(),
-            "/fs/v2/read",
-            &work_prefix_collision_file,
-        )
-        .status(),
-        reqwest::StatusCode::FORBIDDEN
-    );
-    assert_eq!(
-        get_path(&client, server.port(), "/fs/v2/list", home.path()).status(),
-        reqwest::StatusCode::FORBIDDEN
-    );
-    assert_eq!(
-        get_path(&client, server.port(), "/fs/v2/list", &escape_directory,).status(),
-        reqwest::StatusCode::FORBIDDEN
-    );
-    for denied in [&outside_file, &escape_directory, &escape_file] {
-        assert_eq!(
-            get_path(&client, server.port(), "/fs/v2/read", denied).status(),
-            reqwest::StatusCode::FORBIDDEN
-        );
+    let response = get_path(&client, server.port(), "/fs/list", &work);
+    assert_ok(&response);
+    let listing = response.json::<FileListingDto>().unwrap();
+    assert!(matches!(
+        listing,
+        FileListingDto::Directory {
+            parent: None,
+            filter_root: Some(mimux_wire::ProfileFileFilterRootDto { project_name, .. }),
+            ..
+        } if project_name.as_ref() == "work"
+    ));
+    let response = get_path(&client, server.port(), "/fs/read", &work_file);
+    assert_ok(&response);
+    for directory in [
+        &archived,
+        &work_prefix_collision,
+        home.path(),
+        &escape_directory,
+    ] {
+        let response = get_path(&client, server.port(), "/fs/list", directory);
+        assert_ok(&response);
+    }
+    for file in [
+        &archived_file,
+        &work_prefix_collision_file,
+        &outside_file,
+        &escape_file,
+    ] {
+        let response = get_path(&client, server.port(), "/fs/read", file);
+        assert_ok(&response);
     }
 }
 
 #[test]
-fn legacy_listing_keeps_v1_shape_without_broadening_restricted_access() {
+fn upload_accepts_allowed_files_and_opaque_archives_despite_the_active_profile_filter() {
+    let home = tempfile::tempdir().unwrap();
+    let destination = home.path().join("uploads");
+    std::fs::create_dir(&destination).unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let server = support::spawn_on_free_port(|port| {
+        common::spawn_server(port, home.path(), workspace.path())
+    });
+    let client = reqwest::blocking::Client::new();
+    create_active_profile(&client, server.port(), &[]);
+
+    for (file_name, bytes) in [
+        ("main.RS", b"fn main() {}".as_slice()),
+        ("bundle.zip", b"opaque zip bytes".as_slice()),
+        ("bundle.tar", b"opaque tar bytes".as_slice()),
+        ("bundle.gzip", b"opaque gzip bytes".as_slice()),
+    ] {
+        let response = post_upload(&client, server.port(), &destination, file_name, bytes);
+
+        assert_eq!(response.status(), reqwest::StatusCode::CREATED);
+        assert_eq!(
+            response.json::<UploadedFileDto>().unwrap(),
+            UploadedFileDto {
+                path: destination.join(file_name).to_string_lossy().into_owned(),
+                size: u64::try_from(bytes.len()).unwrap(),
+            }
+        );
+        assert_eq!(std::fs::read(destination.join(file_name)).unwrap(), bytes);
+    }
+}
+
+#[test]
+fn upload_rejects_unlisted_extensions_and_existing_files_without_mutation() {
+    let home = tempfile::tempdir().unwrap();
+    let destination = home.path().join("uploads");
+    std::fs::create_dir(&destination).unwrap();
+    let existing = destination.join("notes.rs");
+    std::fs::write(&existing, "original").unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let server = support::spawn_on_free_port(|port| {
+        common::spawn_server(port, home.path(), workspace.path())
+    });
+    let client = reqwest::blocking::Client::new();
+
+    let response = post_upload(
+        &client,
+        server.port(),
+        &destination,
+        "installer.sh",
+        b"echo unsafe",
+    );
+    assert_eq!(
+        response.status(),
+        reqwest::StatusCode::UNSUPPORTED_MEDIA_TYPE
+    );
+    assert_eq!(
+        response.json::<UploadFileApiError>().unwrap(),
+        UploadFileApiError::ExtensionNotAllowed {
+            extension: Some("sh".into()),
+        }
+    );
+    assert!(!destination.join("installer.sh").exists());
+
+    let response = post_upload(
+        &client,
+        server.port(),
+        &destination,
+        "notes.rs",
+        b"replacement",
+    );
+    assert_eq!(response.status(), reqwest::StatusCode::CONFLICT);
+    assert_eq!(
+        response.json::<UploadFileApiError>().unwrap(),
+        UploadFileApiError::AlreadyExists {
+            path: existing.to_string_lossy().into_owned(),
+        }
+    );
+    assert_eq!(std::fs::read(&existing).unwrap(), b"original");
+    assert_eq!(std::fs::read_dir(&destination).unwrap().count(), 1);
+}
+
+#[test]
+fn upload_constraints_are_cacheable_and_match_server_validation() {
+    let home = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let server = support::spawn_on_free_port(|port| {
+        common::spawn_server(port, home.path(), workspace.path())
+    });
+    let client = reqwest::blocking::Client::new();
+    let url = endpoint_url(server.port(), "/fs/upload-constraints");
+
+    let response = client.get(&url).send().unwrap();
+
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        response.headers()[reqwest::header::CACHE_CONTROL],
+        "private, no-cache",
+    );
+    let etag = response.headers()[reqwest::header::ETAG].clone();
+    assert_eq!(
+        response.json::<UploadFileConstraintsDto>().unwrap(),
+        UploadFileConstraintsDto {
+            extensions_allowed: mimux_models::UploadFileName::EXTENSIONS_ALLOWED
+                .iter()
+                .map(|extension| (*extension).to_owned())
+                .collect(),
+            size_bytes_max: mimux_models::UploadFileBytes::SIZE_BYTES_MAX_U64,
+        },
+    );
+
+    let response = client
+        .get(url)
+        .header(reqwest::header::IF_NONE_MATCH, etag)
+        .send()
+        .unwrap();
+
+    assert_eq!(response.status(), reqwest::StatusCode::NOT_MODIFIED);
+    assert_eq!(
+        response.headers()[reqwest::header::CACHE_CONTROL],
+        "private, no-cache",
+    );
+    assert_eq!(response.bytes().unwrap().len(), 0);
+}
+
+#[test]
+fn all_files_filter_starts_at_home() {
     let fixture = profile_scope_fixture();
     let port = fixture.server.port();
-    create_active_profile(&fixture.client, port, &["work"]);
-
+    create_active_profile(&fixture.client, port, &["PERS", "WORK"]);
+    set_all_files_filter(&fixture.client, port);
     let response = fixture
         .client
         .get(endpoint_url(port, "/fs/list"))
         .send()
         .unwrap();
     assert_eq!(response.status(), reqwest::StatusCode::OK);
-    let listing = response.json::<FileListingV1Dto>().unwrap();
-    assert_eq!(
-        listing,
-        FileListingV1Dto {
-            path: "/".into(),
-            parent: None,
-            entries: Vec::new(),
-        }
-    );
-
-    let response = get_path(&fixture.client, port, "/fs/list", &fixture.work);
-    assert_eq!(response.status(), reqwest::StatusCode::OK);
-    let listing = response.json::<FileListingV1Dto>().unwrap();
-    assert_eq!(
-        listing.path,
-        fixture
-            .work
-            .canonicalize()
-            .unwrap()
-            .to_string_lossy()
-            .as_ref()
-    );
-    assert_eq!(listing.parent, None);
-
-    assert_eq!(
-        get_path(&fixture.client, port, "/fs/list", fixture.home.path()).status(),
-        reqwest::StatusCode::FORBIDDEN
-    );
-    assert_eq!(
-        get_path(&fixture.client, port, "/fs/read", &fixture.outside_file,).status(),
-        reqwest::StatusCode::FORBIDDEN
-    );
-}
-
-#[test]
-fn v2_compatibility_route_identifies_the_file_protocol() {
-    let fixture = profile_scope_fixture();
-
-    let response = fixture
-        .client
-        .get(endpoint_url(fixture.server.port(), "/fs/v2/compatibility"))
-        .send()
-        .unwrap();
-
-    assert_eq!(response.status(), reqwest::StatusCode::NO_CONTENT);
-    assert_api_version_v2(&response);
-    assert_eq!(response.text().unwrap(), "");
-}
-
-#[test]
-fn all_files_override_restores_home_listing_and_outside_reads() {
-    let fixture = profile_scope_fixture();
-    let port = fixture.server.port();
-    create_active_profile(&fixture.client, port, &["PERS", "WORK"]);
-    set_all_files(&fixture.client, port);
-
-    let response = fixture
-        .client
-        .get(endpoint_url(port, "/fs/v2/list"))
-        .send()
-        .unwrap();
-    assert_eq!(response.status(), reqwest::StatusCode::OK);
     assert!(matches!(
-        response.json::<FileListingV2Dto>().unwrap(),
-        FileListingV2Dto::Directory { .. }
+        response.json::<FileListingDto>().unwrap(),
+        FileListingDto::Directory { .. }
     ));
     assert_eq!(
-        get_path(&fixture.client, port, "/fs/v2/read", &fixture.outside_file,).status(),
+        get_path(&fixture.client, port, "/fs/read", &fixture.outside_file,).status(),
         reqwest::StatusCode::OK
     );
 }
 
 #[test]
-fn profile_scope_reports_project_source_failure_as_service_unavailable() {
+fn profile_filter_failure_only_blocks_the_initial_listing() {
     let home = seeded_home();
     let loom = stub_failing_loom();
     let workspace = tempfile::tempdir().unwrap();
@@ -509,25 +601,28 @@ fn profile_scope_reports_project_source_failure_as_service_unavailable() {
     create_active_profile(&client, server.port(), &["work"]);
 
     let response = client
-        .get(endpoint_url(server.port(), "/fs/v2/list"))
+        .get(endpoint_url(server.port(), "/fs/list"))
         .send()
         .unwrap();
 
     assert_eq!(response.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(
-        get_path(
-            &client,
-            server.port(),
-            "/fs/v2/read",
-            &home.path().join("Apple.txt"),
-        )
-        .status(),
-        reqwest::StatusCode::SERVICE_UNAVAILABLE
+        response.json::<ListFilesApiError>().unwrap(),
+        ListFilesApiError::FilterUnavailable,
     );
+    let response = get_path(&client, server.port(), "/fs/list", home.path());
+    assert_ok(&response);
+    let response = get_path(
+        &client,
+        server.port(),
+        "/fs/read",
+        &home.path().join("Apple.txt"),
+    );
+    assert_ok(&response);
 }
 
 #[test]
-fn profile_without_projects_returns_empty_roots_and_denies_reads_when_loom_is_unavailable() {
+fn profile_without_projects_returns_empty_roots_and_allows_reads() {
     let home = seeded_home();
     let loom = stub_failing_loom();
     let workspace = tempfile::tempdir().unwrap();
@@ -543,33 +638,33 @@ fn profile_without_projects_returns_empty_roots_and_denies_reads_when_loom_is_un
     create_active_profile(&client, server.port(), &[]);
 
     let response = client
-        .get(endpoint_url(server.port(), "/fs/v2/list"))
+        .get(endpoint_url(server.port(), "/fs/list"))
         .send()
         .unwrap();
     assert_eq!(response.status(), reqwest::StatusCode::OK);
     assert_eq!(
-        response.json::<FileListingV2Dto>().unwrap(),
-        FileListingV2Dto::ProfileRoot { roots: Vec::new() }
+        response.json::<FileListingDto>().unwrap(),
+        FileListingDto::ProfileFilter { roots: Vec::new() }
     );
     assert_eq!(
         get_path(
             &client,
             server.port(),
-            "/fs/v2/read",
+            "/fs/read",
             &home.path().join("Apple.txt"),
         )
         .status(),
-        reqwest::StatusCode::FORBIDDEN
+        reqwest::StatusCode::OK
     );
 }
 
 #[test]
 fn fs_list_defaults_to_home_dirs_first_case_insensitive() {
     let home = seeded_home();
-    let (status, _, body) = common::get(home.path(), "/fs/v2/list");
+    let (status, _, body) = common::get(home.path(), "/fs/list");
     assert_eq!(status, 200, "got {body}");
-    let listing: FileListingV2Dto = serde_json::from_str(&body).unwrap();
-    let FileListingV2Dto::Directory { entries, .. } = listing else {
+    let listing: FileListingDto = serde_json::from_str(&body).unwrap();
+    let FileListingDto::Directory { entries, .. } = listing else {
         panic!("expected directory listing");
     };
     let names: Vec<&str> = entries.iter().map(|entry| entry.name.as_str()).collect();
@@ -586,7 +681,7 @@ fn fs_list_explicit_path_reports_canonical_path_and_parent() {
     let sub = canonical.join("alpha");
     let (status, _, body) = common::get(
         home.path(),
-        &format!("/fs/v2/list?path={}", sub.to_str().unwrap()),
+        &format!("/fs/list?path={}", sub.to_str().unwrap()),
     );
     assert_eq!(status, 200, "got {body}");
     let listing: serde_json::Value = serde_json::from_str(&body).unwrap();
@@ -597,14 +692,14 @@ fn fs_list_explicit_path_reports_canonical_path_and_parent() {
 #[test]
 fn fs_list_rejects_relative_path_with_400() {
     let home = seeded_home();
-    let (status, _, body) = common::get(home.path(), "/fs/v2/list?path=alpha");
+    let (status, _, body) = common::get(home.path(), "/fs/list?path=alpha");
     assert_eq!(status, 400, "got {body}");
-    let err: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert!(
-        err["error"].as_str().unwrap().contains("absolute"),
-        "got {body}"
+    assert_eq!(
+        serde_json::from_str::<ListFilesApiError>(&body).unwrap(),
+        ListFilesApiError::PathMustBeAbsolute {
+            path: "alpha".into(),
+        },
     );
-    assert_eq!(err["path"], "alpha");
 }
 
 #[test]
@@ -613,20 +708,27 @@ fn fs_list_missing_dir_is_404_and_file_is_400() {
     let missing = home.path().join("nope");
     let (status, _, body) = common::get(
         home.path(),
-        &format!("/fs/v2/list?path={}", missing.to_str().unwrap()),
+        &format!("/fs/list?path={}", missing.to_str().unwrap()),
     );
     assert_eq!(status, 404, "got {body}");
+    assert_eq!(
+        serde_json::from_str::<ListFilesApiError>(&body).unwrap(),
+        ListFilesApiError::NotFound {
+            path: missing.to_string_lossy().into_owned(),
+        },
+    );
 
     let file = home.path().join("Apple.txt");
     let (status, _, body) = common::get(
         home.path(),
-        &format!("/fs/v2/list?path={}", file.to_str().unwrap()),
+        &format!("/fs/list?path={}", file.to_str().unwrap()),
     );
     assert_eq!(status, 400, "got {body}");
-    let err: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert!(
-        err["error"].as_str().unwrap().contains("not a directory"),
-        "got {body}"
+    assert_eq!(
+        serde_json::from_str::<ListFilesApiError>(&body).unwrap(),
+        ListFilesApiError::NotDirectory {
+            path: file.to_string_lossy().into_owned(),
+        },
     );
 }
 
@@ -636,7 +738,7 @@ fn fs_read_returns_text_with_mime_and_errors_on_dir() {
     let file = home.path().join("beta.md");
     let (status, ctype, body) = common::get(
         home.path(),
-        &format!("/fs/v2/read?path={}", file.to_str().unwrap()),
+        &format!("/fs/read?path={}", file.to_str().unwrap()),
     );
     assert_eq!(status, 200, "got {body}");
     assert!(ctype.starts_with("text/"), "got content-type {ctype}");
@@ -645,13 +747,14 @@ fn fs_read_returns_text_with_mime_and_errors_on_dir() {
     let dir = home.path().join("alpha");
     let (status, _, body) = common::get(
         home.path(),
-        &format!("/fs/v2/read?path={}", dir.to_str().unwrap()),
+        &format!("/fs/read?path={}", dir.to_str().unwrap()),
     );
     assert_eq!(status, 400, "got {body}");
-    let err: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert!(
-        err["error"].as_str().unwrap().contains("not a file"),
-        "got {body}"
+    assert_eq!(
+        serde_json::from_str::<ReadFileApiError>(&body).unwrap(),
+        ReadFileApiError::NotFile {
+            path: dir.to_string_lossy().into_owned(),
+        },
     );
 }
 
@@ -662,7 +765,7 @@ fn fs_read_extensionless_utf8_falls_back_to_text_plain() {
     let file = home.path().join("Makefile");
     let (status, ctype, body) = common::get(
         home.path(),
-        &format!("/fs/v2/read?path={}", file.to_str().unwrap()),
+        &format!("/fs/read?path={}", file.to_str().unwrap()),
     );
     assert_eq!(status, 200, "got {body}");
     assert!(ctype.starts_with("text/plain"), "got content-type {ctype}");
@@ -675,20 +778,15 @@ fn fs_read_caps_oversized_files_with_413() {
     File::create(&big).unwrap().set_len(104_857_601).unwrap();
     let (status, _, body) = common::get(
         home.path(),
-        &format!("/fs/v2/read?path={}", big.to_str().unwrap()),
+        &format!("/fs/read?path={}", big.to_str().unwrap()),
     );
     assert_eq!(status, 413, "got {body}");
-    let err: serde_json::Value = serde_json::from_str(&body).unwrap();
-    assert!(
-        err["error"].as_str().unwrap().contains("too large"),
-        "got {body}"
-    );
-    assert!(
-        err["error"]
-            .as_str()
-            .unwrap()
-            .contains("viewer cap is 104857600"),
-        "got {body}"
+    assert_eq!(
+        serde_json::from_str::<ReadFileApiError>(&body).unwrap(),
+        ReadFileApiError::TooLarge {
+            path: big.to_string_lossy().into_owned(),
+            size: 104_857_601,
+        },
     );
 }
 

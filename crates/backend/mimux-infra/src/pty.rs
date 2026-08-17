@@ -1,10 +1,3 @@
-//! PTY plumbing for terminal websocket handlers: open a pty, spawn the child on it,
-//! and run a blocking thread that drains a `Vec<u8>` input channel into the
-//! pty writer. The output reader is handed back to the caller for websocket
-//! forwarding. Teardown — terminate (SIGTERM, then SIGKILL on timeout), wait,
-//! reap, then end the write thread — is RAII via `Drop`, so it runs on every
-//! exit path including early returns.
-
 use std::{
     io::Write,
     path::Path,
@@ -21,20 +14,17 @@ pub struct ChildSpec {
     pub args: Vec<String>,
 }
 
-/// Removes inherited multiplexer markers so each child acts as an external client.
 fn clear_nested_multiplexer(cmd: &mut CommandBuilder) {
+    // Prevent tmux from treating the child as a nested client.
     cmd.env_remove("TMUX");
     cmd.env_remove("TMUX_PANE");
 }
 
-/// Advertise the terminal xterm.js actually emulates. Without this the child
-/// inherits the host's `TERM` (e.g. `xterm-ghostty`), so apps emit terminal
-/// extensions the web renderer cannot honor — a source of garbled output.
 fn configure_term(cmd: &mut CommandBuilder) {
+    // Match xterm.js instead of inheriting unsupported host terminal extensions.
     cmd.env("TERM", "xterm-256color");
 }
 
-/// A 30x120 pty (the bridge default; the client resizes on connect).
 fn default_size() -> PtySize {
     PtySize {
         rows: 30,
@@ -44,10 +34,7 @@ fn default_size() -> PtySize {
     }
 }
 
-/// A spawned child on a native pty. Holds the master (for resize), an input
-/// channel feeding a blocking write thread, and the child handle (for graceful
-/// `Drop` teardown, force-kill escalation, and reaping). The output reader is
-/// transferred once via [`PtyProcess::take_io`].
+/// Owns a PTY child and reaps it on drop.
 pub struct PtyProcess {
     master: Box<dyn MasterPty + Send>,
     input: Option<Sender<Vec<u8>>>,
@@ -58,36 +45,21 @@ pub struct PtyProcess {
 }
 
 impl PtyProcess {
-    /// Open a pty, spawn `spec` on it in `cwd`, and start the input write thread.
+    /// Spawns a child attached to a PTY.
     ///
     /// # Errors
     ///
-    /// Returns an error when the pty cannot be opened, the child cannot be
-    /// spawned, or the reader/writer handles cannot be obtained.
+    /// Returns an error when the PTY cannot be opened, the child cannot be spawned, or its I/O
+    /// handles cannot be obtained.
     pub fn spawn(spec: &ChildSpec, cwd: &Path) -> anyhow::Result<Self> {
         Self::spawn_with_terminal_mode(spec, cwd, false)
     }
 
-    /// Opens a raw-mode pty and starts `spec` in `cwd`.
-    ///
-    /// This bypasses terminal line discipline for byte-oriented child protocols.
-    ///
-    /// # Examples
-    ///
-    /// ```no_run
-    /// # use mimux_infra::pty::{ChildSpec, PtyProcess};
-    /// let spec = ChildSpec {
-    ///     program: "cat".into(),
-    ///     args: vec![],
-    /// };
-    /// let process = PtyProcess::spawn_raw(&spec, std::path::Path::new("/tmp"))?;
-    /// # process.shutdown();
-    /// # Ok::<(), anyhow::Error>(())
-    /// ```
+    /// Spawns a child with terminal line discipline disabled.
     ///
     /// # Errors
     ///
-    /// Returns an error when raw terminal mode cannot be configured or the pty child cannot start.
+    /// Returns an error when raw terminal mode cannot be configured or the PTY child cannot start.
     pub fn spawn_raw(spec: &ChildSpec, cwd: &Path) -> anyhow::Result<Self> {
         Self::spawn_with_terminal_mode(spec, cwd, true)
     }
@@ -103,24 +75,6 @@ impl PtyProcess {
         Self::spawn_builder(cmd, spec.program.clone(), raw)
     }
 
-    /// The user's login shell (passwd database via portable-pty), started in `cwd`.
-    /// argv0 is `-<shell>` so dotfiles/functions load — nothing shell-specific here.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the pty cannot be opened or the shell cannot spawn.
-    pub fn spawn_default_shell(cwd: &Path) -> anyhow::Result<Self> {
-        let mut cmd = CommandBuilder::new_default_prog();
-        cmd.cwd(cwd);
-        clear_nested_multiplexer(&mut cmd);
-        configure_term(&mut cmd);
-        Self::spawn_builder(cmd, "login shell".to_string(), false)
-    }
-
-    /// Open a pty, spawn the already-configured `cmd` on it, and start the
-    /// input write thread. Callers apply environment and terminal policy before
-    /// calling this; it only handles the pty/child
-    /// wiring shared by every spawn path.
     fn spawn_builder(cmd: CommandBuilder, child_label: String, raw: bool) -> anyhow::Result<Self> {
         let pair = native_pty_system().openpty(default_size())?;
         if raw {
@@ -153,14 +107,13 @@ impl PtyProcess {
         })
     }
 
-    /// Transfers the terminal reader and input sender together, exactly once.
+    /// Takes the terminal I/O handles once.
     pub fn take_io(&mut self) -> Option<TerminalIo> {
         let input = self.input.as_ref()?.clone();
         let reader = self.reader.take()?;
         Some(TerminalIo::new(reader, input))
     }
 
-    /// Resize the pty to `cols`x`rows`.
     pub fn resize(&self, cols: u16, rows: u16) {
         let _ = self.master.resize(PtySize {
             rows,
@@ -170,16 +123,12 @@ impl PtyProcess {
         });
     }
 
-    /// Terminates the child and joins the input writer thread.
-    ///
-    /// Dropping a [`PtyProcess`] performs the same cleanup. Calling this method
-    /// lets bridge code make teardown order explicit before it joins resources
-    /// that depend on PTY EOF.
+    /// Shuts down the child before resources waiting for PTY EOF are joined.
+    /// Dropping the process performs the same cleanup.
     pub fn shutdown(mut self) {
         self.terminate();
     }
 
-    /// The child's OS pid, if it is still tracked (i.e. before/without teardown).
     pub fn child_pid(&self) -> Option<u32> {
         self.child.as_ref().and_then(|c| c.process_id())
     }
@@ -197,7 +146,7 @@ impl PtyProcess {
                 self.finish_input_writer();
                 return;
             }
-            // Polite first: SIGTERM lets a multiplexer client detach cleanly.
+            // SIGTERM lets multiplexer clients detach cleanly.
             if let Some(pid) = child.process_id() {
                 unsafe {
                     libc::kill(pid.cast_signed(), libc::SIGTERM);
@@ -206,21 +155,20 @@ impl PtyProcess {
             let grace = std::time::Duration::from_secs(2);
             let tick = std::time::Duration::from_millis(50);
             if !exited_within(&mut child, grace, tick) {
-                // Escalate: portable-pty's cloned killer sends SIGHUP, which a
-                // SIGTERM-ignoring child can also ignore. Go straight to SIGKILL.
+                // The portable-pty killer uses SIGHUP, which this child may also ignore.
                 if let Some(pid) = child.process_id() {
                     unsafe {
                         libc::kill(pid.cast_signed(), libc::SIGKILL);
                     }
                 }
-                let _ = child.wait(); // always reap
+                let _ = child.wait();
             }
         }
         self.finish_input_writer();
     }
 
     fn finish_input_writer(&mut self) {
-        // Drop the sender so the write thread's recv loop ends, then join it.
+        // Closing the channel unblocks the writer before the join.
         self.input.take();
         if let Some(h) = self.write_handle.take() {
             let _ = h.join();
@@ -259,16 +207,11 @@ impl mimux_application::ports::TerminalSession for PtyProcess {
     fn resize(&self, cols: u16, rows: u16) {
         PtyProcess::resize(self, cols, rows);
     }
-    fn child_pid(&self) -> Option<u32> {
-        PtyProcess::child_pid(self)
-    }
     fn shutdown(self: Box<Self>) {
         PtyProcess::shutdown(*self);
     }
 }
 
-/// Polls `try_wait` every `tick` until `deadline` passes. True iff the child
-/// exited (and was thereby reaped); false on timeout or a wait error.
 fn exited_within(
     child: &mut Box<dyn portable_pty::Child + Send + Sync>,
     deadline: std::time::Duration,
@@ -299,15 +242,15 @@ mod tests {
     fn unexpected_signal_message_names_child_and_signal() {
         let status = portable_pty::ExitStatus::with_signal("SIGSEGV");
         assert_eq!(
-            unexpected_signal_message("login shell", &status).as_deref(),
-            Some("mimux-server: login shell exited from signal SIGSEGV")
+            unexpected_signal_message("terminal child", &status).as_deref(),
+            Some("mimux-server: terminal child exited from signal SIGSEGV")
         );
     }
 
     #[test]
     fn ordinary_exit_has_no_signal_diagnostic() {
         let status = portable_pty::ExitStatus::with_exit_code(0);
-        assert_eq!(unexpected_signal_message("login shell", &status), None);
+        assert_eq!(unexpected_signal_message("terminal child", &status), None);
     }
 
     #[test]
@@ -347,20 +290,10 @@ mod tests {
         let pid = pty.child_pid().expect("child pid");
         drop(pty.take_io());
         PtyProcess::shutdown(pty);
-        // Reaped means /proc/<pid> is gone or at least not a zombie owned by us.
         let stat = std::fs::read_to_string(format!("/proc/{pid}/stat"));
         if let Ok(stat) = stat {
             assert!(!stat.contains(") Z "), "child left as zombie: {stat}");
         }
-    }
-
-    #[test]
-    fn default_shell_spawn_runs_a_live_child() {
-        // new_default_prog resolves the passwd shell; on any Linux dev/CI box this
-        // spawns and stays alive long enough to observe a pid.
-        let pty = PtyProcess::spawn_default_shell(std::path::Path::new("/")).unwrap();
-        assert!(pty.child_pid().is_some());
-        PtyProcess::shutdown(pty);
     }
 
     #[test]
@@ -372,7 +305,7 @@ mod tests {
         let mut pty = PtyProcess::spawn(&spec, std::path::Path::new("/")).unwrap();
         let pid = pty.child_pid().expect("child pid");
         drop(pty.take_io());
-        // Give the shell a beat to install the trap before we signal it.
+        // Wait for the child to install the signal trap.
         std::thread::sleep(std::time::Duration::from_millis(300));
         let began = std::time::Instant::now();
         PtyProcess::shutdown(pty);

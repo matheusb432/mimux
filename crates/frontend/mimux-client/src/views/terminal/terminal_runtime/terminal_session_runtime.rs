@@ -1,13 +1,13 @@
 use std::{cell::Cell, rc::Rc};
 
-use futures_util::future::select;
+use futures_util::future::{join, select};
 use gloo_timers::future::TimeoutFuture;
 use js_sys::Uint8Array;
 use leptos::prelude::*;
 use mimux_models::SessionName;
 use mimux_transport::client::ConnState;
 use mimux_wire::terminal::{
-    TerminalClientMessage, TerminalServerMessage, decode_terminal_server_message,
+    TerminalClientMessage, TerminalRejection, TerminalServerMessage, decode_terminal_server_message,
 };
 use send_wrapper::SendWrapper;
 use thiserror::Error;
@@ -16,31 +16,42 @@ use web_sys::MessageEvent;
 
 use super::{
     super::{
-        MountedTerminalCapabilities, SessionGeneration, TerminalFailure, TerminalMode,
-        TerminalSessionState, TerminalWheelGesture,
         api::terminal_websocket_url,
         terminal_model::{
-            TerminalGridCell, WheelAction, WheelGesture, WheelTicks, apply_armed_modifier,
-            to_xterm_selection, wheel_report_bytes,
+            terminal_input::apply_armed_modifier,
+            terminal_pointer_input::{WheelAction, WheelGesture, WheelTicks, wheel_report_bytes},
+            terminal_selection::{TerminalGridCell, to_xterm_selection},
+        },
+        terminal_session_state::TerminalSessionState,
+        terminal_state::{
+            MountedTerminalCapabilities, SessionGeneration, TerminalFailure,
+            TerminalSessionsContext, TerminalWheelGesture,
         },
     },
     terminal_connection::{
         TerminalBinarySink, TerminalConnection, TerminalConnectionConfig, TerminalConnectionHandle,
     },
-    terminal_renderer::{TerminalRenderer, TerminalRendererConfig, create_terminal_renderer},
+    terminal_renderer::terminal_renderer_contract::{
+        TerminalRenderer, TerminalRendererConfig, create_terminal_renderer,
+    },
 };
-use crate::views::terminal::TerminalSessionsContext;
 
-/// Waits for Maple Mono before xterm measures its cell width.
+/// Waits for the embedded terminal faces before xterm measures its cell width.
 ///
 /// Font loading is best-effort so a missing font cannot block terminal mount.
-pub(in crate::views::terminal) async fn await_terminal_font() {
+pub(in crate::views::terminal) async fn await_terminal_font(
+    configuration: &TerminalRendererConfig,
+) {
     const FONT_LOAD_TIMEOUT_MS: u32 = 5_000;
 
     let Some(doc) = web_sys::window().and_then(|w| w.document()) else {
         return;
     };
-    let font_load = wasm_bindgen_futures::JsFuture::from(doc.fonts().load("1em 'Maple Mono'"));
+    let [medium_descriptor, bold_descriptor] = configuration.font_face_load_descriptors();
+    let fonts = doc.fonts();
+    let medium_font_load = wasm_bindgen_futures::JsFuture::from(fonts.load(&medium_descriptor));
+    let bold_font_load = wasm_bindgen_futures::JsFuture::from(fonts.load(&bold_descriptor));
+    let font_load = join(medium_font_load, bold_font_load);
     let timeout = TimeoutFuture::new(FONT_LOAD_TIMEOUT_MS);
     futures_util::pin_mut!(font_load);
     futures_util::pin_mut!(timeout);
@@ -107,6 +118,7 @@ pub(in crate::views::terminal) struct TerminalRuntimeRegistration {
     terminal_session_state: TerminalSessionState,
     generation: SessionGeneration,
     on_ended: Rc<dyn Fn()>,
+    on_missing: Rc<dyn Fn(SessionName)>,
 }
 
 impl TerminalRuntimeRegistration {
@@ -115,12 +127,14 @@ impl TerminalRuntimeRegistration {
         terminal_session_state: TerminalSessionState,
         generation: SessionGeneration,
         on_ended: Rc<dyn Fn()>,
+        on_missing: Rc<dyn Fn(SessionName)>,
     ) -> Self {
         Self {
             terminal_sessions_ctx,
             terminal_session_state,
             generation,
             on_ended,
+            on_missing,
         }
     }
 }
@@ -134,7 +148,6 @@ pub(in crate::views::terminal) fn mount_terminal_session(
     host_element: &web_sys::Element,
     configuration: &TerminalRendererConfig,
     session_name: &SessionName,
-    working_directory: Option<&str>,
     registration: TerminalRuntimeRegistration,
 ) -> Result<Box<dyn FnOnce()>, TerminalMountError> {
     const SETTLE_MS: i32 = 120;
@@ -143,6 +156,7 @@ pub(in crate::views::terminal) fn mount_terminal_session(
         terminal_session_state,
         generation,
         on_ended,
+        on_missing,
     } = registration;
     let terminal_sessions = terminal_sessions_ctx.sessions;
 
@@ -154,13 +168,16 @@ pub(in crate::views::terminal) fn mount_terminal_session(
     let host = location
         .host()
         .map_err(|_| TerminalMountError::MissingHost)?;
-    let url = terminal_websocket_url(&protocol, &host, session_name, working_directory)
+    let url = terminal_websocket_url(&protocol, &host, session_name)
         .map_err(|_| TerminalMountError::InvalidTerminalWebsocketUrl)?;
 
     let renderer: Rc<dyn TerminalRenderer> = Rc::from(create_terminal_renderer(configuration));
     renderer.mount(host_element);
+    let renderer_key_event_feed = terminal_session_state.renderer_key_event_feed;
+    renderer.on_key_event(Box::new(move |event| {
+        renderer_key_event_feed.update(|feed| feed.emit(event));
+    }));
 
-    let runtime_mode = terminal_session_state.mode;
     let frame_session_name = session_name.clone();
     let ended_received = Rc::new(Cell::new(false));
     let frame_ended_received = Rc::clone(&ended_received);
@@ -180,32 +197,21 @@ pub(in crate::views::terminal) fn mount_terminal_session(
             };
             let Some(text) = text else { return };
             match decode_terminal_server_message(&text) {
-                Some(TerminalServerMessage::Mode { attach }) => {
-                    let mode = if attach {
-                        TerminalMode::Attachment
-                    } else {
-                        TerminalMode::Shell
-                    };
-                    runtime_mode.set(Some(mode));
-                    connection.set_automatic_reconnect(attach);
-                    terminal_sessions.update(|sessions| {
-                        sessions.set_mode(&frame_session_name, generation, mode);
-                    });
-                }
-                Some(TerminalServerMessage::Cwd { label }) => {
-                    terminal_sessions.update(|sessions| {
-                        sessions.set_label(&frame_session_name, generation, label);
-                    });
-                }
                 Some(TerminalServerMessage::Heartbeat) => {
                     connection.send_message(&TerminalClientMessage::HeartbeatAck);
                 }
-                Some(TerminalServerMessage::Rejected { reason }) => {
+                Some(TerminalServerMessage::Rejected {
+                    error: TerminalRejection::SessionNotFound { session_name },
+                }) => {
+                    on_missing(session_name);
+                    connection.reject();
+                }
+                Some(TerminalServerMessage::Rejected { error }) => {
                     terminal_sessions.update(|sessions| {
                         sessions.set_failure(
                             &frame_session_name,
                             generation,
-                            TerminalFailure::Rejected(reason.clone()),
+                            TerminalFailure::Rejected(error),
                         );
                     });
                     connection.reject();
@@ -219,10 +225,8 @@ pub(in crate::views::terminal) fn mount_terminal_session(
         },
     ) as Box<dyn Fn(&TerminalConnectionHandle, &MessageEvent)>;
 
-    // Reconnect may follow a resize or resolve to a different mode, so clear mode and fit again.
     let open_renderer = Rc::clone(&renderer);
     let open_handler = Box::new(move |connection: &TerminalConnectionHandle| {
-        runtime_mode.set(None);
         if !terminal_sessions_ctx.is_generation_active_untracked(generation) {
             return;
         }
@@ -235,13 +239,24 @@ pub(in crate::views::terminal) fn mount_terminal_session(
 
     let state_session_name = session_name.clone();
     let connection_state = terminal_session_state.connection;
-    let connection_mode = terminal_session_state.mode;
     let state_ended_received = ended_received;
     let state_ended_handler = on_ended;
+    let resume_renderer = Rc::clone(&renderer);
+    let resume_handler = Box::new(move |connection: &TerminalConnectionHandle| {
+        if !terminal_sessions_ctx.is_generation_active_untracked(generation) {
+            return;
+        }
+        let (columns, rows) = resume_renderer.reconcile_after_resume();
+        connection.send_message(&TerminalClientMessage::Resize {
+            cols: columns,
+            rows,
+        });
+    }) as Box<dyn Fn(&TerminalConnectionHandle)>;
     let connection = TerminalConnection::start(TerminalConnectionConfig {
         url,
         on_frame: frame_handler,
         on_open: open_handler,
+        on_resume: resume_handler,
         on_state: Box::new(move |state| {
             if state == ConnState::Failed && state_ended_received.replace(false) {
                 let ended_handler = Rc::clone(&state_ended_handler);
@@ -260,12 +275,11 @@ pub(in crate::views::terminal) fn mount_terminal_session(
                 {
                     return;
                 }
-                let failure = if connection_mode.get_untracked() == Some(TerminalMode::Shell) {
-                    TerminalFailure::ConnectionLost
-                } else {
-                    TerminalFailure::RetryExhausted
-                };
-                sessions.set_failure(&state_session_name, generation, failure);
+                sessions.set_failure(
+                    &state_session_name,
+                    generation,
+                    TerminalFailure::RetryExhausted,
+                );
             });
         }),
     });
@@ -274,7 +288,7 @@ pub(in crate::views::terminal) fn mount_terminal_session(
         // The byte sink follows socket replacement, so input survives reconnects and resume.
         let send_input = connection.binary_sink();
         let connection_state = terminal_session_state.connection;
-        let armed_modifier = terminal_session_state.armed_modifier;
+        let armed_modifier = terminal_sessions_ctx.armed_modifier;
         renderer.on_input(Box::new(move |bytes| {
             if !terminal_sessions_ctx.is_generation_active_untracked(generation)
                 || !matches!(
@@ -421,9 +435,6 @@ pub(in crate::views::terminal) fn mount_terminal_session(
     let wrapped_pending_fit = SendWrapper::new(pending_fit);
     Ok(Box::new(move || {
         terminal_sessions_ctx.unregister_mounted_capabilities(generation);
-        terminal_session_state.armed_modifier.set(None);
-        terminal_session_state.mode.set(None);
-        terminal_session_state.input_focused.set(false);
         wrapped_connection.shutdown();
         wrapped_renderer.dispose();
         // Remove browser listeners before dropping their callback trampoline.

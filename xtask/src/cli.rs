@@ -14,18 +14,11 @@ pub struct Cli {
 pub enum Command {
     /// Build the frontend before the backend server that embeds it.
     Build(BuildArgs),
-    /// Apply the repository formatters.
-    Fmt,
-    /// Check formatting without modifying files.
-    FmtCheck,
-    /// Run Clippy across the workspace with warnings denied.
-    Lint,
-    /// Apply clippy fixes, then format.
-    Fix(FixArgs),
-    /// Run the complete read-only static gate.
-    Check,
     /// Enforce workspace crate placement and dependency direction.
     CheckStructure,
+    /// Check the dynamic top-level shared library package set natively and for wasm.
+    #[command(hide = true)]
+    CheckSharedLibraries,
     /// Refresh or check the committed `SQLx` query cache.
     Prepare {
         /// Verify cache drift without rewriting committed metadata.
@@ -36,7 +29,7 @@ pub enum Command {
     TestBrowser(TestBrowserArgs),
     /// Manage tailnet HTTPS with Tailscale Serve.
     Tls(TlsArgs),
-    /// Run host tests, browser tests, or both.
+    /// Run non-E2E workspace tests by default, browser tests, or both.
     Test(TestArgs),
     /// Run named Rust Criterion terminal benchmarks.
     Bench(BenchArguments),
@@ -46,7 +39,7 @@ pub enum Command {
     Ship(ShipArgs),
     /// Run the hot-reloading hermetic development server.
     Up(UpArgs),
-    /// Regenerate the embedded Maple Mono stylesheet.
+    /// Regenerate the embedded Maple Mono font assets.
     UpdateFonts,
     /// Compile the client stylesheet with the pinned Tailwind CLI.
     Tailwind,
@@ -85,11 +78,14 @@ pub struct TestArgs {
     /// Emit one JSON test report to stdout.
     #[arg(long)]
     pub json: bool,
+    /// Extra cargo test arguments; package selectors replace the default workspace scope.
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+    pub cargo_arguments: Vec<String>,
 }
 
 #[derive(Subcommand)]
 pub enum TestCommand {
-    /// Collect workspace test coverage with cargo-llvm-cov.
+    /// Collect workspace test coverage by default with cargo-llvm-cov.
     Coverage(TestCoverageArguments),
 }
 
@@ -106,13 +102,9 @@ pub struct TestBrowserArgs {
     /// Keep a screenshot for every spec, passing or failing.
     #[arg(long)]
     pub evidences: bool,
-}
-
-#[derive(clap::Args)]
-pub struct FixArgs {
-    /// Extra arguments for `cargo clippy --fix`.
-    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-    pub args_extra: Vec<String>,
+    /// List the selected browser journeys without installing or running them.
+    #[arg(long)]
+    pub list: bool,
 }
 
 #[derive(clap::Args)]

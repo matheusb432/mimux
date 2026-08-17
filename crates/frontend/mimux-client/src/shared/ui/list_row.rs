@@ -15,7 +15,7 @@ pub fn ListRow(
     view! {
         <button
             type="button"
-            class="flex min-h-14 w-full items-center gap-3 border-0 border-b border-line bg-transparent px-1 py-1.5 text-left text-text [font:inherit] last:border-b-0 cursor-pointer hover:bg-surface/60 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent disabled:cursor-default disabled:opacity-45"
+            class="flex min-h-14 w-full items-center gap-3 border-0 border-b border-line bg-transparent px-1 py-1.5 text-left text-text last:border-b-0 cursor-pointer hover:bg-surface/60 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent disabled:cursor-default disabled:opacity-45 disabled:hover:bg-transparent"
             data-testid=test_id
             data-file-name=data_file_name
             data-tab-name=data_tab_name

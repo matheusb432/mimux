@@ -1,17 +1,10 @@
 use std::{
     io::Read,
-    path::PathBuf,
     sync::{Arc, mpsc::Sender},
 };
 
 use mimux_models::SessionName;
 use thiserror::Error;
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum TerminalTarget {
-    Attach(SessionName),
-    LoginShell { cwd: PathBuf },
-}
 
 /// The owned byte streams transferred from one terminal session to its bridge.
 pub struct TerminalIo {
@@ -38,39 +31,39 @@ impl TerminalIo {
 pub trait TerminalSession: Send {
     fn take_io(&mut self) -> Option<TerminalIo>;
     fn resize(&self, cols: u16, rows: u16);
-    fn child_pid(&self) -> Option<u32>;
     fn shutdown(self: Box<Self>);
 }
 
 pub trait TerminalClient: Send + Sync + 'static {
-    fn live_sessions(&self) -> Vec<SessionName>;
+    /// Reports whether the exact tmux session exists.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when tmux session discovery cannot complete reliably.
+    fn session_exists(&self, name: &SessionName) -> Result<bool, TerminalClientError>;
 
-    /// Opens the selected terminal target.
+    /// Attaches a terminal to an existing tmux session.
     ///
     /// # Errors
     ///
     /// Returns an error when the terminal process cannot start.
-    fn open(
-        &self,
-        target: &TerminalTarget,
-    ) -> Result<Box<dyn TerminalSession>, TerminalClientError>;
+    fn open(&self, name: &SessionName) -> Result<Box<dyn TerminalSession>, TerminalClientError>;
 }
 
 impl<T: TerminalClient + ?Sized> TerminalClient for Arc<T> {
-    fn live_sessions(&self) -> Vec<SessionName> {
-        (**self).live_sessions()
+    fn session_exists(&self, name: &SessionName) -> Result<bool, TerminalClientError> {
+        (**self).session_exists(name)
     }
 
-    fn open(
-        &self,
-        target: &TerminalTarget,
-    ) -> Result<Box<dyn TerminalSession>, TerminalClientError> {
-        (**self).open(target)
+    fn open(&self, name: &SessionName) -> Result<Box<dyn TerminalSession>, TerminalClientError> {
+        (**self).open(name)
     }
 }
 
 #[derive(Debug, Error)]
 pub enum TerminalClientError {
-    #[error("failed to open terminal: {message}")]
-    Open { message: String },
+    #[error("failed to inspect tmux session: {message}")]
+    InspectSession { message: String },
+    #[error("failed to attach tmux session: {message}")]
+    AttachSession { message: String },
 }

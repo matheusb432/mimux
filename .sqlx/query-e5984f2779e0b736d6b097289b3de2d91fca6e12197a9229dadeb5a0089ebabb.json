@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT cmd_palette_action_id AS `cmd_palette_action_id!` FROM cmd_palette_action",
+  "describe": {
+    "columns": [
+      {
+        "name": "cmd_palette_action_id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "cmd_palette_action",
+            "name": "cmd_palette_action_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "e5984f2779e0b736d6b097289b3de2d91fca6e12197a9229dadeb5a0089ebabb"
+}

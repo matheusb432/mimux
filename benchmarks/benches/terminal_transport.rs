@@ -6,7 +6,7 @@ use mimux_transport::client::{ConnCore, ConnEffect, ConnInput};
 use mimux_wire::terminal::HEARTBEAT_PERIOD_MS;
 
 fn drain(core: &mut ConnCore) {
-    while !matches!(core.poll_effect(), ConnEffect::Timeout(_)) {}
+    while !matches!(core.poll_effect(), ConnEffect::Deadline(_)) {}
 }
 
 fn connected_core() -> ConnCore {

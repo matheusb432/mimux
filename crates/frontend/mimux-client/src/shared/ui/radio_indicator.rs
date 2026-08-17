@@ -10,7 +10,7 @@ pub fn RadioIndicator(active: Signal<bool>) -> impl IntoView {
             class=("border-faint", move || !active.get())
         >
             <span
-                class="absolute inset-[3px] rounded-full bg-accent"
+                class="absolute inset-0.75 rounded-full bg-accent"
                 class:invisible=move || !active.get()
                 aria-hidden="true"
             ></span>

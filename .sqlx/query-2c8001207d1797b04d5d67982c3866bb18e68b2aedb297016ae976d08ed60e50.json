@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "\n        SELECT\n            profile.file_filter AS \"file_filter!\",\n            profile_project.project_id AS \"project_id?\"\n        FROM profile_state\n        JOIN profile\n          ON profile.profile_id = profile_state.active_profile_id\n        LEFT JOIN profile_project\n          ON profile_project.profile_id = profile.profile_id\n        WHERE profile_state.profile_state_id = 1\n        ORDER BY profile_project.position\n        ",
+  "describe": {
+    "columns": [
+      {
+        "name": "file_filter!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "profile",
+            "name": "file_filter"
+          }
+        }
+      },
+      {
+        "name": "project_id?",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "profile_project",
+            "name": "project_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "2c8001207d1797b04d5d67982c3866bb18e68b2aedb297016ae976d08ed60e50"
+}

@@ -1,13 +1,4 @@
-mod terminal_clipboard;
-mod terminal_connection;
-mod terminal_renderer;
-mod terminal_session_runtime;
-
-pub(super) use terminal_clipboard::{
-    ClipboardReadError, ClipboardReadRequest, ClipboardWriteError, ClipboardWriteRequest,
-    request_clipboard_read, request_clipboard_write,
-};
-pub(super) use terminal_renderer::{TerminalRendererConfig, TerminalRendererTheme};
-pub(super) use terminal_session_runtime::{
-    TerminalRuntimeRegistration, await_terminal_font, mount_terminal_session,
-};
+pub(in crate::views::terminal) mod terminal_clipboard;
+pub(in crate::views::terminal) mod terminal_connection;
+pub(in crate::views::terminal) mod terminal_renderer;
+pub(in crate::views::terminal) mod terminal_session_runtime;

@@ -1,4 +1,3 @@
-use biji_ui::cn;
 use leptos::{html, prelude::*};
 
 /// Selects the semantic emphasis of a [`Button`].
@@ -25,35 +24,6 @@ pub enum ButtonSize {
     Standard,
     /// Uses compact typography while retaining the minimum touch target.
     Compact,
-}
-
-fn button_class(variant: ButtonVariant, size: ButtonSize) -> String {
-    let size_class = match size {
-        ButtonSize::Standard => "rounded-xl px-4 py-2 text-sm",
-        ButtonSize::Compact => "rounded-lg px-3 py-1.5 text-xs",
-    };
-    let variant_class = match variant {
-        ButtonVariant::Primary => "border-accent bg-accent hover:bg-accent/90 text-bg2",
-        ButtonVariant::Secondary => "border-line bg-bg text-text hover:bg-surface2",
-        ButtonVariant::Danger => "border-danger bg-danger hover:bg-danger/90 text-bg2",
-        ButtonVariant::Ghost => {
-            "border-transparent bg-transparent text-dim hover:bg-surface hover:text-text"
-        }
-        ButtonVariant::AccentSubtle => {
-            "border-accent/30 bg-accent/10 text-accent hover:bg-accent/20"
-        }
-    };
-    let focus_class = match variant {
-        ButtonVariant::Danger => "focus-visible:ring-danger",
-        _ => "focus-visible:ring-accent",
-    };
-
-    cn!(
-        "inline-flex min-h-touch-target items-center justify-center gap-2 border font-semibold cursor-pointer motion-safe:transition-transform active:scale-[0.98] focus:outline-none focus-visible:ring-2 disabled:cursor-default disabled:opacity-40",
-        size_class,
-        variant_class,
-        focus_class
-    )
 }
 
 /// Renders a semantic text action with shared focus, disabled, and loading behavior.
@@ -86,10 +56,114 @@ pub fn Button(
         disabled,
         loading,
     };
-    let class = button_class(variant, size);
 
     view! {
-        <ButtonElement class behavior>
+        <ButtonColorAttributes variant size behavior>
+            {children()}
+        </ButtonColorAttributes>
+    }
+}
+
+#[component]
+fn ButtonColorAttributes(
+    children: Children,
+    variant: ButtonVariant,
+    size: ButtonSize,
+    behavior: ButtonBehavior,
+) -> impl IntoView {
+    let primary = variant == ButtonVariant::Primary;
+    let secondary = variant == ButtonVariant::Secondary;
+    let danger = variant == ButtonVariant::Danger;
+    let ghost = variant == ButtonVariant::Ghost;
+    let accent_subtle = variant == ButtonVariant::AccentSubtle;
+
+    view! {
+        <ButtonInteractionAttributes
+            variant
+            size
+            behavior
+            {..}
+            class:border-accent=primary
+            class:bg-accent=primary
+            class:border-line=secondary
+            class:bg-bg=secondary
+            class:text-text=secondary
+            class:border-danger=danger
+            class:bg-danger=danger
+            class:text-bg2=primary || danger
+            class:border-transparent=ghost
+            class:bg-transparent=ghost
+            class:text-dim=ghost
+            class=("border-accent/30", accent_subtle)
+            class=("bg-accent/10", accent_subtle)
+            class:text-accent=accent_subtle
+        >
+            {children()}
+        </ButtonInteractionAttributes>
+    }
+}
+
+#[component]
+fn ButtonInteractionAttributes(
+    children: Children,
+    variant: ButtonVariant,
+    size: ButtonSize,
+    behavior: ButtonBehavior,
+) -> impl IntoView {
+    let primary = variant == ButtonVariant::Primary;
+    let secondary = variant == ButtonVariant::Secondary;
+    let danger = variant == ButtonVariant::Danger;
+    let ghost = variant == ButtonVariant::Ghost;
+    let accent_subtle = variant == ButtonVariant::AccentSubtle;
+
+    view! {
+        <ButtonSizeAttributes
+            size
+            behavior
+            {..}
+            class=("hover:bg-accent/90", primary)
+            class=("disabled:hover:bg-accent", primary)
+            class=("hover:bg-surface2", secondary)
+            class=("disabled:hover:bg-bg", secondary)
+            class=("hover:bg-danger/90", danger)
+            class=("disabled:hover:bg-danger", danger)
+            class=("hover:bg-surface", ghost)
+            class=("hover:text-text", ghost)
+            class=("disabled:hover:bg-transparent", ghost)
+            class=("disabled:hover:text-dim", ghost)
+            class=("hover:bg-accent/20", accent_subtle)
+            class=("disabled:hover:bg-accent/10", accent_subtle)
+            class=("focus-visible:ring-danger", danger)
+            class=("focus-visible:ring-accent", !danger)
+        >
+            {children()}
+        </ButtonSizeAttributes>
+    }
+}
+
+#[component]
+fn ButtonSizeAttributes(
+    children: Children,
+    size: ButtonSize,
+    behavior: ButtonBehavior,
+) -> impl IntoView {
+    let standard = size == ButtonSize::Standard;
+    let compact = size == ButtonSize::Compact;
+
+    view! {
+        <ButtonElement
+            behavior
+            {..}
+            class="inline-flex min-h-touch-target items-center justify-center gap-2 border font-semibold cursor-pointer motion-safe:transition-transform motion-safe:active:scale-95 focus:outline-none focus-visible:ring-2 disabled:cursor-default disabled:opacity-40"
+            class:rounded-xl=standard
+            class:px-4=standard
+            class:py-2=standard
+            class:text-sm=standard
+            class:rounded-lg=compact
+            class:px-3=compact
+            class=("py-1.5", compact)
+            class:text-xs=compact
+        >
             {children()}
         </ButtonElement>
     }
@@ -108,7 +182,7 @@ struct ButtonBehavior {
 }
 
 #[component]
-fn ButtonElement(children: Children, class: String, behavior: ButtonBehavior) -> impl IntoView {
+fn ButtonElement(children: Children, behavior: ButtonBehavior) -> impl IntoView {
     let ButtonBehavior {
         on_click,
         aria_label,
@@ -126,7 +200,6 @@ fn ButtonElement(children: Children, class: String, behavior: ButtonBehavior) ->
         <button
             node_ref=node_ref
             type="button"
-            class=class
             data-testid=test_id
             aria-label=aria_label
             aria-controls=aria_controls
@@ -138,7 +211,7 @@ fn ButtonElement(children: Children, class: String, behavior: ButtonBehavior) ->
             on:click=move |_| on_click.run(())
         >
             <span
-                class="h-4 w-4 shrink-0 rounded-full border-2 border-current border-r-transparent motion-safe:animate-spin"
+                class="h-4 w-4 shrink-0 rounded-full border-2 border-current border-r-transparent motion-safe:animate-spin motion-reduce:animate-none"
                 class:hidden=move || !loading.get()
                 aria-hidden="true"
             ></span>

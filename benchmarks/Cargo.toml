@@ -1,8 +1,9 @@
 [package]
 name = "mimux-benchmarks"
-version = "0.1.0"
-edition = "2024"
-publish = false
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
 
 [[bench]]
 name = "terminal_bridge"
@@ -21,6 +22,7 @@ clap = { workspace = true }
 
 [dev-dependencies]
 criterion = { workspace = true }
+mimux-models = { workspace = true }
 mimux-server = { workspace = true, features = ["benchmark-support"] }
 mimux-transport = { workspace = true }
 mimux-wire = { workspace = true }

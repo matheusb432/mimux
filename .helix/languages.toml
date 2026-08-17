@@ -1,0 +1,4 @@
+[[language]]
+name = "rust"
+auto-format = true
+formatter = { command = "/usr/bin/bash", args = ["-c", "set -o pipefail; leptosfmt --stdin | \"$RUSTFMT\" --edition 2024"] }

@@ -414,15 +414,6 @@ pub enum TerminalThemeTag {
     Light,
 }
 
-impl TerminalThemeTag {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Dark => "Dark",
-            Self::Light => "Light",
-        }
-    }
-}
-
 /// A selectable terminal color scheme.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TerminalTheme {

@@ -5,8 +5,8 @@ use leptos_fetch::QueryClient;
 use mimux_models::ProfileName;
 use mimux_wire::{CreateProfileApiError, CreateProfileRequest};
 
-use super::reconcile_profile_queries_after_mutation;
-use crate::shared::http::{EndpointApiError, HttpClient};
+use super::query::reconcile_profile_queries_after_mutation;
+use crate::shared::http::{client_api_error::EndpointApiError, http_client::HttpClient};
 
 pub(crate) type CreateProfileRequestError = EndpointApiError<CreateProfileApiError>;
 

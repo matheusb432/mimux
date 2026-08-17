@@ -1,5 +1,3 @@
-//! Operational subcommands for starting, stopping, and inspecting the detached server.
-
 use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream},
     os::unix::process::CommandExt,
@@ -14,13 +12,13 @@ use crate::{
     is_loopback,
 };
 
-/// Starts `mimux-server` on loopback, waits up to five seconds for its listener, and records its
-/// PID. The fixed fallback session comes from `--attach` or `MIMUX_SESSION`.
+/// Starts `mimux-server` on loopback and records its PID after the listener accepts connections.
+/// `--attach` overrides the `MIMUX_SESSION` fallback session.
 ///
 /// # Errors
 ///
 /// Returns an error when state files cannot be accessed, a live instance is already recorded, the
-/// child cannot start, or the listener is unavailable after five seconds.
+/// child cannot start, or the listener remains unavailable for five seconds.
 pub fn run_up(args: UpArgs, mux: Option<MultiplexerKind>) -> anyhow::Result<()> {
     let _ = dotenvy::dotenv();
     let port = resolve_port(args.port, |k| std::env::var(k).ok());
@@ -98,13 +96,12 @@ fn detached_server_args(
     args
 }
 
-/// Stops the recorded mimux-server: SIGTERM, short grace, SIGKILL fallback.
-/// A stale or foreign pid (comm mismatch) is cleaned up, never killed.
+/// Stops the recorded server, escalating from SIGTERM to SIGKILL after two seconds.
+/// Removes a stale or foreign PID file without signaling the process.
 ///
 /// # Errors
 ///
-/// Returns an error when the signal cannot be sent or the pidfile cannot
-/// be removed.
+/// Returns an error when SIGTERM cannot be sent or the PID file cannot be removed.
 pub fn run_down() -> anyhow::Result<()> {
     let pidfile = Path::new(".run/serve.pid");
     if !pidfile.exists() {
@@ -131,7 +128,6 @@ pub fn run_down() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Contains local listener, PID, and multiplexer status for `status --json`.
 #[derive(serde::Serialize)]
 pub struct StatusReport {
     pub port: u16,
@@ -142,15 +138,14 @@ pub struct StatusReport {
     pub sessions: Vec<String>,
 }
 
-/// Returns the recorded pid, but only while it is a live mimux-server process.
+/// Returns the recorded PID only while `/proc` identifies a live `mimux-server` process.
 pub fn read_live_pid(pidfile: &Path) -> Option<i32> {
     let pid: i32 = std::fs::read_to_string(pidfile).ok()?.trim().parse().ok()?;
     let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok();
     is_mimux_server(comm.as_deref()).then_some(pid)
 }
 
-/// Prints the op status: loopback assertion on the resolved port, recorded
-/// pid liveness, and the selected multiplexer session list.
+/// Writes server and multiplexer status as JSON or operator-facing text.
 ///
 /// # Errors
 ///
@@ -188,9 +183,10 @@ pub fn run_status(multiplexer: &dyn Multiplexer, json: bool) -> anyhow::Result<(
         report.listeners.join(", ")
     );
     if report.loopback_only {
-        println!("OK: mimux-server is loopback-only.");
+        // FIXME: what does this even mean? why is this logged? refactor aned/or rewrite logs.
+        println!("OK: mimux-server is loopback-only");
     } else if report.listeners.is_empty() {
-        println!("(not running — no listener on port {})", report.port);
+        println!("OK: no listener on port {}", report.port);
     } else {
         eprintln!(
             "WARNING: mimux-server is NOT loopback-only - refuse to expose. Run 'mimux-server down'."
@@ -213,14 +209,13 @@ pub fn run_status(multiplexer: &dyn Multiplexer, json: bool) -> anyhow::Result<(
     Ok(())
 }
 
-/// Resolves the port in precedence order: explicit flag, `MIMUX_PORT`, then 7681.
-/// Callers load `.env` with dotenvy, which preserves existing process variables.
+/// Resolves the port from the explicit flag, `MIMUX_PORT`, or 7681, in that order.
 pub fn resolve_port(flag: Option<u16>, env: impl Fn(&str) -> Option<String>) -> u16 {
     flag.or_else(|| env("MIMUX_PORT").and_then(|s| s.trim().parse().ok()))
         .unwrap_or(7681)
 }
 
-/// Returns LISTEN-state local addresses on `port` from `/proc/net/tcp` text.
+/// Extracts matching LISTEN addresses from `/proc/net/tcp` or `/proc/net/tcp6` content.
 pub fn listeners_on_port(proc_tcp: &str, port: u16) -> Vec<IpAddr> {
     proc_tcp
         .lines()
@@ -231,9 +226,6 @@ pub fn listeners_on_port(proc_tcp: &str, port: u16) -> Vec<IpAddr> {
         .collect()
 }
 
-/// Parses a LISTEN row from `/proc/net/tcp` or `/proc/net/tcp6`.
-/// Addresses use little-endian 32-bit groups, ports use big-endian hexadecimal, and state `0A`
-/// means `TCP_LISTEN`.
 fn parse_listen_line(line: &str) -> Option<(u16, IpAddr)> {
     let cols: Vec<&str> = line.split_whitespace().collect();
     if cols.len() < 4 || cols[3] != "0A" {
@@ -258,13 +250,12 @@ fn parse_listen_line(line: &str) -> Option<(u16, IpAddr)> {
     Some((port, addr))
 }
 
-/// Returns true only for a non-empty set of loopback listeners.
+/// Treats only a non-empty set of loopback addresses as loopback-only.
 pub fn loopback_only(addrs: &[IpAddr]) -> bool {
     !addrs.is_empty() && addrs.iter().all(|a| is_loopback(*a))
 }
 
-/// Returns whether `/proc/<pid>/comm` identifies `mimux-server`.
-/// This guard prevents `down` from killing a process that reused a stale PID.
+/// Matches the Linux process name used to guard against stale PID reuse.
 pub fn is_mimux_server(comm: Option<&str>) -> bool {
     matches!(comm, Some(c) if c.trim() == "mimux-server")
 }

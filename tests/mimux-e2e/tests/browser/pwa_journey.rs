@@ -10,7 +10,7 @@ use std::{
 
 use anyhow::Result;
 use mimux_e2e::{
-    app::{self, ProfileSeed, ServerOptions},
+    app::{self, ProfileFileFilterSeed, ProfileSeed, ServerOptions},
     handles, poll,
 };
 use playwright_rs::expect;
@@ -29,7 +29,7 @@ async fn installed_client_reads_fresh_server_profiles() -> Result<()> {
             profile: Some(ProfileSeed {
                 profile_name: "work".into(),
                 project_ids: Vec::new(),
-                all_files_enabled: false,
+                file_filter: ProfileFileFilterSeed::ProfileProjects,
             }),
             ..ServerOptions::default()
         })

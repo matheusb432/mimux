@@ -44,7 +44,7 @@ pub fn resolve_serve_kind(
 /// use mimux_server::mux::compose_terminal;
 ///
 /// let terminal = compose_terminal(None, "/home/user".into());
-/// assert!(terminal.live_sessions().is_empty());
+/// assert_eq!(std::sync::Arc::strong_count(&terminal), 1);
 /// ```
 #[must_use]
 pub fn compose_terminal(kind: Option<MultiplexerKind>, home: PathBuf) -> Arc<dyn TerminalClient> {

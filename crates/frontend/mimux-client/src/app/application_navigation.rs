@@ -4,11 +4,10 @@ use leptos_router::{
     hooks::{use_location, use_navigate},
     location::{Location, State},
 };
-use mimux_models::ProfileName;
+use mimux_models::{ProfileName, SessionName};
 use wasm_bindgen::JsValue;
 
 use super::application_router::AppRoute;
-use crate::views::terminal::TerminalTarget;
 
 #[derive(Clone, Copy)]
 pub(crate) struct AppNavigation {
@@ -63,7 +62,7 @@ impl SettingsNavigation {
 pub(crate) struct TerminalNavigation {
     picker: Callback<()>,
     settings: Callback<()>,
-    terminal: Callback<TerminalTarget>,
+    terminal: Callback<SessionName>,
 }
 
 impl TerminalNavigation {
@@ -75,8 +74,8 @@ impl TerminalNavigation {
         self.settings.run(());
     }
 
-    pub(crate) fn terminal(self, target: TerminalTarget) {
-        self.terminal.run(target);
+    pub(crate) fn terminal(self, session_name: SessionName) {
+        self.terminal.run(session_name);
     }
 }
 
@@ -200,13 +199,12 @@ where
         terminal: Callback::new({
             let navigate = navigate.clone();
             let location = location.clone();
-            move |target: TerminalTarget| {
+            move |session_name: SessionName| {
                 let replace = location.pathname.get_untracked() == AppRoute::TerminalSession.path();
                 navigate(
-                    &AppRoute::terminal_url(&target.name),
+                    &AppRoute::terminal_url(&session_name),
                     NavigateOptions {
                         replace,
-                        state: State::new(target.cwd.as_deref().map(JsValue::from_str)),
                         ..NavigateOptions::default()
                     },
                 );

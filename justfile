@@ -16,29 +16,48 @@ build *args:
 # Build only the Leptos client.
 build-client *args: (frontend::build args)
 
+# Serve the development-only component preview gallery.
+preview-components *args:
+    @NO_COLOR=true trunk --config crates/frontend/mimux-client/dev/Trunk.toml serve {{ args }}
+
 # Apply all repository formatters.
 fmt *args:
-    @cargo run --quiet -p xtask -- fmt {{ args }}
+    cargo fmt --all
+    leptosfmt --quiet crates/frontend/mimux-client/src crates/frontend/mimux-client/dev
 
 # Check formatting without modifying files.
 fmt-check *args:
-    @cargo run --quiet -p xtask -- fmt-check {{ args }}
+    cargo fmt --all --check
+    leptosfmt --quiet --check crates/frontend/mimux-client/src crates/frontend/mimux-client/dev
 
 # Run Clippy across the workspace with warnings denied.
 lint *args:
-    @cargo run --quiet -p xtask -- lint {{ args }}
+    PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD=1 cargo clippy --workspace --all-targets -- -D warnings
 
 # Run the complete read-only static gate.
-check *args:
-    @cargo run --quiet -p xtask -- check {{ args }}
+check *args: fmt-check lint
+    cargo run --quiet -p xtask -- check-structure
+    cargo run --quiet -p xtask -- check-shared-libraries
+    cargo run --quiet -p xtask -- prepare --check
+    ast-grep scan
+    ast-grep test --test-dir rule-tests --skip-snapshot-tests
 
 # Apply machine-applicable fixes and reformat.
 fix *args:
-    @cargo run --quiet -p xtask -- fix {{ args }}
+    PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD=1 cargo clippy --fix --workspace --all-targets --allow-dirty {{ args }}
+    just fmt
 
 # Report missing repository-scoped mise tools without changing the host.
 doctor:
     @mise ls --local --missing --locked --no-header
+
+# Provision system packages and development tools with Mise.
+bootstrap *args:
+    mise bootstrap --yes {{ args }}
+
+# Fetch the Rust dependencies for this checkout.
+setup *args:
+    cargo fetch {{ args }}
 
 # Run the release gate, rebuild, and verify the tailnet URL.
 [unix]
@@ -59,7 +78,7 @@ status *args: (backend::status args)
 # Select a multiplexer session interactively.
 pick *args: (backend::pick args)
 
-# Run tests, or use `just test coverage`; coverage defaults to quiet and forwards cargo-llvm-cov arguments.
+# Run non-E2E workspace tests by default; use --e2e, --all, or `just test coverage` for broader scopes.
 test *args:
     @cargo run --quiet -p xtask -- test {{ args }}
 

@@ -1,18 +1,29 @@
 [package]
 name = "mimux-client"
-version = "0.1.0"
-edition = "2024"
+version.workspace = true
+edition.workspace = true
 description = "Phone UI for remote terminal sessions and file browsing."
-license = "MIT"
+license.workspace = true
+publish.workspace = true
+
+[[example]]
+name = "component-preview"
+path = "dev/main.rs"
+required-features = ["component-preview"]
+
+[features]
+default = []
+component-preview = ["dep:holt-book"]
 
 [dependencies]
 fuzzy-matcher = "0.3"
+holt-book = { version = "0.2.1", optional = true }
 mimux-models = { workspace = true }
 mimux-i18n = { workspace = true }
 mimux-wire = { workspace = true }
 mimux-transport = { workspace = true }
 mimux-ui-contracts = { workspace = true }
-nutype = "0.7"
+nutype = { workspace = true }
 percent-encoding = "2.3"
 leptos = { workspace = true }
 leptos-fetch = { workspace = true }
@@ -20,10 +31,11 @@ leptos_router = { workspace = true }
 leptos-use = { workspace = true, features = [
     "on_click_outside", "storage", "use_event_listener", "use_interval_fn", "use_timeout_fn",
 ] }
+leptos_i18n = { workspace = true }
 codee = { version = "0.3", features = ["json_serde"] }
 futures-util = "0.3"
 gloo-timers = { version = "0.3", features = ["futures"] }
-reqwest = { workspace = true }
+reqwest = { workspace = true, features = ["multipart"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 wasm-bindgen = "0.2"
@@ -40,13 +52,14 @@ icondata = { version = "0.7.0", default-features = false, features = ["lucide"] 
 [dependencies.web-sys]
 workspace = true
 features = [
-  "Window", "Location", "History", "Storage", "Document", "HtmlElement", "CssStyleDeclaration",
+  "Blob", "File", "FileList", "HtmlInputElement",
+  "Window", "Location", "History", "Document", "HtmlElement", "CssStyleDeclaration",
   "UrlSearchParams", "Element", "Performance",
   "WebSocket", "MessageEvent", "BinaryType", "Event", "PageTransitionEvent",
   "FontFaceSet",
   "Navigator",
   "TouchEvent", "Touch", "TouchList", "KeyboardEvent", "MouseEvent", "PointerEvent", "HtmlTextAreaElement",
-  "VisualViewport",
+  "VisualViewport", "MediaQueryList",
 ]
 
 [lints]

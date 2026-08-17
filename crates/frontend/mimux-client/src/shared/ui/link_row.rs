@@ -1,7 +1,7 @@
 use leptos::prelude::*;
 use mimux_ui_contracts::test_ids;
 
-use super::{Chevron, FieldLabel, SettingsRow};
+use super::{chevron::Chevron, field_label::FieldLabel, settings_row::SettingsRow};
 
 /// Renders a row button that navigates to another screen.
 #[component]

@@ -33,7 +33,7 @@ pub struct ServerOptions {
     pub cwd: Option<PathBuf>,
     /// Overrides `$HOME`, the Files tab's default listing root.
     pub home: Option<PathBuf>,
-    /// Passes `--loom <path>` so repository-aware profiles resolve through a fixture.
+    /// Project catalog fixture. [`start`] installs an empty catalog when absent.
     pub loom: Option<LoomFixture>,
     /// Passes `--mux <kind>` and puts the fixture's executable first on `PATH`.
     pub multiplexer: Option<MultiplexerFixture>,
@@ -48,8 +48,9 @@ impl ServerOptions {
     ///
     /// Returns an error when either executable fixture cannot be created.
     pub fn tracked_projects(projects: Vec<TrackedProjectSeed>) -> Result<Self> {
-        let (loom, multiplexer, _) = tracked_project_fixtures(projects)?;
+        let (home, loom, multiplexer, _) = tracked_project_fixtures(projects)?;
         Ok(Self {
+            home: Some(home),
             loom: Some(loom),
             multiplexer: Some(multiplexer),
             ..Self::default()
@@ -64,16 +65,17 @@ impl ServerOptions {
     pub fn tracked_profile(
         profile_name: impl Into<String>,
         projects: Vec<TrackedProjectSeed>,
-        all_files_enabled: bool,
+        file_filter: ProfileFileFilterSeed,
     ) -> Result<Self> {
-        let (loom, multiplexer, project_ids) = tracked_project_fixtures(projects)?;
+        let (home, loom, multiplexer, project_ids) = tracked_project_fixtures(projects)?;
         Ok(Self {
+            home: Some(home),
             loom: Some(loom),
             multiplexer: Some(multiplexer),
             profile: Some(ProfileSeed {
                 profile_name: profile_name.into(),
                 project_ids,
-                all_files_enabled,
+                file_filter,
             }),
             ..Self::default()
         })
@@ -107,7 +109,12 @@ impl TrackedProjectSeed {
 
 fn tracked_project_fixtures(
     projects: Vec<TrackedProjectSeed>,
-) -> Result<(LoomFixture, MultiplexerFixture, Vec<String>)> {
+) -> Result<(PathBuf, LoomFixture, MultiplexerFixture, Vec<String>)> {
+    let home = projects
+        .first()
+        .and_then(|project| project.path.parent())
+        .context("tracked project fixtures need a project path with a parent")?
+        .to_path_buf();
     let session_names = projects
         .iter()
         .map(|project| project.mux_session_name.as_str())
@@ -119,15 +126,28 @@ fn tracked_project_fixtures(
         .collect();
     let rows = projects
         .into_iter()
-        .map(|project| ProjectRow {
-            path: project.path,
-            id: project.project_id,
-            title: project.title,
-            mux_session_name: project.mux_session_name,
+        .map(|project| -> Result<ProjectRow> {
+            let relative = project.path.strip_prefix(&home).with_context(|| {
+                format!(
+                    "tracked project {} is outside fixture home {}",
+                    project.path.display(),
+                    home.display(),
+                )
+            })?;
+            let relative = relative
+                .to_str()
+                .filter(|relative| !relative.is_empty())
+                .context("tracked project fixture path is not a non-empty UTF-8 path")?;
+            Ok(ProjectRow {
+                source: format!("~/{relative}"),
+                id: project.project_id,
+                title: project.title,
+                mux_session_name: project.mux_session_name,
+            })
         })
-        .collect::<Vec<_>>();
+        .collect::<Result<Vec<_>>>()?;
     let loom = fixtures::loom(&rows)?;
-    Ok((loom, multiplexer, project_ids))
+    Ok((home, loom, multiplexer, project_ids))
 }
 
 /// A profile created and activated before the spec navigates.
@@ -136,8 +156,27 @@ pub struct ProfileSeed {
     pub profile_name: String,
     /// The project IDs the profile should contain.
     pub project_ids: Vec<String>,
-    /// Whether the profile can access files outside its project folders.
-    pub all_files_enabled: bool,
+    /// The saved filter that selects the profile's initial Files listing.
+    pub file_filter: ProfileFileFilterSeed,
+}
+
+/// A profile's saved initial-listing filter.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ProfileFileFilterSeed {
+    /// Start Files with the profile's project folders.
+    #[default]
+    ProfileProjects,
+    /// Start Files in the user's home folder.
+    AllFiles,
+}
+
+impl ProfileFileFilterSeed {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::ProfileProjects => "profile_projects",
+            Self::AllFiles => "all_files",
+        }
+    }
 }
 
 /// A running `mimux-server`, reaped on drop.
@@ -229,10 +268,13 @@ fn free_port() -> Result<u16> {
 ///
 /// Returns an error when the binary is missing, the process exits before
 /// listening, or the profile seed fails.
-pub async fn start(options: ServerOptions) -> Result<ServerProcess> {
+pub async fn start(mut options: ServerOptions) -> Result<ServerProcess> {
     let exe = server_exe().context("mimux-server release exe not built")?;
     let data_home = tempfile::tempdir().context("creating a temporary XDG_DATA_HOME")?;
     let port = free_port()?;
+    if options.loom.is_none() {
+        options.loom = Some(fixtures::loom(&[]).context("creating an empty Loom fixture")?);
+    }
 
     let mut command = Command::new(exe);
     command
@@ -312,14 +354,12 @@ async fn seed_profile(server: &ServerProcess, seed: &ProfileSeed) -> Result<()> 
         &serde_json::json!({ "project_ids": seed.project_ids }),
     )
     .await?;
-    if seed.all_files_enabled {
-        patch_json(
-            &client,
-            &server.url(&format!("/profiles/{profile_name_encoded}/file-access")),
-            &serde_json::json!({ "all_files_enabled": true }),
-        )
-        .await?;
-    }
+    patch_json(
+        &client,
+        &server.url(&format!("/profiles/{profile_name_encoded}/file-filter")),
+        &serde_json::json!({ "file_filter": seed.file_filter.as_str() }),
+    )
+    .await?;
     Ok(())
 }
 

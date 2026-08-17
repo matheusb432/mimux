@@ -1,28 +1,41 @@
 use leptos::{ev::KeyboardEvent, prelude::*};
+use leptos_i18n::{t_string, td_string, tu_string};
 use mimux_i18n::{
-    ClientErrorText, Locale, ProfileOverviewText, client_error_text, create_profile_error_message,
-    get_profiles_error_message, profile_overview_added, profile_overview_duplicate_name,
-    profile_overview_project_count, profile_overview_text, use_i18n,
+    Locale, create_profile_error_message, get_profiles_error_message, profile_overview_added,
+    profile_overview_duplicate_name, profile_overview_project_count, use_i18n,
 };
 use mimux_models::ProfileName;
 use mimux_ui_contracts::test_ids;
 
 use super::profile_helpers::{ProfileNameInputError, validate_profile_name};
 use crate::{
-    app::use_app_navigation,
-    entities::profiles::{
-        CreateProfileRequestError, GetProfilesRequestError, invalidate_profile_queries,
-        use_create_profile, use_get_profiles,
+    app::application_navigation::use_app_navigation,
+    entities::profiles::api::{
+        create_profile::{CreateProfileRequestError, use_create_profile},
+        query::{GetProfilesRequestError, invalidate_profile_queries, use_get_profiles},
     },
     shared::{
-        http::{ClientApiError, EndpointApiError},
-        toast::ToastContext,
+        http::client_api_error::{ClientApiError, EndpointApiError, log_request_error},
+        toast::toast_context::ToastContext,
         ui::{
-            AppBar, Badge, BadgeTone, Button, ButtonSize, ButtonVariant, Card, CardPresentation,
-            Chevron, DialogActions, DialogCloseButton, DialogModal, DialogRoot, DialogTrigger,
-            DialogTriggerPresentation, Eyebrow, IconTile, ListItemText, LucideIcon, Overline,
-            Screen, ScreenBody, ScreenBodyPresentation, SettingsRow, StatusState,
-            StatusStateVariant, TextInput, use_dialog_control,
+            app_bar::AppBar,
+            badge::{Badge, BadgeTone},
+            button::{Button, ButtonSize, ButtonVariant},
+            card::{Card, CardPresentation},
+            chevron::Chevron,
+            dialog::{
+                DialogActions, DialogCloseButton, DialogModal, DialogRoot, DialogTrigger,
+                DialogTriggerPresentation, use_dialog_control,
+            },
+            eyebrow::{Eyebrow, Overline},
+            icon_tile::IconTile,
+            list_item_text::ListItemText,
+            lucide_icon::LucideIcon,
+            screen::Screen,
+            screen_body::{ScreenBody, ScreenBodyPresentation},
+            settings_row::SettingsRow,
+            status_state::{StatusState, StatusStateVariant},
+            text_input::TextInput,
         },
     },
 };
@@ -32,7 +45,7 @@ use crate::{
     clippy::too_many_lines,
     reason = "the overview keeps its resource states and list-row rendering in one view boundary"
 )]
-pub fn ProfileOverview() -> impl IntoView {
+pub(crate) fn ProfileOverview() -> impl IntoView {
     let app_navigation = use_app_navigation();
     let profiles_resource = use_get_profiles();
     let i18n = use_i18n();
@@ -40,23 +53,15 @@ pub fn ProfileOverview() -> impl IntoView {
     view! {
         <Screen>
             <AppBar
-                title=profile_overview_text(i18n.get_locale(), ProfileOverviewText::Title)
+                title=t_string!(i18n, profile_overview.title)
                 on_back=Callback::new(move |()| app_navigation.settings.application())
             />
             <ScreenBody presentation=ScreenBodyPresentation::Settings>
-                <Eyebrow>
-                    {move || profile_overview_text(
-                        i18n.get_locale(),
-                        ProfileOverviewText::ProfilesEyebrow,
-                    )}
-                </Eyebrow>
+                <Eyebrow>{move || t_string!(i18n, profile_overview.profiles_eyebrow)}</Eyebrow>
                 <Transition fallback=move || {
                     view! {
                         <StatusState
-                            message=profile_overview_text(
-                                i18n.get_locale(),
-                                ProfileOverviewText::Loading,
-                            )
+                            message=t_string!(i18n, profile_overview.loading)
                             variant=StatusStateVariant::Loading
                         />
                     }
@@ -77,10 +82,7 @@ pub fn ProfileOverview() -> impl IntoView {
                                             invalidate_profile_queries();
                                         })
                                     >
-                                        {profile_overview_text(
-                                            i18n.get_locale(),
-                                            ProfileOverviewText::Retry,
-                                        )}
+                                        {t_string!(i18n, profile_overview.retry)}
                                     </Button>
                                 }
                                     .into_any()
@@ -97,10 +99,7 @@ pub fn ProfileOverview() -> impl IntoView {
                         Some(Ok(profiles)) if profiles.profiles().is_empty() => {
                             view! {
                                 <StatusState
-                                    message=profile_overview_text(
-                                        i18n.get_locale(),
-                                        ProfileOverviewText::Empty,
-                                    )
+                                    message=t_string!(i18n, profile_overview.empty)
                                     variant=StatusStateVariant::Empty
                                 />
                             }
@@ -158,10 +157,7 @@ pub fn ProfileOverview() -> impl IntoView {
                                                         .then(|| {
                                                             view! {
                                                                 <Badge tone=BadgeTone::Accent>
-                                                                    {profile_overview_text(
-                                                                        i18n.get_locale(),
-                                                                        ProfileOverviewText::Active,
-                                                                    )}
+                                                                    {t_string!(i18n, profile_overview.active)}
                                                                 </Badge>
                                                             }
                                                         })}
@@ -176,12 +172,7 @@ pub fn ProfileOverview() -> impl IntoView {
                         }
                     }}
                 </Transition>
-                <Eyebrow>
-                    {move || profile_overview_text(
-                        i18n.get_locale(),
-                        ProfileOverviewText::NewProfileEyebrow,
-                    )}
-                </Eyebrow>
+                <Eyebrow>{move || t_string!(i18n, profile_overview.new_profile_eyebrow)}</Eyebrow>
                 <AddProfileDialog />
             </ScreenBody>
         </Screen>
@@ -196,17 +187,11 @@ fn AddProfileDialog() -> impl IntoView {
     view! {
         <DialogRoot>
             <DialogTrigger presentation=DialogTriggerPresentation::FullWidthDashed>
-                {move || profile_overview_text(
-                    i18n.get_locale(),
-                    ProfileOverviewText::NewProfileTrigger,
-                )}
+                {move || t_string!(i18n, profile_overview.new_profile_trigger)}
             </DialogTrigger>
             <DialogModal
-                title=profile_overview_text(i18n.get_locale(), ProfileOverviewText::NewProfileTitle)
-                description=profile_overview_text(
-                    i18n.get_locale(),
-                    ProfileOverviewText::NewProfileDescription,
-                )
+                title=t_string!(i18n, profile_overview.new_profile_title)
+                description=t_string!(i18n, profile_overview.new_profile_description)
             >
                 <AddProfileForm />
             </DialogModal>
@@ -255,10 +240,9 @@ fn AddProfileForm() -> impl IntoView {
                 submitted_profile_name.set(Some(profile_name.clone()));
                 create_profile.dispatch_local(profile_name);
             }
-            Err(ProfileNameInputError::Blank) => toasts.warning(profile_overview_text(
-                i18n.get_locale_untracked(),
-                ProfileOverviewText::BlankName,
-            )),
+            Err(ProfileNameInputError::Blank) => {
+                toasts.warning(tu_string!(i18n, profile_overview.blank_name));
+            }
             Err(ProfileNameInputError::Duplicate(existing)) => {
                 toasts.warning(profile_overview_duplicate_name(
                     i18n.get_locale_untracked(),
@@ -271,20 +255,12 @@ fn AddProfileForm() -> impl IntoView {
     view! {
         <label class="block mb-4">
             <span class="mb-2 block">
-                <Overline>
-                    {move || profile_overview_text(i18n.get_locale(), ProfileOverviewText::Name)}
-                </Overline>
+                <Overline>{move || t_string!(i18n, profile_overview.name)}</Overline>
             </span>
             <TextInput
                 value=profile_name_input
-                placeholder=profile_overview_text(
-                    i18n.get_locale(),
-                    ProfileOverviewText::NamePlaceholder,
-                )
-                aria_label=profile_overview_text(
-                    i18n.get_locale(),
-                    ProfileOverviewText::NameAriaLabel,
-                )
+                placeholder=t_string!(i18n, profile_overview.name_placeholder)
+                aria_label=t_string!(i18n, profile_overview.name_aria_label)
                 autofocus=true
                 disabled=move || create_profile.pending().get()
                 on_keydown=Callback::new(move |ev: KeyboardEvent| {
@@ -296,20 +272,21 @@ fn AddProfileForm() -> impl IntoView {
         </label>
         <DialogActions>
             <DialogCloseButton>
-                {move || profile_overview_text(i18n.get_locale(), ProfileOverviewText::Cancel)}
+                {move || t_string!(i18n, profile_overview.cancel)}
             </DialogCloseButton>
             <Button
                 variant=ButtonVariant::Primary
                 loading=create_profile.pending()
                 on_click=Callback::new(move |()| submit())
             >
-                {move || profile_overview_text(i18n.get_locale(), ProfileOverviewText::Add)}
+                {move || t_string!(i18n, profile_overview.add)}
             </Button>
         </DialogActions>
     }
 }
 
 fn get_profiles_request_error_message(locale: Locale, error: &GetProfilesRequestError) -> String {
+    log_request_error("loading profiles failed", error);
     match error {
         EndpointApiError::Api { error, .. } => get_profiles_error_message(locale, error),
         EndpointApiError::Client(error) => client_error_message(locale, error),
@@ -320,6 +297,7 @@ fn create_profile_request_error_message(
     locale: Locale,
     error: &CreateProfileRequestError,
 ) -> String {
+    log_request_error("creating a profile failed", error);
     match error {
         EndpointApiError::Api { error, .. } => create_profile_error_message(locale, error),
         EndpointApiError::Client(error) => client_error_message(locale, error),
@@ -327,13 +305,15 @@ fn create_profile_request_error_message(
 }
 
 fn client_error_message(locale: Locale, error: &ClientApiError) -> String {
-    let text = match error {
-        ClientApiError::InvalidRequest { .. } => ClientErrorText::InvalidRequest,
-        ClientApiError::Timeout => ClientErrorText::Timeout,
-        ClientApiError::Transport => ClientErrorText::Transport,
-        ClientApiError::Server { .. } | ClientApiError::InvalidResponse => {
-            ClientErrorText::InvalidResponse
+    let message = match error {
+        ClientApiError::InvalidRequest { .. } => {
+            td_string!(locale, errors.client.invalid_request)
+        }
+        ClientApiError::Timeout => td_string!(locale, errors.client.timeout),
+        ClientApiError::Transport => td_string!(locale, errors.client.transport),
+        ClientApiError::InvalidResponse => {
+            td_string!(locale, errors.client.invalid_response)
         }
     };
-    client_error_text(locale, text).to_owned()
+    message.to_owned()
 }

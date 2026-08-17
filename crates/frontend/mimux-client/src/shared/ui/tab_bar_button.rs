@@ -12,12 +12,12 @@ pub fn TabBarButton(
     view! {
         <button
             data-testid=test_id
-            class="flex-1 flex flex-col gap-0.5 items-center justify-center px-2 py-1 text-[10px] font-bold tracking-[0.08em] uppercase bg-transparent border-0 cursor-pointer transition-colors duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+            class="flex flex-1 flex-col items-center justify-center gap-0.5 border-0 bg-transparent px-2 py-1 text-micro font-bold tracking-widest uppercase cursor-pointer hover:bg-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
             class:text-accent=move || active.get()
             class:text-dim=move || !active.get()
             on:click=move |_| on_click.run(())
         >
-            <super::LucideIcon icon=icon size=20 />
+            <super::lucide_icon::LucideIcon icon=icon size=20 />
             <span>{label}</span>
         </button>
     }

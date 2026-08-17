@@ -1,53 +1,77 @@
 //! Files options menu and disclosure behavior.
 
 use leptos::prelude::*;
-use mimux_models::ProfileName;
+use leptos_i18n::{t_string, td_string};
+use mimux_i18n::{Locale, set_profile_file_filter_error_message, use_i18n};
+use mimux_models::{ProfileFileFilter, ProfileName};
 use mimux_ui_contracts::{element_ids, test_ids};
 
-use super::super::{FileAccessScope, active_file_access_scope};
 use crate::{
-    app::use_app_navigation,
-    entities::profiles::{SetProfileFileAccess, use_get_profiles, use_set_profile_file_access},
-    shared::{
-        http::ClientApiError,
-        toast::ToastContext,
-        ui::{
-            HeaderIconButton, ListItemText, ListItemTextPresentation, LucideIcon, RadioIndicator,
-            SettingsRow, SettingsRowPresentation, use_disclosure,
+    app::application_navigation::use_app_navigation,
+    entities::profiles::api::{
+        query::use_get_profiles,
+        set_profile_file_filter::{
+            SetProfileFileFilter, SetProfileFileFilterRequestError, use_set_profile_file_filter,
         },
     },
+    shared::{
+        http::client_api_error::{ClientApiError, EndpointApiError, log_request_error},
+        toast::toast_context::ToastContext,
+        ui::{
+            disclosure::use_disclosure,
+            header_icon_button::HeaderIconButton,
+            list_item_text::{ListItemText, ListItemTextPresentation},
+            lucide_icon::LucideIcon,
+            radio_indicator::RadioIndicator,
+            settings_row::{SettingsRow, SettingsRowPresentation},
+        },
+    },
+    views::files::files_view_state::{ActiveProfileFileFilter, active_profile_file_filter},
 };
 
 #[component]
-pub(in crate::views::files) fn FilesOptionsMenu() -> impl IntoView {
+pub(in crate::views::files) fn FilesOptionsMenu(
+    #[prop(optional, into)] disabled: Signal<bool>,
+) -> impl IntoView {
+    let i18n = use_i18n();
     let disclosure = use_disclosure();
+    close_when_disabled(disabled, move || disclosure.close());
     let app_navigation = use_app_navigation();
     let profiles_query = use_get_profiles();
     let active = Signal::derive(move || {
         profiles_query.with(|profiles_result| match profiles_result {
-            Some(Ok(profiles)) => active_file_access_scope(Some(profiles)),
+            Some(Ok(profiles)) => active_profile_file_filter(Some(profiles)),
             None | Some(Err(_)) => None,
         })
     });
-    let all_files_enabled = all_files_enabled(active);
+    let all_files_selected = all_files_selected(active);
     let pending_profile_name = RwSignal::new(None::<ProfileName>);
     let toasts = expect_context::<ToastContext>();
-    let set_file_access = use_set_profile_file_access(move |result: Result<(), ClientApiError>| {
-        let profile_name = pending_profile_name.try_get_untracked().flatten();
-        let _ = pending_profile_name.try_set(None);
-        match result {
-            Ok(()) => {
-                if let Some(profile_name) = profile_name {
-                    toasts.success(format!(
-                        "Updated file access for \"{}\"",
-                        profile_name.as_str()
+    let set_file_filter = use_set_profile_file_filter(
+        move |result: Result<(), SetProfileFileFilterRequestError>| {
+            let profile_name = pending_profile_name.try_get_untracked().flatten();
+            let _ = pending_profile_name.try_set(None);
+            match result {
+                Ok(()) => {
+                    if let Some(profile_name) = profile_name {
+                        toasts.success(td_string!(
+                            i18n.get_locale_untracked(),
+                            files_options.file_filter_updated,
+                            profile_name = profile_name.as_str()
+                        ));
+                    }
+                }
+                Err(error) => {
+                    log_request_error("updating the profile file filter from Files failed", &error);
+                    toasts.error(set_profile_file_filter_request_error_message(
+                        i18n.get_locale_untracked(),
+                        &error,
                     ));
                 }
             }
-            Err(error) => toasts.error(error.to_string()),
-        }
-    });
-    let update_pending = set_file_access.pending();
+        },
+    );
+    let update_pending = set_file_filter.pending();
     let active_update_pending = Signal::derive(move || {
         let pending_profile_name = pending_profile_name.get();
         active.with(|scope| {
@@ -65,79 +89,88 @@ pub(in crate::views::files) fn FilesOptionsMenu() -> impl IntoView {
         >
             <HeaderIconButton
                 node_ref=disclosure.trigger_ref()
-                aria_label="Files options"
+                aria_label=t_string!(i18n, files_options.options)
                 aria_controls=element_ids::FILES_OPTIONS_MENU
                 aria_expanded=Signal::derive(move || disclosure.is_open())
+                disabled
                 on_click=Callback::new(move |()| disclosure.toggle())
             >
                 <LucideIcon icon=icondata::LuEllipsisVertical size=22 />
             </HeaderIconButton>
-            {move || {
-                if disclosure.is_open() {
-                    view! {
-                        <div
-                            id=element_ids::FILES_OPTIONS_MENU
-                            data-testid=test_ids::FILES_OPTIONS_MENU.value()
-                            class="absolute right-0 top-[calc(100%+6px)] z-(--z-popover) min-w-52 overflow-hidden rounded-lg border border-line bg-surface shadow-popover"
-                        >
-                            <FileAccessButton
-                                set_file_access=set_file_access
-                                pending_profile_name
-                                active=active
-                                all_files_enabled=all_files_enabled
-                                update_pending=update_pending.into()
-                                active_update_pending=active_update_pending
-                            />
-                            <SettingsRow
-                                presentation=SettingsRowPresentation::CompactMenu
-                                on_click=Callback::new(move |()| {
-                                    disclosure.close();
-                                    app_navigation.files.settings();
-                                })
-                            >
-                                <ListItemText presentation=ListItemTextPresentation::CompactMenu>
-                                    <span>"Settings"</span>
-                                </ListItemText>
-                            </SettingsRow>
-                        </div>
-                    }
-                        .into_any()
-                } else {
-                    ().into_any()
-                }
-            }}
+            <Show when=move || disclosure.is_open()>
+                <div
+                    id=element_ids::FILES_OPTIONS_MENU
+                    data-testid=test_ids::FILES_OPTIONS_MENU.value()
+                    class="absolute right-0 top-full mt-1.5 z-(--z-popover) min-w-52 overflow-hidden rounded-lg border border-line bg-surface shadow-popover"
+                >
+                    <FileFilterButton
+                        set_file_filter=set_file_filter
+                        pending_profile_name
+                        active=active
+                        all_files_selected=all_files_selected
+                        update_pending=update_pending.into()
+                        active_update_pending=active_update_pending
+                        on_select=Callback::new(move |()| disclosure.close())
+                    />
+                    <SettingsRow
+                        presentation=SettingsRowPresentation::CompactMenu
+                        on_click=Callback::new(move |()| {
+                            disclosure.close();
+                            app_navigation.files.settings();
+                        })
+                    >
+                        <ListItemText presentation=ListItemTextPresentation::CompactMenu>
+                            <span>{move || t_string!(i18n, common.settings)}</span>
+                        </ListItemText>
+                    </SettingsRow>
+                </div>
+            </Show>
         </div>
     }
 }
 
-fn all_files_enabled(active: Signal<Option<FileAccessScope>>) -> Signal<bool> {
+fn close_when_disabled(disabled: Signal<bool>, close: impl Fn() + 'static) {
+    Effect::new(move |_| {
+        if disabled.get() {
+            close();
+        }
+    });
+}
+
+fn all_files_selected(active: Signal<Option<ActiveProfileFileFilter>>) -> Signal<bool> {
     Signal::derive(move || {
         active.with(|scope| {
             scope
                 .as_ref()
-                .is_some_and(FileAccessScope::all_files_enabled)
+                .is_some_and(|active| active.file_filter() == ProfileFileFilter::AllFiles)
         })
     })
 }
 
 #[component]
-fn FileAccessButton(
-    set_file_access: Action<SetProfileFileAccess, ()>,
+fn FileFilterButton(
+    set_file_filter: Action<SetProfileFileFilter, ()>,
     pending_profile_name: RwSignal<Option<ProfileName>>,
-    active: Signal<Option<FileAccessScope>>,
-    all_files_enabled: Signal<bool>,
+    active: Signal<Option<ActiveProfileFileFilter>>,
+    all_files_selected: Signal<bool>,
     update_pending: Signal<bool>,
     active_update_pending: Signal<bool>,
+    on_select: Callback<()>,
 ) -> impl IntoView {
+    let i18n = use_i18n();
     let aria_label = Signal::derive(move || {
         Some(
             active
                 .with(|active| {
-                    active
-                        .as_ref()
-                        .map(|scope| format!("Allow all files for {}", scope.profile_name()))
+                    active.as_ref().map(|scope| {
+                        td_string!(
+                            i18n.get_locale(),
+                            files_options.show_all_files_for,
+                            profile_name = scope.profile_name()
+                        )
+                    })
                 })
-                .unwrap_or_else(|| "Allow all files".to_string()),
+                .unwrap_or_else(|| t_string!(i18n, files_options.show_all_files).to_owned()),
         )
     });
 
@@ -145,23 +178,28 @@ fn FileAccessButton(
         <SettingsRow
             presentation=SettingsRowPresentation::CompactMenu
             aria_label=aria_label
-            aria_pressed=all_files_enabled
+            aria_pressed=all_files_selected
             aria_busy=active_update_pending
             disabled=move || active.with(Option::is_none) || update_pending.get()
             on_click=Callback::new(move |()| {
                 if let Some(scope) = active.get_untracked() {
                     let profile_name = scope.profile_name_owned();
                     pending_profile_name.set(Some(profile_name.clone()));
-                    set_file_access
-                        .dispatch_local(SetProfileFileAccess {
+                    let file_filter = match scope.file_filter() {
+                        ProfileFileFilter::ProfileProjects => ProfileFileFilter::AllFiles,
+                        ProfileFileFilter::AllFiles => ProfileFileFilter::ProfileProjects,
+                    };
+                    on_select.run(());
+                    set_file_filter
+                        .dispatch_local(SetProfileFileFilter {
                             profile_name,
-                            all_files_enabled: !scope.all_files_enabled(),
+                            file_filter,
                         });
                 }
             })
         >
             <ListItemText presentation=ListItemTextPresentation::CompactMenu>
-                <span>"All files"</span>
+                <span>{move || t_string!(i18n, files_options.all_files)}</span>
                 <span>
                     {move || {
                         active
@@ -169,14 +207,40 @@ fn FileAccessButton(
                                 active
                                     .as_ref()
                                     .map_or_else(
-                                        || "No active profile".to_string(),
+                                        || {
+                                            t_string!(i18n, files_options.no_active_profile).to_owned()
+                                        },
                                         |scope| scope.profile_name().to_string(),
                                     )
                             })
                     }}
                 </span>
             </ListItemText>
-            <RadioIndicator active=all_files_enabled />
+            <RadioIndicator active=all_files_selected />
         </SettingsRow>
     }
+}
+
+fn set_profile_file_filter_request_error_message(
+    locale: Locale,
+    error: &SetProfileFileFilterRequestError,
+) -> String {
+    match error {
+        EndpointApiError::Api { error, .. } => set_profile_file_filter_error_message(locale, error),
+        EndpointApiError::Client(error) => client_error_message(locale, error),
+    }
+}
+
+fn client_error_message(locale: Locale, error: &ClientApiError) -> String {
+    let message = match error {
+        ClientApiError::InvalidRequest { .. } => {
+            td_string!(locale, errors.client.invalid_request)
+        }
+        ClientApiError::Timeout => td_string!(locale, errors.client.timeout),
+        ClientApiError::Transport => td_string!(locale, errors.client.transport),
+        ClientApiError::InvalidResponse => {
+            td_string!(locale, errors.client.invalid_response)
+        }
+    };
+    message.to_owned()
 }

@@ -1,10 +1,15 @@
 //! Terminal renderer contract and xterm.js adapter selection.
 
-use super::super::super::terminal_model::MouseTracking;
-use crate::entities::terminal_settings::{AnsiPalette, TerminalFontSize};
+use super::super::super::terminal_model::{
+    terminal_backspace_repeat::TerminalRendererKeyEvent, terminal_pointer_input::MouseTracking,
+};
+use crate::entities::terminal_settings::{
+    terminal_settings_model::TerminalFontSize, terminal_theme_palette::AnsiPalette,
+};
 
 /// Default number of retained scrollback lines.
 pub const DEFAULT_SCROLLBACK: u32 = 5000;
+const TERMINAL_FONT_FAMILY: &str = "Maple Mono";
 
 /// Terminal chrome colors and 16-color ANSI palette.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,7 +53,7 @@ impl TerminalRendererConfig {
     /// Builds the phone-oriented Maple Mono defaults.
     pub fn new(theme: TerminalRendererTheme, font_size: TerminalFontSize) -> Self {
         Self {
-            font_family: "'Maple Mono','JetBrains Mono',monospace".to_string(),
+            font_family: format!("'{TERMINAL_FONT_FAMILY}',ui-monospace,monospace"),
             font_size: font_size.as_xterm_f32(),
             // Regular is too thin at phone terminal sizes; the embedded font includes Medium.
             font_weight: "500".to_string(),
@@ -58,6 +63,13 @@ impl TerminalRendererConfig {
             scrollback: DEFAULT_SCROLLBACK,
             theme,
         }
+    }
+
+    pub(in crate::views::terminal) fn font_face_load_descriptors(&self) -> [String; 2] {
+        [
+            format!("{} 1em '{TERMINAL_FONT_FAMILY}'", self.font_weight),
+            format!("{} 1em '{TERMINAL_FONT_FAMILY}'", self.font_weight_bold),
+        ]
     }
 }
 
@@ -84,8 +96,14 @@ pub trait TerminalRenderer {
     ///
     /// Call this at most once per renderer because xterm accumulates listeners.
     fn on_input(&self, input_handler: Box<dyn Fn(Vec<u8>) + 'static>);
+    /// Registers typed key lifecycle events independently from encoded terminal input.
+    ///
+    /// Call this at most once per renderer because xterm accumulates listeners.
+    fn on_key_event(&self, key_event_handler: Box<dyn Fn(TerminalRendererKeyEvent) + 'static>);
     /// Fits the container and returns `(columns, rows)`.
     fn fit(&self) -> (u16, u16);
+    /// Repairs renderer layout and paint state after the browser resumes.
+    fn reconcile_after_resume(&self) -> (u16, u16);
     /// Scrolls local history by signed line count.
     fn scroll_lines(&self, lines: i32);
     /// Whether the foreground program has enabled mouse tracking.
@@ -107,7 +125,7 @@ pub trait TerminalRenderer {
 #[cfg(test)]
 mod tests {
     use super::{TerminalRendererConfig, TerminalRendererTheme};
-    use crate::entities::terminal_settings::TerminalFontSize;
+    use crate::entities::terminal_settings::terminal_settings_model::TerminalFontSize;
 
     fn probe_theme() -> TerminalRendererTheme {
         TerminalRendererTheme {
@@ -121,14 +139,25 @@ mod tests {
     }
 
     #[test]
-    fn default_font_weight_is_medium_500() {
+    fn default_font_is_embedded_maple_mono_medium_500() {
         let configuration = TerminalRendererConfig::new(probe_theme(), TerminalFontSize::DEFAULT);
+        assert_eq!(
+            configuration.font_family,
+            "'Maple Mono',ui-monospace,monospace"
+        );
         assert_eq!(configuration.font_weight, "500");
+        assert_eq!(configuration.font_weight_bold, "700");
+        assert_eq!(
+            configuration.font_face_load_descriptors(),
+            ["500 1em 'Maple Mono'", "700 1em 'Maple Mono'"]
+        );
     }
 
     #[test]
     fn from_palette_sets_ansi_and_mirrors_background_to_cursor_accent() {
-        use crate::entities::terminal_settings::{TerminalTheme, colors_for};
+        use crate::entities::terminal_settings::{
+            terminal_settings_model::TerminalTheme, terminal_theme_palette::colors_for,
+        };
         let palette = colors_for(TerminalTheme::AyuMirage);
         let theme = TerminalRendererTheme::from_palette(&palette);
         assert_eq!(theme.background, "#1f2430");

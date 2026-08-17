@@ -19,10 +19,15 @@ fn project_appearance_mark_selector(icon: &str, color: &str) -> String {
     )
 }
 
-async fn open_profiles(page: &Page, server: &app::ServerProcess) -> Result<()> {
+async fn open_profiles(
+    page: &Page,
+    server: &app::ServerProcess,
+    settings_label: &str,
+    profiles_label: &str,
+) -> Result<()> {
     page.goto(&server.origin(), None).await?;
-    get_button(page, "Settings").click(None).await?;
-    page.locator("button:has-text(\"Profiles\")")
+    get_button(page, settings_label).click(None).await?;
+    page.locator(format!("button:has-text(\"{profiles_label}\")"))
         .click(None)
         .await?;
     Ok(())
@@ -54,7 +59,7 @@ async fn profile_overview_uses_brazilian_portuguese() -> Result<()> {
         let server = app::start(ServerOptions::default()).await?;
         let page = &spec.session.page;
 
-        open_profiles(page, &server).await?;
+        open_profiles(page, &server, "Configurações", "Perfis").await?;
         expect(page.locator("html"))
             .to_have_attribute("lang", "pt-BR")
             .await?;
@@ -106,20 +111,20 @@ async fn configured_profile_reaches_terminal_and_files() -> Result<()> {
     let outcome = async {
         let workspace = tempfile::tempdir()?;
         let mimux_path = workspace.path().join("mimux");
-        let pwf_path = workspace.path().join("pwf");
+        let sample_path = workspace.path().join("sample-project");
         std::fs::create_dir(&mimux_path)?;
-        std::fs::create_dir(&pwf_path)?;
+        std::fs::create_dir(&sample_path)?;
         std::fs::write(mimux_path.join("README.md"), "mimux project\n")?;
-        std::fs::write(pwf_path.join("README.md"), "pwf project\n")?;
+        std::fs::write(sample_path.join("README.md"), "sample project\n")?;
 
         let options = ServerOptions::tracked_projects(vec![
             TrackedProjectSeed::new(&mimux_path, "MUX", "mimux", "mimux-work"),
-            TrackedProjectSeed::new(&pwf_path, "PWF", "pwf", "pwf-work"),
+            TrackedProjectSeed::new(&sample_path, "SMP", "sample-project", "sample-work"),
         ])?;
         let server = app::start(options).await?;
         let page = &spec.session.page;
 
-        open_profiles(page, &server).await?;
+        open_profiles(page, &server, "Settings", "Profiles").await?;
         add_profile(page, "work").await?;
         let work = page.locator(handles::profile_trigger("work"));
         expect(work.clone()).to_be_visible().await?;
@@ -140,7 +145,7 @@ async fn configured_profile_reaches_terminal_and_files() -> Result<()> {
             .first()
             .click(None)
             .await?;
-        get_button_containing_within(&picker, "pwf")
+        get_button_containing_within(&picker, "sample-project")
             .first()
             .click(None)
             .await?;
@@ -151,8 +156,8 @@ async fn configured_profile_reaches_terminal_and_files() -> Result<()> {
             .to_be_visible()
             .await?;
 
-        get_button(page, "Move PWF up").click(None).await?;
-        expect(page.get_by_text("Moved \"PWF\"", false))
+        get_button(page, "Move SMP up").click(None).await?;
+        expect(page.get_by_text("Moved \"SMP\"", false))
             .to_be_visible()
             .await?;
 
@@ -181,7 +186,7 @@ async fn configured_profile_reaches_terminal_and_files() -> Result<()> {
             .await?;
         assert_eq!(
             attribute_values(&page.locator(handles::SESSION_BUTTON), "data-tab-name").await?,
-            ["pwf-work", "mimux-work"]
+            ["sample-work", "mimux-work"]
         );
         let mimux_session = page.locator(format!(
             "{}[data-tab-name=\"mimux-work\"]",
@@ -198,7 +203,7 @@ async fn configured_profile_reaches_terminal_and_files() -> Result<()> {
         )
         .to_be_visible()
         .await?;
-        expect(page.locator(handles::file_row("pwf")))
+        expect(page.locator(handles::file_row("sample-project")))
             .to_be_visible()
             .await?;
         Ok(())

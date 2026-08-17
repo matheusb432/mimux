@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM cmd_palette_menu_entry WHERE profile_id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "15b2285241f6667fb4ee0acc5822b1428f8cdccc2df2601184cd81d28685e06e"
+}

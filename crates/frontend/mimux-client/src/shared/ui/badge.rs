@@ -21,7 +21,7 @@ pub fn Badge(children: Children, #[prop(optional)] tone: BadgeTone) -> impl Into
 
     view! {
         <span
-            class="flex-none rounded-full border px-2 py-0.5 text-[10.5px] font-bold"
+            class="flex-none rounded-full border px-2 py-0.5 text-micro font-bold"
             class:border-line=neutral
             class:bg-bg=neutral
             class:text-faint=neutral

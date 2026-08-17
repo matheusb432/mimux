@@ -1,13 +1,13 @@
 use leptos::prelude::*;
-use mimux_models::{ProfileName, Profiles};
+use mimux_models::{ProfileFileFilter, ProfileName, Profiles};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct FileAccessScope {
+pub(super) struct ActiveProfileFileFilter {
     profile_name: ProfileName,
-    all_files_enabled: bool,
+    file_filter: ProfileFileFilter,
 }
 
-impl FileAccessScope {
+impl ActiveProfileFileFilter {
     pub(super) fn profile_name(&self) -> &str {
         self.profile_name.as_str()
     }
@@ -16,19 +16,19 @@ impl FileAccessScope {
         self.profile_name.clone()
     }
 
-    pub(super) fn all_files_enabled(&self) -> bool {
-        self.all_files_enabled
+    pub(super) fn file_filter(&self) -> ProfileFileFilter {
+        self.file_filter
     }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-enum ObservedAccessScope {
+enum ObservedProfileFileFilter {
     Unobserved,
-    Observed(Option<FileAccessScope>),
+    Observed(Option<ActiveProfileFileFilter>),
 }
 
-impl ObservedAccessScope {
-    fn observe(&mut self, current: Option<FileAccessScope>) -> bool {
+impl ObservedProfileFileFilter {
+    fn observe(&mut self, current: Option<ActiveProfileFileFilter>) -> bool {
         let changed = matches!(self, Self::Observed(previous) if previous != &current);
         *self = Self::Observed(current);
         changed
@@ -38,7 +38,9 @@ impl ObservedAccessScope {
 #[derive(Clone, Copy)]
 pub(super) struct FilesViewState {
     current_directory: RwSignal<Option<String>>,
-    observed_access_scope: RwSignal<ObservedAccessScope>,
+    query: RwSignal<String>,
+    viewing: RwSignal<Option<String>>,
+    observed_profile_filter: RwSignal<ObservedProfileFileFilter>,
     listing_generation: RwSignal<u64>,
 }
 
@@ -46,7 +48,9 @@ impl FilesViewState {
     pub(super) fn new() -> Self {
         Self {
             current_directory: RwSignal::new(None),
-            observed_access_scope: RwSignal::new(ObservedAccessScope::Unobserved),
+            query: RwSignal::new(String::new()),
+            viewing: RwSignal::new(None),
+            observed_profile_filter: RwSignal::new(ObservedProfileFileFilter::Unobserved),
             listing_generation: RwSignal::new(0),
         }
     }
@@ -59,10 +63,18 @@ impl FilesViewState {
         self.listing_generation
     }
 
-    pub(super) fn observe_access_scope(self, current: Option<FileAccessScope>) -> bool {
-        let mut observed = self.observed_access_scope.get_untracked();
+    pub(super) fn query(self) -> RwSignal<String> {
+        self.query
+    }
+
+    pub(super) fn viewing(self) -> RwSignal<Option<String>> {
+        self.viewing
+    }
+
+    pub(super) fn observe_profile_filter(self, current: Option<ActiveProfileFileFilter>) -> bool {
+        let mut observed = self.observed_profile_filter.get_untracked();
         let changed = observed.observe(current);
-        self.observed_access_scope.set(observed);
+        self.observed_profile_filter.set(observed);
         changed
     }
 
@@ -77,11 +89,13 @@ pub(crate) fn provide_files_state() {
     provide_context(FilesViewState::new());
 }
 
-pub(super) fn active_file_access_scope(profiles: Option<&Profiles>) -> Option<FileAccessScope> {
+pub(super) fn active_profile_file_filter(
+    profiles: Option<&Profiles>,
+) -> Option<ActiveProfileFileFilter> {
     let profile = profiles?.active_profile()?;
-    Some(FileAccessScope {
+    Some(ActiveProfileFileFilter {
         profile_name: profile.name().clone(),
-        all_files_enabled: profile.all_files_enabled(),
+        file_filter: profile.file_filter(),
     })
 }
 
@@ -89,21 +103,21 @@ pub(super) fn active_file_access_scope(profiles: Option<&Profiles>) -> Option<Fi
 mod tests {
     use super::*;
 
-    fn scope(profile_name: &str, all_files_enabled: bool) -> FileAccessScope {
-        FileAccessScope {
+    fn filter(profile_name: &str, file_filter: ProfileFileFilter) -> ActiveProfileFileFilter {
+        ActiveProfileFileFilter {
             profile_name: ProfileName::try_new(profile_name).unwrap(),
-            all_files_enabled,
+            file_filter,
         }
     }
 
     #[test]
-    fn only_a_changed_observed_scope_invalidates_view_state() {
-        let mut observed = ObservedAccessScope::Unobserved;
+    fn only_a_changed_observed_filter_invalidates_view_state() {
+        let mut observed = ObservedProfileFileFilter::Unobserved;
 
-        assert!(!observed.observe(Some(scope("work", false))));
-        assert!(!observed.observe(Some(scope("work", false))));
-        assert!(observed.observe(Some(scope("work", true))));
-        assert!(observed.observe(Some(scope("personal", true))));
+        assert!(!observed.observe(Some(filter("work", ProfileFileFilter::ProfileProjects,))));
+        assert!(!observed.observe(Some(filter("work", ProfileFileFilter::ProfileProjects,))));
+        assert!(observed.observe(Some(filter("work", ProfileFileFilter::AllFiles))));
+        assert!(observed.observe(Some(filter("personal", ProfileFileFilter::AllFiles,))));
         assert!(observed.observe(None));
         assert!(!observed.observe(None));
     }

@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "\n        INSERT INTO profile (name, position)\n        SELECT $1, COALESCE(MAX(position), -1) + 1\n        FROM profile\n        RETURNING profile_id AS \"profile_id!: i64\"\n        ",
+  "describe": {
+    "columns": [
+      {
+        "name": "profile_id!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "profile",
+            "name": "profile_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "9d9a42d8e964442b9080a803a76a61ca91ed84892d2e62d6c6496c7d5c44117e"
+}

@@ -25,7 +25,7 @@ pub fn NoticePanel(
             class="border border-dashed border-line px-3 text-center"
             class:rounded-lg=inline
             class:py-7=inline
-            class=("text-[13px]", inline)
+            class:text-sm=inline
             class:text-faint=inline
             class:absolute=overlay
             class:inset-0=overlay

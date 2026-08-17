@@ -13,7 +13,7 @@ pub type DynTerminal = Arc<dyn mimux_application::ports::TerminalClient>;
 
 #[derive(Clone, Debug)]
 pub enum ConfiguredProjectClient {
-    Loom(mimux_infra::loom_project_client::LoomProjectClient),
+    Loom(mimux_infra::managed_project_client::ManagedProjectClient),
     None(mimux_infra::hermetic::NullProjectClient),
 }
 

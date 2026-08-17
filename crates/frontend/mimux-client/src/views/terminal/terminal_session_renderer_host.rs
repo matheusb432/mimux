@@ -1,28 +1,46 @@
 //! Browser lifecycle and input handling for one mounted terminal renderer.
 
+mod terminal_backspace_repeat;
+
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
 };
 
 use leptos::{prelude::*, task::spawn_local};
+use leptos_i18n::td_string;
 use leptos_use::{UseEventListenerOptions, use_event_listener_with_options};
+use mimux_i18n::use_i18n;
 use mimux_models::SessionName;
 use mimux_ui_contracts::test_ids;
 use send_wrapper::SendWrapper;
+use terminal_backspace_repeat::use_terminal_backspace_repeat;
 
 use super::{
-    SessionGeneration, TerminalSessionState, TerminalSessionsContext,
-    terminal_model::{CellRect, TerminalGridCell, point_to_cell},
-    terminal_runtime::{
-        TerminalRendererConfig, TerminalRendererTheme, TerminalRuntimeRegistration,
-        await_terminal_font, mount_terminal_session,
+    terminal_model::{
+        terminal_pointer_input::{CellRect, point_to_cell},
+        terminal_selection::TerminalGridCell,
+        terminal_swipe::{TerminalSwipeGesture, TerminalSwipeTouch},
+        terminal_tabs::step_session,
     },
-    ui::TerminalSelectionInteraction,
+    terminal_runtime::{
+        terminal_renderer::terminal_renderer_contract::{
+            TerminalRendererConfig, TerminalRendererTheme,
+        },
+        terminal_session_runtime::{
+            TerminalRuntimeRegistration, await_terminal_font, mount_terminal_session,
+        },
+    },
+    terminal_session_state::TerminalSessionState,
+    terminal_state::{SessionGeneration, TerminalSessionsContext},
+    ui::terminal_selection_interaction::TerminalSelectionInteraction,
 };
 use crate::{
-    entities::terminal_settings::{TerminalSettingsContext, colors_for},
-    shared::toast::ToastContext,
+    app::application_navigation::use_app_navigation,
+    entities::terminal_settings::{
+        terminal_settings_storage::TerminalSettingsContext, terminal_theme_palette::colors_for,
+    },
+    shared::toast::toast_context::ToastContext,
 };
 
 type TerminalRendererTeardown = Box<dyn FnOnce()>;
@@ -71,20 +89,21 @@ impl TerminalRendererMountLifecycle {
 #[component]
 pub(in crate::views::terminal) fn TerminalSessionRendererHost(
     session_name: SessionName,
-    working_directory: Option<String>,
     generation: SessionGeneration,
     on_ended: Callback<()>,
-    selection_interaction: TerminalSelectionInteraction,
+    on_missing: Callback<SessionName>,
 ) -> impl IntoView {
     let terminal_host = NodeRef::<leptos::html::Div>::new();
-    let terminal_session_state = expect_context::<TerminalSessionState>();
     let terminal_sessions_ctx = expect_context::<TerminalSessionsContext>();
+    let selection_interaction = expect_context::<TerminalSelectionInteraction>();
+    use_terminal_backspace_repeat(generation);
+    use_terminal_swipe_navigation(terminal_host);
     synchronize_terminal_session_mount(
         terminal_host,
         session_name,
-        working_directory,
         generation,
         on_ended,
+        on_missing,
     );
 
     let block_mouse_input = |event: web_sys::MouseEvent| {
@@ -147,8 +166,8 @@ pub(in crate::views::terminal) fn TerminalSessionRendererHost(
                 terminal_sessions_ctx.is_generation_active(generation).to_string()
             }
             class="order-2 flex-1 min-h-0 overflow-hidden touch-none"
-            on:focusin=move |_| terminal_session_state.input_focused.set(true)
-            on:focusout=move |_| terminal_session_state.input_focused.set(false)
+            on:focusin=move |_| terminal_sessions_ctx.set_input_focused_for(generation, true)
+            on:focusout=move |_| terminal_sessions_ctx.set_input_focused_for(generation, false)
             on:pointerdown=handle_pointer_down
             on:pointermove=handle_pointer_move
             on:pointerup=handle_pointer_up
@@ -158,17 +177,114 @@ pub(in crate::views::terminal) fn TerminalSessionRendererHost(
     }
 }
 
+fn use_terminal_swipe_navigation(terminal_host: NodeRef<leptos::html::Div>) {
+    let terminal_sessions_ctx = expect_context::<TerminalSessionsContext>();
+    let selection_interaction = expect_context::<TerminalSelectionInteraction>();
+    let app_navigation = use_app_navigation();
+    let gesture = Rc::new(RefCell::new(TerminalSwipeGesture::default()));
+
+    {
+        let gesture = Rc::clone(&gesture);
+        let selection_interaction = selection_interaction.clone();
+        let _ = use_event_listener_with_options(
+            terminal_host,
+            leptos::ev::touchstart,
+            move |event: web_sys::TouchEvent| {
+                let touch = (!selection_interaction.is_selecting_untracked())
+                    .then(|| single_swipe_touch(&event.touches()))
+                    .flatten();
+                gesture.borrow_mut().begin(touch);
+            },
+            UseEventListenerOptions::default().passive(true),
+        );
+    }
+    {
+        let gesture = Rc::clone(&gesture);
+        let selection_interaction = selection_interaction.clone();
+        let _ = use_event_listener_with_options(
+            terminal_host,
+            leptos::ev::touchmove,
+            move |event: web_sys::TouchEvent| {
+                if selection_interaction.is_selecting_untracked() {
+                    gesture.borrow_mut().cancel();
+                    return;
+                }
+                gesture
+                    .borrow_mut()
+                    .update(single_swipe_touch(&event.touches()));
+            },
+            UseEventListenerOptions::default().passive(true),
+        );
+    }
+    {
+        let gesture = Rc::clone(&gesture);
+        let selection_interaction = selection_interaction.clone();
+        let _ = use_event_listener_with_options(
+            terminal_host,
+            leptos::ev::touchend,
+            move |event: web_sys::TouchEvent| {
+                if selection_interaction.is_selecting_untracked() || event.touches().length() != 0 {
+                    gesture.borrow_mut().cancel();
+                    return;
+                }
+                let Some(direction) = gesture
+                    .borrow_mut()
+                    .finish(single_swipe_touch(&event.changed_touches()))
+                else {
+                    return;
+                };
+                let Some(active) = terminal_sessions_ctx.active_terminal.get_untracked() else {
+                    return;
+                };
+                let next = terminal_sessions_ctx
+                    .sessions
+                    .with_untracked(|sessions| step_session(&sessions.names(), &active, direction));
+                let Some(name) = next else {
+                    return;
+                };
+                event.prevent_default();
+                app_navigation.terminal.terminal(name);
+            },
+            UseEventListenerOptions::default().passive(false),
+        );
+    }
+    {
+        let gesture = Rc::clone(&gesture);
+        let _ = use_event_listener_with_options(
+            terminal_host,
+            leptos::ev::touchcancel,
+            move |_: web_sys::TouchEvent| gesture.borrow_mut().cancel(),
+            UseEventListenerOptions::default().passive(true),
+        );
+    }
+}
+
+fn single_swipe_touch(touches: &web_sys::TouchList) -> Option<TerminalSwipeTouch> {
+    if touches.length() != 1 {
+        return None;
+    }
+    let touch = touches.get(0)?;
+    TerminalSwipeTouch::new(
+        touch.identifier(),
+        f64::from(touch.client_x()),
+        f64::from(touch.client_y()),
+    )
+}
+
 fn synchronize_terminal_session_mount(
     terminal_host: NodeRef<leptos::html::Div>,
     session_name: SessionName,
-    working_directory: Option<String>,
     generation: SessionGeneration,
     on_ended: Callback<()>,
+    on_missing: Callback<SessionName>,
 ) {
     let terminal_settings = expect_context::<TerminalSettingsContext>();
     let terminal_sessions_ctx = expect_context::<TerminalSessionsContext>();
     let terminal_session_state = expect_context::<TerminalSessionState>();
     let toasts = expect_context::<ToastContext>();
+    let i18n = use_i18n();
+    let mount_error_message =
+        td_string!(i18n.get_locale_untracked(), terminal.renderer_failed).to_owned();
 
     Effect::new(move |_| {
         let Some(host_element) = terminal_host.get() else {
@@ -180,15 +296,18 @@ fn synchronize_terminal_session_mount(
         let theme = TerminalRendererTheme::from_palette(&colors_for(settings.terminal_theme()));
         let configuration = TerminalRendererConfig::new(theme, settings.font_size());
         let session_name = session_name.clone();
-        let working_directory = working_directory.clone();
         let ended_handler = Rc::new(move || on_ended.run(())) as Rc<dyn Fn()>;
+        let missing_handler =
+            Rc::new(move |session_name| on_missing.run(session_name)) as Rc<dyn Fn(SessionName)>;
         let registration = TerminalRuntimeRegistration::new(
             terminal_sessions_ctx,
             terminal_session_state,
             generation,
             ended_handler,
+            missing_handler,
         );
         let lifecycle = TerminalRendererMountLifecycle::new();
+        let mount_error_message = mount_error_message.clone();
 
         on_cleanup({
             // SendWrapper satisfies cleanup bounds for values confined to the WASM thread.
@@ -197,7 +316,7 @@ fn synchronize_terminal_session_mount(
         });
 
         spawn_local(async move {
-            await_terminal_font().await;
+            await_terminal_font(&configuration).await;
             if !lifecycle.is_alive() {
                 return;
             }
@@ -205,12 +324,14 @@ fn synchronize_terminal_session_mount(
                 &host_element,
                 &configuration,
                 &session_name,
-                working_directory.as_deref(),
                 registration,
             ) {
                 Ok(teardown) => teardown,
                 Err(error) => {
-                    toasts.error(error.to_string());
+                    web_sys::console::error_1(
+                        &format!("terminal renderer mount failed: {error:#}").into(),
+                    );
+                    toasts.error(mount_error_message.clone());
                     return;
                 }
             };

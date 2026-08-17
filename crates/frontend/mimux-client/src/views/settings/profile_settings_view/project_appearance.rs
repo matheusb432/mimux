@@ -1,4 +1,6 @@
 use leptos::prelude::*;
+use leptos_i18n::{t_string, td_string};
+use mimux_i18n::{Locale, set_profile_project_appearance_error_message, use_i18n};
 use mimux_models::{ProfileName, ProjectAppearance, ProjectColor, ProjectIcon, ProjectId};
 use mimux_ui_contracts::test_ids;
 
@@ -7,20 +9,36 @@ use super::profile_helpers::{
 };
 use crate::{
     entities::profiles::{
-        PROJECT_COLOR_OPTIONS, PROJECT_ICON_OPTIONS, ProjectAppearanceMark,
-        SetProfileProjectAppearance, project_color_css, project_icon_label,
-        use_set_profile_project_appearance,
+        api::set_profile_project_appearance::{
+            SetProfileProjectAppearance, SetProfileProjectAppearanceRequestError,
+            use_set_profile_project_appearance,
+        },
+        project_appearance::{
+            PROJECT_COLOR_OPTIONS, ProjectAppearanceMark, ProjectColorName, ProjectColorSample,
+            project_icon_label,
+        },
+        project_icon_catalog::PROJECT_ICON_OPTIONS,
     },
     shared::{
-        http::ClientApiError,
-        toast::ToastContext,
+        http::client_api_error::{ClientApiError, EndpointApiError, log_request_error},
+        toast::toast_context::ToastContext,
         ui::{
-            Badge, BadgeTone, Button, ButtonVariant, DialogActions, DialogActionsPresentation,
-            DialogCloseButton, DialogRoot, DialogSheet, DialogSheetPresentation, DialogTrigger,
-            DialogTriggerPresentation, LucideIcon, NoticePanel, NoticePanelPresentation, Overline,
-            PaginatedGrid, SelectableTile, SelectableTilePresentation, TextInput, TextInputSurface,
-            TextInputType, ToggleGroup, ToggleGroupPresentation, ToggleOption,
-            ToggleOptionPresentation, use_dialog_control, use_pagination,
+            badge::{Badge, BadgeTone},
+            button::{Button, ButtonVariant},
+            dialog::{
+                DialogActions, DialogActionsPresentation, DialogCloseButton, DialogRoot,
+                DialogSheet, DialogSheetPresentation, DialogTrigger, DialogTriggerPresentation,
+                use_dialog_control,
+            },
+            eyebrow::Overline,
+            lucide_icon::LucideIcon,
+            notice_panel::{NoticePanel, NoticePanelPresentation},
+            paginated_grid::{PaginatedGrid, use_pagination},
+            selectable_tile::{SelectableTile, SelectableTilePresentation},
+            text_input::{TextInput, TextInputSurface, TextInputType},
+            toggle_group::{
+                ToggleGroup, ToggleGroupPresentation, ToggleOption, ToggleOptionPresentation,
+            },
         },
     },
 };
@@ -52,18 +70,23 @@ fn ProjectAppearanceDialogContent(
     inherited_color: ProjectColor,
 ) -> impl IntoView {
     let draft = use_project_appearance_draft(appearance);
+    let i18n = use_i18n();
     let project_label = project_id.to_string();
 
     view! {
         <DialogTrigger
             presentation=DialogTriggerPresentation::IconTile
-            aria_label=format!("Edit {project_label} icon and color")
+            aria_label=td_string!(
+                i18n.get_locale(),
+                project_appearance.edit,
+                project_id = project_label.as_str()
+            )
         >
             <LucideIcon icon=icondata::LuPalette size=18 />
         </DialogTrigger>
         <DialogSheet
-            title="Project appearance"
-            description="Choose an icon and inherit the project color or set an override."
+            title=t_string!(i18n, project_appearance.title)
+            description=t_string!(i18n, project_appearance.description)
             presentation=DialogSheetPresentation::Floating
         >
             <ProjectAppearanceEditor
@@ -103,6 +126,7 @@ fn ProjectAppearanceEditor(
     inherited_color: ProjectColor,
 ) -> impl IntoView {
     let dialog = use_dialog_control();
+    let i18n = use_i18n();
     let toasts = expect_context::<ToastContext>();
     let icon_query = RwSignal::new(String::new());
     let icon_filter = RwSignal::new(ProjectIconFilter::default());
@@ -133,12 +157,22 @@ fn ProjectAppearanceEditor(
     );
     let saved_project_id = project_id.to_string();
     let set_profile_project_appearance = use_set_profile_project_appearance(
-        move |result: Result<(), ClientApiError>| match result {
+        move |result: Result<(), SetProfileProjectAppearanceRequestError>| match result {
             Ok(()) => {
-                toasts.success(format!("Updated appearance for \"{saved_project_id}\""));
+                toasts.success(td_string!(
+                    i18n.get_locale_untracked(),
+                    project_appearance.updated,
+                    project_id = saved_project_id.as_str()
+                ));
                 dialog.close();
             }
-            Err(error) => toasts.error(error.to_string()),
+            Err(error) => {
+                log_request_error("updating profile project appearance failed", &error);
+                toasts.error(set_profile_project_appearance_request_error_message(
+                    i18n.get_locale_untracked(),
+                    &error,
+                ));
+            }
         },
     );
     let save_profile_name = profile_name;
@@ -149,7 +183,11 @@ fn ProjectAppearanceEditor(
             <div class="absolute right-4 top-4 flex min-w-0 items-center gap-2 rounded-xl border border-line bg-surface px-2.5 py-2">
                 {move || {
                     let appearance = draft.get();
-                    let icon_label = project_icon_label(appearance.icon());
+                    let icon_label = project_icon_label(appearance.icon())
+                        .map_or_else(
+                            || { t_string!(i18n, project_appearance.custom_icon).to_owned() },
+                            str::to_owned,
+                        );
                     view! {
                         <ProjectAppearanceMark appearance=appearance size=20 />
                         <span class="sr-only">{icon_label}</span>
@@ -164,29 +202,36 @@ fn ProjectAppearanceEditor(
                 <div class="flex items-center justify-between gap-3">
                     <div>
                         <p>
-                            <Overline>"Icon"</Overline>
+                            <Overline>{move || t_string!(i18n, project_appearance.icon)}</Overline>
                         </p>
                         <p class="mt-1 text-xs text-dim">
-                            {format!("{} Lucide icons", PROJECT_ICON_OPTIONS.len())}
+                            {td_string!(
+                                i18n.get_locale(),
+                                project_appearance.icon_count,
+                                count = PROJECT_ICON_OPTIONS.len()
+                            )}
                         </p>
                     </div>
                     {move || {
                         let appearance = draft.get();
-                        view! {
-                            <Badge tone=BadgeTone::Muted>
-                                {project_icon_label(appearance.icon())}
-                            </Badge>
-                        }
+                        let icon_label = project_icon_label(appearance.icon())
+                            .map_or_else(
+                                || { t_string!(i18n, project_appearance.custom_icon).to_owned() },
+                                str::to_owned,
+                            );
+                        view! { <Badge tone=BadgeTone::Muted>{icon_label}</Badge> }
                     }}
                 </div>
                 <label class="mt-3 block">
-                    <span class="sr-only">"Search Lucide icons"</span>
+                    <span class="sr-only">
+                        {move || t_string!(i18n, project_appearance.search)}
+                    </span>
                     <TextInput
                         value=icon_query
                         input_type=TextInputType::Search
                         surface=TextInputSurface::Raised
-                        placeholder="Search icons: game, pizza, cat..."
-                        aria_label="Search Lucide icons"
+                        placeholder=t_string!(i18n, project_appearance.search_placeholder)
+                        aria_label=t_string!(i18n, project_appearance.search)
                         leading=Box::new(|| {
                             view! { <LucideIcon icon=icondata::LuSearch size=18 /> }.into_any()
                         })
@@ -194,7 +239,7 @@ fn ProjectAppearanceEditor(
                 </label>
                 <ToggleGroup
                     presentation=ToggleGroupPresentation::Scrollable
-                    aria_label="Icon categories"
+                    aria_label=t_string!(i18n, project_appearance.categories)
                 >
                     {ProjectIconFilter::ALL
                         .into_iter()
@@ -207,7 +252,7 @@ fn ProjectAppearanceEditor(
                                         icon_filter.set(filter);
                                     })
                                 >
-                                    {filter.label()}
+                                    {project_icon_filter_label(i18n.get_locale(), filter)}
                                 </ToggleOption>
                             }
                         })
@@ -215,12 +260,18 @@ fn ProjectAppearanceEditor(
                 </ToggleGroup>
 
                 <div class="mt-2 flex items-center justify-between text-xs text-faint">
-                    <span>"Choose one"</span>
-                    {move || format!("{} matches", filtered_icons.get().len())}
+                    <span>{move || t_string!(i18n, project_appearance.choose_one)}</span>
+                    {move || {
+                        td_string!(
+                            i18n.get_locale(),
+                            project_appearance.matches,
+                            count = filtered_icons.get().len()
+                        )
+                    }}
                 </div>
                 <PaginatedGrid
                     pagination_data=pagination_data
-                    aria_label="Lucide icon choices"
+                    aria_label=t_string!(i18n, project_appearance.choices)
                     reserve_pagination_space=true
                 >
                     {move || {
@@ -240,7 +291,13 @@ fn ProjectAppearanceEditor(
                                         test_id=test_ids::PROJECT_ICON_OPTION.value()
                                         on_click=Callback::new(move |()| {
                                             let Ok(icon) = ProjectIcon::try_new(option.id) else {
-                                                toasts.error("The selected icon is invalid");
+                                                toasts
+                                                    .error(
+                                                        t_string!(
+                                                            i18n,
+                                                    project_appearance.invalid_icon
+                                                        ),
+                                                    );
                                                 return;
                                             };
                                             draft
@@ -267,9 +324,11 @@ fn ProjectAppearanceEditor(
                                 })
                             >
                                 <LucideIcon icon=icondata::LuSearchX size=22 />
-                                <p class="mt-2 text-xs font-semibold text-text">"No icons found"</p>
+                                <p class="mt-2 text-xs font-semibold text-text">
+                                    {move || t_string!(i18n, project_appearance.no_icons)}
+                                </p>
                                 <p class="mt-1 text-xs text-faint">
-                                    "Try a broader search or another category."
+                                    {move || t_string!(i18n, project_appearance.no_icons_detail)}
                                 </p>
                             </NoticePanel>
                             {visible_icons}
@@ -288,17 +347,17 @@ fn ProjectAppearanceEditor(
                 </PaginatedGrid>
 
                 <p class="mb-2 mt-4">
-                    <Overline>"Color"</Overline>
+                    <Overline>{move || t_string!(i18n, project_appearance.color)}</Overline>
                 </p>
                 <p class="text-xs leading-relaxed text-faint">
-                    "Inherit from Loom, with Mimux orange as the fallback, or choose an override."
+                    {move || t_string!(i18n, project_appearance.color_description)}
                 </p>
-                <div role="group" aria-label="Project color">
+                <div role="group" aria-label=t_string!(i18n, project_appearance.color_group)>
                     <div class="mt-2 grid">
                         <SelectableTile
                             presentation=SelectableTilePresentation::Color
-                            aria_label="Use project color"
-                            title="Inherit from Loom, then Mimux orange"
+                            aria_label=t_string!(i18n, project_appearance.use_project_color)
+                            title=t_string!(i18n, project_appearance.inherit_color_title)
                             selected=Signal::derive(move || {
                                 draft.get().color_override().is_none()
                             })
@@ -313,17 +372,10 @@ fn ProjectAppearanceEditor(
                             })
                         >
                             <span class="flex items-center gap-2">
-                                <span
-                                    class="h-5 w-5 rounded-full border-2 border-white/30"
-                                    style=format!(
-                                        "background:{}",
-                                        project_color_css(inherited_color),
-                                    )
-                                    aria-hidden="true"
-                                ></span>
-                                <span class="max-w-full truncate px-1 text-xs font-semibold text-dim">
-                                    "Project color"
-                                </span>
+                                <ProjectColorSample
+                                    color=inherited_color
+                                    label=t_string!(i18n, project_appearance.project_color)
+                                />
                             </span>
                         </SelectableTile>
                     </div>
@@ -332,11 +384,11 @@ fn ProjectAppearanceEditor(
                             .into_iter()
                             .map(|option| {
                                 let color = option.color;
-                                let css = project_color_css(color);
+                                let label = project_color_name(i18n.get_locale(), option.name);
                                 view! {
                                     <SelectableTile
                                         presentation=SelectableTilePresentation::Color
-                                        aria_label=option.label
+                                        aria_label=label.clone()
                                         selected=Signal::derive(move || {
                                             draft.get().color_override() == Some(color)
                                         })
@@ -350,14 +402,7 @@ fn ProjectAppearanceEditor(
                                                 });
                                         })
                                     >
-                                        <span
-                                            class="h-5 w-5 rounded-full border-2 border-white/30"
-                                            style=format!("background:{css}")
-                                            aria-hidden="true"
-                                        ></span>
-                                        <span class="max-w-full truncate px-1 text-xs font-semibold text-dim">
-                                            {option.label}
-                                        </span>
+                                        <ProjectColorSample color label=label />
                                     </SelectableTile>
                                 }
                             })
@@ -367,7 +412,7 @@ fn ProjectAppearanceEditor(
             </div>
 
             <DialogActions presentation=DialogActionsPresentation::Sheet>
-                <DialogCloseButton>"Cancel"</DialogCloseButton>
+                <DialogCloseButton>{move || t_string!(i18n, common.cancel)}</DialogCloseButton>
                 <Button
                     variant=ButtonVariant::Primary
                     loading=set_profile_project_appearance.pending()
@@ -380,9 +425,64 @@ fn ProjectAppearanceEditor(
                             });
                     })
                 >
-                    "Save"
+                    {move || t_string!(i18n, common.save)}
                 </Button>
             </DialogActions>
         </>
     }
+}
+
+fn project_icon_filter_label(locale: Locale, filter: ProjectIconFilter) -> String {
+    let label = match filter {
+        ProjectIconFilter::All => td_string!(locale, project_appearance.category_all),
+        ProjectIconFilter::Gaming => td_string!(locale, project_appearance.category_gaming),
+        ProjectIconFilter::Food => td_string!(locale, project_appearance.category_food),
+        ProjectIconFilter::Animals => td_string!(locale, project_appearance.category_animals),
+        ProjectIconFilter::Build => td_string!(locale, project_appearance.category_build),
+    };
+    label.to_owned()
+}
+
+fn project_color_name(locale: Locale, name: ProjectColorName) -> String {
+    let label = match name {
+        ProjectColorName::MimuxOrange => {
+            td_string!(locale, project_appearance.color_mimux_orange)
+        }
+        ProjectColorName::Pink => td_string!(locale, project_appearance.color_pink),
+        ProjectColorName::Red => td_string!(locale, project_appearance.color_red),
+        ProjectColorName::Amber => td_string!(locale, project_appearance.color_amber),
+        ProjectColorName::Lime => td_string!(locale, project_appearance.color_lime),
+        ProjectColorName::Green => td_string!(locale, project_appearance.color_green),
+        ProjectColorName::Teal => td_string!(locale, project_appearance.color_teal),
+        ProjectColorName::Cyan => td_string!(locale, project_appearance.color_cyan),
+        ProjectColorName::Blue => td_string!(locale, project_appearance.color_blue),
+        ProjectColorName::Violet => td_string!(locale, project_appearance.color_violet),
+    };
+    label.to_owned()
+}
+
+fn set_profile_project_appearance_request_error_message(
+    locale: Locale,
+    error: &SetProfileProjectAppearanceRequestError,
+) -> String {
+    match error {
+        EndpointApiError::Api { error, .. } => {
+            set_profile_project_appearance_error_message(locale, error)
+        }
+        EndpointApiError::Client(error) => client_error_message(locale, error),
+    }
+}
+
+fn client_error_message(locale: Locale, error: &ClientApiError) -> String {
+    let message = match error {
+        ClientApiError::InvalidRequest { .. } => {
+            td_string!(locale, errors.client.invalid_request)
+        }
+        ClientApiError::Timeout => td_string!(locale, errors.client.timeout),
+        ClientApiError::Transport => td_string!(locale, errors.client.transport),
+        ClientApiError::InvalidResponse => {
+            td_string!(locale, errors.client.invalid_response)
+        }
+    };
+    message.to_owned()
 }

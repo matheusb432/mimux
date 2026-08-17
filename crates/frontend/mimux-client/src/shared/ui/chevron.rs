@@ -1,6 +1,6 @@
 use leptos::prelude::*;
 
-use super::LucideIcon;
+use super::lucide_icon::LucideIcon;
 
 /// Renders the trailing disclosure chevron used by navigable rows.
 #[component]

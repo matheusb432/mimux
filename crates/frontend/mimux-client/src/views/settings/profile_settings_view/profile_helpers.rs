@@ -4,7 +4,10 @@ use mimux_models::{
     ProfileName, ProfileProject, Profiles, ProjectIcon, ProjectId, ProjectMoveDirection,
 };
 
-use crate::entities::profiles::{MoveProfileProject, PROJECT_ICON_OPTIONS, ProjectIconOption};
+use crate::entities::profiles::{
+    api::move_profile_project::MoveProfileProject,
+    project_icon_catalog::{PROJECT_ICON_OPTIONS, ProjectIconOption},
+};
 
 pub(super) const PROJECT_ICON_PAGE_SIZE: NonZeroUsize = NonZeroUsize::new(30).unwrap();
 
@@ -32,16 +35,6 @@ impl ProjectIconFilter {
         Self::Animals,
         Self::Build,
     ];
-
-    pub(super) const fn label(self) -> &'static str {
-        match self {
-            Self::All => "All",
-            Self::Gaming => "Gaming",
-            Self::Food => "Food",
-            Self::Animals => "Animals",
-            Self::Build => "Build",
-        }
-    }
 }
 
 pub(super) fn project_icon_matches(
@@ -189,6 +182,8 @@ pub(super) fn move_command_from_profiles(
 
 #[cfg(test)]
 mod tests {
+    use mimux_models::ProfileFileFilter;
+
     use super::*;
 
     fn project_id(value: &str) -> ProjectId {
@@ -218,7 +213,7 @@ mod tests {
                 mimux_models::Profile::try_new(
                     profile_name("work"),
                     project_ids.into_iter().map(self::project_id),
-                    false,
+                    ProfileFileFilter::ProfileProjects,
                 )
                 .unwrap(),
             ],

@@ -1,14 +1,28 @@
 use leptos::prelude::*;
+use leptos_i18n::t_string;
+use mimux_i18n::use_i18n;
 
 use crate::{
-    app::use_app_navigation,
+    app::application_navigation::use_app_navigation,
     entities::terminal_settings::{
-        ShortcutMove, TerminalSettingsContext, TerminalTheme, colors_for,
+        terminal_settings_model::{ShortcutMove, TerminalTheme, TerminalThemeTag},
+        terminal_settings_storage::TerminalSettingsContext,
+        terminal_theme_palette::colors_for,
     },
     shared::ui::{
-        AppBar, Button, ButtonSize, ButtonVariant, Card, Eyebrow, FieldLabel, IconButton,
-        LucideIcon, Note, Overline, RadioIndicator, RadioToggle, Screen, ScreenBody,
-        ScreenBodyPresentation, SettingsRow,
+        app_bar::AppBar,
+        button::{Button, ButtonSize, ButtonVariant},
+        card::Card,
+        eyebrow::{Eyebrow, Overline},
+        field_label::FieldLabel,
+        icon_button::IconButton,
+        lucide_icon::LucideIcon,
+        note::Note,
+        radio_indicator::RadioIndicator,
+        radio_toggle::RadioToggle,
+        screen::Screen,
+        screen_body::{ScreenBody, ScreenBodyPresentation},
+        settings_row::SettingsRow,
     },
 };
 
@@ -17,7 +31,8 @@ use crate::{
     clippy::too_many_lines,
     reason = "Leptos settings screen keeps one reactive form boundary in a single view macro"
 )]
-pub fn TerminalSettingsView() -> impl IntoView {
+pub(crate) fn TerminalSettingsView() -> impl IntoView {
+    let i18n = use_i18n();
     let app_navigation = use_app_navigation();
     let settings = expect_context::<TerminalSettingsContext>();
     let shortcuts_editing = RwSignal::new(false);
@@ -31,13 +46,13 @@ pub fn TerminalSettingsView() -> impl IntoView {
     view! {
         <Screen>
             <AppBar
-                title="Terminal"
-                back_label="Settings"
+                title=t_string!(i18n, terminal_settings.title)
+                back_label=t_string!(i18n, common.settings)
                 on_back=Callback::new(move |()| app_navigation.settings.application())
             />
             <ScreenBody presentation=ScreenBodyPresentation::Settings>
-                <Eyebrow>"theme"</Eyebrow>
-                <Card role="radiogroup" aria_label="Terminal theme">
+                <Eyebrow>{t_string!(i18n, terminal_settings.theme)}</Eyebrow>
+                <Card role="radiogroup" aria_label=t_string!(i18n, terminal_settings.theme_group)>
                     <For each=move || TerminalTheme::ALL.to_vec() key=|theme| theme.id() let:theme>
                         {
                             let selected = Signal::derive(move || {
@@ -46,6 +61,14 @@ pub fn TerminalSettingsView() -> impl IntoView {
                             let colors = colors_for(theme);
                             let terminal_bg = colors.background.to_string();
                             let terminal_text = colors.foreground.to_string();
+                            let theme_tag = match theme.tag() {
+                                TerminalThemeTag::Dark => {
+                                    t_string!(i18n, terminal_settings.theme_dark)
+                                }
+                                TerminalThemeTag::Light => {
+                                    t_string!(i18n, terminal_settings.theme_light)
+                                }
+                            };
                             let bars = [
                                 colors.ansi[1],
                                 colors.ansi[2],
@@ -66,11 +89,11 @@ pub fn TerminalSettingsView() -> impl IntoView {
                                 >
                                     <span
                                         aria-hidden="true"
-                                        class="flex items-center gap-1 rounded-md px-2 py-1 flex-none w-[92px] overflow-hidden ring-1 ring-black/20"
+                                        class="flex w-23 flex-none items-center gap-1 overflow-hidden rounded-md px-2 py-1 ring-1 ring-text/20"
                                         style=("background-color", terminal_bg)
                                     >
                                         <span
-                                            class="font-mono text-[11px] leading-none"
+                                            class="font-mono text-caption leading-none"
                                             style=("color", terminal_text)
                                         >
                                             "~$"
@@ -80,36 +103,41 @@ pub fn TerminalSettingsView() -> impl IntoView {
                                             .map(|c| {
                                                 view! {
                                                     <span
-                                                        class="inline-block w-1.5 h-3 rounded-[1px]"
+                                                        class="inline-block h-3 w-1.5 rounded-xs"
                                                         style=("background-color", c)
                                                     ></span>
                                                 }
                                             })
                                             .collect_view()}
                                     </span>
-                                    <FieldLabel label=theme.label() hint=theme.tag().label() />
+                                    <FieldLabel label=theme.label() hint=theme_tag />
                                     <RadioIndicator active=selected />
                                 </SettingsRow>
                             }
                         }
                     </For>
                 </Card>
-                <Note>"applies when a terminal opens"</Note>
+                <Note>{t_string!(i18n, terminal_settings.opens_hint)}</Note>
 
-                <Eyebrow>"font size"</Eyebrow>
+                <Eyebrow>{t_string!(i18n, terminal_settings.font_size)}</Eyebrow>
                 <Card>
                     <SettingsRow>
-                        <FieldLabel label="Terminal font" hint="applies when a terminal opens" />
+                        <FieldLabel
+                            label=t_string!(i18n, terminal_settings.terminal_font)
+                            hint=t_string!(i18n, terminal_settings.opens_hint)
+                        />
                         <IconButton
                             on_click=Callback::new(decrease_font)
-                            aria_label="Decrease terminal font size"
+                            aria_label=t_string!(i18n, terminal_settings.decrease_font_size)
                         >
                             <LucideIcon icon=icondata::LuMinus size=18 />
                         </IconButton>
-                        <span aria-label="Terminal font size">{font_size}</span>
+                        <span aria-label=t_string!(
+                            i18n, terminal_settings.font_size_value
+                        )>{font_size}</span>
                         <IconButton
                             on_click=Callback::new(increase_font)
-                            aria_label="Increase terminal font size"
+                            aria_label=t_string!(i18n, terminal_settings.increase_font_size)
                         >
                             <LucideIcon icon=icondata::LuPlus size=18 />
                         </IconButton>
@@ -119,13 +147,13 @@ pub fn TerminalSettingsView() -> impl IntoView {
                     if settings.issues.get().is_empty() {
                         ().into_any()
                     } else {
-                        view! { <Note>"Terminal settings were reset to supported values."</Note> }
+                        view! { <Note>{t_string!(i18n, terminal_settings.repaired)}</Note> }
                             .into_any()
                     }
                 }}
 
                 <div class="mt-2 flex min-h-11 items-center justify-between px-1">
-                    <Overline>"shortcuts"</Overline>
+                    <Overline>{t_string!(i18n, terminal_settings.shortcuts)}</Overline>
                     <Button
                         size=ButtonSize::Compact
                         variant=ButtonVariant::AccentSubtle
@@ -134,7 +162,13 @@ pub fn TerminalSettingsView() -> impl IntoView {
                             shortcuts_editing.update(|editing| *editing = !*editing);
                         })
                     >
-                        {move || if shortcuts_editing.get() { "Done" } else { "Edit" }}
+                        {move || {
+                            if shortcuts_editing.get() {
+                                t_string!(i18n, common.done)
+                            } else {
+                                t_string!(i18n, common.edit)
+                            }
+                        }}
                     </Button>
                 </div>
                 <Card>
@@ -178,7 +212,11 @@ pub fn TerminalSettingsView() -> impl IntoView {
                                                             settings.move_shortcut.run((id, ShortcutMove::Up));
                                                         }
                                                     })
-                                                    aria_label=format!("Move {label} up")
+                                                    aria_label=t_string!(
+                                                        i18n,
+                                                        terminal_settings.move_shortcut_up,
+                                                        label = label,
+                                                    )
                                                     disabled=Signal::derive(move || !can_move_up())
                                                 >
                                                     <LucideIcon icon=icondata::LuChevronUp size=17 />
@@ -195,7 +233,11 @@ pub fn TerminalSettingsView() -> impl IntoView {
                                                             settings.move_shortcut.run((id, ShortcutMove::Down));
                                                         }
                                                     })
-                                                    aria_label=format!("Move {label} down")
+                                                    aria_label=t_string!(
+                                                        i18n,
+                                                        terminal_settings.move_shortcut_down,
+                                                        label = label,
+                                                    )
                                                     disabled=Signal::derive(move || !can_move_down())
                                                 >
                                                     <LucideIcon icon=icondata::LuChevronDown size=17 />
@@ -207,7 +249,11 @@ pub fn TerminalSettingsView() -> impl IntoView {
                                                             .with(|current| { current.shortcuts().is_enabled(id) })
                                                             .unwrap_or(false)
                                                     })
-                                                    aria_label=format!("Toggle {label}")
+                                                    aria_label=t_string!(
+                                                        i18n,
+                                                        terminal_settings.toggle_shortcut,
+                                                        label = label,
+                                                    )
                                                     on_click=Callback::new(move |()| {
                                                         settings.toggle_shortcut.run(id);
                                                     })
@@ -216,16 +262,16 @@ pub fn TerminalSettingsView() -> impl IntoView {
                                                 .into_any()
                                         } else {
                                             view! {
-                                                <span class="text-[10.5px] font-semibold text-faint">
+                                                <span class="text-micro font-semibold text-faint">
                                                     {move || {
                                                         if settings
                                                             .settings
                                                             .with(|current| { current.shortcuts().is_enabled(id) })
                                                             .unwrap_or(false)
                                                         {
-                                                            "Visible"
+                                                            t_string!(i18n, common.visible)
                                                         } else {
-                                                            "Hidden"
+                                                            t_string!(i18n, common.hidden)
                                                         }
                                                     }}
                                                 </span>
@@ -239,10 +285,10 @@ pub fn TerminalSettingsView() -> impl IntoView {
                     </For>
                 </Card>
 
-                <Eyebrow>"scroll"</Eyebrow>
+                <Eyebrow>{t_string!(i18n, terminal_settings.scroll)}</Eyebrow>
                 <Card>
                     <SettingsRow
-                        aria_label="Toggle scroll roller"
+                        aria_label=t_string!(i18n, terminal_settings.toggle_scroll_roller)
                         aria_pressed=Signal::derive(move || {
                             settings.settings.get().scroll_roller().is_enabled()
                         })
@@ -250,7 +296,10 @@ pub fn TerminalSettingsView() -> impl IntoView {
                             settings.toggle_scroll_roller.run(());
                         })
                     >
-                        <FieldLabel label="Scroll roller" hint="on-screen analog scroller" />
+                        <FieldLabel
+                            label=t_string!(i18n, terminal_settings.scroll_roller)
+                            hint=t_string!(i18n, terminal_settings.scroll_roller_hint)
+                        />
                         <RadioIndicator active=Signal::derive(move || {
                             settings.settings.get().scroll_roller().is_enabled()
                         }) />

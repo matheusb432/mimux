@@ -2,7 +2,7 @@
 //!
 //! Values come from the canonical iTerm2-Color-Schemes Ghostty definitions.
 
-use super::TerminalTheme;
+use super::terminal_settings_model::TerminalTheme;
 
 /// Complete terminal chrome and 16-color ANSI palette in xterm order.
 pub struct AnsiPalette {

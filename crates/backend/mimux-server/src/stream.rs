@@ -11,7 +11,7 @@ use futures_util::{SinkExt, StreamExt, stream::SplitSink};
 use mimux_application::ports::TerminalSession;
 use mimux_infra::pty::{ChildSpec, PtyProcess};
 use mimux_wire::terminal::{
-    TerminalClientMessage, TerminalServerMessage, encode_terminal_server_message,
+    TerminalClientMessage, TerminalRejection, TerminalServerMessage, encode_terminal_server_message,
 };
 use tokio::sync::mpsc::{Receiver, Sender, error::TrySendError};
 
@@ -23,7 +23,6 @@ use crate::state::StreamState;
 
 pub(crate) mod cancellation;
 pub(crate) mod core;
-pub(crate) mod cwd;
 pub(crate) mod limits;
 
 #[cfg(feature = "benchmark-support")]
@@ -36,24 +35,7 @@ pub const ECHO_TERM: &str = "__mimux_echo__";
 pub(crate) const PICK_CAPTURE_LABEL: &str = "pick";
 const ECHO_CAPTURE_LABEL: &str = "echo";
 
-pub(crate) fn validate_cwd(raw: &str) -> Option<PathBuf> {
-    if raw.is_empty() {
-        return None;
-    }
-    let path = PathBuf::from(raw);
-    path.is_dir().then_some(path)
-}
-
 pub(crate) async fn echo_attach(mut socket: WebSocket, state: &StreamState) {
-    let mode = match encode_terminal_server_message(&TerminalServerMessage::Mode { attach: false })
-    {
-        Ok(mode) => mode,
-        Err(error) => {
-            eprintln!("mimux-server: failed to encode terminal mode: {error}");
-            let _ = socket.send(Message::Close(None)).await;
-            return;
-        }
-    };
     let spec = ChildSpec {
         program: "cat".to_owned(),
         args: Vec::new(),
@@ -61,8 +43,9 @@ pub(crate) async fn echo_attach(mut socket: WebSocket, state: &StreamState) {
     let session = match PtyProcess::spawn_raw(&spec, &state.cwd) {
         Ok(session) => session,
         Err(error) => {
+            eprintln!("mimux-server: echo terminal open failed: {error:#}");
             let rejection = TerminalServerMessage::Rejected {
-                reason: format!("terminal open failed: {error}"),
+                error: TerminalRejection::OpenFailed,
             };
             if let Ok(frame) = encode_terminal_server_message(&rejection) {
                 let _ = socket.send(Message::text(frame)).await;
@@ -71,14 +54,7 @@ pub(crate) async fn echo_attach(mut socket: WebSocket, state: &StreamState) {
             return;
         }
     };
-    let _ = socket.send(Message::text(mode)).await;
-    bridge(
-        socket,
-        Box::new(session),
-        ECHO_CAPTURE_LABEL.to_owned(),
-        cwd::CwdTracking::Disabled,
-    )
-    .await;
+    bridge(socket, Box::new(session), ECHO_CAPTURE_LABEL.to_owned()).await;
 }
 
 fn capture_path(directory: &Path, label: &str, millis: u128) -> PathBuf {
@@ -154,31 +130,6 @@ fn spawn_output_reader(
             }
         }
     })
-}
-
-fn poll_cwd(
-    session: &mut dyn TerminalSession,
-    home: Option<&Path>,
-    cwd_previous: &mut Option<PathBuf>,
-    output_sender: &Sender<Message>,
-    cancellation: &BridgeCancellation,
-) {
-    if let Some(pid) = session.child_pid()
-        && let Some(directory) = cwd::read_child_cwd(pid)
-        && cwd::should_emit_cwd(cwd_previous.as_deref(), &directory)
-    {
-        let label = cwd::TabLabel::for_cwd(&directory, home);
-        let frame = match cwd::cwd_frame(&label) {
-            Ok(frame) => frame,
-            Err(error) => {
-                eprintln!("mimux-server: failed to encode terminal cwd: {error}");
-                cancellation.cancel();
-                return;
-            }
-        };
-        let _ = output_sender.try_send(Message::text(frame));
-        *cwd_previous = Some(directory);
-    }
 }
 
 fn peer_frame<E>(message: Result<Message, E>) -> Option<PeerFrame> {
@@ -297,7 +248,6 @@ pub(crate) async fn bridge(
     socket: WebSocket,
     mut session: Box<dyn TerminalSession>,
     capture_label: String,
-    tracking: cwd::CwdTracking,
 ) {
     let clock_base = tokio::time::Instant::now();
     let close_grace = Duration::from_millis(limits::CLOSE_GRACE_MS);
@@ -320,11 +270,6 @@ pub(crate) async fn bridge(
     let (output_sender, output_receiver) =
         tokio::sync::mpsc::channel::<Message>(limits::OUTPUT_CHANNEL_DEPTH);
     let forward_handle = spawn_forward(output_receiver, socket_sender, cancellation.clone());
-
-    let cwd_home = std::env::var_os("HOME").map(PathBuf::from);
-    let mut cwd_previous = None;
-    let mut cwd_poll = tokio::time::interval(Duration::from_millis(limits::CWD_POLL_MS));
-    cwd_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     let mut core = BridgeCore::new(0);
 
@@ -357,15 +302,6 @@ pub(crate) async fn bridge(
 
         tokio::select! {
             () = cancellation.cancelled() => break 'drive None,
-            _ = cwd_poll.tick(), if tracking == cwd::CwdTracking::Enabled => {
-                poll_cwd(
-                    session.as_mut(),
-                    cwd_home.as_deref(),
-                    &mut cwd_previous,
-                    &output_sender,
-                    &cancellation,
-                );
-            }
             () = tokio::time::sleep_until(wake) => {
                 core.handle_input(BridgeInput::Timeout(now_ms()));
             }
@@ -509,16 +445,5 @@ mod tests {
                 .next()
                 .is_none()
         );
-    }
-
-    #[test]
-    fn validate_cwd_accepts_existing_directory() {
-        let directory = std::env::temp_dir();
-        assert_eq!(
-            super::validate_cwd(&directory.to_string_lossy()),
-            Some(directory)
-        );
-        assert_eq!(super::validate_cwd("/no/such/dir/xyz"), None);
-        assert_eq!(super::validate_cwd(""), None);
     }
 }

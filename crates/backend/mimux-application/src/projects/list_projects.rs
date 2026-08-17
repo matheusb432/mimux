@@ -24,9 +24,11 @@ pub async fn execute(
 
 #[cfg(test)]
 mod tests {
-    use std::{path::PathBuf, sync::Mutex};
+    use std::sync::Mutex;
 
-    use mimux_models::{Project, ProjectColor, ProjectId, ProjectMuxSessionName, ProjectName};
+    use mimux_models::{
+        Project, ProjectColor, ProjectId, ProjectMuxSessionName, ProjectName, ProjectPath,
+    };
 
     use super::{ListProjects, ListProjectsError};
     use crate::{
@@ -57,15 +59,14 @@ mod tests {
     }
 
     fn project(path: &str, id: &str, title: &str) -> Project {
-        Project::try_new(
+        Project::new(
             ProjectId::try_new(id).expect("valid project ID"),
             ProjectName::try_new(title).expect("valid project name"),
             ProjectMuxSessionName::try_new(id.to_ascii_lowercase())
                 .expect("valid project mux session name"),
-            PathBuf::from(path),
+            ProjectPath::try_new(path).expect("valid project path"),
             ProjectColor::default(),
         )
-        .expect("valid project")
     }
 
     #[tokio::test]
@@ -90,9 +91,10 @@ mod tests {
 
     #[tokio::test]
     async fn propagates_typed_discovery_failure() {
-        let client = ProjectClientStub::new(Err(ProjectClientError::Unavailable {
-            message: "loom exited unsuccessfully".into(),
-        }));
+        let client = ProjectClientStub::new(Err(ProjectClientError::unavailable(
+            "loom exited unsuccessfully",
+            std::io::Error::other("fixture Loom failure"),
+        )));
 
         let error = list_projects::execute(ListProjects, &client)
             .await
@@ -100,7 +102,7 @@ mod tests {
 
         assert!(matches!(
             error,
-            ListProjectsError::Unexpected(ProjectClientError::Unavailable { message })
+            ListProjectsError::Unexpected(ProjectClientError::Unavailable { message, .. })
             if message == "loom exited unsuccessfully"
         ));
     }

@@ -29,26 +29,22 @@ pub fn DialogSheet(
             "relative mx-auto max-h-full max-w-md rounded-3xl border bg-bg"
         }
         DialogSheetPresentation::KeyboardDocked => {
-            "max-h-[70dvh] rounded-t-2xl border-t bg-surface px-3 pb-[calc(12px+var(--spacing-visible-safe-area-bottom))] pt-3"
+            "max-h-dialog-sheet-height-max rounded-t-2xl border-t bg-surface px-3 pb-visible-safe-area-bottom-gutter pt-3"
         }
     };
-
     view! {
         <Portal>
             {
                 let children = children.clone();
                 view! {
-                    <DialogSheetOverlay
-                        {..}
-                        class=("bottom-[var(--software-keyboard-inset-height)]", keyboard_docked)
-                    />
+                    <DialogSheetOverlay {..} class:bottom-software-keyboard-inset=keyboard_docked />
                     <div
                         class="pointer-events-none fixed inset-x-0 z-(--z-dialog-surface) flex items-end"
-                        class=("top-[calc(12px+var(--spacing-safe-area-top))]", floating)
-                        class=("bottom-[calc(12px+var(--spacing-safe-area-bottom))]", floating)
+                        class:top-safe-area-top-gutter=floating
+                        class:bottom-safe-area-bottom-gutter=floating
                         class:px-3=floating
                         class:top-0=keyboard_docked
-                        class=("bottom-[var(--software-keyboard-inset-height)]", keyboard_docked)
+                        class:bottom-software-keyboard-inset=keyboard_docked
                     >
                         <DialogSheetSurface class=surface_class>
                             <div
@@ -65,7 +61,7 @@ pub fn DialogSheet(
                                     {..}
                                     class:text-lg=floating
                                     class:font-bold=floating
-                                    class=("tracking-[-0.02em]", floating)
+                                    class:tracking-tight=floating
                                     class:sr-only=keyboard_docked
                                 >
                                     {title.get_value()}

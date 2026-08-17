@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "\n                INSERT INTO cmd_palette_menu_entry (\n                    profile_id,\n                    cmd_palette_menu_id,\n                    position,\n                    cmd_palette_action_id,\n                    built_in_action,\n                    child_cmd_palette_menu_id\n                )\n                VALUES (?1, ?2, ?3, ?4, ?5, ?6)\n                ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "f1d12654f5666fae2768f87d33918de5e97f06fce24adf5c6ea6ea8e27f01e43"
+}

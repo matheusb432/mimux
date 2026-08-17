@@ -1,19 +1,33 @@
 use leptos::prelude::*;
+use leptos_i18n::t_string;
+use mimux_i18n::use_i18n;
 use mimux_ui_contracts::test_ids;
 
 use crate::{
-    app::use_app_navigation,
+    app::application_navigation::use_app_navigation,
     shared::{
-        theme::{BUILTINS, ThemeContext, resolve_theme_id},
+        theme::{
+            application_theme_context::ThemeContext,
+            application_theme_palette::{BUILTINS, resolve_theme_id},
+        },
         ui::{
-            AppBar, Card, Eyebrow, FieldLabel, LinkRow, Note, RadioIndicator, Screen, ScreenBody,
-            ScreenBodyPresentation, SettingsRow,
+            app_bar::AppBar,
+            card::Card,
+            eyebrow::Eyebrow,
+            field_label::FieldLabel,
+            link_row::LinkRow,
+            note::Note,
+            radio_indicator::RadioIndicator,
+            screen::Screen,
+            screen_body::{ScreenBody, ScreenBodyPresentation},
+            settings_row::SettingsRow,
         },
     },
 };
 
 #[component]
-pub fn ApplicationSettingsView() -> impl IntoView {
+pub(crate) fn ApplicationSettingsView() -> impl IntoView {
+    let i18n = use_i18n();
     let app_navigation = use_app_navigation();
     let theme = expect_context::<ThemeContext>();
 
@@ -42,34 +56,37 @@ pub fn ApplicationSettingsView() -> impl IntoView {
     view! {
         <Screen>
             <AppBar
-                title="Settings"
+                title=t_string!(i18n, application_settings.title)
                 on_back=Callback::new(move |()| app_navigation.settings.back())
             />
             <ScreenBody presentation=ScreenBodyPresentation::Settings>
-                <Eyebrow>"appearance · theme"</Eyebrow>
-                <Card role="radiogroup" aria_label="Application theme">
+                <Eyebrow>{t_string!(i18n, application_settings.appearance_theme)}</Eyebrow>
+                <Card
+                    role="radiogroup"
+                    aria_label=t_string!(i18n, application_settings.application_theme)
+                >
                     {rows}
                 </Card>
 
-                <Eyebrow>"terminal"</Eyebrow>
+                <Eyebrow>{t_string!(i18n, application_settings.terminal_eyebrow)}</Eyebrow>
                 <Card>
                     <LinkRow
-                        label="Terminal"
-                        hint="font size and keyboard shortcuts"
+                        label=t_string!(i18n, application_settings.terminal)
+                        hint=t_string!(i18n, application_settings.terminal_hint)
                         test_id=test_ids::TERMINAL_SETTINGS_ROW.value()
                         on_click=Callback::new(move |()| app_navigation.settings.terminal())
                     />
                 </Card>
 
-                <Eyebrow>"profiles"</Eyebrow>
+                <Eyebrow>{t_string!(i18n, application_settings.profiles_eyebrow)}</Eyebrow>
                 <Card>
                     <LinkRow
-                        label="Profiles"
-                        hint="projects, file access, and tab appearance"
+                        label=t_string!(i18n, application_settings.profiles)
+                        hint=t_string!(i18n, application_settings.profiles_hint)
                         on_click=Callback::new(move |()| app_navigation.settings.profiles())
                     />
                 </Card>
-                <Note>"Settings are saved on this device."</Note>
+                <Note>{t_string!(i18n, application_settings.saved_on_device)}</Note>
             </ScreenBody>
         </Screen>
     }

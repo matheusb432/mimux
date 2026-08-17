@@ -33,12 +33,8 @@ impl MultiplexerFixture {
     }
 }
 
-/// A `tmux` that reports `live` as its running sessions and, on attach,
-/// holds the PTY open by exec'ing `cat`.
-///
-/// `mimux-server` resolves any name in `live` to a reattach plan and streams the
-/// `{"type":"Mode","attach":true}` frame, which is the only way to drive a
-/// live-session reattach without a real multiplexer on the box.
+/// A `tmux` that reports `live` as its running sessions, answers exact presence checks, and on
+/// attach holds the PTY open by exec'ing `cat`.
 ///
 /// # Errors
 ///
@@ -50,11 +46,22 @@ pub fn tmux(live: &[&str]) -> Result<MultiplexerFixture> {
         .map(|name| format!("  printf '%s\\n' '{name}'"))
         .collect::<Vec<_>>()
         .join("\n");
+    let exact_targets = live
+        .iter()
+        .map(|name| format!("  '={name}') exit 0 ;;"))
+        .collect::<Vec<_>>()
+        .join("\n");
     let script = format!(
         "#!/bin/sh
 case \"$1\" in
 list-sessions)
 {lines}
+  ;;
+has-session)
+  case \"$3\" in
+{exact_targets}
+  *) exit 1 ;;
+  esac
   ;;
 attach-session)
   exec cat
@@ -72,8 +79,8 @@ esac
 
 /// One project record an `loom` fixture reports.
 pub struct ProjectRow {
-    /// Absolute path to the project.
-    pub path: PathBuf,
+    /// Canonical home-relative Loom project source.
+    pub source: String,
     /// Stable Loom project ID.
     pub id: String,
     /// Human-readable Loom project title.
@@ -103,9 +110,12 @@ pub fn loom(projects: &[ProjectRow]) -> Result<LoomFixture> {
                 "id": row.id,
                 "title": row.title,
                 "mux_session_name": row.mux_session_name,
-                "source": {"kind": "directory", "value": row.path},
+                "source": {"kind": "directory", "value": row.source},
+                "git_remote": null,
                 "is_paused": false,
-                "color": null
+                "affiliation": "personal",
+                "color": null,
+                "groups": []
             })
         })
         .collect::<Vec<_>>();

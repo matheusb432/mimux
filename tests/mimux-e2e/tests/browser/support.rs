@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result, ensure};
 use mimux_e2e::{
     app,
     browser::{self, Session},
@@ -13,6 +13,7 @@ use playwright_rs::{
     expect,
     protocol::{AriaRole, FilterOptions, GetByRoleOptions, Locator, Page},
 };
+use serde::Serialize;
 
 // playwright-rs 0.15 has no WebKit clipboard setter, and paste is a retained user journey.
 const WEBKIT_CLIPBOARD_READ_SCRIPT: &str = r"(text) => {
@@ -21,6 +22,49 @@ const WEBKIT_CLIPBOARD_READ_SCRIPT: &str = r"(text) => {
         value: { readText: () => Promise.resolve(text) },
     });
 }";
+
+// playwright-rs 0.15 exposes touch taps but no touch move sequence, and terminal swiping is a
+// retained user journey. Locator evaluation keeps the synthetic event scoped to the real host.
+const TOUCH_SWIPE_SCRIPT: &str = r"(target, gesture) => {
+    const makeTouch = (identifier, clientX, clientY) => {
+        try {
+            return new Touch({ identifier, target, clientX, clientY });
+        } catch {
+            return document.createTouch(
+                window, target, identifier, clientX, clientY, clientX, clientY);
+        }
+    };
+    const makeList = (touches) =>
+        typeof document.createTouchList === 'function'
+            ? document.createTouchList(...touches)
+            : touches;
+    const dispatch = (type, touches, changedTouches) => target.dispatchEvent(new TouchEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        touches: makeList(touches),
+        targetTouches: makeList(touches),
+        changedTouches: makeList(changedTouches),
+    }));
+    const start = makeTouch(1, gesture.start_x, gesture.y);
+    const end = makeTouch(1, gesture.end_x, gesture.y);
+    dispatch('touchstart', [start], [start]);
+    dispatch('touchmove', [end], [end]);
+    dispatch('touchend', [], [end]);
+    return true;
+}";
+
+#[derive(Clone, Copy)]
+pub enum HorizontalSwipeDirection {
+    Left,
+    Right,
+}
+
+#[derive(Serialize)]
+struct HorizontalSwipeCoordinates {
+    start_x: f64,
+    end_x: f64,
+    y: f64,
+}
 
 /// A running spec: its browser session and its evidence recorder.
 pub struct Spec {
@@ -134,7 +178,7 @@ pub async fn enter_terminal_selection(page: &Page) -> Result<()> {
     Ok(())
 }
 
-/// Opens the terminal command palette from its app-bar control.
+/// Opens the terminal command palette from its floating action.
 ///
 /// # Errors
 ///
@@ -146,6 +190,39 @@ pub async fn open_terminal_command_palette(page: &Page) -> Result<()> {
     expect(dialog(page)).to_be_visible().await?;
     expect(page.locator(mimux_e2e::handles::TERMINAL_COMMAND_PALETTE_QUERY))
         .to_be_focused()
+        .await?;
+    Ok(())
+}
+
+/// Swipes horizontally across the active terminal host.
+///
+/// # Errors
+///
+/// Returns an error when the active host has no usable layout box or the browser rejects the touch
+/// sequence.
+pub async fn swipe_terminal(page: &Page, direction: HorizontalSwipeDirection) -> Result<()> {
+    let terminal_host = page.locator(mimux_e2e::handles::TERM_HOST);
+    let layout = terminal_host
+        .bounding_box()
+        .await?
+        .context("active terminal host has no layout box")?;
+    ensure!(
+        layout.width > 0.0 && layout.height > 0.0,
+        "active terminal host has zero-sized layout"
+    );
+    let left_x = layout.x + layout.width * 0.2;
+    let right_x = layout.x + layout.width * 0.8;
+    let (start_x, end_x) = match direction {
+        HorizontalSwipeDirection::Left => (right_x, left_x),
+        HorizontalSwipeDirection::Right => (left_x, right_x),
+    };
+    let coordinates = HorizontalSwipeCoordinates {
+        start_x,
+        end_x,
+        y: layout.y + layout.height * 0.5,
+    };
+    let _: bool = terminal_host
+        .evaluate(TOUCH_SWIPE_SCRIPT, Some(coordinates))
         .await?;
     Ok(())
 }

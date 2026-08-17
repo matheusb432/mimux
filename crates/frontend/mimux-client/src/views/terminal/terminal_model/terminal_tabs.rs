@@ -8,6 +8,12 @@ pub(in crate::views::terminal) struct VisibleTerminalTab {
     pub(in crate::views::terminal) is_open: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::views::terminal) enum TerminalTabDirection {
+    Previous,
+    Next,
+}
+
 impl VisibleTerminalTab {
     pub fn open(name: SessionName) -> Self {
         Self {
@@ -24,7 +30,7 @@ impl VisibleTerminalTab {
     }
 }
 
-/// Builds visible tabs in profile order, followed by open ad-hoc tabs.
+/// Builds visible project tabs in profile order, followed by temporary tabs.
 pub(in crate::views::terminal) fn visible_tabs(
     profile_projects: Option<&[ProfileProject]>,
     projects: &[Project],
@@ -61,17 +67,16 @@ pub(in crate::views::terminal) fn visible_tabs(
 pub(in crate::views::terminal) fn step_session(
     tabs: &[SessionName],
     current: &SessionName,
-    forward: bool,
+    direction: TerminalTabDirection,
 ) -> Option<SessionName> {
     if tabs.len() < 2 {
         return None;
     }
     let current_index = tabs.iter().position(|tab| tab == current)?;
     let tabs_len = tabs.len();
-    let next_index = if forward {
-        (current_index + 1) % tabs_len
-    } else {
-        (current_index + tabs_len - 1) % tabs_len
+    let next_index = match direction {
+        TerminalTabDirection::Previous => (current_index + tabs_len - 1) % tabs_len,
+        TerminalTabDirection::Next => (current_index + 1) % tabs_len,
     };
     Some(tabs[next_index].clone())
 }
@@ -106,8 +111,6 @@ pub(in crate::views::terminal) fn project_matches_session(
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use mimux_models::{
         Project, ProjectAppearance, ProjectColor, ProjectId, ProjectMuxSessionName, ProjectName,
     };
@@ -141,14 +144,13 @@ mod tests {
     }
 
     fn tracked_project(id: &str, mux_session_name: &str) -> Project {
-        Project::try_new(
+        Project::new(
             ProjectId::try_new(id).unwrap(),
             ProjectName::try_new(id).unwrap(),
             ProjectMuxSessionName::try_new(mux_session_name).unwrap(),
-            PathBuf::from(format!("/projects/{id}")),
+            mimux_models::ProjectPath::try_new(format!("/projects/{id}")).unwrap(),
             ProjectColor::default(),
         )
-        .unwrap()
     }
 
     #[test]
@@ -167,11 +169,26 @@ mod tests {
     fn step_session_wraps_and_rejects_missing_or_solitary_sessions() {
         let t = v(&["a", "b", "c"]);
 
-        assert_eq!(step_session(&t, &name("a"), true), Some(name("b")));
-        assert_eq!(step_session(&t, &name("c"), true), Some(name("a")));
-        assert_eq!(step_session(&t, &name("a"), false), Some(name("c")));
-        assert_eq!(step_session(&v(&["a"]), &name("a"), true), None);
-        assert_eq!(step_session(&t, &name("z"), true), None);
+        assert_eq!(
+            step_session(&t, &name("a"), TerminalTabDirection::Next),
+            Some(name("b"))
+        );
+        assert_eq!(
+            step_session(&t, &name("c"), TerminalTabDirection::Next),
+            Some(name("a"))
+        );
+        assert_eq!(
+            step_session(&t, &name("a"), TerminalTabDirection::Previous),
+            Some(name("c"))
+        );
+        assert_eq!(
+            step_session(&v(&["a"]), &name("a"), TerminalTabDirection::Next),
+            None
+        );
+        assert_eq!(
+            step_session(&t, &name("z"), TerminalTabDirection::Next),
+            None
+        );
     }
 
     #[test]

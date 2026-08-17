@@ -43,6 +43,8 @@ pub mod test_ids {
     define_test_id!(APP_BAR_NAVIGATION, "app-bar-navigation");
     define_test_id!(APP_BAR_TITLE, "app-bar-title");
     define_test_id!(APPLICATION_TAB_BAR, "application-tab-bar");
+    define_test_id!(BOTTOM_SHELF, "bottom-shelf");
+    define_test_id!(BOTTOM_SHELF_DRAG_SURFACE, "bottom-shelf-drag-surface");
     define_test_id!(TERMINAL_TAB_BUTTON, "terminal-tab-button");
     define_test_id!(FILES_TAB_BUTTON, "files-tab-button");
     define_test_id!(SESSION_BUTTON, "session-button");
@@ -51,9 +53,15 @@ pub mod test_ids {
     define_test_id!(TERMINAL_SETTINGS_ROW, "terminal-settings-row");
     define_test_id!(FILES_ROW, "files-row");
     define_test_id!(FILES_BREADCRUMB, "files-breadcrumb");
+    define_test_id!(FILES_SEARCH_BUTTON, "files-search-button");
     define_test_id!(FILES_SEARCH_INPUT, "files-search-input");
     define_test_id!(FILES_TITLE, "files-title");
     define_test_id!(FILES_SEARCH_CLOSE, "files-search-close");
+    define_test_id!(FILES_UPLOAD_BUTTON, "files-upload-button");
+    define_test_id!(FILES_UPLOAD_INPUT, "files-upload-input");
+    define_test_id!(FILES_UPLOAD_FOLDER, "files-upload-folder");
+    define_test_id!(FILES_UPLOAD_CONFIRM, "files-upload-confirm");
+    define_test_id!(FILES_UPLOAD_ERROR, "files-upload-error");
     define_test_id!(FILES_SOURCE_PREVIEW, "files-source-preview");
     define_test_id!(FILES_HTML_FRAME, "files-html-frame");
     define_test_id!(FILES_RENDERED_MODE, "files-rendered-mode");
@@ -75,6 +83,7 @@ pub mod test_ids {
     define_test_id!(DIALOG_CONFIRMATION_CANCEL, "dialog-confirmation-cancel");
     define_test_id!(TERMINAL_TABS, "terminal-tabs");
     define_test_id!(TERMINAL_TAB_ITEM, "terminal-tab-item");
+    define_test_id!(TERMINAL_PICKER_NAVIGATION, "terminal-picker-navigation");
     define_test_id!(SCROLL_ROLLER_KNOB, "scroll-roller-knob");
     define_test_id!(PROFILE_ROW, "profile-row");
     define_test_id!(PROJECT_ICON_OPTION, "project-icon-option");

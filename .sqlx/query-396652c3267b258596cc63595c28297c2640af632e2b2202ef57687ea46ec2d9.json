@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "\n            INSERT INTO cmd_palette_menu (profile_id, display_name, icon_id)\n            VALUES (?1, ?2, ?3)\n            RETURNING cmd_palette_menu_id AS \"cmd_palette_menu_id!: i64\"\n            ",
+  "describe": {
+    "columns": [
+      {
+        "name": "cmd_palette_menu_id!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "cmd_palette_menu",
+            "name": "cmd_palette_menu_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "396652c3267b258596cc63595c28297c2640af632e2b2202ef57687ea46ec2d9"
+}

@@ -1,31 +1,31 @@
 //! Application composition, routing, providers, and global browser setup.
 
 mod application_layout;
-mod application_navigation;
+pub(crate) mod application_navigation;
 mod application_router;
 mod keyboard_viewport;
 
-pub(crate) use application_navigation::use_app_navigation;
 use leptos::prelude::*;
 use leptos_fetch::QueryClient;
+use leptos_i18n::t_string;
 use leptos_router::{
     components::Router,
     hooks::{use_location, use_query_map},
 };
-use mimux_i18n::MimuxI18nProvider;
+use mimux_i18n::{MimuxI18nProvider, use_i18n};
 use mimux_models::SessionName;
 
 use crate::{
-    entities::terminal_settings::provide_terminal_settings,
+    entities::terminal_settings::terminal_settings_storage::provide_terminal_settings,
     shared::{
-        http::HttpClient,
-        theme::provide_theme,
-        toast::{ToastLayer, provide_toasts},
-        ui::{StatusState, StatusStateVariant},
+        http::http_client::HttpClient,
+        theme::application_theme_context::provide_theme,
+        toast::toast_context::{ToastLayer, provide_toasts},
+        ui::status_state::{StatusState, StatusStateVariant},
     },
     views::{
-        files::provide_files_state,
-        terminal::{TerminalTarget, TerminalWorkspace, provide_terminal_state},
+        files::files_view_state::provide_files_state,
+        terminal::{terminal_state::provide_terminal_state, terminal_view::TerminalWorkspace},
     },
 };
 
@@ -45,14 +45,17 @@ pub(crate) fn App() -> impl IntoView {
 
 #[component]
 fn AppShell() -> impl IntoView {
+    let i18n = use_i18n();
     let http_client = match HttpClient::from_browser() {
         Ok(client) => client,
         Err(error) => {
+            web_sys::console::error_1(
+                &format!("Mimux HTTP client initialization failed: {error}").into(),
+            );
             return view! {
                 <div id="app">
                     <StatusState
-                        message="Mimux could not start"
-                        detail=Some(error.to_string())
+                        message=t_string!(i18n, application.startup_failed)
                         variant=StatusStateVariant::Error
                     />
                 </div>
@@ -82,10 +85,7 @@ fn AppShell() -> impl IntoView {
                 .get_str("term")
                 .and_then(|name| SessionName::try_new(name.to_owned()).ok())
         })?;
-        Some(TerminalTarget {
-            name,
-            cwd: location.state.get().to_js_value().as_string(),
-        })
+        Some(name)
     });
     view! {
         <div id="app">

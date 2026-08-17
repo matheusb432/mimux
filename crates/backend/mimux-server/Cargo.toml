@@ -1,9 +1,10 @@
 [package]
 name = "mimux-server"
-version = "0.1.0"
-edition = "2024"
+version.workspace = true
+edition.workspace = true
 description = "Loopback HTTP and terminal WebSocket server for Mimux."
-license = "MIT"
+license.workspace = true
+publish.workspace = true
 
 [features]
 benchmark-support = []
@@ -20,7 +21,7 @@ path = "src/lib.rs"
 mimux-application = { workspace = true }
 mimux-models = { workspace = true }
 mimux-infra = { workspace = true }
-axum = { workspace = true, features = ["ws"] }
+axum = { workspace = true, features = ["multipart", "ws"] }
 tokio = { workspace = true, features = [
     "rt-multi-thread",
     "macros",
@@ -46,7 +47,7 @@ utoipa-axum = { workspace = true }
 [dev-dependencies]
 tokio-tungstenite = "0.29"
 tempfile = { workspace = true }
-reqwest = { workspace = true }
+reqwest = { workspace = true, features = ["blocking"] }
 sqlx = { workspace = true }
 
 [lints]

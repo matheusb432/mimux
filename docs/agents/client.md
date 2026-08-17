@@ -15,7 +15,7 @@ Do not add a `features` or `widgets` layer until concrete ownership or reuse req
 
 ## Modules
 
-Modules with children use sibling facades: `foo.rs` declares and exposes selected items from `foo/`. Do not add `mod.rs`, import another slice's children, import between sibling slices, or depend upward. Routable components use the name `XView` and live in `x_view.rs` at the view-slice root. Facades contain only module declarations and selected imports or re-exports.
+Modules with children use sibling module roots: `foo.rs` declares modules from `foo/` with the narrowest useful visibility. In this application, prefer qualified paths to defining modules because forwarding hides ownership and burdens maintenance. Reserve re-export facades for deliberate cohesive APIs, especially downstream-facing library APIs. Do not add `mod.rs`, import between sibling slices, or depend upward. Routable components use the name `XView` and live in `x_view.rs` at the view-slice root.
 
 ## Browser boundary
 

@@ -6,23 +6,23 @@ lockfile = true
 locked = true
 
 [tools]
-rust = [
-  { version = "stable", profile = "minimal", components = [
-    "clippy",
-    "rustfmt",
-  ], targets = [
-    "wasm32-unknown-unknown",
-  ] },
-  { version = "nightly-2026-06-23", profile = "minimal", components = [
-    "rustfmt",
-  ] },
-]
+rust = { version = "stable", profile = "minimal", components = [
+  "clippy",
+  "rustfmt",
+  "llvm-tools",
+], targets = [
+  "wasm32-unknown-unknown",
+] }
 just = "1.56.0"
+ast-grep = "0.44.1"
 deno = "2.9.2"
-rumdl = "0.2.41"
 "cargo-binstall" = "1.21.1"
 "cargo:trunk" = { version = "0.21.14", depends = ["rust", "cargo-binstall"] }
 "cargo:leptosfmt" = { version = "0.1.33", depends = ["rust", "cargo-binstall"] }
+
+[tasks.bootstrap]
+description = "Fetch workspace dependencies"
+run = "just setup"
 
 [bootstrap.packages]
 "apt:build-essential" = "latest"

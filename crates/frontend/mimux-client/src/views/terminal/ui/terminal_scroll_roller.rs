@@ -13,8 +13,8 @@ use send_wrapper::SendWrapper;
 use wasm_bindgen::prelude::*;
 
 use super::super::{
-    TerminalSessionsContext, TerminalWheelGesture,
-    terminal_model::{roller_velocity, velocity_to_ticks},
+    terminal_model::terminal_pointer_input::{roller_velocity, velocity_to_ticks},
+    terminal_state::{TerminalSessionsContext, TerminalWheelGesture},
 };
 
 const TRACK_HALF_PX: f64 = 60.0;
@@ -85,7 +85,7 @@ pub fn ScrollRoller() -> impl IntoView {
 
     view! {
         <div
-            class="fixed right-[calc(0.5rem+var(--spacing-safe-area-right))] top-[40%] -translate-y-1/2 z-(--z-floating-control) grid h-33 w-11 place-items-center rounded-full border border-line bg-surface touch-none transition-opacity duration-150"
+            class="fixed right-safe-area-right-compact-gutter top-2/5 -translate-y-1/2 z-(--z-floating-control) grid h-33 w-11 place-items-center rounded-full border border-line bg-surface touch-none transition-opacity duration-150 motion-reduce:transition-none"
             class:opacity-90=move || drag_active.get()
             class:opacity-50=move || !drag_active.get()
         >

@@ -23,7 +23,7 @@ The native cases measure these production boundaries:
 | -- | -- | -- |
 | `terminal-bridge` | `pty-output/4k`, `pty-output/32x4k` | `mimux-server` PTY bytes becoming bounded peer frames |
 | `terminal-transport` | `reconnect-cycle`, `heartbeat-cycle` | `mimux-transport::ConnCore` connection lifecycle |
-| `terminal-wire` | `mode`, `cwd/256` | terminal control-frame serialization and decoding |
+| `terminal-wire` | `heartbeat`, `rejection/session-not-found` | terminal control-frame serialization and decoding |
 
 ## Browser measurement
 
@@ -41,7 +41,7 @@ The browser workload is a harness-free Cargo bench and can also be invoked direc
 MIMUX_BROWSER=chromium cargo bench -p mimux-e2e --bench terminal_xterm
 ```
 
-The browser cases use fresh xterm instances, deterministic ANSI payloads, bounded batches, and three independent runs. They report write-callback latency, animation-frame delay, total latency, throughput, active renderer, and repeatability statistics. The release bundle selects DOM when no WebGL addon is present and requires an active WebGL2 canvas when the addon is present, so a silent fallback cannot be recorded as a WebGL result. The browser engine is part of the runner identity. `MIMUX_BROWSER=webkit` measures the WebKit series separately.
+The browser cases use fresh xterm instances, deterministic ANSI payloads, bounded batches, and three independent runs. They require xterm's DOM row container and report write-callback latency, animation-frame delay, total latency, throughput, renderer, and repeatability statistics. The browser engine is part of the runner identity. `MIMUX_BROWSER=webkit` measures the WebKit series separately.
 
 ## Baselines
 

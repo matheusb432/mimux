@@ -78,9 +78,9 @@ pub fn ToggleOption(
             class:rounded-md=segmented
             class:px-2=segmented
             class=("py-1.5", segmented)
-            class=("text-[11px]", segmented)
+            class:text-caption=segmented
             class=("motion-safe:transition-transform", segmented)
-            class=("active:scale-[0.98]", segmented)
+            class=("motion-safe:active:scale-95", segmented)
             class:min-h-touch-target=chip
             class:shrink-0=chip
             class:rounded-full=chip

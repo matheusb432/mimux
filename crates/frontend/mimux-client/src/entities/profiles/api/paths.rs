@@ -16,7 +16,7 @@ pub(super) enum ProfileApiPath<'a> {
         profile_name: &'a ProfileName,
         project_id: &'a ProjectId,
     },
-    ProfileFileAccess {
+    ProfileFileFilter {
         profile_name: &'a ProfileName,
     },
     ProfileProjectAppearance {
@@ -47,8 +47,8 @@ impl Display for ProfileApiPath<'_> {
                     encode(project_id.as_ref()),
                 )
             }
-            Self::ProfileFileAccess { profile_name } => {
-                write!(f, "/profiles/{}/file-access", encode(profile_name.as_str()))
+            Self::ProfileFileFilter { profile_name } => {
+                write!(f, "/profiles/{}/file-filter", encode(profile_name.as_str()))
             }
             Self::ProfileProjectAppearance {
                 profile_name,
@@ -97,11 +97,11 @@ mod tests {
             "/profiles/work%20%2F%20focus/projects/ARC"
         );
         assert_eq!(
-            ProfileApiPath::ProfileFileAccess {
+            ProfileApiPath::ProfileFileFilter {
                 profile_name: &profile_name,
             }
             .to_string(),
-            "/profiles/work%20%2F%20focus/file-access"
+            "/profiles/work%20%2F%20focus/file-filter"
         );
         assert_eq!(
             ProfileApiPath::ProfileProjectAppearance {

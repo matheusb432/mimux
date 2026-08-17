@@ -1,8 +1,10 @@
 use std::{num::NonZeroUsize, ops::Range};
 
 use leptos::prelude::*;
+use leptos_i18n::t_string;
+use mimux_i18n::use_i18n;
 
-use super::{IconButton, LucideIcon};
+use super::{icon_button::IconButton, lucide_icon::LucideIcon};
 
 /// Provides reactive page state and navigation for a bounded collection.
 #[derive(Clone, Copy)]
@@ -114,6 +116,7 @@ pub fn PaginatedGrid(
     #[prop(into)] aria_label: String,
     #[prop(default = false)] reserve_pagination_space: bool,
 ) -> impl IntoView {
+    let i18n = use_i18n();
     view! {
         <div
             class="relative mt-2 grid grid-cols-6 gap-1.5 sm:grid-cols-8"
@@ -134,27 +137,27 @@ pub fn PaginatedGrid(
         >
             <nav
                 role="navigation"
-                aria-label="Pagination"
+                aria-label=t_string!(i18n, pagination.label)
                 data-page=move || pagination_data.page().to_string()
                 data-total-pages=move || pagination_data.page_count().to_string()
                 class="mt-3 flex items-center justify-center gap-2"
             >
                 <IconButton
-                    aria_label="First page"
+                    aria_label=t_string!(i18n, pagination.first_page)
                     disabled=Signal::derive(move || !pagination_data.has_previous())
                     on_click=Callback::new(move |()| pagination_data.first())
                 >
                     <LucideIcon icon=icondata::LuChevronsLeft size=18 />
                 </IconButton>
                 <IconButton
-                    aria_label="Previous page"
+                    aria_label=t_string!(i18n, pagination.previous_page)
                     disabled=Signal::derive(move || !pagination_data.has_previous())
                     on_click=Callback::new(move |()| pagination_data.previous())
                 >
                     <LucideIcon icon=icondata::LuChevronLeft size=18 />
                 </IconButton>
                 <span
-                    class="min-w-16 text-center text-[11px] font-semibold text-dim"
+                    class="min-w-16 text-center text-caption font-semibold text-dim"
                     aria-live="polite"
                 >
                     {move || {
@@ -162,14 +165,14 @@ pub fn PaginatedGrid(
                     }}
                 </span>
                 <IconButton
-                    aria_label="Next page"
+                    aria_label=t_string!(i18n, pagination.next_page)
                     disabled=Signal::derive(move || !pagination_data.has_next())
                     on_click=Callback::new(move |()| pagination_data.next())
                 >
                     <LucideIcon icon=icondata::LuChevronRight size=18 />
                 </IconButton>
                 <IconButton
-                    aria_label="Last page"
+                    aria_label=t_string!(i18n, pagination.last_page)
                     disabled=Signal::derive(move || !pagination_data.has_next())
                     on_click=Callback::new(move |()| pagination_data.last())
                 >

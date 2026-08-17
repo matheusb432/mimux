@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "\n        DELETE FROM cmd_palette_action\n        WHERE cmd_palette_action_id = ?1\n        RETURNING cmd_palette_action_id AS \"cmd_palette_action_id!: i64\"\n        ",
+  "describe": {
+    "columns": [
+      {
+        "name": "cmd_palette_action_id!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "cmd_palette_action",
+            "name": "cmd_palette_action_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "3ee403fb3acd7b721aaaabd5c21fe316560eb1d96f7f30bd5888a8847b3c7ea7"
+}

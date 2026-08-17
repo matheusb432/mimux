@@ -1,9 +1,10 @@
 [package]
 name = "mimux-application"
-version = "0.1.0"
-edition = "2024"
+version.workspace = true
+edition.workspace = true
 description = "Application layer for Mimux: one cqrsy operation per feature-slice file, plus the ports those operations call. No concrete adapters, no framework types."
-license = "MIT"
+license.workspace = true
+publish.workspace = true
 
 [dependencies]
 anyhow = { workspace = true }

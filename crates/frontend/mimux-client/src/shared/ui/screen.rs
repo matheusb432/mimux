@@ -4,7 +4,7 @@ use leptos::prelude::*;
 #[component]
 pub fn Screen(children: Children) -> impl IntoView {
     view! {
-        <div class="flex h-dvh [min-height:-webkit-fill-available] flex-col overflow-hidden pb-[calc(var(--spacing-tab-bar)+var(--spacing-safe-area-bottom))]">
+        <div class="flex h-dvh [min-height:-webkit-fill-available] flex-col overflow-hidden pb-screen-bottom">
             {children()}
         </div>
     }
@@ -13,9 +13,5 @@ pub fn Screen(children: Children) -> impl IntoView {
 /// Renders a viewport-sized terminal screen that follows the software keyboard boundary.
 #[component]
 pub fn TerminalScreen(children: Children) -> impl IntoView {
-    view! {
-        <div class="flex h-[var(--visual-viewport-height)] flex-col overflow-hidden pb-visible-safe-area-bottom">
-            {children()}
-        </div>
-    }
+    view! { <div class="flex h-visual-viewport flex-col overflow-hidden">{children()}</div> }
 }

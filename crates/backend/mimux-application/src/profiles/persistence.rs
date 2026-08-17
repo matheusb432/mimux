@@ -1,7 +1,7 @@
 use anyhow::Context;
 use mimux_models::{
-    Profile, ProfileName, Profiles, Project, ProjectAppearance, ProjectColor, ProjectIcon,
-    ProjectId,
+    Profile, ProfileFileFilter, ProfileName, Profiles, Project, ProjectAppearance, ProjectColor,
+    ProjectIcon, ProjectId,
 };
 
 pub(super) async fn load_profiles(
@@ -30,7 +30,7 @@ pub(super) async fn load_profiles(
         SELECT
             profile.profile_id AS "profile_id!",
             profile.name AS "profile_name!",
-            profile.all_files_enabled AS "all_files_enabled: bool",
+            profile.file_filter AS "file_filter!",
             profile_project.project_id AS "project_id?",
             profile_project.appearance_icon AS "appearance_icon?",
             profile_project.appearance_color AS "appearance_color?"
@@ -44,7 +44,11 @@ pub(super) async fn load_profiles(
     .await
     .context("reading ordered profiles")?;
 
-    let mut profiles = Vec::<(ProfileName, Vec<(ProjectId, ProjectAppearance)>, bool)>::new();
+    let mut profiles = Vec::<(
+        ProfileName,
+        Vec<(ProjectId, ProjectAppearance)>,
+        ProfileFileFilter,
+    )>::new();
     let mut profile_id = None;
     for row in rows {
         let project = match (row.project_id, row.appearance_icon, row.appearance_color) {
@@ -79,7 +83,11 @@ pub(super) async fn load_profiles(
             profile_id = Some(row.profile_id);
             let profile_name =
                 ProfileName::try_new(row.profile_name).context("validating stored profile name")?;
-            profiles.push((profile_name, Vec::new(), row.all_files_enabled));
+            let file_filter = row
+                .file_filter
+                .parse()
+                .context("validating stored profile file filter")?;
+            profiles.push((profile_name, Vec::new(), file_filter));
         }
         if let Some(project) = project {
             profiles
@@ -92,8 +100,8 @@ pub(super) async fn load_profiles(
 
     let profiles = profiles
         .into_iter()
-        .map(|(profile_name, project_ids, all_files_enabled)| {
-            Profile::try_new_with_appearances(profile_name, project_ids, all_files_enabled)
+        .map(|(profile_name, project_ids, file_filter)| {
+            Profile::try_new_with_appearances(profile_name, project_ids, file_filter)
         })
         .collect::<Result<Vec<_>, _>>()
         .context("validating stored profiles")?;

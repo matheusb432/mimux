@@ -1,26 +1,26 @@
 [package]
 name = "mimux-infra"
-version = "0.1.0"
-edition = "2024"
+version.workspace = true
+edition.workspace = true
 description = "Infrastructure layer for Mimux: the application database and concrete adapters for terminal multiplexers, loom, PTYs, and the local filesystem."
-license = "MIT"
+license.workspace = true
+publish.workspace = true
 
 [dependencies]
 anyhow = { workspace = true }
+loom-client = { workspace = true }
 mimux-application = { workspace = true }
 dirs = "6.0.0"
 mimux-models = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }
 thiserror = { workspace = true }
 portable-pty = "0.9"
 libc = "0.2.186"
 rustix = { workspace = true }
 sqlx = { workspace = true }
-tokio = { workspace = true, features = ["io-util", "macros", "process", "time"] }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["time"] }
 
 [dev-dependencies]
-tempfile = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt"] }
 
 [lints]

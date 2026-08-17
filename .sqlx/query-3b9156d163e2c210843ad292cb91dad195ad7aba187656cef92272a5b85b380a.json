@@ -1,0 +1,98 @@
+{
+  "db_name": "SQLite",
+  "query": "\n        SELECT\n            cmd_palette_action_id AS \"cmd_palette_action_id!\",\n            cmd_palette_action_kind AS \"cmd_palette_action_kind!\",\n            display_name AS \"display_name!\",\n            icon_id AS \"icon_id!\",\n            keypress_key,\n            keypress_modifier,\n            terminal_text\n        FROM cmd_palette_action\n        ORDER BY display_name COLLATE NOCASE, cmd_palette_action_id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "name": "cmd_palette_action_id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "cmd_palette_action",
+            "name": "cmd_palette_action_id"
+          }
+        }
+      },
+      {
+        "name": "cmd_palette_action_kind!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cmd_palette_action",
+            "name": "cmd_palette_action_kind"
+          }
+        }
+      },
+      {
+        "name": "display_name!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cmd_palette_action",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "name": "icon_id!",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cmd_palette_action",
+            "name": "icon_id"
+          }
+        }
+      },
+      {
+        "name": "keypress_key",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cmd_palette_action",
+            "name": "keypress_key"
+          }
+        }
+      },
+      {
+        "name": "keypress_modifier",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cmd_palette_action",
+            "name": "keypress_modifier"
+          }
+        }
+      },
+      {
+        "name": "terminal_text",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cmd_palette_action",
+            "name": "terminal_text"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "3b9156d163e2c210843ad292cb91dad195ad7aba187656cef92272a5b85b380a"
+}

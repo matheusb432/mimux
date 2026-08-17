@@ -1,4 +1,4 @@
-const CACHE_VERSION = '2026-08-10-xterm-6';
+const CACHE_VERSION = '2026-08-11-dom-renderer';
 const SHELL_CACHE = `mimux-shell-${CACHE_VERSION}`;
 const STATIC_SHELL = [
   '/',
@@ -9,10 +9,12 @@ const STATIC_SHELL = [
   '/xterm/xterm.css',
   '/xterm/xterm.js',
   '/xterm/addon-fit.js',
-  '/xterm/addon-webgl.js',
   '/icons/apple-touch-icon.png',
   '/icons/icon-192.png',
   '/icons/icon-512.png',
+  '/fonts/maple-mono-regular.woff2',
+  '/fonts/maple-mono-medium.woff2',
+  '/fonts/maple-mono-bold.woff2',
 ];
 
 async function shellAssetsFromIndex() {
@@ -39,15 +41,21 @@ self.addEventListener('install', (event) => {
   );
 });
 
-self.addEventListener('activate', (event) => {
-  event.waitUntil(
-    caches
-      .keys()
-      .then((keys) =>
-        Promise.all(keys.filter((key) => key !== SHELL_CACHE).map((key) => caches.delete(key))),
-      )
-      .then(() => self.clients.claim()),
+async function activateShell() {
+  const keys = await caches.keys();
+  const staleShellCaches = keys.filter(
+    (key) => key.startsWith('mimux-shell-') && key !== SHELL_CACHE,
   );
+  await Promise.all(keys.filter((key) => key !== SHELL_CACHE).map((key) => caches.delete(key)));
+  await self.clients.claim();
+
+  if (staleShellCaches.length === 0) return;
+  const windowClients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+  await Promise.all(windowClients.map((client) => client.navigate(client.url)));
+}
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(activateShell());
 });
 
 // Cache only static file extensions. Other GET requests stay network-first, so new API routes cannot become stale.

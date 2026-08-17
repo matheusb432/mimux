@@ -3,13 +3,17 @@ use std::{cell::Cell, rc::Rc};
 use futures_util::future::{Either, select};
 use gloo_timers::future::TimeoutFuture;
 use leptos::{prelude::*, task::spawn_local};
+use leptos_i18n::td_string;
+use mimux_i18n::Locale;
 use send_wrapper::SendWrapper;
 
 use super::super::{
-    TerminalSessionsContext,
-    terminal_runtime::{ClipboardReadError, ClipboardReadRequest, request_clipboard_read},
+    terminal_runtime::terminal_clipboard::{
+        ClipboardReadError, ClipboardReadRequest, request_clipboard_read,
+    },
+    terminal_state::TerminalSessionsContext,
 };
-use crate::shared::toast::ToastContext;
+use crate::shared::toast::toast_context::ToastContext;
 
 const CLIPBOARD_READ_TIMEOUT_MS: u32 = 5_000;
 
@@ -19,6 +23,7 @@ struct TerminalPasteInteractionState {
     alive: Cell<bool>,
     terminal_sessions_ctx: TerminalSessionsContext,
     toasts: ToastContext,
+    locale: Locale,
 }
 
 impl TerminalPasteInteractionState {
@@ -54,6 +59,7 @@ impl TerminalPasteInteraction {
     pub(super) fn new(
         terminal_sessions_ctx: TerminalSessionsContext,
         toasts: ToastContext,
+        locale: Locale,
     ) -> Self {
         let interaction = Self {
             state: SendWrapper::new(Rc::new(TerminalPasteInteractionState {
@@ -62,6 +68,7 @@ impl TerminalPasteInteraction {
                 alive: Cell::new(true),
                 terminal_sessions_ctx,
                 toasts,
+                locale,
             })),
         };
         on_cleanup({
@@ -88,7 +95,10 @@ impl TerminalPasteInteraction {
             .terminal_sessions_ctx
             .has_active_capabilities_untracked()
         {
-            self.state.toasts.warning("Terminal is not ready for paste");
+            self.state.toasts.warning(td_string!(
+                self.state.locale,
+                terminal_clipboard.not_ready_for_paste
+            ));
             return true;
         }
 
@@ -127,7 +137,10 @@ impl TerminalPasteInteraction {
             return;
         }
         match result {
-            Ok(text) if text.is_empty() => self.state.toasts.warning("Clipboard is empty"),
+            Ok(text) if text.is_empty() => self
+                .state
+                .toasts
+                .warning(td_string!(self.state.locale, terminal_clipboard.empty)),
             Ok(text) => {
                 let pasted = self
                     .state
@@ -136,7 +149,10 @@ impl TerminalPasteInteraction {
                         (capabilities.paste)(&text);
                     });
                 if !pasted {
-                    self.state.toasts.warning("Terminal is not ready for paste");
+                    self.state.toasts.warning(td_string!(
+                        self.state.locale,
+                        terminal_clipboard.not_ready_for_paste
+                    ));
                 }
             }
             Err(error) => self.report_clipboard_error(error),
@@ -148,18 +164,24 @@ impl TerminalPasteInteraction {
         if !self.state.clear_current_read(generation) {
             return;
         }
-        self.state.toasts.warning("Clipboard read timed out");
+        self.state.toasts.warning(td_string!(
+            self.state.locale,
+            terminal_clipboard.read_timed_out
+        ));
         self.state.terminal_sessions_ctx.restore_keyboard_focus();
     }
 
     fn report_clipboard_error(&self, error: ClipboardReadError) {
         match error {
-            ClipboardReadError::Unsupported => self
-                .state
-                .toasts
-                .warning("Clipboard paste is unavailable in this browser"),
+            ClipboardReadError::Unsupported => self.state.toasts.warning(td_string!(
+                self.state.locale,
+                terminal_clipboard.paste_unavailable
+            )),
             ClipboardReadError::Rejected => {
-                self.state.toasts.warning("Clipboard access was denied");
+                self.state.toasts.warning(td_string!(
+                    self.state.locale,
+                    terminal_clipboard.access_denied
+                ));
             }
         }
     }

@@ -4,7 +4,7 @@ use biji_ui::components::drawer;
 use leptos::{context::Provider, html, prelude::*};
 use mimux_ui_contracts::test_ids;
 
-use super::super::{Button, ButtonVariant};
+use super::super::button::{Button, ButtonVariant};
 
 pub(super) const DIALOG_HIDE_DELAY: Duration = Duration::from_millis(150);
 pub(super) const DIALOG_SCRIM_CLASS: &str = "fixed inset-0 z-(--z-dialog-scrim) bg-scrim transition-opacity duration-150 motion-reduce:transition-none";
@@ -30,8 +30,6 @@ pub enum DialogTriggerPresentation {
     IconTile,
     /// Renders a full-width dashed action.
     FullWidthDashed,
-    /// Renders an app-bar icon action.
-    HeaderIcon,
 }
 
 /// Owns open state for a dialog and exposes its close operation to descendants.
@@ -65,6 +63,12 @@ impl DialogControl {
     /// Closes the dialog and lets the focus-return effect restore the trigger.
     pub fn close(self) {
         self.open.set(false);
+    }
+
+    /// Opens the dialog and records the trigger used for focus restoration.
+    pub fn open_from_trigger(self, trigger_test_id: String) {
+        self.set_trigger_test_id(trigger_test_id);
+        self.open.set(true);
     }
 }
 
@@ -108,12 +112,14 @@ pub(super) fn DialogFocusReturn(
 }
 
 /// Provides dialog state, trigger focus management, and caller-owned trigger content.
+/// A caller may supply `open` when an application event opens the dialog without a trigger.
 #[component]
 pub fn DialogRoot(
     children: ChildrenFn,
     #[prop(optional)] presentation: DialogRootPresentation,
+    #[prop(optional)] open: Option<RwSignal<bool>>,
 ) -> impl IntoView {
-    let open = RwSignal::new(false);
+    let open = open.unwrap_or_else(|| RwSignal::new(false));
     let boundary = NodeRef::<html::Div>::new();
     let dialog = DialogControl::new(open);
     let trigger_test_id = dialog.trigger_test_id();
@@ -153,7 +159,6 @@ pub fn DialogTrigger(
     let compact_dashed = presentation == DialogTriggerPresentation::CompactDashed;
     let icon_tile = presentation == DialogTriggerPresentation::IconTile;
     let full_width_dashed = presentation == DialogTriggerPresentation::FullWidthDashed;
-    let header_icon = presentation == DialogTriggerPresentation::HeaderIcon;
     let test_id = test_id.unwrap_or_else(|| test_ids::DIALOG_TRIGGER.value().to_owned());
     let dialog = use_dialog_control();
     dialog.set_trigger_test_id(test_id.clone());
@@ -163,7 +168,6 @@ pub fn DialogTrigger(
             compact_dashed
             icon_tile
             full_width_dashed
-            header_icon
             aria_label
             test_id
             {..}
@@ -173,15 +177,15 @@ pub fn DialogTrigger(
             class:text-center=compact_dashed || full_width_dashed
             class:font-semibold=compact_dashed || full_width_dashed
             class=("hover:border-accent", compact_dashed || full_width_dashed)
-            class:grid=icon_tile || header_icon
-            class:place-items-center=icon_tile || header_icon
-            class=("hover:bg-surface2", icon_tile || header_icon)
-            class:bg-surface=icon_tile || full_width_dashed || header_icon
-            class=("focus:outline-none", icon_tile || full_width_dashed || header_icon)
-            class=("focus-visible:ring-2", icon_tile || full_width_dashed || header_icon)
-            class=("focus-visible:ring-accent", icon_tile || full_width_dashed || header_icon)
-            class=("rounded-xl", full_width_dashed || header_icon)
-            class=("text-accent", compact_dashed || header_icon)
+            class:grid=icon_tile
+            class:place-items-center=icon_tile
+            class=("hover:bg-surface2", icon_tile)
+            class:bg-surface=icon_tile || full_width_dashed
+            class=("focus:outline-none", icon_tile || full_width_dashed)
+            class=("focus-visible:ring-2", icon_tile || full_width_dashed)
+            class=("focus-visible:ring-accent", icon_tile || full_width_dashed)
+            class:rounded-xl=full_width_dashed
+            class:text-accent=compact_dashed
         >
             {children()}
         </DialogTriggerButton>
@@ -194,7 +198,6 @@ fn DialogTriggerButton(
     compact_dashed: bool,
     icon_tile: bool,
     full_width_dashed: bool,
-    header_icon: bool,
     aria_label: Option<String>,
     test_id: String,
 ) -> impl IntoView {
@@ -218,11 +221,6 @@ fn DialogTriggerButton(
             class:text-sm=full_width_dashed
             class:text-dim=full_width_dashed
             class=("hover:text-text", full_width_dashed)
-            class:ml-auto=header_icon
-            class:h-11=header_icon
-            class:w-11=header_icon
-            class:flex-none=header_icon
-            class=("active:scale-95", header_icon)
         >
             {children()}
         </drawer::Trigger>

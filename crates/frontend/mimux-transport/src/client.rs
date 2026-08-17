@@ -1,15 +1,10 @@
-//! `ConnCore`: the client connection lifecycle as a pure state machine. One core
-//! drives the terminal socket: states, heartbeat liveness, and backoff+jitter
-//! reconnect. No browser bindings or timers here — the driver supplies the
-//! clock and executes effects.
-
 use std::collections::VecDeque;
 
 use mimux_wire::terminal::{HEARTBEAT_PERIOD_MS, LIVENESS_TIMEOUT_MS};
 
 use crate::{
     Millis,
-    limits::{BACKOFF_BASE_MS, BACKOFF_MAX_MS, RECONNECT_ATTEMPTS_MAX},
+    limits::{BACKOFF_BASE_MS, BACKOFF_MAX_MS, ReconnectAttempt, SOCKET_OPEN_TIMEOUT_MS},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,7 +13,7 @@ pub enum ConnState {
     Connecting,
     Connected,
     Degraded,
-    Reconnecting { attempt: u32, attempts_max: u32 },
+    Reconnecting { attempt: ReconnectAttempt },
     Failed,
 }
 
@@ -35,11 +30,19 @@ pub enum ConnInput {
     Timeout(Millis),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnectionDeadline {
+    At(Millis),
+    Inactive,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConnEffect {
     OpenSocket,
+    CloseSocket,
     SendHeartbeat,
-    Timeout(Millis),
+    ReconcileRendererAfterResume,
+    Deadline(ConnectionDeadline),
     StateChanged(ConnState),
 }
 
@@ -47,9 +50,9 @@ pub struct ConnCore {
     state: ConnState,
     last_seen: Millis,
     last_heartbeat: Millis,
-    attempt: u32,
     jitter_seed: u64,
     reconnect_at: Option<Millis>,
+    socket_open_deadline: Option<Millis>,
     automatic_reconnect: bool,
     pending: VecDeque<ConnEffect>,
 }
@@ -61,9 +64,9 @@ impl ConnCore {
             state: ConnState::New,
             last_seen: now,
             last_heartbeat: now,
-            attempt: 0,
             jitter_seed,
             reconnect_at: None,
+            socket_open_deadline: None,
             automatic_reconnect: true,
             pending: VecDeque::new(),
         }
@@ -74,8 +77,6 @@ impl ConnCore {
         self.state
     }
 
-    /// Proportional jitter: base backoff plus up to 25% of it, derived from the
-    /// seed (the driver supplies entropy; the core stays deterministic/testable).
     #[must_use]
     pub fn backoff_ms(attempt: u32, jitter_seed: u64) -> u64 {
         let base = (BACKOFF_BASE_MS << attempt.min(4)).min(BACKOFF_MAX_MS);
@@ -87,9 +88,11 @@ impl ConnCore {
             ConnInput::Connect(now) => {
                 self.transition(ConnState::Connecting);
                 self.last_seen = now;
-                self.pending.push_back(ConnEffect::OpenSocket);
+                self.request_socket_open(now);
             }
             ConnInput::VisibilityResumed(now) => {
+                self.pending
+                    .push_back(ConnEffect::ReconcileRendererAfterResume);
                 if !self.automatic_reconnect
                     || !matches!(self.state, ConnState::Connected | ConnState::Degraded)
                 {
@@ -97,28 +100,25 @@ impl ConnCore {
                 }
                 self.transition(ConnState::Connecting);
                 self.last_seen = now;
-                self.pending.push_back(ConnEffect::OpenSocket);
+                self.request_socket_open(now);
             }
             ConnInput::Retry(now) => {
-                self.attempt = 0;
                 self.reconnect_at = None;
                 self.automatic_reconnect = true;
                 self.transition(ConnState::Connecting);
                 self.last_seen = now;
-                self.pending.push_back(ConnEffect::OpenSocket);
+                self.request_socket_open(now);
             }
             ConnInput::SocketOpen(now) => {
-                self.attempt = 0;
                 self.last_seen = now;
                 self.last_heartbeat = now;
-                // A socket opened before a previously-scheduled reconnect deadline
-                // must clear it — otherwise `next_deadline` still wakes at the
-                // stale `reconnect_at` and `on_tick` fires a spurious `Connect`,
-                // tearing down this healthy socket.
+                // Clear an earlier reconnect before it can replace this healthy socket.
                 self.reconnect_at = None;
+                self.socket_open_deadline = None;
                 self.transition(ConnState::Connected);
             }
             ConnInput::SocketClosed(now) => {
+                self.socket_open_deadline = None;
                 self.schedule_reconnect(now);
             }
             ConnInput::FrameReceived(now) => {
@@ -132,8 +132,7 @@ impl ConnCore {
             }
             ConnInput::Rejected => {
                 self.automatic_reconnect = false;
-                self.reconnect_at = None;
-                self.transition(ConnState::Failed);
+                self.fail_connection();
             }
             ConnInput::Timeout(now) => self.on_tick(now),
         }
@@ -143,7 +142,7 @@ impl ConnCore {
         if let Some(e) = self.pending.pop_front() {
             return e;
         }
-        ConnEffect::Timeout(self.next_deadline())
+        ConnEffect::Deadline(self.next_deadline())
     }
 
     fn on_tick(&mut self, now: Millis) {
@@ -151,7 +150,15 @@ impl ConnCore {
             && now >= at
         {
             self.reconnect_at = None;
-            self.pending.push_back(ConnEffect::OpenSocket);
+            self.request_socket_open(now);
+            return;
+        }
+        if let Some(deadline) = self.socket_open_deadline
+            && now >= deadline
+        {
+            self.socket_open_deadline = None;
+            self.pending.push_back(ConnEffect::CloseSocket);
+            self.schedule_reconnect(now);
             return;
         }
         if self.state == ConnState::Connected || self.state == ConnState::Degraded {
@@ -171,21 +178,38 @@ impl ConnCore {
     }
 
     fn schedule_reconnect(&mut self, now: Millis) {
-        if !self.automatic_reconnect || self.attempt >= RECONNECT_ATTEMPTS_MAX {
-            self.reconnect_at = None;
-            self.transition(ConnState::Failed);
+        if !self.automatic_reconnect {
+            self.fail_connection();
             return;
         }
+        let attempt = match self.state {
+            ConnState::Reconnecting { attempt } => {
+                let Some(attempt) = attempt.next() else {
+                    self.fail_connection();
+                    return;
+                };
+                attempt
+            }
+            _ => ReconnectAttempt::First,
+        };
         let delay = Self::backoff_ms(
-            self.attempt,
-            self.jitter_seed.wrapping_add(u64::from(self.attempt)),
+            attempt.backoff_index(),
+            self.jitter_seed
+                .wrapping_add(u64::from(attempt.backoff_index())),
         );
-        self.attempt = self.attempt.saturating_add(1);
-        self.reconnect_at = Some(now + delay);
-        self.transition(ConnState::Reconnecting {
-            attempt: self.attempt,
-            attempts_max: RECONNECT_ATTEMPTS_MAX,
-        });
+        self.reconnect_at = Some(now.saturating_add(delay));
+        self.transition(ConnState::Reconnecting { attempt });
+    }
+
+    fn request_socket_open(&mut self, now: Millis) {
+        self.socket_open_deadline = Some(now.saturating_add(SOCKET_OPEN_TIMEOUT_MS));
+        self.pending.push_back(ConnEffect::OpenSocket);
+    }
+
+    fn fail_connection(&mut self) {
+        self.reconnect_at = None;
+        self.socket_open_deadline = None;
+        self.transition(ConnState::Failed);
     }
 
     fn transition(&mut self, s: ConnState) {
@@ -195,20 +219,23 @@ impl ConnCore {
         }
     }
 
-    fn next_deadline(&self) -> Millis {
-        // Heartbeat/liveness wakes only matter while connected — gated exactly
-        // like `on_tick`, which never touches those clocks otherwise. While
-        // reconnecting (New/Connecting/Failed) the only pending wake is the
-        // scheduled reconnect; `Millis::MAX` means "no timer, wait for an event".
-        let mut d = Millis::MAX;
-        if matches!(self.state, ConnState::Connected | ConnState::Degraded) {
-            d = (self.last_heartbeat + HEARTBEAT_PERIOD_MS)
-                .min(self.last_seen + LIVENESS_TIMEOUT_MS);
-        }
-        if let Some(at) = self.reconnect_at {
-            d = d.min(at);
-        }
-        d
+    fn next_deadline(&self) -> ConnectionDeadline {
+        let connection_health_deadline =
+            matches!(self.state, ConnState::Connected | ConnState::Degraded).then(|| {
+                self.last_heartbeat
+                    .saturating_add(HEARTBEAT_PERIOD_MS)
+                    .min(self.last_seen.saturating_add(LIVENESS_TIMEOUT_MS))
+            });
+
+        [
+            connection_health_deadline,
+            self.reconnect_at,
+            self.socket_open_deadline,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+        .map_or(ConnectionDeadline::Inactive, ConnectionDeadline::At)
     }
 }
 
@@ -220,7 +247,7 @@ mod tests {
         let mut out = Vec::new();
         loop {
             match c.poll_effect() {
-                ConnEffect::Timeout(_) => return out,
+                ConnEffect::Deadline(_) => return out,
                 e => out.push(e),
             }
         }
@@ -266,8 +293,7 @@ mod tests {
         c.handle_input(ConnInput::Timeout(fail_at));
         let fx = drain(&mut c);
         let reconnecting = ConnState::Reconnecting {
-            attempt: 1,
-            attempts_max: RECONNECT_ATTEMPTS_MAX,
+            attempt: ReconnectAttempt::First,
         };
         assert_eq!(c.state(), reconnecting);
         assert!(
@@ -275,7 +301,6 @@ mod tests {
                 .any(|effect| effect == &ConnEffect::StateChanged(reconnecting))
         );
 
-        // The scheduled reconnect (attempt 0, jitter_seed 1) actually fires.
         let delay = ConnCore::backoff_ms(0, 1);
         c.handle_input(ConnInput::Timeout(fail_at + delay));
         let fx = drain(&mut c);
@@ -285,7 +310,6 @@ mod tests {
 
     #[test]
     fn backoff_grows_and_jitter_is_proportional() {
-        // attempt 0 -> ~500ms, attempt 4+ -> ~8000ms, jitter within the delay.
         let d0 = ConnCore::backoff_ms(0, 1);
         let d4 = ConnCore::backoff_ms(4, 1);
         assert!((BACKOFF_BASE_MS..BACKOFF_BASE_MS + BACKOFF_BASE_MS / 4 + 1).contains(&d0));
@@ -306,12 +330,6 @@ mod tests {
         assert_ne!(c.state(), ConnState::Failed);
     }
 
-    /// `SocketClosed` schedules a reconnect deadline; if `SocketOpen` fires
-    /// before that deadline (e.g. a quick iOS background/foreground toggle
-    /// resumes visibility and reopens the socket), the stale deadline must not
-    /// survive into `Connected` — otherwise `on_tick` wakes at the old
-    /// deadline and fires a spurious `Connect`, tearing down the healthy
-    /// socket once.
     #[test]
     fn socket_open_before_scheduled_reconnect_clears_it() {
         let mut c = ConnCore::new(0, 1);
@@ -324,19 +342,18 @@ mod tests {
         let _ = drain(&mut c);
         assert!(matches!(
             c.state(),
-            ConnState::Reconnecting { attempt: 1, .. }
+            ConnState::Reconnecting {
+                attempt: ReconnectAttempt::First
+            }
         ));
 
         let delay = ConnCore::backoff_ms(0, 1);
         let old_reconnect_at = 100 + delay;
 
-        // Socket reopens before the scheduled reconnect deadline.
         c.handle_input(ConnInput::SocketOpen(150));
         let _ = drain(&mut c);
         assert_eq!(c.state(), ConnState::Connected);
 
-        // Advancing the clock past the old (now-cleared) deadline must not
-        // emit a second `OpenSocket` or leave `Connected`.
         c.handle_input(ConnInput::Timeout(old_reconnect_at + 1));
         let fx = drain(&mut c);
         assert!(
@@ -356,8 +373,7 @@ mod tests {
         c.handle_input(ConnInput::SocketClosed(100));
         let fx = drain(&mut c);
         let reconnecting = ConnState::Reconnecting {
-            attempt: 1,
-            attempts_max: RECONNECT_ATTEMPTS_MAX,
+            attempt: ReconnectAttempt::First,
         };
         assert_eq!(c.state(), reconnecting);
         assert!(

@@ -2,27 +2,29 @@
 //!
 //! Evidence is human-inspectable proof of what a run did, never the assertion
 //! mechanism. Each spec leaves a final screenshot under
-//! `.artifacts/e2e/<outcome>/<engine>/<spec>.png`. Failures always keep
-//! screenshots; passes keep them only when `MIMUX_E2E_EVIDENCE` is set, so the
-//! fast local loop writes nothing.
+//! the injected test-execution evidence directory. Standalone runs fall back
+//! to `.artifacts/e2e/<outcome>/<engine>/<spec>.png`. Failures always keep
+//! screenshots; passes keep them only when evidence is requested, so the fast
+//! local loop writes nothing on success.
 //!
 //! The engine directory is what keeps the second engine of a two-engine run
 //! from overwriting the first engine's files.
 
-use std::path::PathBuf;
+use std::{ffi::OsString, path::PathBuf};
 
 use anyhow::{Context as _, Result};
 use playwright_rs::protocol::{Animations, Caret, Page, ScreenshotOptions};
 
 use crate::browser::{Engine, Session};
 
-/// Gitignored root for browser evidence.
-const ARTIFACT_ROOT: &str = ".artifacts/e2e";
+const EVIDENCES_OUTPUT_PATH_ENV: &str = "TEST_EVIDENCES_OUTPUT_PATH";
+const EVIDENCE_OUTPUT_PATH_ENV: &str = "MIMUX_E2E_EVIDENCE_OUTPUT_PATH";
+const EVIDENCE_OUTPUT_PATH_DEFAULT: &str = ".artifacts/e2e";
 
 /// Whether passing specs should also leave evidence behind.
 #[must_use]
 pub fn requested() -> bool {
-    std::env::var_os("MIMUX_E2E_EVIDENCE").is_some()
+    std::env::var_os(EVIDENCES_OUTPUT_PATH_ENV).is_some()
 }
 
 /// One spec's evidence recorder.
@@ -54,8 +56,7 @@ impl Recording {
             return Ok(Vec::new());
         }
 
-        let directory = crate::repo_root()
-            .join(ARTIFACT_ROOT)
+        let directory = artifact_root()
             .join(if passed { "success" } else { "fail" })
             .join(Engine::from_env().name());
         std::fs::create_dir_all(&directory)
@@ -74,6 +75,22 @@ impl Recording {
     }
 }
 
+fn artifact_root() -> PathBuf {
+    artifact_root_from(std::env::var_os(EVIDENCE_OUTPUT_PATH_ENV))
+}
+
+fn artifact_root_from(configured: Option<OsString>) -> PathBuf {
+    let root = configured.map_or_else(
+        || PathBuf::from(EVIDENCE_OUTPUT_PATH_DEFAULT),
+        PathBuf::from,
+    );
+    if root.is_absolute() {
+        root
+    } else {
+        crate::repo_root().join(root)
+    }
+}
+
 /// Screenshot options that hold the page still: no running animation, no
 /// blinking caret, so two runs of one spec stay comparable.
 fn stable() -> ScreenshotOptions {
@@ -81,4 +98,23 @@ fn stable() -> ScreenshotOptions {
         .animations(Animations::Disabled)
         .caret(Caret::Hide)
         .build()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn configured_output_path_replaces_the_standalone_fallback() {
+        let configured = PathBuf::from("/tmp/mimux-evidence");
+
+        assert_eq!(
+            artifact_root_from(Some(configured.clone().into_os_string())),
+            configured
+        );
+        assert_eq!(
+            artifact_root_from(None),
+            crate::repo_root().join(EVIDENCE_OUTPUT_PATH_DEFAULT)
+        );
+    }
 }

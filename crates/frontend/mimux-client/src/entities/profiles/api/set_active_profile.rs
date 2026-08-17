@@ -3,13 +3,15 @@ use std::rc::Rc;
 use leptos::prelude::*;
 use leptos_fetch::QueryClient;
 use mimux_models::ProfileName;
-use mimux_wire::SetActiveProfileRequest;
+use mimux_wire::{SetActiveProfileApiError, SetActiveProfileRequest};
 
-use super::reconcile_profile_queries_after_mutation;
-use crate::shared::http::{ClientApiError, HttpClient};
+use super::query::reconcile_profile_queries_after_mutation;
+use crate::shared::http::{client_api_error::EndpointApiError, http_client::HttpClient};
+
+pub(crate) type SetActiveProfileRequestError = EndpointApiError<SetActiveProfileApiError>;
 
 pub(crate) fn use_set_active_profile(
-    on_result: impl Fn(Result<(), ClientApiError>) + 'static,
+    on_result: impl Fn(Result<(), SetActiveProfileRequestError>) + 'static,
 ) -> Action<ProfileName, ()> {
     let http_client = expect_context::<HttpClient>();
     let query_client = expect_context::<QueryClient>();
@@ -22,7 +24,7 @@ pub(crate) fn use_set_active_profile(
         let on_result = Rc::clone(&on_result);
         async move {
             let result = http_client
-                .post_json(
+                .post_json_with_api_error(
                     "/profiles/active",
                     &SetActiveProfileRequest { profile_name },
                 )

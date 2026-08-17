@@ -12,14 +12,8 @@ async ({ payload_bytes, repetitions }) => {
     document.body.append(host);
 
     const terminal = new window.Terminal({ cols: 120, rows: 40, scrollback: 5000 });
-    let renderer = "dom";
     try {
         terminal.open(host);
-        const WebglAddon = window.WebglAddon?.WebglAddon;
-        if (typeof WebglAddon === "function") {
-            terminal.loadAddon(new WebglAddon());
-            renderer = "webgl";
-        }
 
         const line = "\x1b[38;5;45mterminal output benchmark 0123456789\x1b[0m\r\n";
         const text = line.repeat(Math.ceil(payload_bytes / line.length)).slice(0, payload_bytes);
@@ -44,21 +38,12 @@ async ({ payload_bytes, repetitions }) => {
         const writeCompletedAt = await writeBatch();
         const framePresentedAt = await nextFrame();
         const probe = terminal.buffer.active.getLine(0)?.translateToString(true).slice(0, 12) ?? "";
-        const canvasCount = host.querySelectorAll(".xterm-screen canvas").length;
-        const webglCanvas = [...host.querySelectorAll(".xterm-screen canvas")].some(
-            canvas => canvas instanceof HTMLCanvasElement && canvas.getContext("webgl2") !== null,
-        );
-        if (renderer === "webgl" && !webglCanvas) {
-            throw new Error("the WebGL addon loaded without an active WebGL2 canvas");
-        }
-        if (renderer === "dom" && host.querySelector(".xterm-rows") === null) {
+        if (host.querySelector(".xterm-rows") === null) {
             throw new Error("the DOM renderer did not expose its row container");
         }
 
         return {
-            renderer,
-            webgl_canvas: webglCanvas,
-            canvas_count: canvasCount,
+            renderer: "dom",
             write_latency_ms: writeCompletedAt - startedAt,
             frame_delay_ms: framePresentedAt - writeCompletedAt,
             elapsed_ms: framePresentedAt - startedAt,
@@ -88,8 +73,6 @@ struct Workload {
 #[derive(Deserialize)]
 struct Measurement {
     renderer: String,
-    webgl_canvas: bool,
-    canvas_count: usize,
     write_latency_ms: f64,
     frame_delay_ms: f64,
     elapsed_ms: f64,
@@ -161,7 +144,7 @@ async fn run_in_session(page: &Page) -> Result<()> {
             let measurement = measure(page, payload_bytes, repetitions).await?;
             validate_measurement(case, &measurement, payload_bytes, repetitions)?;
             println!(
-                "benchmark={} case={} engine={} renderer={} run={} payload_bytes={} repetitions={} output_bytes={} write_latency_ms={:.3} frame_delay_ms={:.3} elapsed_ms={:.3} throughput_mib_s={:.3} canvas_count={} webgl_canvas={} probe={:?}",
+                "benchmark={} case={} engine={} renderer={} run={} payload_bytes={} repetitions={} output_bytes={} write_latency_ms={:.3} frame_delay_ms={:.3} elapsed_ms={:.3} throughput_mib_s={:.3} probe={:?}",
                 Benchmark::Xterm,
                 case,
                 browser::Engine::from_env().name(),
@@ -174,8 +157,6 @@ async fn run_in_session(page: &Page) -> Result<()> {
                 measurement.frame_delay_ms,
                 measurement.elapsed_ms,
                 measurement.throughput_mebibytes_per_second(),
-                measurement.canvas_count,
-                measurement.webgl_canvas,
                 measurement.probe,
             );
             measurements.push(measurement);

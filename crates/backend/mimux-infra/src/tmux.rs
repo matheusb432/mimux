@@ -1,8 +1,6 @@
 //! Tmux terminal multiplexer adapter.
 
-use mimux_application::ports::{
-    TerminalClient, TerminalClientError, TerminalSession, TerminalTarget,
-};
+use mimux_application::ports::{TerminalClient, TerminalClientError, TerminalSession};
 use mimux_models::terminal::SessionName;
 
 use crate::{
@@ -27,8 +25,20 @@ fn attach_args(name: &SessionName) -> Vec<String> {
     vec![
         "attach-session".to_owned(),
         "-t".to_owned(),
-        name.as_ref().to_owned(),
+        exact_target(name),
     ]
+}
+
+fn has_session_args(name: &SessionName) -> Vec<String> {
+    vec![
+        "has-session".to_owned(),
+        "-t".to_owned(),
+        exact_target(name),
+    ]
+}
+
+fn exact_target(name: &SessionName) -> String {
+    format!("={}", name.as_ref())
 }
 
 fn attach_or_create_args(name: &SessionName) -> Vec<String> {
@@ -50,7 +60,7 @@ fn list_sessions(executable: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Opens login shells and attaches existing tmux sessions.
+/// Inspects and attaches existing tmux sessions.
 ///
 /// # Examples
 ///
@@ -72,32 +82,43 @@ pub struct TmuxTerminalClient {
 }
 
 impl TerminalClient for TmuxTerminalClient {
-    fn live_sessions(&self) -> Vec<SessionName> {
-        validated_session_names(list_sessions(&self.tmux_bin))
+    fn session_exists(&self, name: &SessionName) -> Result<bool, TerminalClientError> {
+        let status = std::process::Command::new(&self.tmux_bin)
+            .args(has_session_args(name))
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map_err(|error| TerminalClientError::InspectSession {
+                message: error.to_string(),
+            })?;
+        match status.code() {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => Err(TerminalClientError::InspectSession {
+                message: format!("tmux exited with {status}"),
+            }),
+        }
     }
 
-    fn open(
-        &self,
-        target: &TerminalTarget,
-    ) -> Result<Box<dyn TerminalSession>, TerminalClientError> {
-        let session = match target {
-            TerminalTarget::Attach(name) => {
-                let spec = ChildSpec {
-                    program: self.tmux_bin.clone(),
-                    args: attach_args(name),
-                };
-                PtyProcess::spawn(&spec, &self.home)
+    fn open(&self, name: &SessionName) -> Result<Box<dyn TerminalSession>, TerminalClientError> {
+        let spec = ChildSpec {
+            program: self.tmux_bin.clone(),
+            args: attach_args(name),
+        };
+        let session = PtyProcess::spawn(&spec, &self.home).map_err(|error| {
+            TerminalClientError::AttachSession {
+                message: error.to_string(),
             }
-            TerminalTarget::LoginShell { cwd } => PtyProcess::spawn_default_shell(cwd),
-        }
-        .map_err(|error| TerminalClientError::Open {
-            message: error.to_string(),
         })?;
         Ok(Box::new(session))
     }
 }
 
 impl Multiplexer for TmuxTerminalClient {
+    fn live_sessions(&self) -> Vec<SessionName> {
+        validated_session_names(list_sessions(&self.tmux_bin))
+    }
+
     fn label(&self) -> &'static str {
         DRIVER
     }
@@ -139,7 +160,46 @@ mod tests {
 
     #[test]
     fn attach_existing_never_creates_a_session() {
-        assert_eq!(attach_args(&name("work")), ["attach-session", "-t", "work"]);
+        assert_eq!(
+            attach_args(&name("work")),
+            ["attach-session", "-t", "=work"]
+        );
+    }
+
+    #[test]
+    fn existence_check_uses_an_exact_target() {
+        assert_eq!(
+            has_session_args(&name("work")),
+            ["has-session", "-t", "=work"]
+        );
+    }
+
+    #[test]
+    fn existence_check_distinguishes_present_and_absent_sessions() {
+        let present = TmuxTerminalClient {
+            tmux_bin: "/bin/true".to_owned(),
+            home: "/".into(),
+        };
+        let absent = TmuxTerminalClient {
+            tmux_bin: "/bin/false".to_owned(),
+            home: "/".into(),
+        };
+
+        assert!(matches!(present.session_exists(&name("work")), Ok(true)));
+        assert!(matches!(absent.session_exists(&name("work")), Ok(false)));
+    }
+
+    #[test]
+    fn existence_check_reports_process_start_failure() {
+        let client = TmuxTerminalClient {
+            tmux_bin: "/no/such/mimux-test-tmux".to_owned(),
+            home: "/".into(),
+        };
+
+        assert!(matches!(
+            client.session_exists(&name("work")),
+            Err(TerminalClientError::InspectSession { .. })
+        ));
     }
 
     #[test]

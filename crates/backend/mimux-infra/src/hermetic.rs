@@ -1,10 +1,7 @@
-//! Null adapters for hermetic mode: the ports a real multiplexer/project client
-//! binary would back, with the backend absent. Terminal opens still work —
-//! the plain login-shell path needs no multiplexer.
+//! Null adapters for hermetic mode.
 
 use mimux_application::ports::{
     ProjectClient, ProjectClientError, TerminalClient, TerminalClientError, TerminalSession,
-    TerminalTarget,
 };
 
 /// [`ProjectClient`] with no project source: no projects.
@@ -22,29 +19,25 @@ impl ProjectClient for NullProjectClient {
 pub struct NullTerminalClient;
 
 impl TerminalClient for NullTerminalClient {
-    fn live_sessions(&self) -> Vec<mimux_models::SessionName> {
-        Vec::new()
+    fn session_exists(
+        &self,
+        _name: &mimux_models::SessionName,
+    ) -> Result<bool, TerminalClientError> {
+        Err(TerminalClientError::InspectSession {
+            message: "hermetic mode has no tmux session discovery".to_owned(),
+        })
     }
 
     fn open(
         &self,
-        target: &TerminalTarget,
+        name: &mimux_models::SessionName,
     ) -> Result<Box<dyn TerminalSession>, TerminalClientError> {
-        let session = match target {
-            TerminalTarget::Attach(name) => {
-                return Err(TerminalClientError::Open {
-                    message: format!(
-                        "hermetic mode has no multiplexer to attach '{}'",
-                        name.as_ref()
-                    ),
-                });
-            }
-            TerminalTarget::LoginShell { cwd } => crate::pty::PtyProcess::spawn_default_shell(cwd),
-        }
-        .map_err(|error| TerminalClientError::Open {
-            message: error.to_string(),
-        })?;
-        Ok(Box::new(session))
+        Err(TerminalClientError::AttachSession {
+            message: format!(
+                "hermetic mode cannot attach tmux session '{}'",
+                name.as_ref()
+            ),
+        })
     }
 }
 
@@ -55,15 +48,16 @@ mod tests {
     #[tokio::test]
     async fn null_adapters_list_nothing() {
         assert!(NullProjectClient.list_projects().await.unwrap().is_empty());
-        assert!(NullTerminalClient.live_sessions().is_empty());
+        let name = mimux_models::terminal::SessionName::try_new("work".to_string()).unwrap();
+        assert!(NullTerminalClient.session_exists(&name).is_err());
     }
 
     #[test]
     fn attach_plan_fails_loud() {
         let name = mimux_models::terminal::SessionName::try_new("work".to_string()).unwrap();
-        match NullTerminalClient.open(&TerminalTarget::Attach(name)) {
+        match NullTerminalClient.open(&name) {
             Ok(_) => panic!("expected error"),
-            Err(e) => assert!(e.to_string().contains("no multiplexer")),
+            Err(e) => assert!(e.to_string().contains("cannot attach")),
         }
     }
 }

@@ -40,7 +40,7 @@ pub fn SelectableTile(
             class:min-h-touch-target=icon
             class:place-items-center=icon
             class=("motion-safe:transition-transform", icon)
-            class=("hover:-translate-y-0.5", icon)
+            class=("motion-safe:hover:-translate-y-0.5", icon)
             class=("hover:bg-surface2", icon)
             class:flex=color
             class:min-h-12=color

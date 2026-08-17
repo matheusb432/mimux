@@ -11,7 +11,10 @@ use thiserror::Error;
 #[nutype(
     sanitize(trim),
     validate(predicate = is_project_name),
-    derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, AsRef, Display,)
+    derive(
+        Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, AsRef, Display, Serialize, Deserialize,
+    ),
+    derive_unchecked(utoipa::ToSchema),
 )]
 pub struct ProjectName(String);
 
@@ -22,34 +25,74 @@ pub struct ProjectName(String);
     derive(
         Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, AsRef, Display, FromStr, Serialize,
         Deserialize,
-    )
+    ),
+    derive_unchecked(utoipa::ToSchema),
 )]
 pub struct ProjectId(String);
-
-impl utoipa::PartialSchema for ProjectId {
-    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
-        utoipa::openapi::ObjectBuilder::new()
-            .schema_type(utoipa::openapi::schema::Type::String)
-            .min_length(Some(2))
-            .max_length(Some(4))
-            .pattern(Some("^[A-Z]{2,4}$"))
-            .into()
-    }
-}
-
-impl utoipa::ToSchema for ProjectId {}
 
 /// Identifies a managed project's canonical multiplexer session.
 #[nutype(
     validate(predicate = is_project_mux_session_name),
-    derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, AsRef, Display,)
+    derive(
+        Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, AsRef, Display, Serialize, Deserialize,
+    ),
+    derive_unchecked(utoipa::ToSchema),
 )]
 pub struct ProjectMuxSessionName(String);
+
+/// Identifies an absolute managed-project filesystem path.
+#[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize, utoipa::ToSchema)]
+#[serde(try_from = "PathBuf", into = "PathBuf")]
+#[schema(value_type = String)]
+pub struct ProjectPath(PathBuf);
+
+impl ProjectPath {
+    pub fn try_new(path: impl Into<PathBuf>) -> Result<Self, ProjectPathError> {
+        let path = path.into();
+        let is_linux_absolute = path.as_os_str().as_encoded_bytes().starts_with(b"/");
+        if !path.is_absolute() && !is_linux_absolute {
+            return Err(ProjectPathError { path });
+        }
+
+        Ok(Self(path))
+    }
+
+    #[must_use]
+    pub fn as_path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for ProjectPath {
+    fn as_ref(&self) -> &Path {
+        self.as_path()
+    }
+}
+
+impl Display for ProjectPath {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}", self.0.display())
+    }
+}
+
+impl TryFrom<PathBuf> for ProjectPath {
+    type Error = ProjectPathError;
+
+    fn try_from(path: PathBuf) -> Result<Self, Self::Error> {
+        Self::try_new(path)
+    }
+}
+
+impl From<ProjectPath> for PathBuf {
+    fn from(path: ProjectPath) -> Self {
+        path.0
+    }
+}
 
 /// Stores an RGB project appearance color.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize, utoipa::ToSchema)]
 #[serde(try_from = "String", into = "String")]
-#[schema(value_type = String, pattern = "^#[0-9a-fA-F]{6}$")]
+#[schema(value_type = String)]
 pub struct ProjectColor([u8; 3]);
 
 impl ProjectColor {
@@ -127,30 +170,26 @@ pub struct Project {
     id: ProjectId,
     title: ProjectName,
     mux_session_name: ProjectMuxSessionName,
-    path: PathBuf,
+    path: ProjectPath,
     color: ProjectColor,
 }
 
 impl Project {
-    pub fn try_new(
+    #[must_use]
+    pub fn new(
         id: ProjectId,
         title: ProjectName,
         mux_session_name: ProjectMuxSessionName,
-        path: PathBuf,
+        path: ProjectPath,
         color: ProjectColor,
-    ) -> Result<Self, ProjectError> {
-        let is_linux_absolute = path.as_os_str().as_encoded_bytes().starts_with(b"/");
-        if !path.is_absolute() && !is_linux_absolute {
-            return Err(ProjectError::PathMustBeAbsolute(path));
-        }
-
-        Ok(Self {
+    ) -> Self {
+        Self {
             id,
             title,
             mux_session_name,
             path,
             color,
-        })
+        }
     }
 
     #[must_use]
@@ -169,7 +208,7 @@ impl Project {
     }
 
     #[must_use]
-    pub fn path(&self) -> &Path {
+    pub fn path(&self) -> &ProjectPath {
         &self.path
     }
 
@@ -180,9 +219,9 @@ impl Project {
 }
 
 #[derive(Debug, Error)]
-pub enum ProjectError {
-    #[error("project path must be absolute: {0}")]
-    PathMustBeAbsolute(PathBuf),
+#[error("project path must be absolute: {}", path.display())]
+pub struct ProjectPathError {
+    path: PathBuf,
 }
 
 #[derive(Debug, Error)]
@@ -228,37 +267,33 @@ fn hex_digit(value: u8) -> Option<u8> {
 mod tests {
     use std::path::PathBuf;
 
-    use super::{Project, ProjectColor, ProjectId, ProjectMuxSessionName, ProjectName};
+    use super::{
+        Project, ProjectColor, ProjectId, ProjectMuxSessionName, ProjectName, ProjectPath,
+    };
 
     #[test]
     fn constructs_a_project_from_validated_identity_and_metadata() {
-        let project = Project::try_new(
+        let project = Project::new(
             ProjectId::try_new(" mux ").unwrap(),
             ProjectName::try_new(" mimux ").unwrap(),
             ProjectMuxSessionName::try_new("mimux-work").unwrap(),
-            PathBuf::from("/home/user/projects/mimux"),
+            ProjectPath::try_new("/home/user/projects/mimux").unwrap(),
             ProjectColor::try_new("#EF5E54").unwrap(),
-        )
-        .unwrap();
+        );
 
         assert_eq!(project.id().as_ref(), "MUX");
         assert_eq!(project.title().as_ref(), "mimux");
         assert_eq!(project.mux_session_name().as_ref(), "mimux-work");
-        assert_eq!(project.path(), PathBuf::from("/home/user/projects/mimux"));
+        assert_eq!(
+            project.path().as_path(),
+            PathBuf::from("/home/user/projects/mimux")
+        );
         assert_eq!(project.color().to_string(), "#ef5e54");
     }
 
     #[test]
     fn rejects_relative_path() {
-        let project = Project::try_new(
-            ProjectId::try_new("MUX").unwrap(),
-            ProjectName::try_new("mimux").unwrap(),
-            ProjectMuxSessionName::try_new("mimux").unwrap(),
-            PathBuf::from("projects/mimux"),
-            ProjectColor::default(),
-        );
-
-        assert!(project.is_err());
+        assert!(ProjectPath::try_new("projects/mimux").is_err());
     }
 
     #[test]

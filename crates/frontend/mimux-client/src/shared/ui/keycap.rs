@@ -12,7 +12,7 @@ pub enum KeycapVariant {
     Danger,
 }
 
-/// Renders terminal-key presentation while leaving PTY and pointer-repeat behavior with its caller.
+/// Renders compact terminal-key presentation while leaving PTY behavior with its caller.
 #[component]
 pub fn Keycap(
     children: Children,
@@ -26,11 +26,8 @@ pub fn Keycap(
     view! {
         <button
             type="button"
-            class="grid h-11 min-w-[42px] flex-none touch-manipulation place-items-center rounded-lg border border-line bg-bg px-2.5 text-[13px] font-semibold [font:inherit] text-text cursor-pointer motion-safe:transition-transform active:scale-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-            class:border-accent=move || variant.get() == KeycapVariant::Active
-            class:text-accent=move || variant.get() == KeycapVariant::Active
-            class:shadow-keycap=move || variant.get() == KeycapVariant::Active
-            class=("border-danger/40", move || variant.get() == KeycapVariant::Danger)
+            class="group grid h-7 min-w-10 flex-none touch-manipulation place-items-center border-0 bg-transparent p-0 text-micro font-semibold cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+            class:text-text=move || variant.get() != KeycapVariant::Danger
             class:text-danger=move || variant.get() == KeycapVariant::Danger
             data-testid=test_id
             aria-pressed=move || aria_pressed.map(|pressed| pressed.get().to_string())
@@ -61,7 +58,37 @@ pub fn Keycap(
                 }
             }
         >
-            {children()}
+            <span
+                class="grid h-full w-full place-items-center border-r border-line bg-transparent px-1.5 duration-150 group-active:bg-surface2 group-active:text-accent motion-safe:transition-colors motion-safe:group-active:animate-keycap-feedback"
+                class:bg-surface2=move || variant.get() == KeycapVariant::Active
+                class:text-accent=move || variant.get() == KeycapVariant::Active
+                class=(
+                    "motion-safe:animate-keycap-feedback",
+                    move || { variant.get() == KeycapVariant::Active },
+                )
+            >
+                {children()}
+            </span>
         </button>
+    }
+}
+
+/// Renders a dense, horizontally scrollable tray of [`Keycap`] controls.
+#[component]
+pub fn KeyTray(
+    children: Children,
+    #[prop(optional, into)] aria_label: Option<String>,
+    #[prop(optional, into)] test_id: Option<String>,
+) -> impl IntoView {
+    view! {
+        // Preserve focus on the terminal input while a key action runs.
+        <nav
+            data-testid=test_id
+            aria-label=aria_label
+            class="flex h-compact-action-bar flex-none items-center overflow-hidden border-t border-line bg-surface"
+            on:mousedown=|event| event.prevent_default()
+        >
+            <div class="flex min-w-0 flex-1 overflow-x-auto overscroll-contain">{children()}</div>
+        </nav>
     }
 }

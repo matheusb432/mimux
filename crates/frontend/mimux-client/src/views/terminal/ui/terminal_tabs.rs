@@ -1,29 +1,38 @@
 //! Terminal tab-strip presentation and close controls.
 
 use leptos::{prelude::*, task::spawn_local};
+use leptos_i18n::{t_string, td_string};
+use mimux_i18n::use_i18n;
 use mimux_models::SessionName;
 use mimux_ui_contracts::test_ids;
 
 use super::{
     super::{
-        TerminalMode, TerminalSessions, TerminalSessionsContext, TerminalTarget,
-        terminal_model::visible_tabs,
+        terminal_model::terminal_tabs::{project_matches_session, visible_tabs},
+        terminal_state::{TerminalSessions, TerminalSessionsContext, terminal_status_label},
     },
-    TerminalSessionStatusGlyph,
+    add_project_action::{AddProjectAction, AddProjectActionPresentation},
+    terminal_status::{TerminalSessionStatusGlyph, TerminalSessionStatusGlyphPresentation},
 };
 use crate::{
-    app::use_app_navigation,
-    entities::profiles::{ProjectAppearanceMark, use_get_profiles, use_list_projects},
+    app::application_navigation::use_app_navigation,
+    entities::profiles::{
+        api::query::{use_get_profiles, use_list_projects},
+        project_appearance::{ProjectAppearanceMark, ProjectAppearanceMarkPresentation},
+    },
     shared::ui::{
-        Button, ButtonVariant, ConfirmationCancelButton, ConfirmationDialog,
-        ConfirmationDialogContent, ConfirmationDialogTrigger,
-        ConfirmationDialogTriggerPresentation, DialogActions, IconTile, IconTileSize, LucideIcon,
+        lucide_icon::LucideIcon,
+        tab_rail::{
+            TabRail, TabRailAction, TabRailActionTone, TabRailDismissButton, TabRailItem,
+            TabRailItemTrigger, TabRailLabel,
+        },
     },
 };
 
-/// Renders every open terminal runtime and its close control.
+/// Renders profile and open terminal tabs with active-session controls.
 #[component]
-pub(in crate::views::terminal) fn TerminalTabs(active: Memo<Option<SessionName>>) -> impl IntoView {
+pub(in crate::views::terminal) fn TerminalTabs() -> impl IntoView {
+    let i18n = use_i18n();
     let app_navigation = use_app_navigation();
     let terminal_sessions = expect_context::<TerminalSessionsContext>().sessions;
     let profiles_resource = use_get_profiles();
@@ -44,73 +53,74 @@ pub(in crate::views::terminal) fn TerminalTabs(active: Memo<Option<SessionName>>
             &open,
         )
     };
+    let open_picker = Callback::new(move |()| app_navigation.terminal.picker());
 
     view! {
-        <nav
-            data-testid=test_ids::TERMINAL_TABS.value()
-            class="order-1 flex flex-none items-stretch gap-1.5 overflow-x-auto border-b border-line bg-surface px-1.5 py-1.5 [-webkit-overflow-scrolling:touch]"
+        <TabRail
+            test_id=test_ids::TERMINAL_TABS.value()
+            aria_label=t_string!(i18n, terminal.open_tabs)
+            fixed_start_el=move || {
+                view! {
+                    <TabRailAction
+                        tone=TabRailActionTone::Accent
+                        aria_label=t_string!(i18n, terminal.sessions)
+                        test_id=test_ids::TERMINAL_PICKER_NAVIGATION.value()
+                        on_click=open_picker
+                    >
+                        <LucideIcon icon=icondata::LuArrowLeft size=18 />
+                    </TabRailAction>
+                }
+            }
         >
             <For each=visible_terminal_tabs key=|tab| tab.name.clone() let:tab>
-                <TerminalTab name=tab.name active />
+                <TerminalTab name=tab.name />
             </For>
-            <button
-                type="button"
-                class="grid h-9 w-9 flex-none place-items-center rounded-lg border border-dashed border-line bg-bg text-dim cursor-pointer hover:text-text hover:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-                aria-label="Open another terminal"
-                on:click=move |_| app_navigation.terminal.picker()
-            >
-                <LucideIcon icon=icondata::LuPlus size=18 />
-            </button>
-        </nav>
+            <AddProjectAction presentation=AddProjectActionPresentation::TabRail />
+        </TabRail>
+    }
+}
+
+#[derive(Clone, Copy)]
+struct TerminalTabBindings {
+    is_open: Memo<bool>,
+    is_active: Memo<bool>,
+}
+
+fn use_terminal_tab(name: SessionName) -> TerminalTabBindings {
+    let terminal_sessions_ctx = expect_context::<TerminalSessionsContext>();
+    let terminal_sessions = terminal_sessions_ctx.sessions;
+    let open_name = name.clone();
+    let active_name = name;
+    TerminalTabBindings {
+        is_open: Memo::new(move |_| {
+            terminal_sessions.with(|sessions| sessions.find(&open_name).is_some())
+        }),
+        is_active: Memo::new(move |_| {
+            terminal_sessions_ctx
+                .active_terminal
+                .with(|active| active.as_ref() == Some(&active_name))
+        }),
     }
 }
 
 #[component]
-fn TerminalTab(name: SessionName, active: Memo<Option<SessionName>>) -> impl IntoView {
-    let app_navigation = use_app_navigation();
-    let terminal_sessions = expect_context::<TerminalSessionsContext>().sessions;
-    let open_terminal_name = name.clone();
-    let is_open = Memo::new(move |_| {
-        terminal_sessions.with(|sessions| sessions.find(&open_terminal_name).is_some())
-    });
-    let active_terminal_name = name.clone();
-    let is_active =
-        Memo::new(move |_| active.with(|active| active.as_ref() == Some(&active_terminal_name)));
+fn TerminalTab(name: SessionName) -> impl IntoView {
+    let bindings = use_terminal_tab(name.clone());
+    let is_open = bindings.is_open;
+    let is_active = bindings.is_active;
     let tab_name = name;
     let terminal_to_close = tab_name.clone();
-    let close_terminal_tab = Callback::new(move |terminal_to_close: SessionName| {
-        let closed_active_terminal = is_active.get_untracked();
-        // Defer mutation until the handler unwinds; synchronous navigation disposes this reactive
-        // scope reentrantly.
-        spawn_local(async move {
-            let next = terminal_sessions
-                .try_update(|sessions| sessions.close(&terminal_to_close))
-                .flatten();
-            if closed_active_terminal {
-                match next {
-                    Some(name) => app_navigation
-                        .terminal
-                        .terminal(TerminalTarget { name, cwd: None }),
-                    None => app_navigation.terminal.picker(),
-                }
-            }
-        });
-    });
 
     view! {
-        <div
-            data-testid=test_ids::TERMINAL_TAB_ITEM.value()
-            data-tab-name=tab_name.to_string()
-            class="flex items-center flex-none max-w-44 border rounded-lg pl-1"
-            class=("border-accent", move || is_active.get())
-            class=("border-line", move || !is_active.get())
-            class=("bg-bg", move || is_open.get())
-            class=("bg-transparent", move || !is_open.get())
-            class=("border-dashed", move || !is_open.get())
+        <TabRailItem
+            test_id=test_ids::TERMINAL_TAB_ITEM.value()
+            data_name=tab_name.to_string()
+            active=is_active
+            available=is_open
         >
-            <TerminalTabTrigger name=tab_name.clone() is_open is_active />
-            <TerminalTabClose name=terminal_to_close is_open on_close=close_terminal_tab />
-        </div>
+            <TerminalTabTrigger name=tab_name.clone() />
+            <TerminalTabClose name=terminal_to_close />
+        </TabRailItem>
     }
 }
 
@@ -130,26 +140,30 @@ fn TerminalTabAppearance(name: SessionName) -> impl IntoView {
                     profile
                         .projects()
                         .iter()
-                        .find(|project| {
-                            super::super::terminal_model::project_matches_session(
-                                project,
-                                &projects,
-                                &name,
-                            )
-                        })
+                        .find(|project| { project_matches_session(project, &projects, &name) })
                         .map(|project| project.appearance().clone())
                 })
                 .map_or_else(
                     || {
                         view! {
-                            <IconTile size=IconTileSize::Compact>
+                            <span
+                                class="grid shrink-0 place-items-center text-accent"
+                                aria-hidden="true"
+                            >
                                 <LucideIcon icon=icondata::LuSquareTerminal size=16 />
-                            </IconTile>
+                            </span>
                         }
                             .into_any()
                     },
                     |appearance| {
-                        view! { <ProjectAppearanceMark appearance=appearance size=15 /> }.into_any()
+                        view! {
+                            <ProjectAppearanceMark
+                                appearance=appearance
+                                size=15
+                                presentation=ProjectAppearanceMarkPresentation::Bare
+                            />
+                        }
+                            .into_any()
                     },
                 )
         }}
@@ -157,13 +171,13 @@ fn TerminalTabAppearance(name: SessionName) -> impl IntoView {
 }
 
 #[component]
-fn TerminalTabTrigger(
-    name: SessionName,
-    is_open: Memo<bool>,
-    is_active: Memo<bool>,
-) -> impl IntoView {
+fn TerminalTabTrigger(name: SessionName) -> impl IntoView {
+    let i18n = use_i18n();
     let app_navigation = use_app_navigation();
     let terminal_sessions = expect_context::<TerminalSessionsContext>().sessions;
+    let bindings = use_terminal_tab(name.clone());
+    let is_open = bindings.is_open;
+    let is_active = bindings.is_active;
     let terminal_to_open = name.clone();
     let label_name = name.clone();
     let status_name = name.clone();
@@ -174,55 +188,59 @@ fn TerminalTabTrigger(
             .with(|sessions| {
                 sessions
                     .find(&label_name)
-                    .map(|session| session.label.clone())
+                    .map(|session| session.name.to_string())
             })
             .unwrap_or_else(|| label_name.to_string())
     };
+    let aria_label = Signal::derive(move || {
+        let status = if is_open.get() {
+            terminal_sessions
+                .with(|sessions| {
+                    sessions
+                        .find(&accessible_status_name)
+                        .map(|session| terminal_status_label(i18n.get_locale(), session.status()))
+                })
+                .unwrap_or_else(|| t_string!(i18n, terminal_status.connecting).to_owned())
+        } else {
+            t_string!(i18n, terminal_status.ready).to_owned()
+        };
+        td_string!(
+            i18n.get_locale(),
+            terminal.open_tab,
+            name = accessible_name.as_ref(),
+            status = status.as_str()
+        )
+    });
 
     view! {
-        <button
-            type="button"
-            class="flex min-w-0 items-center bg-transparent border-0 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
-            class=("text-accent", move || is_active.get())
-            class=("text-dim", move || is_open.get() && !is_active.get())
-            class=("text-faint", move || !is_open.get())
-            aria-label=move || {
-                let status = if is_open.get() {
-                    terminal_sessions
-                        .with(|sessions| {
-                            sessions
-                                .find(&accessible_status_name)
-                                .map(|session| session.status().label)
-                        })
-                        .unwrap_or_else(|| "Connecting".to_owned())
-                } else {
-                    "Ready".to_owned()
-                };
-                format!("Open terminal tab {accessible_name}, {status}")
-            }
-            on:click=move |_| {
-                app_navigation
-                    .terminal
-                    .terminal(TerminalTarget {
-                        name: terminal_to_open.clone(),
-                        cwd: None,
-                    });
-            }
+        <TabRailItemTrigger
+            active=is_active
+            available=is_open
+            aria_label=aria_label
+            on_click=Callback::new(move |()| {
+                app_navigation.terminal.terminal(terminal_to_open.clone());
+            })
         >
             <TerminalTabAppearance name=name />
-            <span class="min-w-0 max-w-26 overflow-hidden text-ellipsis whitespace-nowrap py-2 pr-1.5 pl-2 text-xs font-semibold">
-                {label}
-            </span>
+            <TabRailLabel>{label}</TabRailLabel>
             {move || {
-                if is_open.get() {
-                    view! { <TerminalSessionStatusGlyph name=status_name.clone() size=14 /> }
+                if !is_active.get() {
+                    ().into_any()
+                } else if is_open.get() {
+                    view! {
+                        <TerminalSessionStatusGlyph
+                            name=status_name.clone()
+                            size=14
+                            presentation=TerminalSessionStatusGlyphPresentation::HideConnected
+                        />
+                    }
                         .into_any()
                 } else {
                     view! {
                         <span
                             class="inline-flex shrink-0 text-faint"
                             aria-hidden="true"
-                            title="Ready"
+                            title=t_string!(i18n, terminal_status.ready)
                         >
                             <LucideIcon icon=icondata::LuCircleDashed size=14 />
                         </span>
@@ -230,111 +248,54 @@ fn TerminalTabTrigger(
                         .into_any()
                 }
             }}
-        </button>
+        </TabRailItemTrigger>
     }
 }
 
 #[component]
-fn TerminalTabClose(
-    name: SessionName,
-    is_open: Memo<bool>,
-    on_close: Callback<SessionName>,
-) -> impl IntoView {
-    let terminal_sessions = expect_context::<TerminalSessionsContext>().sessions;
+fn TerminalTabClose(name: SessionName) -> impl IntoView {
+    let i18n = use_i18n();
+    let terminal_sessions_ctx = expect_context::<TerminalSessionsContext>();
+    let terminal_sessions = terminal_sessions_ctx.sessions;
+    let app_navigation = use_app_navigation();
+    let bindings = use_terminal_tab(name.clone());
+    let is_open = bindings.is_open;
+    let is_active = bindings.is_active;
+    let close_terminal_tab = Callback::new(move |terminal_to_close: SessionName| {
+        let closed_active_terminal = terminal_sessions_ctx
+            .active_terminal
+            .with_untracked(|active| active.as_ref() == Some(&terminal_to_close));
+        // Defer mutation until the handler unwinds; synchronous navigation disposes this reactive
+        // scope reentrantly.
+        spawn_local(async move {
+            let next = terminal_sessions
+                .try_update(|sessions| sessions.close(&terminal_to_close))
+                .flatten();
+            if closed_active_terminal {
+                match next {
+                    Some(name) => app_navigation.terminal.terminal(name),
+                    None => app_navigation.terminal.picker(),
+                }
+            }
+        });
+    });
 
     view! {
         {move || {
             let name = name.clone();
-            if !is_open.get() {
-                return view! {
-                    <TabCloseButton
-                        aria_label="Close terminal tab"
-                        disabled=true
-                        invisible=true
-                        on_click=Callback::new(move |()| on_close.run(name.clone()))
-                    />
-                }
-                    .into_any();
+            if !is_active.get() || !is_open.get() {
+                return ().into_any();
             }
-            let plain_shell = terminal_sessions
-                .with(|sessions| {
-                    sessions
-                        .find(&name)
-                        .is_some_and(|session| session.mode == Some(TerminalMode::Shell))
-                });
-            if plain_shell {
-                view! { <ConfirmCloseButton name on_confirm=on_close /> }.into_any()
-            } else {
-                view! {
-                    <TabCloseButton
-                        aria_label="Close terminal tab"
-                        on_click=Callback::new(move |()| on_close.run(name.clone()))
-                    />
-                }
-                    .into_any()
+            view! {
+                <TabRailDismissButton
+                    aria_label=t_string!(i18n, terminal.close_tab)
+                    on_click=Callback::new(move |()| close_terminal_tab.run(name.clone()))
+                >
+                    <LucideIcon icon=icondata::LuX size=15 />
+                </TabRailDismissButton>
             }
+                .into_any()
         }}
     }
     .into_any()
-}
-
-#[component]
-fn ConfirmCloseButton(name: SessionName, on_confirm: Callback<SessionName>) -> impl IntoView {
-    view! {
-        <ConfirmationDialog>
-            {
-                let name = name.clone();
-                view! {
-                    <ConfirmationDialogTrigger
-                        presentation=ConfirmationDialogTriggerPresentation::TabClose
-                        aria_label="Close terminal tab"
-                    >
-                        <LucideIcon icon=icondata::LuX size=15 />
-                    </ConfirmationDialogTrigger>
-                    <ConfirmationDialogContent
-                        title="Close shell?"
-                        description="Closing this tab ends the shell \u{2014} anything running in it stops."
-                    >
-                        {
-                            let name = name.clone();
-                            view! {
-                                <DialogActions>
-                                    <ConfirmationCancelButton>"Cancel"</ConfirmationCancelButton>
-                                    <Button
-                                        variant=ButtonVariant::Danger
-                                        on_click=Callback::new(move |()| {
-                                            on_confirm.run(name.clone());
-                                        })
-                                    >
-                                        "Close"
-                                    </Button>
-                                </DialogActions>
-                            }
-                        }
-                    </ConfirmationDialogContent>
-                }
-            }
-        </ConfirmationDialog>
-    }
-}
-
-#[component]
-fn TabCloseButton(
-    #[prop(into)] aria_label: String,
-    #[prop(optional)] disabled: bool,
-    #[prop(optional)] invisible: bool,
-    on_click: Callback<()>,
-) -> impl IntoView {
-    view! {
-        <button
-            type="button"
-            class="grid h-6 w-6 flex-none place-items-center bg-transparent border-0 text-faint cursor-pointer leading-none hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-default"
-            class=("invisible", invisible)
-            aria-label=aria_label
-            disabled=disabled
-            on:click=move |_| on_click.run(())
-        >
-            <LucideIcon icon=icondata::LuX size=15 />
-        </button>
-    }
 }

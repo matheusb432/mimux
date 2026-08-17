@@ -3,11 +3,15 @@ use std::time::Duration;
 use leptos::prelude::*;
 use leptos_fetch::{QueryClient, QueryOptions, QueryScopeLocal};
 use mimux_models::{Profiles, Project};
-use mimux_wire::{GetProfilesApiError, ProfilesDto, ProjectDto};
+use mimux_wire::{GetProfilesApiError, ListProjectsApiError, ProfilesDto, ProjectDto};
 
-use crate::shared::http::{ClientApiError, EndpointApiError, HttpClient, RequestError};
+use crate::shared::http::{
+    client_api_error::{ClientApiError, EndpointApiError, RequestError},
+    http_client::HttpClient,
+};
 
 pub(crate) type GetProfilesRequestError = EndpointApiError<GetProfilesApiError>;
+pub(crate) type ListProjectsRequestError = EndpointApiError<ListProjectsApiError>;
 
 fn get_profiles_query() -> QueryScopeLocal<(), Result<Profiles, GetProfilesRequestError>> {
     QueryScopeLocal::new(|| async {
@@ -22,16 +26,13 @@ fn get_profiles_query() -> QueryScopeLocal<(), Result<Profiles, GetProfilesReque
     .with_options(profile_query_options())
 }
 
-fn list_projects_query() -> QueryScopeLocal<(), Result<Vec<Project>, ClientApiError>> {
+fn list_projects_query() -> QueryScopeLocal<(), Result<Vec<Project>, ListProjectsRequestError>> {
     QueryScopeLocal::new(|| async {
-        let project_dtos: Vec<ProjectDto> =
-            expect_context::<HttpClient>().get_json("/projects").await?;
+        let project_dtos: Vec<ProjectDto> = expect_context::<HttpClient>()
+            .get_json_with_api_error("/projects")
+            .await?;
 
-        project_dtos
-            .into_iter()
-            .map(Project::try_from)
-            .collect::<Result<_, _>>()
-            .map_err(|_| ClientApiError::InvalidResponse)
+        Ok(project_dtos.into_iter().map(Project::from).collect())
     })
     .with_options(profile_query_options())
 }
@@ -40,7 +41,7 @@ pub(crate) fn use_get_profiles() -> LocalResource<Result<Profiles, GetProfilesRe
     expect_context::<QueryClient>().local_resource(get_profiles_query(), || ())
 }
 
-pub(crate) fn use_list_projects() -> LocalResource<Result<Vec<Project>, ClientApiError>> {
+pub(crate) fn use_list_projects() -> LocalResource<Result<Vec<Project>, ListProjectsRequestError>> {
     expect_context::<QueryClient>().local_resource(list_projects_query(), || ())
 }
 

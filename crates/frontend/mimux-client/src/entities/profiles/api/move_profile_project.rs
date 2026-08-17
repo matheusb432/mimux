@@ -3,10 +3,12 @@ use std::rc::Rc;
 use leptos::prelude::*;
 use leptos_fetch::QueryClient;
 use mimux_models::{ProfileName, ProjectId, ProjectMoveDirection};
-use mimux_wire::MoveProfileProjectRequest;
+use mimux_wire::{MoveProfileProjectApiError, MoveProfileProjectRequest};
 
-use super::reconcile_profile_queries_after_mutation;
-use crate::shared::http::{ClientApiError, HttpClient};
+use super::query::reconcile_profile_queries_after_mutation;
+use crate::shared::http::{client_api_error::EndpointApiError, http_client::HttpClient};
+
+pub(crate) type MoveProfileProjectRequestError = EndpointApiError<MoveProfileProjectApiError>;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct MoveProfileProject {
@@ -18,7 +20,7 @@ pub(crate) struct MoveProfileProject {
 }
 
 pub(crate) fn use_move_profile_project(
-    on_result: impl Fn(Result<(), ClientApiError>) + 'static,
+    on_result: impl Fn(Result<(), MoveProfileProjectRequestError>) + 'static,
 ) -> Action<MoveProfileProject, ()> {
     let http_client = expect_context::<HttpClient>();
     let query_client = expect_context::<QueryClient>();
@@ -31,7 +33,7 @@ pub(crate) fn use_move_profile_project(
         let on_result = Rc::clone(&on_result);
         async move {
             let result = http_client
-                .patch_json(
+                .patch_json_with_api_error(
                     "/profiles/projects",
                     &MoveProfileProjectRequest {
                         profile_name: input.profile_name,

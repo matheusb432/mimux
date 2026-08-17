@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "\n        INSERT INTO profile_cmd_palette (profile_id, cmd_palette_menu_id)\n        VALUES (?1, ?2)\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "ba48b50bf73e6840b8a4b8717d894ef5d7feaacc002c7cef3fa5654500e0c52c"
+}

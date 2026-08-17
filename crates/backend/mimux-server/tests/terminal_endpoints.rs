@@ -57,7 +57,7 @@ mod common {
         "/bin/true"
     }
 
-    /// Reports `itest` as live, then prints attach arguments and runs `cat`.
+    /// Reports `itest` as present, then prints attach arguments and runs `cat`.
     /// The marker distinguishes createless named attaches from the fallback bridge.
     pub fn stub_tmux_echo_args() -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
@@ -65,7 +65,7 @@ mod common {
         let script = dir.path().join("tmux");
         std::fs::write(
             &script,
-            "#!/bin/sh\ncase \"$1\" in\n  list-sessions)\n    printf 'itest\\n'\n    ;;\n  *)\n    printf 'TMUX_ARGS:%s\\n' \"$*\"\n    exec cat\n    ;;\nesac\n",
+            "#!/bin/sh\ncase \"$1\" in\n  list-sessions) printf 'itest\\n' ;;\n  has-session) exit 0 ;;\n  attach-session) printf 'TMUX_ARGS:%s\\n' \"$*\"; exec cat ;;\n  *) printf 'unexpected tmux args: %s\\n' \"$*\" >&2; exit 64 ;;\nesac\n",
         )
         .expect("write stub tmux");
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
@@ -73,14 +73,14 @@ mod common {
         dir.keep().join("tmux")
     }
 
-    /// Reports `itest` as live, then exits cleanly after emitting one marker.
+    /// Reports `itest` as present, then exits cleanly after emitting one marker.
     pub fn stub_tmux_exits() -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().expect("tempdir");
         let script = dir.path().join("tmux");
         std::fs::write(
             &script,
-            "#!/bin/sh\ncase \"$1\" in\n  list-sessions) printf 'itest\\n' ;;\n  *) printf 'TMUX_EXITED\\n' ;;\nesac\n",
+            "#!/bin/sh\ncase \"$1\" in\n  list-sessions) printf 'itest\\n' ;;\n  has-session) exit 0 ;;\n  attach-session) printf 'TMUX_EXITED\\n' ;;\n  *) exit 64 ;;\nesac\n",
         )
         .expect("write exiting tmux stub");
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
@@ -149,7 +149,7 @@ mod common {
         let script = dir.path().join("tmux");
         std::fs::write(
             &script,
-            "#!/bin/sh\ncase \"$*\" in\n  'list-sessions -F #{session_name}') printf 'itest\\n' ;;\n  'attach-session -t itest') printf 'TMUX_EXISTING_READY\\n'; exec cat ;;\n  'new-session -A -s self') printf 'TMUX_FIXED_READY\\n'; exec cat ;;\n  *) printf 'unexpected tmux args: %s\\n' \"$*\" >&2; exit 64 ;;\nesac\n",
+            "#!/bin/sh\ncase \"$*\" in\n  'list-sessions -F #{session_name}') printf 'itest\\n' ;;\n  'has-session -t =itest') exit 0 ;;\n  'has-session -t =missing') exit 1 ;;\n  'attach-session -t =itest') printf 'TMUX_EXISTING_READY\\n'; exec cat ;;\n  'new-session -A -s self') printf 'TMUX_FIXED_READY\\n'; exec cat ;;\n  *) printf 'unexpected tmux args: %s\\n' \"$*\" >&2; exit 64 ;;\nesac\n",
         )
         .expect("write strict tmux fixture");
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
@@ -188,20 +188,10 @@ async fn tmux_named_session_bridges_the_real_server_boundary() {
         common::spawn_server_with_mux(port, cwd.path(), "tmux", mux.path(), None)
     });
 
-    let url = format!("ws://127.0.0.1:{}/ws?term=itest", server.port());
+    let url = format!("ws://127.0.0.1:{}/ws?session_name=itest", server.port());
     let (mut ws, _) = tokio_tungstenite::connect_async(&url)
         .await
         .expect("connect to named tmux terminal");
-
-    let mode = tokio::time::timeout(Duration::from_millis(500), ws.next())
-        .await
-        .expect("mode frame timeout")
-        .expect("mode frame")
-        .expect("valid mode frame");
-    assert_eq!(
-        mode,
-        Message::Text(r#"{"type":"Mode","attach":true}"#.into())
-    );
 
     ws.send(Message::binary(b"hello\n".to_vec()))
         .await
@@ -231,15 +221,10 @@ async fn clean_terminal_exit_is_announced_before_socket_close() {
         )
     });
 
-    let url = format!("ws://127.0.0.1:{}/ws?term=itest", server.port());
+    let url = format!("ws://127.0.0.1:{}/ws?session_name=itest", server.port());
     let (mut ws, _) = tokio_tungstenite::connect_async(&url)
         .await
         .expect("connect to exiting terminal");
-
-    assert_eq!(
-        ws.next().await.expect("mode frame").expect("valid mode"),
-        Message::Text(r#"{"type":"Mode","attach":true}"#.into())
-    );
 
     let mut ended = false;
     let mut closed = false;
@@ -290,6 +275,23 @@ async fn tmux_fixed_fallback_attaches_or_creates_through_the_picker() {
 }
 
 #[tokio::test]
+async fn invalid_session_name_is_rejected_during_query_extraction() {
+    let mux = common::strict_tmux();
+    let cwd = tempfile::tempdir().expect("tempdir");
+    let server = support::spawn_on_free_port(|port| {
+        common::spawn_server_with_mux(port, cwd.path(), "tmux", mux.path(), Some("self"))
+    });
+    let url = format!("ws://127.0.0.1:{}/ws?session_name=%20%20%20", server.port());
+
+    let result = tokio_tungstenite::connect_async(&url).await;
+
+    let Err(tokio_tungstenite::tungstenite::Error::Http(response)) = result else {
+        panic!("invalid session query should fail before websocket upgrade");
+    };
+    assert_eq!(response.status().as_u16(), 400);
+}
+
+#[tokio::test]
 async fn term_attach_bridges_bytes_through_stub_tmux() {
     let stub = common::stub_tmux_echo_args();
     let tmp = tempfile::tempdir().expect("tempdir");
@@ -302,16 +304,10 @@ async fn term_attach_bridges_bytes_through_stub_tmux() {
         )
     });
 
-    let url = format!("ws://127.0.0.1:{}/ws?term=itest", server.port());
+    let url = format!("ws://127.0.0.1:{}/ws?session_name=itest", server.port());
     let (mut ws, _) = tokio_tungstenite::connect_async(&url)
         .await
-        .expect("ws connect to /ws?term=itest");
-
-    let mode = match tokio::time::timeout(Duration::from_millis(500), ws.next()).await {
-        Ok(Some(Ok(Message::Text(t)))) => t,
-        other => panic!("expected a mode text frame first, got {other:?}"),
-    };
-    assert_eq!(mode, r#"{"type":"Mode","attach":true}"#);
+        .expect("ws connect to /ws?session_name=itest");
 
     // Newline flushes `cat`; PTY echo can duplicate the token.
     ws.send(Message::binary(b"hello\n".to_vec()))
@@ -336,8 +332,8 @@ async fn term_attach_bridges_bytes_through_stub_tmux() {
     // A named live session must use a plain attach command instead of the fallback bridge's
     // attach-or-create command.
     assert!(
-        output.contains("attach-session -t itest") && !output.contains("new-session -A -s itest"),
-        "expected createless tmux args marker in output (proves resolved ?term= attach), got: {output:?}"
+        output.contains("attach-session -t =itest") && !output.contains("new-session -A -s itest"),
+        "expected createless tmux args marker in output (proves resolved session_name attach), got: {output:?}"
     );
     assert!(
         output.contains("hello"),
@@ -362,19 +358,13 @@ async fn echo_term_bridges_without_resolving_or_touching_tmux() {
     });
 
     let url = format!(
-        "ws://127.0.0.1:{}/ws?term={}",
+        "ws://127.0.0.1:{}/ws?session_name={}",
         server.port(),
         mimux_server::ECHO_TERM
     );
     let (mut ws, _) = tokio_tungstenite::connect_async(&url)
         .await
         .expect("ws connect to echo term");
-
-    let mode = match tokio::time::timeout(Duration::from_millis(500), ws.next()).await {
-        Ok(Some(Ok(Message::Text(t)))) => t,
-        other => panic!("expected a mode text frame first, got {other:?}"),
-    };
-    assert_eq!(mode, r#"{"type":"Mode","attach":false}"#);
 
     ws.send(Message::binary(b"hi\n".to_vec()))
         .await
@@ -423,19 +413,13 @@ async fn echo_term_teardown_kills_and_reaps_child() {
     let server_pid = server.pid();
 
     let url = format!(
-        "ws://127.0.0.1:{}/ws?term={}",
+        "ws://127.0.0.1:{}/ws?session_name={}",
         server.port(),
         mimux_server::ECHO_TERM
     );
     let (mut ws, _) = tokio_tungstenite::connect_async(&url)
         .await
         .expect("ws connect to echo term");
-
-    let mode = match tokio::time::timeout(Duration::from_millis(500), ws.next()).await {
-        Ok(Some(Ok(Message::Text(t)))) => t,
-        other => panic!("expected a mode text frame first, got {other:?}"),
-    };
-    assert_eq!(mode, r#"{"type":"Mode","attach":false}"#);
 
     // Confirm the child is serving before measuring teardown.
     ws.send(Message::binary(b"hi\n".to_vec()))
@@ -495,19 +479,13 @@ async fn echo_term_teardown_survives_nondraining_client() {
     let server_pid = server.pid();
 
     let url = format!(
-        "ws://127.0.0.1:{}/ws?term={}",
+        "ws://127.0.0.1:{}/ws?session_name={}",
         server.port(),
         mimux_server::ECHO_TERM
     );
     let (mut ws, _) = tokio_tungstenite::connect_async(&url)
         .await
         .expect("ws connect to echo term");
-
-    let mode = match tokio::time::timeout(Duration::from_millis(500), ws.next()).await {
-        Ok(Some(Ok(Message::Text(t)))) => t,
-        other => panic!("expected a mode text frame first, got {other:?}"),
-    };
-    assert_eq!(mode, r#"{"type":"Mode","attach":false}"#);
 
     // Establish a working bridge before applying backpressure.
     ws.send(Message::binary(b"hi\n".to_vec()))
@@ -596,13 +574,11 @@ async fn echo_accepts_input_larger_than_read_buffer() {
         )
     });
     let url = format!(
-        "ws://127.0.0.1:{}/ws?term={}",
+        "ws://127.0.0.1:{}/ws?session_name={}",
         server.port(),
         mimux_server::ECHO_TERM
     );
     let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
-    assert!(matches!(ws.next().await, Some(Ok(Message::Text(_)))));
-
     let payload = vec![b'x'; 64 * 1024];
     ws.send(Message::binary(payload.clone())).await.unwrap();
     let mut collected = Vec::new();
@@ -648,12 +624,11 @@ async fn oversized_message_closes_socket_and_reaps_echo_child() {
     });
     let server_pid = server.pid();
     let url = format!(
-        "ws://127.0.0.1:{}/ws?term={}",
+        "ws://127.0.0.1:{}/ws?session_name={}",
         server.port(),
         mimux_server::ECHO_TERM
     );
     let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
-    assert!(matches!(ws.next().await, Some(Ok(Message::Text(_)))));
     let cat_pid = wait_for_child_pid(server_pid, "cat", Duration::from_secs(2))
         .await
         .expect("echo child");
@@ -717,16 +692,14 @@ async fn concurrent_echo_rounds_return_children_to_baseline() {
 
 /// Runs a bounded echo-terminal round trip and returns diagnostics to the saturation test.
 async fn echo_roundtrip(port: u16, bound: Duration) -> Result<(), String> {
-    let url = format!("ws://127.0.0.1:{port}/ws?term={}", mimux_server::ECHO_TERM);
+    let url = format!(
+        "ws://127.0.0.1:{port}/ws?session_name={}",
+        mimux_server::ECHO_TERM
+    );
     let (mut ws, _) = tokio::time::timeout(bound, tokio_tungstenite::connect_async(&url))
         .await
         .map_err(|_| "connect timed out".to_string())?
         .map_err(|e| format!("connect failed: {e}"))?;
-
-    match tokio::time::timeout(bound, ws.next()).await {
-        Ok(Some(Ok(Message::Text(t)))) if t == r#"{"type":"Mode","attach":false}"# => {}
-        other => return Err(format!("expected echo mode frame, got {other:?}")),
-    }
 
     ws.send(Message::binary(b"x\n".to_vec()))
         .await
@@ -835,90 +808,52 @@ fn proc_exists(pid: u32) -> bool {
 }
 
 #[tokio::test]
-async fn term_invalid_cwd_closes_with_reason() {
-    // Falling back would run the terminal in an unintended directory.
-    let stub = common::stub_tmux_echo_args();
+async fn missing_tmux_session_is_rejected_without_opening_a_terminal() {
+    let mux = common::strict_tmux();
     let tmp = tempfile::tempdir().expect("tempdir");
     let server = support::spawn_on_free_port(|port| {
-        common::spawn_server(
-            port,
-            tmp.path(),
-            stub.to_str().unwrap(),
-            common::stub_loom_empty(),
-        )
+        common::spawn_server_with_mux(port, tmp.path(), "tmux", mux.path(), None)
     });
 
-    for term in [mimux_server::ECHO_TERM, "ok"] {
-        let url = format!(
-            "ws://127.0.0.1:{}/ws?term={term}&cwd=/no/such/dir/xyz",
-            server.port()
-        );
-        let (mut ws, _) = tokio_tungstenite::connect_async(&url)
-            .await
-            .expect("ws connect");
+    let url = format!("ws://127.0.0.1:{}/ws?session_name=missing", server.port());
+    let (mut ws, _) = tokio_tungstenite::connect_async(&url)
+        .await
+        .expect("connect to missing tmux session");
 
-        let mut reason = None;
-        let mut got_close = false;
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
-        loop {
-            if tokio::time::Instant::now() >= deadline {
-                break;
-            }
-            match tokio::time::timeout(std::time::Duration::from_millis(500), ws.next()).await {
-                Ok(Some(Ok(Message::Text(t)))) => {
-                    reason = Some(t.to_string());
-                }
-                Ok(Some(Ok(Message::Close(_))) | None) | Err(_) => {
-                    got_close = true;
-                    break;
-                }
-                _ => {}
-            }
-        }
-
-        assert_eq!(
-            reason.as_deref(),
-            Some(r#"{"type":"Rejected","reason":"repo path not found: /no/such/dir/xyz"}"#),
-            "unexpected invalid-cwd reason for {term}"
-        );
-        assert!(
-            got_close,
-            "expected socket to close promptly after reason frame for {term}"
-        );
-    }
+    assert_eq!(
+        ws.next().await.expect("rejection frame").expect("valid frame"),
+        Message::Text(
+            r#"{"type":"Rejected","error":{"code":"session_not_found","details":{"session_name":"missing"}}}"#
+                .into()
+        )
+    );
+    assert!(matches!(
+        ws.next().await,
+        Some(Ok(Message::Close(_))) | None
+    ));
 }
 
 #[tokio::test]
-async fn project_discovery_failure_falls_back_to_a_plain_shell() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let loom_dir = tempfile::tempdir().expect("tempdir");
-    let loom = loom_dir.path().join("loom");
-    std::fs::write(&loom, "#!/bin/sh\nexit 7\n").expect("write loom fixture");
-    std::fs::set_permissions(&loom, std::fs::Permissions::from_mode(0o755))
-        .expect("chmod loom fixture");
-    let cwd = tempfile::tempdir().expect("tempdir");
+async fn unexpected_tmux_inspection_failure_is_operational_error() {
+    let mux = common::strict_tmux();
+    let tmp = tempfile::tempdir().expect("tempdir");
     let server = support::spawn_on_free_port(|port| {
-        common::spawn_server(
-            port,
-            cwd.path(),
-            common::stub_tmux_empty(),
-            loom.to_str().expect("loom path"),
-        )
+        common::spawn_server_with_mux(port, tmp.path(), "tmux", mux.path(), None)
     });
 
-    let url = format!("ws://127.0.0.1:{}/ws?term=unavailable", server.port());
+    let url = format!(
+        "ws://127.0.0.1:{}/ws?session_name=unexpected",
+        server.port()
+    );
     let (mut ws, _) = tokio_tungstenite::connect_async(&url)
         .await
-        .expect("connect to terminal");
-    let mode = tokio::time::timeout(Duration::from_secs(2), ws.next())
-        .await
-        .expect("mode frame timeout")
-        .expect("mode frame")
-        .expect("valid mode frame");
+        .expect("connect to failed tmux inspection");
 
     assert_eq!(
-        mode,
-        Message::Text(r#"{"type":"Mode","attach":false}"#.into())
+        ws.next()
+            .await
+            .expect("rejection frame")
+            .expect("valid frame"),
+        Message::Text(r#"{"type":"Rejected","error":{"code":"session_inspection_failed"}}"#.into())
     );
 }

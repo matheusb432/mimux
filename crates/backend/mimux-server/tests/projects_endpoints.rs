@@ -18,7 +18,7 @@ fn stub_loom_with_projects() -> tempfile::TempDir {
         &script,
         r##"#!/bin/sh
 [ "$*" = "project list --json" ] || exit 1
-printf '%s' '[{"id":"ZED","title":"zed-config","mux_session_name":"zed-work","source":{"kind":"directory","value":"/h/projects/zed-cfg"},"is_paused":false,"color":"#123456"},{"id":"LOM","title":"loom","mux_session_name":"loom-tools","source":{"kind":"directory","value":"/h/projects/loom"},"is_paused":false,"color":null}]'
+printf '%s' '[{"id":"ZED","title":"zed-config","mux_session_name":"zed-work","source":{"kind":"directory","value":"~/projects/zed-cfg"},"git_remote":null,"is_paused":false,"affiliation":"personal","color":"#123456","groups":[]},{"id":"LOM","title":"loom","mux_session_name":"loom-tools","source":{"kind":"directory","value":"~/projects/loom"},"git_remote":null,"is_paused":false,"affiliation":"personal","color":null,"groups":[]}]'
 "##,
     )
     .expect("write stub loom");
@@ -59,6 +59,7 @@ fn spawn_server(port: u16, cwd: &Path, loom: &str) -> Child {
             "--loom",
             loom,
         ])
+        .env("HOME", "/h")
         .env("XDG_DATA_HOME", cwd.join("xdg-data"))
         .current_dir(cwd)
         .spawn()
@@ -85,18 +86,22 @@ fn get_projects_returns_tracked_projects_sorted_by_id() {
         response.json::<Vec<mimux_wire::ProjectDto>>().unwrap(),
         vec![
             mimux_wire::ProjectDto {
-                id: "LOM".into(),
-                title: "loom".into(),
-                mux_session_name: "loom-tools".into(),
-                path: "/h/projects/loom".into(),
-                color: "#f47700".into(),
+                project_id: mimux_models::ProjectId::try_new("LOM").unwrap(),
+                project_name: mimux_models::ProjectName::try_new("loom").unwrap(),
+                project_mux_session_name: mimux_models::ProjectMuxSessionName::try_new(
+                    "loom-tools",
+                )
+                .unwrap(),
+                project_path: mimux_models::ProjectPath::try_new("/h/projects/loom").unwrap(),
+                project_color: mimux_models::ProjectColor::try_new("#f47700").unwrap(),
             },
             mimux_wire::ProjectDto {
-                id: "ZED".into(),
-                title: "zed-config".into(),
-                mux_session_name: "zed-work".into(),
-                path: "/h/projects/zed-cfg".into(),
-                color: "#123456".into(),
+                project_id: mimux_models::ProjectId::try_new("ZED").unwrap(),
+                project_name: mimux_models::ProjectName::try_new("zed-config").unwrap(),
+                project_mux_session_name: mimux_models::ProjectMuxSessionName::try_new("zed-work",)
+                    .unwrap(),
+                project_path: mimux_models::ProjectPath::try_new("/h/projects/zed-cfg").unwrap(),
+                project_color: mimux_models::ProjectColor::try_new("#123456").unwrap(),
             },
         ]
     );
@@ -125,7 +130,7 @@ fn get_projects_returns_empty_list_when_loom_outputs_nothing() {
 }
 
 #[test]
-fn get_projects_returns_internal_server_error_when_loom_exits_unsuccessfully() {
+fn get_projects_returns_typed_unavailable_error_when_loom_exits_unsuccessfully() {
     let loom_dir = stub_failing_loom();
     let cwd = tempfile::tempdir().expect("tempdir");
     let server = support::spawn_on_free_port(|port| {
@@ -139,15 +144,9 @@ fn get_projects_returns_internal_server_error_when_loom_exits_unsuccessfully() {
     let response =
         reqwest::blocking::get(format!("http://127.0.0.1:{}/projects", server.port())).unwrap();
 
+    assert_eq!(response.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(
-        response.status(),
-        reqwest::StatusCode::INTERNAL_SERVER_ERROR
-    );
-    assert_eq!(
-        response.json::<mimux_wire::ApiErrorBody>().unwrap(),
-        mimux_wire::ApiErrorBody {
-            error: "internal server error".into(),
-            path: None,
-        },
+        response.json::<mimux_wire::ListProjectsApiError>().unwrap(),
+        mimux_wire::ListProjectsApiError::Unavailable,
     );
 }

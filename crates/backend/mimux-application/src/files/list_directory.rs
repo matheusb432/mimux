@@ -3,11 +3,11 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use mimux_models::ProjectMuxSessionName;
+use mimux_models::{ProjectMuxSessionName, ProjectName};
 
 use super::{
     absolute_path,
-    access::{self, AuthorizedPath, FileAccess, OpenError},
+    profile_filter::{self, ResolvedProfileFileFilter},
 };
 use crate::ports::{
     AppDbStore, FileDirectoryEntry, FileMetadata, FileSystem, FileSystemError, FileSystemErrorKind,
@@ -37,21 +37,21 @@ pub struct DirectoryEntry {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct FileAccessRoot {
-    pub label: String,
+pub struct ProfileFileFilterRoot {
+    pub project_name: ProjectName,
     pub path: PathBuf,
-    pub project_session_name: ProjectMuxSessionName,
+    pub project_mux_session_name: ProjectMuxSessionName,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DirectoryListing {
-    ProfileRoot {
-        roots: Vec<FileAccessRoot>,
+    ProfileFilter {
+        roots: Vec<ProfileFileFilterRoot>,
     },
     Directory {
         path: PathBuf,
         parent: Option<PathBuf>,
-        root: Option<FileAccessRoot>,
+        filter_root: Option<ProfileFileFilterRoot>,
         entries: Vec<DirectoryEntry>,
     },
 }
@@ -70,8 +70,6 @@ pub enum Error {
     Unexpected { path: String, message: String },
     #[error("not a directory")]
     NotDirectory { path: String },
-    #[error("access denied")]
-    AccessDenied { path: String },
     #[error("project source is unavailable: {message}")]
     ProjectSourceUnavailable { message: String },
     #[error("database failure: {message}")]
@@ -89,8 +87,7 @@ impl Error {
             | Self::NotFound { path, .. }
             | Self::PermissionDenied { path, .. }
             | Self::Unexpected { path, .. }
-            | Self::NotDirectory { path }
-            | Self::AccessDenied { path } => path,
+            | Self::NotDirectory { path } => path,
         }
     }
 
@@ -111,15 +108,12 @@ impl Error {
         }
     }
 
-    fn from_access(error: access::Error) -> Self {
+    fn from_profile_filter(error: profile_filter::Error) -> Self {
         match error {
-            access::Error::Database { message } => Self::Database { message },
-            access::Error::ProjectSourceUnavailable { message } => {
+            profile_filter::Error::Database { message } => Self::Database { message },
+            profile_filter::Error::ProjectSourceUnavailable { message } => {
                 Self::ProjectSourceUnavailable { message }
             }
-            access::Error::FileAccessUnavailable { message } => Self::ProjectSourceUnavailable {
-                message: format!("file access capability is unavailable: {message}"),
-            },
         }
     }
 }
@@ -139,38 +133,32 @@ pub async fn execute(
             Ok((raw, path))
         })
         .transpose()?;
-    let access = access::resolve(database, projects, file_system)
-        .await
-        .map_err(Error::from_access)?;
-    if requested.is_none()
-        && let Some(roots) = access.roots()
-    {
-        return Ok(DirectoryListing::ProfileRoot { roots });
+    let profile_filter = profile_filter::resolve(database, projects, file_system).await;
+    if let Some((raw, requested)) = requested {
+        return list_path(&raw, &requested, profile_filter.as_ref().ok(), file_system);
     }
 
-    let (raw, requested) = match requested {
-        Some(requested) => requested,
-        None => requested_home(file_system)?,
-    };
-    list_path(&raw, &requested, &access, file_system)
+    let profile_filter = profile_filter.map_err(Error::from_profile_filter)?;
+    if let Some(roots) = profile_filter.into_profile_project_roots() {
+        return Ok(DirectoryListing::ProfileFilter { roots });
+    }
+
+    let (raw, requested) = requested_home(file_system)?;
+    list_path(&raw, &requested, None, file_system)
 }
 
 fn list_path(
     raw: &str,
     requested: &Path,
-    access: &FileAccess,
+    profile_filter: Option<&ResolvedProfileFileFilter>,
     file_system: &dyn FileSystem,
 ) -> Result<DirectoryListing, Error> {
-    let opened = access
-        .open(requested, file_system)
-        .map_err(|error| from_open_error(raw, error))?;
-    let canonical = opened.handle.path().to_path_buf();
-    let authorization = opened.authorization;
-    let root = match authorization {
-        AuthorizedPath::AllFiles => None,
-        AuthorizedPath::Profile(root) => Some(root),
-    };
-    let metadata = opened.handle.metadata();
+    let opened = file_system
+        .open(requested)
+        .map_err(|error| Error::from_file_system(raw.to_string(), error))?;
+    let canonical = opened.path().to_path_buf();
+    let filter_root = profile_filter.and_then(|filter| filter.root_for_path(&canonical));
+    let metadata = opened.metadata();
     if !metadata.is_dir {
         return Err(Error::NotDirectory {
             path: raw.to_string(),
@@ -178,7 +166,6 @@ fn list_path(
     }
 
     let mut entries = opened
-        .handle
         .read_dir()
         .map_err(|error| Error::from_file_system(raw.to_string(), error))?
         .into_iter()
@@ -188,23 +175,18 @@ fn list_path(
 
     let parent = canonical
         .parent()
-        .filter(|_| root.as_ref().is_none_or(|root| canonical != root.path))
+        .filter(|_| {
+            filter_root
+                .as_ref()
+                .is_none_or(|filter_root| canonical != filter_root.path)
+        })
         .map(PathBuf::from);
     Ok(DirectoryListing::Directory {
         path: canonical,
         parent,
-        root,
+        filter_root,
         entries,
     })
-}
-
-fn from_open_error(raw: &str, error: OpenError) -> Error {
-    match error {
-        OpenError::AccessDenied => Error::AccessDenied {
-            path: raw.to_string(),
-        },
-        OpenError::FileSystem(error) => Error::from_file_system(raw.to_string(), error),
-    }
 }
 
 fn requested_home(file_system: &dyn FileSystem) -> Result<(String, PathBuf), Error> {
@@ -267,6 +249,8 @@ mod tests {
         time::{Duration, UNIX_EPOCH},
     };
 
+    use mimux_models::ProfileFileFilter;
+
     use super::*;
     use crate::files::{
         list_directory,
@@ -274,7 +258,7 @@ mod tests {
     };
 
     #[tokio::test]
-    async fn no_active_profile_returns_an_empty_profile_root() {
+    async fn no_active_profile_lists_the_home_directory() {
         let home = tempfile::tempdir().unwrap();
         let database = TestDatabase::new().await;
         let projects = ProjectClientStub::with_projects(Vec::new());
@@ -289,14 +273,23 @@ mod tests {
         .await
         .unwrap();
 
-        assert_eq!(listing, DirectoryListing::ProfileRoot { roots: Vec::new() });
+        assert!(matches!(
+            listing,
+            DirectoryListing::Directory {
+                path,
+                filter_root: None,
+                ..
+            } if path == home.path().canonicalize().unwrap()
+        ));
     }
 
     #[tokio::test]
     async fn active_profile_without_tabs_returns_empty_roots_without_project_discovery() {
         let home = tempfile::tempdir().unwrap();
         let database = TestDatabase::new().await;
-        database.create_profile("phone", false).await;
+        database
+            .create_profile("phone", ProfileFileFilter::ProfileProjects)
+            .await;
         database.activate("phone").await;
         let projects = ProjectClientStub::unavailable("must not be called");
         let file_system = TempFileSystem::new(home.path());
@@ -310,7 +303,10 @@ mod tests {
         .await
         .unwrap();
 
-        assert_eq!(listing, DirectoryListing::ProfileRoot { roots: Vec::new() });
+        assert_eq!(
+            listing,
+            DirectoryListing::ProfileFilter { roots: Vec::new() }
+        );
         assert_eq!(projects.call_count(), 0);
     }
 
@@ -325,7 +321,9 @@ mod tests {
         std::fs::write(&file, "fixture").unwrap();
 
         let database = TestDatabase::new().await;
-        database.create_profile("phone", false).await;
+        database
+            .create_profile("phone", ProfileFileFilter::ProfileProjects)
+            .await;
         database
             .seed_projects("phone", &["PERS", "MISS", "FILE", "WORK", "NONE"])
             .await;
@@ -349,17 +347,17 @@ mod tests {
 
         assert_eq!(
             listing,
-            DirectoryListing::ProfileRoot {
+            DirectoryListing::ProfileFilter {
                 roots: vec![
-                    FileAccessRoot {
-                        label: "pers".into(),
+                    ProfileFileFilterRoot {
+                        project_name: ProjectName::try_new("pers").unwrap(),
                         path: personal.canonicalize().unwrap(),
-                        project_session_name: ProjectMuxSessionName::try_new("pers").unwrap(),
+                        project_mux_session_name: ProjectMuxSessionName::try_new("pers").unwrap(),
                     },
-                    FileAccessRoot {
-                        label: "work".into(),
+                    ProfileFileFilterRoot {
+                        project_name: ProjectName::try_new("work").unwrap(),
                         path: work.canonicalize().unwrap(),
-                        project_session_name: ProjectMuxSessionName::try_new("work").unwrap(),
+                        project_mux_session_name: ProjectMuxSessionName::try_new("work").unwrap(),
                     },
                 ],
             }
@@ -370,7 +368,9 @@ mod tests {
     async fn project_discovery_failure_is_distinct() {
         let home = tempfile::tempdir().unwrap();
         let database = TestDatabase::new().await;
-        database.create_profile("phone", false).await;
+        database
+            .create_profile("phone", ProfileFileFilter::ProfileProjects)
+            .await;
         database.seed_projects("phone", &["work"]).await;
         database.activate("phone").await;
         let projects = ProjectClientStub::unavailable("loom failed");
@@ -394,56 +394,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn root_capability_failure_is_not_reported_as_an_empty_profile() {
-        let home = tempfile::tempdir().unwrap();
-        let root = home.path().join("work");
-        std::fs::create_dir(&root).unwrap();
-        let database = TestDatabase::new().await;
-        database.create_profile("phone", false).await;
-        database.seed_projects("phone", &["work"]).await;
-        database.activate("phone").await;
-        let projects = ProjectClientStub::with_projects(vec![project(&root, "work")]);
-        let file_system = TempFileSystem::with_root_error(
-            home.path(),
-            crate::ports::FileSystemRootError::CapabilityUnavailable {
-                message: "openat2 is unavailable".into(),
-            },
-        );
-
-        let error = list_directory::execute(
-            ListDirectory { path: None },
-            &database,
-            &projects,
-            &file_system,
-        )
-        .await
-        .unwrap_err();
-
-        assert!(matches!(
-            error,
-            Error::ProjectSourceUnavailable { message }
-                if message.contains("file access capability")
-                    && message.contains("openat2 is unavailable")
-        ));
-    }
-
-    #[tokio::test]
-    async fn all_files_lists_home_when_confined_openat2_is_unavailable() {
+    async fn all_files_filter_lists_home_without_project_discovery() {
         let home = tempfile::tempdir().unwrap();
         std::fs::create_dir(home.path().join("zeta")).unwrap();
         std::fs::create_dir(home.path().join("alpha")).unwrap();
         std::fs::write(home.path().join("Apple.txt"), "apple\n").unwrap();
         std::fs::write(home.path().join("beta.md"), "# beta\n").unwrap();
         let database = TestDatabase::new().await;
-        database.create_profile("phone", true).await;
+        database
+            .create_profile("phone", ProfileFileFilter::AllFiles)
+            .await;
         database.activate("phone").await;
         let projects = ProjectClientStub::unavailable("must not be called");
-        let file_system = TempFileSystem::with_root_error(
-            home.path(),
-            crate::ports::FileSystemRootError::CapabilityUnavailable {
-                message: "openat2 is unavailable".into(),
-            },
-        );
+        let file_system = TempFileSystem::new(home.path());
 
         let listing = list_directory::execute(
             ListDirectory { path: None },
@@ -454,7 +417,12 @@ mod tests {
         .await
         .unwrap();
 
-        let DirectoryListing::Directory { entries, root, .. } = listing else {
+        let DirectoryListing::Directory {
+            entries,
+            filter_root,
+            ..
+        } = listing
+        else {
             panic!("expected directory listing");
         };
         let names = entries
@@ -464,12 +432,12 @@ mod tests {
         assert_eq!(names, ["alpha", "zeta", "Apple.txt", "beta.md"]);
         assert_eq!(entries[0].kind, DirectoryEntryKind::Directory);
         assert_eq!(entries[2].kind, DirectoryEntryKind::File);
-        assert_eq!(root, None);
+        assert_eq!(filter_root, None);
         assert_eq!(projects.call_count(), 0);
     }
 
     #[tokio::test]
-    async fn restricted_listing_clamps_parent_at_the_project_root() {
+    async fn profile_filter_context_clamps_parent_at_the_project_root() {
         let home = tempfile::tempdir().unwrap();
         let root = home.path().join("work");
         let child = root.join("src");
@@ -477,7 +445,9 @@ mod tests {
         let root = root.canonicalize().unwrap();
         let child = child.canonicalize().unwrap();
         let database = TestDatabase::new().await;
-        database.create_profile("phone", false).await;
+        database
+            .create_profile("phone", ProfileFileFilter::ProfileProjects)
+            .await;
         database.seed_projects("phone", &["work"]).await;
         database.activate("phone").await;
         let projects = ProjectClientStub::with_projects(vec![project(&root, "work")]);
@@ -508,30 +478,30 @@ mod tests {
             root_listing,
             DirectoryListing::Directory {
                 parent: None,
-                root: Some(FileAccessRoot {
-                    label,
+                filter_root: Some(ProfileFileFilterRoot {
+                    project_name,
                     path,
-                    project_session_name,
+                    project_mux_session_name,
                 }),
                 ..
-            } if label == "work"
+            } if project_name.as_ref() == "work"
                 && path == root
-                && project_session_name.as_ref() == "work"
+                && project_mux_session_name.as_ref() == "work"
         ));
         assert!(matches!(
             child_listing,
             DirectoryListing::Directory {
                 parent: Some(parent),
-                root: Some(FileAccessRoot {
-                    label,
+                filter_root: Some(ProfileFileFilterRoot {
+                    project_name,
                     path,
-                    project_session_name,
+                    project_mux_session_name,
                 }),
                 ..
             } if parent == root
-                && label == "work"
+                && project_name.as_ref() == "work"
                 && path == root
-                && project_session_name.as_ref() == "work"
+                && project_mux_session_name.as_ref() == "work"
         ));
     }
 
@@ -548,7 +518,9 @@ mod tests {
 
         for projects in [["OUTR", "NEST"], ["NEST", "OUTR"]] {
             let database = TestDatabase::new().await;
-            database.create_profile("phone", false).await;
+            database
+                .create_profile("phone", ProfileFileFilter::ProfileProjects)
+                .await;
             database.seed_projects("phone", &projects).await;
             database.activate("phone").await;
             let projects = ProjectClientStub::with_projects(vec![
@@ -582,76 +554,87 @@ mod tests {
                 root_listing,
                 DirectoryListing::Directory {
                     parent: None,
-                    root: Some(FileAccessRoot {
-                        label,
+                    filter_root: Some(ProfileFileFilterRoot {
+                        project_name,
                         path,
-                        project_session_name,
+                        project_mux_session_name,
                     }),
                     ..
-                } if label == "nest"
+                } if project_name.as_ref() == "nest"
                     && path == nested
-                    && project_session_name.as_ref() == "nest"
+                    && project_mux_session_name.as_ref() == "nest"
             ));
             assert!(matches!(
                 child_listing,
                 DirectoryListing::Directory {
                     parent: Some(parent),
-                    root: Some(FileAccessRoot {
-                        label,
+                    filter_root: Some(ProfileFileFilterRoot {
+                        project_name,
                         path,
-                        project_session_name,
+                        project_mux_session_name,
                     }),
                     ..
                 } if parent == nested
-                    && label == "nest"
+                    && project_name.as_ref() == "nest"
                     && path == nested
-                    && project_session_name.as_ref() == "nest"
+                    && project_mux_session_name.as_ref() == "nest"
             ));
         }
     }
 
     #[tokio::test]
-    async fn restricted_listing_rejects_outside_and_symlink_escape_paths() {
+    async fn explicit_listing_allows_paths_outside_the_profile_filter() {
         let home = tempfile::tempdir().unwrap();
         let root = home.path().join("work");
         let outside = home.path().join("outside");
-        let missing_outside = home.path().join("missing-outside");
         std::fs::create_dir(&root).unwrap();
         std::fs::create_dir(&outside).unwrap();
-        symlink(&outside, root.join("escape")).unwrap();
+        let escape = root.join("escape");
+        symlink(&outside, &escape).unwrap();
         let database = TestDatabase::new().await;
-        database.create_profile("phone", false).await;
+        database
+            .create_profile("phone", ProfileFileFilter::ProfileProjects)
+            .await;
         database.seed_projects("phone", &["work"]).await;
         database.activate("phone").await;
-        let projects = ProjectClientStub::with_projects(vec![project(&root, "work")]);
+        let projects = ProjectClientStub::unavailable("profile filter source is unavailable");
         let file_system = TempFileSystem::new(home.path());
 
-        for denied in [&outside, &missing_outside, &root.join("escape")] {
-            let raw = denied.to_string_lossy().into_owned();
-            let error = list_directory::execute(
+        for allowed in [&outside, &escape] {
+            let listing = list_directory::execute(
                 ListDirectory {
-                    path: Some(raw.clone()),
+                    path: Some(allowed.to_string_lossy().into_owned()),
                 },
                 &database,
                 &projects,
                 &file_system,
             )
             .await
-            .unwrap_err();
+            .unwrap();
 
-            assert_eq!(error, Error::AccessDenied { path: raw });
+            assert!(matches!(
+                listing,
+                DirectoryListing::Directory {
+                    path,
+                    filter_root: None,
+                    ..
+                } if path == outside.canonicalize().unwrap()
+            ));
         }
+        assert_eq!(projects.call_count(), 2);
     }
 
     #[tokio::test]
-    async fn restricted_listing_allows_an_in_root_symlink_target() {
+    async fn profile_filter_context_follows_an_in_root_symlink_target() {
         let home = tempfile::tempdir().unwrap();
         let root = home.path().join("work");
         let child = root.join("src");
         std::fs::create_dir_all(&child).unwrap();
         symlink(&child, root.join("src-link")).unwrap();
         let database = TestDatabase::new().await;
-        database.create_profile("phone", false).await;
+        database
+            .create_profile("phone", ProfileFileFilter::ProfileProjects)
+            .await;
         database.seed_projects("phone", &["work"]).await;
         database.activate("phone").await;
         let projects = ProjectClientStub::with_projects(vec![project(&root, "work")]);

@@ -22,6 +22,7 @@ Models and application policy sit inside adapter and presentation concerns. Back
 
 Within the workspace crate graph:
 
+- Every workspace package has an architecture role; unclassified packages fail the architecture gate.
 - Models do not depend on other workspace crates.
 - Wire depends only on models.
 - Application depends only on models and wire.
