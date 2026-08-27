@@ -1,0 +1,247 @@
+use std::{
+    fmt::Display,
+    future::{Future, IntoFuture as _},
+    time::Duration,
+};
+
+use anyhow::Context as _;
+use axum::{BoxError, Router, error_handling::HandleErrorLayer, http::StatusCode};
+use mimux_models::UploadFileBytes;
+use mimux_wire::{
+    FILE_DESCRIPTOR_SET,
+    v1::{
+        ErrorDetail, ErrorReason, command_palette_service_server::CommandPaletteServiceServer,
+        file_service_server::FileServiceServer, profile_service_server::ProfileServiceServer,
+        project_service_server::ProjectServiceServer,
+        terminal_session_service_server::TerminalSessionServiceServer,
+    },
+};
+use prost::Message as _;
+use tonic::{Code, Status, service::LayerExt as _};
+use tonic_health::server::HealthReporter;
+use tower::ServiceBuilder;
+
+use crate::state::AppState;
+
+mod command_palette;
+mod files;
+mod profiles;
+mod projects;
+mod terminal_sessions;
+
+use command_palette::CommandPaletteApi;
+use files::FileApi;
+use profiles::ProfileApi;
+use projects::ProjectApi;
+use terminal_sessions::TerminalSessionApi;
+
+const MAX_CONCURRENT_REQUESTS: usize = 16;
+const MAX_REQUEST_MESSAGE_SIZE: usize = 64 * 1024;
+const MAX_RESPONSE_MESSAGE_SIZE: usize = 4 * 1024 * 1024;
+const MAX_FILE_MESSAGE_SIZE: usize = UploadFileBytes::SIZE_BYTES_MAX + 1024 * 1024;
+
+pub(crate) struct GrpcApi {
+    router: Router,
+    health_reporter: HealthReporter,
+}
+
+impl GrpcApi {
+    /// Builds same-origin native gRPC and gRPC-Web routes for the Axum listener.
+    pub(crate) async fn build(state: AppState) -> anyhow::Result<Self> {
+        let file_server = FileServiceServer::new(FileApi::new(state.clone()))
+            .max_decoding_message_size(MAX_FILE_MESSAGE_SIZE)
+            .max_encoding_message_size(MAX_FILE_MESSAGE_SIZE);
+        let command_palette_server =
+            CommandPaletteServiceServer::new(CommandPaletteApi::new(state.clone()))
+                .max_decoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
+                .max_encoding_message_size(MAX_RESPONSE_MESSAGE_SIZE);
+        let profile_server = ProfileServiceServer::new(ProfileApi::new(state.clone()))
+            .max_decoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
+            .max_encoding_message_size(MAX_RESPONSE_MESSAGE_SIZE);
+        let project_server = ProjectServiceServer::new(ProjectApi::new(state.clone()))
+            .max_decoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
+            .max_encoding_message_size(MAX_RESPONSE_MESSAGE_SIZE);
+        let terminal_session_server =
+            TerminalSessionServiceServer::new(TerminalSessionApi::new(state))
+                .max_decoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
+                .max_encoding_message_size(MAX_RESPONSE_MESSAGE_SIZE);
+
+        let (health_reporter, health_server) = tonic_health::server::health_reporter();
+        health_reporter
+            .set_serving::<FileServiceServer<FileApi>>()
+            .await;
+        health_reporter
+            .set_serving::<CommandPaletteServiceServer<CommandPaletteApi>>()
+            .await;
+        health_reporter
+            .set_serving::<ProfileServiceServer<ProfileApi>>()
+            .await;
+        health_reporter
+            .set_serving::<ProjectServiceServer<ProjectApi>>()
+            .await;
+        health_reporter
+            .set_serving::<TerminalSessionServiceServer<TerminalSessionApi>>()
+            .await;
+        health_reporter
+            .set_service_status("", tonic_health::ServingStatus::Serving)
+            .await;
+        let health_server = health_server
+            .max_decoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
+            .max_encoding_message_size(MAX_RESPONSE_MESSAGE_SIZE);
+        let reflection_server = tonic_reflection::server::Builder::configure()
+            .register_encoded_file_descriptor_set(FILE_DESCRIPTOR_SET)
+            .register_encoded_file_descriptor_set(tonic_health::pb::FILE_DESCRIPTOR_SET)
+            .build_v1()
+            .context("building the gRPC reflection service")?
+            .max_decoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
+            .max_encoding_message_size(MAX_RESPONSE_MESSAGE_SIZE);
+
+        let router =
+            tonic::service::Routes::new(tonic_web::GrpcWebLayer::new().named_layer(file_server))
+                .add_service(tonic_web::GrpcWebLayer::new().named_layer(command_palette_server))
+                .add_service(tonic_web::GrpcWebLayer::new().named_layer(profile_server))
+                .add_service(tonic_web::GrpcWebLayer::new().named_layer(project_server))
+                .add_service(tonic_web::GrpcWebLayer::new().named_layer(terminal_session_server))
+                .add_service(tonic_web::GrpcWebLayer::new().named_layer(health_server))
+                .add_service(reflection_server)
+                .into_axum_router()
+                .reset_fallback()
+                .layer(
+                    ServiceBuilder::new()
+                        .layer(HandleErrorLayer::new(|_: BoxError| async {
+                            StatusCode::SERVICE_UNAVAILABLE
+                        }))
+                        .load_shed()
+                        .concurrency_limit(MAX_CONCURRENT_REQUESTS),
+                );
+
+        Ok(Self {
+            router,
+            health_reporter,
+        })
+    }
+
+    pub(crate) fn into_parts(self) -> (Router, GrpcHealth) {
+        (
+            self.router,
+            GrpcHealth {
+                reporter: self.health_reporter,
+            },
+        )
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct GrpcHealth {
+    reporter: HealthReporter,
+}
+
+impl GrpcHealth {
+    pub(crate) async fn mark_not_serving(&self) {
+        self.reporter
+            .set_not_serving::<FileServiceServer<FileApi>>()
+            .await;
+        self.reporter
+            .set_not_serving::<CommandPaletteServiceServer<CommandPaletteApi>>()
+            .await;
+        self.reporter
+            .set_not_serving::<ProfileServiceServer<ProfileApi>>()
+            .await;
+        self.reporter
+            .set_not_serving::<ProjectServiceServer<ProjectApi>>()
+            .await;
+        self.reporter
+            .set_not_serving::<TerminalSessionServiceServer<TerminalSessionApi>>()
+            .await;
+        self.reporter
+            .set_service_status("", tonic_health::ServingStatus::NotServing)
+            .await;
+    }
+}
+
+pub(super) fn error_detail(reason: ErrorReason) -> ErrorDetail {
+    ErrorDetail {
+        reason: reason.into(),
+        ..Default::default()
+    }
+}
+
+pub(super) fn status(code: Code, message: &'static str, detail: impl Into<ErrorDetail>) -> Status {
+    let detail = detail.into();
+    Status::with_details(code, message, detail.encode_to_vec().into())
+}
+
+pub(super) fn logged_status(
+    context: &str,
+    error: &impl Display,
+    code: Code,
+    message: &'static str,
+    detail: ErrorDetail,
+) -> Status {
+    eprintln!("mimux-server: {context}: {error}");
+    status(code, message, detail)
+}
+
+pub(super) fn invalid_argument(field: &'static str) -> Status {
+    let message = match field {
+        "profile_name" => "profile name is invalid",
+        "project_id" => "project ID is invalid",
+        "project_ids" => "project IDs are invalid",
+        "adjacent_project_id" => "adjacent project ID is invalid",
+        "direction" => "project move direction is invalid",
+        "file_filter" => "profile file filter is invalid",
+        "icon" => "project icon is invalid",
+        "color_override" => "project color override is invalid",
+        "session_name" => "terminal session name is invalid",
+        "session_names" => "terminal session names are invalid",
+        "command_palette_action_id" => "command palette action ID is invalid",
+        _ => "request field is invalid",
+    };
+    status(
+        Code::InvalidArgument,
+        message,
+        error_detail(ErrorReason::InvalidArgument),
+    )
+}
+
+/// Serves the complete Axum application and bounds shutdown after gRPC health drains begin.
+pub(crate) async fn serve(
+    listener: tokio::net::TcpListener,
+    application: Router,
+    health: GrpcHealth,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+    shutdown_grace_period: Duration,
+) -> anyhow::Result<()> {
+    let local_address = listener
+        .local_addr()
+        .context("reading the server listen address")?;
+    anyhow::ensure!(
+        crate::is_loopback(local_address.ip()),
+        "server listener must use a loopback address"
+    );
+    let (shutdown_started_sender, shutdown_started_receiver) = tokio::sync::oneshot::channel();
+    let graceful_shutdown = async move {
+        shutdown.await;
+        health.mark_not_serving().await;
+        let _ = shutdown_started_sender.send(());
+    };
+    let server = axum::serve(listener, application)
+        .with_graceful_shutdown(graceful_shutdown)
+        .into_future();
+    tokio::pin!(server);
+
+    let result = tokio::select! {
+        result = &mut server => result,
+        _ = shutdown_started_receiver => {
+            let Ok(result) = tokio::time::timeout(shutdown_grace_period, &mut server).await else {
+                return Ok(());
+            };
+            result
+        }
+    };
+
+    result.context("server failure")
+}
+
+#[cfg(test)]
+mod tests;

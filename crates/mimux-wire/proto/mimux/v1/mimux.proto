@@ -1,0 +1,544 @@
+syntax = "proto3";
+
+package mimux.v1;
+
+import "google/protobuf/field_mask.proto";
+
+service FileService {
+  rpc GetFileListing(GetFileListingRequest) returns (GetFileListingResponse);
+  rpc ReadFile(ReadFileRequest) returns (ReadFileResponse);
+  rpc GetUploadFileConstraints(GetUploadFileConstraintsRequest) returns (GetUploadFileConstraintsResponse);
+  rpc UploadFile(UploadFileRequest) returns (UploadFileResponse);
+}
+
+service CommandPaletteService {
+  rpc ListCommandPaletteActions(ListCommandPaletteActionsRequest) returns (ListCommandPaletteActionsResponse);
+  rpc CreateCommandPaletteAction(CreateCommandPaletteActionRequest) returns (CreateCommandPaletteActionResponse);
+  rpc UpdateCommandPaletteAction(UpdateCommandPaletteActionRequest) returns (UpdateCommandPaletteActionResponse);
+  rpc DeleteCommandPaletteAction(DeleteCommandPaletteActionRequest) returns (DeleteCommandPaletteActionResponse);
+  rpc GetProfileCommandPalette(GetProfileCommandPaletteRequest) returns (GetProfileCommandPaletteResponse);
+  rpc ReplaceProfileCommandPalette(ReplaceProfileCommandPaletteRequest) returns (ReplaceProfileCommandPaletteResponse);
+}
+
+service ProfileService {
+  rpc ListProfiles(ListProfilesRequest) returns (ListProfilesResponse);
+  rpc CreateProfile(CreateProfileRequest) returns (CreateProfileResponse);
+  rpc MoveProfileProject(MoveProfileProjectRequest) returns (MoveProfileProjectResponse);
+  rpc DeleteProfile(DeleteProfileRequest) returns (DeleteProfileResponse);
+  rpc SetProfileFileFilter(SetProfileFileFilterRequest) returns (SetProfileFileFilterResponse);
+  rpc DeleteProfileProject(DeleteProfileProjectRequest) returns (DeleteProfileProjectResponse);
+  rpc AddProfileProjects(AddProfileProjectsRequest) returns (AddProfileProjectsResponse);
+  rpc SetActiveProfile(SetActiveProfileRequest) returns (SetActiveProfileResponse);
+}
+
+service ProjectService {
+  rpc GetProject(GetProjectRequest) returns (GetProjectResponse);
+  rpc ListProjects(ListProjectsRequest) returns (ListProjectsResponse);
+  rpc CreateProject(CreateProjectRequest) returns (CreateProjectResponse);
+  rpc UpdateProject(UpdateProjectRequest) returns (UpdateProjectResponse);
+  rpc DeleteProject(DeleteProjectRequest) returns (DeleteProjectResponse);
+  rpc DisableProject(DisableProjectRequest) returns (DisableProjectResponse);
+  rpc EnableProject(EnableProjectRequest) returns (EnableProjectResponse);
+  rpc SetProjectAppearance(SetProjectAppearanceRequest) returns (SetProjectAppearanceResponse);
+  rpc ListProjectMuxSessions(ListProjectMuxSessionsRequest) returns (ListProjectMuxSessionsResponse);
+  rpc CreateProjectMuxSession(CreateProjectMuxSessionRequest) returns (CreateProjectMuxSessionResponse);
+}
+
+service TerminalSessionService {
+  rpc CheckTerminalSession(CheckTerminalSessionRequest) returns (CheckTerminalSessionResponse);
+}
+
+message GetFileListingRequest {
+  optional string path = 1;
+}
+
+message GetFileListingResponse {
+  FileListing listing = 1;
+}
+
+message FileListing {
+  oneof value {
+    ProfileFileFilterListing profile_filter = 1;
+    DirectoryListing directory = 2;
+  }
+}
+
+message ProfileFileFilterListing {
+  repeated ProfileFileFilterRoot roots = 1;
+}
+
+message DirectoryListing {
+  string path = 1;
+  optional string parent = 2;
+  ProfileFileFilterRoot filter_root = 3;
+  repeated FileEntry entries = 4;
+}
+
+message ProfileFileFilterRoot {
+  string project_name = 1;
+  string path = 2;
+  string project_mux_session_name = 3;
+}
+
+message FileEntry {
+  string name = 1;
+  FileEntryKind kind = 2;
+  optional uint64 size_bytes = 3;
+  optional uint64 modified_unix_seconds = 4;
+}
+
+enum FileEntryKind {
+  FILE_ENTRY_KIND_UNSPECIFIED = 0;
+  FILE_ENTRY_KIND_DIRECTORY = 1;
+  FILE_ENTRY_KIND_FILE = 2;
+  FILE_ENTRY_KIND_SYMLINK_DIRECTORY = 3;
+  FILE_ENTRY_KIND_SYMLINK_FILE = 4;
+  FILE_ENTRY_KIND_OTHER = 5;
+}
+
+message ReadFileRequest {
+  string path = 1;
+}
+
+message ReadFileResponse {
+  string content_type = 1;
+  bytes data = 2;
+}
+
+message GetUploadFileConstraintsRequest {}
+
+message GetUploadFileConstraintsResponse {
+  repeated string extensions_allowed = 1;
+  uint64 size_bytes_max = 2;
+}
+
+message UploadFileRequest {
+  string directory_path = 1;
+  string file_name = 2;
+  bytes data = 3;
+}
+
+message UploadFileResponse {
+  string path = 1;
+  uint64 size_bytes = 2;
+}
+
+message ListCommandPaletteActionsRequest {}
+
+message ListCommandPaletteActionsResponse {
+  repeated CommandPaletteAction actions = 1;
+}
+
+message CreateCommandPaletteActionRequest {
+  CommandPaletteActionConfiguration configuration = 1;
+}
+
+message CreateCommandPaletteActionResponse {
+  CommandPaletteAction action = 1;
+}
+
+message UpdateCommandPaletteActionRequest {
+  int64 command_palette_action_id = 1;
+  CommandPaletteActionConfiguration configuration = 2;
+}
+
+message UpdateCommandPaletteActionResponse {
+  CommandPaletteAction action = 1;
+}
+
+message DeleteCommandPaletteActionRequest {
+  int64 command_palette_action_id = 1;
+}
+
+message DeleteCommandPaletteActionResponse {}
+
+message GetProfileCommandPaletteRequest {
+  string profile_name = 1;
+}
+
+message GetProfileCommandPaletteResponse {
+  ProfileCommandPalette command_palette = 1;
+}
+
+message ReplaceProfileCommandPaletteRequest {
+  string profile_name = 1;
+  int64 root_command_palette_menu_id = 2;
+  repeated CommandPaletteMenu menus = 3;
+}
+
+message ReplaceProfileCommandPaletteResponse {
+  ProfileCommandPalette command_palette = 1;
+}
+
+message CommandPaletteActionConfiguration {
+  string label = 1;
+  string icon = 2;
+  CommandPaletteActionDefinition definition = 3;
+}
+
+message CommandPaletteAction {
+  int64 command_palette_action_id = 1;
+  CommandPaletteActionConfiguration configuration = 2;
+}
+
+message CommandPaletteActionDefinition {
+  oneof value {
+    CommandPaletteKeypress keypress = 1;
+    string text = 2;
+  }
+}
+
+message CommandPaletteKeypress {
+  string key = 1;
+  optional CommandPaletteKeypressModifier modifier = 2;
+}
+
+enum CommandPaletteKeypressModifier {
+  COMMAND_PALETTE_KEYPRESS_MODIFIER_UNSPECIFIED = 0;
+  COMMAND_PALETTE_KEYPRESS_MODIFIER_CONTROL = 1;
+  COMMAND_PALETTE_KEYPRESS_MODIFIER_ALT = 2;
+}
+
+message CommandPaletteMenu {
+  int64 command_palette_menu_id = 1;
+  string label = 2;
+  string icon = 3;
+  repeated CommandPaletteMenuTarget entries = 4;
+}
+
+message CommandPaletteMenuTarget {
+  oneof value {
+    int64 command_palette_action_id = 1;
+    CommandPaletteBuiltInAction built_in_action = 2;
+    int64 command_palette_menu_id = 3;
+  }
+}
+
+enum CommandPaletteBuiltInAction {
+  COMMAND_PALETTE_BUILT_IN_ACTION_UNSPECIFIED = 0;
+  COMMAND_PALETTE_BUILT_IN_ACTION_OPEN_TERMINAL_PICKER = 1;
+  COMMAND_PALETTE_BUILT_IN_ACTION_CREATE_PROJECT_SESSION = 2;
+  COMMAND_PALETTE_BUILT_IN_ACTION_PASTE_CLIPBOARD = 3;
+  COMMAND_PALETTE_BUILT_IN_ACTION_BEGIN_SELECTION = 4;
+  COMMAND_PALETTE_BUILT_IN_ACTION_OPEN_SETTINGS = 5;
+  COMMAND_PALETTE_BUILT_IN_ACTION_CYCLE_THEME = 6;
+  COMMAND_PALETTE_BUILT_IN_ACTION_RECONNECT = 7;
+}
+
+message ProfileCommandPalette {
+  string profile_name = 1;
+  int64 root_command_palette_menu_id = 2;
+  repeated CommandPaletteMenu menus = 3;
+  repeated CommandPaletteAction actions = 4;
+}
+
+message ListProfilesRequest {}
+
+message ListProfilesResponse {
+  optional string active_profile_name = 1;
+  repeated Profile profiles = 2;
+}
+
+message CreateProfileRequest {
+  string profile_name = 1;
+}
+
+message CreateProfileResponse {}
+
+message MoveProfileProjectRequest {
+  string profile_name = 1;
+  string project_id = 2;
+  uint32 position = 3;
+  ProjectMoveDirection direction = 4;
+  string adjacent_project_id = 5;
+}
+
+message MoveProfileProjectResponse {}
+
+enum ProjectMoveDirection {
+  PROJECT_MOVE_DIRECTION_UNSPECIFIED = 0;
+  PROJECT_MOVE_DIRECTION_UP = 1;
+  PROJECT_MOVE_DIRECTION_DOWN = 2;
+}
+
+message DeleteProfileRequest {
+  string profile_name = 1;
+}
+
+message DeleteProfileResponse {}
+
+message SetProfileFileFilterRequest {
+  string profile_name = 1;
+  ProfileFileFilter file_filter = 2;
+}
+
+message SetProfileFileFilterResponse {}
+
+enum ProfileFileFilter {
+  PROFILE_FILE_FILTER_UNSPECIFIED = 0;
+  PROFILE_FILE_FILTER_PROFILE_PROJECTS = 1;
+  PROFILE_FILE_FILTER_ALL_FILES = 2;
+}
+
+message DeleteProfileProjectRequest {
+  string profile_name = 1;
+  string project_id = 2;
+}
+
+message DeleteProfileProjectResponse {}
+
+message AddProfileProjectsRequest {
+  string profile_name = 1;
+  repeated string project_ids = 2;
+}
+
+message AddProfileProjectsResponse {}
+
+message SetActiveProfileRequest {
+  string profile_name = 1;
+}
+
+message SetActiveProfileResponse {}
+
+message Profile {
+  string name = 1;
+  repeated ProfileProject projects = 2;
+  ProfileFileFilter file_filter = 3;
+}
+
+message ProfileProject {
+  string project_id = 1;
+  ProjectAppearance appearance = 2;
+}
+
+message ProjectAppearance {
+  string icon = 1;
+  string color = 2;
+  optional string color_override = 3;
+}
+
+message GetProjectRequest {
+  string project_id = 1;
+}
+
+message GetProjectResponse {
+  Project project = 1;
+}
+
+message ListProjectsRequest {}
+
+message ListProjectsResponse {
+  repeated Project projects = 1;
+}
+
+message CreateProjectRequest {
+  string project_id = 1;
+  string display_name = 2;
+  string directory = 3;
+  string mux_session_name = 4;
+  optional string color = 5;
+}
+
+message CreateProjectResponse {}
+
+message UpdateProjectRequest {
+  string project_id = 1;
+  ProjectChanges changes = 2;
+  google.protobuf.FieldMask update_mask = 3;
+}
+
+message ProjectChanges {
+  string display_name = 1;
+  string directory = 2;
+  string mux_session_name = 3;
+  optional string color = 4;
+}
+
+message UpdateProjectResponse {}
+
+message DeleteProjectRequest {
+  string project_id = 1;
+}
+
+message DeleteProjectResponse {}
+
+message DisableProjectRequest {
+  string project_id = 1;
+}
+
+message DisableProjectResponse {}
+
+message EnableProjectRequest {
+  string project_id = 1;
+}
+
+message EnableProjectResponse {}
+
+message SetProjectAppearanceRequest {
+  string project_id = 1;
+  string icon = 2;
+  optional string color_override = 3;
+}
+
+message SetProjectAppearanceResponse {}
+
+message Project {
+  string id = 1;
+  string display_name = 2;
+  string directory = 3;
+  string mux_session_name = 4;
+  optional string color = 5;
+  ProjectStatus status = 6;
+  ProjectAppearance appearance = 7;
+}
+
+enum ProjectStatus {
+  PROJECT_STATUS_UNSPECIFIED = 0;
+  PROJECT_STATUS_ENABLED = 1;
+  PROJECT_STATUS_DISABLED = 2;
+}
+
+message CreateProjectMuxSessionRequest {
+  string project_id = 1;
+  string session_name = 2;
+}
+
+message CreateProjectMuxSessionResponse {}
+
+message ListProjectMuxSessionsRequest {}
+
+message ListProjectMuxSessionsResponse {
+  repeated ProjectMuxSessions projects = 1;
+}
+
+message ProjectMuxSessions {
+  string project_id = 1;
+  string project_mux_session_name = 2;
+  repeated string session_names = 3;
+}
+
+message CheckTerminalSessionRequest {
+  string session_name = 1;
+}
+
+message CheckTerminalSessionResponse {
+  bool live = 1;
+}
+
+message ErrorDetail {
+  ErrorReason reason = 1;
+  optional string path = 2;
+  optional string profile_name = 3;
+  optional string project_id = 4;
+  optional int64 command_palette_action_id = 5;
+  optional string label = 6;
+  optional string extension = 7;
+  optional uint64 size_bytes = 8;
+  optional uint64 max_size_bytes = 9;
+  optional string file_name = 10;
+}
+
+enum ErrorReason {
+  ERROR_REASON_UNSPECIFIED = 0;
+  ERROR_REASON_INVALID_ARGUMENT = 1;
+  ERROR_REASON_PATH_MUST_BE_ABSOLUTE = 2;
+  ERROR_REASON_NOT_DIRECTORY = 3;
+  ERROR_REASON_NOT_FILE = 4;
+  ERROR_REASON_NOT_FOUND = 5;
+  ERROR_REASON_ACCESS_DENIED = 6;
+  ERROR_REASON_FILTER_UNAVAILABLE = 7;
+  ERROR_REASON_BUSY = 8;
+  ERROR_REASON_FILE_TOO_LARGE = 9;
+  ERROR_REASON_INVALID_FILE_NAME = 10;
+  ERROR_REASON_EXTENSION_NOT_ALLOWED = 11;
+  ERROR_REASON_ALREADY_EXISTS = 12;
+  ERROR_REASON_PROFILE_ALREADY_EXISTS = 13;
+  ERROR_REASON_PROFILE_NOT_FOUND = 14;
+  ERROR_REASON_PROFILE_PROJECT_NOT_FOUND = 15;
+  ERROR_REASON_PROJECT_ORDER_CONFLICT = 16;
+  ERROR_REASON_PROJECT_NOT_FOUND = 17;
+  ERROR_REASON_COMMAND_PALETTE_INVALID_DEFINITION = 18;
+  ERROR_REASON_COMMAND_PALETTE_ACTION_ALREADY_EXISTS = 19;
+  ERROR_REASON_COMMAND_PALETTE_ACTION_LIMIT_REACHED = 20;
+  ERROR_REASON_COMMAND_PALETTE_ACTION_NOT_FOUND = 21;
+  ERROR_REASON_COMMAND_PALETTE_ACTION_IN_USE = 22;
+  ERROR_REASON_COMMAND_PALETTE_INVALID_CONFIGURATION = 23;
+  ERROR_REASON_PROJECT_SOURCE_UNAVAILABLE = 24;
+  ERROR_REASON_TERMINAL_UNAVAILABLE = 25;
+  ERROR_REASON_INVALID_SESSION_SELECTION = 26;
+  ERROR_REASON_UNEXPECTED = 27;
+  ERROR_REASON_PROJECT_ALREADY_ENABLED = 28;
+  ERROR_REASON_PROJECT_ALREADY_DISABLED = 29;
+  ERROR_REASON_PROJECT_METADATA_CONFLICT = 30;
+}
+
+message TerminalClientFrame {
+  oneof payload {
+    TerminalClientHello hello = 1;
+    TerminalInput input = 2;
+    TerminalResize resize = 3;
+    TerminalHeartbeatAck heartbeat_ack = 4;
+  }
+}
+
+message TerminalClientHello {
+  oneof target {
+    string session_name = 1;
+    TerminalPickerTarget picker = 2;
+  }
+
+  TerminalDimensions dimensions = 3;
+}
+
+message TerminalPickerTarget {}
+
+message TerminalInput {
+  bytes data = 1;
+}
+
+message TerminalResize {
+  TerminalDimensions dimensions = 1;
+}
+
+message TerminalHeartbeatAck {}
+
+message TerminalServerFrame {
+  oneof payload {
+    TerminalServerHello hello = 1;
+    TerminalOutput output = 2;
+    TerminalHeartbeat heartbeat = 3;
+    TerminalRejected rejected = 4;
+    TerminalEnded ended = 5;
+  }
+}
+
+message TerminalServerHello {}
+
+message TerminalOutput {
+  bytes data = 1;
+}
+
+message TerminalHeartbeat {}
+
+message TerminalRejected {
+  oneof reason {
+    TerminalSessionNotFound session_not_found = 1;
+    TerminalSessionInspectionFailed session_inspection_failed = 2;
+    TerminalOpenFailed open_failed = 3;
+  }
+}
+
+message TerminalSessionNotFound {
+  string session_name = 1;
+}
+
+message TerminalSessionInspectionFailed {}
+
+message TerminalOpenFailed {}
+
+message TerminalEnded {}
+
+message TerminalDimensions {
+  uint32 columns = 1;
+  uint32 rows = 2;
+}

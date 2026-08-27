@@ -6,7 +6,7 @@ use super::check_structure;
 use crate::{task, task::Step};
 
 pub(crate) fn exec(root: &Path) -> Result<()> {
-    let packages = check_structure::top_level_library_packages(root)?;
+    let packages = check_structure::shared_library_packages(root)?;
     for step in check_steps(&packages) {
         task::run(&step, root)?;
     }

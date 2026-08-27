@@ -1,0 +1,843 @@
+//! Leptos integration and translated client presentation.
+
+include!(concat!(env!("OUT_DIR"), "/i18n/mod.rs"));
+
+pub use i18n::*;
+use leptos::prelude::*;
+use leptos_i18n::Locale as _;
+use mimux_wire::{
+    terminal::TerminalRejection,
+    v1::{ErrorDetail, ErrorReason},
+};
+
+/// Provides the locale selected from the browser without persisting it.
+#[component]
+pub fn MimuxI18nProvider(children: Children) -> impl IntoView {
+    let initial_locale = browser_locale();
+
+    view! {
+        <I18nSubContextProvider initial_locale=Signal::derive(move || initial_locale)>
+            <HtmlLocaleSync />
+            {children()}
+        </I18nSubContextProvider>
+    }
+}
+
+#[component]
+fn HtmlLocaleSync() -> impl IntoView {
+    let i18n = use_i18n();
+    Effect::new(move || {
+        let locale = i18n.get_locale();
+        if let Some(html) = document().document_element() {
+            let _ = html.set_attribute("lang", locale.as_str());
+            let _ = html.set_attribute("dir", locale.direction().as_str());
+        }
+    });
+}
+
+fn browser_locale() -> Locale {
+    let accepted_languages = leptos::web_sys::window()
+        .map(|window| window.navigator().languages())
+        .map(|languages| {
+            languages
+                .iter()
+                .filter_map(|language| language.as_string())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    resolve_locale(&accepted_languages)
+}
+
+/// Resolves accepted languages to the supported Mimux locale.
+///
+/// Any Portuguese locale uses Brazilian Portuguese; unsupported languages use English.
+#[must_use]
+pub fn resolve_locale<T>(accepted_languages: &[T]) -> Locale
+where
+    T: AsRef<str>,
+{
+    let normalized = accepted_languages
+        .iter()
+        .map(|language| {
+            let language = language.as_ref();
+            if language.eq_ignore_ascii_case("pt")
+                || language
+                    .get(..3)
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case("pt-"))
+            {
+                "pt-BR".to_owned()
+            } else {
+                language.to_owned()
+            }
+        })
+        .collect::<Vec<_>>();
+    Locale::find_locale(&normalized)
+}
+
+/// Presents the number of projects using `locale`'s plural rules.
+#[must_use]
+pub fn profile_overview_project_count(locale: Locale, count: usize) -> String {
+    if count == 0 {
+        td_string!(locale, profile_overview.project_count_empty, count = count)
+    } else {
+        td_string!(locale, profile_overview.project_count, count = count)
+    }
+}
+
+/// Presents a successful profile creation.
+#[must_use]
+pub fn profile_overview_added(locale: Locale, profile_name: &str) -> String {
+    td_string!(locale, profile_overview.added, profile_name = profile_name)
+}
+
+/// Presents client-side duplicate-name validation.
+#[must_use]
+pub fn profile_overview_duplicate_name(locale: Locale, profile_name: &str) -> String {
+    td_string!(
+        locale,
+        profile_overview.duplicate_name,
+        profile_name = profile_name
+    )
+}
+
+/// Presents a profile-listing RPC error in `locale`.
+#[must_use]
+pub fn get_profiles_error_message(locale: Locale, _: &ErrorDetail) -> String {
+    td_string!(locale, errors.api.get_profiles.unexpected).to_owned()
+}
+
+/// Presents a profile-creation RPC error in `locale`.
+#[must_use]
+pub fn create_profile_error_message(locale: Locale, error: &ErrorDetail) -> String {
+    if error_reason(error) == ErrorReason::ProfileAlreadyExists
+        && let Some(profile_name) = error.profile_name.as_deref()
+    {
+        return td_string!(
+            locale,
+            errors.api.create_profile.already_exists,
+            profile_name = profile_name
+        );
+    }
+    td_string!(locale, errors.api.create_profile.unexpected).to_owned()
+}
+
+/// Presents a managed-project listing RPC error in `locale`.
+#[must_use]
+pub fn list_projects_error_message(locale: Locale, _: &ErrorDetail) -> String {
+    td_string!(locale, errors.api.list_projects.unavailable).to_owned()
+}
+
+/// Presents a managed-project creation RPC error in `locale`.
+#[must_use]
+pub fn create_project_error_message(locale: Locale, error: &ErrorDetail) -> String {
+    if error_reason(error) == ErrorReason::ProjectMetadataConflict {
+        return td_string!(locale, errors.api.create_project.conflict).to_owned();
+    }
+    td_string!(locale, errors.api.create_project.unexpected).to_owned()
+}
+
+/// Presents a managed-project update RPC error in `locale`.
+#[must_use]
+pub fn update_project_error_message(locale: Locale, error: &ErrorDetail) -> String {
+    match error_reason(error) {
+        ErrorReason::ProjectNotFound => project_not_found_message(
+            error,
+            |project_id| {
+                td_string!(
+                    locale,
+                    errors.api.update_project.not_found,
+                    project_id = project_id
+                )
+            },
+            || td_string!(locale, errors.api.update_project.unexpected).to_owned(),
+        ),
+        ErrorReason::ProjectMetadataConflict => {
+            td_string!(locale, errors.api.update_project.conflict).to_owned()
+        }
+        _ => td_string!(locale, errors.api.update_project.unexpected).to_owned(),
+    }
+}
+
+/// Presents a managed-project deletion RPC error in `locale`.
+#[must_use]
+pub fn delete_project_error_message(locale: Locale, error: &ErrorDetail) -> String {
+    project_not_found_or_unexpected(
+        error,
+        |project_id| {
+            td_string!(
+                locale,
+                errors.api.delete_project.not_found,
+                project_id = project_id
+            )
+        },
+        || td_string!(locale, errors.api.delete_project.unexpected).to_owned(),
+    )
+}
+
+/// Presents a managed-project disable RPC error in `locale`.
+#[must_use]
+pub fn disable_project_error_message(locale: Locale, error: &ErrorDetail) -> String {
+    if error_reason(error) == ErrorReason::ProjectAlreadyDisabled {
+        return td_string!(locale, errors.api.disable_project.already_disabled).to_owned();
+    }
+    project_not_found_or_unexpected(
+        error,
+        |project_id| {
+            td_string!(
+                locale,
+                errors.api.disable_project.not_found,
+                project_id = project_id
+            )
+        },
+        || td_string!(locale, errors.api.disable_project.unexpected).to_owned(),
+    )
+}
+
+/// Presents a managed-project enable RPC error in `locale`.
+#[must_use]
+pub fn enable_project_error_message(locale: Locale, error: &ErrorDetail) -> String {
+    if error_reason(error) == ErrorReason::ProjectAlreadyEnabled {
+        return td_string!(locale, errors.api.enable_project.already_enabled).to_owned();
+    }
+    project_not_found_or_unexpected(
+        error,
+        |project_id| {
+            td_string!(
+                locale,
+                errors.api.enable_project.not_found,
+                project_id = project_id
+            )
+        },
+        || td_string!(locale, errors.api.enable_project.unexpected).to_owned(),
+    )
+}
+
+fn project_not_found_or_unexpected(
+    error: &ErrorDetail,
+    not_found: impl FnOnce(&str) -> String,
+    unexpected: impl FnOnce() -> String,
+) -> String {
+    if error_reason(error) == ErrorReason::ProjectNotFound {
+        return project_not_found_message(error, not_found, unexpected);
+    }
+    unexpected()
+}
+
+fn project_not_found_message(
+    error: &ErrorDetail,
+    not_found: impl FnOnce(&str) -> String,
+    unexpected: impl FnOnce() -> String,
+) -> String {
+    error
+        .project_id
+        .as_deref()
+        .map_or_else(unexpected, not_found)
+}
+
+/// Presents the confirmation for creating one managed project's multiplexer session.
+#[must_use]
+pub fn create_project_mux_session_confirmation(
+    locale: Locale,
+    project_name: &str,
+    session_name: &str,
+) -> String {
+    td_string!(
+        locale,
+        terminal.missing_project_session_confirmation,
+        project = project_name,
+        session_name = session_name
+    )
+}
+
+/// Presents a profile-project append RPC error in `locale`.
+#[must_use]
+pub fn add_profile_projects_error_message(locale: Locale, error: &ErrorDetail) -> String {
+    if error_reason(error) == ErrorReason::ProfileNotFound
+        && let Some(profile_name) = error.profile_name.as_deref()
+    {
+        return td_string!(
+            locale,
+            errors.api.add_profile_projects.profile_not_found,
+            profile_name = profile_name
+        );
+    }
+    td_string!(locale, errors.api.add_profile_projects.unexpected).to_owned()
+}
+
+/// Presents a profile-deletion RPC error in `locale`.
+#[must_use]
+pub fn delete_profile_error_message(locale: Locale, error: &ErrorDetail) -> String {
+    if error_reason(error) == ErrorReason::ProfileNotFound
+        && let Some(profile_name) = error.profile_name.as_deref()
+    {
+        return td_string!(
+            locale,
+            errors.api.delete_profile.profile_not_found,
+            profile_name = profile_name
+        );
+    }
+    td_string!(locale, errors.api.delete_profile.unexpected).to_owned()
+}
+
+/// Presents a profile-project deletion RPC error in `locale`.
+#[must_use]
+pub fn delete_profile_project_error_message(locale: Locale, error: &ErrorDetail) -> String {
+    if error_reason(error) == ErrorReason::ProfileProjectNotFound
+        && let (Some(profile_name), Some(project_id)) =
+            (error.profile_name.as_deref(), error.project_id.as_deref())
+    {
+        return td_string!(
+            locale,
+            errors.api.delete_profile_project.project_not_found,
+            profile_name = profile_name,
+            project_id = project_id
+        );
+    }
+    td_string!(locale, errors.api.delete_profile_project.unexpected).to_owned()
+}
+
+/// Presents a profile-project move RPC error in `locale`.
+#[must_use]
+pub fn move_profile_project_error_message(locale: Locale, error: &ErrorDetail) -> String {
+    match error_reason(error) {
+        ErrorReason::ProfileProjectNotFound => {
+            let Some(profile_name) = error.profile_name.as_deref() else {
+                return td_string!(locale, errors.api.move_profile_project.unexpected).to_owned();
+            };
+            let Some(project_id) = error.project_id.as_deref() else {
+                return td_string!(locale, errors.api.move_profile_project.unexpected).to_owned();
+            };
+            td_string!(
+                locale,
+                errors.api.move_profile_project.project_not_found,
+                profile_name = profile_name,
+                project_id = project_id
+            )
+        }
+        ErrorReason::ProjectOrderConflict => {
+            td_string!(locale, errors.api.move_profile_project.conflict).to_owned()
+        }
+        _ => td_string!(locale, errors.api.move_profile_project.unexpected).to_owned(),
+    }
+}
+
+/// Presents an active-profile update RPC error in `locale`.
+#[must_use]
+pub fn set_active_profile_error_message(locale: Locale, error: &ErrorDetail) -> String {
+    if error_reason(error) == ErrorReason::ProfileNotFound
+        && let Some(profile_name) = error.profile_name.as_deref()
+    {
+        return td_string!(
+            locale,
+            errors.api.set_active_profile.profile_not_found,
+            profile_name = profile_name
+        );
+    }
+    td_string!(locale, errors.api.set_active_profile.unexpected).to_owned()
+}
+
+/// Presents a profile file-filter update RPC error in `locale`.
+#[must_use]
+pub fn set_profile_file_filter_error_message(locale: Locale, error: &ErrorDetail) -> String {
+    if error_reason(error) == ErrorReason::ProfileNotFound
+        && let Some(profile_name) = error.profile_name.as_deref()
+    {
+        return td_string!(
+            locale,
+            errors.api.set_profile_file_filter.profile_not_found,
+            profile_name = profile_name
+        );
+    }
+    td_string!(locale, errors.api.set_profile_file_filter.unexpected).to_owned()
+}
+
+/// Presents a project appearance update RPC error in `locale`.
+#[must_use]
+pub fn set_project_appearance_error_message(locale: Locale, error: &ErrorDetail) -> String {
+    if error_reason(error) == ErrorReason::ProjectNotFound
+        && let Some(project_id) = error.project_id.as_deref()
+    {
+        return td_string!(
+            locale,
+            errors.api.set_project_appearance.project_not_found,
+            project_id = project_id
+        );
+    }
+    td_string!(locale, errors.api.set_project_appearance.unexpected).to_owned()
+}
+
+/// Presents a terminal WebSocket rejection in `locale`.
+#[must_use]
+pub fn terminal_rejection_message(locale: Locale, error: &TerminalRejection) -> String {
+    match error {
+        TerminalRejection::SessionNotFound { session_name } => td_string!(
+            locale,
+            terminal_errors.session_not_found,
+            session_name = session_name.as_ref()
+        ),
+        TerminalRejection::SessionInspectionFailed => {
+            td_string!(locale, terminal_errors.session_inspection_failed).to_owned()
+        }
+        TerminalRejection::OpenFailed => td_string!(locale, terminal_errors.open_failed).to_owned(),
+    }
+}
+
+/// Presents a directory-listing RPC error in `locale`.
+#[must_use]
+pub fn list_files_error_message(locale: Locale, error: &ErrorDetail) -> String {
+    match error_reason(error) {
+        ErrorReason::PathMustBeAbsolute => with_path(
+            error,
+            |path| {
+                td_string!(
+                    locale,
+                    errors.api.list_files.path_must_be_absolute,
+                    path = path
+                )
+            },
+            || td_string!(locale, errors.api.list_files.unexpected).to_owned(),
+        ),
+        ErrorReason::NotDirectory => with_path(
+            error,
+            |path| td_string!(locale, errors.api.list_files.not_directory, path = path),
+            || td_string!(locale, errors.api.list_files.unexpected).to_owned(),
+        ),
+        ErrorReason::NotFound => with_path(
+            error,
+            |path| td_string!(locale, errors.api.list_files.not_found, path = path),
+            || td_string!(locale, errors.api.list_files.unexpected).to_owned(),
+        ),
+        ErrorReason::AccessDenied => with_path(
+            error,
+            |path| td_string!(locale, errors.api.list_files.access_denied, path = path),
+            || td_string!(locale, errors.api.list_files.unexpected).to_owned(),
+        ),
+        ErrorReason::FilterUnavailable => {
+            td_string!(locale, errors.api.list_files.filter_unavailable).to_owned()
+        }
+        ErrorReason::Busy => td_string!(locale, errors.api.list_files.busy).to_owned(),
+        _ => td_string!(locale, errors.api.list_files.unexpected).to_owned(),
+    }
+}
+
+/// Presents a file-reading RPC error in `locale`.
+#[must_use]
+pub fn read_file_error_message(locale: Locale, error: &ErrorDetail) -> String {
+    match error_reason(error) {
+        ErrorReason::InvalidArgument if error.path.is_none() => {
+            td_string!(locale, errors.api.read_file.missing_path).to_owned()
+        }
+        ErrorReason::PathMustBeAbsolute => with_path(
+            error,
+            |path| {
+                td_string!(
+                    locale,
+                    errors.api.read_file.path_must_be_absolute,
+                    path = path
+                )
+            },
+            || td_string!(locale, errors.api.read_file.unexpected).to_owned(),
+        ),
+        ErrorReason::NotFile => with_path(
+            error,
+            |path| td_string!(locale, errors.api.read_file.not_file, path = path),
+            || td_string!(locale, errors.api.read_file.unexpected).to_owned(),
+        ),
+        ErrorReason::NotFound => with_path(
+            error,
+            |path| td_string!(locale, errors.api.read_file.not_found, path = path),
+            || td_string!(locale, errors.api.read_file.unexpected).to_owned(),
+        ),
+        ErrorReason::AccessDenied => with_path(
+            error,
+            |path| td_string!(locale, errors.api.read_file.access_denied, path = path),
+            || td_string!(locale, errors.api.read_file.unexpected).to_owned(),
+        ),
+        ErrorReason::FileTooLarge => match (error.path.as_deref(), error.size_bytes) {
+            (Some(path), Some(size)) => td_string!(
+                locale,
+                errors.api.read_file.too_large,
+                path = path,
+                size = size
+            ),
+            _ => td_string!(locale, errors.api.read_file.unexpected).to_owned(),
+        },
+        ErrorReason::Busy => td_string!(locale, errors.api.read_file.busy).to_owned(),
+        _ => td_string!(locale, errors.api.read_file.unexpected).to_owned(),
+    }
+}
+
+/// Presents a file-upload RPC error in `locale`.
+#[must_use]
+pub fn upload_file_error_message(locale: Locale, error: &ErrorDetail) -> String {
+    match error_reason(error) {
+        ErrorReason::InvalidArgument if error.path.is_none() => {
+            td_string!(locale, errors.api.upload_file.missing_path).to_owned()
+        }
+        ErrorReason::PathMustBeAbsolute => with_path(
+            error,
+            |path| {
+                td_string!(
+                    locale,
+                    errors.api.upload_file.path_must_be_absolute,
+                    path = path
+                )
+            },
+            || td_string!(locale, errors.api.upload_file.unexpected).to_owned(),
+        ),
+        ErrorReason::InvalidFileName => match error.file_name.as_deref() {
+            Some(file_name) => td_string!(
+                locale,
+                errors.api.upload_file.invalid_file_name,
+                file_name = file_name
+            ),
+            None => td_string!(locale, errors.api.upload_file.invalid_request).to_owned(),
+        },
+        ErrorReason::ExtensionNotAllowed => {
+            td_string!(locale, errors.api.upload_file.extension_not_allowed).to_owned()
+        }
+        ErrorReason::NotDirectory => with_path(
+            error,
+            |path| td_string!(locale, errors.api.upload_file.not_directory, path = path),
+            || td_string!(locale, errors.api.upload_file.unexpected).to_owned(),
+        ),
+        ErrorReason::NotFound => with_path(
+            error,
+            |path| td_string!(locale, errors.api.upload_file.not_found, path = path),
+            || td_string!(locale, errors.api.upload_file.unexpected).to_owned(),
+        ),
+        ErrorReason::AccessDenied => with_path(
+            error,
+            |path| td_string!(locale, errors.api.upload_file.access_denied, path = path),
+            || td_string!(locale, errors.api.upload_file.unexpected).to_owned(),
+        ),
+        ErrorReason::AlreadyExists => with_path(
+            error,
+            |path| td_string!(locale, errors.api.upload_file.already_exists, path = path),
+            || td_string!(locale, errors.api.upload_file.unexpected).to_owned(),
+        ),
+        ErrorReason::FileTooLarge => match error.max_size_bytes {
+            Some(max_size) => td_string!(
+                locale,
+                errors.api.upload_file.too_large,
+                max_size = max_size
+            ),
+            None => td_string!(locale, errors.api.upload_file.unexpected).to_owned(),
+        },
+        ErrorReason::Busy => td_string!(locale, errors.api.upload_file.busy).to_owned(),
+        _ => td_string!(locale, errors.api.upload_file.unexpected).to_owned(),
+    }
+}
+
+fn error_reason(error: &ErrorDetail) -> ErrorReason {
+    ErrorReason::try_from(error.reason).unwrap_or(ErrorReason::Unspecified)
+}
+
+fn with_path(
+    error: &ErrorDetail,
+    present: impl FnOnce(&str) -> String,
+    absent: impl FnOnce() -> String,
+) -> String {
+    error.path.as_deref().map_or_else(absent, present)
+}
+
+#[cfg(test)]
+mod tests {
+    use leptos_i18n::td_string;
+    use mimux_wire::{
+        terminal::TerminalRejection,
+        v1::{ErrorDetail, ErrorReason},
+    };
+
+    use super::{
+        Locale, add_profile_projects_error_message, create_profile_error_message,
+        create_project_error_message, create_project_mux_session_confirmation,
+        delete_profile_error_message, delete_profile_project_error_message,
+        delete_project_error_message, disable_project_error_message, enable_project_error_message,
+        get_profiles_error_message, list_files_error_message, list_projects_error_message,
+        move_profile_project_error_message, profile_overview_project_count,
+        read_file_error_message, resolve_locale, set_active_profile_error_message,
+        set_profile_file_filter_error_message, set_project_appearance_error_message,
+        terminal_rejection_message, update_project_error_message, upload_file_error_message,
+    };
+
+    fn detail(reason: ErrorReason) -> ErrorDetail {
+        ErrorDetail {
+            reason: reason.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn locale_matching_uses_portuguese_and_falls_back_to_english() {
+        assert_eq!(resolve_locale(&["pt-BR"]), Locale::pt_BR);
+        assert_eq!(resolve_locale(&["pt"]), Locale::pt_BR);
+        assert_eq!(resolve_locale(&["pt-PT"]), Locale::pt_BR);
+        assert_eq!(resolve_locale(&["es"]), Locale::en);
+    }
+
+    #[test]
+    fn endpoint_errors_are_presented_in_the_selected_locale() {
+        let duplicate = ErrorDetail {
+            profile_name: Some("trabalho".to_owned()),
+            ..detail(ErrorReason::ProfileAlreadyExists)
+        };
+
+        assert_eq!(
+            create_profile_error_message(Locale::en, &duplicate),
+            "A profile named \"trabalho\" already exists.",
+        );
+        assert_eq!(
+            create_profile_error_message(Locale::pt_BR, &duplicate),
+            "Um perfil chamado \"trabalho\" já existe.",
+        );
+        assert_eq!(
+            get_profiles_error_message(Locale::en, &detail(ErrorReason::Unexpected)),
+            "Profiles could not be loaded. Try again.",
+        );
+        assert_eq!(
+            get_profiles_error_message(Locale::pt_BR, &detail(ErrorReason::Unexpected)),
+            "Não foi possível carregar os perfis. Tente novamente.",
+        );
+    }
+
+    #[test]
+    fn terminal_rejections_preserve_semantic_details_in_both_locales() {
+        let missing_session = TerminalRejection::SessionNotFound {
+            session_name: mimux_models::SessionName::try_new("work".to_owned()).unwrap(),
+        };
+
+        assert_eq!(
+            terminal_rejection_message(Locale::en, &missing_session),
+            "No multiplexer session exists with name work.",
+        );
+        assert_eq!(
+            terminal_rejection_message(Locale::pt_BR, &missing_session),
+            "Não existe uma sessão do multiplexador com o nome work.",
+        );
+        assert_eq!(
+            terminal_rejection_message(Locale::en, &TerminalRejection::SessionInspectionFailed),
+            "Multiplexer sessions could not be inspected.",
+        );
+        assert_eq!(
+            terminal_rejection_message(Locale::pt_BR, &TerminalRejection::SessionInspectionFailed,),
+            "Não foi possível inspecionar as sessões do multiplexador.",
+        );
+        assert_eq!(
+            terminal_rejection_message(Locale::en, &TerminalRejection::OpenFailed),
+            "The terminal could not be opened.",
+        );
+        assert_eq!(
+            terminal_rejection_message(Locale::pt_BR, &TerminalRejection::OpenFailed),
+            "Não foi possível abrir o terminal.",
+        );
+    }
+
+    #[test]
+    fn project_session_confirmation_names_the_project_and_managed_session() {
+        assert_eq!(
+            create_project_mux_session_confirmation(Locale::en, "mimux", "mimux-work"),
+            "No multiplexer session exists for mimux. Create one with name mimux-work?",
+        );
+        assert_eq!(
+            create_project_mux_session_confirmation(Locale::pt_BR, "mimux", "mimux-work"),
+            "Não existe uma sessão do multiplexador para mimux. Criar uma com o nome mimux-work?",
+        );
+    }
+
+    #[test]
+    fn file_endpoint_errors_preserve_paths_in_both_locales() {
+        let not_directory = ErrorDetail {
+            path: Some("/srv/work/README.md".to_owned()),
+            ..detail(ErrorReason::NotDirectory)
+        };
+        assert_eq!(
+            list_files_error_message(Locale::en, &not_directory),
+            "This path is not a directory: /srv/work/README.md",
+        );
+        assert_eq!(
+            list_files_error_message(Locale::pt_BR, &not_directory),
+            "Este caminho não é um diretório: /srv/work/README.md",
+        );
+
+        let too_large = ErrorDetail {
+            path: Some("/srv/work/archive.bin".to_owned()),
+            size_bytes: Some(104_857_601),
+            ..detail(ErrorReason::FileTooLarge)
+        };
+        assert_eq!(
+            read_file_error_message(Locale::en, &too_large),
+            "This file is too large to preview: /srv/work/archive.bin (104857601 bytes)",
+        );
+        assert_eq!(
+            read_file_error_message(Locale::pt_BR, &too_large),
+            "Este arquivo é grande demais para visualizar: /srv/work/archive.bin (104857601 bytes)",
+        );
+
+        let already_exists = ErrorDetail {
+            path: Some("/srv/work/notes.md".into()),
+            ..detail(ErrorReason::AlreadyExists)
+        };
+        assert_eq!(
+            upload_file_error_message(Locale::en, &already_exists),
+            "A file already exists at /srv/work/notes.md.",
+        );
+        assert_eq!(
+            upload_file_error_message(Locale::pt_BR, &already_exists),
+            "Já existe um arquivo em /srv/work/notes.md.",
+        );
+    }
+
+    #[test]
+    fn remaining_profile_endpoint_errors_preserve_details_in_both_locales() {
+        let profile_missing = ErrorDetail {
+            profile_name: Some("trabalho".to_owned()),
+            ..detail(ErrorReason::ProfileNotFound)
+        };
+        assert_eq!(
+            add_profile_projects_error_message(Locale::en, &profile_missing),
+            "The profile \"trabalho\" no longer exists.",
+        );
+        assert_eq!(
+            add_profile_projects_error_message(Locale::pt_BR, &profile_missing),
+            "O perfil \"trabalho\" não existe mais.",
+        );
+
+        let project_missing = ErrorDetail {
+            profile_name: Some("trabalho".to_owned()),
+            project_id: Some("MUX".to_owned()),
+            ..detail(ErrorReason::ProfileProjectNotFound)
+        };
+        assert_eq!(
+            delete_profile_project_error_message(Locale::en, &project_missing),
+            "\"MUX\" is no longer in \"trabalho\".",
+        );
+        assert_eq!(
+            delete_profile_project_error_message(Locale::pt_BR, &project_missing),
+            "\"MUX\" não está mais em \"trabalho\".",
+        );
+
+        assert_eq!(
+            list_projects_error_message(Locale::en, &detail(ErrorReason::ProjectSourceUnavailable)),
+            "Projects could not be loaded. Try again.",
+        );
+        assert_eq!(
+            list_projects_error_message(
+                Locale::pt_BR,
+                &detail(ErrorReason::ProjectSourceUnavailable),
+            ),
+            "Não foi possível carregar os projetos. Tente novamente.",
+        );
+
+        for (english, portuguese) in [
+            (
+                delete_profile_error_message(Locale::en, &detail(ErrorReason::Unexpected)),
+                delete_profile_error_message(Locale::pt_BR, &detail(ErrorReason::Unexpected)),
+            ),
+            (
+                move_profile_project_error_message(Locale::en, &detail(ErrorReason::Unexpected)),
+                move_profile_project_error_message(Locale::pt_BR, &detail(ErrorReason::Unexpected)),
+            ),
+            (
+                set_active_profile_error_message(Locale::en, &detail(ErrorReason::Unexpected)),
+                set_active_profile_error_message(Locale::pt_BR, &detail(ErrorReason::Unexpected)),
+            ),
+            (
+                set_profile_file_filter_error_message(Locale::en, &detail(ErrorReason::Unexpected)),
+                set_profile_file_filter_error_message(
+                    Locale::pt_BR,
+                    &detail(ErrorReason::Unexpected),
+                ),
+            ),
+            (
+                set_project_appearance_error_message(Locale::en, &detail(ErrorReason::Unexpected)),
+                set_project_appearance_error_message(
+                    Locale::pt_BR,
+                    &detail(ErrorReason::Unexpected),
+                ),
+            ),
+        ] {
+            assert!(english.ends_with("Try again."), "{english}");
+            assert!(portuguese.ends_with("Tente novamente."), "{portuguese}");
+        }
+    }
+
+    #[test]
+    fn project_management_errors_preserve_semantic_details() {
+        let missing = ErrorDetail {
+            project_id: Some("MUX".to_owned()),
+            ..detail(ErrorReason::ProjectNotFound)
+        };
+        assert_eq!(
+            update_project_error_message(Locale::en, &missing),
+            "The project \"MUX\" no longer exists.",
+        );
+        assert_eq!(
+            delete_project_error_message(Locale::pt_BR, &missing),
+            "O projeto \"MUX\" não existe mais.",
+        );
+
+        let conflict = detail(ErrorReason::ProjectMetadataConflict);
+        assert_eq!(
+            create_project_error_message(Locale::en, &conflict),
+            "Another project already uses this ID or metadata.",
+        );
+        assert_eq!(
+            update_project_error_message(Locale::pt_BR, &conflict),
+            "Outro projeto já usa estes metadados.",
+        );
+
+        assert_eq!(
+            disable_project_error_message(Locale::en, &detail(ErrorReason::ProjectAlreadyDisabled),),
+            "The project is already disabled.",
+        );
+        assert_eq!(
+            enable_project_error_message(
+                Locale::pt_BR,
+                &detail(ErrorReason::ProjectAlreadyEnabled),
+            ),
+            "O projeto já está ativado.",
+        );
+    }
+
+    #[test]
+    fn add_project_copy_uses_locale_plural_rules() {
+        assert_eq!(
+            td_string!(
+                Locale::en,
+                add_project.added,
+                count = 1,
+                profile_name = "work"
+            ),
+            "Added 1 project to \"work\"",
+        );
+        assert_eq!(
+            td_string!(
+                Locale::pt_BR,
+                add_project.added,
+                count = 2,
+                profile_name = "trabalho"
+            ),
+            "Adicionados 2 projetos a \"trabalho\"",
+        );
+    }
+
+    #[test]
+    fn project_count_uses_each_locales_plural_forms() {
+        assert_eq!(profile_overview_project_count(Locale::en, 0), "0 projects",);
+        assert_eq!(profile_overview_project_count(Locale::en, 1), "1 project",);
+        assert_eq!(profile_overview_project_count(Locale::en, 2), "2 projects",);
+        assert_eq!(
+            profile_overview_project_count(Locale::pt_BR, 0),
+            "0 projetos",
+        );
+        assert_eq!(
+            profile_overview_project_count(Locale::pt_BR, 1),
+            "1 projeto",
+        );
+        assert_eq!(
+            profile_overview_project_count(Locale::pt_BR, 2),
+            "2 projetos",
+        );
+    }
+}

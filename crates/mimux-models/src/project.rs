@@ -4,17 +4,15 @@ use std::{
 };
 
 use nutype::nutype;
-use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+use crate::profiles::{ProjectAppearance, ProjectIcon};
 
 /// Names a managed project.
 #[nutype(
     sanitize(trim),
     validate(predicate = is_project_name),
-    derive(
-        Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, AsRef, Display, Serialize, Deserialize,
-    ),
-    derive_unchecked(utoipa::ToSchema),
+    derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, AsRef, Display),
 )]
 pub struct ProjectName(String);
 
@@ -22,28 +20,35 @@ pub struct ProjectName(String);
 #[nutype(
     sanitize(trim, uppercase),
     validate(predicate = is_project_id),
-    derive(
-        Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, AsRef, Display, FromStr, Serialize,
-        Deserialize,
-    ),
-    derive_unchecked(utoipa::ToSchema),
+    derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, AsRef, Display, FromStr),
 )]
 pub struct ProjectId(String);
 
 /// Identifies a managed project's canonical multiplexer session.
 #[nutype(
     validate(predicate = is_project_mux_session_name),
-    derive(
-        Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, AsRef, Display, Serialize, Deserialize,
-    ),
-    derive_unchecked(utoipa::ToSchema),
+    derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, AsRef, Display),
 )]
 pub struct ProjectMuxSessionName(String);
 
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum ProjectStatus {
+    Enabled,
+    Disabled,
+}
+
+impl ProjectStatus {
+    #[must_use]
+    pub const fn is_enabled(self) -> bool {
+        matches!(self, Self::Enabled)
+    }
+}
+
+/// Maximum number of multiplexer sessions represented by one managed project tab.
+pub const PROJECT_TMUX_SESSIONS_MAX: usize = 3;
+
 /// Identifies an absolute managed-project filesystem path.
-#[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize, utoipa::ToSchema)]
-#[serde(try_from = "PathBuf", into = "PathBuf")]
-#[schema(value_type = String)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct ProjectPath(PathBuf);
 
 impl ProjectPath {
@@ -90,9 +95,7 @@ impl From<ProjectPath> for PathBuf {
 }
 
 /// Stores an RGB project appearance color.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize, utoipa::ToSchema)]
-#[serde(try_from = "String", into = "String")]
-#[schema(value_type = String)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct ProjectColor([u8; 3]);
 
 impl ProjectColor {
@@ -168,27 +171,149 @@ impl From<ProjectColor> for String {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Project {
     id: ProjectId,
-    title: ProjectName,
+    display_name: ProjectName,
     mux_session_name: ProjectMuxSessionName,
     path: ProjectPath,
-    color: ProjectColor,
+    configured_color: Option<ProjectColor>,
+    appearance: ProjectAppearance,
+    status: ProjectStatus,
+}
+
+/// The ordered multiplexer sessions selectable within one managed project tab.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct ProjectMuxSessions {
+    project_id: ProjectId,
+    canonical_session_name: ProjectMuxSessionName,
+    session_names: Vec<crate::SessionName>,
+}
+
+impl ProjectMuxSessions {
+    pub fn try_new(
+        project_id: ProjectId,
+        canonical_session_name: ProjectMuxSessionName,
+        session_names: impl IntoIterator<Item = crate::SessionName>,
+    ) -> Result<Self, ProjectMuxSessionsError> {
+        let session_names = session_names.into_iter().collect::<Vec<_>>();
+        let canonical_name = crate::SessionName::from(canonical_session_name.clone());
+        if !session_names.contains(&canonical_name) {
+            return Err(ProjectMuxSessionsError::MissingCanonical {
+                session_name: canonical_name,
+            });
+        }
+        for (index, session_name) in session_names.iter().enumerate() {
+            if session_names[..index].contains(session_name) {
+                return Err(ProjectMuxSessionsError::Duplicate {
+                    session_name: session_name.clone(),
+                });
+            }
+        }
+
+        let supported_session_names = Self::supported_session_names(&canonical_session_name);
+        if let Some(session_name) = session_names
+            .iter()
+            .find(|session_name| !supported_session_names.contains(session_name))
+        {
+            return Err(ProjectMuxSessionsError::OutsideProject {
+                session_name: session_name.clone(),
+            });
+        }
+        let session_names = supported_session_names
+            .into_iter()
+            .filter(|session_name| session_names.contains(session_name))
+            .collect();
+
+        Ok(Self {
+            project_id,
+            canonical_session_name,
+            session_names,
+        })
+    }
+
+    #[must_use]
+    pub fn project_id(&self) -> &ProjectId {
+        &self.project_id
+    }
+
+    #[must_use]
+    pub fn canonical_session_name(&self) -> &ProjectMuxSessionName {
+        &self.canonical_session_name
+    }
+
+    #[must_use]
+    pub fn session_names(&self) -> &[crate::SessionName] {
+        &self.session_names
+    }
+
+    #[must_use]
+    pub fn creation_session_names(&self) -> [crate::SessionName; 2] {
+        let [_, first, second] = Self::supported_session_names(&self.canonical_session_name);
+        [first, second]
+    }
+
+    #[must_use]
+    pub fn contains(&self, session_name: &crate::SessionName) -> bool {
+        self.session_names.contains(session_name)
+    }
+
+    #[must_use]
+    pub fn supported_session_names(
+        canonical_session_name: &ProjectMuxSessionName,
+    ) -> [crate::SessionName; PROJECT_TMUX_SESSIONS_MAX] {
+        let canonical = crate::SessionName::from(canonical_session_name.clone());
+        let first = crate::SessionName::from_project_suffix(canonical_session_name, 1);
+        let second = crate::SessionName::from_project_suffix(canonical_session_name, 2);
+        [canonical, first, second]
+    }
 }
 
 impl Project {
     #[must_use]
     pub fn new(
         id: ProjectId,
-        title: ProjectName,
+        display_name: ProjectName,
         mux_session_name: ProjectMuxSessionName,
         path: ProjectPath,
-        color: ProjectColor,
+        configured_color: Option<ProjectColor>,
+        status: ProjectStatus,
     ) -> Self {
-        Self {
+        let inherited_color = configured_color.unwrap_or_default();
+        Self::new_with_appearance(
             id,
-            title,
+            display_name,
             mux_session_name,
             path,
-            color,
+            configured_color,
+            ProjectAppearance::with_inherited_color(ProjectIcon::default(), inherited_color),
+            status,
+        )
+    }
+
+    #[must_use]
+    pub fn new_with_appearance(
+        id: ProjectId,
+        display_name: ProjectName,
+        mux_session_name: ProjectMuxSessionName,
+        path: ProjectPath,
+        configured_color: Option<ProjectColor>,
+        appearance: ProjectAppearance,
+        status: ProjectStatus,
+    ) -> Self {
+        let appearance = if appearance.color_override().is_some() {
+            appearance
+        } else {
+            ProjectAppearance::with_inherited_color(
+                appearance.icon().clone(),
+                configured_color.unwrap_or_default(),
+            )
+        };
+        Self {
+            id,
+            display_name,
+            mux_session_name,
+            path,
+            configured_color,
+            appearance,
+            status,
         }
     }
 
@@ -198,8 +323,8 @@ impl Project {
     }
 
     #[must_use]
-    pub fn title(&self) -> &ProjectName {
-        &self.title
+    pub fn display_name(&self) -> &ProjectName {
+        &self.display_name
     }
 
     #[must_use]
@@ -213,8 +338,28 @@ impl Project {
     }
 
     #[must_use]
-    pub const fn color(&self) -> ProjectColor {
-        self.color
+    pub const fn configured_color(&self) -> Option<ProjectColor> {
+        self.configured_color
+    }
+
+    #[must_use]
+    pub fn color(&self) -> ProjectColor {
+        self.configured_color.unwrap_or_default()
+    }
+
+    #[must_use]
+    pub const fn appearance(&self) -> &ProjectAppearance {
+        &self.appearance
+    }
+
+    #[must_use]
+    pub const fn status(&self) -> ProjectStatus {
+        self.status
+    }
+
+    #[must_use]
+    pub const fn is_enabled(&self) -> bool {
+        self.status.is_enabled()
     }
 }
 
@@ -222,6 +367,16 @@ impl Project {
 #[error("project path must be absolute: {}", path.display())]
 pub struct ProjectPathError {
     path: PathBuf,
+}
+
+#[derive(Clone, Debug, Error, Eq, PartialEq)]
+pub enum ProjectMuxSessionsError {
+    #[error("project multiplexer sessions omit the canonical session: {session_name}")]
+    MissingCanonical { session_name: crate::SessionName },
+    #[error("project multiplexer session is duplicated: {session_name}")]
+    Duplicate { session_name: crate::SessionName },
+    #[error("multiplexer session does not belong to the project: {session_name}")]
+    OutsideProject { session_name: crate::SessionName },
 }
 
 #[derive(Debug, Error)]
@@ -268,8 +423,13 @@ mod tests {
     use std::path::PathBuf;
 
     use super::{
-        Project, ProjectColor, ProjectId, ProjectMuxSessionName, ProjectName, ProjectPath,
+        Project, ProjectColor, ProjectId, ProjectMuxSessionName, ProjectMuxSessions,
+        ProjectMuxSessionsError, ProjectName, ProjectPath, ProjectStatus,
     };
+
+    fn session_name(value: &str) -> crate::SessionName {
+        crate::SessionName::try_new(value).unwrap()
+    }
 
     #[test]
     fn constructs_a_project_from_validated_identity_and_metadata() {
@@ -278,17 +438,26 @@ mod tests {
             ProjectName::try_new(" mimux ").unwrap(),
             ProjectMuxSessionName::try_new("mimux-work").unwrap(),
             ProjectPath::try_new("/home/user/projects/mimux").unwrap(),
-            ProjectColor::try_new("#EF5E54").unwrap(),
+            Some(ProjectColor::try_new("#EF5E54").unwrap()),
+            ProjectStatus::Enabled,
         );
 
         assert_eq!(project.id().as_ref(), "MUX");
-        assert_eq!(project.title().as_ref(), "mimux");
+        assert_eq!(project.display_name().as_ref(), "mimux");
         assert_eq!(project.mux_session_name().as_ref(), "mimux-work");
         assert_eq!(
             project.path().as_path(),
             PathBuf::from("/home/user/projects/mimux")
         );
         assert_eq!(project.color().to_string(), "#ef5e54");
+        assert_eq!(
+            project.configured_color(),
+            Some(ProjectColor::try_new("#ef5e54").unwrap())
+        );
+        assert_eq!(project.appearance().icon().as_str(), "folder-git-2");
+        assert_eq!(project.appearance().color().to_string(), "#ef5e54");
+        assert_eq!(project.appearance().color_override(), None);
+        assert_eq!(project.status(), ProjectStatus::Enabled);
     }
 
     #[test]
@@ -342,5 +511,57 @@ mod tests {
         );
         assert_eq!(ProjectColor::resolve(None, None), ProjectColor::default());
         assert_eq!(ProjectColor::default().to_string(), "#f47700");
+    }
+
+    #[test]
+    fn project_mux_sessions_normalize_the_three_supported_slots() {
+        let sessions = ProjectMuxSessions::try_new(
+            ProjectId::try_new("MUX").unwrap(),
+            ProjectMuxSessionName::try_new("mux").unwrap(),
+            [session_name("mux-2"), session_name("mux")],
+        )
+        .unwrap();
+
+        assert_eq!(
+            sessions.session_names(),
+            [session_name("mux"), session_name("mux-2")]
+        );
+        assert_eq!(
+            sessions.creation_session_names(),
+            [session_name("mux-1"), session_name("mux-2")]
+        );
+    }
+
+    #[test]
+    fn project_mux_sessions_reject_missing_duplicate_and_foreign_names() {
+        let project_id = ProjectId::try_new("MUX").unwrap();
+        let canonical = ProjectMuxSessionName::try_new("mux").unwrap();
+
+        assert_eq!(
+            ProjectMuxSessions::try_new(
+                project_id.clone(),
+                canonical.clone(),
+                [session_name("mux-1")],
+            ),
+            Err(ProjectMuxSessionsError::MissingCanonical {
+                session_name: session_name("mux"),
+            })
+        );
+        assert!(matches!(
+            ProjectMuxSessions::try_new(
+                project_id.clone(),
+                canonical.clone(),
+                [session_name("mux"), session_name("mux")],
+            ),
+            Err(ProjectMuxSessionsError::Duplicate { .. })
+        ));
+        assert!(matches!(
+            ProjectMuxSessions::try_new(
+                project_id,
+                canonical,
+                [session_name("mux"), session_name("mux-3")],
+            ),
+            Err(ProjectMuxSessionsError::OutsideProject { .. })
+        ));
     }
 }

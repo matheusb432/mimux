@@ -1,0 +1,163 @@
+use std::{
+    io,
+    process::{ExitStatus, Stdio},
+    thread,
+    time::Duration,
+};
+
+use wait_timeout::ChildExt as _;
+
+pub struct CommandRunner {
+    timeout: Duration,
+}
+
+impl CommandRunner {
+    pub const fn new(timeout: Duration) -> Self {
+        Self { timeout }
+    }
+
+    pub fn run(
+        &self,
+        program: &str,
+        arguments: &[String],
+        environment: &[(&str, String)],
+    ) -> Result<CommandOutput, Error> {
+        let command_display = command_display(program, arguments);
+        let mut command = std::process::Command::new(program);
+        command
+            .args(arguments)
+            .envs(environment.iter().map(|(name, value)| (name, value)))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = command.spawn().map_err(|source| Error::Spawn {
+            command: command_display.clone(),
+            source,
+        })?;
+        let stdout = child.stdout.take().ok_or_else(|| Error::Capture {
+            command: command_display.clone(),
+            stream: "stdout",
+        })?;
+        let stderr = child.stderr.take().ok_or_else(|| Error::Capture {
+            command: command_display.clone(),
+            stream: "stderr",
+        })?;
+        let stdout_reader = read_in_background(stdout);
+        let stderr_reader = read_in_background(stderr);
+
+        let Some(status) = child
+            .wait_timeout(self.timeout)
+            .map_err(|source| Error::Wait {
+                command: command_display.clone(),
+                source,
+            })?
+        else {
+            let _ = child.kill();
+            let _ = child.wait();
+            join_reader(stdout_reader, &command_display, "stdout")?;
+            join_reader(stderr_reader, &command_display, "stderr")?;
+            return Err(Error::Timeout {
+                command: command_display,
+                seconds: self.timeout.as_secs(),
+            });
+        };
+
+        let stdout = join_reader(stdout_reader, &command_display, "stdout")?;
+        let stderr = join_reader(stderr_reader, &command_display, "stderr")?;
+        Ok(CommandOutput {
+            status,
+            stdout: String::from_utf8_lossy(&stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&stderr).into_owned(),
+        })
+    }
+}
+
+pub struct CommandOutput {
+    pub status: ExitStatus,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+impl CommandOutput {
+    pub fn diagnostic(&self) -> String {
+        let stderr = self.stderr.trim();
+        if !stderr.is_empty() {
+            return stderr.to_owned();
+        }
+        let stdout = self.stdout.trim();
+        if !stdout.is_empty() {
+            return stdout.to_owned();
+        }
+        format!("process exited with {}", self.status)
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("could not start `{command}`: {source}")]
+    Spawn {
+        command: String,
+        #[source]
+        source: io::Error,
+    },
+    #[error("could not wait for `{command}`: {source}")]
+    Wait {
+        command: String,
+        #[source]
+        source: io::Error,
+    },
+    #[error("`{command}` did not return within {seconds} seconds")]
+    Timeout { command: String, seconds: u64 },
+    #[error("could not capture {stream} from `{command}")]
+    Capture {
+        command: String,
+        stream: &'static str,
+    },
+    #[error("could not read {stream} from `{command}`: {source}")]
+    Read {
+        command: String,
+        stream: &'static str,
+        #[source]
+        source: io::Error,
+    },
+    #[error("the {stream} reader for `{command}` stopped unexpectedly")]
+    ReaderStopped {
+        command: String,
+        stream: &'static str,
+    },
+}
+
+fn read_in_background(
+    mut stream: impl io::Read + Send + 'static,
+) -> thread::JoinHandle<io::Result<Vec<u8>>> {
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        stream.read_to_end(&mut bytes)?;
+        Ok(bytes)
+    })
+}
+
+fn join_reader(
+    reader: thread::JoinHandle<io::Result<Vec<u8>>>,
+    command: &str,
+    stream: &'static str,
+) -> Result<Vec<u8>, Error> {
+    reader
+        .join()
+        .map_err(|_| Error::ReaderStopped {
+            command: command.to_owned(),
+            stream,
+        })?
+        .map_err(|source| Error::Read {
+            command: command.to_owned(),
+            stream,
+            source,
+        })
+}
+
+fn command_display(program: &str, arguments: &[String]) -> String {
+    std::iter::once(program)
+        .chain(arguments.iter().map(String::as_str))
+        .collect::<Vec<_>>()
+        .join(" ")
+}

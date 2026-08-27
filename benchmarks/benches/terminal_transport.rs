@@ -15,6 +15,8 @@ fn connected_core() -> ConnCore {
     drain(&mut core);
     core.handle_input(ConnInput::SocketOpen(0));
     drain(&mut core);
+    core.handle_input(ConnInput::HandshakeAccepted(0));
+    drain(&mut core);
     core
 }
 
@@ -28,6 +30,8 @@ fn terminal_transport(c: &mut Criterion) {
                 core.handle_input(ConnInput::Timeout(700));
                 drain(&mut core);
                 core.handle_input(ConnInput::SocketOpen(700));
+                drain(&mut core);
+                core.handle_input(ConnInput::HandshakeAccepted(700));
                 black_box(core.state())
             },
             BatchSize::SmallInput,

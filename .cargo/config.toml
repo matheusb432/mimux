@@ -9,4 +9,4 @@ incremental = true
 xtask = "run -p xtask --"
 
 [env]
-SQLX_OFFLINE = "true"
+DATABASE_URL = "sqlite://.run/dev-state/data/mimux/mimux.db"

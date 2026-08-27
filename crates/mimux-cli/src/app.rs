@@ -1,0 +1,107 @@
+use std::time::Duration;
+
+use crate::{
+    cli::{AutostartCommand, Cli, Command, TailscaleCommand},
+    config::UserConfig,
+    error::Error,
+    output::Outcome,
+    process::CommandRunner,
+};
+
+const DEFAULT_PORT: u16 = 7681;
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(25);
+
+pub fn run(cli: Cli) -> Outcome {
+    match run_inner(cli) {
+        Ok(outcome) => outcome,
+        Err(error) => Outcome::from_error(&error),
+    }
+}
+
+fn run_inner(cli: Cli) -> Result<Outcome, Error> {
+    match cli.command {
+        Command::Setup => {
+            let mut configuration = UserConfig::load()?;
+            let port = configured_port(cli.port, &configuration)?;
+            crate::lifecycle::setup(port, &mut configuration)
+        }
+        Command::Up => crate::lifecycle::up(),
+        Command::Down => crate::lifecycle::down(),
+        Command::Status(args) => {
+            let configuration = UserConfig::load()?;
+            crate::server::status(configured_port(cli.port, &configuration)?, args.json)
+        }
+        Command::Autostart(args) => {
+            let configuration = UserConfig::load()?;
+            let port = configured_port(cli.port, &configuration)?;
+            match args.command {
+                AutostartCommand::Enable => crate::lifecycle::set_autostart(port, true),
+                AutostartCommand::Disable => crate::lifecycle::set_autostart(port, false),
+            }
+        }
+        Command::Tailscale(args) => {
+            let configuration = UserConfig::load()?;
+            let port = configured_port(cli.port, &configuration)?;
+            let runner = CommandRunner::new(COMMAND_TIMEOUT);
+            match args.command {
+                TailscaleCommand::Enable => crate::tailscale::enable(port, &runner),
+                TailscaleCommand::Status(args) => {
+                    crate::tailscale::status(port, args.json, &runner)
+                }
+                TailscaleCommand::Disable => crate::tailscale::disable(port, &runner),
+            }
+        }
+    }
+}
+
+fn configured_port(flag: Option<u16>, configuration: &UserConfig) -> Result<u16, Error> {
+    resolve_port(
+        flag,
+        std::env::var("MIMUX_PORT").ok().as_deref(),
+        configuration.server_port(),
+    )
+}
+
+fn resolve_port(
+    flag: Option<u16>,
+    environment: Option<&str>,
+    configuration: Option<u16>,
+) -> Result<u16, Error> {
+    if let Some(port) = flag {
+        return Ok(port);
+    }
+    let Some(value) = environment else {
+        return Ok(configuration.unwrap_or(DEFAULT_PORT));
+    };
+    let port = value.trim().parse::<u16>().map_err(|_| {
+        Error::InvalidInvocation("MIMUX_PORT must be an integer from 1 through 65535".to_owned())
+    })?;
+    if port == 0 {
+        return Err(Error::InvalidInvocation(
+            "MIMUX_PORT must be an integer from 1 through 65535".to_owned(),
+        ));
+    }
+    Ok(port)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn port_precedence_is_flag_then_environment_then_configuration_then_default() {
+        assert_eq!(
+            resolve_port(Some(9000), Some("8000"), Some(7000)).unwrap(),
+            9000
+        );
+        assert_eq!(resolve_port(None, Some("8000"), Some(7000)).unwrap(), 8000);
+        assert_eq!(resolve_port(None, None, Some(7000)).unwrap(), 7000);
+        assert_eq!(resolve_port(None, None, None).unwrap(), 7681);
+    }
+
+    #[test]
+    fn invalid_environment_port_is_an_invocation_error() {
+        let error = resolve_port(None, Some("nope"), Some(7000)).unwrap_err();
+        assert!(matches!(error, Error::InvalidInvocation(_)));
+    }
+}

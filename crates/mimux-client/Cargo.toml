@@ -1,0 +1,26 @@
+[package]
+name = "mimux-client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+mimux-wire = { workspace = true, features = ["grpc"] }
+prost = { workspace = true }
+thiserror = { workspace = true }
+tonic = { workspace = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tonic = { workspace = true, features = ["transport"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+tonic-web-wasm-client = { workspace = true, optional = true }
+
+[features]
+default = []
+grpc-web = ["dep:tonic-web-wasm-client"]
+
+[lints]
+workspace = true

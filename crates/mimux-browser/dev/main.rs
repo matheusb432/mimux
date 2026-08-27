@@ -1,0 +1,76 @@
+#[path = "../src/shared/ui/analog_drive.rs"]
+mod analog_drive;
+#[path = "../src/shared/theme/application_theme_context.rs"]
+mod application_theme_context;
+#[path = "../src/shared/theme/application_theme_palette.rs"]
+mod application_theme_palette;
+#[path = "../src/shared/ui/bottom_shelf.rs"]
+mod bottom_shelf;
+#[path = "../src/shared/ui/button.rs"]
+mod button;
+#[path = "../src/shared/ui/checkbox.rs"]
+mod checkbox;
+#[path = "../src/shared/ui/checkbox_dropdown.rs"]
+mod checkbox_dropdown;
+#[path = "../src/shared/ui/chevron.rs"]
+mod chevron;
+#[path = "../src/shared/ui/color_input.rs"]
+mod color_input;
+#[allow(
+    dead_code,
+    unused_imports,
+    reason = "the preview imports the complete shared dialog module"
+)]
+#[path = "../src/shared/ui/dialog.rs"]
+mod dialog;
+#[path = "../src/shared/ui/disclosure.rs"]
+mod disclosure;
+#[path = "../src/shared/ui/dpad.rs"]
+mod dpad;
+#[path = "../src/shared/ui/field_error.rs"]
+mod field_error;
+#[path = "../src/shared/ui/field_label.rs"]
+mod field_label;
+#[allow(
+    dead_code,
+    reason = "the preview uses absolute navigation while the app also uses virtual collections"
+)]
+#[path = "../src/shared/ui/file_system_browser.rs"]
+mod file_system_browser;
+#[allow(
+    dead_code,
+    reason = "not every asynchronous picker state is shown in the interactive story"
+)]
+#[path = "../src/shared/ui/folder_picker.rs"]
+mod folder_picker;
+#[path = "../src/shared/ui/icon_button.rs"]
+mod icon_button;
+#[path = "../src/shared/ui/icon_tile.rs"]
+mod icon_tile;
+#[path = "../src/shared/ui/joystick.rs"]
+mod joystick;
+#[path = "../src/shared/ui/list_item_text.rs"]
+mod list_item_text;
+#[path = "../src/shared/ui/list_row.rs"]
+mod list_row;
+#[path = "../src/shared/ui/lucide_icon.rs"]
+mod lucide_icon;
+mod preview;
+#[path = "../src/shared/ui/radial_menu.rs"]
+mod radial_menu;
+#[path = "../src/shared/ui/select.rs"]
+mod select;
+#[path = "../src/shared/ui/status_state.rs"]
+mod status_state;
+mod stories;
+#[path = "../src/shared/ui/tab_rail.rs"]
+mod tab_rail;
+#[path = "../src/shared/ui/tab_rail_multi_option.rs"]
+mod tab_rail_multi_option;
+#[path = "../src/shared/ui/text_input.rs"]
+mod text_input;
+mod xterm_preview;
+
+fn main() {
+    holt_book::run_book();
+}

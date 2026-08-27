@@ -1,0 +1,293 @@
+#![cfg(test)]
+
+//! Runs operational CLI behavior tests against the compiled server binary.
+
+use std::{
+    net::TcpListener,
+    path::Path,
+    process::{Command, Output, Stdio},
+    sync::{Mutex, MutexGuard},
+};
+
+mod support;
+
+static PORT_ALLOCATOR: Mutex<()> = Mutex::new(());
+
+fn bin_with_data_home(data_home: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_mimux-server"));
+    command.env("XDG_DATA_HOME", data_home);
+    command
+}
+
+struct StatusFixture {
+    directory: tempfile::TempDir,
+    data_home: tempfile::TempDir,
+    tmux: tempfile::TempDir,
+}
+
+impl StatusFixture {
+    fn new() -> Self {
+        Self {
+            directory: tempfile::tempdir().expect("create status working directory"),
+            data_home: tempfile::tempdir().expect("create status data directory"),
+            tmux: tmux_fixture(),
+        }
+    }
+
+    fn command(&self, port: u16) -> Command {
+        let mut command = bin_with_data_home(self.data_home.path());
+        command
+            .current_dir(self.directory.path())
+            .env("MIMUX_PORT", port.to_string())
+            .env("PATH", path_with(self.tmux.path()))
+            .args(["--mux", "tmux", "status"]);
+        command
+    }
+}
+
+fn assert_success(output: &Output) {
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn lock_port_allocator() -> MutexGuard<'static, ()> {
+    PORT_ALLOCATOR
+        .lock()
+        .expect("port allocator mutex poisoned")
+}
+
+fn free_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0")
+        .expect("bind ephemeral port")
+        .local_addr()
+        .expect("read ephemeral port")
+        .port()
+}
+
+fn tmux_fixture() -> tempfile::TempDir {
+    use std::os::unix::fs::PermissionsExt;
+
+    let directory = tempfile::tempdir().expect("create tmux fixture directory");
+    let executable = directory.path().join("tmux");
+    std::fs::write(
+        &executable,
+        "#!/bin/sh\ncase \"$*\" in\n  -V) printf 'tmux test\\n' ;;\n  'list-sessions -F #{session_name}:#{session_attached}') printf 'work:0\\n' ;;\n  *) printf 'unexpected tmux args: %s\\n' \"$*\" >&2; exit 64 ;;\nesac\n",
+    )
+    .expect("write tmux fixture");
+    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755))
+        .expect("chmod tmux fixture");
+    directory
+}
+
+fn path_with(directory: &std::path::Path) -> std::ffi::OsString {
+    std::env::join_paths(
+        std::iter::once(directory.to_path_buf()).chain(std::env::split_paths(
+            &std::env::var_os("PATH").unwrap_or_default(),
+        )),
+    )
+    .expect("join fixture PATH")
+}
+
+#[test]
+fn real_process_launcher_sets_the_test_owned_data_home() {
+    let data_home = tempfile::tempdir().unwrap();
+    let command = bin_with_data_home(data_home.path());
+    let configured = command
+        .get_envs()
+        .find(|(name, _)| *name == "XDG_DATA_HOME")
+        .and_then(|(_, value)| value);
+
+    assert_eq!(configured, Some(data_home.path().as_os_str()));
+}
+
+#[test]
+fn status_json_reports_no_listener_in_fresh_dir() {
+    let _port_guard = lock_port_allocator();
+    let fixture = StatusFixture::new();
+    let port = free_port();
+    let out = fixture.command(port).arg("--json").output().unwrap();
+    assert_success(&out);
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["port"], port);
+    assert_eq!(v["listeners"], serde_json::json!([]));
+    assert_eq!(v["loopback_only"], false);
+    assert!(v["pid"].is_null());
+    assert_eq!(v["mux_on_path"], true);
+    assert_eq!(v["sessions"], serde_json::json!(["work"]));
+    assert!(out.stderr.is_empty());
+}
+
+#[test]
+fn status_text_reports_absent_listener_and_process() {
+    let _port_guard = lock_port_allocator();
+    let fixture = StatusFixture::new();
+    let port = free_port();
+
+    let output = fixture.command(port).output().unwrap();
+
+    assert_success(&output);
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        format!("listener: none on port {port}\nprocess: not running\n\ntmux sessions:\n  work\n")
+    );
+    assert!(output.stderr.is_empty());
+}
+
+#[test]
+fn status_text_reports_non_loopback_listener_as_a_warning() {
+    let _port_guard = lock_port_allocator();
+    let fixture = StatusFixture::new();
+    let listener = TcpListener::bind("0.0.0.0:0").expect("bind non-loopback listener");
+    let port = listener.local_addr().expect("read listener address").port();
+
+    let output = fixture.command(port).output().unwrap();
+
+    assert_success(&output);
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "process: not running\n\ntmux sessions:\n  work\n"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        format!("warning: non-loopback listener at 0.0.0.0:{port}\n")
+    );
+}
+
+#[test]
+fn hermetic_status_does_not_select_a_multiplexer() {
+    let data_home = tempfile::tempdir().unwrap();
+    let out = bin_with_data_home(data_home.path())
+        .args(["--hermetic", "status", "--json"])
+        .output()
+        .unwrap();
+
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("hermetic mode has no multiplexer"));
+}
+
+#[test]
+fn up_status_down_cycle() {
+    use std::{
+        net::TcpStream,
+        time::{Duration, Instant},
+    };
+
+    let _port_guard = lock_port_allocator();
+    let fixture = StatusFixture::new();
+    support::migrate_data_home(fixture.data_home.path());
+    let port = free_port();
+    let ps = port.to_string();
+
+    let out = bin_with_data_home(fixture.data_home.path())
+        .current_dir(fixture.directory.path())
+        .env("PATH", path_with(fixture.tmux.path()))
+        .args(["up", "--port", &ps])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "up failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(fixture.directory.path().join(".run/serve.pid").is_file());
+    assert!(fixture.data_home.path().join("mimux/mimux.db").is_file());
+    assert!(TcpStream::connect(("127.0.0.1", port)).is_ok());
+
+    let out2 = bin_with_data_home(fixture.data_home.path())
+        .current_dir(fixture.directory.path())
+        .env("PATH", path_with(fixture.tmux.path()))
+        .args(["up", "--port", &ps])
+        .output()
+        .unwrap();
+    assert!(!out2.status.success(), "second up must refuse");
+
+    let out = fixture.command(port).arg("--json").output().unwrap();
+    assert_success(&out);
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["listeners"], serde_json::json!(["127.0.0.1"]));
+    assert_eq!(v["loopback_only"], true, "status: {v}");
+    assert!(v["pid"].is_number());
+    assert!(out.stderr.is_empty());
+
+    let pid = std::fs::read_to_string(fixture.directory.path().join(".run/serve.pid"))
+        .expect("read server pid");
+    let out = fixture.command(port).output().unwrap();
+    assert_success(&out);
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        format!(
+            "listener: local-only at 127.0.0.1:{port}\nprocess: running (pid {})\n\ntmux sessions:\n  work\n",
+            pid.trim()
+        )
+    );
+    assert!(out.stderr.is_empty());
+
+    let out = bin_with_data_home(fixture.data_home.path())
+        .current_dir(fixture.directory.path())
+        .arg("down")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "down failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!fixture.directory.path().join(".run/serve.pid").exists());
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while TcpStream::connect(("127.0.0.1", port)).is_ok() {
+        assert!(Instant::now() < deadline, "listener still up after down");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    let out = bin_with_data_home(fixture.data_home.path())
+        .current_dir(fixture.directory.path())
+        .arg("down")
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+}
+
+#[test]
+fn up_refuses_a_port_owned_by_another_process() {
+    let _port_guard = lock_port_allocator();
+    let directory = tempfile::tempdir().unwrap();
+    let data_home = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+
+    let output = bin_with_data_home(data_home.path())
+        .current_dir(directory.path())
+        .args(["up", "--port", &port.to_string()])
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("already in use"),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!directory.path().join(".run/serve.pid").exists());
+}
+
+#[test]
+fn pick_exits_cleanly_on_eof() {
+    // Null stdin models a closed PTY and must terminate the picker.
+    let data_home = tempfile::tempdir().unwrap();
+    let tmux = tmux_fixture();
+    let out = bin_with_data_home(data_home.path())
+        .env("PATH", path_with(tmux.path()))
+        .args(["--mux", "tmux", "pick"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("tmux sessions"));
+}

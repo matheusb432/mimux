@@ -143,7 +143,7 @@ pub fn exec(root: &Path) -> Result<()> {
     }
     let src_dir = font_src_dir()?;
     let assets = build_assets(FACES, &|face| subset_with_uvx(&src_dir, face))?;
-    let client_dir = root.join("crates/frontend/mimux-client/src/app");
+    let client_dir = root.join("crates/mimux-browser/src/app");
     let asset_dir = client_dir.join("assets/fonts");
     std::fs::create_dir_all(&asset_dir)
         .with_context(|| format!("creating {}", asset_dir.display()))?;

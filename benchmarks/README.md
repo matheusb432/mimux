@@ -23,7 +23,33 @@ The native cases measure these production boundaries:
 | -- | -- | -- |
 | `terminal-bridge` | `pty-output/4k`, `pty-output/32x4k` | `mimux-server` PTY bytes becoming bounded peer frames |
 | `terminal-transport` | `reconnect-cycle`, `heartbeat-cycle` | `mimux-transport::ConnCore` connection lifecycle |
-| `terminal-wire` | `heartbeat`, `rejection/session-not-found` | terminal control-frame serialization and decoding |
+| `terminal-wire` | raw and Protobuf data at 1 B, 64 B, 8 KiB, and 64 KiB; lifecycle controls | terminal envelope serialization and decoding without WebSocket, PTY, or renderer work |
+
+## Paired transport report
+
+The release-mode transport runner compares the retired raw binary WebSocket with the Protobuf
+WebSocket through the same production PTY bridge and an isolated `cat` process:
+
+```bash
+just bench-transport --update
+just bench-transport
+```
+
+The only runner option is `--update`. A normal run requires a compatible local baseline before it
+starts measuring. Each case alternates raw and Protobuf order across three independent launches.
+The fixed workloads are 1,000 sequential 64-byte echo exchanges and a 32 MiB transfer in 8 KiB
+input chunks. Exact-byte probes run outside the timed and allocation-counted intervals.
+
+The runner records raw latency samples, wall time, throughput inputs, process CPU time, Rust
+allocation operations and bytes, and sampled peak RSS for the worker plus its PTY child. Its typed,
+versioned reports live at `.artifacts/benchmarks/current.json` and
+`.artifacts/benchmarks/baseline.json`; both are machine-specific and ignored by Git. The MUX-0169
+findings report in the same directory explains the accepted budgets and measured caveats.
+
+The allocation budget concerns payload-owning copies, not every small allocator operation. The
+report therefore compares allocated bytes above raw against one payload allocation per directional
+data envelope, plus a fixed 64-byte allowance for non-payload envelope bookkeeping. Raw operation
+counts remain available in every sample so the proxy can be audited.
 
 ## Browser measurement
 

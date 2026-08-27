@@ -12,6 +12,8 @@ mod support;
 mod files_journey;
 #[path = "browser/profile_journey.rs"]
 mod profile_journey;
+#[path = "browser/project_management_journey.rs"]
+mod project_management_journey;
 #[path = "browser/pwa_journey.rs"]
 mod pwa_journey;
 #[path = "browser/terminal_input_journey.rs"]

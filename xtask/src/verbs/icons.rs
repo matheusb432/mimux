@@ -9,8 +9,8 @@ const ICONS: [(&str, u16); 3] = [
 ];
 
 pub fn exec(root: &Path) -> Result<()> {
-    let pwa_dir = root.join("crates/frontend/mimux-client/pwa");
-    let source_path = root.join("crates/frontend/mimux-client/src/app/assets/app-icon.svg");
+    let pwa_dir = root.join("crates/mimux-browser/pwa");
+    let source_path = root.join("crates/mimux-browser/src/app/assets/app-icon.svg");
     let source = std::fs::read(&source_path)
         .with_context(|| format!("reading canonical icon SVG at {}", source_path.display()))?;
     let tree = resvg::usvg::Tree::from_data(&source, &resvg::usvg::Options::default())
@@ -45,15 +45,13 @@ mod tests {
     use super::{ICONS, exec};
 
     const CANONICAL_SVG: &str =
-        include_str!("../../../crates/frontend/mimux-client/src/app/assets/app-icon.svg");
+        include_str!("../../../crates/mimux-browser/src/app/assets/app-icon.svg");
 
     #[test]
     fn fresh_icons_match_the_committed_pwa_assets() {
         let temp = tempfile::tempdir().expect("creating temporary repository root");
-        let pwa_dir = temp.path().join("crates/frontend/mimux-client/pwa");
-        let source_dir = temp
-            .path()
-            .join("crates/frontend/mimux-client/src/app/assets");
+        let pwa_dir = temp.path().join("crates/mimux-browser/pwa");
+        let source_dir = temp.path().join("crates/mimux-browser/src/app/assets");
         std::fs::create_dir_all(&pwa_dir).expect("creating temporary PWA directory");
         std::fs::create_dir_all(&source_dir).expect("creating temporary app assets directory");
         std::fs::write(source_dir.join("app-icon.svg"), CANONICAL_SVG)
@@ -65,9 +63,7 @@ mod tests {
         let output_paths = icon_paths(temp.path());
         let expected_paths = ICONS
             .iter()
-            .map(|(file_name, _)| {
-                PathBuf::from("crates/frontend/mimux-client/pwa/icons").join(file_name)
-            })
+            .map(|(file_name, _)| PathBuf::from("crates/mimux-browser/pwa/icons").join(file_name))
             .collect::<Vec<_>>();
         assert_eq!(output_paths, expected_paths, "icon output paths drifted");
 
@@ -78,7 +74,7 @@ mod tests {
                 directory.join("Cargo.toml").is_file() && directory.join("xtask").is_dir()
             })
             .expect("resolving the workspace root failed")
-            .join("crates/frontend/mimux-client/pwa/icons");
+            .join("crates/mimux-browser/pwa/icons");
         for (file_name, size) in ICONS {
             let generated_path = generated_dir.join(file_name);
             let committed_path = committed_dir.join(file_name);
@@ -96,7 +92,7 @@ mod tests {
     }
 
     fn icon_paths(root: &Path) -> Vec<PathBuf> {
-        let icon_dir = root.join("crates/frontend/mimux-client/pwa/icons");
+        let icon_dir = root.join("crates/mimux-browser/pwa/icons");
         let mut paths = std::fs::read_dir(&icon_dir)
             .expect("reading generated icon directory")
             .map(|entry| {

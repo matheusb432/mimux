@@ -26,11 +26,11 @@ pub fn repo_root() -> &'static Path {
 /// The Leptos client crate directory.
 #[must_use]
 pub fn client_dir() -> PathBuf {
-    repo_root().join("crates/frontend/mimux-client")
+    repo_root().join("crates/mimux-browser")
 }
 
 /// The Trunk output directory `mimux-server` embeds at compile time.
 #[must_use]
 pub fn dist_dir() -> PathBuf {
-    client_dir().join("dist")
+    repo_root().join("crates/mimux-server/browser-dist")
 }

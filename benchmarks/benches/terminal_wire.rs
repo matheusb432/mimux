@@ -1,45 +1,318 @@
-use std::hint::black_box;
+use std::{fmt::Display, hint::black_box};
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use mimux_benchmarks::{Benchmark, BenchmarkCase};
 use mimux_models::SessionName;
 use mimux_wire::terminal::{
-    TerminalRejection, TerminalServerMessage, decode_terminal_server_message,
-    encode_terminal_server_message,
+    TerminalClientFrame, TerminalData, TerminalDimensions, TerminalRejection, TerminalServerFrame,
+    TerminalTarget, decode_terminal_client_frame, decode_terminal_server_frame,
+    encode_terminal_client_frame, encode_terminal_server_frame,
 };
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-fn terminal_wire(c: &mut Criterion) {
-    let heartbeat = TerminalServerMessage::Heartbeat;
-    c.bench_function(BenchmarkCase::WireHeartbeat.as_str(), |b| {
-        b.iter(|| black_box(encode_terminal_server_message(black_box(&heartbeat))));
+const PAYLOAD_1B: usize = 1;
+const PAYLOAD_64B: usize = 64;
+const PAYLOAD_8K: usize = 8 * 1024;
+const PAYLOAD_64K: usize = 64 * 1024;
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(tag = "type")]
+enum RawClientControl {
+    Resize { cols: u16, rows: u16 },
+    HeartbeatAck,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(tag = "code", content = "details", rename_all = "snake_case")]
+enum RawRejection {
+    SessionNotFound { session_name: String },
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(tag = "type")]
+enum RawServerControl {
+    Heartbeat,
+    Rejected { error: RawRejection },
+    Ended,
+}
+
+fn payload(byte_count: usize) -> Vec<u8> {
+    (0..byte_count)
+        .map(|index| match index % 32 {
+            0 => 0x1b,
+            1 => b'[',
+            2 => b'3',
+            3 => b'8',
+            4 => b';',
+            5 => b'5',
+            _ => b'x',
+        })
+        .collect()
+}
+
+fn terminal_data(bytes: &[u8]) -> TerminalData {
+    fixture_or_exit(
+        TerminalData::try_new(bytes.to_vec()),
+        "construct benchmark terminal data",
+    )
+}
+
+fn fixture_or_exit<T, E>(result: Result<T, E>, context: &str) -> T
+where
+    E: Display,
+{
+    match result {
+        Ok(value) => value,
+        Err(error) => {
+            eprintln!("terminal-wire benchmark setup failed: {context}: {error}");
+            std::process::exit(2);
+        }
+    }
+}
+
+fn raw_encode(bytes: &[u8]) -> Vec<u8> {
+    bytes.to_vec()
+}
+
+fn raw_decode(bytes: &[u8]) -> &[u8] {
+    bytes
+}
+
+fn bench_payload(
+    c: &mut Criterion,
+    byte_count: usize,
+    raw_encode_case: BenchmarkCase,
+    protobuf_encode_case: BenchmarkCase,
+    raw_decode_case: BenchmarkCase,
+    protobuf_decode_case: BenchmarkCase,
+) {
+    let payload = payload(byte_count);
+    let frame = TerminalServerFrame::Output(terminal_data(&payload));
+    let raw_encoded = raw_encode(&payload);
+    let protobuf_encoded = encode_terminal_server_frame(&frame);
+
+    c.bench_function(raw_encode_case.as_str(), |b| {
+        b.iter(|| black_box(raw_encode(black_box(payload.as_slice()))));
     });
-
-    let Ok(session_name) = SessionName::try_new("benchmark-terminal") else {
-        eprintln!("could not construct the terminal wire benchmark session name");
-        return;
-    };
-    let rejection = TerminalServerMessage::Rejected {
-        error: TerminalRejection::SessionNotFound { session_name },
-    };
-    let Ok(encoded_rejection) = encode_terminal_server_message(&rejection) else {
-        eprintln!(
-            "{} could not encode its fixture",
-            BenchmarkCase::WireSessionNotFound
-        );
-        return;
-    };
-    eprintln!(
-        "{} output_bytes={}",
-        BenchmarkCase::WireSessionNotFound,
-        encoded_rejection.len()
-    );
-    c.bench_function(BenchmarkCase::WireSessionNotFound.as_str(), |b| {
+    c.bench_function(protobuf_encode_case.as_str(), |b| {
+        b.iter(|| black_box(encode_terminal_server_frame(black_box(&frame))));
+    });
+    c.bench_function(raw_decode_case.as_str(), |b| {
+        b.iter(|| black_box(raw_decode(black_box(raw_encoded.as_slice()))));
+    });
+    c.bench_function(protobuf_decode_case.as_str(), |b| {
         b.iter(|| {
-            black_box(decode_terminal_server_message(black_box(
-                &encoded_rejection,
+            black_box(decode_terminal_server_frame(black_box(
+                protobuf_encoded.as_slice(),
             )))
         });
     });
+}
+
+fn bench_client_frame(
+    c: &mut Criterion,
+    encode_case: BenchmarkCase,
+    decode_case: BenchmarkCase,
+    frame: &TerminalClientFrame,
+) {
+    let encoded = encode_terminal_client_frame(frame);
+    c.bench_function(encode_case.as_str(), |b| {
+        b.iter(|| black_box(encode_terminal_client_frame(black_box(frame))));
+    });
+    c.bench_function(decode_case.as_str(), |b| {
+        b.iter(|| black_box(decode_terminal_client_frame(black_box(encoded.as_slice()))));
+    });
+}
+
+fn bench_server_frame(
+    c: &mut Criterion,
+    encode_case: BenchmarkCase,
+    decode_case: BenchmarkCase,
+    frame: &TerminalServerFrame,
+) {
+    let encoded = encode_terminal_server_frame(frame);
+    c.bench_function(encode_case.as_str(), |b| {
+        b.iter(|| black_box(encode_terminal_server_frame(black_box(frame))));
+    });
+    c.bench_function(decode_case.as_str(), |b| {
+        b.iter(|| black_box(decode_terminal_server_frame(black_box(encoded.as_slice()))));
+    });
+}
+
+fn bench_raw_control<T>(
+    c: &mut Criterion,
+    encode_case: BenchmarkCase,
+    decode_case: BenchmarkCase,
+    frame: &T,
+) where
+    T: DeserializeOwned + Serialize,
+{
+    let encoded = fixture_or_exit(serde_json::to_vec(frame), "serialize raw control fixture");
+    c.bench_function(encode_case.as_str(), |b| {
+        b.iter(|| black_box(serde_json::to_vec(black_box(frame))));
+    });
+    c.bench_function(decode_case.as_str(), |b| {
+        b.iter(|| black_box(serde_json::from_slice::<T>(black_box(&encoded))));
+    });
+}
+
+fn bench_payload_frames(c: &mut Criterion) {
+    bench_payload(
+        c,
+        PAYLOAD_1B,
+        BenchmarkCase::WireRawEncode1b,
+        BenchmarkCase::WireProtobufEncode1b,
+        BenchmarkCase::WireRawDecode1b,
+        BenchmarkCase::WireProtobufDecode1b,
+    );
+    bench_payload(
+        c,
+        PAYLOAD_64B,
+        BenchmarkCase::WireRawEncode64b,
+        BenchmarkCase::WireProtobufEncode64b,
+        BenchmarkCase::WireRawDecode64b,
+        BenchmarkCase::WireProtobufDecode64b,
+    );
+    bench_payload(
+        c,
+        PAYLOAD_8K,
+        BenchmarkCase::WireRawEncode8k,
+        BenchmarkCase::WireProtobufEncode8k,
+        BenchmarkCase::WireRawDecode8k,
+        BenchmarkCase::WireProtobufDecode8k,
+    );
+    bench_payload(
+        c,
+        PAYLOAD_64K,
+        BenchmarkCase::WireRawEncode64k,
+        BenchmarkCase::WireProtobufEncode64k,
+        BenchmarkCase::WireRawDecode64k,
+        BenchmarkCase::WireProtobufDecode64k,
+    );
+}
+
+fn bench_client_controls(
+    c: &mut Criterion,
+    dimensions: TerminalDimensions,
+    session_name: &SessionName,
+) {
+    bench_raw_control(
+        c,
+        BenchmarkCase::WireRawClientResizeEncode,
+        BenchmarkCase::WireRawClientResizeDecode,
+        &RawClientControl::Resize {
+            cols: 120,
+            rows: 40,
+        },
+    );
+    bench_raw_control(
+        c,
+        BenchmarkCase::WireRawClientHeartbeatAckEncode,
+        BenchmarkCase::WireRawClientHeartbeatAckDecode,
+        &RawClientControl::HeartbeatAck,
+    );
+    bench_client_frame(
+        c,
+        BenchmarkCase::WireClientHelloEncode,
+        BenchmarkCase::WireClientHelloDecode,
+        &TerminalClientFrame::Hello {
+            target: TerminalTarget::Named(session_name.clone()),
+            dimensions,
+        },
+    );
+    bench_client_frame(
+        c,
+        BenchmarkCase::WireClientResizeEncode,
+        BenchmarkCase::WireClientResizeDecode,
+        &TerminalClientFrame::Resize(dimensions),
+    );
+    bench_client_frame(
+        c,
+        BenchmarkCase::WireClientHeartbeatAckEncode,
+        BenchmarkCase::WireClientHeartbeatAckDecode,
+        &TerminalClientFrame::HeartbeatAck,
+    );
+}
+
+fn bench_server_controls(c: &mut Criterion, session_name: &SessionName) {
+    let heartbeat = TerminalServerFrame::Heartbeat;
+    bench_raw_control(
+        c,
+        BenchmarkCase::WireRawServerHeartbeatEncode,
+        BenchmarkCase::WireRawServerHeartbeatDecode,
+        &RawServerControl::Heartbeat,
+    );
+    c.bench_function(BenchmarkCase::WireHeartbeat.as_str(), |b| {
+        b.iter(|| black_box(encode_terminal_server_frame(black_box(&heartbeat))));
+    });
+
+    bench_server_frame(
+        c,
+        BenchmarkCase::WireServerHelloEncode,
+        BenchmarkCase::WireServerHelloDecode,
+        &TerminalServerFrame::Hello,
+    );
+    bench_server_frame(
+        c,
+        BenchmarkCase::WireServerHeartbeatEncode,
+        BenchmarkCase::WireServerHeartbeatDecode,
+        &heartbeat,
+    );
+    let rejection = TerminalServerFrame::Rejected {
+        error: TerminalRejection::SessionNotFound {
+            session_name: session_name.clone(),
+        },
+    };
+    bench_raw_control(
+        c,
+        BenchmarkCase::WireRawServerRejectedEncode,
+        BenchmarkCase::WireRawServerRejectedDecode,
+        &RawServerControl::Rejected {
+            error: RawRejection::SessionNotFound {
+                session_name: session_name.to_string(),
+            },
+        },
+    );
+    let encoded_rejection = encode_terminal_server_frame(&rejection);
+    c.bench_function(BenchmarkCase::WireSessionNotFound.as_str(), |b| {
+        b.iter(|| {
+            black_box(decode_terminal_server_frame(black_box(
+                encoded_rejection.as_slice(),
+            )))
+        });
+    });
+    bench_server_frame(
+        c,
+        BenchmarkCase::WireServerRejectedEncode,
+        BenchmarkCase::WireServerRejectedDecode,
+        &rejection,
+    );
+    bench_server_frame(
+        c,
+        BenchmarkCase::WireServerEndedEncode,
+        BenchmarkCase::WireServerEndedDecode,
+        &TerminalServerFrame::Ended,
+    );
+    bench_raw_control(
+        c,
+        BenchmarkCase::WireRawServerEndedEncode,
+        BenchmarkCase::WireRawServerEndedDecode,
+        &RawServerControl::Ended,
+    );
+}
+
+fn terminal_wire(c: &mut Criterion) {
+    bench_payload_frames(c);
+    let dimensions = fixture_or_exit(
+        TerminalDimensions::try_new(120, 40),
+        "construct benchmark dimensions",
+    );
+    let session_name = fixture_or_exit(
+        SessionName::try_new("benchmark-terminal"),
+        "construct benchmark session name",
+    );
+    bench_client_controls(c, dimensions, &session_name);
+    bench_server_controls(c, &session_name);
 }
 
 criterion_group! {

@@ -1,6 +1,6 @@
 ---
 name: leptos-client
-description: Use when writing or maintaining Mimux's Leptos 0.8 CSR client in crates/frontend/mimux-client, including components, reactivity, browser lifecycle, Tailwind v4, Trunk, or client model and wire boundaries.
+description: Use when writing or maintaining Mimux's Leptos 0.8 CSR client in crates/mimux-browser, including components, reactivity, browser lifecycle, Tailwind v4, Trunk, or client model and wire boundaries.
 ---
 
 # Mimux Leptos Client
@@ -9,15 +9,15 @@ Build a thin browser shell around validated domain types and host-testable decis
 
 ## Decision table
 
-| Situation | Decision |
-| -- | -- |
-| HTTP or WebSocket response | Deserialize `wire`, then immediately convert to an available `models` type |
-| Reactive identity | Keep the validated newtype through signals, callbacks, maps, keyed rows, and navigation |
-| View-owned browser fetch | Use `LocalResource` |
-| Event-triggered async work | Use `spawn_local` with explicit lifetime and stale-result protection |
-| Reused product-aware UI | Place it with its `entities` owner |
-| Reused domain-free presentation | Place it in `shared/ui` |
-| View-only state or projection | Keep it in that view |
+| Situation                       | Decision                                                                                |
+| ------------------------------- | --------------------------------------------------------------------------------------- |
+| HTTP or WebSocket response      | Deserialize `wire`, then immediately convert to an available `models` type              |
+| Reactive identity               | Keep the validated newtype through signals, callbacks, maps, keyed rows, and navigation |
+| View-owned browser fetch        | Use `LocalResource`                                                                     |
+| Event-triggered async work      | Use `spawn_local` with explicit lifetime and stale-result protection                    |
+| Reused product-aware UI         | Place it with its `entities` owner                                                      |
+| Reused domain-free presentation | Place it in `shared/ui`                                                                 |
+| View-only state or projection   | Keep it in that view                                                                    |
 
 ## Leptos 0.8
 

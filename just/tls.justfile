@@ -1,16 +1,15 @@
 set shell := ["bash", "-eu", "-o", "pipefail", "-c"]
 set windows-shell := ["bash", "-eu", "-o", "pipefail", "-c"]
 set working-directory := '..'
-set dotenv-load
 
-# Expose mimux-server on the tailnet with Tailscale Serve.
+# Enable the Mimux Tailscale Serve mapping.
 up *args:
-    @cargo run --quiet -p xtask -- tls up {{ args }}
+    @cargo run --quiet -p mimux-cli -- tailscale enable {{ args }}
 
-# Stop the tailnet HTTPS proxy.
+# Disable only the Mimux root HTTPS handler.
 down *args:
-    @cargo run --quiet -p xtask -- tls down {{ args }}
+    @cargo run --quiet -p mimux-cli -- tailscale disable {{ args }}
 
-# Report whether Tailscale Serve exposes HTTPS.
+# Inspect the Mimux Tailscale Serve mapping.
 status *args:
-    @cargo run --quiet -p xtask -- tls status {{ args }}
+    @cargo run --quiet -p mimux-cli -- tailscale status {{ args }}

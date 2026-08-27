@@ -1,0 +1,31 @@
+[package]
+name = "mimux-cli"
+version.workspace = true
+edition.workspace = true
+description = "Installed command-line interface for Mimux operations."
+license.workspace = true
+repository.workspace = true
+publish = ["crates-io"]
+
+[[bin]]
+name = "mimux"
+path = "src/main.rs"
+
+[lib]
+name = "mimux_cli"
+path = "src/lib.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+clap = { workspace = true }
+directories = "6.0.0"
+serde = { workspace = true }
+serde_json = { workspace = true }
+service-manager = "0.11.0"
+tempfile = { workspace = true }
+thiserror = { workspace = true }
+toml_edit = "0.25.13"
+wait-timeout = { workspace = true }
+
+[lints]
+workspace = true

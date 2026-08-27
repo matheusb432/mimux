@@ -191,7 +191,7 @@ fn require_browser_artifacts(root: &Path) -> Result<()> {
             server.display()
         );
     }
-    let client = root.join("crates/frontend/mimux-client/dist/index.html");
+    let client = root.join("crates/mimux-server/browser-dist/index.html");
     if !client.is_file() {
         bail!(
             "browser journeys require {} (run `just build --release`)",

@@ -22,15 +22,13 @@ pub fn exec(root: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn top_level_library_packages(root: &Path) -> Result<Vec<String>> {
+pub(super) fn shared_library_packages(root: &Path) -> Result<Vec<String>> {
     let metadata = load_metadata(root)?;
     let mut packages = workspace_crates(&metadata)?
         .into_values()
         .filter(|workspace_crate| {
-            matches!(
-                workspace_crate.role,
-                Role::Models | Role::Wire | Role::Shared
-            ) && has_library_target(workspace_crate.package)
+            matches!(workspace_crate.role, Role::Models | Role::Wire)
+                && has_library_target(workspace_crate.package)
         })
         .map(|workspace_crate| workspace_crate.package.name.to_string())
         .collect::<Vec<_>>();
@@ -45,6 +43,7 @@ fn collect_violations(root: &Path) -> Result<Vec<Violation>> {
         .values()
         .filter(|workspace_crate| workspace_crate.role == Role::Unclassified)
         .map(|workspace_crate| Violation::Unclassified {
+            package: workspace_crate.package.name.to_string(),
             directory: workspace_crate.directory.clone(),
         })
         .collect::<Vec<_>>();
@@ -104,7 +103,7 @@ fn workspace_crates(metadata: &Metadata) -> Result<HashMap<PackageId, WorkspaceC
                 })?
                 .as_str()
                 .replace(std::path::MAIN_SEPARATOR, "/");
-            let role = classify(&directory).unwrap_or(Role::Unclassified);
+            let role = classify(package.name.as_ref()).unwrap_or(Role::Unclassified);
             Ok((
                 package.id.clone(),
                 WorkspaceCrate {
@@ -127,11 +126,12 @@ struct WorkspaceCrate<'metadata> {
 enum Role {
     Models,
     Wire,
-    Shared,
     Application,
     Infra,
-    Backend,
+    Migrator,
     Server,
+    Cli,
+    Distribution,
     Transport,
     Frontend,
     Client,
@@ -140,30 +140,29 @@ enum Role {
     Unclassified,
 }
 
-fn classify(directory: &str) -> Option<Role> {
-    match directory {
-        "crates/mimux-models" => Some(Role::Models),
-        "crates/mimux-wire" => Some(Role::Wire),
-        "crates/backend/mimux-application" => Some(Role::Application),
-        "crates/backend/mimux-infra" => Some(Role::Infra),
-        "crates/backend/mimux-server" => Some(Role::Server),
-        "crates/frontend/mimux-transport" => Some(Role::Transport),
-        "crates/frontend/mimux-client" => Some(Role::Client),
-        "benchmarks" => Some(Role::TestHarness),
-        "xtask" => Some(Role::Automation),
-        _ if direct_child(directory, "crates") => Some(Role::Shared),
-        _ if direct_child(directory, "crates/backend") => Some(Role::Backend),
-        _ if direct_child(directory, "crates/frontend") => Some(Role::Frontend),
-        _ if directory.starts_with("tests/") => Some(Role::TestHarness),
-        _ => None,
-    }
-}
+const PACKAGE_ROLES: &[(&str, Role)] = &[
+    ("mimux", Role::Distribution),
+    ("mimux-application", Role::Application),
+    ("mimux-benchmarks", Role::TestHarness),
+    ("mimux-browser", Role::Client),
+    ("mimux-cli", Role::Cli),
+    ("mimux-client", Role::Frontend),
+    ("mimux-e2e", Role::TestHarness),
+    ("mimux-i18n", Role::Frontend),
+    ("mimux-infra", Role::Infra),
+    ("mimux-migrator", Role::Migrator),
+    ("mimux-models", Role::Models),
+    ("mimux-server", Role::Server),
+    ("mimux-transport", Role::Transport),
+    ("mimux-ui-contracts", Role::Frontend),
+    ("mimux-wire", Role::Wire),
+    ("xtask", Role::Automation),
+];
 
-fn direct_child(directory: &str, parent: &str) -> bool {
-    directory
-        .strip_prefix(parent)
-        .and_then(|suffix| suffix.strip_prefix('/'))
-        .is_some_and(|name| !name.is_empty() && !name.contains('/'))
+fn classify(package_name: &str) -> Option<Role> {
+    PACKAGE_ROLES
+        .iter()
+        .find_map(|&(candidate, role)| (candidate == package_name).then_some(role))
 }
 
 fn forbidden_rule(source: Role, target: Role) -> Option<&'static str> {
@@ -174,23 +173,26 @@ fn forbidden_rule(source: Role, target: Role) -> Option<&'static str> {
         return None;
     }
     Some(match (source, target) {
-        (Role::Backend | Role::Server, Role::Frontend | Role::Client | Role::Transport) => {
-            "backend crates may not depend on frontend crates"
+        (Role::Server, Role::Frontend | Role::Client | Role::Transport) => {
+            "server may not depend on frontend crates"
         }
         (
             Role::Frontend | Role::Client | Role::Transport,
-            Role::Backend | Role::Server | Role::Application | Role::Infra,
+            Role::Server | Role::Application | Role::Infra,
         ) => "frontend crates may not depend on backend crates",
         (Role::Models, _) => "models may not depend on workspace crates",
         (Role::Wire, _) => "wire may depend only on models",
-        (Role::Shared, _) => "top-level crates may depend only on top-level crates",
         (Role::Application, _) => "application may depend only on models or wire",
         (Role::Infra, _) => "infra may depend only on application or models",
-        (Role::Backend, _) => "backend crates may not depend on the server process root",
-        (Role::Server, _) => "server may depend only on top-level or backend crates",
+        (Role::Migrator, _) => "migrator may depend only on infrastructure",
+        (Role::Server, _) => "server may depend only on models, wire, application, or infra",
+        (Role::Cli, _) => "installed CLI may not depend on other workspace crates",
+        (Role::Distribution, _) => "distribution may depend only on installed process-root crates",
         (Role::Transport, _) => "transport may depend only on wire",
         (Role::Frontend, _) => "frontend crates may not depend on the client process root",
-        (Role::Client, _) => "client may depend only on top-level or frontend crates",
+        (Role::Client, _) => {
+            "client may depend only on models, wire, transport, or frontend libraries"
+        }
         (Role::Automation, _) => "automation may not depend on product crates",
         (Role::TestHarness | Role::Unclassified, _) => return None,
     })
@@ -198,37 +200,24 @@ fn forbidden_rule(source: Role, target: Role) -> Option<&'static str> {
 
 fn allowed(source: Role, target: Role) -> bool {
     match source {
-        Role::Models | Role::Unclassified => false,
+        Role::Models | Role::Cli | Role::Unclassified => false,
         Role::Wire => target == Role::Models,
-        Role::Shared => matches!(target, Role::Models | Role::Wire | Role::Shared),
         Role::Application => matches!(target, Role::Models | Role::Wire),
         Role::Infra => matches!(target, Role::Models | Role::Application),
-        Role::Backend => matches!(
-            target,
-            Role::Models
-                | Role::Wire
-                | Role::Shared
-                | Role::Application
-                | Role::Infra
-                | Role::Backend
-        ),
+        Role::Migrator => target == Role::Infra,
         Role::Server => matches!(
             target,
-            Role::Models
-                | Role::Wire
-                | Role::Shared
-                | Role::Application
-                | Role::Infra
-                | Role::Backend
+            Role::Models | Role::Wire | Role::Application | Role::Infra
         ),
+        Role::Distribution => matches!(target, Role::Cli | Role::Server | Role::Migrator),
         Role::Transport => target == Role::Wire,
         Role::Frontend => matches!(
             target,
-            Role::Models | Role::Wire | Role::Shared | Role::Transport | Role::Frontend
+            Role::Models | Role::Wire | Role::Transport | Role::Frontend
         ),
         Role::Client => matches!(
             target,
-            Role::Models | Role::Wire | Role::Shared | Role::Transport | Role::Frontend
+            Role::Models | Role::Wire | Role::Transport | Role::Frontend
         ),
         Role::Automation => matches!(target, Role::Automation | Role::TestHarness),
         Role::TestHarness => true,
@@ -272,6 +261,7 @@ enum Violation {
         rule: &'static str,
     },
     Unclassified {
+        package: String,
         directory: String,
     },
 }
@@ -288,9 +278,9 @@ impl fmt::Display for Violation {
                 formatter,
                 "[crate graph] {source} -> {target} ({kind}) -- {rule}"
             ),
-            Self::Unclassified { directory } => write!(
+            Self::Unclassified { package, directory } => write!(
                 formatter,
-                "[workspace] {directory} -- workspace packages must have an architecture role"
+                "[workspace] {package} at {directory} -- workspace packages must have an architecture role"
             ),
         }
     }
@@ -307,17 +297,33 @@ const fn dependency_kind_name(kind: DependencyKind) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{Role, allowed, classify};
-
-    #[test]
-    fn backend_and_frontend_crates_may_depend_on_top_level_shared_crates() {
-        for role in [Role::Backend, Role::Server, Role::Frontend, Role::Client] {
-            assert!(allowed(role, Role::Shared));
-        }
-    }
+    use super::{Role, classify};
 
     #[test]
     fn benchmark_package_is_a_test_harness() {
-        assert!(matches!(classify("benchmarks"), Some(Role::TestHarness)));
+        assert!(matches!(
+            classify("mimux-benchmarks"),
+            Some(Role::TestHarness)
+        ));
+    }
+
+    #[test]
+    fn migrator_package_is_a_migration_process_root() {
+        assert!(matches!(classify("mimux-migrator"), Some(Role::Migrator)));
+    }
+
+    #[test]
+    fn installed_cli_is_an_independent_process_root() {
+        assert!(matches!(classify("mimux-cli"), Some(Role::Cli)));
+    }
+
+    #[test]
+    fn grpc_client_is_a_frontend_library() {
+        assert!(matches!(classify("mimux-client"), Some(Role::Frontend)));
+    }
+
+    #[test]
+    fn installable_package_is_a_distribution_root() {
+        assert!(matches!(classify("mimux"), Some(Role::Distribution)));
     }
 }

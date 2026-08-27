@@ -1,0 +1,255 @@
+//! Native gRPC and browser gRPC-Web clients for Mimux services.
+
+use std::time::Duration;
+
+use mimux_wire::v1::{
+    ErrorDetail, ErrorReason, command_palette_service_client::CommandPaletteServiceClient,
+    file_service_client::FileServiceClient, profile_service_client::ProfileServiceClient,
+    project_service_client::ProjectServiceClient,
+    terminal_session_service_client::TerminalSessionServiceClient,
+};
+use prost::Message as _;
+use thiserror::Error;
+#[cfg(not(target_arch = "wasm32"))]
+use tonic::transport::{Channel, Endpoint};
+use tonic::{Code, Request, Status};
+
+#[cfg(not(target_arch = "wasm32"))]
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+const UPLOAD_REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
+const MAX_REQUEST_MESSAGE_SIZE: usize = 64 * 1024;
+const MAX_RESPONSE_MESSAGE_SIZE: usize = 4 * 1024 * 1024;
+const MAX_FILE_MESSAGE_SIZE: usize = 101 * 1024 * 1024;
+
+#[derive(Clone, Debug, Error, Eq, PartialEq)]
+#[error("gRPC request failed ({code:?}): {message}")]
+pub struct RpcError {
+    code: Code,
+    message: String,
+    detail: Option<ErrorDetail>,
+    malformed_detail: bool,
+}
+
+impl RpcError {
+    #[must_use]
+    pub fn from_status(status: &Status) -> Self {
+        let (detail, malformed_detail) = if status.details().is_empty() {
+            (None, false)
+        } else {
+            match ErrorDetail::decode(status.details()) {
+                Ok(detail) => (Some(detail), false),
+                Err(_) => (None, true),
+            }
+        };
+        Self {
+            code: status.code(),
+            message: status.message().to_owned(),
+            detail,
+            malformed_detail,
+        }
+    }
+
+    #[must_use]
+    pub fn invalid_response() -> Self {
+        Self {
+            code: Code::DataLoss,
+            message: "the server returned an invalid response".to_owned(),
+            detail: None,
+            malformed_detail: true,
+        }
+    }
+
+    #[must_use]
+    pub const fn code(&self) -> Code {
+        self.code
+    }
+
+    #[must_use]
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
+    #[must_use]
+    pub const fn detail(&self) -> Option<&ErrorDetail> {
+        self.detail.as_ref()
+    }
+
+    #[must_use]
+    pub fn reason(&self) -> Option<ErrorReason> {
+        self.detail
+            .as_ref()
+            .and_then(|detail| ErrorReason::try_from(detail.reason).ok())
+            .filter(|reason| *reason != ErrorReason::Unspecified)
+    }
+
+    #[must_use]
+    pub const fn requires_reconciliation(&self) -> bool {
+        self.malformed_detail
+            || (self.detail.is_none()
+                && matches!(
+                    self.code,
+                    Code::Cancelled
+                        | Code::Unknown
+                        | Code::DeadlineExceeded
+                        | Code::Internal
+                        | Code::Unavailable
+                ))
+    }
+}
+
+impl From<Status> for RpcError {
+    fn from(status: Status) -> Self {
+        Self::from_status(&status)
+    }
+}
+
+#[must_use]
+pub fn request<T>(message: T) -> Request<T> {
+    request_with_timeout(message, REQUEST_TIMEOUT)
+}
+
+#[must_use]
+pub fn upload_request<T>(message: T) -> Request<T> {
+    request_with_timeout(message, UPLOAD_REQUEST_TIMEOUT)
+}
+
+fn request_with_timeout<T>(message: T, timeout: Duration) -> Request<T> {
+    let mut request = Request::new(message);
+    request.set_timeout(timeout);
+    request
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub type ClientTransport = Channel;
+
+#[cfg(all(target_arch = "wasm32", feature = "grpc-web"))]
+pub type ClientTransport = tonic_web_wasm_client::Client;
+
+#[cfg(any(
+    not(target_arch = "wasm32"),
+    all(target_arch = "wasm32", feature = "grpc-web")
+))]
+#[derive(Clone)]
+pub struct MimuxClient {
+    files: FileServiceClient<ClientTransport>,
+    command_palette: CommandPaletteServiceClient<ClientTransport>,
+    profiles: ProfileServiceClient<ClientTransport>,
+    projects: ProjectServiceClient<ClientTransport>,
+    terminal_sessions: TerminalSessionServiceClient<ClientTransport>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl MimuxClient {
+    /// Connects to a native gRPC endpoint.
+    pub async fn connect(endpoint: String) -> Result<Self, tonic::transport::Error> {
+        let channel = Endpoint::from_shared(endpoint)?
+            .connect_timeout(CONNECT_TIMEOUT)
+            .connect()
+            .await?;
+        Ok(Self::new(channel))
+    }
+
+    /// Creates a native client whose channel connects on the first request.
+    pub fn connect_lazy(endpoint: String) -> Result<Self, tonic::transport::Error> {
+        let channel = Endpoint::from_shared(endpoint)?.connect_lazy();
+        Ok(Self::new(channel))
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", feature = "grpc-web"))]
+impl MimuxClient {
+    /// Connects to a browser-accessible gRPC-Web endpoint.
+    #[must_use]
+    pub fn connect_grpc_web(endpoint: String) -> Self {
+        Self::new(tonic_web_wasm_client::Client::new(endpoint))
+    }
+}
+
+#[cfg(any(
+    not(target_arch = "wasm32"),
+    all(target_arch = "wasm32", feature = "grpc-web")
+))]
+impl MimuxClient {
+    fn new(transport: ClientTransport) -> Self {
+        Self {
+            files: FileServiceClient::new(transport.clone())
+                .max_encoding_message_size(MAX_FILE_MESSAGE_SIZE)
+                .max_decoding_message_size(MAX_FILE_MESSAGE_SIZE),
+            command_palette: CommandPaletteServiceClient::new(transport.clone())
+                .max_encoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
+                .max_decoding_message_size(MAX_RESPONSE_MESSAGE_SIZE),
+            profiles: ProfileServiceClient::new(transport.clone())
+                .max_encoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
+                .max_decoding_message_size(MAX_RESPONSE_MESSAGE_SIZE),
+            projects: ProjectServiceClient::new(transport.clone())
+                .max_encoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
+                .max_decoding_message_size(MAX_RESPONSE_MESSAGE_SIZE),
+            terminal_sessions: TerminalSessionServiceClient::new(transport)
+                .max_encoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
+                .max_decoding_message_size(MAX_RESPONSE_MESSAGE_SIZE),
+        }
+    }
+
+    #[must_use]
+    pub fn files(&self) -> FileServiceClient<ClientTransport> {
+        self.files.clone()
+    }
+
+    #[must_use]
+    pub fn command_palette(&self) -> CommandPaletteServiceClient<ClientTransport> {
+        self.command_palette.clone()
+    }
+
+    #[must_use]
+    pub fn profiles(&self) -> ProfileServiceClient<ClientTransport> {
+        self.profiles.clone()
+    }
+
+    #[must_use]
+    pub fn projects(&self) -> ProjectServiceClient<ClientTransport> {
+        self.projects.clone()
+    }
+
+    #[must_use]
+    pub fn terminal_sessions(&self) -> TerminalSessionServiceClient<ClientTransport> {
+        self.terminal_sessions.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typed_error_details_survive_the_tonic_status_boundary() {
+        let detail = ErrorDetail {
+            reason: ErrorReason::ProjectNotFound.into(),
+            project_id: Some("MUX".to_owned()),
+            ..Default::default()
+        };
+        let status = Status::with_details(
+            Code::NotFound,
+            "project was not found",
+            detail.encode_to_vec().into(),
+        );
+
+        let error = RpcError::from_status(&status);
+
+        assert_eq!(error.reason(), Some(ErrorReason::ProjectNotFound));
+        assert_eq!(
+            error
+                .detail()
+                .and_then(|detail| detail.project_id.as_deref()),
+            Some("MUX")
+        );
+        assert!(!error.requires_reconciliation());
+    }
+
+    #[test]
+    fn transport_like_statuses_require_reconciliation_without_server_details() {
+        let error = RpcError::from_status(&Status::unavailable("connection closed"));
+
+        assert!(error.requires_reconciliation());
+    }
+}

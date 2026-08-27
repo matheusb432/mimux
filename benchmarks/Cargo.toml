@@ -18,14 +18,28 @@ name = "terminal_wire"
 harness = false
 
 [dependencies]
+anyhow = { workspace = true }
+axum = { workspace = true }
+bytes = { workspace = true }
 clap = { workspace = true }
+futures-util = "0.3"
+libc = { workspace = true }
+mimux-models = { workspace = true }
+mimux-server = { workspace = true, features = ["benchmark-support"] }
+mimux-wire = { workspace = true, features = ["grpc"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = [
+    "macros",
+    "net",
+    "rt-multi-thread",
+    "time",
+] }
+tokio-tungstenite = "0.29"
 
 [dev-dependencies]
 criterion = { workspace = true }
-mimux-models = { workspace = true }
-mimux-server = { workspace = true, features = ["benchmark-support"] }
 mimux-transport = { workspace = true }
-mimux-wire = { workspace = true }
 
 [lints]
 workspace = true

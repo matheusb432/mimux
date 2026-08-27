@@ -14,9 +14,8 @@ pub use cmd_palette::{
     CmdPaletteBuiltInActionError, CmdPaletteIcon, CmdPaletteIconError, CmdPaletteItemLabel,
     CmdPaletteItemLabelError, CmdPaletteKeypress, CmdPaletteKeypressError, CmdPaletteKeypressKey,
     CmdPaletteKeypressKeyError, CmdPaletteKeypressModifier, CmdPaletteKeypressModifierError,
-    CmdPaletteMenu, CmdPaletteMenuDraftId, CmdPaletteMenuDraftIdError, CmdPaletteMenuGraph,
-    CmdPaletteMenuGraphError, CmdPaletteMenuId, CmdPaletteMenuIdError, CmdPaletteMenuTarget,
-    ProfileCmdPalette,
+    CmdPaletteMenu, CmdPaletteMenuGraph, CmdPaletteMenuGraphError, CmdPaletteMenuId,
+    CmdPaletteMenuIdError, CmdPaletteMenuTarget, ProfileCmdPalette, ProfileCmdPaletteError,
 };
 pub use files::{
     UploadDirectoryPath, UploadDirectoryPathError, UploadFileBytes, UploadFileBytesBuilder,
@@ -28,7 +27,8 @@ pub use profiles::{
     ProjectIconError, ProjectMoveDirection,
 };
 pub use project::{
-    Project, ProjectColor, ProjectColorError, ProjectId, ProjectIdError, ProjectMuxSessionName,
-    ProjectMuxSessionNameError, ProjectName, ProjectNameError, ProjectPath, ProjectPathError,
+    PROJECT_TMUX_SESSIONS_MAX, Project, ProjectColor, ProjectColorError, ProjectId, ProjectIdError,
+    ProjectMuxSessionName, ProjectMuxSessionNameError, ProjectMuxSessions, ProjectMuxSessionsError,
+    ProjectName, ProjectNameError, ProjectPath, ProjectPathError, ProjectStatus,
 };
-pub use terminal::{SessionName, SessionNameError};
+pub use terminal::{SessionName, SessionNameError, terminal_control_byte};

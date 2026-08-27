@@ -1,0 +1,25 @@
+[package]
+name = "mimux-migrator"
+version.workspace = true
+edition.workspace = true
+description = "One-shot SQLite migrator for Mimux."
+license.workspace = true
+repository.workspace = true
+publish = ["crates-io"]
+
+[[bin]]
+name = "mimux-migrator"
+path = "src/main.rs"
+
+[lib]
+name = "mimux_migrator"
+path = "src/lib.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+clap = { workspace = true }
+mimux-infra = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt"] }
+
+[lints]
+workspace = true

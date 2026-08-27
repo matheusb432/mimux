@@ -26,36 +26,89 @@ fn generate_lockfile(root: &std::path::Path) {
     assert!(status.success());
 }
 
-#[test]
-fn check_structure_reports_forbidden_edge_and_exits_3() {
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path();
+struct WorkspacePackageFixture<'fixture> {
+    directory: &'fixture str,
+    name: &'fixture str,
+    manifest_extra: &'fixture str,
+}
+
+fn write_workspace_fixture(root: &std::path::Path, packages: &[WorkspacePackageFixture<'_>]) {
+    let members = packages
+        .iter()
+        .map(|package| format!("\"{}\"", package.directory))
+        .collect::<Vec<_>>()
+        .join(", ");
     std::fs::write(
         root.join("Cargo.toml"),
-        "[workspace]\nresolver = \"3\"\nmembers = [\"crates/backend/worker\", \"crates/frontend/view\"]\n",
+        format!("[workspace]\nresolver = \"3\"\nmembers = [{members}]\n"),
     )
     .unwrap();
-    for (directory, package) in [
-        ("crates/backend/worker", "fixture_backend_worker"),
-        ("crates/frontend/view", "fixture_frontend_view"),
-    ] {
-        let directory = root.join(directory);
+
+    for package in packages {
+        let directory = root.join(package.directory);
         std::fs::create_dir_all(directory.join("src")).unwrap();
         std::fs::write(directory.join("src/lib.rs"), "").unwrap();
-        let dependency = if package == "fixture_backend_worker" {
-            "\n[dev-dependencies]\nview = { path = \"../../frontend/view\", package = \"fixture_frontend_view\" }\n"
-        } else {
-            ""
-        };
         std::fs::write(
             directory.join("Cargo.toml"),
             format!(
-                "[package]\nname = \"{package}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n{dependency}"
+                "[package]\nname = \"{}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n{}",
+                package.name, package.manifest_extra
             ),
         )
         .unwrap();
     }
+
     generate_lockfile(root);
+}
+
+#[test]
+fn check_structure_accepts_allowed_flat_package_graph() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    write_workspace_fixture(
+        root,
+        &[
+            WorkspacePackageFixture {
+                directory: "crates/mimux-models",
+                name: "mimux-models",
+                manifest_extra: "",
+            },
+            WorkspacePackageFixture {
+                directory: "crates/mimux-application",
+                name: "mimux-application",
+                manifest_extra: "\n[dependencies]\nmimux-models = { path = \"../mimux-models\" }\n",
+            },
+        ],
+    );
+
+    Command::cargo_bin("xtask")
+        .unwrap()
+        .arg("check-structure")
+        .env("XTASK_ROOT_OVERRIDE", root)
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("OK: architecture gate passed"));
+}
+
+#[test]
+fn check_structure_reports_forbidden_edge_and_exits_3() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    write_workspace_fixture(
+        root,
+        &[
+            WorkspacePackageFixture {
+                directory: "crates/mimux-server",
+                name: "mimux-server",
+                manifest_extra: "\n[dev-dependencies]\nmimux-browser = { path = \"../mimux-browser\" }\n",
+            },
+            WorkspacePackageFixture {
+                directory: "crates/mimux-browser",
+                name: "mimux-browser",
+                manifest_extra: "",
+            },
+        ],
+    );
 
     Command::cargo_bin("xtask")
         .unwrap()
@@ -63,11 +116,11 @@ fn check_structure_reports_forbidden_edge_and_exits_3() {
         .env("XTASK_ROOT_OVERRIDE", root)
         .assert()
         .code(3)
-        .stderr(predicates::str::contains("crates/backend/worker"))
-        .stderr(predicates::str::contains("crates/frontend/view"))
+        .stderr(predicates::str::contains("crates/mimux-server"))
+        .stderr(predicates::str::contains("crates/mimux-browser"))
         .stderr(predicates::str::contains("development"))
         .stderr(predicates::str::contains(
-            "backend crates may not depend on frontend crates",
+            "server may not depend on frontend crates",
         ));
 }
 
@@ -75,20 +128,14 @@ fn check_structure_reports_forbidden_edge_and_exits_3() {
 fn check_structure_rejects_unclassified_workspace_member() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
-    std::fs::write(
-        root.join("Cargo.toml"),
-        "[workspace]\nresolver = \"3\"\nmembers = [\"misc/tool\"]\n",
-    )
-    .unwrap();
-    let package = root.join("misc/tool");
-    std::fs::create_dir_all(package.join("src")).unwrap();
-    std::fs::write(package.join("src/lib.rs"), "").unwrap();
-    std::fs::write(
-        package.join("Cargo.toml"),
-        "[package]\nname = \"fixture_unclassified\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
-    )
-    .unwrap();
-    generate_lockfile(root);
+    write_workspace_fixture(
+        root,
+        &[WorkspacePackageFixture {
+            directory: "misc/tool",
+            name: "fixture-unclassified",
+            manifest_extra: "",
+        }],
+    );
 
     Command::cargo_bin("xtask")
         .unwrap()
@@ -96,6 +143,7 @@ fn check_structure_rejects_unclassified_workspace_member() {
         .env("XTASK_ROOT_OVERRIDE", root)
         .assert()
         .code(3)
+        .stderr(predicates::str::contains("fixture-unclassified"))
         .stderr(predicates::str::contains("misc/tool"))
         .stderr(predicates::str::contains(
             "workspace packages must have an architecture role",
@@ -103,30 +151,21 @@ fn check_structure_rejects_unclassified_workspace_member() {
 }
 
 #[test]
-fn tls_status_exits_3_when_not_serving() {
-    use std::{fs, os::unix::fs::PermissionsExt as _};
-
+fn ship_missing_commands_reports_bootstrap_recovery() {
     let dir = tempfile::TempDir::new().unwrap();
-
-    let bin_dir = dir.path().join("bin");
-    fs::create_dir_all(&bin_dir).unwrap();
-    let fake_ts = bin_dir.join("tailscale");
-    fs::write(&fake_ts, "#!/bin/sh\necho '{}'\n").unwrap();
-    fs::set_permissions(&fake_ts, fs::Permissions::from_mode(0o755)).unwrap();
-
-    let path_env = format!(
-        "{}:{}",
-        bin_dir.display(),
-        std::env::var("PATH").unwrap_or_default()
-    );
 
     Command::cargo_bin("xtask")
         .unwrap()
-        .args(["tls", "status"])
-        .env("PATH", &path_env)
+        .args(["ship", "--force"])
+        .env("PATH", "")
         .env("XTASK_ROOT_OVERRIDE", dir.path())
         .assert()
-        .code(3);
+        .failure()
+        .stderr(predicates::str::contains(
+            "required commands are missing: cargo, trunk, tmux",
+        ))
+        .stderr(predicates::str::contains("just bootstrap"))
+        .stderr(predicates::str::contains("just ship"));
 }
 
 #[test]
@@ -264,7 +303,18 @@ fn build_release_builds_frontend_before_backend() {
     let bin = dir.path().join("bin");
     let log = dir.path().join("sequence.log");
     fs::create_dir_all(&bin).unwrap();
-    fs::create_dir_all(dir.path().join("crates/frontend/mimux-client/dist")).unwrap();
+    fs::create_dir_all(dir.path().join("crates/mimux-server/browser-dist")).unwrap();
+    let migrations = dir.path().join("crates/mimux-infra/migrations");
+    fs::create_dir_all(&migrations).unwrap();
+    fs::write(migrations.join("0001_initial_schema.sql"), "SELECT 1;\n").unwrap();
+    let sqlx = dir.path().join(".run/tools/sqlx-cli-0.9.0/bin/sqlx");
+    fs::create_dir_all(sqlx.parent().unwrap()).unwrap();
+    fs::write(
+        &sqlx,
+        "#!/bin/sh\n[ \"$1\" = \"--version\" ] && printf 'sqlx-cli-sqlx 0.9.0\\n'\nexit 0\n",
+    )
+    .unwrap();
+    fs::set_permissions(&sqlx, fs::Permissions::from_mode(0o755)).unwrap();
 
     for executable in [&bin.join("cargo"), &bin.join("trunk")] {
         fs::write(
@@ -291,12 +341,12 @@ fn build_release_builds_frontend_before_backend() {
 
     assert_eq!(
         fs::read_to_string(log).unwrap(),
-        "trunk --config crates/frontend/mimux-client/Trunk.toml build --release\n\
-         cargo build --release --manifest-path crates/backend/mimux-server/Cargo.toml\n"
+        "trunk --config crates/mimux-browser/Trunk.toml build --release\n\
+         cargo build --release -p mimux\n"
     );
     assert!(
         dir.path()
-            .join("crates/frontend/mimux-client/dist/.gitkeep")
+            .join("crates/mimux-server/browser-dist/.gitkeep")
             .is_file()
     );
 }

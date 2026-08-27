@@ -3,6 +3,7 @@ use std::hint::black_box;
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use mimux_benchmarks::{Benchmark, BenchmarkCase};
 use mimux_server::stream::benchmark_support::{BridgeCore, BridgeInput};
+use mimux_wire::terminal::TerminalData;
 
 const FRAME_BYTES_4K: usize = 4 * 1024;
 const FRAME_COUNT_32: usize = 32;
@@ -21,13 +22,23 @@ fn payload(byte_count: usize) -> Vec<u8> {
         .collect()
 }
 
+fn terminal_data(bytes: Vec<u8>) -> TerminalData {
+    match TerminalData::try_new(bytes) {
+        Ok(data) => data,
+        Err(error) => {
+            eprintln!("terminal-bridge benchmark setup failed: {error}");
+            std::process::exit(2);
+        }
+    }
+}
+
 fn terminal_bridge(c: &mut Criterion) {
-    let one_frame = payload(FRAME_BYTES_4K);
+    let one_frame = terminal_data(payload(FRAME_BYTES_4K));
     c.bench_function(BenchmarkCase::BridgePtyOutput4k.as_str(), |b| {
         b.iter_batched(
             || (BridgeCore::new(0), one_frame.clone()),
-            |(mut core, bytes)| {
-                core.handle_input(BridgeInput::FromPty(0, bytes));
+            |(mut core, data)| {
+                core.handle_input(BridgeInput::FromPty(0, data));
                 black_box(core.poll_output())
             },
             BatchSize::SmallInput,
@@ -41,8 +52,8 @@ fn terminal_bridge(c: &mut Criterion) {
         b.iter_batched(
             || (BridgeCore::new(0), batch.clone()),
             |(mut core, frames)| {
-                for bytes in frames {
-                    core.handle_input(BridgeInput::FromPty(0, bytes));
+                for data in frames {
+                    core.handle_input(BridgeInput::FromPty(0, data));
                     black_box(core.poll_output());
                 }
             },

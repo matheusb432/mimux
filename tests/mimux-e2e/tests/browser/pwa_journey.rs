@@ -9,10 +9,12 @@ use std::{
 };
 
 use anyhow::Result;
+use mimux_client::{MimuxClient, request};
 use mimux_e2e::{
     app::{self, ProfileFileFilterSeed, ProfileSeed, ServerOptions},
     handles, poll,
 };
+use mimux_wire::v1::CreateProfileRequest;
 use playwright_rs::expect;
 
 use crate::support::{Spec, get_button};
@@ -58,26 +60,23 @@ async fn installed_client_reads_fresh_server_profiles() -> Result<()> {
         page.goto(&server.origin(), None).await?;
 
         get_button(page, "Settings").click(None).await?;
-        page.locator("button:has-text(\"Profiles\")")
+        page.locator(handles::PROFILES_SETTINGS_ROW)
             .click(None)
             .await?;
-        expect(page.locator(handles::profile_trigger("work")))
+        expect(page.get_by_test_id(&handles::profile_row("work")))
             .to_be_visible()
             .await?;
 
-        let response = reqwest::Client::new()
-            .post(server.url("/profiles"))
-            .json(&serde_json::json!({ "profile_name": "personal" }))
-            .send()
+        MimuxClient::connect(server.origin())
+            .await?
+            .profiles()
+            .create_profile(request(CreateProfileRequest {
+                profile_name: "personal".to_owned(),
+            }))
             .await?;
-        anyhow::ensure!(
-            response.status().is_success(),
-            "the second client could not create a profile: {}",
-            response.status()
-        );
 
         page.goto(&server.url("/settings/profiles"), None).await?;
-        expect(page.locator(handles::profile_trigger("personal")))
+        expect(page.get_by_test_id(&handles::profile_row("personal")))
             .to_be_visible()
             .await?;
         Ok(())

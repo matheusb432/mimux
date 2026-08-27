@@ -1,6 +1,5 @@
 set shell := ["bash", "-eu", "-o", "pipefail", "-c"]
 set windows-shell := ["bash", "-eu", "-o", "pipefail", "-c"]
-set dotenv-load
 
 mod backend 'just/backend.justfile'
 mod frontend 'just/frontend.justfile'
@@ -16,29 +15,36 @@ build *args:
 # Build only the Leptos client.
 build-client *args: (frontend::build args)
 
+# Build the embedded client and install all Mimux executables into Cargo's binary directory.
+install *args:
+    @just frontend build --release
+    @cargo install --path crates/mimux --locked --force {{ args }}
+
 # Serve the development-only component preview gallery.
+# Holt locates its preview stylesheet output through an OUT_DIR ancestor named `target`.
 preview-components *args:
-    @NO_COLOR=true trunk --config crates/frontend/mimux-client/dev/Trunk.toml serve {{ args }}
+    @CARGO_BUILD_BUILD_DIR='{{ justfile_directory() }}/target/build' NO_COLOR=true trunk --config crates/mimux-browser/dev/Trunk.toml serve {{ args }}
 
 # Apply all repository formatters.
 fmt *args:
     cargo fmt --all
-    leptosfmt --quiet crates/frontend/mimux-client/src crates/frontend/mimux-client/dev
+    leptosfmt --quiet crates/mimux-browser/src crates/mimux-browser/dev
 
 # Check formatting without modifying files.
 fmt-check *args:
     cargo fmt --all --check
-    leptosfmt --quiet --check crates/frontend/mimux-client/src crates/frontend/mimux-client/dev
+    leptosfmt --quiet --check crates/mimux-browser/src crates/mimux-browser/dev
 
 # Run Clippy across the workspace with warnings denied.
 lint *args:
+    buf lint
     PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD=1 cargo clippy --workspace --all-targets -- -D warnings
 
 # Run the complete read-only static gate.
 check *args: fmt-check lint
     cargo run --quiet -p xtask -- check-structure
     cargo run --quiet -p xtask -- check-shared-libraries
-    cargo run --quiet -p xtask -- prepare --check
+    cargo run --quiet -p xtask -- schema --check
     ast-grep scan
     ast-grep test --test-dir rule-tests --skip-snapshot-tests
 
@@ -55,11 +61,12 @@ doctor:
 bootstrap *args:
     mise bootstrap --yes {{ args }}
 
-# Fetch the Rust dependencies for this checkout.
+# Fetch dependencies and initialize the disposable development database.
 setup *args:
     cargo fetch {{ args }}
+    cargo run --quiet -p xtask -- database-setup
 
-# Run the release gate, rebuild, and verify the tailnet URL.
+# Run the release gate, rebuild, and deploy the loopback server.
 [unix]
 ship *args:
     @cargo run --quiet -p xtask -- ship {{ args }}
@@ -85,6 +92,10 @@ test *args:
 # Run named Criterion terminal benchmarks; --fast selects the bounded preset.
 bench *args:
     @cargo run --quiet -p xtask -- bench {{ args }}
+
+# Compare raw and Protobuf terminal WebSockets with fixed release workloads and reports.
+bench-transport *args:
+    @cargo run --quiet --release -p mimux-benchmarks --bin terminal_transport_report -- {{ args }}
 
 # Measure the vendored xterm renderer in a pinned Playwright browser.
 bench-browser *args:

@@ -4,10 +4,8 @@ use anyhow::{Context, Result};
 use clap::Parser;
 
 mod cli;
-mod env;
 mod process;
 mod sqlx_cli;
-mod tailscale;
 mod task;
 mod verbs;
 
@@ -24,9 +22,9 @@ fn run(cli: cli::Cli) -> Result<()> {
         cli::Command::Build(args) => verbs::build::exec(&root, args.release),
         cli::Command::CheckStructure => verbs::check_structure::exec(&root),
         cli::Command::CheckSharedLibraries => verbs::shared_libraries::exec(&root),
-        cli::Command::Prepare { check } => verbs::prepare::exec(&root, check),
+        cli::Command::Schema { check } => verbs::schema::exec(&root, check),
+        cli::Command::DatabaseSetup => verbs::database::setup_development(&root),
         cli::Command::TestBrowser(args) => verbs::browser::exec(&root, &args),
-        cli::Command::Tls(args) => verbs::tls::dispatch(&args, &root),
         cli::Command::Test(args) => verbs::test::exec(&root, &args),
         cli::Command::Bench(args) => verbs::bench::run(&args, &root),
         cli::Command::BenchBrowser(args) => verbs::bench_browser::run(&args, &root),

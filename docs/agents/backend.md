@@ -4,11 +4,19 @@ Read [Project architecture](architecture.md) before changing backend ownership o
 
 ## Server boundary
 
-The server is the process shell. Keep HTTP and WebSocket translation, status and protocol mapping, CLI parsing, dependency composition, and process lifetime there. Put feature decisions in application operations and concrete external I/O in infrastructure adapters.
+The server is the process shell. Keep gRPC and WebSocket translation, status and protocol mapping, `mimux-server` argument parsing, dependency composition, and process lifetime there. Put feature decisions in application operations and concrete external I/O in infrastructure adapters.
 
 Endpoint adapters may validate transport shape and translate application values to wire responses. They call exactly one application operation. Endpoint-local filtering, ordering, access policy, or feature validation belongs in the owning application slice.
 
 Keep application operations local to their feature. Add a shared helper or port only when a second production caller, a genuine external boundary, or substantial named complexity earns it.
+
+## Database lifecycle
+
+The migration catalog lives in `crates/mimux-infra/migrations` and uses gapless four-digit versions such as `0001_initial_schema.sql`. Refresh `crates/mimux-infra/schema.sql` with `just backend schema`; `just check` rejects snapshot or migration-version drift.
+
+SQLx checks queries online against the ignored `.run/dev-state/data/mimux/mimux.db`. `just setup`, `just backend migrate-dev`, and the build automation initialize that disposable database without a query cache.
+
+Only `mimux-migrator` creates or changes application schema. The long-running server opens an existing database and verifies that its migration ledger exactly matches the embedded catalog. Release deployment therefore stops the server, runs the migrator, and starts the server in that order.
 
 ## Stream and process lifecycles
 

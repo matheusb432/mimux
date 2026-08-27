@@ -1,6 +1,6 @@
 use clap::{Parser, Subcommand};
 
-use crate::verbs::{bench::BenchArguments, bench_browser::BenchBrowserArguments, tls::TlsArgs};
+use crate::verbs::{bench::BenchArguments, bench_browser::BenchBrowserArguments};
 
 /// Repository automation.
 #[derive(Parser)]
@@ -14,28 +14,28 @@ pub struct Cli {
 pub enum Command {
     /// Build the frontend before the backend server that embeds it.
     Build(BuildArgs),
-    /// Enforce workspace crate placement and dependency direction.
+    /// Enforce workspace crate roles and dependency direction.
     CheckStructure,
-    /// Check the dynamic top-level shared library package set natively and for wasm.
+    /// Check the shared library package set natively and for wasm.
     #[command(hide = true)]
     CheckSharedLibraries,
-    /// Refresh or check the committed `SQLx` query cache.
-    Prepare {
-        /// Verify cache drift without rewriting committed metadata.
+    /// Refresh or check the committed SQLite schema snapshot.
+    Schema {
+        /// Verify schema drift without rewriting the snapshot.
         #[arg(long)]
         check: bool,
     },
+    /// Create and migrate the disposable database used by online SQL compilation.
+    DatabaseSetup,
     /// Run browser smoke tests on chromium and webkit.
     TestBrowser(TestBrowserArgs),
-    /// Manage tailnet HTTPS with Tailscale Serve.
-    Tls(TlsArgs),
     /// Run non-E2E workspace tests by default, browser tests, or both.
     Test(TestArgs),
     /// Run named Rust Criterion terminal benchmarks.
     Bench(BenchArguments),
     /// Measure the vendored xterm renderer in a Playwright browser.
     BenchBrowser(BenchBrowserArguments),
-    /// Run the release gate, rebuild, and verify the tailnet URL.
+    /// Run the release gate, rebuild, and deploy the loopback server.
     Ship(ShipArgs),
     /// Run the hot-reloading hermetic development server.
     Up(UpArgs),

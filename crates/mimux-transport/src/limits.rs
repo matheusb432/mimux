@@ -1,0 +1,43 @@
+//! Client reconnect limits.
+
+pub const BACKOFF_BASE_MS: u64 = 500;
+pub const BACKOFF_MAX_MS: u64 = 8_000;
+pub const CONNECTION_READY_TIMEOUT_MS: u64 = 10_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReconnectAttempt {
+    First,
+    Second,
+    Third,
+    Fourth,
+    Fifth,
+}
+
+impl ReconnectAttempt {
+    #[must_use]
+    pub const fn number(self) -> u32 {
+        match self {
+            Self::First => 1,
+            Self::Second => 2,
+            Self::Third => 3,
+            Self::Fourth => 4,
+            Self::Fifth => 5,
+        }
+    }
+
+    pub(crate) const fn backoff_index(self) -> u32 {
+        self.number() - 1
+    }
+
+    pub(crate) const fn next(self) -> Option<Self> {
+        match self {
+            Self::First => Some(Self::Second),
+            Self::Second => Some(Self::Third),
+            Self::Third => Some(Self::Fourth),
+            Self::Fourth => Some(Self::Fifth),
+            Self::Fifth => None,
+        }
+    }
+}
+
+pub const RECONNECT_ATTEMPTS_MAX: u32 = ReconnectAttempt::Fifth.number();

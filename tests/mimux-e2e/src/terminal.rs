@@ -20,6 +20,8 @@ const SNAPSHOT_SCRIPT: &str = r"(host) => {
     return {
         columns: terminal.cols,
         rows: terminal.rows,
+        viewport_y: buffer.viewportY,
+        smooth_scroll_duration_milliseconds: terminal.options.smoothScrollDuration,
         cursor_line: cursorLine?.translateToString(true).replaceAll('\u00a0', ' ') ?? '',
         lines,
     };
@@ -30,6 +32,8 @@ const SNAPSHOT_SCRIPT: &str = r"(host) => {
 pub struct Snapshot {
     pub columns: u32,
     pub rows: u32,
+    pub viewport_y: u32,
+    pub smooth_scroll_duration_milliseconds: u16,
     pub cursor_line: String,
     pub lines: Vec<String>,
 }

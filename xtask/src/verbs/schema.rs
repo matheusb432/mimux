@@ -1,0 +1,91 @@
+use std::{ffi::OsString, path::Path};
+
+use anyhow::{Context as _, Result, bail};
+
+use super::database;
+use crate::process;
+
+const SCHEMA_QUERY: &str = "
+SELECT trim(sql) || ';'
+FROM sqlite_schema
+WHERE sql IS NOT NULL
+  AND name <> '_sqlx_migrations'
+  AND name NOT LIKE 'sqlite_%'
+ORDER BY
+    CASE type
+        WHEN 'table' THEN 0
+        WHEN 'index' THEN 1
+        WHEN 'trigger' THEN 2
+        WHEN 'view' THEN 3
+        ELSE 4
+    END,
+    name
+";
+
+pub fn exec(root: &Path, check: bool) -> Result<()> {
+    let generated = generate(root)?;
+    let snapshot_path = root.join("crates/mimux-infra/schema.sql");
+    if check {
+        let current = std::fs::read_to_string(&snapshot_path)
+            .with_context(|| format!("reading schema snapshot {}", snapshot_path.display()))?;
+        if current != generated {
+            bail!(
+                "schema snapshot is stale: {}\nrun `just backend schema`",
+                snapshot_path.display()
+            );
+        }
+        println!("OK: schema snapshot matches the migration catalog");
+        return Ok(());
+    }
+
+    std::fs::write(&snapshot_path, generated)
+        .with_context(|| format!("writing schema snapshot {}", snapshot_path.display()))?;
+    println!("Updated schema snapshot: {}", snapshot_path.display());
+    Ok(())
+}
+
+fn generate(root: &Path) -> Result<String> {
+    let database_directory = tempfile::tempdir()?;
+    let database_path = database_directory
+        .path()
+        .canonicalize()
+        .context("resolving schema database directory")?
+        .join("schema.db");
+    database::setup(root, &database_path)?;
+
+    let output = process::output_path(
+        "SQLite schema extraction",
+        Path::new("sqlite3"),
+        &schema_arguments(&database_path),
+    )?;
+    if !output.status.success() {
+        let diagnostic = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        bail!("SQLite schema extraction failed: {diagnostic}");
+    }
+    let snapshot = String::from_utf8(output.stdout).context("schema snapshot is not UTF-8")?;
+    Ok(format!("{}\n", snapshot.trim_end()))
+}
+
+fn schema_arguments(database_path: &Path) -> Vec<OsString> {
+    vec![
+        OsString::from("-batch"),
+        OsString::from("-noheader"),
+        OsString::from("-readonly"),
+        OsString::from("-newline"),
+        OsString::from("\n\n"),
+        database_path.as_os_str().to_owned(),
+        OsString::from(SCHEMA_QUERY),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extraction_excludes_the_migration_ledger_and_orders_schema_objects() {
+        assert!(SCHEMA_QUERY.contains("name <> '_sqlx_migrations'"));
+        assert!(SCHEMA_QUERY.contains("CASE type"));
+        assert!(SCHEMA_QUERY.contains("name NOT LIKE 'sqlite_%'"));
+    }
+}

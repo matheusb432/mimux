@@ -1,0 +1,30 @@
+[build]
+target = "index.html"
+dist = "../mimux-server/browser-dist"
+
+# Build the gitignored Tailwind bundle from the stylesheet and literal Rust utilities.
+# The xtask resolves repository-relative paths, so Trunk's working directory is irrelevant.
+[[hooks]]
+stage = "pre_build"
+command = "cargo"
+command_arguments = ["run", "-q", "-p", "xtask", "--", "tailwind"]
+
+# The Trunk dev server proxies same-origin client requests to local `mimux-server`.
+[[proxy]]
+backend = "ws://127.0.0.1:7683/ws"
+ws = true
+
+[[proxy]]
+backend = "http://127.0.0.1:7683/mimux.v1.FileService"
+
+[[proxy]]
+backend = "http://127.0.0.1:7683/mimux.v1.CommandPaletteService"
+
+[[proxy]]
+backend = "http://127.0.0.1:7683/mimux.v1.ProfileService"
+
+[[proxy]]
+backend = "http://127.0.0.1:7683/mimux.v1.ProjectService"
+
+[[proxy]]
+backend = "http://127.0.0.1:7683/mimux.v1.TerminalSessionService"

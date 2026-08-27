@@ -14,10 +14,15 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
+use mimux_client::{MimuxClient, request};
+use mimux_wire::v1::{
+    AddProfileProjectsRequest, CreateProfileRequest, CreateProjectRequest, ProfileFileFilter,
+    SetActiveProfileRequest, SetProfileFileFilterRequest,
+};
 
 use crate::{
     dist_dir,
-    fixtures::{self, LoomFixture, MultiplexerFixture, ProjectRow},
+    fixtures::{self, MultiplexerFixture},
     repo_root,
 };
 
@@ -33,25 +38,25 @@ pub struct ServerOptions {
     pub cwd: Option<PathBuf>,
     /// Overrides `$HOME`, the Files tab's default listing root.
     pub home: Option<PathBuf>,
-    /// Project catalog fixture. [`start`] installs an empty catalog when absent.
-    pub loom: Option<LoomFixture>,
+    /// Projects inserted through gRPC into this server's isolated store.
+    pub projects: Vec<TrackedProjectSeed>,
     /// Passes `--mux <kind>` and puts the fixture's executable first on `PATH`.
     pub multiplexer: Option<MultiplexerFixture>,
-    /// Seeds a profile over HTTP once the server is listening.
+    /// Seeds a profile over gRPC once the server is listening.
     pub profile: Option<ProfileSeed>,
 }
 
 impl ServerOptions {
-    /// Configures one coherent Loom project catalog and multiplexer session set.
+    /// Configures one coherent project catalog and multiplexer session set.
     ///
     /// # Errors
     ///
-    /// Returns an error when either executable fixture cannot be created.
+    /// Returns an error when the project layout is invalid or the multiplexer fixture fails.
     pub fn tracked_projects(projects: Vec<TrackedProjectSeed>) -> Result<Self> {
-        let (home, loom, multiplexer, _) = tracked_project_fixtures(projects)?;
+        let (home, multiplexer) = tracked_project_fixtures(&projects)?;
         Ok(Self {
             home: Some(home),
-            loom: Some(loom),
+            projects,
             multiplexer: Some(multiplexer),
             ..Self::default()
         })
@@ -61,24 +66,23 @@ impl ServerOptions {
     ///
     /// # Errors
     ///
-    /// Returns an error when either executable fixture cannot be created.
+    /// Returns an error when the project layout is invalid or the multiplexer fixture fails.
     pub fn tracked_profile(
         profile_name: impl Into<String>,
         projects: Vec<TrackedProjectSeed>,
         file_filter: ProfileFileFilterSeed,
     ) -> Result<Self> {
-        let (home, loom, multiplexer, project_ids) = tracked_project_fixtures(projects)?;
-        Ok(Self {
-            home: Some(home),
-            loom: Some(loom),
-            multiplexer: Some(multiplexer),
-            profile: Some(ProfileSeed {
-                profile_name: profile_name.into(),
-                project_ids,
-                file_filter,
-            }),
-            ..Self::default()
-        })
+        let project_ids = projects
+            .iter()
+            .map(|project| project.project_id.clone())
+            .collect();
+        let mut options = Self::tracked_projects(projects)?;
+        options.profile = Some(ProfileSeed {
+            profile_name: profile_name.into(),
+            project_ids,
+            file_filter,
+        });
+        Ok(options)
     }
 }
 
@@ -86,8 +90,9 @@ impl ServerOptions {
 pub struct TrackedProjectSeed {
     path: PathBuf,
     project_id: String,
-    title: String,
+    display_name: String,
     mux_session_name: String,
+    session_present_initially: bool,
 }
 
 impl TrackedProjectSeed {
@@ -95,21 +100,45 @@ impl TrackedProjectSeed {
     pub fn new(
         path: impl Into<PathBuf>,
         project_id: impl Into<String>,
-        title: impl Into<String>,
+        display_name: impl Into<String>,
         mux_session_name: impl Into<String>,
     ) -> Self {
         Self {
             path: path.into(),
             project_id: project_id.into(),
-            title: title.into(),
+            display_name: display_name.into(),
             mux_session_name: mux_session_name.into(),
+            session_present_initially: true,
         }
+    }
+
+    /// Starts the multiplexer fixture without this project's session.
+    #[must_use]
+    pub fn without_initial_session(mut self) -> Self {
+        self.session_present_initially = false;
+        self
+    }
+
+    fn create_request(&self) -> Result<CreateProjectRequest> {
+        Ok(CreateProjectRequest {
+            project_id: self.project_id.clone(),
+            display_name: self.display_name.clone(),
+            directory: self.directory_as_str()?.to_owned(),
+            mux_session_name: self.mux_session_name.clone(),
+            color: None,
+        })
+    }
+
+    fn directory_as_str(&self) -> Result<&str> {
+        self.path
+            .to_str()
+            .with_context(|| format!("tracked project path is not UTF-8: {}", self.path.display()))
     }
 }
 
 fn tracked_project_fixtures(
-    projects: Vec<TrackedProjectSeed>,
-) -> Result<(PathBuf, LoomFixture, MultiplexerFixture, Vec<String>)> {
+    projects: &[TrackedProjectSeed],
+) -> Result<(PathBuf, MultiplexerFixture)> {
     let home = projects
         .first()
         .and_then(|project| project.path.parent())
@@ -117,37 +146,28 @@ fn tracked_project_fixtures(
         .to_path_buf();
     let session_names = projects
         .iter()
+        .filter(|project| project.session_present_initially)
         .map(|project| project.mux_session_name.as_str())
         .collect::<Vec<_>>();
+    for project in projects {
+        let relative = project.path.strip_prefix(&home).with_context(|| {
+            format!(
+                "tracked project {} is outside fixture home {}",
+                project.path.display(),
+                home.display(),
+            )
+        })?;
+        if relative.as_os_str().is_empty() {
+            bail!(
+                "tracked project {} must be below fixture home {}",
+                project.path.display(),
+                home.display(),
+            );
+        }
+        project.directory_as_str()?;
+    }
     let multiplexer = fixtures::tmux(&session_names)?;
-    let project_ids = projects
-        .iter()
-        .map(|project| project.project_id.clone())
-        .collect();
-    let rows = projects
-        .into_iter()
-        .map(|project| -> Result<ProjectRow> {
-            let relative = project.path.strip_prefix(&home).with_context(|| {
-                format!(
-                    "tracked project {} is outside fixture home {}",
-                    project.path.display(),
-                    home.display(),
-                )
-            })?;
-            let relative = relative
-                .to_str()
-                .filter(|relative| !relative.is_empty())
-                .context("tracked project fixture path is not a non-empty UTF-8 path")?;
-            Ok(ProjectRow {
-                source: format!("~/{relative}"),
-                id: project.project_id,
-                title: project.title,
-                mux_session_name: project.mux_session_name,
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let loom = fixtures::loom(&rows)?;
-    Ok((home, loom, multiplexer, project_ids))
+    Ok((home, multiplexer))
 }
 
 /// A profile created and activated before the spec navigates.
@@ -171,10 +191,10 @@ pub enum ProfileFileFilterSeed {
 }
 
 impl ProfileFileFilterSeed {
-    fn as_str(self) -> &'static str {
+    const fn as_wire(self) -> ProfileFileFilter {
         match self {
-            Self::ProfileProjects => "profile_projects",
-            Self::AllFiles => "all_files",
+            Self::ProfileProjects => ProfileFileFilter::ProfileProjects,
+            Self::AllFiles => ProfileFileFilter::AllFiles,
         }
     }
 }
@@ -185,9 +205,8 @@ pub struct ServerProcess {
     port: u16,
     /// Held so the temporary data home outlives the server.
     _data_home: tempfile::TempDir,
-    /// Held so the scripted executables outlive the server that resolves them;
-    /// the server looks them up lazily, long after startup returns.
-    _fixtures: (Option<MultiplexerFixture>, Option<LoomFixture>),
+    /// Held so the executable fixture outlives the server's lazy operations.
+    _multiplexer: Option<MultiplexerFixture>,
 }
 
 impl ServerProcess {
@@ -238,7 +257,7 @@ pub fn built_app_missing_reason() -> Option<String> {
     }
     if !dist_dir().join("index.html").exists() {
         return Some(
-            "crates/frontend/mimux-client/dist not built (run `just build --release`)".into(),
+            "crates/mimux-server/browser-dist not built (run `just build --release`)".into(),
         );
     }
     None
@@ -267,14 +286,15 @@ fn free_port() -> Result<u16> {
 /// # Errors
 ///
 /// Returns an error when the binary is missing, the process exits before
-/// listening, or the profile seed fails.
-pub async fn start(mut options: ServerOptions) -> Result<ServerProcess> {
+/// listening, or the project and profile seeds fail.
+pub async fn start(options: ServerOptions) -> Result<ServerProcess> {
     let exe = server_exe().context("mimux-server release exe not built")?;
     let data_home = tempfile::tempdir().context("creating a temporary XDG_DATA_HOME")?;
+    let database_path = mimux_infra::db::database_path_in(data_home.path());
+    let migration_pool = mimux_infra::db::build_migration_pool(&database_path).await?;
+    mimux_infra::db::migrate_database(&database_path, &migration_pool).await?;
+    migration_pool.close().await;
     let port = free_port()?;
-    if options.loom.is_none() {
-        options.loom = Some(fixtures::loom(&[]).context("creating an empty Loom fixture")?);
-    }
 
     let mut command = Command::new(exe);
     command
@@ -289,9 +309,6 @@ pub async fn start(mut options: ServerOptions) -> Result<ServerProcess> {
     if let Some(home) = &options.home {
         command.env("HOME", home);
     }
-    if let Some(loom) = &options.loom {
-        command.args(["--loom", &loom.executable.to_string_lossy()]);
-    }
     if let Some(multiplexer) = &options.multiplexer {
         command.args(["--mux", multiplexer.kind]);
         command.env("PATH", multiplexer.path_with_fixture_first()?);
@@ -302,13 +319,11 @@ pub async fn start(mut options: ServerOptions) -> Result<ServerProcess> {
         child: Some(child),
         port,
         _data_home: data_home,
-        _fixtures: (options.multiplexer, options.loom),
+        _multiplexer: options.multiplexer,
     };
     wait_until_listening(&mut server).await?;
 
-    if let Some(seed) = options.profile.as_ref() {
-        seed_profile(&server, seed).await?;
-    }
+    seed_server(&server, &options.projects, options.profile.as_ref()).await?;
     Ok(server)
 }
 
@@ -333,64 +348,63 @@ async fn wait_until_listening(server: &mut ServerProcess) -> Result<()> {
     }
 }
 
-async fn seed_profile(server: &ServerProcess, seed: &ProfileSeed) -> Result<()> {
-    let client = reqwest::Client::new();
-    post_json(
-        &client,
-        &server.url("/profiles"),
-        &serde_json::json!({ "profile_name": seed.profile_name }),
-    )
-    .await?;
-    post_json(
-        &client,
-        &server.url("/profiles/active"),
-        &serde_json::json!({ "profile_name": seed.profile_name }),
-    )
-    .await?;
-    let profile_name_encoded = seed.profile_name.replace('/', "%2F");
-    post_json(
-        &client,
-        &server.url(&format!("/profiles/{profile_name_encoded}/projects")),
-        &serde_json::json!({ "project_ids": seed.project_ids }),
-    )
-    .await?;
-    patch_json(
-        &client,
-        &server.url(&format!("/profiles/{profile_name_encoded}/file-filter")),
-        &serde_json::json!({ "file_filter": seed.file_filter.as_str() }),
-    )
-    .await?;
+async fn seed_server(
+    server: &ServerProcess,
+    projects: &[TrackedProjectSeed],
+    profile: Option<&ProfileSeed>,
+) -> Result<()> {
+    if projects.is_empty() && profile.is_none() {
+        return Ok(());
+    }
+
+    let client = MimuxClient::connect(server.origin())
+        .await
+        .context("connecting the fixture seed gRPC client")?;
+    for project in projects {
+        client
+            .projects()
+            .create_project(request(project.create_request()?))
+            .await
+            .with_context(|| format!("creating seeded project {}", project.project_id))?;
+    }
+    if let Some(profile) = profile {
+        seed_profile(&client, profile).await?;
+    }
     Ok(())
 }
 
-async fn post_json(client: &reqwest::Client, url: &str, body: &serde_json::Value) -> Result<()> {
-    let response = client
-        .post(url)
-        .json(body)
-        .send()
+async fn seed_profile(client: &MimuxClient, seed: &ProfileSeed) -> Result<()> {
+    client
+        .profiles()
+        .create_profile(request(CreateProfileRequest {
+            profile_name: seed.profile_name.clone(),
+        }))
         .await
-        .with_context(|| format!("POST {url}"))?;
-    let status = response.status();
-    if status.is_success() {
-        return Ok(());
-    }
-    let detail = response.text().await.unwrap_or_default();
-    bail!("POST {url} failed with {status}: {detail}")
-}
-
-async fn patch_json(client: &reqwest::Client, url: &str, body: &serde_json::Value) -> Result<()> {
-    let response = client
-        .patch(url)
-        .json(body)
-        .send()
+        .context("creating the seeded profile")?;
+    client
+        .profiles()
+        .set_active_profile(request(SetActiveProfileRequest {
+            profile_name: seed.profile_name.clone(),
+        }))
         .await
-        .with_context(|| format!("PATCH {url}"))?;
-    let status = response.status();
-    if status.is_success() {
-        return Ok(());
-    }
-    let detail = response.text().await.unwrap_or_default();
-    bail!("PATCH {url} failed with {status}: {detail}")
+        .context("activating the seeded profile")?;
+    client
+        .profiles()
+        .add_profile_projects(request(AddProfileProjectsRequest {
+            profile_name: seed.profile_name.clone(),
+            project_ids: seed.project_ids.clone(),
+        }))
+        .await
+        .context("adding projects to the seeded profile")?;
+    client
+        .profiles()
+        .set_profile_file_filter(request(SetProfileFileFilterRequest {
+            profile_name: seed.profile_name.clone(),
+            file_filter: seed.file_filter.as_wire().into(),
+        }))
+        .await
+        .context("setting the seeded profile file filter")?;
+    Ok(())
 }
 
 /// Sends `SIGTERM` so the server runs its shutdown path; `Child::kill` would

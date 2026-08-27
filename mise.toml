@@ -1,4 +1,4 @@
-min_version = "2026.7.18"
+min_version = "2026.8.8"
 
 [settings]
 auto_install = false
@@ -15,7 +15,9 @@ rust = { version = "stable", profile = "minimal", components = [
 ] }
 just = "1.56.0"
 ast-grep = "0.44.1"
+buf = "1.72.0"
 deno = "2.9.2"
+protoc = "35.1"
 "cargo-binstall" = "1.21.1"
 "cargo:trunk" = { version = "0.21.14", depends = ["rust", "cargo-binstall"] }
 "cargo:leptosfmt" = { version = "0.1.33", depends = ["rust", "cargo-binstall"] }
@@ -29,14 +31,9 @@ run = "just setup"
 "apt:ca-certificates" = "latest"
 "apt:curl" = "latest"
 "apt:git" = "latest"
-# WebKit runtime set for Playwright 1.61.1's Ubuntu 24.04 target.
-"apt:fonts-freefont-ttf" = "latest"
-"apt:fonts-ipafont-gothic" = "latest"
+# Runtime libraries and Mimux font fallbacks for headless Playwright 1.61.1 WebKit on Ubuntu 24.04.
 "apt:fonts-liberation" = "latest"
 "apt:fonts-noto-color-emoji" = "latest"
-"apt:fonts-tlwg-loma-otf" = "latest"
-"apt:fonts-unifont" = "latest"
-"apt:fonts-wqy-zenhei" = "latest"
 "apt:gstreamer1.0-libav" = "latest"
 "apt:gstreamer1.0-plugins-bad" = "latest"
 "apt:gstreamer1.0-plugins-base" = "latest"
@@ -89,6 +86,4 @@ run = "just setup"
 "apt:libxml2" = "latest"
 "apt:libxslt1.1" = "latest"
 "apt:pkg-config" = "latest"
-"apt:xfonts-cyrillic" = "latest"
-"apt:xfonts-scalable" = "latest"
-"apt:xvfb" = "latest"
+"apt:sqlite3" = "latest"

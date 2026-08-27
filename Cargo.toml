@@ -2,26 +2,33 @@
 resolver = "3"
 members = [
     "benchmarks",
+    "crates/mimux",
     "crates/mimux-wire",
     "crates/mimux-models",
-    "crates/backend/mimux-application",
-    "crates/backend/mimux-infra",
-    "crates/backend/mimux-server",
-    "crates/frontend/mimux-i18n",
-    "crates/frontend/mimux-ui-contracts",
-    "crates/frontend/mimux-client",
-    "crates/frontend/mimux-transport",
+    "crates/mimux-application",
+    "crates/mimux-infra",
+    "crates/mimux-migrator",
+    "crates/mimux-cli",
+    "crates/mimux-server",
+    "crates/mimux-i18n",
+    "crates/mimux-ui-contracts",
+    "crates/mimux-browser",
+    "crates/mimux-transport",
+    "crates/mimux-client",
     "tests/mimux-e2e",
     "xtask",
 ]
 default-members = [
+    "crates/mimux",
     "crates/mimux-wire",
     "crates/mimux-models",
-    "crates/backend/mimux-application",
-    "crates/backend/mimux-infra",
-    "crates/backend/mimux-server",
-    "crates/frontend/mimux-ui-contracts",
-    "crates/frontend/mimux-transport",
+    "crates/mimux-application",
+    "crates/mimux-infra",
+    "crates/mimux-cli",
+    "crates/mimux-server",
+    "crates/mimux-client",
+    "crates/mimux-ui-contracts",
+    "crates/mimux-transport",
     "xtask",
 ]
 
@@ -30,15 +37,16 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT"
 publish = false
+repository = "https://github.com/mimux/mimux"
 
 [workspace.dependencies]
 anyhow = "1"
-loom-client = { git = "ssh://git@github.com/OWNER/dotfiles.git", rev = "915e6ef661c0b5f2102ae3ba3099813225da55f9", features = ["cli"] }
 axum = "0.8"
+bytes = "1.12.0"
 cargo_metadata = "0.23"
 clap = { version = "4", features = ["derive"] }
 criterion = "0.8.2"
-cqrsy = { git = "ssh://git@github.com/OWNER/cqrsy.git", tag = "v0.10.1" }
+cqrsy = "0.11.0"
 libc = "0.2"
 leptos = { version = "0.8", features = ["csr"] }
 leptos-fetch = "=0.4.10"
@@ -51,6 +59,8 @@ leptos_i18n = { version = "=0.6.2", default-features = false, features = [
 ] }
 nutype = "0.7"
 playwright-rs = "=0.15.1"
+prost = "0.14.4"
+prost-types = "0.14.4"
 reqwest = { version = "0.13", default-features = false, features = [
     "json",
 ] }
@@ -68,22 +78,32 @@ sqlx = { version = "0.9.0", default-features = false, features = [
 tempfile = "3"
 thiserror = "2.0.19"
 tokio = "1"
-utoipa = "5"
-utoipa-axum = "0.2.0"
+tonic = { version = "0.14.6", default-features = false, features = ["codegen"] }
+tonic-health = "0.14.6"
+tonic-prost = "0.14.6"
+tonic-prost-build = "0.14.6"
+tonic-reflection = "0.14.6"
+tonic-web = "0.14.6"
+tonic-web-wasm-client = "0.9.1"
+tower = { version = "0.5.3", features = ["limit", "load-shed"] }
 wait-timeout = "0.2.1"
 web-sys = "0.3"
-mimux-wire = { path = "crates/mimux-wire" }
-mimux-models = { path = "crates/mimux-models" }
-mimux-i18n = { path = "crates/frontend/mimux-i18n" }
-mimux-application = { path = "crates/backend/mimux-application" }
-mimux-infra = { path = "crates/backend/mimux-infra" }
-mimux-server = { path = "crates/backend/mimux-server" }
-mimux-transport = { path = "crates/frontend/mimux-transport" }
-mimux-ui-contracts = { path = "crates/frontend/mimux-ui-contracts" }
-mimux-benchmarks = { path = "benchmarks" }
+mimux-wire = { version = "=0.1.0", path = "crates/mimux-wire" }
+mimux-models = { version = "=0.1.0", path = "crates/mimux-models" }
+mimux-i18n = { version = "=0.1.0", path = "crates/mimux-i18n" }
+mimux-application = { version = "=0.1.0", path = "crates/mimux-application" }
+mimux-infra = { version = "=0.1.0", path = "crates/mimux-infra" }
+mimux-migrator = { version = "=0.1.0", path = "crates/mimux-migrator" }
+mimux-server = { version = "=0.1.0", path = "crates/mimux-server" }
+mimux-cli = { version = "=0.1.0", path = "crates/mimux-cli" }
+mimux-client = { version = "=0.1.0", path = "crates/mimux-client" }
+mimux-transport = { version = "=0.1.0", path = "crates/mimux-transport" }
+mimux-ui-contracts = { version = "=0.1.0", path = "crates/mimux-ui-contracts" }
+mimux-benchmarks = { version = "=0.1.0", path = "benchmarks" }
 xtk-test = { version = "0.10", features = [
     "json",
 ] }
+
 [workspace.lints.clippy]
 all = { level = "warn", priority = -2 }
 pedantic = { level = "warn", priority = -2 }

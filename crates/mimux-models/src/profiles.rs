@@ -4,13 +4,11 @@ use std::{
     str::FromStr,
 };
 
-use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::{ProjectColor, ProjectId};
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize, utoipa::ToSchema)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum ProfileFileFilter {
     #[default]
     ProfileProjects,
@@ -47,8 +45,7 @@ impl FromStr for ProfileFileFilter {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, utoipa::ToSchema)]
-#[serde(try_from = "String", into = "String")]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProjectIcon(String);
 
 impl Default for ProjectIcon {
@@ -175,8 +172,7 @@ impl ProjectAppearance {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize, utoipa::ToSchema)]
-#[serde(try_from = "String", into = "String")]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct ProfileName(String);
 
 impl ProfileName {
@@ -215,7 +211,7 @@ impl From<ProfileName> for String {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, utoipa::ToSchema)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ProjectMoveDirection {
     Up,
     Down,

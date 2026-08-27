@@ -1,106 +1,56 @@
 use std::{
     collections::{HashMap, HashSet},
-    fmt::{Debug, Display},
-    hash::Hash,
+    fmt::Display,
     str::FromStr,
 };
 
 use nutype::nutype;
-use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::profiles::ProfileName;
+use crate::{profiles::ProfileName, terminal::terminal_control_byte};
 
 pub const CMD_PALETTE_ACTIONS_MAX: usize = 256;
 pub const CMD_PALETTE_MENUS_PER_PROFILE_MAX: usize = 64;
-pub const CMD_PALETTE_MENU_ENTRIES_MAX: usize = 16;
+pub const CMD_PALETTE_MENU_ENTRIES_MAX: usize = 6;
 
 #[nutype(
     validate(greater = 0),
     derive(
-        Debug,
-        Clone,
-        Copy,
-        PartialEq,
-        Eq,
-        PartialOrd,
-        Ord,
-        Hash,
-        AsRef,
-        Display,
-        Serialize,
-        Deserialize,
-    ),
-    derive_unchecked(utoipa::ToSchema)
+        Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, AsRef, Display,
+    )
 )]
 pub struct CmdPaletteActionId(i64);
 
 #[nutype(
     validate(greater = 0),
     derive(
-        Debug,
-        Clone,
-        Copy,
-        PartialEq,
-        Eq,
-        PartialOrd,
-        Ord,
-        Hash,
-        AsRef,
-        Display,
-        Serialize,
-        Deserialize,
-    ),
-    derive_unchecked(utoipa::ToSchema)
+        Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, AsRef, Display,
+    )
 )]
 pub struct CmdPaletteMenuId(i64);
 
 #[nutype(
-    validate(greater = 0),
-    derive(
-        Debug,
-        Clone,
-        Copy,
-        PartialEq,
-        Eq,
-        PartialOrd,
-        Ord,
-        Hash,
-        AsRef,
-        Display,
-        Serialize,
-        Deserialize,
-    ),
-    derive_unchecked(utoipa::ToSchema)
-)]
-pub struct CmdPaletteMenuDraftId(u32);
-
-#[nutype(
     sanitize(trim),
     validate(predicate = is_cmd_palette_item_label),
-    derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, AsRef, Display, Serialize, Deserialize),
-    derive_unchecked(utoipa::ToSchema),
+    derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, AsRef, Display),
 )]
 pub struct CmdPaletteItemLabel(String);
 
 #[nutype(
     validate(predicate = is_cmd_palette_icon),
-    derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, AsRef, Display, Serialize, Deserialize),
-    derive_unchecked(utoipa::ToSchema),
+    derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, AsRef, Display),
 )]
 pub struct CmdPaletteIcon(String);
 
 #[nutype(
     validate(predicate = is_cmd_palette_action_text),
-    derive(Debug, Clone, PartialEq, Eq, Hash, AsRef, Display, Serialize, Deserialize),
-    derive_unchecked(utoipa::ToSchema),
+    derive(Debug, Clone, PartialEq, Eq, Hash, AsRef, Display),
 )]
 pub struct CmdPaletteActionText(String);
 
 #[nutype(
     validate(predicate = is_cmd_palette_keypress_key),
-    derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, AsRef, Display, Serialize, Deserialize),
-    derive_unchecked(utoipa::ToSchema),
+    derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, AsRef, Display),
 )]
 pub struct CmdPaletteKeypressKey(String);
 
@@ -111,8 +61,7 @@ impl CmdPaletteKeypressKey {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize, utoipa::ToSchema)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum CmdPaletteKeypressModifier {
     Control,
     Alt,
@@ -163,9 +112,14 @@ impl CmdPaletteKeypress {
             return Err(CmdPaletteKeypressError::ModifiedSpecialKey { key });
         }
         if modifier == Some(CmdPaletteKeypressModifier::Control)
-            && !key.as_ref().bytes().all(|byte| byte.is_ascii_alphabetic())
+            && key
+                .as_ref()
+                .chars()
+                .next()
+                .and_then(terminal_control_byte)
+                .is_none()
         {
-            return Err(CmdPaletteKeypressError::ControlRequiresAsciiLetter { key });
+            return Err(CmdPaletteKeypressError::UnsupportedControlCharacter { key });
         }
 
         Ok(Self { key, modifier })
@@ -309,10 +263,10 @@ impl CmdPaletteAction {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize, utoipa::ToSchema)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum CmdPaletteBuiltInAction {
     OpenTerminalPicker,
+    CreateProjectSession,
     PasteClipboard,
     BeginSelection,
     OpenSettings,
@@ -334,6 +288,7 @@ impl CmdPaletteBuiltInAction {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::OpenTerminalPicker => "open_terminal_picker",
+            Self::CreateProjectSession => "create_project_session",
             Self::PasteClipboard => "paste_clipboard",
             Self::BeginSelection => "begin_selection",
             Self::OpenSettings => "open_settings",
@@ -355,6 +310,7 @@ impl FromStr for CmdPaletteBuiltInAction {
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
             "open_terminal_picker" => Ok(Self::OpenTerminalPicker),
+            "create_project_session" => Ok(Self::CreateProjectSession),
             "paste_clipboard" => Ok(Self::PasteClipboard),
             "begin_selection" => Ok(Self::BeginSelection),
             "open_settings" => Ok(Self::OpenSettings),
@@ -368,27 +324,27 @@ impl FromStr for CmdPaletteBuiltInAction {
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub enum CmdPaletteMenuTarget<MenuId> {
+pub enum CmdPaletteMenuTarget {
     CmdPaletteAction(CmdPaletteActionId),
     BuiltIn(CmdPaletteBuiltInAction),
-    Menu(MenuId),
+    Menu(CmdPaletteMenuId),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct CmdPaletteMenu<MenuId> {
-    id: MenuId,
+pub struct CmdPaletteMenu {
+    id: CmdPaletteMenuId,
     label: CmdPaletteItemLabel,
     icon: CmdPaletteIcon,
-    entries: Vec<CmdPaletteMenuTarget<MenuId>>,
+    entries: Vec<CmdPaletteMenuTarget>,
 }
 
-impl<MenuId> CmdPaletteMenu<MenuId> {
+impl CmdPaletteMenu {
     #[must_use]
     pub fn new(
-        id: MenuId,
+        id: CmdPaletteMenuId,
         label: CmdPaletteItemLabel,
         icon: CmdPaletteIcon,
-        entries: Vec<CmdPaletteMenuTarget<MenuId>>,
+        entries: Vec<CmdPaletteMenuTarget>,
     ) -> Self {
         Self {
             id,
@@ -399,8 +355,8 @@ impl<MenuId> CmdPaletteMenu<MenuId> {
     }
 
     #[must_use]
-    pub const fn id(&self) -> &MenuId {
-        &self.id
+    pub const fn id(&self) -> CmdPaletteMenuId {
+        self.id
     }
 
     #[must_use]
@@ -414,25 +370,22 @@ impl<MenuId> CmdPaletteMenu<MenuId> {
     }
 
     #[must_use]
-    pub fn entries(&self) -> &[CmdPaletteMenuTarget<MenuId>] {
+    pub fn entries(&self) -> &[CmdPaletteMenuTarget] {
         &self.entries
     }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct CmdPaletteMenuGraph<MenuId> {
-    root_menu_id: MenuId,
-    menus: Vec<CmdPaletteMenu<MenuId>>,
+pub struct CmdPaletteMenuGraph {
+    root_menu_id: CmdPaletteMenuId,
+    menus: Vec<CmdPaletteMenu>,
 }
 
-impl<MenuId> CmdPaletteMenuGraph<MenuId>
-where
-    MenuId: Copy + Debug + Display + Eq + Hash,
-{
+impl CmdPaletteMenuGraph {
     pub fn try_new(
-        root_menu_id: MenuId,
-        menus: Vec<CmdPaletteMenu<MenuId>>,
-    ) -> Result<Self, CmdPaletteMenuGraphError<MenuId>> {
+        root_menu_id: CmdPaletteMenuId,
+        menus: Vec<CmdPaletteMenu>,
+    ) -> Result<Self, CmdPaletteMenuGraphError> {
         if menus.is_empty() {
             return Err(CmdPaletteMenuGraphError::Empty);
         }
@@ -520,12 +473,12 @@ where
     }
 
     #[must_use]
-    pub const fn root_menu_id(&self) -> &MenuId {
-        &self.root_menu_id
+    pub const fn root_menu_id(&self) -> CmdPaletteMenuId {
+        self.root_menu_id
     }
 
     #[must_use]
-    pub fn menus(&self) -> &[CmdPaletteMenu<MenuId>] {
+    pub fn menus(&self) -> &[CmdPaletteMenu] {
         &self.menus
     }
 }
@@ -533,19 +486,70 @@ where
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProfileCmdPalette {
     profile_name: ProfileName,
-    graph: CmdPaletteMenuGraph<CmdPaletteMenuId>,
+    graph: CmdPaletteMenuGraph,
+    actions: Vec<CmdPaletteAction>,
 }
 
 impl ProfileCmdPalette {
-    #[must_use]
-    pub const fn new(
+    pub fn try_new(
         profile_name: ProfileName,
-        graph: CmdPaletteMenuGraph<CmdPaletteMenuId>,
-    ) -> Self {
-        Self {
+        graph: CmdPaletteMenuGraph,
+        actions: Vec<CmdPaletteAction>,
+    ) -> Result<Self, ProfileCmdPaletteError> {
+        let referenced_action_ids = graph
+            .menus()
+            .iter()
+            .flat_map(CmdPaletteMenu::entries)
+            .filter_map(|target| match target {
+                CmdPaletteMenuTarget::CmdPaletteAction(cmd_palette_action_id) => {
+                    Some(*cmd_palette_action_id)
+                }
+                CmdPaletteMenuTarget::BuiltIn(_) | CmdPaletteMenuTarget::Menu(_) => None,
+            })
+            .collect::<HashSet<_>>();
+        let mut action_ids = HashSet::with_capacity(actions.len());
+        if let Some(action) = actions
+            .iter()
+            .find(|action| !action_ids.insert(action.id()))
+        {
+            return Err(ProfileCmdPaletteError::DuplicateAction {
+                cmd_palette_action_id: action.id(),
+            });
+        }
+        if let Some(cmd_palette_action_id) = graph
+            .menus()
+            .iter()
+            .flat_map(CmdPaletteMenu::entries)
+            .find_map(|target| match target {
+                CmdPaletteMenuTarget::CmdPaletteAction(cmd_palette_action_id)
+                    if !action_ids.contains(cmd_palette_action_id) =>
+                {
+                    Some(*cmd_palette_action_id)
+                }
+                CmdPaletteMenuTarget::CmdPaletteAction(_)
+                | CmdPaletteMenuTarget::BuiltIn(_)
+                | CmdPaletteMenuTarget::Menu(_) => None,
+            })
+        {
+            return Err(ProfileCmdPaletteError::ActionNotFound {
+                cmd_palette_action_id,
+            });
+        }
+        if let Some(cmd_palette_action_id) = actions
+            .iter()
+            .map(CmdPaletteAction::id)
+            .find(|cmd_palette_action_id| !referenced_action_ids.contains(cmd_palette_action_id))
+        {
+            return Err(ProfileCmdPaletteError::UnreferencedAction {
+                cmd_palette_action_id,
+            });
+        }
+
+        Ok(Self {
             profile_name,
             graph,
-        }
+            actions,
+        })
     }
 
     #[must_use]
@@ -554,21 +558,46 @@ impl ProfileCmdPalette {
     }
 
     #[must_use]
-    pub const fn graph(&self) -> &CmdPaletteMenuGraph<CmdPaletteMenuId> {
+    pub const fn graph(&self) -> &CmdPaletteMenuGraph {
         &self.graph
+    }
+
+    #[must_use]
+    pub fn actions(&self) -> &[CmdPaletteAction] {
+        &self.actions
+    }
+
+    #[must_use]
+    pub fn action(&self, cmd_palette_action_id: CmdPaletteActionId) -> Option<&CmdPaletteAction> {
+        self.actions
+            .iter()
+            .find(|action| action.id() == cmd_palette_action_id)
     }
 }
 
-fn visit_menu<MenuId>(
-    menu_id: MenuId,
-    menus: &[CmdPaletteMenu<MenuId>],
-    menu_indices: &HashMap<MenuId, usize>,
-    visiting: &mut HashSet<MenuId>,
-    visited: &mut HashSet<MenuId>,
-) -> Result<(), CmdPaletteMenuGraphError<MenuId>>
-where
-    MenuId: Copy + Debug + Display + Eq + Hash,
-{
+#[derive(Debug, Error, Eq, PartialEq)]
+pub enum ProfileCmdPaletteError {
+    #[error("duplicate expanded command palette action {cmd_palette_action_id}")]
+    DuplicateAction {
+        cmd_palette_action_id: CmdPaletteActionId,
+    },
+    #[error("referenced command palette action {cmd_palette_action_id} is not expanded")]
+    ActionNotFound {
+        cmd_palette_action_id: CmdPaletteActionId,
+    },
+    #[error("expanded command palette action {cmd_palette_action_id} is not referenced")]
+    UnreferencedAction {
+        cmd_palette_action_id: CmdPaletteActionId,
+    },
+}
+
+fn visit_menu(
+    menu_id: CmdPaletteMenuId,
+    menus: &[CmdPaletteMenu],
+    menu_indices: &HashMap<CmdPaletteMenuId, usize>,
+    visiting: &mut HashSet<CmdPaletteMenuId>,
+    visited: &mut HashSet<CmdPaletteMenuId>,
+) -> Result<(), CmdPaletteMenuGraphError> {
     if visited.contains(&menu_id) {
         return Ok(());
     }
@@ -590,50 +619,47 @@ where
 }
 
 #[derive(Debug, Error)]
-pub enum CmdPaletteMenuGraphError<MenuId>
-where
-    MenuId: Debug + Display,
-{
+pub enum CmdPaletteMenuGraphError {
     #[error("command palette menu graph cannot be empty")]
     Empty,
     #[error("command palette menu graph has {count} menus; maximum is {max}")]
     TooManyMenus { count: usize, max: usize },
     #[error("command palette menu {menu_id} has no entries")]
-    MenuEmpty { menu_id: MenuId },
+    MenuEmpty { menu_id: CmdPaletteMenuId },
     #[error("command palette menu {menu_id} has {count} entries; maximum is {max}")]
     TooManyEntries {
-        menu_id: MenuId,
+        menu_id: CmdPaletteMenuId,
         count: usize,
         max: usize,
     },
     #[error("duplicate command palette menu ID {menu_id}")]
-    DuplicateMenu { menu_id: MenuId },
+    DuplicateMenu { menu_id: CmdPaletteMenuId },
     #[error("duplicate command palette menu label {label}")]
     DuplicateLabel { label: CmdPaletteItemLabel },
     #[error("command palette menu {menu_id} contains duplicate target {target:?}")]
     DuplicateTarget {
-        menu_id: MenuId,
-        target: CmdPaletteMenuTarget<MenuId>,
+        menu_id: CmdPaletteMenuId,
+        target: CmdPaletteMenuTarget,
     },
     #[error("root command palette menu {menu_id} does not exist")]
-    RootNotFound { menu_id: MenuId },
+    RootNotFound { menu_id: CmdPaletteMenuId },
     #[error("command palette menu {source_menu_id} references unknown menu {target_menu_id}")]
     TargetMenuNotFound {
-        source_menu_id: MenuId,
-        target_menu_id: MenuId,
+        source_menu_id: CmdPaletteMenuId,
+        target_menu_id: CmdPaletteMenuId,
     },
     #[error("command palette menu graph contains a cycle through menu {menu_id}")]
-    Cycle { menu_id: MenuId },
+    Cycle { menu_id: CmdPaletteMenuId },
     #[error("command palette menu {menu_id} is unreachable from the root menu")]
-    UnreachableMenu { menu_id: MenuId },
+    UnreachableMenu { menu_id: CmdPaletteMenuId },
 }
 
 #[derive(Debug, Error)]
 pub enum CmdPaletteKeypressError {
     #[error("special key {key} cannot have a modifier")]
     ModifiedSpecialKey { key: CmdPaletteKeypressKey },
-    #[error("Control requires an ASCII letter, not {key}")]
-    ControlRequiresAsciiLetter { key: CmdPaletteKeypressKey },
+    #[error("Control does not support {key}")]
+    UnsupportedControlCharacter { key: CmdPaletteKeypressKey },
 }
 
 #[derive(Debug, Error)]
@@ -696,8 +722,8 @@ fn is_cmd_palette_keypress_key(value: &str) -> bool {
 mod tests {
     use super::*;
 
-    fn draft_id(value: u32) -> CmdPaletteMenuDraftId {
-        CmdPaletteMenuDraftId::try_new(value).unwrap()
+    fn menu_id(value: i64) -> CmdPaletteMenuId {
+        CmdPaletteMenuId::try_new(value).unwrap()
     }
 
     fn label(value: &str) -> CmdPaletteItemLabel {
@@ -708,12 +734,35 @@ mod tests {
         CmdPaletteIcon::try_new("terminal").unwrap()
     }
 
-    fn menu(
-        id: u32,
-        label_value: &str,
-        entries: Vec<CmdPaletteMenuTarget<CmdPaletteMenuDraftId>>,
-    ) -> CmdPaletteMenu<CmdPaletteMenuDraftId> {
-        CmdPaletteMenu::new(draft_id(id), label(label_value), icon(), entries)
+    fn menu(id: i64, label_value: &str, entries: Vec<CmdPaletteMenuTarget>) -> CmdPaletteMenu {
+        CmdPaletteMenu::new(menu_id(id), label(label_value), icon(), entries)
+    }
+
+    fn action(id: i64) -> CmdPaletteAction {
+        CmdPaletteAction::new(
+            CmdPaletteActionId::try_new(id).unwrap(),
+            CmdPaletteActionConfiguration::new(
+                label(&format!("Action {id}")),
+                icon(),
+                CmdPaletteActionDefinition::Text(
+                    CmdPaletteActionText::try_new(format!("action-{id}")).unwrap(),
+                ),
+            ),
+        )
+    }
+
+    fn profile_name() -> ProfileName {
+        ProfileName::try_new("work").unwrap()
+    }
+
+    #[test]
+    fn command_palette_identities_require_positive_integers() {
+        assert!(CmdPaletteActionId::try_new(-1).is_err());
+        assert!(CmdPaletteActionId::try_new(0).is_err());
+        assert!(CmdPaletteActionId::try_new(1).is_ok());
+        assert!(CmdPaletteMenuId::try_new(-1).is_err());
+        assert!(CmdPaletteMenuId::try_new(0).is_err());
+        assert!(CmdPaletteMenuId::try_new(1).is_ok());
     }
 
     #[test]
@@ -725,7 +774,7 @@ mod tests {
     }
 
     #[test]
-    fn keypress_rejects_modified_special_keys_and_non_letter_control_keys() {
+    fn keypress_rejects_modified_special_keys_and_unsupported_control_characters() {
         let alt_w = CmdPaletteKeypress::try_new(
             CmdPaletteKeypressKey::try_new("w").unwrap(),
             Some(CmdPaletteKeypressModifier::Alt),
@@ -742,7 +791,7 @@ mod tests {
         assert!(alt_w.is_ok());
         assert!(matches!(
             control_pipe,
-            Err(CmdPaletteKeypressError::ControlRequiresAsciiLetter { .. })
+            Err(CmdPaletteKeypressError::UnsupportedControlCharacter { .. })
         ));
         assert!(matches!(
             alt_enter,
@@ -751,20 +800,34 @@ mod tests {
     }
 
     #[test]
+    fn keypress_accepts_every_supported_terminal_control_character() {
+        for character in
+            " @2ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz[3\\4]5^6_/7?8".chars()
+        {
+            let keypress = CmdPaletteKeypress::try_new(
+                CmdPaletteKeypressKey::try_new(character.to_string()).unwrap(),
+                Some(CmdPaletteKeypressModifier::Control),
+            );
+
+            assert!(keypress.is_ok(), "Control mapping for {character:?}");
+        }
+    }
+
+    #[test]
     fn menu_graph_accepts_shared_submenus() {
         let graph = CmdPaletteMenuGraph::try_new(
-            draft_id(1),
+            menu_id(1),
             vec![
                 menu(
                     1,
                     "Main",
                     vec![
-                        CmdPaletteMenuTarget::Menu(draft_id(2)),
-                        CmdPaletteMenuTarget::Menu(draft_id(3)),
+                        CmdPaletteMenuTarget::Menu(menu_id(2)),
+                        CmdPaletteMenuTarget::Menu(menu_id(3)),
                     ],
                 ),
-                menu(2, "Files", vec![CmdPaletteMenuTarget::Menu(draft_id(4))]),
-                menu(3, "Git", vec![CmdPaletteMenuTarget::Menu(draft_id(4))]),
+                menu(2, "Files", vec![CmdPaletteMenuTarget::Menu(menu_id(4))]),
+                menu(3, "Git", vec![CmdPaletteMenuTarget::Menu(menu_id(4))]),
                 menu(
                     4,
                     "Shared",
@@ -781,14 +844,14 @@ mod tests {
     #[test]
     fn menu_graph_rejects_cycles_and_unreachable_menus() {
         let cycle = CmdPaletteMenuGraph::try_new(
-            draft_id(1),
+            menu_id(1),
             vec![
-                menu(1, "Main", vec![CmdPaletteMenuTarget::Menu(draft_id(2))]),
-                menu(2, "Tools", vec![CmdPaletteMenuTarget::Menu(draft_id(1))]),
+                menu(1, "Main", vec![CmdPaletteMenuTarget::Menu(menu_id(2))]),
+                menu(2, "Tools", vec![CmdPaletteMenuTarget::Menu(menu_id(1))]),
             ],
         );
         let unreachable = CmdPaletteMenuGraph::try_new(
-            draft_id(1),
+            menu_id(1),
             vec![
                 menu(
                     1,
@@ -811,6 +874,63 @@ mod tests {
         assert!(matches!(
             unreachable,
             Err(CmdPaletteMenuGraphError::UnreachableMenu { .. })
+        ));
+    }
+
+    #[test]
+    fn profile_palette_requires_exactly_the_referenced_actions() {
+        let graph = || {
+            CmdPaletteMenuGraph::try_new(
+                menu_id(1),
+                vec![menu(
+                    1,
+                    "Main",
+                    vec![CmdPaletteMenuTarget::CmdPaletteAction(
+                        CmdPaletteActionId::try_new(1).unwrap(),
+                    )],
+                )],
+            )
+            .unwrap()
+        };
+
+        assert_eq!(
+            ProfileCmdPalette::try_new(profile_name(), graph(), Vec::new()),
+            Err(ProfileCmdPaletteError::ActionNotFound {
+                cmd_palette_action_id: CmdPaletteActionId::try_new(1).unwrap(),
+            })
+        );
+        assert_eq!(
+            ProfileCmdPalette::try_new(profile_name(), graph(), vec![action(1), action(1)]),
+            Err(ProfileCmdPaletteError::DuplicateAction {
+                cmd_palette_action_id: CmdPaletteActionId::try_new(1).unwrap(),
+            })
+        );
+        assert_eq!(
+            ProfileCmdPalette::try_new(profile_name(), graph(), vec![action(1), action(2)]),
+            Err(ProfileCmdPaletteError::UnreferencedAction {
+                cmd_palette_action_id: CmdPaletteActionId::try_new(2).unwrap(),
+            })
+        );
+        assert!(ProfileCmdPalette::try_new(profile_name(), graph(), vec![action(1)]).is_ok());
+    }
+
+    #[test]
+    fn menu_graph_rejects_more_entries_than_the_orbit_can_render() {
+        let entries = CmdPaletteBuiltInAction::PROFILE_DEFAULTS
+            .into_iter()
+            .map(CmdPaletteMenuTarget::BuiltIn)
+            .chain(std::iter::once(CmdPaletteMenuTarget::CmdPaletteAction(
+                CmdPaletteActionId::try_new(1).unwrap(),
+            )))
+            .collect();
+
+        assert!(matches!(
+            CmdPaletteMenuGraph::try_new(menu_id(1), vec![menu(1, "Main", entries)]),
+            Err(CmdPaletteMenuGraphError::TooManyEntries {
+                count: 7,
+                max: CMD_PALETTE_MENU_ENTRIES_MAX,
+                ..
+            })
         ));
     }
 }

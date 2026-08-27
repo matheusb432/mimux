@@ -1,0 +1,83 @@
+//! Server implementation shared by the `mimux-server` process root and integration tests.
+
+pub mod cli;
+mod file_operations;
+pub mod grpc;
+pub mod http;
+pub mod mux;
+pub mod ops;
+pub mod paths;
+pub mod picker;
+mod process_root;
+pub mod state;
+pub mod stream;
+
+use std::net::IpAddr;
+
+pub use mimux_infra::pty::ChildSpec;
+pub use process_root::run;
+pub use stream::ECHO_TERM;
+
+/// Builds the child that opens the multiplexer session picker.
+///
+/// # Examples
+///
+/// ```
+/// use mimux_server::{build_picker_child, cli::MultiplexerKind};
+///
+/// let spec = build_picker_child("mimux-server", Some(MultiplexerKind::Tmux));
+/// assert_eq!(spec.args, ["--mux", "tmux", "pick"]);
+/// ```
+#[must_use]
+pub fn build_picker_child(self_exe: &str, resolved_mux: Option<cli::MultiplexerKind>) -> ChildSpec {
+    let mut args = Vec::new();
+    if let Some(mux) = resolved_mux {
+        args.extend(["--mux".to_owned(), mux.as_str().to_owned()]);
+    } else {
+        args.push("--hermetic".to_owned());
+    }
+    args.push("pick".to_owned());
+    ChildSpec {
+        program: self_exe.to_owned(),
+        args,
+    }
+}
+
+/// Returns whether an address belongs to the IP loopback range.
+pub fn is_loopback(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_loopback(),
+        IpAddr::V6(v6) => v6.is_loopback(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loopback_accepts_localhost_only() {
+        assert!(is_loopback("127.0.0.1".parse().unwrap()));
+        assert!(is_loopback("127.5.5.5".parse().unwrap()));
+        assert!(is_loopback("::1".parse().unwrap()));
+        assert!(!is_loopback("0.0.0.0".parse().unwrap()));
+        assert!(!is_loopback("192.168.1.10".parse().unwrap()));
+        assert!(!is_loopback("::".parse().unwrap()));
+    }
+
+    #[test]
+    fn picker_child_reenters_the_selected_multiplexer() {
+        let spec = build_picker_child("/bin/mimux-server", Some(crate::cli::MultiplexerKind::Tmux));
+
+        assert_eq!(spec.program, "/bin/mimux-server");
+        assert_eq!(spec.args, ["--mux", "tmux", "pick"]);
+    }
+
+    #[test]
+    fn null_picker_does_not_select_the_operational_default() {
+        let spec = build_picker_child("/bin/mimux-server", None);
+
+        assert_eq!(spec.program, "/bin/mimux-server");
+        assert_eq!(spec.args, ["--hermetic", "pick"]);
+    }
+}

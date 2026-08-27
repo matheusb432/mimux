@@ -4,13 +4,12 @@ version.workspace = true
 edition.workspace = true
 description = "Shared models for Mimux: entities, value objects, and invariants without runtime or I/O dependencies."
 license.workspace = true
+repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-nutype = { workspace = true, features = ["derive_unchecked", "serde"] }
-serde = { workspace = true }
+nutype = { workspace = true }
 thiserror = { workspace = true }
-utoipa = { workspace = true }
 
 [lints]
 workspace = true

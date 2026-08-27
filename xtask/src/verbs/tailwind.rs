@@ -98,8 +98,8 @@ pub fn exec(root: &Path) -> Result<()> {
     let cache = root.join(".cache/tailwind");
     let (_, expected_sha) = host_asset()?;
     let bin = ensure_cli(&cache, TAILWIND_VERSION, expected_sha, &fetch_with_curl)?;
-    let input = root.join("crates/frontend/mimux-client/src/app/styles/tailwind.css");
-    let output = root.join("crates/frontend/mimux-client/src/app/styles/generated.css");
+    let input = root.join("crates/mimux-browser/src/app/styles/tailwind.css");
+    let output = root.join("crates/mimux-browser/src/app/styles/generated.css");
     let minify = should_minify(std::env::var("TRUNK_PROFILE").ok().as_deref());
     let args = tailwind_args(&input.to_string_lossy(), &output.to_string_lossy(), minify);
     let status = std::process::Command::new(&bin)

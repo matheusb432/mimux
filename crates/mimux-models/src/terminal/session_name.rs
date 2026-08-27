@@ -3,14 +3,12 @@
 
 use std::fmt::{self, Display, Formatter};
 
-use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 /// A multiplexer session name. The multiplexer forbids whitespace and path
 /// separators, so we map anything outside `[A-Za-z0-9_-]` to `_` and reject an
 /// empty result.
-#[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
-#[serde(try_from = "String", into = "String")]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct SessionName(String);
 
 impl SessionName {
@@ -21,6 +19,13 @@ impl SessionName {
             return Err(SessionNameError);
         }
         Ok(Self(value))
+    }
+
+    pub(crate) fn from_project_suffix(
+        canonical_session_name: &crate::ProjectMuxSessionName,
+        suffix: usize,
+    ) -> Self {
+        Self(format!("{canonical_session_name}-{suffix}"))
     }
 }
 

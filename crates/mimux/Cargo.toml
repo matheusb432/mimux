@@ -1,0 +1,33 @@
+[package]
+name = "mimux"
+version.workspace = true
+edition.workspace = true
+description = "Installable Mimux command, server, and database migrator."
+license.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+publish = ["crates-io"]
+
+[[bin]]
+name = "mimux"
+path = "src/bin/mimux.rs"
+
+[[bin]]
+name = "mimux-server"
+path = "src/bin/mimux-server.rs"
+
+[[bin]]
+name = "mimux-migrator"
+path = "src/bin/mimux-migrator.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+mimux-cli = { workspace = true }
+mimux-migrator = { workspace = true }
+mimux-server = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

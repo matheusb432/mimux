@@ -2,16 +2,34 @@
 name = "mimux-wire"
 version.workspace = true
 edition.workspace = true
-description = "Shared HTTP and terminal wire types for mimux-server and the Leptos client."
+description = "Shared gRPC and terminal WebSocket contracts for Mimux."
 license.workspace = true
+repository.workspace = true
 publish.workspace = true
 
+[features]
+default = []
+grpc = [
+    "dep:bytes",
+    "dep:prost",
+    "dep:prost-types",
+    "dep:thiserror",
+    "dep:tonic",
+    "dep:tonic-prost",
+    "dep:tonic-prost-build",
+]
+
 [dependencies]
+bytes = { workspace = true, optional = true }
 mimux-models = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }
-thiserror = { workspace = true }
-utoipa = { workspace = true }
+prost = { workspace = true, optional = true }
+prost-types = { workspace = true, optional = true }
+thiserror = { workspace = true, optional = true }
+tonic = { workspace = true, optional = true }
+tonic-prost = { workspace = true, optional = true }
+
+[build-dependencies]
+tonic-prost-build = { workspace = true, optional = true }
 
 [lints]
 workspace = true

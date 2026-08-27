@@ -19,6 +19,7 @@ Raw Cargo commands are useful for focused feedback, but they do not replace the 
 ## Task guides
 
 - [Project architecture](docs/agents/architecture.md): read before changing crate ownership, dependency direction, or cross-boundary behavior.
+- [CLI work](docs/agents/cli.md): read before changing the installed `mimux` command, local health checks, or Tailscale Serve management.
 - [Backend work](docs/agents/backend.md): read before changing application operations, infrastructure adapters, the server process root, or terminal streams.
 - [Client work](docs/agents/client.md): read before changing the Leptos client or its browser behavior.
 - [Verification](docs/agents/verification.md): read before runtime verification or finishing a change.

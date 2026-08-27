@@ -12,7 +12,9 @@ use playwright_rs::{
 };
 use serde_json::json;
 
-use crate::support::{Spec, dialog, filter_has_text, get_button, get_button_within};
+use crate::support::{
+    Spec, attribute_values, dialog, filter_has_text, get_button, get_button_within,
+};
 
 const HTML_FIXTURE: &str = r#"<!doctype html>
 <html>
@@ -180,13 +182,13 @@ async fn verify_project_file_shelf(
         .to_have_attribute("data-state", "open")
         .await?;
     assert_bottom_shelf_viewport_geometry(&file_shelf).await?;
-    let application = page.locator("#app");
+    let application = page.locator(handles::APPLICATION_ROOT);
     expect(application.clone())
         .to_have_attribute("inert", "")
         .await?;
     let file_dialog = dialog(page);
     expect(file_dialog.clone()).to_be_visible().await?;
-    expect(page.locator(handles::FILES_PRE))
+    expect(page.locator(handles::FILES_SOURCE_PREVIEW))
         .to_contain_text("project file body")
         .await?;
     expect(breadcrumbs.clone()).to_have_count(2).await?;
@@ -232,7 +234,7 @@ async fn verify_project_root_navigation(page: &Page) -> Result<()> {
         options_x < search_x && search_x - options_x < 60.0,
         "search and options should stay adjacent when upload is unavailable",
     );
-    expect(page.locator(handles::APPBAR_NAV))
+    expect(page.locator(handles::APP_BAR_NAVIGATION))
         .to_have_count(0)
         .await?;
     expect(project.clone()).to_be_visible().await?;
@@ -241,22 +243,20 @@ async fn verify_project_root_navigation(page: &Page) -> Result<()> {
     let breadcrumbs = page.locator(handles::FILES_BREADCRUMB);
     expect(breadcrumbs.clone()).to_have_count(2).await?;
     assert_eq!(breadcrumbs.all_text_contents().await?, ["files", "docs"]);
-    expect(page.locator(handles::FILES_ROW).nth(0))
-        .to_have_attribute("data-file-name", "..")
-        .await?;
-    expect(page.locator(handles::APPBAR_NAV))
+    let file_names = attribute_values(&page.locator(handles::FILES_ROW), "data-file-name").await?;
+    assert_eq!(file_names.first().map(String::as_str), Some(".."));
+    let parent_directory = page.locator(handles::file_row(".."));
+    expect(parent_directory.clone()).to_be_visible().await?;
+    expect(page.locator(handles::APP_BAR_NAVIGATION))
         .to_have_count(0)
         .await?;
     let project_file = page.locator(handles::file_row("project.txt"));
     verify_project_file_shelf(page, &breadcrumbs, &project_file).await?;
-    page.locator(format!(
-        "{}[aria-current=\"page\"]",
-        handles::FILES_BREADCRUMB.selector()
-    ))
-    .click(None)
-    .await?;
+    page.locator(handles::current_file_breadcrumb())
+        .click(None)
+        .await?;
     expect(project_file).to_be_visible().await?;
-    page.locator(handles::file_row("..")).click(None).await?;
+    parent_directory.click(None).await?;
     expect(project).to_be_visible().await?;
     Ok(())
 }
@@ -289,16 +289,17 @@ async fn verify_file_shelf_interactions(
     .to_have_text("embedded script ran")
     .await?;
     let rendered_document = page.frame_locator(handles::FILES_HTML_FRAME.selector());
-    rendered_document
-        .get_by_text("Activate preview", true)
-        .tap(None)
+    let activate_preview = rendered_document.locator("#activate-preview");
+    expect(activate_preview.clone())
+        .to_have_text("Activate preview")
         .await?;
+    activate_preview.press("Enter", None).await?;
     expect(rendered_document.locator("#interaction-status"))
         .to_have_text("preview activated")
         .await?;
 
     page.locator(handles::FILES_SOURCE_MODE).click(None).await?;
-    let source = page.locator(handles::FILES_PRE);
+    let source = page.locator(handles::FILES_SOURCE_PREVIEW);
     expect(source.clone())
         .to_contain_text("<h1>Rendered fixture</h1>")
         .await?;
@@ -378,16 +379,16 @@ async fn saved_filter_keeps_direct_browsing_and_preview_available() -> Result<()
         let inner = page.locator(handles::file_row("inner.txt"));
         expect(inner.clone()).to_be_visible().await?;
         inner.click(None).await?;
-        expect(page.locator(handles::APP_TITLE))
+        expect(page.locator(handles::APP_BAR_TITLE))
             .to_have_text("Files")
             .await?;
         expect(page.locator(handles::FILES_TITLE))
             .to_have_text("browse")
             .await?;
-        expect(page.locator(handles::FILES_PRE))
+        expect(page.locator(handles::FILES_SOURCE_PREVIEW))
             .to_contain_text("inner file body")
             .await?;
-        expect(page.locator(handles::APPBAR_NAV))
+        expect(page.locator(handles::APP_BAR_NAVIGATION))
             .to_have_count(0)
             .await?;
         expect(page.locator(handles::BOTTOM_SHELF))
@@ -510,7 +511,7 @@ async fn uploads_a_browser_file_after_destination_confirmation() -> Result<()> {
         expect(page.locator(handles::BOTTOM_SHELF))
             .to_have_attribute("data-state", "open")
             .await?;
-        expect(page.locator(handles::FILES_PRE))
+        expect(page.locator(handles::FILES_SOURCE_PREVIEW))
             .to_contain_text("uploaded through the browser")
             .await?;
         errors.assert_silent()?;

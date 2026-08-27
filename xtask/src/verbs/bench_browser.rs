@@ -73,7 +73,7 @@ fn benchmark_step(engine: &str, case: Option<BenchmarkCase>, root: &Path) -> Ste
 fn ensure_release_artifacts(root: &Path) -> Result<()> {
     if !root.join("target/release/mimux-server").is_file()
         || !root
-            .join("crates/frontend/mimux-client/dist/index.html")
+            .join("crates/mimux-server/browser-dist/index.html")
             .is_file()
     {
         bail!("browser benchmarks require `just build --release`");
