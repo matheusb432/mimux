@@ -1,0 +1,45 @@
+//! Native user-service management for installed Mimux processes.
+
+use thiserror::Error;
+
+#[cfg_attr(target_os = "linux", path = "platform/linux.rs")]
+#[cfg_attr(target_os = "macos", path = "platform/macos.rs")]
+#[cfg_attr(target_os = "windows", path = "platform/windows.rs")]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos", target_os = "windows")),
+    path = "platform/unsupported.rs"
+)]
+mod platform;
+
+#[cfg(any(test, target_os = "macos"))]
+mod launchd;
+
+pub use platform::MimuxService;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ServiceStatus {
+    NotInstalled,
+    Running,
+    Stopped,
+}
+
+#[derive(Debug, Error)]
+pub enum Error {
+    #[error("service setup is supported on Linux, macOS, and Windows only")]
+    UnsupportedPlatform,
+    #[error("the Mimux user service is not registered; run `mimux setup` first")]
+    NotInstalled,
+    #[error("{action} failed: {source}")]
+    Native {
+        action: &'static str,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("reloading the user service manager failed: {diagnostic}")]
+    ReloadFailed { diagnostic: String },
+    #[error("{action} failed: {diagnostic}")]
+    Platform {
+        action: &'static str,
+        diagnostic: String,
+    },
+}

@@ -19,9 +19,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     translations.rerun_if_locales_changed();
     let attributes = r"#![allow(
         clippy::default_trait_access,
+        clippy::excessive_nesting,
         clippy::expect_used,
         clippy::ignored_unit_patterns,
         clippy::match_same_arms,
+        clippy::must_use_candidate,
         clippy::single_match_else,
         clippy::too_many_lines,
         clippy::used_underscore_binding

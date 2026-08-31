@@ -1,4 +1,5 @@
 use std::{
+    collections::HashSet,
     fmt::{self, Display, Formatter},
     path::{Path, PathBuf},
 };
@@ -6,7 +7,111 @@ use std::{
 use nutype::nutype;
 use thiserror::Error;
 
-use crate::profiles::{ProjectAppearance, ProjectIcon};
+/// Maximum number of file extensions that one project may make available for quick reads.
+pub const VIEWABLE_FILE_EXTENSIONS_MAX: usize = 32;
+
+const VIEWABLE_FILE_EXTENSION_BYTES_MAX: usize = 32;
+
+/// Names one normalized file extension that terminal output may identify.
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct ViewableFileExtension(String);
+
+impl ViewableFileExtension {
+    pub fn try_new(value: impl Into<String>) -> Result<Self, ViewableFileExtensionError> {
+        let value = value.into();
+        let trimmed = value.trim();
+        let extension = trimmed.strip_prefix('.').unwrap_or(trimmed);
+        let normalized = extension.to_ascii_lowercase();
+        let valid = !normalized.is_empty()
+            && normalized.len() <= VIEWABLE_FILE_EXTENSION_BYTES_MAX
+            && !normalized.starts_with('.')
+            && !normalized.ends_with('.')
+            && !normalized.contains("..")
+            && normalized.bytes().all(|byte| {
+                byte.is_ascii_lowercase()
+                    || byte.is_ascii_digit()
+                    || matches!(byte, b'.' | b'+' | b'-' | b'_')
+            });
+        if !valid {
+            return Err(ViewableFileExtensionError { value });
+        }
+        Ok(Self(normalized))
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Display for ViewableFileExtension {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+/// Ordered, duplicate-free file extensions configured for one project.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ViewableFileExtensions(Vec<ViewableFileExtension>);
+
+impl ViewableFileExtensions {
+    pub fn try_new<I, S>(values: I) -> Result<Self, ViewableFileExtensionsError>
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        let mut extensions = values
+            .into_iter()
+            .map(ViewableFileExtension::try_new)
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut unique = HashSet::with_capacity(extensions.len());
+        extensions.retain(|extension| unique.insert(extension.clone()));
+        if extensions.len() > VIEWABLE_FILE_EXTENSIONS_MAX {
+            return Err(ViewableFileExtensionsError::TooMany {
+                maximum: VIEWABLE_FILE_EXTENSIONS_MAX,
+            });
+        }
+        Ok(Self(extensions))
+    }
+
+    #[must_use]
+    pub fn as_slice(&self) -> &[ViewableFileExtension] {
+        &self.0
+    }
+
+    #[must_use]
+    pub fn matches_path(&self, path: &Path) -> bool {
+        let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
+            return false;
+        };
+        let file_name = file_name.to_ascii_lowercase();
+        self.0.iter().any(|extension| {
+            file_name
+                .strip_suffix(extension.as_str())
+                .is_some_and(|stem| stem.ends_with('.'))
+        })
+    }
+}
+
+impl Default for ViewableFileExtensions {
+    fn default() -> Self {
+        Self(vec![ViewableFileExtension("md".to_owned())])
+    }
+}
+
+#[derive(Clone, Debug, Error, Eq, PartialEq)]
+#[error("invalid viewable file extension: {value}")]
+pub struct ViewableFileExtensionError {
+    value: String,
+}
+
+#[derive(Clone, Debug, Error, Eq, PartialEq)]
+pub enum ViewableFileExtensionsError {
+    #[error(transparent)]
+    Invalid(#[from] ViewableFileExtensionError),
+    #[error("a project may configure at most {maximum} viewable file extensions")]
+    TooMany { maximum: usize },
+}
 
 /// Names a managed project.
 #[nutype(
@@ -23,6 +128,133 @@ pub struct ProjectName(String);
     derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, AsRef, Display, FromStr),
 )]
 pub struct ProjectId(String);
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProjectIcon(String);
+
+impl Default for ProjectIcon {
+    fn default() -> Self {
+        Self("folder-git-2".to_string())
+    }
+}
+
+impl ProjectIcon {
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn try_new(value: impl Into<String>) -> Result<Self, ProjectIconError> {
+        let value = value.into();
+        if is_lucide_icon_id(&value) {
+            Ok(Self(value))
+        } else {
+            Err(ProjectIconError::InvalidId { value })
+        }
+    }
+}
+
+impl TryFrom<String> for ProjectIcon {
+    type Error = ProjectIconError;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::try_new(value)
+    }
+}
+
+impl From<ProjectIcon> for String {
+    fn from(value: ProjectIcon) -> Self {
+        value.0
+    }
+}
+
+fn is_lucide_icon_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        && !value.starts_with('-')
+        && !value.ends_with('-')
+        && !value.contains("--")
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ProjectAppearanceColor {
+    Inherited(ProjectColor),
+    Override(ProjectColor),
+}
+
+impl ProjectAppearanceColor {
+    const fn effective(self) -> ProjectColor {
+        match self {
+            Self::Inherited(color) | Self::Override(color) => color,
+        }
+    }
+
+    const fn override_color(self) -> Option<ProjectColor> {
+        match self {
+            Self::Inherited(_) => None,
+            Self::Override(color) => Some(color),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProjectAppearance {
+    icon: ProjectIcon,
+    color: ProjectAppearanceColor,
+}
+
+impl Default for ProjectAppearance {
+    fn default() -> Self {
+        Self::with_inherited_color(ProjectIcon::default(), ProjectColor::default())
+    }
+}
+
+impl ProjectAppearance {
+    #[must_use]
+    pub const fn with_inherited_color(icon: ProjectIcon, color: ProjectColor) -> Self {
+        Self {
+            icon,
+            color: ProjectAppearanceColor::Inherited(color),
+        }
+    }
+
+    #[must_use]
+    pub const fn with_color_override(icon: ProjectIcon, color: ProjectColor) -> Self {
+        Self {
+            icon,
+            color: ProjectAppearanceColor::Override(color),
+        }
+    }
+
+    #[must_use]
+    pub fn icon(&self) -> &ProjectIcon {
+        &self.icon
+    }
+
+    #[must_use]
+    pub const fn color(&self) -> ProjectColor {
+        self.color.effective()
+    }
+
+    #[must_use]
+    pub const fn color_override(&self) -> Option<ProjectColor> {
+        self.color.override_color()
+    }
+
+    #[must_use]
+    pub fn with_icon(mut self, icon: ProjectIcon) -> Self {
+        self.icon = icon;
+        self
+    }
+
+    #[must_use]
+    pub fn into_parts(self) -> (ProjectIcon, ProjectColor) {
+        (self.icon, self.color.effective())
+    }
+}
 
 /// Identifies a managed project's canonical multiplexer session.
 #[nutype(
@@ -46,6 +278,24 @@ impl ProjectStatus {
 
 /// Maximum number of multiplexer sessions represented by one managed project tab.
 pub const PROJECT_TMUX_SESSIONS_MAX: usize = 3;
+
+impl ProjectMuxSessionName {
+    /// Returns the canonical session followed by its two project-local slots.
+    #[must_use]
+    pub fn allowed_session_names(&self) -> [crate::SessionName; PROJECT_TMUX_SESSIONS_MAX] {
+        let canonical = crate::SessionName::from(self.clone());
+        let first = crate::SessionName::from_project_suffix(self, 1);
+        let second = crate::SessionName::from_project_suffix(self, 2);
+        [canonical, first, second]
+    }
+
+    /// Returns the two optional project-local slots after the canonical session.
+    #[must_use]
+    pub fn additional_session_names(&self) -> [crate::SessionName; 2] {
+        let [_, first, second] = self.allowed_session_names();
+        [first, second]
+    }
+}
 
 /// Identifies an absolute managed-project filesystem path.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -176,94 +426,8 @@ pub struct Project {
     path: ProjectPath,
     configured_color: Option<ProjectColor>,
     appearance: ProjectAppearance,
+    viewable_extensions: ViewableFileExtensions,
     status: ProjectStatus,
-}
-
-/// The ordered multiplexer sessions selectable within one managed project tab.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub struct ProjectMuxSessions {
-    project_id: ProjectId,
-    canonical_session_name: ProjectMuxSessionName,
-    session_names: Vec<crate::SessionName>,
-}
-
-impl ProjectMuxSessions {
-    pub fn try_new(
-        project_id: ProjectId,
-        canonical_session_name: ProjectMuxSessionName,
-        session_names: impl IntoIterator<Item = crate::SessionName>,
-    ) -> Result<Self, ProjectMuxSessionsError> {
-        let session_names = session_names.into_iter().collect::<Vec<_>>();
-        let canonical_name = crate::SessionName::from(canonical_session_name.clone());
-        if !session_names.contains(&canonical_name) {
-            return Err(ProjectMuxSessionsError::MissingCanonical {
-                session_name: canonical_name,
-            });
-        }
-        for (index, session_name) in session_names.iter().enumerate() {
-            if session_names[..index].contains(session_name) {
-                return Err(ProjectMuxSessionsError::Duplicate {
-                    session_name: session_name.clone(),
-                });
-            }
-        }
-
-        let supported_session_names = Self::supported_session_names(&canonical_session_name);
-        if let Some(session_name) = session_names
-            .iter()
-            .find(|session_name| !supported_session_names.contains(session_name))
-        {
-            return Err(ProjectMuxSessionsError::OutsideProject {
-                session_name: session_name.clone(),
-            });
-        }
-        let session_names = supported_session_names
-            .into_iter()
-            .filter(|session_name| session_names.contains(session_name))
-            .collect();
-
-        Ok(Self {
-            project_id,
-            canonical_session_name,
-            session_names,
-        })
-    }
-
-    #[must_use]
-    pub fn project_id(&self) -> &ProjectId {
-        &self.project_id
-    }
-
-    #[must_use]
-    pub fn canonical_session_name(&self) -> &ProjectMuxSessionName {
-        &self.canonical_session_name
-    }
-
-    #[must_use]
-    pub fn session_names(&self) -> &[crate::SessionName] {
-        &self.session_names
-    }
-
-    #[must_use]
-    pub fn creation_session_names(&self) -> [crate::SessionName; 2] {
-        let [_, first, second] = Self::supported_session_names(&self.canonical_session_name);
-        [first, second]
-    }
-
-    #[must_use]
-    pub fn contains(&self, session_name: &crate::SessionName) -> bool {
-        self.session_names.contains(session_name)
-    }
-
-    #[must_use]
-    pub fn supported_session_names(
-        canonical_session_name: &ProjectMuxSessionName,
-    ) -> [crate::SessionName; PROJECT_TMUX_SESSIONS_MAX] {
-        let canonical = crate::SessionName::from(canonical_session_name.clone());
-        let first = crate::SessionName::from_project_suffix(canonical_session_name, 1);
-        let second = crate::SessionName::from_project_suffix(canonical_session_name, 2);
-        [canonical, first, second]
-    }
 }
 
 impl Project {
@@ -313,8 +477,15 @@ impl Project {
             path,
             configured_color,
             appearance,
+            viewable_extensions: ViewableFileExtensions::default(),
             status,
         }
+    }
+
+    #[must_use]
+    pub fn with_viewable_extensions(mut self, viewable_extensions: ViewableFileExtensions) -> Self {
+        self.viewable_extensions = viewable_extensions;
+        self
     }
 
     #[must_use]
@@ -353,6 +524,11 @@ impl Project {
     }
 
     #[must_use]
+    pub const fn viewable_extensions(&self) -> &ViewableFileExtensions {
+        &self.viewable_extensions
+    }
+
+    #[must_use]
     pub const fn status(&self) -> ProjectStatus {
         self.status
     }
@@ -369,20 +545,16 @@ pub struct ProjectPathError {
     path: PathBuf,
 }
 
-#[derive(Clone, Debug, Error, Eq, PartialEq)]
-pub enum ProjectMuxSessionsError {
-    #[error("project multiplexer sessions omit the canonical session: {session_name}")]
-    MissingCanonical { session_name: crate::SessionName },
-    #[error("project multiplexer session is duplicated: {session_name}")]
-    Duplicate { session_name: crate::SessionName },
-    #[error("multiplexer session does not belong to the project: {session_name}")]
-    OutsideProject { session_name: crate::SessionName },
-}
-
 #[derive(Debug, Error)]
 #[error("project color must use #rrggbb RGB notation: {value}")]
 pub struct ProjectColorError {
     value: String,
+}
+
+#[derive(Debug, Error)]
+pub enum ProjectIconError {
+    #[error("invalid project icon ID: {value}")]
+    InvalidId { value: String },
 }
 
 fn is_project_name(raw: &str) -> bool {
@@ -423,8 +595,10 @@ mod tests {
     use std::path::PathBuf;
 
     use super::{
-        Project, ProjectColor, ProjectId, ProjectMuxSessionName, ProjectMuxSessions,
-        ProjectMuxSessionsError, ProjectName, ProjectPath, ProjectStatus,
+        Project, ProjectAppearance, ProjectColor, ProjectIcon, ProjectIconError, ProjectId,
+        ProjectMuxSessionName, ProjectName, ProjectPath, ProjectStatus,
+        VIEWABLE_FILE_EXTENSIONS_MAX, ViewableFileExtension, ViewableFileExtensions,
+        ViewableFileExtensionsError,
     };
 
     fn session_name(value: &str) -> crate::SessionName {
@@ -457,7 +631,42 @@ mod tests {
         assert_eq!(project.appearance().icon().as_str(), "folder-git-2");
         assert_eq!(project.appearance().color().to_string(), "#ef5e54");
         assert_eq!(project.appearance().color_override(), None);
+        assert_eq!(project.viewable_extensions().as_slice()[0].as_str(), "md");
         assert_eq!(project.status(), ProjectStatus::Enabled);
+    }
+
+    #[test]
+    fn viewable_extensions_normalize_deduplicate_and_match_suffixes() {
+        let extensions = ViewableFileExtensions::try_new([" .MD ", "rs", "md", "d.ts"]).unwrap();
+
+        assert_eq!(
+            extensions
+                .as_slice()
+                .iter()
+                .map(ViewableFileExtension::as_str)
+                .collect::<Vec<_>>(),
+            ["md", "rs", "d.ts"]
+        );
+        assert!(extensions.matches_path(PathBuf::from("/tmp/README.MD").as_path()));
+        assert!(extensions.matches_path(PathBuf::from("/tmp/index.d.ts").as_path()));
+        assert!(!extensions.matches_path(PathBuf::from("/tmp/md").as_path()));
+        assert!(!extensions.matches_path(PathBuf::from("/tmp/readme.mdx").as_path()));
+    }
+
+    #[test]
+    fn viewable_extensions_reject_invalid_values_and_bound_the_collection() {
+        for invalid in ["", ".", "two words", "/md", "md.", "d..ts"] {
+            assert!(ViewableFileExtensions::try_new([invalid]).is_err());
+        }
+        let too_many = (0..=VIEWABLE_FILE_EXTENSIONS_MAX)
+            .map(|index| format!("x{index}"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            ViewableFileExtensions::try_new(too_many),
+            Err(ViewableFileExtensionsError::TooMany {
+                maximum: VIEWABLE_FILE_EXTENSIONS_MAX,
+            })
+        );
     }
 
     #[test]
@@ -514,54 +723,67 @@ mod tests {
     }
 
     #[test]
-    fn project_mux_sessions_normalize_the_three_supported_slots() {
-        let sessions = ProjectMuxSessions::try_new(
-            ProjectId::try_new("MUX").unwrap(),
-            ProjectMuxSessionName::try_new("mux").unwrap(),
-            [session_name("mux-2"), session_name("mux")],
-        )
-        .unwrap();
-
+    fn project_icon_accepts_lucide_ids() {
+        assert_eq!(ProjectIcon::default().as_str(), "folder-git-2");
         assert_eq!(
-            sessions.session_names(),
-            [session_name("mux"), session_name("mux-2")]
+            ProjectIcon::try_new("folder-git-2").unwrap().as_str(),
+            "folder-git-2"
         );
-        assert_eq!(
-            sessions.creation_session_names(),
-            [session_name("mux-1"), session_name("mux-2")]
-        );
+        assert_eq!(ProjectIcon::try_new("heart").unwrap().as_str(), "heart");
     }
 
     #[test]
-    fn project_mux_sessions_reject_missing_duplicate_and_foreign_names() {
-        let project_id = ProjectId::try_new("MUX").unwrap();
-        let canonical = ProjectMuxSessionName::try_new("mux").unwrap();
+    fn project_icon_rejects_invalid_lucide_ids() {
+        for invalid_icon in [
+            "",
+            "Not-Lucide",
+            "not_a_lucide_icon",
+            "-heart",
+            "heart-",
+            "heart--pulse",
+            "not a lucide icon",
+        ] {
+            assert!(matches!(
+                ProjectIcon::try_new(invalid_icon),
+                Err(ProjectIconError::InvalidId { value }) if value == invalid_icon
+            ));
+        }
+        let too_long_icon = "a".repeat(65);
+        assert!(matches!(
+            ProjectIcon::try_new(&too_long_icon),
+            Err(ProjectIconError::InvalidId { value }) if value == too_long_icon
+        ));
+    }
 
+    #[test]
+    fn project_appearance_distinguishes_inherited_colors_from_overrides() {
+        let icon = ProjectIcon::try_new("database").unwrap();
+        let inherited_color = ProjectColor::try_new("#112233").unwrap();
+        let override_color = ProjectColor::try_new("#445566").unwrap();
+
+        let inherited = ProjectAppearance::with_inherited_color(icon.clone(), inherited_color);
+        assert_eq!(inherited.color(), inherited_color);
+        assert_eq!(inherited.color_override(), None);
+
+        let overridden = ProjectAppearance::with_color_override(icon, override_color);
+        assert_eq!(overridden.color(), override_color);
+        assert_eq!(overridden.color_override(), Some(override_color));
+    }
+
+    #[test]
+    fn project_mux_session_name_derives_its_allowed_slots() {
+        let canonical = ProjectMuxSessionName::try_new("mux").unwrap();
         assert_eq!(
-            ProjectMuxSessions::try_new(
-                project_id.clone(),
-                canonical.clone(),
-                [session_name("mux-1")],
-            ),
-            Err(ProjectMuxSessionsError::MissingCanonical {
-                session_name: session_name("mux"),
-            })
+            canonical.allowed_session_names(),
+            [
+                session_name("mux"),
+                session_name("mux-1"),
+                session_name("mux-2")
+            ]
         );
-        assert!(matches!(
-            ProjectMuxSessions::try_new(
-                project_id.clone(),
-                canonical.clone(),
-                [session_name("mux"), session_name("mux")],
-            ),
-            Err(ProjectMuxSessionsError::Duplicate { .. })
-        ));
-        assert!(matches!(
-            ProjectMuxSessions::try_new(
-                project_id,
-                canonical,
-                [session_name("mux"), session_name("mux-3")],
-            ),
-            Err(ProjectMuxSessionsError::OutsideProject { .. })
-        ));
+        assert_eq!(
+            canonical.additional_session_names(),
+            [session_name("mux-1"), session_name("mux-2")]
+        );
     }
 }

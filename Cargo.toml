@@ -7,6 +7,7 @@ members = [
     "crates/mimux-models",
     "crates/mimux-application",
     "crates/mimux-infra",
+    "crates/mimux-native-service",
     "crates/mimux-migrator",
     "crates/mimux-cli",
     "crates/mimux-server",
@@ -24,6 +25,7 @@ default-members = [
     "crates/mimux-models",
     "crates/mimux-application",
     "crates/mimux-infra",
+    "crates/mimux-native-service",
     "crates/mimux-cli",
     "crates/mimux-server",
     "crates/mimux-client",
@@ -47,6 +49,7 @@ cargo_metadata = "0.23"
 clap = { version = "4", features = ["derive"] }
 criterion = "0.8.2"
 cqrsy = "0.11.0"
+directories = "6.0.0"
 libc = "0.2"
 leptos = { version = "0.8", features = ["csr"] }
 leptos-fetch = "=0.4.10"
@@ -68,6 +71,7 @@ resvg = { version = "0.47.0", default-features = false }
 rustix = { version = "1.1.4", features = ["fs"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
+service-manager = "0.11.0"
 sqlx = { version = "0.9.0", default-features = false, features = [
     "runtime-tokio",
     "sqlite",
@@ -93,6 +97,7 @@ mimux-models = { version = "=0.1.0", path = "crates/mimux-models" }
 mimux-i18n = { version = "=0.1.0", path = "crates/mimux-i18n" }
 mimux-application = { version = "=0.1.0", path = "crates/mimux-application" }
 mimux-infra = { version = "=0.1.0", path = "crates/mimux-infra" }
+mimux-native-service = { version = "=0.1.0", path = "crates/mimux-native-service" }
 mimux-migrator = { version = "=0.1.0", path = "crates/mimux-migrator" }
 mimux-server = { version = "=0.1.0", path = "crates/mimux-server" }
 mimux-cli = { version = "=0.1.0", path = "crates/mimux-cli" }
@@ -100,9 +105,6 @@ mimux-client = { version = "=0.1.0", path = "crates/mimux-client" }
 mimux-transport = { version = "=0.1.0", path = "crates/mimux-transport" }
 mimux-ui-contracts = { version = "=0.1.0", path = "crates/mimux-ui-contracts" }
 mimux-benchmarks = { version = "=0.1.0", path = "benchmarks" }
-xtk-test = { version = "0.10", features = [
-    "json",
-] }
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -2 }
@@ -116,11 +118,9 @@ unimplemented = "warn"
 unreachable = "warn"
 dbg_macro = "warn"
 disallowed_methods = "deny"
-cognitive_complexity = "warn"
-branches_sharing_code = "warn"
 collection_is_never_read = "warn"
-must_use_candidate = "allow"
 missing_errors_doc = "allow"
+struct_field_names = "allow"
 
 [profile.dev.package."*"]
 debug = false

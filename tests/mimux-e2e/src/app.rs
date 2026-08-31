@@ -126,6 +126,7 @@ impl TrackedProjectSeed {
             directory: self.directory_as_str()?.to_owned(),
             mux_session_name: self.mux_session_name.clone(),
             color: None,
+            viewable_extensions: vec!["md".to_owned()],
         })
     }
 
@@ -223,14 +224,18 @@ impl ServerProcess {
     }
 }
 
+fn stop_server(child: &mut Child) {
+    terminate(child);
+    if !wait_for_exit(child, SHUTDOWN_GRACE) {
+        let _ = child.kill();
+    }
+    let _ = child.wait();
+}
+
 impl Drop for ServerProcess {
     fn drop(&mut self) {
         if let Some(mut child) = self.child.take() {
-            terminate(&mut child);
-            if !wait_for_exit(&mut child, SHUTDOWN_GRACE) {
-                let _ = child.kill();
-            }
-            let _ = child.wait();
+            stop_server(&mut child);
         }
     }
 }
@@ -374,24 +379,24 @@ async fn seed_server(
 }
 
 async fn seed_profile(client: &MimuxClient, seed: &ProfileSeed) -> Result<()> {
-    client
+    let profile_id = client
         .profiles()
         .create_profile(request(CreateProfileRequest {
             profile_name: seed.profile_name.clone(),
         }))
         .await
-        .context("creating the seeded profile")?;
+        .context("creating the seeded profile")?
+        .into_inner()
+        .profile_id;
     client
         .profiles()
-        .set_active_profile(request(SetActiveProfileRequest {
-            profile_name: seed.profile_name.clone(),
-        }))
+        .set_active_profile(request(SetActiveProfileRequest { profile_id }))
         .await
         .context("activating the seeded profile")?;
     client
         .profiles()
         .add_profile_projects(request(AddProfileProjectsRequest {
-            profile_name: seed.profile_name.clone(),
+            profile_id,
             project_ids: seed.project_ids.clone(),
         }))
         .await
@@ -399,7 +404,7 @@ async fn seed_profile(client: &MimuxClient, seed: &ProfileSeed) -> Result<()> {
     client
         .profiles()
         .set_profile_file_filter(request(SetProfileFileFilterRequest {
-            profile_name: seed.profile_name.clone(),
+            profile_id,
             file_filter: seed.file_filter.as_wire().into(),
         }))
         .await

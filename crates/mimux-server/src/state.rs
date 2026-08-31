@@ -3,21 +3,62 @@
 use std::{path::PathBuf, sync::Arc};
 
 use axum::extract::FromRef;
-use mimux_application::ports::{ProjectMuxClient, ProjectMuxClientError};
-use mimux_infra::{SqliteStore, fs::LocalFileSystem, pty::ChildSpec};
+use mimux_application::{
+    ports::{AutostartManager, AutostartManagerError, MuxClient, MuxClientError},
+    terminal::quick_read::TerminalQuickReadSessions,
+};
+use mimux_infra::{fs::LocalFileSystem, pty::ChildSpec};
+use mimux_models::{ProfileId, TerminalShellLifecycle};
+use tokio::sync::broadcast;
 
 use crate::file_operations::FileOperationAdmission;
 
 pub type DynTerminal = Arc<dyn mimux_application::ports::TerminalClient>;
 
-#[derive(Clone, Debug)]
-pub enum ConfiguredProjectMuxClient {
-    Tmux(mimux_infra::tmux::TmuxProjectClient),
-    None(mimux_infra::hermetic::NullProjectMuxClient),
+const PROFILE_TERMINAL_TAB_CHANGE_CAPACITY: usize = 64;
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ProfileTerminalTabChange {
+    Profile(ProfileId),
+    All,
 }
 
-impl ProjectMuxClient for ConfiguredProjectMuxClient {
-    async fn session_names(&self) -> Result<Vec<mimux_models::SessionName>, ProjectMuxClientError> {
+#[derive(Clone)]
+pub(crate) struct ProfileTerminalTabChanges {
+    sender: broadcast::Sender<ProfileTerminalTabChange>,
+}
+
+impl Default for ProfileTerminalTabChanges {
+    fn default() -> Self {
+        let (sender, _) = broadcast::channel(PROFILE_TERMINAL_TAB_CHANGE_CAPACITY);
+        Self { sender }
+    }
+}
+
+impl ProfileTerminalTabChanges {
+    pub(crate) fn notify_profile(&self, profile_id: ProfileId) {
+        let _ = self
+            .sender
+            .send(ProfileTerminalTabChange::Profile(profile_id));
+    }
+
+    pub(crate) fn notify_all(&self) {
+        let _ = self.sender.send(ProfileTerminalTabChange::All);
+    }
+
+    pub(crate) fn subscribe(&self) -> broadcast::Receiver<ProfileTerminalTabChange> {
+        self.sender.subscribe()
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum ConfiguredMuxClient {
+    Tmux(mimux_infra::tmux::TmuxMuxClient),
+    None(mimux_infra::hermetic::NullMuxClient),
+}
+
+impl MuxClient for ConfiguredMuxClient {
+    async fn session_names(&self) -> Result<Vec<mimux_models::SessionName>, MuxClientError> {
         match self {
             Self::Tmux(client) => client.session_names().await,
             Self::None(client) => client.session_names().await,
@@ -28,10 +69,25 @@ impl ProjectMuxClient for ConfiguredProjectMuxClient {
         &self,
         session_name: &mimux_models::SessionName,
         directory: &mimux_models::ProjectPath,
-    ) -> Result<(), ProjectMuxClientError> {
+    ) -> Result<(), MuxClientError> {
         match self {
             Self::Tmux(client) => client.create_session(session_name, directory).await,
             Self::None(client) => client.create_session(session_name, directory).await,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum ConfiguredAutostartManager {
+    Native(mimux_infra::autostart::NativeAutostartManager),
+    None(mimux_infra::hermetic::NullAutostartManager),
+}
+
+impl AutostartManager for ConfiguredAutostartManager {
+    async fn set_enabled(&self, enabled: bool) -> Result<(), AutostartManagerError> {
+        match self {
+            Self::Native(manager) => manager.set_enabled(enabled).await,
+            Self::None(manager) => manager.set_enabled(enabled).await,
         }
     }
 }
@@ -55,26 +111,36 @@ impl StreamState {
 pub struct AppState {
     pub(crate) file_system: LocalFileSystem,
     pub(crate) file_operations: FileOperationAdmission,
-    pub(crate) database: SqliteStore,
-    pub(crate) project_mux: ConfiguredProjectMuxClient,
+    pub(crate) database: sqlx::SqlitePool,
+    pub(crate) autostart: ConfiguredAutostartManager,
+    pub(crate) profile_terminal_tab_changes: ProfileTerminalTabChanges,
+    pub(crate) recent_file_sessions: TerminalQuickReadSessions,
+    pub(crate) mux: ConfiguredMuxClient,
     pub(crate) terminal: DynTerminal,
+    pub(crate) active_terminal_shell_lifecycle: TerminalShellLifecycle,
     pub(crate) stream: StreamState,
 }
 
 impl AppState {
     #[must_use]
     pub fn new(
-        database: SqliteStore,
+        database: sqlx::SqlitePool,
+        autostart: ConfiguredAutostartManager,
         stream: StreamState,
-        project_mux: ConfiguredProjectMuxClient,
+        mux: ConfiguredMuxClient,
         terminal: DynTerminal,
+        active_terminal_shell_lifecycle: TerminalShellLifecycle,
     ) -> Self {
         Self {
             file_system: LocalFileSystem,
             file_operations: FileOperationAdmission::default(),
             database,
-            project_mux,
+            autostart,
+            profile_terminal_tab_changes: ProfileTerminalTabChanges::default(),
+            recent_file_sessions: TerminalQuickReadSessions::default(),
+            mux,
             terminal,
+            active_terminal_shell_lifecycle,
             stream,
         }
     }

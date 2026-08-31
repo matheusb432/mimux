@@ -1,17 +1,17 @@
 use leptos::prelude::*;
 use leptos_i18n::{t_string, td_string};
-use mimux_i18n::{create_project_error_message, use_i18n};
+use mimux_i18n::{Locale, create_project_error_message, use_i18n};
 use mimux_models::ProjectId;
 
 use super::project_form::{ProjectForm, ProjectFormMode, ValidatedProjectForm};
 use crate::{
-    app::application_navigation::use_app_navigation,
+    app::application_navigation::{AppNavigation, use_app_navigation},
     entities::{
         profiles::api::query::invalidate_profile_queries,
         projects::api::{CreateProject, use_create_project},
     },
     shared::{
-        grpc::{EndpointApiError, report_request_error},
+        grpc::report_request_error,
         toast::toast_context::ToastContext,
         ui::{
             app_bar::AppBar,
@@ -23,36 +23,52 @@ use crate::{
     },
 };
 
+fn report_create_project_result(
+    result: Result<(), crate::shared::grpc::RequestError>,
+    submitted_project_id: RwSignal<Option<ProjectId>>,
+    toasts: ToastContext,
+    locale: Locale,
+    app_navigation: AppNavigation,
+) {
+    match result {
+        Ok(()) => {
+            let Some(project_id) = submitted_project_id.get_untracked() else {
+                return;
+            };
+            toasts.success(td_string!(
+                locale,
+                project_create.created,
+                project_id = project_id.as_ref()
+            ));
+            app_navigation.settings.project(project_id);
+        }
+        Err(error) => {
+            submitted_project_id.set(None);
+            toasts.error(report_request_error(
+                "creating a project failed",
+                locale,
+                &error,
+                create_project_error_message,
+            ));
+        }
+    }
+}
+
 #[component]
 pub(crate) fn ProjectCreateView() -> impl IntoView {
     let i18n = use_i18n();
     let app_navigation = use_app_navigation();
     let toasts = expect_context::<ToastContext>();
     let submitted_project_id = RwSignal::new(None::<ProjectId>);
-    let create_project = use_create_project(move |result: Result<(), EndpointApiError>| {
+    let create_project = use_create_project(move |result| {
         invalidate_profile_queries();
-        match result {
-            Ok(()) => {
-                let Some(project_id) = submitted_project_id.get_untracked() else {
-                    return;
-                };
-                toasts.success(td_string!(
-                    i18n.get_locale_untracked(),
-                    project_create.created,
-                    project_id = project_id.as_ref()
-                ));
-                app_navigation.settings.project(project_id);
-            }
-            Err(error) => {
-                submitted_project_id.set(None);
-                toasts.error(report_request_error(
-                    "creating a project failed",
-                    i18n.get_locale_untracked(),
-                    &error,
-                    create_project_error_message,
-                ));
-            }
-        }
+        report_create_project_result(
+            result,
+            submitted_project_id,
+            toasts,
+            i18n.get_locale_untracked(),
+            app_navigation,
+        );
     });
     let pending = create_project.pending();
 

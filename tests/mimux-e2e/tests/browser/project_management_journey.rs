@@ -41,17 +41,19 @@ async fn seed_profile_membership(server: &app::ServerProcess) -> Result<()> {
     let client = MimuxClient::connect(server.origin())
         .await
         .context("connecting the project-management fixture client")?;
-    client
+    let profile_id = client
         .profiles()
         .create_profile(request(CreateProfileRequest {
             profile_name: "work".to_owned(),
         }))
         .await
-        .context("creating the project-management profile")?;
+        .context("creating the project-management profile")?
+        .into_inner()
+        .profile_id;
     client
         .profiles()
         .add_profile_projects(request(AddProfileProjectsRequest {
-            profile_name: "work".to_owned(),
+            profile_id,
             project_ids: vec!["MX".to_owned()],
         }))
         .await
@@ -78,6 +80,20 @@ async fn return_from_profiles_to_settings(page: &Page) -> Result<()> {
     expect(page.locator(handles::APP_BAR_TITLE))
         .to_have_text("Settings")
         .await?;
+    Ok(())
+}
+
+async fn expect_required_project_fields(page: &Page) -> Result<()> {
+    for label in [
+        "Project ID",
+        "Display name",
+        "Directory",
+        "Multiplexer session name",
+    ] {
+        expect(page.get_by_label(label, true))
+            .to_have_attribute("aria-invalid", "true")
+            .await?;
+    }
     Ok(())
 }
 
@@ -112,16 +128,7 @@ async fn project_catalog_management_reconciles_profile_views() -> Result<()> {
         let create = get_button(page, "Create project");
         expect(create.clone()).to_be_enabled().await?;
         create.click(None).await?;
-        for label in [
-            "Project ID",
-            "Display name",
-            "Directory",
-            "Multiplexer session name",
-        ] {
-            expect(page.get_by_label(label, true))
-                .to_have_attribute("aria-invalid", "true")
-                .await?;
-        }
+        expect_required_project_fields(page).await?;
         expect(create.clone()).to_be_enabled().await?;
 
         page.get_by_label("Project ID", true)

@@ -20,17 +20,21 @@ pub fn Keycap(
     #[prop(optional)] on_click: Option<Callback<()>>,
     #[prop(optional)] on_pointer_down: Option<Callback<web_sys::PointerEvent>>,
     #[prop(optional)] on_pointer_release: Option<Callback<web_sys::PointerEvent>>,
-    #[prop(optional, into)] aria_pressed: Option<Signal<bool>>,
+    #[prop(optional, into)] aria_pressed: Signal<Option<bool>>,
+    #[prop(optional, into)] aria_label: Option<String>,
     #[prop(optional, into)] test_id: Option<String>,
+    #[prop(optional, into)] disabled: Signal<bool>,
 ) -> impl IntoView {
     view! {
         <button
             type="button"
-            class="group grid h-7 min-w-10 flex-none touch-manipulation place-items-center border-0 bg-transparent p-0 text-micro font-semibold cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+            class="group grid h-7 min-w-10 flex-none touch-manipulation place-items-center border-0 bg-transparent p-0 text-micro font-semibold cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-45"
             class:text-text=move || variant.get() != KeycapVariant::Danger
             class:text-danger=move || variant.get() == KeycapVariant::Danger
             data-testid=test_id
-            aria-pressed=move || aria_pressed.map(|pressed| pressed.get().to_string())
+            aria-label=aria_label
+            aria-pressed=move || aria_pressed.get().map(|pressed| pressed.to_string())
+            prop:disabled=move || disabled.get()
             tabindex="-1"
             on:click=move |_| {
                 if let Some(on_click) = on_click {

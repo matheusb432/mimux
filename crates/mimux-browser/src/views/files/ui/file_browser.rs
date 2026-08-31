@@ -2,14 +2,14 @@
 
 use leptos::prelude::*;
 use leptos_i18n::{t_string, td_string};
-use mimux_i18n::{Locale, get_profiles_error_message, list_files_error_message, use_i18n};
+use mimux_i18n::{Locale, list_files_error_message, list_profiles_error_message, use_i18n};
 use mimux_ui_contracts::test_ids;
 
 use crate::{
     app::application_navigation::use_app_navigation,
-    entities::profiles::api::query::{GetProfilesRequestError, use_get_profiles},
+    entities::profiles::api::query::use_get_active_profile,
     shared::{
-        grpc::{ClientApiError, EndpointApiError, log_request_error},
+        grpc::report_request_error,
         ui::{
             button::{Button, ButtonSize, ButtonVariant},
             chevron::Chevron,
@@ -29,9 +29,10 @@ use crate::{
     views::files::{
         api::{
             file_search,
-            get_file_listing::{
-                self, FileEntry, FileEntryKind, FileListing, ProfileFileFilterRoot,
+            get_profile_file_scope::{
+                ProfileFileRoot, ProfileFileScope, use_active_profile_file_scope,
             },
+            list_directory::{self, DirectoryListing, DirectoryTarget, FileEntry, FileEntryKind},
         },
         files_view_state::FilesViewState,
         ui::{file_size::format_file_size, project_root_mark::ProjectRootMark},
@@ -45,8 +46,13 @@ pub(in crate::views::files) fn FileBrowser() -> impl IntoView {
     files_state.query().set(String::new());
     let current_directory = files_state.current_directory();
     let listing_generation = files_state.listing_generation();
-    let listing = get_file_listing::use_list_directory(move || get_file_listing::GetFileListing {
-        path: current_directory.get(),
+    let active_profile_resource = use_get_active_profile();
+    let profile_file_scope =
+        use_active_profile_file_scope(active_profile_resource, listing_generation);
+    let listing = list_directory::use_list_directory(move || list_directory::ListDirectory {
+        target: current_directory
+            .get()
+            .map_or(DirectoryTarget::Home, DirectoryTarget::AbsolutePath),
         generation: listing_generation.get(),
     });
     view! {
@@ -59,41 +65,46 @@ pub(in crate::views::files) fn FileBrowser() -> impl IntoView {
                     />
                 }
             }>
-                {move || match listing.get() {
-                    Some((generation, Err(error))) if generation == listing_generation.get() => {
-                        let message = list_files_request_error_message(i18n.get_locale(), &error);
-                        let action = Box::new(move || {
-                            view! {
-                                <Button
-                                    variant=ButtonVariant::AccentSubtle
-                                    size=ButtonSize::Compact
-                                    on_click=Callback::new(move |()| current_directory.set(None))
-                                >
-                                    {move || t_string!(i18n, files.go_home)}
-                                </Button>
-                            }
-                                .into_any()
-                        }) as Children;
+                {move || match (profile_file_scope.get(), listing.get()) {
+                    (Some(Some(Err(error))), _) => {
                         view! {
-                            <StatusState
-                                message
-                                action=Some(action)
-                                variant=StatusStateVariant::Error
+                            <FileBrowserRequestError
+                                error
+                                context="loading a profile file scope failed"
+                                action_label=t_string!(i18n, common.retry).to_owned()
+                                on_action=Callback::new(move |()| profile_file_scope.refetch())
                             />
                         }
                             .into_any()
                     }
-                    Some(
-                        (generation, Ok(FileListing::ProfileFilter { roots })),
+                    (
+                        _,
+                        Some((generation, Err(error))),
                     ) if generation == listing_generation.get() => {
+                        view! {
+                            <FileBrowserRequestError
+                                error
+                                context="loading a file directory failed"
+                                action_label=t_string!(i18n, files.go_home).to_owned()
+                                on_action=Callback::new(move |()| current_directory.set(None))
+                            />
+                        }
+                            .into_any()
+                    }
+                    (
+                        Some(Some(Ok(ProfileFileScope::ProjectDirectories { roots }))),
+                        _,
+                    ) if current_directory.get().is_none() => {
                         view! { <ProfileFilterRows roots /> }.into_any()
                     }
-                    Some(
-                        (
-                            generation,
-                            Ok(FileListing::Directory { path, parent, filter_root, entries }),
-                        ),
+                    (
+                        Some(scope),
+                        Some((generation, Ok(DirectoryListing { path, parent, entries }))),
                     ) if generation == listing_generation.get() => {
+                        let filter_root = scope
+                            .as_ref()
+                            .and_then(|result| result.as_ref().ok())
+                            .and_then(|scope| scope.root_for_path(&path));
                         view! {
                             <DirectoryRows
                                 path=path
@@ -112,11 +123,33 @@ pub(in crate::views::files) fn FileBrowser() -> impl IntoView {
 }
 
 #[component]
-fn ProfileFilterRows(roots: Vec<ProfileFileFilterRoot>) -> impl IntoView {
+fn FileBrowserRequestError(
+    error: crate::shared::grpc::RequestError,
+    context: &'static str,
+    action_label: String,
+    on_action: Callback<()>,
+) -> impl IntoView {
+    let i18n = use_i18n();
+    let message =
+        report_request_error(context, i18n.get_locale(), &error, list_files_error_message);
+    let action = Box::new(move || {
+        view! {
+            <Button variant=ButtonVariant::AccentSubtle size=ButtonSize::Compact on_click=on_action>
+                {action_label.clone()}
+            </Button>
+        }
+        .into_any()
+    }) as Children;
+
+    view! { <StatusState message action=Some(action) variant=StatusStateVariant::Error /> }
+}
+
+#[component]
+fn ProfileFilterRows(roots: Vec<ProfileFileRoot>) -> impl IntoView {
     let i18n = use_i18n();
     let current_directory = expect_context::<FilesViewState>().current_directory();
     if roots.is_empty() {
-        let profiles_query = use_get_profiles();
+        let active_profile_query = use_get_active_profile();
         let app_navigation = use_app_navigation();
         let open_settings_action = move || {
             Box::new(move || {
@@ -134,8 +167,8 @@ fn ProfileFilterRows(roots: Vec<ProfileFileFilterRoot>) -> impl IntoView {
         };
         view! {
             {move || {
-                profiles_query
-                    .with(|profiles_result| match profiles_result {
+                active_profile_query
+                    .with(|profile_result| match profile_result {
                         None => {
                             view! {
                                 <StatusState
@@ -149,9 +182,11 @@ fn ProfileFilterRows(roots: Vec<ProfileFileFilterRoot>) -> impl IntoView {
                         Some(Err(error)) => {
                             view! {
                                 <StatusState
-                                    message=get_profiles_request_error_message(
+                                    message=report_request_error(
+                                        "loading profiles for the file browser failed",
                                         i18n.get_locale(),
                                         error,
+                                        list_profiles_error_message,
                                     )
                                     action=Some(open_settings_action())
                                     variant=StatusStateVariant::Error
@@ -159,8 +194,8 @@ fn ProfileFilterRows(roots: Vec<ProfileFileFilterRoot>) -> impl IntoView {
                             }
                                 .into_any()
                         }
-                        Some(Ok(profiles)) => {
-                            let (message, detail) = if profiles.active_profile().is_some() {
+                        Some(Ok(profile)) => {
+                            let (message, detail) = if profile.is_some() {
                                 (
                                     t_string!(i18n, files.no_project_folders).to_owned(),
                                     Some(t_string!(i18n, files.add_projects_in_settings).to_owned()),
@@ -202,8 +237,8 @@ fn ProfileFilterRows(roots: Vec<ProfileFileFilterRoot>) -> impl IntoView {
             >
                 {
                     let path = filter_root.path.clone();
-                    let project = Some(filter_root.project_mux_session_name);
-                    let label = filter_root.project_name.to_string();
+                    let project_id = filter_root.project_id;
+                    let label = profile_file_root_label(&filter_root.path);
                     let detail = filter_root.path.clone();
                     let file_name = label.clone();
                     view! {
@@ -214,7 +249,7 @@ fn ProfileFilterRows(roots: Vec<ProfileFileFilterRoot>) -> impl IntoView {
                                 current_directory.set(Some(path.clone()));
                             })
                         >
-                            <ProjectRootMark project=project />
+                            <ProjectRootMark project_id />
                             <ListItemText presentation=ListItemTextPresentation::MonospaceDetail>
                                 <span>{label}</span>
                                 <span>{detail}</span>
@@ -233,7 +268,7 @@ fn ProfileFilterRows(roots: Vec<ProfileFileFilterRoot>) -> impl IntoView {
 fn DirectoryRows(
     path: String,
     parent: Option<String>,
-    filter_root: Option<ProfileFileFilterRoot>,
+    filter_root: Option<ProfileFileRoot>,
     entries: Vec<FileEntry>,
 ) -> impl IntoView {
     let i18n = use_i18n();
@@ -242,7 +277,7 @@ fn DirectoryRows(
     let dir = path.clone();
     let entries_for_rows = entries.clone();
     let unix_time_seconds_current = unix_time_seconds();
-    let parent_destination = parent_directory_destination(parent, filter_root.as_ref());
+    let parent_destination = parent_directory_destination(&path, parent, filter_root.as_ref());
 
     view! {
         <FilesBreadcrumbs path=&path filter_root=filter_root.as_ref() />
@@ -302,7 +337,7 @@ fn ParentDirectoryRow(destination: DirectoryDestination) -> impl IntoView {
 #[component]
 pub(in crate::views::files) fn FilesBreadcrumbs<'directory>(
     path: &'directory str,
-    filter_root: Option<&'directory ProfileFileFilterRoot>,
+    filter_root: Option<&'directory ProfileFileRoot>,
 ) -> impl IntoView + use<> {
     let files_state = expect_context::<FilesViewState>();
     let current_directory = files_state.current_directory();
@@ -390,12 +425,14 @@ fn unix_time_seconds() -> u64 {
 }
 
 fn parent_directory_destination(
+    path: &str,
     parent: Option<String>,
-    filter_root: Option<&ProfileFileFilterRoot>,
+    filter_root: Option<&ProfileFileRoot>,
 ) -> Option<DirectoryDestination> {
-    parent
-        .map(DirectoryDestination::Directory)
-        .or_else(|| filter_root.map(|_| DirectoryDestination::Collection))
+    if filter_root.is_some_and(|root| root.path == path) {
+        return Some(DirectoryDestination::Collection);
+    }
+    parent.map(DirectoryDestination::Directory)
 }
 
 fn open_files_directory(
@@ -412,7 +449,7 @@ fn open_files_directory(
 
 fn breadcrumb_entries(
     path: &str,
-    filter_root: Option<&ProfileFileFilterRoot>,
+    filter_root: Option<&ProfileFileRoot>,
 ) -> Vec<DirectoryBreadcrumb> {
     let Some(filter_root) = filter_root else {
         return absolute_directory_breadcrumbs(path);
@@ -421,7 +458,7 @@ fn breadcrumb_entries(
     let mut entries = vec![
         DirectoryBreadcrumb::collection("files"),
         DirectoryBreadcrumb::directory(
-            filter_root.project_name.to_string(),
+            profile_file_root_label(&filter_root.path),
             filter_root.path.clone(),
         ),
     ];
@@ -438,6 +475,15 @@ fn breadcrumb_entries(
         entries.push(DirectoryBreadcrumb::directory(segment, full_path.clone()));
     }
     entries
+}
+
+fn profile_file_root_label(path: &str) -> String {
+    std::path::Path::new(path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or("/")
+        .to_string()
 }
 
 /// Formats a compact age for listing metadata.
@@ -463,38 +509,9 @@ fn entry_meta(locale: Locale, entry: &FileEntry, now: u64) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
-fn list_files_request_error_message(
-    locale: Locale,
-    error: &get_file_listing::ListFilesRequestError,
-) -> String {
-    log_request_error("loading a file directory failed", error);
-    match error {
-        EndpointApiError::Api { error, .. } => list_files_error_message(locale, error),
-        EndpointApiError::Client(error) => client_error_message(locale, error),
-    }
-}
-
-fn get_profiles_request_error_message(locale: Locale, error: &GetProfilesRequestError) -> String {
-    log_request_error("loading profiles for the file browser failed", error);
-    match error {
-        EndpointApiError::Api { error, .. } => get_profiles_error_message(locale, error),
-        EndpointApiError::Client(error) => client_error_message(locale, error),
-    }
-}
-
-fn client_error_message(locale: Locale, error: &ClientApiError) -> String {
-    match error {
-        ClientApiError::Timeout => td_string!(locale, errors.client.timeout).to_owned(),
-        ClientApiError::Transport => td_string!(locale, errors.client.transport).to_owned(),
-        ClientApiError::InvalidResponse => {
-            td_string!(locale, errors.client.invalid_response).to_owned()
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use mimux_models::ProjectMuxSessionName;
+    use mimux_models::ProjectId;
 
     use super::*;
 
@@ -516,10 +533,9 @@ mod tests {
 
     #[test]
     fn crumbs_stop_at_the_profile_filter_root() {
-        let filter_root = ProfileFileFilterRoot {
-            project_name: mimux_models::ProjectName::try_new("work").unwrap(),
+        let filter_root = ProfileFileRoot {
+            project_id: ProjectId::try_new("WORK").unwrap(),
             path: "/srv/work".into(),
-            project_mux_session_name: ProjectMuxSessionName::try_new("work").unwrap(),
         };
 
         assert_eq!(
@@ -542,21 +558,24 @@ mod tests {
 
     #[test]
     fn parent_navigation_returns_to_the_filter_or_parent_directory() {
-        let filter_root = ProfileFileFilterRoot {
-            project_name: mimux_models::ProjectName::try_new("work").unwrap(),
+        let filter_root = ProfileFileRoot {
+            project_id: ProjectId::try_new("WORK").unwrap(),
             path: "/srv/work".into(),
-            project_mux_session_name: ProjectMuxSessionName::try_new("work").unwrap(),
         };
 
         assert_eq!(
-            parent_directory_destination(None, Some(&filter_root)),
+            parent_directory_destination("/srv/work", Some("/srv".into()), Some(&filter_root),),
             Some(DirectoryDestination::Collection),
         );
         assert_eq!(
-            parent_directory_destination(Some("/srv/work".into()), Some(&filter_root)),
+            parent_directory_destination(
+                "/srv/work/src",
+                Some("/srv/work".into()),
+                Some(&filter_root),
+            ),
             Some(DirectoryDestination::Directory("/srv/work".into())),
         );
-        assert_eq!(parent_directory_destination(None, None), None);
+        assert_eq!(parent_directory_destination("/", None, None), None);
     }
 
     #[test]

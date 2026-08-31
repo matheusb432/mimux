@@ -10,19 +10,23 @@ use std::{
 use mimux_wire::v1::{
     AddProfileProjectsRequest, CheckTerminalSessionRequest, CommandPaletteActionConfiguration,
     CommandPaletteActionDefinition, CreateCommandPaletteActionRequest, CreateProfileRequest,
-    CreateProjectMuxSessionRequest, CreateProjectRequest, DeleteCommandPaletteActionRequest,
+    CreateProjectRequest, CreateProjectTerminalSessionsRequest, DeleteCommandPaletteActionRequest,
     DeleteProfileProjectRequest, DeleteProfileRequest, DeleteProjectRequest, DisableProjectRequest,
-    EnableProjectRequest, ErrorDetail, ErrorReason, GetFileListingRequest,
-    GetProfileCommandPaletteRequest, GetProjectRequest, GetUploadFileConstraintsRequest,
-    ListCommandPaletteActionsRequest, ListProfilesRequest, ListProjectMuxSessionsRequest,
-    ListProjectsRequest, MoveProfileProjectRequest, ProfileFileFilter, ProjectChanges,
+    EnableProjectRequest, ErrorDetail, ErrorReason, GetActiveProfileRequest,
+    GetProfileCommandPaletteRequest, GetProfileFileScopeRequest, GetProfileKeybarRequest,
+    GetProfileRequest, GetProjectRequest, GetUploadFileConstraintsRequest,
+    ListCommandPaletteActionsRequest, ListDirectoryRequest, ListProfilesRequest,
+    ListProjectsRequest, ListTerminalSessionsRequest, MoveProfileProjectRequest, ProfileChanges,
+    ProfileFileFilter, ProfilePreconditions, ProfileProjectIds, ProjectChanges,
     ProjectMoveDirection, ProjectStatus, ReadFileRequest, ReplaceProfileCommandPaletteRequest,
-    SetActiveProfileRequest, SetProfileFileFilterRequest, SetProjectAppearanceRequest,
-    UpdateCommandPaletteActionRequest, UpdateProjectRequest, UploadFileRequest,
-    command_palette_action_definition, command_palette_service_client::CommandPaletteServiceClient,
-    file_listing, file_service_client::FileServiceClient,
+    ReplaceProfileKeybarRequest, SetActiveProfileRequest, SetProfileFileFilterRequest,
+    SetProjectAppearanceRequest, TerminalActionTarget, TerminalBuiltInAction,
+    UpdateCommandPaletteActionRequest, UpdateProfileRequest, UpdateProjectRequest,
+    UploadFileRequest, command_palette_action_definition,
+    command_palette_service_client::CommandPaletteServiceClient,
+    file_service_client::FileServiceClient, list_directory_request,
     profile_service_client::ProfileServiceClient, project_service_client::ProjectServiceClient,
-    terminal_session_service_client::TerminalSessionServiceClient,
+    terminal_action_target, terminal_session_service_client::TerminalSessionServiceClient,
 };
 use prost::Message as _;
 use prost_types::FieldMask;
@@ -43,29 +47,34 @@ fn spawn_hermetic_server(port: u16, home: &Path, workspace: &Path) -> Child {
         .env("HOME", home)
         .current_dir(workspace)
         .spawn()
-        .expect("spawn hermetic mimux-server")
+        .unwrap()
 }
 
 async fn connect(port: u16) -> Channel {
     tonic::transport::Endpoint::from_shared(format!("http://127.0.0.1:{port}"))
-        .expect("valid gRPC endpoint")
+        .unwrap()
         .connect()
         .await
-        .expect("connect gRPC channel")
+        .unwrap()
 }
 
 fn detail(status: &Status) -> ErrorDetail {
-    ErrorDetail::decode(status.details()).expect("decode typed gRPC error detail")
+    ErrorDetail::decode(status.details()).unwrap()
 }
 
-fn text_configuration(label: &str, text: &str) -> CommandPaletteActionConfiguration {
+fn text_configuration(
+    label: Option<&str>,
+    text: &str,
+    submit: bool,
+) -> CommandPaletteActionConfiguration {
     CommandPaletteActionConfiguration {
-        label: label.to_owned(),
+        label: label.map(str::to_owned),
         icon: "text-cursor-input".to_owned(),
         definition: Some(CommandPaletteActionDefinition {
             value: Some(command_palette_action_definition::Value::Text(
                 text.to_owned(),
             )),
+            submit,
         }),
     }
 }
@@ -76,10 +85,10 @@ fn text_configuration(label: &str, text: &str) -> CommandPaletteActionConfigurat
     reason = "one process scenario exercises every generated application RPC in dependency order"
 )]
 async fn generated_clients_cover_all_application_services_and_rest_is_retired() {
-    let home = tempfile::tempdir().expect("temporary HOME");
-    let workspace = tempfile::tempdir().expect("temporary server workspace");
+    let home = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
     let upload_directory = home.path().join("uploads");
-    std::fs::create_dir(&upload_directory).expect("create upload directory");
+    std::fs::create_dir(&upload_directory).unwrap();
     let server = support::spawn_on_free_port(|port| {
         spawn_hermetic_server(port, home.path(), workspace.path())
     });
@@ -91,7 +100,7 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
     let constraints = files
         .get_upload_file_constraints(GetUploadFileConstraintsRequest {})
         .await
-        .expect("load upload constraints")
+        .unwrap()
         .into_inner();
     assert!(
         constraints
@@ -106,7 +115,7 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
             data: b"gRPC file body".to_vec(),
         })
         .await
-        .expect("upload file")
+        .unwrap()
         .into_inner();
     assert_eq!(uploaded.size_bytes, 14);
     let read = files
@@ -114,30 +123,27 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
             path: uploaded.path,
         })
         .await
-        .expect("read uploaded file")
+        .unwrap()
         .into_inner();
     assert_eq!(read.data, b"gRPC file body");
     let listing = files
-        .get_file_listing(GetFileListingRequest {
-            path: Some(upload_directory.to_string_lossy().into_owned()),
+        .list_directory(ListDirectoryRequest {
+            target: Some(list_directory_request::Target::AbsolutePath(
+                upload_directory.to_string_lossy().into_owned(),
+            )),
         })
         .await
-        .expect("list upload directory")
+        .unwrap()
         .into_inner()
-        .listing
-        .expect("listing payload")
-        .value
-        .expect("listing variant");
-    let file_listing::Value::Directory(listing) = listing else {
-        panic!("explicit path must return a directory listing");
-    };
+        .directory
+        .unwrap();
     assert_eq!(listing.entries.len(), 1);
     let relative_path = files
         .read_file(ReadFileRequest {
             path: "notes.txt".to_owned(),
         })
         .await
-        .expect_err("relative file path must fail");
+        .unwrap_err();
     assert_eq!(relative_path.code(), Code::InvalidArgument);
     assert_eq!(
         detail(&relative_path).reason(),
@@ -145,14 +151,22 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
     );
 
     let mut projects = ProjectServiceClient::new(channel.clone());
-    for (project_id, display_name, directory, mux_session_name, color) in [
-        ("ONE", "one", home.path().join("one"), "one", None),
+    for (project_id, display_name, directory, mux_session_name, color, viewable_extensions) in [
+        (
+            "ONE",
+            "one",
+            home.path().join("one"),
+            "one",
+            None,
+            vec!["md".to_owned()],
+        ),
         (
             "TWO",
             "two",
             home.path().join("two"),
             "two",
             Some("#123456"),
+            Vec::new(),
         ),
     ] {
         projects
@@ -162,10 +176,21 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
                 directory: directory.to_string_lossy().into_owned(),
                 mux_session_name: mux_session_name.to_owned(),
                 color: color.map(str::to_owned),
+                viewable_extensions,
             })
             .await
-            .expect("create project");
+            .unwrap();
     }
+    let project_without_quick_reads = projects
+        .get_project(GetProjectRequest {
+            project_id: "TWO".to_owned(),
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .project
+        .unwrap();
+    assert!(project_without_quick_reads.viewable_extensions.is_empty());
     let duplicate = projects
         .create_project(CreateProjectRequest {
             project_id: "ONE".to_owned(),
@@ -173,9 +198,10 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
             directory: "/projects/duplicate".to_owned(),
             mux_session_name: "duplicate".to_owned(),
             color: None,
+            viewable_extensions: vec!["md".to_owned()],
         })
         .await
-        .expect_err("duplicate project identity must fail");
+        .unwrap_err();
     assert_eq!(duplicate.code(), Code::AlreadyExists);
     assert_eq!(
         detail(&duplicate).reason(),
@@ -189,24 +215,30 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
                 directory: String::new(),
                 mux_session_name: String::new(),
                 color: Some("#abcdef".to_owned()),
+                viewable_extensions: vec!["md".to_owned(), "rs".to_owned()],
             }),
             update_mask: Some(FieldMask {
-                paths: vec!["display_name".to_owned(), "color".to_owned()],
+                paths: vec![
+                    "display_name".to_owned(),
+                    "color".to_owned(),
+                    "viewable_extensions".to_owned(),
+                ],
             }),
         })
         .await
-        .expect("update selected project fields");
+        .unwrap();
     let project = projects
         .get_project(GetProjectRequest {
             project_id: "ONE".to_owned(),
         })
         .await
-        .expect("get project")
+        .unwrap()
         .into_inner()
         .project
-        .expect("project payload");
+        .unwrap();
     assert_eq!(project.display_name, "one project");
     assert_eq!(project.color.as_deref(), Some("#abcdef"));
+    assert_eq!(project.viewable_extensions, ["md", "rs"]);
     let empty_mask = projects
         .update_project(UpdateProjectRequest {
             project_id: "ONE".to_owned(),
@@ -214,22 +246,24 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
             update_mask: Some(FieldMask { paths: Vec::new() }),
         })
         .await
-        .expect_err("empty update mask must fail");
+        .unwrap_err();
     assert_eq!(empty_mask.code(), Code::InvalidArgument);
 
     let mut profiles = ProfileServiceClient::new(channel.clone());
-    profiles
+    let profile_id = profiles
         .create_profile(CreateProfileRequest {
             profile_name: "work".to_owned(),
         })
         .await
-        .expect("create profile");
+        .unwrap()
+        .into_inner()
+        .profile_id;
     let duplicate = profiles
         .create_profile(CreateProfileRequest {
             profile_name: "work".to_owned(),
         })
         .await
-        .expect_err("duplicate profile must fail");
+        .unwrap_err();
     assert_eq!(duplicate.code(), Code::AlreadyExists);
     assert_eq!(
         detail(&duplicate).reason(),
@@ -237,46 +271,95 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
     );
     profiles
         .add_profile_projects(AddProfileProjectsRequest {
-            profile_name: "work".to_owned(),
+            profile_id,
             project_ids: vec!["ONE".to_owned(), "TWO".to_owned()],
         })
         .await
-        .expect("add profile projects");
+        .unwrap();
     profiles
-        .set_active_profile(SetActiveProfileRequest {
-            profile_name: "work".to_owned(),
-        })
+        .set_active_profile(SetActiveProfileRequest { profile_id })
         .await
-        .expect("activate profile");
+        .unwrap();
+    let profile_file_scope = files
+        .get_profile_file_scope(GetProfileFileScopeRequest { profile_id })
+        .await
+        .unwrap()
+        .into_inner()
+        .scope
+        .unwrap();
+    assert!(profile_file_scope.value.is_some());
     profiles
         .set_profile_file_filter(SetProfileFileFilterRequest {
-            profile_name: "work".to_owned(),
+            profile_id,
             file_filter: ProfileFileFilter::AllFiles.into(),
         })
         .await
-        .expect("set profile file filter");
+        .unwrap();
     profiles
         .move_profile_project(MoveProfileProjectRequest {
-            profile_name: "work".to_owned(),
+            profile_id,
             project_id: "TWO".to_owned(),
             position: 1,
             direction: ProjectMoveDirection::Up.into(),
             adjacent_project_id: "ONE".to_owned(),
         })
         .await
-        .expect("move profile project");
+        .unwrap();
+    profiles
+        .update_profile(UpdateProfileRequest {
+            profile_id,
+            changes: Some(ProfileChanges {
+                projects: Some(ProfileProjectIds {
+                    project_ids: vec!["ONE".to_owned(), "TWO".to_owned()],
+                }),
+            }),
+            update_mask: Some(FieldMask {
+                paths: vec!["projects".to_owned()],
+            }),
+            preconditions: Some(ProfilePreconditions {
+                projects: Some(ProfileProjectIds {
+                    project_ids: vec!["TWO".to_owned(), "ONE".to_owned()],
+                }),
+            }),
+        })
+        .await
+        .unwrap();
     let listed_profiles = profiles
         .list_profiles(ListProfilesRequest {})
         .await
-        .expect("list profiles")
+        .unwrap()
         .into_inner();
-    assert_eq!(listed_profiles.active_profile_name.as_deref(), Some("work"));
     assert_eq!(listed_profiles.profiles.len(), 1);
+    assert_eq!(listed_profiles.profiles[0].profile_id, profile_id);
+    let profile = profiles
+        .get_profile(GetProfileRequest { profile_id })
+        .await
+        .unwrap()
+        .into_inner()
+        .profile
+        .unwrap();
+    assert_eq!(
+        profile
+            .projects
+            .iter()
+            .map(|project| project.project_id.as_str())
+            .collect::<Vec<_>>(),
+        ["ONE", "TWO"]
+    );
+    let active_profile = profiles
+        .get_active_profile(GetActiveProfileRequest {})
+        .await
+        .unwrap()
+        .into_inner()
+        .profile
+        .unwrap();
+    assert_eq!(active_profile.profile_id, profile_id);
+    assert_eq!(active_profile.name, "work");
 
     let listed_projects = projects
         .list_projects(ListProjectsRequest {})
         .await
-        .expect("list projects")
+        .unwrap()
         .into_inner()
         .projects;
     assert_eq!(
@@ -293,17 +376,17 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
             color_override: Some("#123456".to_owned()),
         })
         .await
-        .expect("set profile project appearance");
+        .unwrap();
     let appearance = projects
         .list_projects(ListProjectsRequest {})
         .await
-        .expect("list projects after setting appearance")
+        .unwrap()
         .into_inner()
         .projects
         .into_iter()
         .find(|project| project.id == "ONE")
         .and_then(|project| project.appearance)
-        .expect("project appearance");
+        .unwrap();
     assert_eq!(appearance.icon, "folder-heart");
     assert_eq!(appearance.color, "#123456");
     assert_eq!(appearance.color_override.as_deref(), Some("#123456"));
@@ -312,18 +395,18 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
             project_id: "TWO".to_owned(),
         })
         .await
-        .expect("disable project");
+        .unwrap();
     let already_disabled = projects
         .disable_project(DisableProjectRequest {
             project_id: "TWO".to_owned(),
         })
         .await
-        .expect_err("strict duplicate disable must fail");
+        .unwrap_err();
     assert_eq!(already_disabled.code(), Code::FailedPrecondition);
     let enabled_profile_ids = profiles
         .list_profiles(ListProfilesRequest {})
         .await
-        .expect("list profile without disabled project")
+        .unwrap()
         .into_inner()
         .profiles[0]
         .projects
@@ -336,11 +419,11 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
             project_id: "TWO".to_owned(),
         })
         .await
-        .expect("enable project");
+        .unwrap();
     let reordered_profile_ids = profiles
         .list_profiles(ListProfilesRequest {})
         .await
-        .expect("list profile after project enable")
+        .unwrap()
         .into_inner()
         .profiles[0]
         .projects
@@ -353,101 +436,179 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
     let initial_action_count = command_palette
         .list_command_palette_actions(ListCommandPaletteActionsRequest {})
         .await
-        .expect("list command palette actions")
+        .unwrap()
         .into_inner()
         .actions
         .len();
-    let action = command_palette
+    let action_id = command_palette
         .create_command_palette_action(CreateCommandPaletteActionRequest {
-            configuration: Some(text_configuration("Insert pwd", "pwd")),
+            configuration: Some(text_configuration(Some("Insert pwd"), "pwd", true)),
         })
         .await
-        .expect("create command palette action")
+        .unwrap()
         .into_inner()
-        .action
-        .expect("created action");
-    let action_id = action.command_palette_action_id;
+        .command_palette_action_id;
     let actions = command_palette
         .list_command_palette_actions(ListCommandPaletteActionsRequest {})
         .await
-        .expect("list command palette actions after creation")
+        .unwrap()
         .into_inner()
         .actions;
     assert_eq!(actions.len(), initial_action_count + 1);
+    let created_action = actions
+        .iter()
+        .find(|action| action.command_palette_action_id == action_id)
+        .unwrap();
     assert!(
-        actions
-            .iter()
-            .any(|action| action.command_palette_action_id == action_id)
+        created_action
+            .configuration
+            .as_ref()
+            .unwrap()
+            .definition
+            .as_ref()
+            .unwrap()
+            .submit
     );
     command_palette
         .update_command_palette_action(UpdateCommandPaletteActionRequest {
             command_palette_action_id: action_id,
-            configuration: Some(text_configuration("Insert ls", "ls")),
+            configuration: Some(text_configuration(None, "ls", false)),
         })
         .await
-        .expect("update command palette action");
+        .unwrap();
+    let updated_action = command_palette
+        .list_command_palette_actions(ListCommandPaletteActionsRequest {})
+        .await
+        .unwrap()
+        .into_inner()
+        .actions
+        .into_iter()
+        .find(|action| action.command_palette_action_id == action_id)
+        .unwrap();
+    let updated_configuration = updated_action.configuration.unwrap();
+    assert_eq!(updated_configuration.label, None);
+    let updated_definition = updated_configuration.definition.unwrap();
+    assert_eq!(
+        updated_definition.value,
+        Some(command_palette_action_definition::Value::Text(
+            "ls".to_owned()
+        ))
+    );
+    assert!(!updated_definition.submit);
     let profile_palette = command_palette
-        .get_profile_command_palette(GetProfileCommandPaletteRequest {
-            profile_name: "work".to_owned(),
-        })
+        .get_profile_command_palette(GetProfileCommandPaletteRequest { profile_id })
         .await
-        .expect("get profile command palette")
+        .unwrap()
         .into_inner()
         .command_palette
-        .expect("profile command palette");
+        .unwrap();
     command_palette
         .replace_profile_command_palette(ReplaceProfileCommandPaletteRequest {
-            profile_name: "work".to_owned(),
+            profile_id,
             root_command_palette_menu_id: profile_palette.root_command_palette_menu_id,
             menus: profile_palette.menus,
         })
         .await
-        .expect("replace profile command palette");
+        .unwrap();
+    let default_keybar = command_palette
+        .get_profile_keybar(GetProfileKeybarRequest { profile_id })
+        .await
+        .unwrap()
+        .into_inner()
+        .keybar
+        .unwrap();
+    assert_eq!(default_keybar.actions.len(), 12);
+    assert_eq!(
+        default_keybar.actions[0].value,
+        Some(terminal_action_target::Value::BuiltInAction(
+            TerminalBuiltInAction::Escape.into()
+        ))
+    );
+    command_palette
+        .replace_profile_keybar(ReplaceProfileKeybarRequest {
+            profile_id,
+            actions: vec![
+                TerminalActionTarget {
+                    value: Some(terminal_action_target::Value::BuiltInAction(
+                        TerminalBuiltInAction::PasteClipboard.into(),
+                    )),
+                },
+                TerminalActionTarget {
+                    value: Some(terminal_action_target::Value::CommandPaletteActionId(
+                        action_id,
+                    )),
+                },
+            ],
+        })
+        .await
+        .unwrap();
+    let in_use = command_palette
+        .delete_command_palette_action(DeleteCommandPaletteActionRequest {
+            command_palette_action_id: action_id,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(in_use.code(), Code::FailedPrecondition);
+    assert_eq!(
+        detail(&in_use).reason(),
+        ErrorReason::CommandPaletteActionInUse
+    );
+    command_palette
+        .replace_profile_keybar(ReplaceProfileKeybarRequest {
+            profile_id,
+            actions: vec![TerminalActionTarget {
+                value: Some(terminal_action_target::Value::BuiltInAction(
+                    TerminalBuiltInAction::PasteClipboard.into(),
+                )),
+            }],
+        })
+        .await
+        .unwrap();
     command_palette
         .delete_command_palette_action(DeleteCommandPaletteActionRequest {
             command_palette_action_id: action_id,
         })
         .await
-        .expect("delete command palette action");
+        .unwrap();
 
-    let project_sessions = projects
-        .list_project_mux_sessions(ListProjectMuxSessionsRequest {})
+    let mut terminal = TerminalSessionServiceClient::new(channel);
+    let live_sessions = terminal
+        .list_terminal_sessions(ListTerminalSessionsRequest {})
         .await
-        .expect("list hermetic project sessions")
+        .unwrap()
         .into_inner()
-        .projects;
-    assert_eq!(project_sessions.len(), 2);
+        .session_names;
+    assert!(live_sessions.is_empty());
     let missing_project = projects
-        .create_project_mux_session(CreateProjectMuxSessionRequest {
+        .create_project_terminal_sessions(CreateProjectTerminalSessionsRequest {
             project_id: "MISS".to_owned(),
-            session_name: "missing".to_owned(),
+            session_names: vec!["missing".to_owned()],
         })
         .await
-        .expect_err("missing project session must not be created");
+        .unwrap_err();
     assert_eq!(missing_project.code(), Code::NotFound);
     assert_eq!(
         detail(&missing_project).reason(),
         ErrorReason::ProjectNotFound
     );
     let unavailable_project_mux = projects
-        .create_project_mux_session(CreateProjectMuxSessionRequest {
+        .create_project_terminal_sessions(CreateProjectTerminalSessionsRequest {
             project_id: "ONE".to_owned(),
-            session_name: "one".to_owned(),
+            session_names: vec!["one".to_owned()],
         })
         .await
-        .expect_err("hermetic project tmux creation must be unavailable");
+        .unwrap_err();
     assert_eq!(unavailable_project_mux.code(), Code::Unavailable);
     assert_eq!(
         detail(&unavailable_project_mux).reason(),
         ErrorReason::TerminalUnavailable
     );
-    let mut terminal = TerminalSessionServiceClient::new(channel);
     let unavailable = terminal
         .check_terminal_session(CheckTerminalSessionRequest {
             session_name: "work".to_owned(),
         })
         .await
-        .expect_err("hermetic terminal inspection must be unavailable");
+        .unwrap_err();
     assert_eq!(unavailable.code(), Code::Unavailable);
     assert_eq!(
         detail(&unavailable).reason(),
@@ -459,24 +620,28 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
         .header("accept", "application/json")
         .send()
         .await
-        .expect("probe retired REST route");
+        .unwrap();
     assert_eq!(rest.status(), reqwest::StatusCode::NOT_FOUND);
 
     let channel = connect(server.port()).await;
     let mut profiles = ProfileServiceClient::new(channel.clone());
     profiles
         .delete_profile_project(DeleteProfileProjectRequest {
-            profile_name: "work".to_owned(),
+            profile_id,
             project_id: "ONE".to_owned(),
         })
         .await
-        .expect("delete profile project");
+        .unwrap();
     profiles
-        .delete_profile(DeleteProfileRequest {
-            profile_name: "work".to_owned(),
-        })
+        .delete_profile(DeleteProfileRequest { profile_id })
         .await
-        .expect("delete profile");
+        .unwrap();
+    let no_active_profile = profiles
+        .get_active_profile(GetActiveProfileRequest {})
+        .await
+        .unwrap_err();
+    assert_eq!(no_active_profile.code(), Code::NotFound);
+    assert_eq!(detail(&no_active_profile).reason(), ErrorReason::NotFound);
     let mut projects = ProjectServiceClient::new(channel);
     for project_id in ["ONE", "TWO"] {
         projects
@@ -484,41 +649,42 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
                 project_id: project_id.to_owned(),
             })
             .await
-            .expect("delete project");
+            .unwrap();
+    }
+}
+
+async fn create_persisted_projects(home: &Path, workspace: &Path) {
+    let server = support::spawn_on_free_port(|port| spawn_hermetic_server(port, home, workspace));
+    let mut projects = ProjectServiceClient::new(connect(server.port()).await);
+    for (project_id, display_name, directory, mux_session_name, color) in [
+        (
+            "ZED",
+            "zed-config",
+            "/h/projects/zed-cfg",
+            "zed_work",
+            Some("#123456"),
+        ),
+        ("LOM", "loom", "/h/projects/loom", "loom_tools", None),
+    ] {
+        projects
+            .create_project(CreateProjectRequest {
+                project_id: project_id.to_owned(),
+                display_name: display_name.to_owned(),
+                directory: directory.to_owned(),
+                mux_session_name: mux_session_name.to_owned(),
+                color: color.map(str::to_owned),
+                viewable_extensions: vec!["md".to_owned()],
+            })
+            .await
+            .unwrap();
     }
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn project_catalog_persists_across_server_restarts() {
-    let home = tempfile::tempdir().expect("temporary HOME");
-    let workspace = tempfile::tempdir().expect("temporary server workspace");
-    {
-        let server = support::spawn_on_free_port(|port| {
-            spawn_hermetic_server(port, home.path(), workspace.path())
-        });
-        let mut projects = ProjectServiceClient::new(connect(server.port()).await);
-        for (project_id, display_name, directory, mux_session_name, color) in [
-            (
-                "ZED",
-                "zed-config",
-                "/h/projects/zed-cfg",
-                "zed_work",
-                Some("#123456"),
-            ),
-            ("LOM", "loom", "/h/projects/loom", "loom_tools", None),
-        ] {
-            projects
-                .create_project(CreateProjectRequest {
-                    project_id: project_id.to_owned(),
-                    display_name: display_name.to_owned(),
-                    directory: directory.to_owned(),
-                    mux_session_name: mux_session_name.to_owned(),
-                    color: color.map(str::to_owned),
-                })
-                .await
-                .expect("create persisted project");
-        }
-    }
+    let home = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    create_persisted_projects(home.path(), workspace.path()).await;
 
     let server = support::spawn_on_free_port(|port| {
         spawn_hermetic_server(port, home.path(), workspace.path())
@@ -526,7 +692,7 @@ async fn project_catalog_persists_across_server_restarts() {
     let response = ProjectServiceClient::new(connect(server.port()).await)
         .list_projects(ListProjectsRequest {})
         .await
-        .expect("list persisted projects")
+        .unwrap()
         .into_inner();
 
     assert_eq!(

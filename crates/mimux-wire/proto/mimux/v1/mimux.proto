@@ -5,7 +5,8 @@ package mimux.v1;
 import "google/protobuf/field_mask.proto";
 
 service FileService {
-  rpc GetFileListing(GetFileListingRequest) returns (GetFileListingResponse);
+  rpc GetProfileFileScope(GetProfileFileScopeRequest) returns (GetProfileFileScopeResponse);
+  rpc ListDirectory(ListDirectoryRequest) returns (ListDirectoryResponse);
   rpc ReadFile(ReadFileRequest) returns (ReadFileResponse);
   rpc GetUploadFileConstraints(GetUploadFileConstraintsRequest) returns (GetUploadFileConstraintsResponse);
   rpc UploadFile(UploadFileRequest) returns (UploadFileResponse);
@@ -18,17 +19,28 @@ service CommandPaletteService {
   rpc DeleteCommandPaletteAction(DeleteCommandPaletteActionRequest) returns (DeleteCommandPaletteActionResponse);
   rpc GetProfileCommandPalette(GetProfileCommandPaletteRequest) returns (GetProfileCommandPaletteResponse);
   rpc ReplaceProfileCommandPalette(ReplaceProfileCommandPaletteRequest) returns (ReplaceProfileCommandPaletteResponse);
+  rpc GetProfileKeybar(GetProfileKeybarRequest) returns (GetProfileKeybarResponse);
+  rpc ReplaceProfileKeybar(ReplaceProfileKeybarRequest) returns (ReplaceProfileKeybarResponse);
 }
 
 service ProfileService {
   rpc ListProfiles(ListProfilesRequest) returns (ListProfilesResponse);
+  rpc GetProfile(GetProfileRequest) returns (GetProfileResponse);
+  rpc GetActiveProfile(GetActiveProfileRequest) returns (GetActiveProfileResponse);
   rpc CreateProfile(CreateProfileRequest) returns (CreateProfileResponse);
+  rpc UpdateProfile(UpdateProfileRequest) returns (UpdateProfileResponse);
   rpc MoveProfileProject(MoveProfileProjectRequest) returns (MoveProfileProjectResponse);
   rpc DeleteProfile(DeleteProfileRequest) returns (DeleteProfileResponse);
   rpc SetProfileFileFilter(SetProfileFileFilterRequest) returns (SetProfileFileFilterResponse);
   rpc DeleteProfileProject(DeleteProfileProjectRequest) returns (DeleteProfileProjectResponse);
   rpc AddProfileProjects(AddProfileProjectsRequest) returns (AddProfileProjectsResponse);
   rpc SetActiveProfile(SetActiveProfileRequest) returns (SetActiveProfileResponse);
+}
+
+service ProfileTerminalTabService {
+  rpc WatchProfileTerminalTabs(WatchProfileTerminalTabsRequest) returns (stream WatchProfileTerminalTabsResponse);
+  rpc OpenProfileTerminalTab(OpenProfileTerminalTabRequest) returns (OpenProfileTerminalTabResponse);
+  rpc CloseProfileTerminalTabs(CloseProfileTerminalTabsRequest) returns (CloseProfileTerminalTabsResponse);
 }
 
 service ProjectService {
@@ -40,44 +52,66 @@ service ProjectService {
   rpc DisableProject(DisableProjectRequest) returns (DisableProjectResponse);
   rpc EnableProject(EnableProjectRequest) returns (EnableProjectResponse);
   rpc SetProjectAppearance(SetProjectAppearanceRequest) returns (SetProjectAppearanceResponse);
-  rpc ListProjectMuxSessions(ListProjectMuxSessionsRequest) returns (ListProjectMuxSessionsResponse);
-  rpc CreateProjectMuxSession(CreateProjectMuxSessionRequest) returns (CreateProjectMuxSessionResponse);
+  rpc CreateProjectTerminalSessions(CreateProjectTerminalSessionsRequest) returns (CreateProjectTerminalSessionsResponse);
 }
 
 service TerminalSessionService {
   rpc CheckTerminalSession(CheckTerminalSessionRequest) returns (CheckTerminalSessionResponse);
+  rpc ListTerminalSessions(ListTerminalSessionsRequest) returns (ListTerminalSessionsResponse);
 }
 
-message GetFileListingRequest {
-  optional string path = 1;
+service SystemSettingsService {
+  rpc GetSystemSettings(GetSystemSettingsRequest) returns (GetSystemSettingsResponse);
+  rpc SetTerminalShellLifecycle(SetTerminalShellLifecycleRequest) returns (SetTerminalShellLifecycleResponse);
+  rpc EnableAutostart(EnableAutostartRequest) returns (EnableAutostartResponse);
+  rpc DisableAutostart(DisableAutostartRequest) returns (DisableAutostartResponse);
 }
 
-message GetFileListingResponse {
-  FileListing listing = 1;
+message GetProfileFileScopeRequest {
+  int64 profile_id = 1;
 }
 
-message FileListing {
+message GetProfileFileScopeResponse {
+  ProfileFileScope scope = 1;
+}
+
+message ProfileFileScope {
   oneof value {
-    ProfileFileFilterListing profile_filter = 1;
-    DirectoryListing directory = 2;
+    AllFilesScope all_files = 1;
+    ProjectDirectoryScope project_directories = 2;
   }
 }
 
-message ProfileFileFilterListing {
-  repeated ProfileFileFilterRoot roots = 1;
+message AllFilesScope {}
+
+message ProjectDirectoryScope {
+  repeated ProfileFileRoot roots = 1;
+}
+
+message ProfileFileRoot {
+  string project_id = 1;
+  string path = 2;
+}
+
+message ListDirectoryRequest {
+  oneof target {
+    HomeDirectory home = 1;
+    string absolute_path = 2;
+  }
+}
+
+message HomeDirectory {}
+
+message ListDirectoryResponse {
+  DirectoryListing directory = 1;
 }
 
 message DirectoryListing {
   string path = 1;
   optional string parent = 2;
-  ProfileFileFilterRoot filter_root = 3;
+  reserved 3;
+  reserved "filter_root";
   repeated FileEntry entries = 4;
-}
-
-message ProfileFileFilterRoot {
-  string project_name = 1;
-  string path = 2;
-  string project_mux_session_name = 3;
 }
 
 message FileEntry {
@@ -134,7 +168,7 @@ message CreateCommandPaletteActionRequest {
 }
 
 message CreateCommandPaletteActionResponse {
-  CommandPaletteAction action = 1;
+  int64 command_palette_action_id = 1;
 }
 
 message UpdateCommandPaletteActionRequest {
@@ -143,7 +177,8 @@ message UpdateCommandPaletteActionRequest {
 }
 
 message UpdateCommandPaletteActionResponse {
-  CommandPaletteAction action = 1;
+  reserved 1;
+  reserved "action";
 }
 
 message DeleteCommandPaletteActionRequest {
@@ -153,25 +188,52 @@ message DeleteCommandPaletteActionRequest {
 message DeleteCommandPaletteActionResponse {}
 
 message GetProfileCommandPaletteRequest {
-  string profile_name = 1;
+  reserved 1;
+  reserved "profile_name";
+  int64 profile_id = 2;
 }
 
 message GetProfileCommandPaletteResponse {
-  ProfileCommandPalette command_palette = 1;
+  CommandPaletteMenuGraph command_palette = 1;
 }
 
 message ReplaceProfileCommandPaletteRequest {
-  string profile_name = 1;
+  reserved 1;
+  reserved "profile_name";
   int64 root_command_palette_menu_id = 2;
   repeated CommandPaletteMenu menus = 3;
+  int64 profile_id = 4;
 }
 
 message ReplaceProfileCommandPaletteResponse {
-  ProfileCommandPalette command_palette = 1;
+  reserved 1;
+  reserved "command_palette";
+}
+
+message GetProfileKeybarRequest {
+  reserved 1;
+  reserved "profile_name";
+  int64 profile_id = 2;
+}
+
+message GetProfileKeybarResponse {
+  ProfileKeybarConfiguration keybar = 1;
+}
+
+message ReplaceProfileKeybarRequest {
+  reserved 1;
+  reserved "profile_name";
+  repeated TerminalActionTarget actions = 2;
+  int64 profile_id = 3;
+}
+
+message ReplaceProfileKeybarResponse {
+  reserved 1;
+  reserved "keybar";
 }
 
 message CommandPaletteActionConfiguration {
-  string label = 1;
+  optional string label = 1;
   string icon = 2;
   CommandPaletteActionDefinition definition = 3;
 }
@@ -186,6 +248,7 @@ message CommandPaletteActionDefinition {
     CommandPaletteKeypress keypress = 1;
     string text = 2;
   }
+  bool submit = 3;
 }
 
 message CommandPaletteKeypress {
@@ -209,48 +272,109 @@ message CommandPaletteMenu {
 message CommandPaletteMenuTarget {
   oneof value {
     int64 command_palette_action_id = 1;
-    CommandPaletteBuiltInAction built_in_action = 2;
+    TerminalBuiltInAction built_in_action = 2;
     int64 command_palette_menu_id = 3;
   }
 }
 
-enum CommandPaletteBuiltInAction {
-  COMMAND_PALETTE_BUILT_IN_ACTION_UNSPECIFIED = 0;
-  COMMAND_PALETTE_BUILT_IN_ACTION_OPEN_TERMINAL_PICKER = 1;
-  COMMAND_PALETTE_BUILT_IN_ACTION_CREATE_PROJECT_SESSION = 2;
-  COMMAND_PALETTE_BUILT_IN_ACTION_PASTE_CLIPBOARD = 3;
-  COMMAND_PALETTE_BUILT_IN_ACTION_BEGIN_SELECTION = 4;
-  COMMAND_PALETTE_BUILT_IN_ACTION_OPEN_SETTINGS = 5;
-  COMMAND_PALETTE_BUILT_IN_ACTION_CYCLE_THEME = 6;
-  COMMAND_PALETTE_BUILT_IN_ACTION_RECONNECT = 7;
+message TerminalActionTarget {
+  oneof value {
+    int64 command_palette_action_id = 1;
+    TerminalBuiltInAction built_in_action = 2;
+  }
 }
 
-message ProfileCommandPalette {
-  string profile_name = 1;
-  int64 root_command_palette_menu_id = 2;
-  repeated CommandPaletteMenu menus = 3;
-  repeated CommandPaletteAction actions = 4;
+enum TerminalBuiltInAction {
+  TERMINAL_BUILT_IN_ACTION_UNSPECIFIED = 0;
+  TERMINAL_BUILT_IN_ACTION_OPEN_TERMINAL_PICKER = 1;
+  TERMINAL_BUILT_IN_ACTION_CREATE_PROJECT_SESSION = 2;
+  TERMINAL_BUILT_IN_ACTION_PASTE_CLIPBOARD = 3;
+  TERMINAL_BUILT_IN_ACTION_BEGIN_SELECTION = 4;
+  TERMINAL_BUILT_IN_ACTION_OPEN_SETTINGS = 5;
+  TERMINAL_BUILT_IN_ACTION_CYCLE_THEME = 6;
+  reserved 7;
+  TERMINAL_BUILT_IN_ACTION_ESCAPE = 8;
+  TERMINAL_BUILT_IN_ACTION_TAB = 9;
+  TERMINAL_BUILT_IN_ACTION_CONTROL = 10;
+  TERMINAL_BUILT_IN_ACTION_ALT = 11;
+  TERMINAL_BUILT_IN_ACTION_INTERRUPT = 12;
+  TERMINAL_BUILT_IN_ACTION_BACKSPACE = 13;
+  TERMINAL_BUILT_IN_ACTION_LEFT = 14;
+  TERMINAL_BUILT_IN_ACTION_UP = 15;
+  TERMINAL_BUILT_IN_ACTION_DOWN = 16;
+  TERMINAL_BUILT_IN_ACTION_RIGHT = 17;
+  TERMINAL_BUILT_IN_ACTION_HOME = 18;
+  TERMINAL_BUILT_IN_ACTION_END = 19;
+}
+
+message CommandPaletteMenuGraph {
+  int64 root_command_palette_menu_id = 1;
+  repeated CommandPaletteMenu menus = 2;
+}
+
+message ProfileKeybarConfiguration {
+  repeated TerminalActionTarget actions = 1;
 }
 
 message ListProfilesRequest {}
 
 message ListProfilesResponse {
-  optional string active_profile_name = 1;
+  reserved 1;
+  reserved "active_profile_name";
   repeated Profile profiles = 2;
+}
+
+message GetProfileRequest {
+  int64 profile_id = 1;
+}
+
+message GetProfileResponse {
+  Profile profile = 1;
+}
+
+message GetActiveProfileRequest {}
+
+message GetActiveProfileResponse {
+  Profile profile = 1;
 }
 
 message CreateProfileRequest {
   string profile_name = 1;
 }
 
-message CreateProfileResponse {}
+message CreateProfileResponse {
+  int64 profile_id = 1;
+}
+
+message UpdateProfileRequest {
+  int64 profile_id = 1;
+  ProfileChanges changes = 2;
+  google.protobuf.FieldMask update_mask = 3;
+  ProfilePreconditions preconditions = 4;
+}
+
+message ProfileChanges {
+  ProfileProjectIds projects = 1;
+}
+
+message ProfilePreconditions {
+  ProfileProjectIds projects = 1;
+}
+
+message ProfileProjectIds {
+  repeated string project_ids = 1;
+}
+
+message UpdateProfileResponse {}
 
 message MoveProfileProjectRequest {
-  string profile_name = 1;
+  reserved 1;
+  reserved "profile_name";
   string project_id = 2;
   uint32 position = 3;
   ProjectMoveDirection direction = 4;
   string adjacent_project_id = 5;
+  int64 profile_id = 6;
 }
 
 message MoveProfileProjectResponse {}
@@ -262,14 +386,18 @@ enum ProjectMoveDirection {
 }
 
 message DeleteProfileRequest {
-  string profile_name = 1;
+  reserved 1;
+  reserved "profile_name";
+  int64 profile_id = 2;
 }
 
 message DeleteProfileResponse {}
 
 message SetProfileFileFilterRequest {
-  string profile_name = 1;
+  reserved 1;
+  reserved "profile_name";
   ProfileFileFilter file_filter = 2;
+  int64 profile_id = 3;
 }
 
 message SetProfileFileFilterResponse {}
@@ -281,21 +409,27 @@ enum ProfileFileFilter {
 }
 
 message DeleteProfileProjectRequest {
-  string profile_name = 1;
+  reserved 1;
+  reserved "profile_name";
   string project_id = 2;
+  int64 profile_id = 3;
 }
 
 message DeleteProfileProjectResponse {}
 
 message AddProfileProjectsRequest {
-  string profile_name = 1;
+  reserved 1;
+  reserved "profile_name";
   repeated string project_ids = 2;
+  int64 profile_id = 3;
 }
 
 message AddProfileProjectsResponse {}
 
 message SetActiveProfileRequest {
-  string profile_name = 1;
+  reserved 1;
+  reserved "profile_name";
+  int64 profile_id = 2;
 }
 
 message SetActiveProfileResponse {}
@@ -304,11 +438,45 @@ message Profile {
   string name = 1;
   repeated ProfileProject projects = 2;
   ProfileFileFilter file_filter = 3;
+  int64 profile_id = 4;
 }
 
 message ProfileProject {
   string project_id = 1;
-  ProjectAppearance appearance = 2;
+  reserved 2;
+  reserved "appearance";
+}
+
+message WatchProfileTerminalTabsRequest {
+  int64 profile_id = 1;
+}
+
+message WatchProfileTerminalTabsResponse {
+  ProfileTerminalTabs tabs = 1;
+}
+
+message OpenProfileTerminalTabRequest {
+  int64 profile_id = 1;
+  string session_name = 2;
+}
+
+message OpenProfileTerminalTabResponse {}
+
+message CloseProfileTerminalTabsRequest {
+  int64 profile_id = 1;
+  repeated string session_names = 2;
+}
+
+message CloseProfileTerminalTabsResponse {}
+
+message ProfileTerminalTabs {
+  int64 profile_id = 1;
+  repeated ProfileTerminalTab tabs = 2;
+}
+
+message ProfileTerminalTab {
+  string project_id = 1;
+  string session_name = 2;
 }
 
 message ProjectAppearance {
@@ -337,6 +505,7 @@ message CreateProjectRequest {
   string directory = 3;
   string mux_session_name = 4;
   optional string color = 5;
+  repeated string viewable_extensions = 6;
 }
 
 message CreateProjectResponse {}
@@ -352,6 +521,7 @@ message ProjectChanges {
   string directory = 2;
   string mux_session_name = 3;
   optional string color = 4;
+  repeated string viewable_extensions = 5;
 }
 
 message UpdateProjectResponse {}
@@ -390,6 +560,7 @@ message Project {
   optional string color = 5;
   ProjectStatus status = 6;
   ProjectAppearance appearance = 7;
+  repeated string viewable_extensions = 8;
 }
 
 enum ProjectStatus {
@@ -398,23 +569,17 @@ enum ProjectStatus {
   PROJECT_STATUS_DISABLED = 2;
 }
 
-message CreateProjectMuxSessionRequest {
+message CreateProjectTerminalSessionsRequest {
   string project_id = 1;
-  string session_name = 2;
+  repeated string session_names = 2;
 }
 
-message CreateProjectMuxSessionResponse {}
+message CreateProjectTerminalSessionsResponse {}
 
-message ListProjectMuxSessionsRequest {}
+message ListTerminalSessionsRequest {}
 
-message ListProjectMuxSessionsResponse {
-  repeated ProjectMuxSessions projects = 1;
-}
-
-message ProjectMuxSessions {
-  string project_id = 1;
-  string project_mux_session_name = 2;
-  repeated string session_names = 3;
+message ListTerminalSessionsResponse {
+  repeated string session_names = 1;
 }
 
 message CheckTerminalSessionRequest {
@@ -423,6 +588,40 @@ message CheckTerminalSessionRequest {
 
 message CheckTerminalSessionResponse {
   bool live = 1;
+}
+
+message GetSystemSettingsRequest {}
+
+message GetSystemSettingsResponse {
+  SystemSettings settings = 1;
+}
+
+message SetTerminalShellLifecycleRequest {
+  TerminalShellLifecycle terminal_shell_lifecycle = 1;
+}
+
+message SetTerminalShellLifecycleResponse {
+  SystemSettings settings = 1;
+}
+
+message EnableAutostartRequest {}
+
+message EnableAutostartResponse {}
+
+message DisableAutostartRequest {}
+
+message DisableAutostartResponse {}
+
+message SystemSettings {
+  TerminalShellLifecycle configured_terminal_shell_lifecycle = 1;
+  TerminalShellLifecycle active_terminal_shell_lifecycle = 2;
+  bool autostart_enabled = 3;
+}
+
+enum TerminalShellLifecycle {
+  TERMINAL_SHELL_LIFECYCLE_UNSPECIFIED = 0;
+  TERMINAL_SHELL_LIFECYCLE_TMUX = 1;
+  TERMINAL_SHELL_LIFECYCLE_SHELL = 2;
 }
 
 message ErrorDetail {
@@ -436,6 +635,9 @@ message ErrorDetail {
   optional uint64 size_bytes = 8;
   optional uint64 max_size_bytes = 9;
   optional string file_name = 10;
+  optional int64 profile_id = 11;
+  repeated string created_session_names = 12;
+  optional string session_name = 13;
 }
 
 enum ErrorReason {
@@ -470,6 +672,11 @@ enum ErrorReason {
   ERROR_REASON_PROJECT_ALREADY_ENABLED = 28;
   ERROR_REASON_PROJECT_ALREADY_DISABLED = 29;
   ERROR_REASON_PROJECT_METADATA_CONFLICT = 30;
+  ERROR_REASON_PROFILE_TERMINAL_SESSION_NOT_MANAGED = 31;
+  reserved 32;
+  reserved "ERROR_REASON_PROFILE_TERMINAL_SESSION_NOT_OPEN";
+  ERROR_REASON_PROFILE_TERMINAL_CAPACITY_REACHED = 33;
+  ERROR_REASON_AUTOSTART_UNAVAILABLE = 34;
 }
 
 message TerminalClientFrame {
@@ -509,13 +716,26 @@ message TerminalServerFrame {
     TerminalHeartbeat heartbeat = 3;
     TerminalRejected rejected = 4;
     TerminalEnded ended = 5;
+    TerminalRecentFiles recent_files = 6;
   }
 }
 
-message TerminalServerHello {}
+message TerminalServerHello {
+  TerminalReconnectPolicy reconnect_policy = 1;
+}
+
+enum TerminalReconnectPolicy {
+  TERMINAL_RECONNECT_POLICY_UNSPECIFIED = 0;
+  TERMINAL_RECONNECT_POLICY_AUTOMATIC = 1;
+  TERMINAL_RECONNECT_POLICY_EXPLICIT = 2;
+}
 
 message TerminalOutput {
   bytes data = 1;
+}
+
+message TerminalRecentFiles {
+  repeated string paths = 1;
 }
 
 message TerminalHeartbeat {}

@@ -120,8 +120,9 @@ fn content_type_for(path: &Path, bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use std::os::unix::fs::symlink;
     use std::{
-        os::unix::fs::symlink,
         path::{Path, PathBuf},
         sync::{
             Arc,
@@ -137,6 +138,7 @@ mod tests {
 
     struct BoundaryFileSystem {
         len: u64,
+        home_dir_called: Arc<AtomicBool>,
         read_called: Arc<AtomicBool>,
     }
 
@@ -144,6 +146,7 @@ mod tests {
         fn new(len: u64) -> Self {
             Self {
                 len,
+                home_dir_called: Arc::new(AtomicBool::new(false)),
                 read_called: Arc::new(AtomicBool::new(false)),
             }
         }
@@ -151,11 +154,16 @@ mod tests {
         fn read_called(&self) -> bool {
             self.read_called.load(Ordering::SeqCst)
         }
+
+        fn home_dir_called(&self) -> bool {
+            self.home_dir_called.load(Ordering::SeqCst)
+        }
     }
 
     impl FileSystem for BoundaryFileSystem {
         fn home_dir(&self) -> Option<PathBuf> {
-            panic!("home_dir is not used by read_file boundary tests")
+            self.home_dir_called.store(true, Ordering::SeqCst);
+            None
         }
 
         fn metadata(&self, _path: &Path) -> Result<FileMetadata, FileSystemError> {
@@ -261,6 +269,7 @@ mod tests {
         assert_eq!(contents.bytes, b"contents");
     }
 
+    #[cfg(unix)]
     #[test]
     fn read_follows_a_symlink_to_any_absolute_target() {
         let home = tempfile::tempdir().unwrap();
@@ -304,6 +313,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(contents.bytes, b"fixture");
+        assert!(!file_system.home_dir_called());
         assert!(file_system.read_called());
     }
 
@@ -330,6 +340,7 @@ mod tests {
             error.to_string().contains("viewer cap is 104857600"),
             "got {error}"
         );
+        assert!(!file_system.home_dir_called());
         assert!(!file_system.read_called());
     }
 

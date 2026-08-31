@@ -141,7 +141,7 @@ async fn dismiss_file_shelf_with_drag(page: &Page) -> Result<()> {
 }
 
 async fn select_all_files_filter(page: &Page, profile_name: &str) -> Result<()> {
-    let all_files_label = format!("Show all files for {profile_name}");
+    let all_files_label = format!("Enable viewing files outside {profile_name}'s project folders");
     let options = get_button(page, "Files options");
     options.click(None).await?;
     expect(options.clone())

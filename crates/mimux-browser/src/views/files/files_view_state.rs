@@ -1,13 +1,18 @@
 use leptos::prelude::*;
-use mimux_models::{ProfileFileFilter, ProfileName, Profiles};
+use mimux_models::{Profile, ProfileFileFilter, ProfileId, ProfileName};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct ActiveProfileFileFilter {
+    profile_id: ProfileId,
     profile_name: ProfileName,
     file_filter: ProfileFileFilter,
 }
 
 impl ActiveProfileFileFilter {
+    pub(super) const fn profile_id(&self) -> ProfileId {
+        self.profile_id
+    }
+
     pub(super) fn profile_name(&self) -> &str {
         self.profile_name.as_str()
     }
@@ -90,10 +95,11 @@ pub(crate) fn provide_files_state() {
 }
 
 pub(super) fn active_profile_file_filter(
-    profiles: Option<&Profiles>,
+    profile: Option<&Profile>,
 ) -> Option<ActiveProfileFileFilter> {
-    let profile = profiles?.active_profile()?;
+    let profile = profile?;
     Some(ActiveProfileFileFilter {
+        profile_id: profile.id(),
         profile_name: profile.name().clone(),
         file_filter: profile.file_filter(),
     })
@@ -105,6 +111,7 @@ mod tests {
 
     fn filter(profile_name: &str, file_filter: ProfileFileFilter) -> ActiveProfileFileFilter {
         ActiveProfileFileFilter {
+            profile_id: ProfileId::try_new(1).unwrap(),
             profile_name: ProfileName::try_new(profile_name).unwrap(),
             file_filter,
         }

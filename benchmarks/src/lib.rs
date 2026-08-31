@@ -20,6 +20,7 @@ pub enum Benchmark {
 impl Benchmark {
     const ALL: [Self; 4] = [Self::Bridge, Self::Transport, Self::Wire, Self::Xterm];
 
+    #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Bridge => "terminal-bridge",
@@ -29,6 +30,7 @@ impl Benchmark {
         }
     }
 
+    #[must_use]
     pub const fn cargo_target(self) -> Option<&'static str> {
         match self {
             Self::Bridge => Some("terminal_bridge"),
@@ -38,6 +40,7 @@ impl Benchmark {
         }
     }
 
+    #[must_use]
     pub const fn sample_size(self) -> usize {
         match self {
             Self::Bridge | Self::Transport | Self::Wire => 100,
@@ -45,6 +48,7 @@ impl Benchmark {
         }
     }
 
+    #[must_use]
     pub const fn fast_cases(self) -> &'static [BenchmarkCase] {
         match self {
             Self::Bridge => TERMINAL_BRIDGE_FAST_CASES,
@@ -175,10 +179,12 @@ impl BenchmarkCase {
         Self::XtermWrite64k,
     ];
 
+    #[must_use]
     pub const fn all() -> &'static [Self] {
         &Self::ALL
     }
 
+    #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::BridgePtyOutput4k => "pty-output/4k",
@@ -232,6 +238,7 @@ impl BenchmarkCase {
         }
     }
 
+    #[must_use]
     pub const fn benchmark(self) -> Benchmark {
         match self {
             Self::BridgePtyOutput4k | Self::BridgePtyOutput32x4k => Benchmark::Bridge,

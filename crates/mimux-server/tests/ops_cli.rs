@@ -1,4 +1,4 @@
-#![cfg(test)]
+#![cfg(target_os = "linux")]
 
 //! Runs operational CLI behavior tests against the compiled server binary.
 
@@ -28,8 +28,8 @@ struct StatusFixture {
 impl StatusFixture {
     fn new() -> Self {
         Self {
-            directory: tempfile::tempdir().expect("create status working directory"),
-            data_home: tempfile::tempdir().expect("create status data directory"),
+            directory: tempfile::tempdir().unwrap(),
+            data_home: tempfile::tempdir().unwrap(),
             tmux: tmux_fixture(),
         }
     }
@@ -54,31 +54,27 @@ fn assert_success(output: &Output) {
 }
 
 fn lock_port_allocator() -> MutexGuard<'static, ()> {
-    PORT_ALLOCATOR
-        .lock()
-        .expect("port allocator mutex poisoned")
+    PORT_ALLOCATOR.lock().unwrap()
 }
 
 fn free_port() -> u16 {
     TcpListener::bind("127.0.0.1:0")
-        .expect("bind ephemeral port")
+        .unwrap()
         .local_addr()
-        .expect("read ephemeral port")
+        .unwrap()
         .port()
 }
 
 fn tmux_fixture() -> tempfile::TempDir {
     use std::os::unix::fs::PermissionsExt;
 
-    let directory = tempfile::tempdir().expect("create tmux fixture directory");
+    let directory = tempfile::tempdir().unwrap();
     let executable = directory.path().join("tmux");
     std::fs::write(
         &executable,
         "#!/bin/sh\ncase \"$*\" in\n  -V) printf 'tmux test\\n' ;;\n  'list-sessions -F #{session_name}:#{session_attached}') printf 'work:0\\n' ;;\n  *) printf 'unexpected tmux args: %s\\n' \"$*\" >&2; exit 64 ;;\nesac\n",
-    )
-    .expect("write tmux fixture");
-    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755))
-        .expect("chmod tmux fixture");
+    ).unwrap();
+    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
     directory
 }
 
@@ -88,7 +84,7 @@ fn path_with(directory: &std::path::Path) -> std::ffi::OsString {
             &std::env::var_os("PATH").unwrap_or_default(),
         )),
     )
-    .expect("join fixture PATH")
+    .unwrap()
 }
 
 #[test]
@@ -140,8 +136,8 @@ fn status_text_reports_absent_listener_and_process() {
 fn status_text_reports_non_loopback_listener_as_a_warning() {
     let _port_guard = lock_port_allocator();
     let fixture = StatusFixture::new();
-    let listener = TcpListener::bind("0.0.0.0:0").expect("bind non-loopback listener");
-    let port = listener.local_addr().expect("read listener address").port();
+    let listener = TcpListener::bind("0.0.0.0:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
 
     let output = fixture.command(port).output().unwrap();
 
@@ -212,8 +208,7 @@ fn up_status_down_cycle() {
     assert!(v["pid"].is_number());
     assert!(out.stderr.is_empty());
 
-    let pid = std::fs::read_to_string(fixture.directory.path().join(".run/serve.pid"))
-        .expect("read server pid");
+    let pid = std::fs::read_to_string(fixture.directory.path().join(".run/serve.pid")).unwrap();
     let out = fixture.command(port).output().unwrap();
     assert_success(&out);
     assert_eq!(

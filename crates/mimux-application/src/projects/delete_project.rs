@@ -2,7 +2,7 @@ use anyhow::Context;
 use mimux_models::ProjectId;
 use thiserror::Error;
 
-use crate::{ports::AppDbStore, profiles::persistence::compact_project_positions_after};
+use crate::{database, profiles::compact_project_positions_after};
 
 #[derive(Debug)]
 pub struct DeleteProject {
@@ -21,10 +21,9 @@ pub enum DeleteProjectError {
 #[cqrsy::command]
 pub async fn execute(
     command: DeleteProject,
-    database: &impl AppDbStore,
+    connection: &mut sqlx::SqliteConnection,
 ) -> Result<(), DeleteProjectError> {
-    let mut transaction = database
-        .begin_write()
+    let mut transaction = database::begin_write(connection)
         .await
         .context("starting project delete transaction")?;
     let exists = sqlx::query_scalar!(

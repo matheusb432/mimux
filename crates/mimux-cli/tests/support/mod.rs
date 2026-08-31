@@ -115,6 +115,38 @@ pub struct MimuxServerFixture {
     _directory: tempfile::TempDir,
 }
 
+fn poll_listener(child: &mut Child, ready_file: &Path) -> TestResult<Option<u16>> {
+    if let Ok(value) = fs::read_to_string(ready_file)
+        && let Ok(port) = value.parse()
+    {
+        return Ok(Some(port));
+    }
+    if let Some(status) = child.try_wait()? {
+        return Err(io::Error::other(format!(
+            "mimux-server fixture exited before listening: {status}"
+        ))
+        .into());
+    }
+    Ok(None)
+}
+
+fn listener_timeout(child: &mut Child) -> TestResult<u16> {
+    let _ = child.kill();
+    let _ = child.wait();
+    Err(io::Error::other("mimux-server fixture did not listen within five seconds").into())
+}
+
+fn wait_for_listener(child: &mut Child, ready_file: &Path) -> TestResult<u16> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match poll_listener(child, ready_file)? {
+            Some(port) => return Ok(port),
+            None if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
+            None => return listener_timeout(child),
+        }
+    }
+}
+
 impl MimuxServerFixture {
     pub fn start() -> TestResult<Self> {
         let directory = tempfile::tempdir()?;
@@ -129,29 +161,7 @@ impl MimuxServerFixture {
             .stderr(Stdio::null())
             .spawn()?;
 
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let port = loop {
-            if let Ok(value) = fs::read_to_string(&ready_file)
-                && let Ok(port) = value.parse()
-            {
-                break port;
-            }
-            if let Some(status) = child.try_wait()? {
-                return Err(io::Error::other(format!(
-                    "mimux-server fixture exited before listening: {status}"
-                ))
-                .into());
-            }
-            if Instant::now() >= deadline {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(io::Error::other(
-                    "mimux-server fixture did not listen within five seconds",
-                )
-                .into());
-            }
-            thread::sleep(Duration::from_millis(10));
-        };
+        let port = wait_for_listener(&mut child, &ready_file)?;
 
         Ok(Self {
             child,

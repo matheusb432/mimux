@@ -17,5 +17,6 @@ pub const FILE_DESCRIPTOR_SET: &[u8] = tonic::include_file_descriptor_set!("mimu
 #[cfg(feature = "grpc")]
 pub use grpc::{
     DecodeModelError, decode_command_palette_graph, decode_profile_file_filter,
-    decode_project_move_direction,
+    decode_profile_keybar_configuration, decode_project_move_direction,
+    decode_terminal_shell_lifecycle,
 };

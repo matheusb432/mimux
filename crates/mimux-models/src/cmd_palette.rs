@@ -7,11 +7,12 @@ use std::{
 use nutype::nutype;
 use thiserror::Error;
 
-use crate::{profiles::ProfileName, terminal::terminal_control_byte};
+use crate::terminal::terminal_control_byte;
 
 pub const CMD_PALETTE_ACTIONS_MAX: usize = 256;
 pub const CMD_PALETTE_MENUS_PER_PROFILE_MAX: usize = 64;
 pub const CMD_PALETTE_MENU_ENTRIES_MAX: usize = 6;
+pub const PROFILE_KEYBAR_ACTIONS_MAX: usize = 32;
 
 #[nutype(
     validate(greater = 0),
@@ -47,6 +48,29 @@ pub struct CmdPaletteIcon(String);
     derive(Debug, Clone, PartialEq, Eq, Hash, AsRef, Display),
 )]
 pub struct CmdPaletteActionText(String);
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct CmdPaletteTextAction {
+    text: CmdPaletteActionText,
+    submit: bool,
+}
+
+impl CmdPaletteTextAction {
+    #[must_use]
+    pub const fn new(text: CmdPaletteActionText, submit: bool) -> Self {
+        Self { text, submit }
+    }
+
+    #[must_use]
+    pub const fn text(&self) -> &CmdPaletteActionText {
+        &self.text
+    }
+
+    #[must_use]
+    pub const fn submit(&self) -> bool {
+        self.submit
+    }
+}
 
 #[nutype(
     validate(predicate = is_cmd_palette_keypress_key),
@@ -175,7 +199,7 @@ impl FromStr for CmdPaletteActionKind {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CmdPaletteActionDefinition {
     Keypress(CmdPaletteKeypress),
-    Text(CmdPaletteActionText),
+    Text(CmdPaletteTextAction),
 }
 
 impl CmdPaletteActionDefinition {
@@ -190,7 +214,7 @@ impl CmdPaletteActionDefinition {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CmdPaletteActionConfiguration {
-    label: CmdPaletteItemLabel,
+    label: Option<CmdPaletteItemLabel>,
     icon: CmdPaletteIcon,
     definition: CmdPaletteActionDefinition,
 }
@@ -198,7 +222,7 @@ pub struct CmdPaletteActionConfiguration {
 impl CmdPaletteActionConfiguration {
     #[must_use]
     pub const fn new(
-        label: CmdPaletteItemLabel,
+        label: Option<CmdPaletteItemLabel>,
         icon: CmdPaletteIcon,
         definition: CmdPaletteActionDefinition,
     ) -> Self {
@@ -210,8 +234,8 @@ impl CmdPaletteActionConfiguration {
     }
 
     #[must_use]
-    pub const fn label(&self) -> &CmdPaletteItemLabel {
-        &self.label
+    pub const fn label(&self) -> Option<&CmdPaletteItemLabel> {
+        self.label.as_ref()
     }
 
     #[must_use]
@@ -243,7 +267,7 @@ impl CmdPaletteAction {
     }
 
     #[must_use]
-    pub fn label(&self) -> &CmdPaletteItemLabel {
+    pub fn label(&self) -> Option<&CmdPaletteItemLabel> {
         self.configuration.label()
     }
 
@@ -264,69 +288,142 @@ impl CmdPaletteAction {
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub enum CmdPaletteBuiltInAction {
+pub enum TerminalBuiltInAction {
+    Escape,
+    Tab,
+    Control,
+    Alt,
+    Interrupt,
+    Backspace,
+    Left,
+    Up,
+    Down,
+    Right,
+    Home,
+    End,
     OpenTerminalPicker,
     CreateProjectSession,
     PasteClipboard,
     BeginSelection,
     OpenSettings,
     CycleTheme,
-    Reconnect,
 }
 
-impl CmdPaletteBuiltInAction {
-    pub const PROFILE_DEFAULTS: [Self; 6] = [
+impl TerminalBuiltInAction {
+    pub const ALL: [Self; 18] = [
+        Self::Escape,
+        Self::Tab,
+        Self::Control,
+        Self::Alt,
+        Self::Interrupt,
+        Self::Backspace,
+        Self::Left,
+        Self::Up,
+        Self::Down,
+        Self::Right,
+        Self::Home,
+        Self::End,
+        Self::OpenTerminalPicker,
+        Self::CreateProjectSession,
+        Self::PasteClipboard,
+        Self::BeginSelection,
+        Self::OpenSettings,
+        Self::CycleTheme,
+    ];
+
+    pub const COMMAND_PALETTE_DEFAULTS: [Self; 5] = [
         Self::OpenTerminalPicker,
         Self::PasteClipboard,
         Self::BeginSelection,
         Self::OpenSettings,
         Self::CycleTheme,
-        Self::Reconnect,
+    ];
+
+    pub const KEYBAR_DEFAULTS: [Self; 12] = [
+        Self::Escape,
+        Self::Tab,
+        Self::Control,
+        Self::Alt,
+        Self::Interrupt,
+        Self::Backspace,
+        Self::Left,
+        Self::Up,
+        Self::Down,
+        Self::Right,
+        Self::Home,
+        Self::End,
     ];
 
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::Escape => "escape",
+            Self::Tab => "tab",
+            Self::Control => "control",
+            Self::Alt => "alt",
+            Self::Interrupt => "interrupt",
+            Self::Backspace => "backspace",
+            Self::Left => "left",
+            Self::Up => "up",
+            Self::Down => "down",
+            Self::Right => "right",
+            Self::Home => "home",
+            Self::End => "end",
             Self::OpenTerminalPicker => "open_terminal_picker",
             Self::CreateProjectSession => "create_project_session",
             Self::PasteClipboard => "paste_clipboard",
             Self::BeginSelection => "begin_selection",
             Self::OpenSettings => "open_settings",
             Self::CycleTheme => "cycle_theme",
-            Self::Reconnect => "reconnect",
         }
     }
 }
 
-impl Display for CmdPaletteBuiltInAction {
+impl Display for TerminalBuiltInAction {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(self.as_str())
     }
 }
 
-impl FromStr for CmdPaletteBuiltInAction {
-    type Err = CmdPaletteBuiltInActionError;
+impl FromStr for TerminalBuiltInAction {
+    type Err = TerminalBuiltInActionError;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
+            "escape" => Ok(Self::Escape),
+            "tab" => Ok(Self::Tab),
+            "control" => Ok(Self::Control),
+            "alt" => Ok(Self::Alt),
+            "interrupt" => Ok(Self::Interrupt),
+            "backspace" => Ok(Self::Backspace),
+            "left" => Ok(Self::Left),
+            "up" => Ok(Self::Up),
+            "down" => Ok(Self::Down),
+            "right" => Ok(Self::Right),
+            "home" => Ok(Self::Home),
+            "end" => Ok(Self::End),
             "open_terminal_picker" => Ok(Self::OpenTerminalPicker),
             "create_project_session" => Ok(Self::CreateProjectSession),
             "paste_clipboard" => Ok(Self::PasteClipboard),
             "begin_selection" => Ok(Self::BeginSelection),
             "open_settings" => Ok(Self::OpenSettings),
             "cycle_theme" => Ok(Self::CycleTheme),
-            "reconnect" => Ok(Self::Reconnect),
-            _ => Err(CmdPaletteBuiltInActionError {
+            _ => Err(TerminalBuiltInActionError {
                 value: value.to_string(),
             }),
         }
     }
 }
 
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum TerminalActionTarget {
+    Custom(CmdPaletteActionId),
+    BuiltIn(TerminalBuiltInAction),
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum CmdPaletteMenuTarget {
-    CmdPaletteAction(CmdPaletteActionId),
-    BuiltIn(CmdPaletteBuiltInAction),
+    Action(TerminalActionTarget),
     Menu(CmdPaletteMenuId),
 }
 
@@ -399,35 +496,7 @@ impl CmdPaletteMenuGraph {
         let mut menu_indices = HashMap::with_capacity(menus.len());
         let mut menu_labels = HashSet::with_capacity(menus.len());
         for (index, menu) in menus.iter().enumerate() {
-            if menu.entries.is_empty() {
-                return Err(CmdPaletteMenuGraphError::MenuEmpty { menu_id: menu.id });
-            }
-            if menu.entries.len() > CMD_PALETTE_MENU_ENTRIES_MAX {
-                return Err(CmdPaletteMenuGraphError::TooManyEntries {
-                    menu_id: menu.id,
-                    count: menu.entries.len(),
-                    max: CMD_PALETTE_MENU_ENTRIES_MAX,
-                });
-            }
-            if menu_indices.insert(menu.id, index).is_some() {
-                return Err(CmdPaletteMenuGraphError::DuplicateMenu { menu_id: menu.id });
-            }
-            if !menu_labels.insert(menu.label.clone()) {
-                return Err(CmdPaletteMenuGraphError::DuplicateLabel {
-                    label: menu.label.clone(),
-                });
-            }
-            let mut targets = HashSet::with_capacity(menu.entries.len());
-            if let Some(target) = menu
-                .entries
-                .iter()
-                .find(|target| !targets.insert((*target).clone()))
-            {
-                return Err(CmdPaletteMenuGraphError::DuplicateTarget {
-                    menu_id: menu.id,
-                    target: target.clone(),
-                });
-            }
+            validate_menu(menu, index, &mut menu_indices, &mut menu_labels)?;
         }
 
         if !menu_indices.contains_key(&root_menu_id) {
@@ -436,17 +505,7 @@ impl CmdPaletteMenuGraph {
             });
         }
         for menu in &menus {
-            if let Some(missing_menu_id) = menu.entries.iter().find_map(|target| match target {
-                CmdPaletteMenuTarget::Menu(menu_id) if !menu_indices.contains_key(menu_id) => {
-                    Some(*menu_id)
-                }
-                _ => None,
-            }) {
-                return Err(CmdPaletteMenuGraphError::TargetMenuNotFound {
-                    source_menu_id: menu.id,
-                    target_menu_id: missing_menu_id,
-                });
-            }
+            validate_menu_references(menu, &menu_indices)?;
         }
 
         let mut visiting = HashSet::with_capacity(menus.len());
@@ -483,112 +542,99 @@ impl CmdPaletteMenuGraph {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ProfileCmdPalette {
-    profile_name: ProfileName,
-    graph: CmdPaletteMenuGraph,
-    actions: Vec<CmdPaletteAction>,
+fn validate_menu(
+    menu: &CmdPaletteMenu,
+    index: usize,
+    menu_indices: &mut HashMap<CmdPaletteMenuId, usize>,
+    menu_labels: &mut HashSet<CmdPaletteItemLabel>,
+) -> Result<(), CmdPaletteMenuGraphError> {
+    if menu.entries.is_empty() {
+        return Err(CmdPaletteMenuGraphError::MenuEmpty { menu_id: menu.id });
+    }
+    if menu.entries.len() > CMD_PALETTE_MENU_ENTRIES_MAX {
+        return Err(CmdPaletteMenuGraphError::TooManyEntries {
+            menu_id: menu.id,
+            count: menu.entries.len(),
+            max: CMD_PALETTE_MENU_ENTRIES_MAX,
+        });
+    }
+    if menu_indices.insert(menu.id, index).is_some() {
+        return Err(CmdPaletteMenuGraphError::DuplicateMenu { menu_id: menu.id });
+    }
+    if !menu_labels.insert(menu.label.clone()) {
+        return Err(CmdPaletteMenuGraphError::DuplicateLabel {
+            label: menu.label.clone(),
+        });
+    }
+
+    let mut targets = HashSet::with_capacity(menu.entries.len());
+    if let Some(target) = menu.entries.iter().find(|target| !targets.insert(**target)) {
+        return Err(CmdPaletteMenuGraphError::DuplicateTarget {
+            menu_id: menu.id,
+            target: *target,
+        });
+    }
+    Ok(())
 }
 
-impl ProfileCmdPalette {
+fn validate_menu_references(
+    menu: &CmdPaletteMenu,
+    menu_indices: &HashMap<CmdPaletteMenuId, usize>,
+) -> Result<(), CmdPaletteMenuGraphError> {
+    let missing_menu_id = menu.entries.iter().find_map(|target| match target {
+        CmdPaletteMenuTarget::Menu(menu_id) if !menu_indices.contains_key(menu_id) => {
+            Some(*menu_id)
+        }
+        CmdPaletteMenuTarget::Action(_) | CmdPaletteMenuTarget::Menu(_) => None,
+    });
+    if let Some(target_menu_id) = missing_menu_id {
+        return Err(CmdPaletteMenuGraphError::TargetMenuNotFound {
+            source_menu_id: menu.id,
+            target_menu_id,
+        });
+    }
+    Ok(())
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProfileKeybarConfiguration {
+    placements: Vec<TerminalActionTarget>,
+}
+
+impl ProfileKeybarConfiguration {
     pub fn try_new(
-        profile_name: ProfileName,
-        graph: CmdPaletteMenuGraph,
-        actions: Vec<CmdPaletteAction>,
-    ) -> Result<Self, ProfileCmdPaletteError> {
-        let referenced_action_ids = graph
-            .menus()
-            .iter()
-            .flat_map(CmdPaletteMenu::entries)
-            .filter_map(|target| match target {
-                CmdPaletteMenuTarget::CmdPaletteAction(cmd_palette_action_id) => {
-                    Some(*cmd_palette_action_id)
-                }
-                CmdPaletteMenuTarget::BuiltIn(_) | CmdPaletteMenuTarget::Menu(_) => None,
-            })
-            .collect::<HashSet<_>>();
-        let mut action_ids = HashSet::with_capacity(actions.len());
-        if let Some(action) = actions
-            .iter()
-            .find(|action| !action_ids.insert(action.id()))
-        {
-            return Err(ProfileCmdPaletteError::DuplicateAction {
-                cmd_palette_action_id: action.id(),
-            });
-        }
-        if let Some(cmd_palette_action_id) = graph
-            .menus()
-            .iter()
-            .flat_map(CmdPaletteMenu::entries)
-            .find_map(|target| match target {
-                CmdPaletteMenuTarget::CmdPaletteAction(cmd_palette_action_id)
-                    if !action_ids.contains(cmd_palette_action_id) =>
-                {
-                    Some(*cmd_palette_action_id)
-                }
-                CmdPaletteMenuTarget::CmdPaletteAction(_)
-                | CmdPaletteMenuTarget::BuiltIn(_)
-                | CmdPaletteMenuTarget::Menu(_) => None,
-            })
-        {
-            return Err(ProfileCmdPaletteError::ActionNotFound {
-                cmd_palette_action_id,
-            });
-        }
-        if let Some(cmd_palette_action_id) = actions
-            .iter()
-            .map(CmdPaletteAction::id)
-            .find(|cmd_palette_action_id| !referenced_action_ids.contains(cmd_palette_action_id))
-        {
-            return Err(ProfileCmdPaletteError::UnreferencedAction {
-                cmd_palette_action_id,
+        placements: Vec<TerminalActionTarget>,
+    ) -> Result<Self, ProfileKeybarConfigurationError> {
+        if placements.len() > PROFILE_KEYBAR_ACTIONS_MAX {
+            return Err(ProfileKeybarConfigurationError::TooManyPlacements {
+                count: placements.len(),
+                max: PROFILE_KEYBAR_ACTIONS_MAX,
             });
         }
 
-        Ok(Self {
-            profile_name,
-            graph,
-            actions,
-        })
-    }
-
-    #[must_use]
-    pub const fn profile_name(&self) -> &ProfileName {
-        &self.profile_name
-    }
-
-    #[must_use]
-    pub const fn graph(&self) -> &CmdPaletteMenuGraph {
-        &self.graph
-    }
-
-    #[must_use]
-    pub fn actions(&self) -> &[CmdPaletteAction] {
-        &self.actions
-    }
-
-    #[must_use]
-    pub fn action(&self, cmd_palette_action_id: CmdPaletteActionId) -> Option<&CmdPaletteAction> {
-        self.actions
+        let mut unique_targets = HashSet::with_capacity(placements.len());
+        if let Some(target) = placements
             .iter()
-            .find(|action| action.id() == cmd_palette_action_id)
+            .find(|target| !unique_targets.insert(**target))
+        {
+            return Err(ProfileKeybarConfigurationError::DuplicateTarget { target: *target });
+        }
+
+        Ok(Self { placements })
+    }
+
+    #[must_use]
+    pub fn placements(&self) -> &[TerminalActionTarget] {
+        &self.placements
     }
 }
 
 #[derive(Debug, Error, Eq, PartialEq)]
-pub enum ProfileCmdPaletteError {
-    #[error("duplicate expanded command palette action {cmd_palette_action_id}")]
-    DuplicateAction {
-        cmd_palette_action_id: CmdPaletteActionId,
-    },
-    #[error("referenced command palette action {cmd_palette_action_id} is not expanded")]
-    ActionNotFound {
-        cmd_palette_action_id: CmdPaletteActionId,
-    },
-    #[error("expanded command palette action {cmd_palette_action_id} is not referenced")]
-    UnreferencedAction {
-        cmd_palette_action_id: CmdPaletteActionId,
-    },
+pub enum ProfileKeybarConfigurationError {
+    #[error("profile keybar has {count} placements; maximum is {max}")]
+    TooManyPlacements { count: usize, max: usize },
+    #[error("profile keybar contains duplicate target {target:?}")]
+    DuplicateTarget { target: TerminalActionTarget },
 }
 
 fn visit_menu(
@@ -608,7 +654,7 @@ fn visit_menu(
     let menu = &menus[menu_indices[&menu_id]];
     for target_menu_id in menu.entries.iter().filter_map(|target| match target {
         CmdPaletteMenuTarget::Menu(target_menu_id) => Some(*target_menu_id),
-        CmdPaletteMenuTarget::CmdPaletteAction(_) | CmdPaletteMenuTarget::BuiltIn(_) => None,
+        CmdPaletteMenuTarget::Action(_) => None,
     }) {
         visit_menu(target_menu_id, menus, menu_indices, visiting, visited)?;
     }
@@ -675,8 +721,8 @@ pub struct CmdPaletteActionKindError {
 }
 
 #[derive(Debug, Error)]
-#[error("unknown built-in command palette action: {value}")]
-pub struct CmdPaletteBuiltInActionError {
+#[error("unknown built-in terminal action: {value}")]
+pub struct TerminalBuiltInActionError {
     value: String,
 }
 
@@ -726,6 +772,10 @@ mod tests {
         CmdPaletteMenuId::try_new(value).unwrap()
     }
 
+    fn action_id(value: i64) -> CmdPaletteActionId {
+        CmdPaletteActionId::try_new(value).unwrap()
+    }
+
     fn label(value: &str) -> CmdPaletteItemLabel {
         CmdPaletteItemLabel::try_new(value).unwrap()
     }
@@ -736,23 +786,6 @@ mod tests {
 
     fn menu(id: i64, label_value: &str, entries: Vec<CmdPaletteMenuTarget>) -> CmdPaletteMenu {
         CmdPaletteMenu::new(menu_id(id), label(label_value), icon(), entries)
-    }
-
-    fn action(id: i64) -> CmdPaletteAction {
-        CmdPaletteAction::new(
-            CmdPaletteActionId::try_new(id).unwrap(),
-            CmdPaletteActionConfiguration::new(
-                label(&format!("Action {id}")),
-                icon(),
-                CmdPaletteActionDefinition::Text(
-                    CmdPaletteActionText::try_new(format!("action-{id}")).unwrap(),
-                ),
-            ),
-        )
-    }
-
-    fn profile_name() -> ProfileName {
-        ProfileName::try_new("work").unwrap()
     }
 
     #[test]
@@ -771,6 +804,27 @@ mod tests {
         assert!(CmdPaletteActionText::try_new("ola mundo").is_ok());
         assert!(CmdPaletteActionText::try_new("git status\n").is_err());
         assert!(CmdPaletteActionText::try_new("\u{1b}w").is_err());
+    }
+
+    #[test]
+    fn text_action_retains_whether_activation_submits_the_text() {
+        let text = CmdPaletteActionText::try_new("git status --short").unwrap();
+        let action = CmdPaletteTextAction::new(text.clone(), true);
+
+        assert_eq!(action.text(), &text);
+        assert!(action.submit());
+    }
+
+    #[test]
+    fn action_configuration_accepts_an_icon_without_a_label() {
+        let definition = CmdPaletteActionDefinition::Keypress(
+            CmdPaletteKeypress::try_new(CmdPaletteKeypressKey::try_new("x").unwrap(), None)
+                .unwrap(),
+        );
+        let configuration = CmdPaletteActionConfiguration::new(None, icon(), definition);
+
+        assert_eq!(configuration.label(), None);
+        assert_eq!(configuration.icon().as_ref(), "terminal");
     }
 
     #[test]
@@ -831,9 +885,9 @@ mod tests {
                 menu(
                     4,
                     "Shared",
-                    vec![CmdPaletteMenuTarget::BuiltIn(
-                        CmdPaletteBuiltInAction::OpenSettings,
-                    )],
+                    vec![CmdPaletteMenuTarget::Action(TerminalActionTarget::BuiltIn(
+                        TerminalBuiltInAction::OpenSettings,
+                    ))],
                 ),
             ],
         );
@@ -856,16 +910,16 @@ mod tests {
                 menu(
                     1,
                     "Main",
-                    vec![CmdPaletteMenuTarget::BuiltIn(
-                        CmdPaletteBuiltInAction::OpenSettings,
-                    )],
+                    vec![CmdPaletteMenuTarget::Action(TerminalActionTarget::BuiltIn(
+                        TerminalBuiltInAction::OpenSettings,
+                    ))],
                 ),
                 menu(
                     2,
                     "Tools",
-                    vec![CmdPaletteMenuTarget::BuiltIn(
-                        CmdPaletteBuiltInAction::Reconnect,
-                    )],
+                    vec![CmdPaletteMenuTarget::Action(TerminalActionTarget::BuiltIn(
+                        TerminalBuiltInAction::CycleTheme,
+                    ))],
                 ),
             ],
         );
@@ -878,50 +932,55 @@ mod tests {
     }
 
     #[test]
-    fn profile_palette_requires_exactly_the_referenced_actions() {
-        let graph = || {
-            CmdPaletteMenuGraph::try_new(
-                menu_id(1),
-                vec![menu(
-                    1,
-                    "Main",
-                    vec![CmdPaletteMenuTarget::CmdPaletteAction(
-                        CmdPaletteActionId::try_new(1).unwrap(),
-                    )],
-                )],
-            )
-            .unwrap()
-        };
+    fn profile_keybar_requires_unique_bounded_targets() {
+        let custom = TerminalActionTarget::Custom(action_id(1));
+        assert_eq!(
+            ProfileKeybarConfiguration::try_new(vec![custom, custom]),
+            Err(ProfileKeybarConfigurationError::DuplicateTarget { target: custom })
+        );
 
-        assert_eq!(
-            ProfileCmdPalette::try_new(profile_name(), graph(), Vec::new()),
-            Err(ProfileCmdPaletteError::ActionNotFound {
-                cmd_palette_action_id: CmdPaletteActionId::try_new(1).unwrap(),
+        let placements = (1_i64..)
+            .take(PROFILE_KEYBAR_ACTIONS_MAX + 1)
+            .map(|id| TerminalActionTarget::Custom(action_id(id)))
+            .collect::<Vec<_>>();
+        assert!(matches!(
+            ProfileKeybarConfiguration::try_new(placements),
+            Err(ProfileKeybarConfigurationError::TooManyPlacements {
+                count: 33,
+                max: PROFILE_KEYBAR_ACTIONS_MAX,
             })
-        );
+        ));
+    }
+
+    #[test]
+    fn terminal_built_ins_have_surface_specific_defaults_without_reconnect() {
+        assert_eq!(TerminalBuiltInAction::ALL.len(), 18);
+        assert_eq!(TerminalBuiltInAction::KEYBAR_DEFAULTS.len(), 12);
         assert_eq!(
-            ProfileCmdPalette::try_new(profile_name(), graph(), vec![action(1), action(1)]),
-            Err(ProfileCmdPaletteError::DuplicateAction {
-                cmd_palette_action_id: CmdPaletteActionId::try_new(1).unwrap(),
-            })
+            TerminalBuiltInAction::COMMAND_PALETTE_DEFAULTS,
+            [
+                TerminalBuiltInAction::OpenTerminalPicker,
+                TerminalBuiltInAction::PasteClipboard,
+                TerminalBuiltInAction::BeginSelection,
+                TerminalBuiltInAction::OpenSettings,
+                TerminalBuiltInAction::CycleTheme,
+            ]
         );
-        assert_eq!(
-            ProfileCmdPalette::try_new(profile_name(), graph(), vec![action(1), action(2)]),
-            Err(ProfileCmdPaletteError::UnreferencedAction {
-                cmd_palette_action_id: CmdPaletteActionId::try_new(2).unwrap(),
-            })
-        );
-        assert!(ProfileCmdPalette::try_new(profile_name(), graph(), vec![action(1)]).is_ok());
+        assert!(TerminalBuiltInAction::from_str("reconnect").is_err());
     }
 
     #[test]
     fn menu_graph_rejects_more_entries_than_the_orbit_can_render() {
-        let entries = CmdPaletteBuiltInAction::PROFILE_DEFAULTS
+        let entries = TerminalBuiltInAction::COMMAND_PALETTE_DEFAULTS
             .into_iter()
-            .map(CmdPaletteMenuTarget::BuiltIn)
-            .chain(std::iter::once(CmdPaletteMenuTarget::CmdPaletteAction(
-                CmdPaletteActionId::try_new(1).unwrap(),
-            )))
+            .map(|action| CmdPaletteMenuTarget::Action(TerminalActionTarget::BuiltIn(action)))
+            .chain(
+                [
+                    TerminalBuiltInAction::CreateProjectSession,
+                    TerminalBuiltInAction::Escape,
+                ]
+                .map(|action| CmdPaletteMenuTarget::Action(TerminalActionTarget::BuiltIn(action))),
+            )
             .collect();
 
         assert!(matches!(

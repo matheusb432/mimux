@@ -11,5 +11,4 @@ pub mod schema;
 pub(crate) mod shared_libraries;
 pub mod ship;
 pub mod tailwind;
-pub mod test;
 pub mod up;

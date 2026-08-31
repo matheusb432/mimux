@@ -1,4 +1,4 @@
-//! Terminal keybar for control keys, sticky modifiers, and command-palette access.
+//! Per-profile terminal keybar rendered from persisted terminal-action placements.
 
 use leptos::prelude::*;
 use leptos_i18n::t_string;
@@ -7,73 +7,153 @@ use leptos_use::{
     utils::Pausable,
 };
 use mimux_i18n::use_i18n;
+use mimux_models::{TerminalActionTarget, TerminalBuiltInAction};
 use mimux_ui_contracts::test_ids;
 
-use super::super::terminal_model::terminal_input::{
-    TERMINAL_KEY_REPEAT_DELAY_MS, TERMINAL_KEY_REPEAT_INTERVAL_MS, TerminalInput, TerminalKey,
-    TerminalModifier, encode_terminal_input,
+use super::super::{
+    terminal_model::terminal_input::{
+        TERMINAL_KEY_REPEAT_DELAY_MS, TERMINAL_KEY_REPEAT_INTERVAL_MS, TerminalModifier,
+    },
+    terminal_state::TerminalSessionsContext,
 };
 use crate::{
-    entities::terminal_settings::{
-        terminal_settings_model::ShortcutId, terminal_settings_storage::TerminalSettingsContext,
+    entities::{
+        cmd_pallete::api::query::{use_active_profile_keybar, use_list_command_palette_actions},
+        profiles::api::query::use_get_active_profile,
+        terminal_actions::{
+            TerminalActionHandlers, TerminalActionPresentation, TerminalActionSelection,
+            keycap_content::TerminalActionKeycapContent, terminal_action_key,
+            terminal_action_presentation,
+        },
     },
     shared::ui::keycap::{KeyTray, Keycap, KeycapVariant},
-    views::terminal::terminal_state::TerminalSessionsContext,
 };
 
-/// Requests light haptic feedback when the browser supports it.
-fn haptic() {
-    let Some(window) = web_sys::window() else {
-        return;
-    };
-    let navigator = window.navigator();
-    // Safari lacks navigator.vibrate; calling a missing shim aborts the handler.
-    let has_vibrate = js_sys::Reflect::has(
-        navigator.as_ref(),
-        &wasm_bindgen::JsValue::from_str("vibrate"),
+fn repeats_while_held(target: TerminalActionTarget) -> bool {
+    matches!(
+        target,
+        TerminalActionTarget::BuiltIn(
+            TerminalBuiltInAction::Backspace
+                | TerminalBuiltInAction::Left
+                | TerminalBuiltInAction::Up
+                | TerminalBuiltInAction::Down
+                | TerminalBuiltInAction::Right
+        )
     )
-    .unwrap_or(false);
-    if has_vibrate {
-        let _ = navigator.vibrate_with_duration(10);
-    }
 }
 
-pub(super) fn send_input(terminal_sessions_ctx: TerminalSessionsContext, input: TerminalInput) {
-    let armed_modifier = terminal_sessions_ctx.armed_modifier.get_untracked();
-    let encoding = encode_terminal_input(input, armed_modifier);
-    let next_modifier = encoding.armed_modifier();
-    if armed_modifier != next_modifier {
-        terminal_sessions_ctx.armed_modifier.set(next_modifier);
-    }
-    terminal_sessions_ctx
-        .with_active_capabilities_untracked(|capabilities| (capabilities.send)(encoding.bytes()));
-}
-
-fn toggle_modifier(terminal_sessions_ctx: TerminalSessionsContext, modifier: TerminalModifier) {
-    terminal_sessions_ctx.armed_modifier.update(|current| {
-        *current = if *current == Some(modifier) {
-            None
+fn keycap_variant(
+    selection: &TerminalActionSelection,
+    terminal_sessions: TerminalSessionsContext,
+) -> Signal<KeycapVariant> {
+    let modifier = match selection {
+        TerminalActionSelection::BuiltIn(TerminalBuiltInAction::Control) => {
+            Some(TerminalModifier::Ctrl)
+        }
+        TerminalActionSelection::BuiltIn(TerminalBuiltInAction::Alt) => Some(TerminalModifier::Alt),
+        TerminalActionSelection::BuiltIn(TerminalBuiltInAction::Interrupt) => {
+            return Signal::derive(|| KeycapVariant::Danger);
+        }
+        TerminalActionSelection::Custom(_)
+        | TerminalActionSelection::BuiltIn(
+            TerminalBuiltInAction::Escape
+            | TerminalBuiltInAction::Tab
+            | TerminalBuiltInAction::Backspace
+            | TerminalBuiltInAction::Left
+            | TerminalBuiltInAction::Up
+            | TerminalBuiltInAction::Down
+            | TerminalBuiltInAction::Right
+            | TerminalBuiltInAction::Home
+            | TerminalBuiltInAction::End
+            | TerminalBuiltInAction::OpenTerminalPicker
+            | TerminalBuiltInAction::CreateProjectSession
+            | TerminalBuiltInAction::PasteClipboard
+            | TerminalBuiltInAction::BeginSelection
+            | TerminalBuiltInAction::OpenSettings
+            | TerminalBuiltInAction::CycleTheme,
+        ) => None,
+    };
+    Signal::derive(move || {
+        if terminal_sessions.armed_modifier.get() == modifier && modifier.is_some() {
+            KeycapVariant::Active
         } else {
-            Some(modifier)
-        };
-    });
-    haptic();
+            KeycapVariant::Default
+        }
+    })
 }
 
-/// A keybar key that sends on press and auto-repeats while held.
-///
-/// Pointer events replace `click` here: press fires on `pointerdown`, and any
-/// of `pointerup`, `pointercancel` (WebKit fires it when the shortcut row
-/// starts scrolling), or `pointerleave` stops the repeat.
 #[component]
-fn RepeatKey(label: &'static str, key: TerminalKey) -> impl IntoView {
-    let terminal_sessions_ctx = expect_context::<TerminalSessionsContext>();
+fn OneShotTerminalActionKeycap(
+    selection: TerminalActionSelection,
+    presentation: TerminalActionPresentation,
+    test_id: String,
+) -> impl IntoView {
+    let handlers = expect_context::<TerminalActionHandlers>();
+    let terminal_sessions = expect_context::<TerminalSessionsContext>();
+    let available_selection = StoredValue::new(selection.clone());
+    let activate_selection = StoredValue::new(selection.clone());
+    let disabled = Signal::derive(move || !handlers.is_available(available_selection.get_value()));
+    let variant = keycap_variant(&selection, terminal_sessions);
+    let modifier = match selection {
+        TerminalActionSelection::BuiltIn(TerminalBuiltInAction::Control) => {
+            Some(TerminalModifier::Ctrl)
+        }
+        TerminalActionSelection::BuiltIn(TerminalBuiltInAction::Alt) => Some(TerminalModifier::Alt),
+        TerminalActionSelection::Custom(_)
+        | TerminalActionSelection::BuiltIn(
+            TerminalBuiltInAction::Escape
+            | TerminalBuiltInAction::Tab
+            | TerminalBuiltInAction::Interrupt
+            | TerminalBuiltInAction::Backspace
+            | TerminalBuiltInAction::Left
+            | TerminalBuiltInAction::Up
+            | TerminalBuiltInAction::Down
+            | TerminalBuiltInAction::Right
+            | TerminalBuiltInAction::Home
+            | TerminalBuiltInAction::End
+            | TerminalBuiltInAction::OpenTerminalPicker
+            | TerminalBuiltInAction::CreateProjectSession
+            | TerminalBuiltInAction::PasteClipboard
+            | TerminalBuiltInAction::BeginSelection
+            | TerminalBuiltInAction::OpenSettings
+            | TerminalBuiltInAction::CycleTheme,
+        ) => None,
+    };
+    let aria_pressed = Signal::derive(move || {
+        modifier.map(|modifier| terminal_sessions.armed_modifier.get() == Some(modifier))
+    });
+    let aria_label = presentation.label.clone();
 
-    // The first repeat fires when the delay elapses (immediate_callback on resume),
-    // then one per interval.
+    view! {
+        <Keycap
+            variant
+            aria_pressed
+            aria_label
+            test_id
+            disabled
+            on_click=Callback::new(move |()| {
+                handlers.activate(activate_selection.get_value());
+            })
+        >
+            <TerminalActionKeycapContent presentation />
+        </Keycap>
+    }
+}
+
+#[component]
+fn RepeatingTerminalActionKeycap(
+    selection: TerminalActionSelection,
+    presentation: TerminalActionPresentation,
+    test_id: String,
+) -> impl IntoView {
+    let handlers = expect_context::<TerminalActionHandlers>();
+    let available_selection = StoredValue::new(selection.clone());
+    let pressed_selection = StoredValue::new(selection.clone());
+    let repeated_selection = StoredValue::new(selection);
+    let disabled = Signal::derive(move || !handlers.is_available(available_selection.get_value()));
     let Pausable { pause, resume, .. } = use_interval_fn_with_options(
         move || {
-            send_input(terminal_sessions_ctx, TerminalInput::Key(key));
+            handlers.activate(repeated_selection.get_value());
         },
         u64::from(TERMINAL_KEY_REPEAT_INTERVAL_MS),
         UseIntervalFnOptions::default()
@@ -82,129 +162,47 @@ fn RepeatKey(label: &'static str, key: TerminalKey) -> impl IntoView {
     );
     let UseTimeoutFnReturn { start, stop, .. } =
         use_timeout_fn(move |()| resume(), f64::from(TERMINAL_KEY_REPEAT_DELAY_MS));
-
     let press = Callback::new(move |event: web_sys::PointerEvent| {
-        // Cancelling pointerdown preserves the current focus; no click follows or is handled here.
         event.prevent_default();
-        send_input(terminal_sessions_ctx, TerminalInput::Key(key));
+        handlers.activate(pressed_selection.get_value());
         start(());
     });
     let release = Callback::new(move |_: web_sys::PointerEvent| {
         stop();
         pause();
     });
+    let aria_label = presentation.label.clone();
 
     view! {
-        <Keycap
-            variant=KeycapVariant::Default
-            test_id=test_ids::terminal_key(label)
-            on_pointer_down=press
-            on_pointer_release=release
-        >
-            {label}
+        <Keycap aria_label test_id disabled on_pointer_down=press on_pointer_release=release>
+            <TerminalActionKeycapContent presentation />
         </Keycap>
     }
 }
 
-#[component]
-fn TerminalFixedKey(label: &'static str, key: TerminalKey) -> impl IntoView {
-    let terminal_sessions_ctx = expect_context::<TerminalSessionsContext>();
-
-    view! {
-        <Keycap
-            variant=KeycapVariant::Default
-            test_id=test_ids::terminal_key(label)
-            on_click=Callback::new(move |()| {
-                send_input(terminal_sessions_ctx, TerminalInput::Key(key));
-            })
-        >
-            {label}
-        </Keycap>
-    }
-}
-
-#[component]
-fn TerminalModifierKey(label: &'static str, modifier: TerminalModifier) -> impl IntoView {
-    let terminal_sessions_ctx = expect_context::<TerminalSessionsContext>();
-    let active =
-        Signal::derive(move || terminal_sessions_ctx.armed_modifier.get() == Some(modifier));
-
-    view! {
-        <Keycap
-            variant=Signal::derive(move || {
-                if active.get() { KeycapVariant::Active } else { KeycapVariant::Default }
-            })
-            aria_pressed=active
-            test_id=test_ids::terminal_key(label)
-            on_click=Callback::new(move |()| {
-                toggle_modifier(terminal_sessions_ctx, modifier);
-            })
-        >
-            {label}
-        </Keycap>
-    }
-}
-
-#[component]
-fn TerminalInterruptKey() -> impl IntoView {
-    let terminal_sessions_ctx = expect_context::<TerminalSessionsContext>();
-
-    view! {
-        <Keycap
-            variant=KeycapVariant::Danger
-            test_id=test_ids::terminal_key("^C")
-            on_click=Callback::new(move |()| {
-                send_input(terminal_sessions_ctx, TerminalInput::Key(TerminalKey::Interrupt));
-                haptic();
-            })
-        >
-            "^C"
-        </Keycap>
-    }
-}
-
-fn render_shortcut(shortcut_id: ShortcutId) -> AnyView {
-    match shortcut_id {
-        ShortcutId::Esc => {
-            view! { <TerminalFixedKey label="Esc" key=TerminalKey::Esc /> }.into_any()
-        }
-        ShortcutId::Tab => {
-            view! { <TerminalFixedKey label="Tab" key=TerminalKey::Tab /> }.into_any()
-        }
-        ShortcutId::Ctrl => {
-            view! { <TerminalModifierKey label="Ctrl" modifier=TerminalModifier::Ctrl /> }
-                .into_any()
-        }
-        ShortcutId::Alt => {
-            view! { <TerminalModifierKey label="Alt" modifier=TerminalModifier::Alt /> }.into_any()
-        }
-        ShortcutId::Interrupt => view! { <TerminalInterruptKey /> }.into_any(),
-        ShortcutId::Backspace => {
-            view! { <RepeatKey label="\u{232b}" key=TerminalKey::Backspace /> }.into_any()
-        }
-        ShortcutId::Left => {
-            view! { <RepeatKey label="\u{2190}" key=TerminalKey::Left /> }.into_any()
-        }
-        ShortcutId::Up => view! { <RepeatKey label="\u{2191}" key=TerminalKey::Up /> }.into_any(),
-        ShortcutId::Down => {
-            view! { <RepeatKey label="\u{2193}" key=TerminalKey::Down /> }.into_any()
-        }
-        ShortcutId::Right => {
-            view! { <RepeatKey label="\u{2192}" key=TerminalKey::Right /> }.into_any()
-        }
-        ShortcutId::Home => {
-            view! { <TerminalFixedKey label="Home" key=TerminalKey::Home /> }.into_any()
-        }
-        ShortcutId::End => {
-            view! { <TerminalFixedKey label="End" key=TerminalKey::End /> }.into_any()
-        }
+fn render_action(
+    target: TerminalActionTarget,
+    selection: TerminalActionSelection,
+    locale: mimux_i18n::Locale,
+) -> AnyView {
+    let presentation = terminal_action_presentation(locale, &selection);
+    let test_id = presentation.keybar_content.compact_label().map_or_else(
+        || test_ids::terminal_keybar_action(&terminal_action_key(target)),
+        test_ids::terminal_key,
+    );
+    if repeats_while_held(target) {
+        view! { <RepeatingTerminalActionKeycap selection presentation test_id /> }.into_any()
+    } else {
+        view! { <OneShotTerminalActionKeycap selection presentation test_id /> }.into_any()
     }
 }
 
 #[component]
 pub fn TerminalKeybar() -> impl IntoView {
     let i18n = use_i18n();
-    let terminal_settings = expect_context::<TerminalSettingsContext>();
+    let active_profile_resource = use_get_active_profile();
+    let keybar_resource = use_active_profile_keybar(active_profile_resource);
+    let actions_resource = use_list_command_palette_actions();
 
     view! {
         <KeyTray
@@ -212,14 +210,42 @@ pub fn TerminalKeybar() -> impl IntoView {
             aria_label=t_string!(i18n, terminal_controls.shortcut_keys)
         >
             {move || {
-                terminal_settings
-                    .settings
-                    .get()
-                    .shortcuts()
-                    .enabled()
-                    .map(|slot| render_shortcut(slot.id()))
-                    .collect_view()
+                let (Some(Some(Ok(configuration))), Some(Ok(actions))) = (
+                    keybar_resource.get(),
+                    actions_resource.get(),
+                ) else {
+                    return Vec::<AnyView>::new();
+                };
+                configuration
+                    .placements()
+                    .iter()
+                    .filter_map(|target| {
+                        TerminalActionSelection::resolve(*target, &actions)
+                            .map(|selection| render_action(*target, selection, i18n.get_locale()))
+                    })
+                    .collect::<Vec<_>>()
             }}
         </KeyTray>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_navigation_and_backspace_actions_repeat() {
+        for action in [
+            TerminalBuiltInAction::Backspace,
+            TerminalBuiltInAction::Left,
+            TerminalBuiltInAction::Up,
+            TerminalBuiltInAction::Down,
+            TerminalBuiltInAction::Right,
+        ] {
+            assert!(repeats_while_held(TerminalActionTarget::BuiltIn(action)));
+        }
+        assert!(!repeats_while_held(TerminalActionTarget::BuiltIn(
+            TerminalBuiltInAction::Escape
+        )));
     }
 }

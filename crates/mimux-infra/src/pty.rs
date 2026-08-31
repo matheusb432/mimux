@@ -1,11 +1,16 @@
 use std::{
     io::Write,
-    path::Path,
-    sync::mpsc::{Sender, channel},
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        mpsc::{Receiver, Sender, channel},
+    },
     thread::JoinHandle,
 };
 
-use mimux_application::ports::TerminalIo;
+use mimux_application::ports::{
+    TerminalIo, TerminalWorkingDirectory, TerminalWorkingDirectoryError,
+};
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -64,6 +69,20 @@ impl PtyProcess {
         Self::spawn_with_terminal_mode(spec, cwd, true)
     }
 
+    /// Spawns the current user's login shell in an existing directory.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the directory is unavailable or the PTY child cannot start.
+    pub fn spawn_default_shell(cwd: &Path, child_label: String) -> anyhow::Result<Self> {
+        anyhow::ensure!(cwd.is_dir(), "shell working directory is unavailable");
+        let mut cmd = CommandBuilder::new_default_prog();
+        cmd.cwd(cwd);
+        clear_nested_multiplexer(&mut cmd);
+        configure_term(&mut cmd);
+        Self::spawn_builder(cmd, child_label, false)
+    }
+
     fn spawn_with_terminal_mode(spec: &ChildSpec, cwd: &Path, raw: bool) -> anyhow::Result<Self> {
         let mut cmd = CommandBuilder::new(&spec.program);
         for a in &spec.args {
@@ -87,15 +106,7 @@ impl PtyProcess {
         let writer = pair.master.take_writer()?;
 
         let (input, in_rx) = channel::<Vec<u8>>();
-        let write_handle = std::thread::spawn(move || {
-            let mut writer = writer;
-            while let Ok(d) = in_rx.recv() {
-                if writer.write_all(&d).is_err() {
-                    break;
-                }
-                let _ = writer.flush();
-            }
-        });
+        let write_handle = std::thread::spawn(move || write_input(writer, &in_rx));
 
         Ok(Self {
             master: pair.master,
@@ -129,6 +140,7 @@ impl PtyProcess {
         self.terminate();
     }
 
+    #[must_use]
     pub fn child_pid(&self) -> Option<u32> {
         self.child.as_ref().and_then(|c| c.process_id())
     }
@@ -139,30 +151,7 @@ impl PtyProcess {
 
     fn terminate_with_diagnostic(&mut self, emit: &mut impl FnMut(String)) {
         if let Some(mut child) = self.child.take() {
-            if let Ok(Some(status)) = child.try_wait() {
-                if let Some(message) = unexpected_signal_message(&self.child_label, &status) {
-                    emit(message);
-                }
-                self.finish_input_writer();
-                return;
-            }
-            // SIGTERM lets multiplexer clients detach cleanly.
-            if let Some(pid) = child.process_id() {
-                unsafe {
-                    libc::kill(pid.cast_signed(), libc::SIGTERM);
-                }
-            }
-            let grace = std::time::Duration::from_secs(2);
-            let tick = std::time::Duration::from_millis(50);
-            if !exited_within(&mut child, grace, tick) {
-                // The portable-pty killer uses SIGHUP, which this child may also ignore.
-                if let Some(pid) = child.process_id() {
-                    unsafe {
-                        libc::kill(pid.cast_signed(), libc::SIGKILL);
-                    }
-                }
-                let _ = child.wait();
-            }
+            terminate_child(&mut child, &self.child_label, emit);
         }
         self.finish_input_writer();
     }
@@ -176,6 +165,59 @@ impl PtyProcess {
     }
 }
 
+fn write_input(mut writer: Box<dyn Write + Send>, input: &Receiver<Vec<u8>>) {
+    while let Ok(data) = input.recv() {
+        if writer.write_all(&data).is_err() {
+            break;
+        }
+        let _ = writer.flush();
+    }
+}
+
+#[cfg(unix)]
+fn terminate_child(
+    child: &mut Box<dyn portable_pty::Child + Send + Sync>,
+    child_label: &str,
+    emit: &mut impl FnMut(String),
+) {
+    if let Ok(Some(status)) = child.try_wait() {
+        unexpected_signal_message(child_label, &status)
+            .into_iter()
+            .for_each(emit);
+        return;
+    }
+
+    // SIGTERM gives interactive terminal children a bounded graceful exit opportunity.
+    signal_child(child.as_ref(), libc::SIGTERM);
+    let grace = std::time::Duration::from_secs(2);
+    let tick = std::time::Duration::from_millis(50);
+    if !exited_within(child, grace, tick) {
+        // The portable-pty killer uses SIGHUP, which this child may also ignore.
+        signal_child(child.as_ref(), libc::SIGKILL);
+        let _ = child.wait();
+    }
+}
+
+#[cfg(windows)]
+fn terminate_child(
+    child: &mut Box<dyn portable_pty::Child + Send + Sync>,
+    _child_label: &str,
+    _emit: &mut impl FnMut(String),
+) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[cfg(unix)]
+fn signal_child(child: &(dyn portable_pty::Child + Send + Sync), signal: i32) {
+    if let Some(pid) = child.process_id() {
+        unsafe {
+            libc::kill(pid.cast_signed(), signal);
+        }
+    }
+}
+
+#[cfg(unix)]
 fn configure_raw_terminal(master: &dyn MasterPty) -> anyhow::Result<()> {
     let fd = master
         .as_raw_fd()
@@ -194,6 +236,12 @@ fn configure_raw_terminal(master: &dyn MasterPty) -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
+fn configure_raw_terminal(_master: &dyn MasterPty) -> anyhow::Result<()> {
+    anyhow::bail!("raw PTY mode is unavailable on Windows")
+}
+
+#[cfg(unix)]
 fn unexpected_signal_message(label: &str, status: &portable_pty::ExitStatus) -> Option<String> {
     status
         .signal()
@@ -204,6 +252,11 @@ impl mimux_application::ports::TerminalSession for PtyProcess {
     fn take_io(&mut self) -> Option<TerminalIo> {
         PtyProcess::take_io(self)
     }
+    fn working_directory(&self) -> Arc<dyn TerminalWorkingDirectory> {
+        Arc::new(ProcessWorkingDirectory {
+            child_pid: self.child_pid(),
+        })
+    }
     fn resize(&self, cols: u16, rows: u16) {
         PtyProcess::resize(self, cols, rows);
     }
@@ -212,6 +265,53 @@ impl mimux_application::ports::TerminalSession for PtyProcess {
     }
 }
 
+struct ProcessWorkingDirectory {
+    child_pid: Option<u32>,
+}
+
+impl TerminalWorkingDirectory for ProcessWorkingDirectory {
+    fn current_directory(&self) -> Result<PathBuf, TerminalWorkingDirectoryError> {
+        let child_pid = self
+            .child_pid
+            .ok_or(TerminalWorkingDirectoryError::Unavailable)?;
+        process_working_directory(child_pid).map_err(TerminalWorkingDirectoryError::Inspection)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn process_working_directory(child_pid: u32) -> anyhow::Result<PathBuf> {
+    std::fs::read_link(format!("/proc/{child_pid}/cwd")).map_err(anyhow::Error::new)
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn process_working_directory(child_pid: u32) -> anyhow::Result<PathBuf> {
+    use anyhow::Context as _;
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+
+    let pid = Pid::from_u32(child_pid);
+    let mut system = System::new();
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[pid]),
+        true,
+        ProcessRefreshKind::nothing()
+            .with_cwd(UpdateKind::Always)
+            .without_tasks(),
+    );
+    system
+        .process(pid)
+        .and_then(sysinfo::Process::cwd)
+        .map(Path::to_path_buf)
+        .with_context(|| {
+            format!("working directory for terminal process {child_pid} is unavailable")
+        })
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+fn process_working_directory(_child_pid: u32) -> anyhow::Result<PathBuf> {
+    anyhow::bail!("terminal working-directory inspection is unsupported on this platform")
+}
+
+#[cfg(unix)]
 fn exited_within(
     child: &mut Box<dyn portable_pty::Child + Send + Sync>,
     deadline: std::time::Duration,
@@ -238,6 +338,7 @@ impl Drop for PtyProcess {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn unexpected_signal_message_names_child_and_signal() {
         let status = portable_pty::ExitStatus::with_signal("SIGSEGV");
@@ -247,6 +348,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn ordinary_exit_has_no_signal_diagnostic() {
         let status = portable_pty::ExitStatus::with_exit_code(0);
@@ -280,6 +382,28 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn process_working_directory_reads_the_live_child_directory() {
+        use mimux_application::ports::TerminalSession as _;
+
+        let directory = tempfile::tempdir().unwrap();
+        let spec = ChildSpec {
+            program: "sleep".into(),
+            args: vec!["30".into()],
+        };
+        let pty = PtyProcess::spawn(&spec, directory.path()).unwrap();
+        let working_directory = pty.working_directory();
+
+        assert_eq!(
+            working_directory.current_directory().unwrap(),
+            directory.path()
+        );
+
+        PtyProcess::shutdown(pty);
+    }
+
+    #[cfg(target_os = "linux")]
     #[test]
     fn shutdown_reaps_the_child_no_zombie() {
         let spec = ChildSpec {
@@ -287,7 +411,7 @@ mod tests {
             args: vec!["30".into()],
         };
         let mut pty = PtyProcess::spawn(&spec, std::path::Path::new("/")).unwrap();
-        let pid = pty.child_pid().expect("child pid");
+        let pid = pty.child_pid().unwrap();
         drop(pty.take_io());
         PtyProcess::shutdown(pty);
         let stat = std::fs::read_to_string(format!("/proc/{pid}/stat"));
@@ -296,6 +420,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn shutdown_escalates_to_sigkill_for_term_ignoring_child() {
         let spec = ChildSpec {
@@ -303,7 +428,7 @@ mod tests {
             args: vec!["-c".into(), "trap '' TERM; sleep 30".into()],
         };
         let mut pty = PtyProcess::spawn(&spec, std::path::Path::new("/")).unwrap();
-        let pid = pty.child_pid().expect("child pid");
+        let pid = pty.child_pid().unwrap();
         drop(pty.take_io());
         // Wait for the child to install the signal trap.
         std::thread::sleep(std::time::Duration::from_millis(300));
@@ -337,7 +462,7 @@ mod tests {
         let mut naturally_signaled =
             PtyProcess::spawn(&natural_spec, std::path::Path::new("/")).unwrap();
         drop(naturally_signaled.take_io());
-        let natural_pid = naturally_signaled.child_pid().expect("natural child pid");
+        let natural_pid = naturally_signaled.child_pid().unwrap();
         wait_for_zombie(natural_pid);
         let mut natural = Vec::new();
         naturally_signaled.terminate_with_diagnostic(&mut |message| natural.push(message));
@@ -357,10 +482,7 @@ mod tests {
             args: vec!["-c".into(), "trap '' TERM; printf ready; sleep 30".into()],
         };
         let mut term_ignoring = PtyProcess::spawn(&kill_spec, std::path::Path::new("/")).unwrap();
-        let (mut reader, input) = term_ignoring
-            .take_io()
-            .expect("pty byte streams")
-            .into_parts();
+        let (mut reader, input) = term_ignoring.take_io().unwrap().into_parts();
         drop(input);
         let mut ready = [0; 5];
         std::io::Read::read_exact(&mut reader, &mut ready).unwrap();
@@ -374,14 +496,16 @@ mod tests {
     #[cfg(target_os = "linux")]
     fn wait_for_zombie(pid: u32) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        loop {
-            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
-            let close = stat.rfind(')').expect("proc stat comm terminator");
-            if stat[close + 2..].starts_with('Z') {
-                return;
-            }
+        while !is_zombie(pid) {
             assert!(std::time::Instant::now() < deadline, "child did not exit");
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn is_zombie(pid: u32) -> bool {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+        let close = stat.rfind(')').unwrap();
+        stat[close + 2..].starts_with('Z')
     }
 }

@@ -13,7 +13,7 @@ use std::path::PathBuf;
 const ICON_SIZE_MIN_BYTES: u64 = 2048;
 
 fn client_dir() -> PathBuf {
-    let current_directory = std::env::current_dir().expect("resolving the test directory failed");
+    let current_directory = std::env::current_dir().unwrap();
     if current_directory.join("pwa").is_dir() {
         current_directory
     } else {
@@ -23,13 +23,12 @@ fn client_dir() -> PathBuf {
 
 fn read(relative: &str) -> String {
     let path = client_dir().join(relative);
-    std::fs::read_to_string(&path)
-        .unwrap_or_else(|error| panic!("reading {}: {error}", path.display()))
+    std::fs::read_to_string(&path).unwrap()
 }
 
 fn read_bytes(relative: &str) -> Vec<u8> {
     let path = client_dir().join(relative);
-    std::fs::read(&path).unwrap_or_else(|error| panic!("reading {}: {error}", path.display()))
+    std::fs::read(&path).unwrap()
 }
 
 #[test]
@@ -91,8 +90,7 @@ fn xterm_dom_bundle_is_source_owned_and_available_offline() {
     let asset_dir = client_dir().join("src/views/terminal/assets/xterm");
     for (asset, size_min_bytes) in [("xterm.js", 100_000), ("addon-fit.js", 1_000)] {
         let path = asset_dir.join(asset);
-        let metadata = std::fs::metadata(&path)
-            .unwrap_or_else(|error| panic!("vendored xterm asset {asset} missing: {error}"));
+        let metadata = std::fs::metadata(&path).unwrap();
         assert!(
             metadata.len() > size_min_bytes,
             "vendored xterm asset {asset} is unexpectedly small at {} bytes",
@@ -235,7 +233,7 @@ fn tailwind_source_keeps_component_styles_in_markup() {
 #[test]
 fn the_web_manifest_describes_a_standalone_phone_app() {
     let manifest: serde_json::Value =
-        serde_json::from_str(&read("pwa/manifest.webmanifest")).expect("manifest is valid JSON");
+        serde_json::from_str(&read("pwa/manifest.webmanifest")).unwrap();
 
     assert_eq!(manifest["name"], "Mimux");
     assert_eq!(manifest["short_name"], "Mimux");
@@ -243,15 +241,13 @@ fn the_web_manifest_describes_a_standalone_phone_app() {
     assert_eq!(manifest["scope"], "/");
     assert_eq!(manifest["display"], "standalone");
 
-    let display_override = manifest["display_override"]
-        .as_array()
-        .expect("display_override is an array");
+    let display_override = manifest["display_override"].as_array().unwrap();
     assert!(
         display_override.iter().any(|mode| mode == "fullscreen"),
         "the phone app must be able to go fullscreen: {display_override:?}"
     );
 
-    let icons = manifest["icons"].as_array().expect("icons is an array");
+    let icons = manifest["icons"].as_array().unwrap();
     let has_icon = |sizes: &str, src_fragment: &str| {
         icons.iter().any(|icon| {
             icon["sizes"] == sizes
@@ -265,10 +261,9 @@ fn the_web_manifest_describes_a_standalone_phone_app() {
     assert!(has_icon("512x512", ""), "{icons:?}");
 
     for icon in icons {
-        let src = icon["src"].as_str().expect("icon src is a string");
+        let src = icon["src"].as_str().unwrap();
         let path = client_dir().join("pwa").join(src.trim_start_matches('/'));
-        let metadata = std::fs::metadata(&path)
-            .unwrap_or_else(|error| panic!("manifest icon {src} missing: {error}"));
+        let metadata = std::fs::metadata(&path).unwrap();
         assert!(
             metadata.len() > ICON_SIZE_MIN_BYTES,
             "manifest icon {src} still looks like a stub at {} bytes",
@@ -287,7 +282,7 @@ fn the_service_worker_keeps_dynamic_server_data_off_the_static_cache() {
             line.strip_prefix("const CACHE_VERSION = '")
                 .and_then(|version| version.strip_suffix("';"))
         })
-        .expect("the Mimux service worker must declare a cache version");
+        .unwrap();
     assert!(
         !cache_version.is_empty(),
         "the Mimux service-worker cache version must not be empty"

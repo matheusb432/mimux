@@ -6,8 +6,9 @@ use futures_util::{SinkExt as _, StreamExt as _};
 use mimux_models::SessionName;
 use mimux_server::stream::benchmark_support::{BenchmarkProtocol, terminal_echo_router};
 use mimux_wire::terminal::{
-    TerminalClientFrame, TerminalData, TerminalDimensions, TerminalServerFrame, TerminalTarget,
-    decode_terminal_server_frame, encode_terminal_client_frame,
+    TerminalClientFrame, TerminalData, TerminalDimensions, TerminalReconnectPolicy,
+    TerminalServerFrame, TerminalTarget, decode_terminal_server_frame,
+    encode_terminal_client_frame,
 };
 use tokio::net::TcpStream;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungstenite::Message};
@@ -231,7 +232,10 @@ async fn perform_handshake(socket: &mut BenchmarkSocket) -> Result<()> {
         {
             Message::Binary(encoded) => {
                 ensure!(
-                    decode_terminal_server_frame(encoded)? == TerminalServerFrame::Hello,
+                    decode_terminal_server_frame(encoded)?
+                        == (TerminalServerFrame::Hello {
+                            reconnect_policy: TerminalReconnectPolicy::Explicit,
+                        }),
                     "benchmark server returned a non-Hello opening frame"
                 );
                 return Ok(());
@@ -308,6 +312,52 @@ struct ReceivedOutput {
     frames: u64,
 }
 
+enum OutputMessage {
+    Output(Bytes),
+    Continue,
+}
+
+async fn handle_protobuf_output(
+    socket: &mut BenchmarkSocket,
+    encoded: Bytes,
+) -> Result<OutputMessage> {
+    match decode_terminal_server_frame(encoded)? {
+        TerminalServerFrame::Output(data) => Ok(OutputMessage::Output(data.into_bytes())),
+        TerminalServerFrame::Heartbeat => {
+            socket
+                .send(Message::binary(encode_terminal_client_frame(
+                    &TerminalClientFrame::HeartbeatAck,
+                )))
+                .await
+                .context("acknowledging Protobuf benchmark heartbeat")?;
+            Ok(OutputMessage::Continue)
+        }
+        frame => bail!("unexpected benchmark terminal frame: {frame:?}"),
+    }
+}
+
+async fn handle_output_message(
+    socket: &mut BenchmarkSocket,
+    mode: ProtocolMode,
+    message: Message,
+) -> Result<OutputMessage> {
+    match (mode, message) {
+        (ProtocolMode::RawBaseline, Message::Binary(bytes)) => Ok(OutputMessage::Output(bytes)),
+        (ProtocolMode::RawBaseline, Message::Text(text)) if text.contains("Heartbeat") => {
+            socket
+                .send(Message::text(r#"{"type":"HeartbeatAck"}"#))
+                .await
+                .context("acknowledging raw benchmark heartbeat")?;
+            Ok(OutputMessage::Continue)
+        }
+        (ProtocolMode::Protobuf, Message::Binary(encoded)) => {
+            handle_protobuf_output(socket, encoded).await
+        }
+        (_, Message::Ping(_) | Message::Pong(_)) => Ok(OutputMessage::Continue),
+        (_, message) => bail!("unexpected benchmark terminal message: {message:?}"),
+    }
+}
+
 async fn receive_output_chunk(socket: &mut BenchmarkSocket, mode: ProtocolMode) -> Result<Bytes> {
     loop {
         let message = socket
@@ -315,30 +365,9 @@ async fn receive_output_chunk(socket: &mut BenchmarkSocket, mode: ProtocolMode) 
             .await
             .context("benchmark terminal socket closed during output")?
             .context("receiving benchmark terminal output")?;
-        match (mode, message) {
-            (ProtocolMode::RawBaseline, Message::Binary(bytes)) => return Ok(bytes),
-            (ProtocolMode::RawBaseline, Message::Text(text)) if text.contains("Heartbeat") => {
-                socket
-                    .send(Message::text(r#"{"type":"HeartbeatAck"}"#))
-                    .await
-                    .context("acknowledging raw benchmark heartbeat")?;
-            }
-            (ProtocolMode::Protobuf, Message::Binary(encoded)) => {
-                match decode_terminal_server_frame(encoded)? {
-                    TerminalServerFrame::Output(data) => return Ok(data.into_bytes()),
-                    TerminalServerFrame::Heartbeat => {
-                        socket
-                            .send(Message::binary(encode_terminal_client_frame(
-                                &TerminalClientFrame::HeartbeatAck,
-                            )))
-                            .await
-                            .context("acknowledging Protobuf benchmark heartbeat")?;
-                    }
-                    frame => bail!("unexpected benchmark terminal frame: {frame:?}"),
-                }
-            }
-            (_, Message::Ping(_) | Message::Pong(_)) => {}
-            (_, message) => bail!("unexpected benchmark terminal message: {message:?}"),
+        match handle_output_message(socket, mode, message).await? {
+            OutputMessage::Output(bytes) => return Ok(bytes),
+            OutputMessage::Continue => {}
         }
     }
 }

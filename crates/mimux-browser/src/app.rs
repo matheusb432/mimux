@@ -13,7 +13,7 @@ use leptos_router::{
     hooks::{use_location, use_query_map},
 };
 use mimux_client::MimuxClient;
-use mimux_i18n::{MimuxI18nProvider, use_i18n};
+use mimux_i18n::{mimux_i18n_provider, use_i18n};
 use mimux_models::SessionName;
 use thiserror::Error;
 
@@ -21,6 +21,7 @@ use crate::{
     app::application_navigation::provide_terminal_navigation,
     entities::terminal_settings::terminal_settings_storage::provide_terminal_settings,
     shared::{
+        error::{log_error, opaque_diagnostic},
         theme::application_theme_context::provide_theme,
         toast::toast_context::{ToastLayer, provide_toasts},
         ui::status_state::{StatusState, StatusStateVariant},
@@ -28,11 +29,17 @@ use crate::{
     views::{
         files::files_view_state::provide_files_state,
         terminal::{
-            project_mux_sessions::provide_project_mux_sessions,
+            available_terminal_sessions::provide_available_terminal_sessions,
+            profile_terminal_tabs::provide_profile_terminal_tabs,
             terminal_state::provide_terminal_state, terminal_view::TerminalWorkspace,
         },
     },
 };
+
+#[component]
+fn MimuxI18nProvider(children: Children) -> impl IntoView {
+    mimux_i18n_provider(children)
+}
 
 #[component]
 pub(crate) fn App() -> impl IntoView {
@@ -54,9 +61,7 @@ fn AppShell() -> impl IntoView {
     let grpc_client = match mimux_client_from_browser() {
         Ok(client) => client,
         Err(error) => {
-            web_sys::console::error_1(
-                &format!("Mimux gRPC client initialization failed: {error}").into(),
-            );
+            log_error("Mimux gRPC client initialization failed", error);
             return view! {
                 <div id="app" data-testid=mimux_ui_contracts::test_ids::APPLICATION_ROOT.value()>
                     <StatusState
@@ -75,8 +80,9 @@ fn AppShell() -> impl IntoView {
     provide_terminal_settings();
     provide_files_state();
     provide_terminal_state();
+    provide_profile_terminal_tabs();
     provide_terminal_navigation();
-    provide_project_mux_sessions();
+    provide_available_terminal_sessions();
     let location = use_location();
     let route_location = location.clone();
     let query = use_query_map();
@@ -109,11 +115,12 @@ enum MimuxClientInitError {
     #[error("the client requires a browser window")]
     MissingWindow,
     #[error("the browser location did not expose its origin")]
-    MissingOrigin,
-    #[error("the browser origin is not a valid URL: {message}")]
-    InvalidOrigin { message: String },
-    #[error("the native gRPC channel could not be created: {message}")]
-    NativeChannel { message: String },
+    MissingOrigin(#[source] anyhow::Error),
+    #[error("the browser origin is not a valid URL")]
+    InvalidOrigin(#[from] url::ParseError),
+    #[cfg(not(target_arch = "wasm32"))]
+    #[error("the native gRPC channel could not be created")]
+    NativeChannel(#[from] tonic::transport::Error),
 }
 
 fn mimux_client_from_browser() -> Result<MimuxClient, MimuxClientInitError> {
@@ -121,11 +128,8 @@ fn mimux_client_from_browser() -> Result<MimuxClient, MimuxClientInitError> {
         .ok_or(MimuxClientInitError::MissingWindow)?
         .location()
         .origin()
-        .map_err(|_| MimuxClientInitError::MissingOrigin)?;
-    let origin = url::Url::parse(&origin)
-        .map_err(|error| MimuxClientInitError::InvalidOrigin {
-            message: error.to_string(),
-        })?
+        .map_err(|error| MimuxClientInitError::MissingOrigin(opaque_diagnostic(&error)))?;
+    let origin = url::Url::parse(&origin)?
         .to_string()
         .trim_end_matches('/')
         .to_owned();
@@ -136,8 +140,6 @@ fn mimux_client_from_browser() -> Result<MimuxClient, MimuxClientInitError> {
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        MimuxClient::connect_lazy(origin).map_err(|error| MimuxClientInitError::NativeChannel {
-            message: error.to_string(),
-        })
+        Ok(MimuxClient::connect_lazy(origin)?)
     }
 }

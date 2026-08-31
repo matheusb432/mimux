@@ -1,16 +1,16 @@
 # Private Mimux access with Tailscale
 
-Mimux listens only on the Linux host loopback interface. Tailscale Serve can publish that local listener as a private HTTPS address for phones and other devices in the same tailnet.
+Mimux listens only on the host loopback interface. Tailscale Serve can publish that local listener as a private HTTPS address for phones and other devices in the same tailnet.
 
 Mimux does not install, authenticate, or administer Tailscale. It never enables Tailscale Funnel. The `mimux` CLI manages only the node-level HTTPS root handler that targets the configured Mimux port.
 
 ## Prerequisites
 
-1. [Install Tailscale](https://tailscale.com/docs/install/linux) 1.52 or newer on the Linux host and each viewing device.
+1. [Install Tailscale](https://tailscale.com/download) 1.52 or newer on the Mimux host and each viewing device.
 2. Authenticate the devices into the same tailnet. On the host, the standard interactive command is:
 
    ```sh
-   sudo tailscale up
+   tailscale up
    ```
 
 3. Enable [MagicDNS](https://tailscale.com/docs/features/magicdns) and [HTTPS certificates](https://tailscale.com/docs/how-to/set-up-https-certificates) for the tailnet.
@@ -75,7 +75,7 @@ Each JSON object has `"schema_version": 1` and a typed `state`. Expected inactiv
 | 4 | Unhealthy server or conflicting Serve configuration |
 | 5 | Required executable, Tailscale state, capability, or permission unavailable |
 
-`mimux status` reads Linux process and TCP listener state locally. Healthy means one `mimux-server` process owns every loopback listener on the configured port. It does not execute `mimux-server` or call an HTTP or WebSocket endpoint.
+`mimux status` reads process and TCP listener state locally. Healthy means one `mimux-server` process owns every loopback listener on the configured port. Linux uses `/proc`; macOS and Windows use the platform socket tables through `listeners`. The command does not execute `mimux-server` or call an HTTP or WebSocket endpoint.
 
 ## Equivalent manual Serve commands
 

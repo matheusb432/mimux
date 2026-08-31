@@ -1,8 +1,12 @@
-use mimux_models::{ProjectColor, ProjectId, ProjectMuxSessionName, ProjectName, ProjectPath};
+use anyhow::Context as _;
+use mimux_models::{
+    ProjectColor, ProjectId, ProjectMuxSessionName, ProjectName, ProjectPath,
+    ViewableFileExtensions,
+};
 use sqlx::error::ErrorKind;
 use thiserror::Error;
 
-use crate::ports::AppDbStore;
+use super::encode_viewable_extensions;
 
 #[derive(Debug)]
 pub struct CreateProject {
@@ -11,6 +15,7 @@ pub struct CreateProject {
     pub directory: ProjectPath,
     pub mux_session_name: ProjectMuxSessionName,
     pub color: Option<ProjectColor>,
+    pub viewable_extensions: ViewableFileExtensions,
 }
 
 #[derive(Debug, Error)]
@@ -25,9 +30,11 @@ pub enum CreateProjectError {
 #[cqrsy::command]
 pub async fn execute(
     command: CreateProject,
-    database: &impl AppDbStore,
+    connection: &mut sqlx::SqliteConnection,
 ) -> Result<(), CreateProjectError> {
     let color = command.color.map(|color| color.to_string());
+    let viewable_extensions = encode_viewable_extensions(&command.viewable_extensions)
+        .context("preparing project viewable file extensions")?;
     let result = sqlx::query!(
         r#"
         INSERT INTO project (
@@ -35,17 +42,19 @@ pub async fn execute(
             display_name,
             directory,
             mux_session_name,
-            color
+            color,
+            viewable_extensions
         )
-        VALUES (?1, ?2, ?3, ?4, ?5)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6)
         "#,
         command.project_id.as_ref(),
         command.display_name.as_ref(),
         command.directory.to_string(),
         command.mux_session_name.as_ref(),
         color,
+        viewable_extensions,
     )
-    .execute(database.pool())
+    .execute(connection)
     .await;
 
     match result {

@@ -13,7 +13,7 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Validate prerequisites, migrate data, and register the stopped user service.
+    /// Validate prerequisites and register the stopped user service.
     Setup,
     /// Start the registered Mimux user service.
     Up,
@@ -129,6 +129,14 @@ mod tests {
                 .command,
             Command::Autostart(AutostartArgs {
                 command: AutostartCommand::Enable
+            })
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["mimux", "autostart", "disable"])
+                .unwrap()
+                .command,
+            Command::Autostart(AutostartArgs {
+                command: AutostartCommand::Disable
             })
         ));
     }

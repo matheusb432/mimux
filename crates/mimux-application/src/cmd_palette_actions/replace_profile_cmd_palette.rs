@@ -1,25 +1,25 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use anyhow::Context;
 use mimux_models::{
-    CmdPaletteActionId, CmdPaletteMenuGraph, CmdPaletteMenuId, CmdPaletteMenuTarget,
-    ProfileCmdPalette, ProfileName,
+    CmdPaletteActionId, CmdPaletteMenuGraph, CmdPaletteMenuId, CmdPaletteMenuTarget, ProfileId,
+    TerminalActionTarget,
 };
 use thiserror::Error;
 
-use super::persistence::load_profile_cmd_palette;
-use crate::ports::AppDbStore;
+use super::{find_missing_cmd_palette_action, terminal_action_target_storage};
+use crate::database;
 
 #[derive(Debug)]
 pub struct ReplaceProfileCmdPalette {
-    pub profile_name: ProfileName,
+    pub profile_id: ProfileId,
     pub graph: CmdPaletteMenuGraph,
 }
 
 #[derive(Debug, Error)]
 pub enum ReplaceProfileCmdPaletteError {
     #[error("profile not found: {0}")]
-    ProfileNotFound(ProfileName),
+    ProfileNotFound(ProfileId),
     #[error("command palette action not found: {0}")]
     CmdPaletteActionNotFound(CmdPaletteActionId),
     #[error(transparent)]
@@ -29,13 +29,13 @@ pub enum ReplaceProfileCmdPaletteError {
 #[cqrsy::command]
 pub async fn execute(
     command: ReplaceProfileCmdPalette,
-    database: &impl AppDbStore,
-) -> Result<ProfileCmdPalette, ReplaceProfileCmdPaletteError> {
-    let mut transaction = database
-        .begin_write()
+    connection: &mut sqlx::SqliteConnection,
+) -> Result<(), ReplaceProfileCmdPaletteError> {
+    let mut transaction = database::begin_write(connection)
         .await
         .context("starting profile command palette replacement transaction")?;
-    let profile_id = resolve_profile_id(&mut transaction, &command.profile_name).await?;
+    ensure_profile_exists(&mut transaction, command.profile_id).await?;
+    let profile_id = *command.profile_id.as_ref();
     ensure_action_references_exist(&mut transaction, &command.graph).await?;
     delete_profile_cmd_palette(&mut transaction, profile_id).await?;
     let stored_menu_ids = insert_menus(&mut transaction, profile_id, &command.graph).await?;
@@ -52,58 +52,47 @@ pub async fn execute(
         stored_menu_id(&stored_menu_ids, command.graph.root_menu_id())?,
     )
     .await?;
-    let profile_cmd_palette = load_profile_cmd_palette(&mut transaction, &command.profile_name)
-        .await?
-        .context("replaced profile command palette is missing")?;
     transaction
         .commit()
         .await
         .context("committing profile command palette replacement transaction")?;
-    Ok(profile_cmd_palette)
+    Ok(())
 }
 
-async fn resolve_profile_id(
-    connection: &mut sqlx::SqliteConnection,
-    profile_name: &ProfileName,
-) -> Result<i64, ReplaceProfileCmdPaletteError> {
-    sqlx::query_scalar!(
-        "SELECT profile_id FROM profile WHERE name = ?1",
-        profile_name.as_str(),
+async fn ensure_profile_exists(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    profile_id: ProfileId,
+) -> Result<(), ReplaceProfileCmdPaletteError> {
+    let exists = sqlx::query_scalar!(
+        "SELECT EXISTS(SELECT 1 FROM profile WHERE profile_id = ?1) AS `exists!: bool`",
+        profile_id.as_ref(),
     )
-    .fetch_optional(connection)
+    .fetch_one(&mut **transaction)
     .await
-    .context("resolving profile for command palette replacement")?
-    .ok_or_else(|| ReplaceProfileCmdPaletteError::ProfileNotFound(profile_name.clone()))
+    .context("resolving profile command palette")?;
+    if !exists {
+        return Err(ReplaceProfileCmdPaletteError::ProfileNotFound(profile_id));
+    }
+    Ok(())
 }
 
 async fn ensure_action_references_exist(
-    connection: &mut sqlx::SqliteConnection,
+    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     graph: &CmdPaletteMenuGraph,
 ) -> Result<(), ReplaceProfileCmdPaletteError> {
-    let stored_action_ids: HashSet<CmdPaletteActionId> = sqlx::query_scalar!(
-        "SELECT cmd_palette_action_id AS `cmd_palette_action_id!` FROM cmd_palette_action"
-    )
-    .fetch_all(connection)
-    .await
-    .context("reading command palette action identities")?
-    .into_iter()
-    .map(CmdPaletteActionId::try_new)
-    .collect::<Result<_, _>>()
-    .context("validating stored command palette action identities")?;
-    if let Some(cmd_palette_action_id) = graph
+    let referenced_action_ids = graph
         .menus()
         .iter()
         .flat_map(mimux_models::CmdPaletteMenu::entries)
-        .find_map(|target| match target {
-            CmdPaletteMenuTarget::CmdPaletteAction(cmd_palette_action_id)
-                if !stored_action_ids.contains(cmd_palette_action_id) =>
-            {
-                Some(*cmd_palette_action_id)
+        .filter_map(|target| match target {
+            CmdPaletteMenuTarget::Action(TerminalActionTarget::Custom(action_id)) => {
+                Some(*action_id)
             }
-            CmdPaletteMenuTarget::CmdPaletteAction(_)
-            | CmdPaletteMenuTarget::BuiltIn(_)
+            CmdPaletteMenuTarget::Action(TerminalActionTarget::BuiltIn(_))
             | CmdPaletteMenuTarget::Menu(_) => None,
-        })
+        });
+    if let Some(cmd_palette_action_id) =
+        find_missing_cmd_palette_action(transaction, referenced_action_ids).await?
     {
         return Err(ReplaceProfileCmdPaletteError::CmdPaletteActionNotFound(
             cmd_palette_action_id,
@@ -113,28 +102,28 @@ async fn ensure_action_references_exist(
 }
 
 async fn delete_profile_cmd_palette(
-    connection: &mut sqlx::SqliteConnection,
+    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     profile_id: i64,
 ) -> anyhow::Result<()> {
     sqlx::query!(
         "DELETE FROM cmd_palette_menu_entry WHERE profile_id = ?1",
         profile_id,
     )
-    .execute(&mut *connection)
+    .execute(&mut **transaction)
     .await
     .context("deleting replaced profile command palette entries")?;
     sqlx::query!(
         "DELETE FROM cmd_palette_menu WHERE profile_id = ?1",
         profile_id
     )
-    .execute(connection)
+    .execute(&mut **transaction)
     .await
     .context("deleting replaced profile command palette menus")?;
     Ok(())
 }
 
 async fn insert_menus(
-    connection: &mut sqlx::SqliteConnection,
+    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     profile_id: i64,
     graph: &CmdPaletteMenuGraph,
 ) -> anyhow::Result<HashMap<CmdPaletteMenuId, CmdPaletteMenuId>> {
@@ -150,7 +139,7 @@ async fn insert_menus(
             menu.label().as_ref(),
             menu.icon().as_ref(),
         )
-        .fetch_one(&mut *connection)
+        .fetch_one(&mut **transaction)
         .await
         .context("inserting profile command palette menu")?;
         let cmd_palette_menu_id = CmdPaletteMenuId::try_new(cmd_palette_menu_id)
@@ -161,7 +150,7 @@ async fn insert_menus(
 }
 
 async fn insert_entries(
-    connection: &mut sqlx::SqliteConnection,
+    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     profile_id: i64,
     graph: &CmdPaletteMenuGraph,
     stored_menu_ids: &HashMap<CmdPaletteMenuId, CmdPaletteMenuId>,
@@ -171,19 +160,7 @@ async fn insert_entries(
         for (position, target) in menu.entries().iter().enumerate() {
             let position =
                 i64::try_from(position).context("positioning command palette menu entry")?;
-            let (cmd_palette_action_id, built_in_action, child_cmd_palette_menu_id) = match target {
-                CmdPaletteMenuTarget::CmdPaletteAction(cmd_palette_action_id) => {
-                    (Some(*cmd_palette_action_id.as_ref()), None, None)
-                }
-                CmdPaletteMenuTarget::BuiltIn(built_in_action) => {
-                    (None, Some(built_in_action.as_str()), None)
-                }
-                CmdPaletteMenuTarget::Menu(child_cmd_palette_menu_id) => (
-                    None,
-                    None,
-                    Some(*stored_menu_id(stored_menu_ids, *child_cmd_palette_menu_id)?.as_ref()),
-                ),
-            };
+            let stored_target = stored_entry_target(target, stored_menu_ids)?;
             sqlx::query!(
                 r#"
                 INSERT INTO cmd_palette_menu_entry (
@@ -199,16 +176,46 @@ async fn insert_entries(
                 profile_id,
                 cmd_palette_menu_id.as_ref(),
                 position,
-                cmd_palette_action_id,
-                built_in_action,
-                child_cmd_palette_menu_id,
+                stored_target.cmd_palette_action_id,
+                stored_target.built_in_action,
+                stored_target.child_cmd_palette_menu_id,
             )
-            .execute(&mut *connection)
+            .execute(&mut **transaction)
             .await
             .context("inserting profile command palette menu entry")?;
         }
     }
     Ok(())
+}
+
+struct StoredMenuEntryTarget {
+    cmd_palette_action_id: Option<i64>,
+    built_in_action: Option<&'static str>,
+    child_cmd_palette_menu_id: Option<i64>,
+}
+
+fn stored_entry_target(
+    target: &CmdPaletteMenuTarget,
+    stored_menu_ids: &HashMap<CmdPaletteMenuId, CmdPaletteMenuId>,
+) -> anyhow::Result<StoredMenuEntryTarget> {
+    let target = match target {
+        CmdPaletteMenuTarget::Action(action) => {
+            let action = terminal_action_target_storage(*action);
+            StoredMenuEntryTarget {
+                cmd_palette_action_id: action.cmd_palette_action_id,
+                built_in_action: action.built_in_action,
+                child_cmd_palette_menu_id: None,
+            }
+        }
+        CmdPaletteMenuTarget::Menu(child_cmd_palette_menu_id) => StoredMenuEntryTarget {
+            cmd_palette_action_id: None,
+            built_in_action: None,
+            child_cmd_palette_menu_id: Some(
+                *stored_menu_id(stored_menu_ids, *child_cmd_palette_menu_id)?.as_ref(),
+            ),
+        },
+    };
+    Ok(target)
 }
 
 fn stored_menu_id(
@@ -222,7 +229,7 @@ fn stored_menu_id(
 }
 
 async fn set_root_menu(
-    connection: &mut sqlx::SqliteConnection,
+    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     profile_id: i64,
     root_cmd_palette_menu_id: CmdPaletteMenuId,
 ) -> anyhow::Result<()> {
@@ -234,7 +241,7 @@ async fn set_root_menu(
         profile_id,
         root_cmd_palette_menu_id.as_ref(),
     )
-    .execute(connection)
+    .execute(&mut **transaction)
     .await
     .context("setting replacement profile command palette root")?;
     Ok(())

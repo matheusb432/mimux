@@ -107,7 +107,13 @@ pub fn encode_terminal_input(
 #[must_use]
 pub fn cmd_palette_action_bytes(definition: &CmdPaletteActionDefinition) -> Vec<u8> {
     match definition {
-        CmdPaletteActionDefinition::Text(text) => text.as_ref().as_bytes().to_vec(),
+        CmdPaletteActionDefinition::Text(action) => {
+            let mut bytes = action.text().as_ref().as_bytes().to_vec();
+            if action.submit() {
+                bytes.push(b'\r');
+            }
+            bytes
+        }
         CmdPaletteActionDefinition::Keypress(keypress) => cmd_palette_keypress_bytes(keypress),
     }
 }
@@ -214,9 +220,23 @@ fn terminal_key_bytes(key: TerminalKey) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use mimux_models::{CmdPaletteActionText, CmdPaletteKeypressKey, CmdPaletteKeypressModifier};
+    use mimux_models::{
+        CmdPaletteActionText, CmdPaletteKeypressKey, CmdPaletteKeypressModifier,
+        CmdPaletteTextAction,
+    };
 
     use super::*;
+
+    fn assert_unsupported_modified_key(key: TerminalKey, expected: &[u8]) {
+        for modifier in [TerminalModifier::Ctrl, TerminalModifier::Alt] {
+            assert_encoding(
+                TerminalInput::Key(key),
+                Some(modifier),
+                expected,
+                Some(modifier),
+            );
+        }
+    }
 
     fn assert_encoding(
         input: TerminalInput,
@@ -387,14 +407,7 @@ mod tests {
             (TerminalKey::Tab, b"\x09".as_slice()),
             (TerminalKey::Interrupt, b"\x03".as_slice()),
         ] {
-            for modifier in [TerminalModifier::Ctrl, TerminalModifier::Alt] {
-                assert_encoding(
-                    TerminalInput::Key(key),
-                    Some(modifier),
-                    expected,
-                    Some(modifier),
-                );
-            }
+            assert_unsupported_modified_key(key, expected);
         }
     }
 
@@ -439,11 +452,18 @@ mod tests {
     }
 
     #[test]
-    fn command_palette_text_is_sent_verbatim() {
-        let definition =
-            CmdPaletteActionDefinition::Text(CmdPaletteActionText::try_new("git status").unwrap());
+    fn command_palette_text_optionally_submits_with_enter() {
+        for (submit, expected) in [
+            (false, b"git status".as_slice()),
+            (true, b"git status\r".as_slice()),
+        ] {
+            let definition = CmdPaletteActionDefinition::Text(CmdPaletteTextAction::new(
+                CmdPaletteActionText::try_new("git status").unwrap(),
+                submit,
+            ));
 
-        assert_eq!(cmd_palette_action_bytes(&definition), b"git status");
+            assert_eq!(cmd_palette_action_bytes(&definition), expected);
+        }
     }
 
     #[test]

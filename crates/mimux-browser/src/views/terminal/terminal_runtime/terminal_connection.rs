@@ -131,6 +131,14 @@ pub struct TerminalConnectionConfig {
     pub on_state: ConnectionStateHandler,
 }
 
+fn start_connection_attempt(core: &mut ConnCore, input: ConnInput) {
+    debug_assert!(matches!(input, ConnInput::Connect(_) | ConnInput::Retry(_)));
+    core.handle_input(input);
+    // A terminal's server hello owns reconnect policy. Until it arrives, reconnecting could
+    // silently replace a connection-owned direct shell whose handshake was lost in transit.
+    core.handle_input(ConnInput::AutomaticReconnectChanged(false));
+}
+
 impl TerminalConnection {
     /// Installs browser listeners and opens the first socket.
     #[must_use]
@@ -143,8 +151,10 @@ impl TerminalConnection {
             on_state,
         } = config;
 
+        let mut core = ConnCore::new(now_ms(), jitter_seed());
+        start_connection_attempt(&mut core, ConnInput::Connect(now_ms()));
         let connection = Rc::new(TerminalConnectionInner {
-            core: RefCell::new(ConnCore::new(now_ms(), jitter_seed())),
+            core: RefCell::new(core),
             web_socket: RefCell::new(None),
             timer: Cell::new(None),
             renderer_resume_timer: Cell::new(None),
@@ -168,11 +178,7 @@ impl TerminalConnection {
         install_callbacks(&connection);
         install_visibility_listeners(&connection);
 
-        // The core produces the initial OpenSocket effect.
-        connection
-            .core
-            .borrow_mut()
-            .handle_input(ConnInput::Connect(now_ms()));
+        // The core produced the initial OpenSocket effect before browser callbacks were installed.
         apply_pending_effects(&connection);
 
         Self { connection }
@@ -198,10 +204,10 @@ impl TerminalConnection {
     /// Starts a fresh bounded reconnect cycle.
     pub fn retry(&self) {
         clear_timer(&self.connection);
-        self.connection
-            .core
-            .borrow_mut()
-            .handle_input(ConnInput::Retry(now_ms()));
+        start_connection_attempt(
+            &mut self.connection.core.borrow_mut(),
+            ConnInput::Retry(now_ms()),
+        );
         apply_pending_effects(&self.connection);
     }
 
@@ -391,87 +397,107 @@ fn frame_fits_send_buffer(buffered_bytes: u32, frame_bytes: usize) -> bool {
         .is_some_and(|total_bytes| total_bytes <= WEBSOCKET_BUFFER_BYTES_MAX)
 }
 
+fn handle_socket_open(weak_connection: &Weak<TerminalConnectionInner>, event: &Event) {
+    let Some(connection) = weak_connection.upgrade() else {
+        return;
+    };
+    if !is_current_socket(&connection, event.target()) {
+        return;
+    }
+    connection
+        .core
+        .borrow_mut()
+        .handle_input(ConnInput::SocketOpen(now_ms()));
+    (connection.handlers.on_open)(&TerminalConnectionHandle {
+        connection: Rc::clone(&connection),
+    });
+    apply_pending_effects(&connection);
+}
+
+fn handle_socket_close(weak_connection: &Weak<TerminalConnectionInner>, event: &Event) {
+    let Some(connection) = weak_connection.upgrade() else {
+        return;
+    };
+    if connection.suspended.get() || !is_current_socket(&connection, event.target()) {
+        return;
+    }
+    connection
+        .core
+        .borrow_mut()
+        .handle_input(ConnInput::SocketClosed(now_ms()));
+    apply_pending_effects(&connection);
+}
+
+fn handle_socket_message(weak_connection: &Weak<TerminalConnectionInner>, event: &MessageEvent) {
+    let Some(connection) = weak_connection.upgrade() else {
+        return;
+    };
+    if !is_current_socket(&connection, event.target()) {
+        return;
+    }
+    (connection.handlers.on_frame)(
+        &TerminalConnectionHandle {
+            connection: Rc::clone(&connection),
+        },
+        event,
+    );
+    apply_pending_effects(&connection);
+}
+
+fn handle_timeout(weak_connection: &Weak<TerminalConnectionInner>) {
+    let Some(connection) = weak_connection.upgrade() else {
+        return;
+    };
+    connection.timer.set(None);
+    if connection.suspended.get() {
+        return;
+    }
+    connection
+        .core
+        .borrow_mut()
+        .handle_input(ConnInput::Timeout(now_ms()));
+    apply_pending_effects(&connection);
+}
+
+fn handle_renderer_resume(weak_connection: &Weak<TerminalConnectionInner>) {
+    let Some(connection) = weak_connection.upgrade() else {
+        return;
+    };
+    connection.renderer_resume_timer.set(None);
+    reconcile_renderer_after_resume(&connection);
+}
+
 /// Installs reusable socket and timer callbacks with weak driver references.
 fn install_callbacks(connection: &Rc<TerminalConnectionInner>) {
     let weak_connection = Rc::downgrade(connection);
     let open_callback = EventClosure::new({
         let weak_connection = weak_connection.clone();
         move |event: Event| {
-            let Some(connection) = weak_connection.upgrade() else {
-                return;
-            };
-            if !is_current_socket(&connection, event.target()) {
-                return;
-            }
-            connection
-                .core
-                .borrow_mut()
-                .handle_input(ConnInput::SocketOpen(now_ms()));
-            (connection.handlers.on_open)(&TerminalConnectionHandle {
-                connection: Rc::clone(&connection),
-            });
-            apply_pending_effects(&connection);
+            handle_socket_open(&weak_connection, &event);
         }
     });
     let close_callback = EventClosure::new({
         let weak_connection = weak_connection.clone();
         move |event: Event| {
-            let Some(connection) = weak_connection.upgrade() else {
-                return;
-            };
-            if connection.suspended.get() || !is_current_socket(&connection, event.target()) {
-                return;
-            }
-            connection
-                .core
-                .borrow_mut()
-                .handle_input(ConnInput::SocketClosed(now_ms()));
-            apply_pending_effects(&connection);
+            handle_socket_close(&weak_connection, &event);
         }
     });
     let message_callback = MessageClosure::new({
         let weak_connection = weak_connection.clone();
         move |event: MessageEvent| {
-            let Some(connection) = weak_connection.upgrade() else {
-                return;
-            };
-            if !is_current_socket(&connection, event.target()) {
-                return;
-            }
-            (connection.handlers.on_frame)(
-                &TerminalConnectionHandle {
-                    connection: Rc::clone(&connection),
-                },
-                &event,
-            );
-            apply_pending_effects(&connection);
+            handle_socket_message(&weak_connection, &event);
         }
     });
     let timeout_callback = TickClosure::new({
         let weak_connection = weak_connection.clone();
         move || {
-            let Some(connection) = weak_connection.upgrade() else {
-                return;
-            };
-            connection.timer.set(None);
-            if connection.suspended.get() {
-                return;
-            }
-            connection
-                .core
-                .borrow_mut()
-                .handle_input(ConnInput::Timeout(now_ms()));
-            apply_pending_effects(&connection);
+            handle_timeout(&weak_connection);
         }
     });
     let renderer_resume_callback = TickClosure::new({
         let weak_connection = weak_connection.clone();
         move || {
-            let Some(connection) = weak_connection.upgrade() else {
-                return;
-            };
-            connection.renderer_resume_timer.set(None);
-            reconcile_renderer_after_resume(&connection);
+            handle_renderer_resume(&weak_connection);
         }
     });
 
@@ -600,5 +626,17 @@ mod tests {
         assert!(frame_fits_send_buffer(WEBSOCKET_BUFFER_BYTES_MAX - 1, 1));
         assert!(!frame_fits_send_buffer(WEBSOCKET_BUFFER_BYTES_MAX, 1));
         assert!(!frame_fits_send_buffer(0, usize::MAX));
+    }
+
+    #[test]
+    fn connection_attempts_do_not_assume_reconnect_before_the_server_hello() {
+        for input in [ConnInput::Connect(0), ConnInput::Retry(0)] {
+            let mut core = ConnCore::new(0, 1);
+            start_connection_attempt(&mut core, input);
+
+            core.handle_input(ConnInput::SocketClosed(1));
+
+            assert_eq!(core.state(), ConnState::Failed);
+        }
     }
 }

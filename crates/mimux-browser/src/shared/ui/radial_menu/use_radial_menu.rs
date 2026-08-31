@@ -1,8 +1,24 @@
 use leptos::prelude::*;
 
 use super::{
-    RadialMenuGraph, RadialMenuItem, RadialMenuItemTarget, RadialMenuKey, RadialMenuWheel,
+    RadialMenuAction, RadialMenuGraph, RadialMenuItem, RadialMenuItemTarget, RadialMenuKey,
+    RadialMenuWheel,
 };
+
+fn next_navigation_path(
+    graph: &RadialMenuGraph,
+    requested_path: &[RadialMenuKey],
+    menu_key: &RadialMenuKey,
+) -> Option<Vec<RadialMenuKey>> {
+    let resolved_path = resolve_navigation_path(graph, requested_path);
+    let current_wheel = current_wheel(graph, &resolved_path)?;
+    let is_target = current_wheel.items.iter().any(
+        |item| matches!(&item.target, RadialMenuItemTarget::Menu(target) if target == menu_key),
+    );
+    let would_repeat = menu_key == &graph.root_wheel_key || resolved_path.contains(menu_key);
+    (is_target && !would_repeat && resolved_path.len() < graph.wheels.len())
+        .then_some(resolved_path)
+}
 
 #[derive(Clone, Copy)]
 pub struct RadialMenuState {
@@ -111,29 +127,23 @@ impl RadialMenuState {
 
         match target {
             RadialMenuItemTarget::Menu(menu_key) => self.navigate_to(menu_key),
-            RadialMenuItemTarget::Action(action) => {
-                if !action.is_available() || !action.activate() {
-                    return false;
-                }
-                self.close();
-                true
-            }
+            RadialMenuItemTarget::Action(action) => self.activate_action(&action),
         }
+    }
+
+    fn activate_action(self, action: &RadialMenuAction) -> bool {
+        if !action.is_available() || !action.activate() {
+            return false;
+        }
+        self.close();
+        true
     }
 
     fn navigate_to(self, menu_key: RadialMenuKey) -> bool {
         let requested_path = self.navigation_path.get_untracked();
         let Some(mut resolved_path) = self.graph.with_untracked(|graph| {
             let graph = graph.as_ref()?;
-            let resolved_path = resolve_navigation_path(graph, &requested_path);
-            let current_wheel = current_wheel(graph, &resolved_path)?;
-            let is_target = current_wheel.items.iter().any(|item| {
-                matches!(&item.target, RadialMenuItemTarget::Menu(target) if target == &menu_key)
-            });
-            let would_repeat =
-                menu_key == graph.root_wheel_key || resolved_path.contains(&menu_key);
-            (is_target && !would_repeat && resolved_path.len() < graph.wheels.len())
-                .then_some(resolved_path)
+            next_navigation_path(graph, &requested_path, &menu_key)
         }) else {
             return false;
         };
@@ -188,6 +198,29 @@ fn resolve_navigation_path(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn selecting_action(selected: RwSignal<Option<String>>) -> RadialMenuAction {
+        RadialMenuAction::new(
+            || true,
+            move || {
+                selected.set(Some("run".to_owned()));
+                true
+            },
+        )
+    }
+
+    fn rejecting_action(
+        available: RwSignal<bool>,
+        activation_attempts: RwSignal<usize>,
+    ) -> RadialMenuAction {
+        RadialMenuAction::new(
+            move || available.get(),
+            move || {
+                activation_attempts.update(|attempts| *attempts += 1);
+                false
+            },
+        )
+    }
     use crate::shared::ui::radial_menu::{
         RadialMenuAction, RadialMenuItem, RadialMenuItems, RadialMenuWheel,
     };
@@ -225,13 +258,7 @@ mod tests {
     fn navigation_enters_wheels_and_executes_leaf_callbacks() {
         Owner::new().with(|| {
             let selected = RwSignal::new(None::<String>);
-            let action = RadialMenuAction::new(
-                || true,
-                move || {
-                    selected.set(Some("run".to_owned()));
-                    true
-                },
-            );
+            let action = selecting_action(selected);
             let state = use_radial_menu(RwSignal::new(Some(graph("Root", action))).into());
             state.open();
 
@@ -253,13 +280,7 @@ mod tests {
         Owner::new().with(|| {
             let available = RwSignal::new(false);
             let activation_attempts = RwSignal::new(0);
-            let action = RadialMenuAction::new(
-                move || available.get(),
-                move || {
-                    activation_attempts.update(|attempts| *attempts += 1);
-                    false
-                },
-            );
+            let action = rejecting_action(available, activation_attempts);
             let state = use_radial_menu(RwSignal::new(Some(graph("Root", action))).into());
             state.open();
             let menu_item = state.current_wheel().unwrap().items.0[0].clone();

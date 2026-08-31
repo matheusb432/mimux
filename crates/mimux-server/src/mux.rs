@@ -4,35 +4,38 @@ use std::{path::PathBuf, sync::Arc};
 
 use mimux_application::ports::TerminalClient;
 use mimux_infra::multiplexer::Multiplexer;
+use mimux_models::TerminalShellLifecycle;
 
 use crate::cli::MultiplexerKind;
 
-/// Selects the serve-mode driver from explicit mode and build policy.
+/// Selects the process-wide terminal lifecycle from the persisted setting and CLI override.
 ///
 /// # Examples
 ///
 /// ```
-/// use mimux_server::{cli::MultiplexerKind, mux::resolve_serve_kind};
+/// use mimux_models::TerminalShellLifecycle;
+/// use mimux_server::{cli::MultiplexerKind, mux::resolve_terminal_shell_lifecycle};
 ///
 /// assert_eq!(
-///     resolve_serve_kind(None, false, false),
-///     Some(MultiplexerKind::Tmux)
+///     resolve_terminal_shell_lifecycle(None, TerminalShellLifecycle::Shell),
+///     TerminalShellLifecycle::Shell
 /// );
-/// assert_eq!(resolve_serve_kind(None, true, false), None);
+/// assert_eq!(
+///     resolve_terminal_shell_lifecycle(
+///         Some(MultiplexerKind::Tmux),
+///         TerminalShellLifecycle::Shell,
+///     ),
+///     TerminalShellLifecycle::Tmux
+/// );
 /// ```
 #[must_use]
-pub fn resolve_serve_kind(
+pub const fn resolve_terminal_shell_lifecycle(
     explicit: Option<MultiplexerKind>,
-    hermetic: bool,
-    debug_build: bool,
-) -> Option<MultiplexerKind> {
-    if hermetic {
-        return None;
-    }
+    configured: TerminalShellLifecycle,
+) -> TerminalShellLifecycle {
     match explicit {
-        Some(kind) => Some(kind),
-        None if debug_build => None,
-        None => Some(MultiplexerKind::Tmux),
+        Some(MultiplexerKind::Tmux) => TerminalShellLifecycle::Tmux,
+        None => configured,
     }
 }
 
@@ -47,12 +50,18 @@ pub fn resolve_serve_kind(
 /// assert_eq!(std::sync::Arc::strong_count(&terminal), 1);
 /// ```
 #[must_use]
-pub fn compose_terminal(kind: Option<MultiplexerKind>, home: PathBuf) -> Arc<dyn TerminalClient> {
-    match kind {
-        Some(MultiplexerKind::Tmux) => Arc::new(mimux_infra::tmux::TmuxTerminalClient {
+pub fn compose_terminal(
+    lifecycle: Option<TerminalShellLifecycle>,
+    home: PathBuf,
+) -> Arc<dyn TerminalClient> {
+    match lifecycle {
+        Some(TerminalShellLifecycle::Tmux) => Arc::new(mimux_infra::tmux::TmuxTerminalClient {
             tmux_bin: "tmux".to_owned(),
             home,
         }),
+        Some(TerminalShellLifecycle::Shell) => {
+            Arc::new(mimux_infra::shell::LocalShellTerminalClient::default())
+        }
         None => Arc::new(mimux_infra::hermetic::NullTerminalClient),
     }
 }
@@ -82,19 +91,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn serve_selection_obeys_runtime_precedence() {
+    fn cli_override_takes_precedence_over_the_persisted_lifecycle() {
         assert_eq!(
-            resolve_serve_kind(Some(crate::cli::MultiplexerKind::Tmux), false, true),
-            Some(crate::cli::MultiplexerKind::Tmux)
+            resolve_terminal_shell_lifecycle(
+                Some(crate::cli::MultiplexerKind::Tmux),
+                TerminalShellLifecycle::Shell,
+            ),
+            TerminalShellLifecycle::Tmux
         );
         assert_eq!(
-            resolve_serve_kind(Some(crate::cli::MultiplexerKind::Tmux), true, false),
-            None
-        );
-        assert_eq!(resolve_serve_kind(None, false, true), None);
-        assert_eq!(
-            resolve_serve_kind(None, false, false),
-            Some(crate::cli::MultiplexerKind::Tmux)
+            resolve_terminal_shell_lifecycle(None, TerminalShellLifecycle::Shell),
+            TerminalShellLifecycle::Shell
         );
     }
 }

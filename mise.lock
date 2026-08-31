@@ -121,6 +121,14 @@ url = "https://github.com/cargo-bins/cargo-binstall/releases/download/v1.21.1/ca
 url_api = "https://api.github.com/repos/cargo-bins/cargo-binstall/releases/assets/489425215"
 provenance = "github-attestations"
 
+[[tools."cargo:cargo-llvm-cov"]]
+version = "0.8.7"
+backend = "cargo:cargo-llvm-cov"
+
+[[tools."cargo:cargo-nextest"]]
+version = "0.9.143"
+backend = "cargo:cargo-nextest"
+
 [[tools."cargo:leptosfmt"]]
 version = "0.1.33"
 backend = "cargo:leptosfmt"

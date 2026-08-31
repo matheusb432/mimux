@@ -10,10 +10,11 @@ The root `Cargo.toml` owns current workspace membership. This document owns the 
 | Wire | Protobuf gRPC and WebSocket boundary types |
 | Application | Feature operations, business decisions, checked data access, and external capability ports |
 | Infrastructure | Concrete database, filesystem, project-source, multiplexer, and PTY adapters |
-| Migrator | One-shot database migration process and migration-role composition |
+| Native service | Platform-specific current-user registration and lifecycle shared by installed process roots |
+| Migration library | Embedded migration catalog, serialized application, and ledger validation |
 | Server | gRPC, embedded assets, WebSocket, server-process CLI, process composition, and long-lived stream lifecycles |
 | Installed CLI | TOML configuration, native user-service lifecycle, local health, and explicit Tailscale Serve management through executable boundaries |
-| Distribution | The single Cargo package that exposes the CLI, server, and migrator process roots as installed binaries |
+| Distribution | The single Cargo package that exposes the CLI and server process roots as installed binaries |
 | Frontend transport | Sans-I/O client connection state |
 | Frontend libraries | Reusable client support independent of the client process root |
 | Client | Leptos application composition, views, reusable product state, and shared browser UI |
@@ -29,16 +30,19 @@ Within the workspace crate graph:
 - Models do not depend on other workspace crates.
 - Wire depends only on models.
 - Application depends only on models and wire.
-- Infrastructure depends only on models and application.
-- The migrator depends only on infrastructure.
+- Native service does not depend on other workspace crates.
+- The migration library does not depend on other workspace crates.
+- Infrastructure depends only on models, application, the migration library, and native service.
 - The server may depend on models, wire, application, and infrastructure, never frontend crates.
-- The installed CLI does not depend on other workspace crates or call server endpoints. It invokes installed executables and keeps external configuration decisions local to its process root.
-- The distribution package depends only on the installed CLI, server, and migrator process roots. It contains no product decisions.
+- The installed CLI depends only on native service and does not call server endpoints. It validates the installed server executable and keeps external configuration decisions local to its process root.
+- The distribution package depends only on the installed CLI and server process roots. It contains no product decisions.
 - Frontend transport depends only on wire.
 - Frontend libraries and the client may depend on models, wire, transport, and frontend libraries, never backend crates.
-- Automation does not depend on product crates. Test harnesses may drive the complete product.
+- Automation may depend on infrastructure for explicit database maintenance. Test harnesses may drive the complete product.
 
 Keep this policy at crate granularity. Source layout, operation names, handler thickness, and purity inside a crate require semantic review rather than source-scanning gates.
+
+`mimux-native-service` owns one contract with separate adapters: `service-manager` and systemd user services on Linux, modern `launchctl` LaunchAgents on macOS, and `windows-rs` Task Scheduler integration on Windows 11. Windows runs the ordinary console server with the interactive user's least-privilege token. Lifecycle state is separate from listener/process health; the installed CLI owns the latter.
 
 ## Backend functional architecture
 

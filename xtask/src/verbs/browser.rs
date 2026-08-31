@@ -7,7 +7,6 @@ use std::{
 };
 
 use anyhow::{Result, bail};
-use xtk_test::TEST_EVIDENCES_OUTPUT_PATH_ENV;
 
 use crate::cli::TestBrowserArgs;
 
@@ -22,6 +21,7 @@ const TEST_THREADS: &str = "4";
 
 // Keep the driver outside target so cargo clean does not force a new download.
 const DRIVER_CACHE_DIR: &str = ".cache/playwright-driver";
+const TEST_EVIDENCES_OUTPUT_PATH_ENV: &str = "TEST_EVIDENCES_OUTPUT_PATH";
 const EVIDENCE_OUTPUT_PATH_ENV: &str = "MIMUX_E2E_EVIDENCE_OUTPUT_PATH";
 const EVIDENCE_OUTPUT_PATH_DEFAULT: &str = ".artifacts/e2e";
 
@@ -237,27 +237,51 @@ fn run_journeys(
 
 fn browser_harness_command(root: &Path, run: BrowserRun, action: BrowserHarnessAction) -> Command {
     let mut command = Command::new("cargo");
-    command
-        .args(["test", "-p", "mimux-e2e", "--test", "browser", "--"])
-        .env("MIMUX_BROWSER", run.engine)
-        .current_dir(root);
     match action {
         BrowserHarnessAction::List => {
-            command.arg("--list");
+            command.args([
+                "test",
+                "-p",
+                "mimux-e2e",
+                "--test",
+                "browser",
+                "--",
+                "--list",
+            ]);
+            match run.selection {
+                BrowserRunSelection::All => {}
+                BrowserRunSelection::Exclude(filter) => {
+                    command.args(["--skip", filter]);
+                }
+                BrowserRunSelection::Only(filter) => {
+                    command.arg(filter);
+                }
+            }
         }
         BrowserHarnessAction::Run => {
-            command.args(["--test-threads", TEST_THREADS]);
+            command.args([
+                "nextest",
+                "run",
+                "-p",
+                "mimux-e2e",
+                "--test",
+                "browser",
+                "--test-threads",
+                TEST_THREADS,
+                "--no-fail-fast",
+            ]);
+            match run.selection {
+                BrowserRunSelection::All => {}
+                BrowserRunSelection::Exclude(filter) => {
+                    command.args(["--", "--skip", filter]);
+                }
+                BrowserRunSelection::Only(filter) => {
+                    command.arg(filter);
+                }
+            }
         }
     }
-    match run.selection {
-        BrowserRunSelection::All => {}
-        BrowserRunSelection::Exclude(filter) => {
-            command.args(["--skip", filter]);
-        }
-        BrowserRunSelection::Only(filter) => {
-            command.arg(filter);
-        }
-    }
+    command.env("MIMUX_BROWSER", run.engine).current_dir(root);
     command
 }
 
@@ -273,6 +297,13 @@ fn configure_evidence(command: &mut Command, evidence_root: &Path, evidences: bo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn command_arguments(command: &Command) -> Vec<String> {
+        command
+            .get_args()
+            .map(|argument| argument.to_string_lossy().into_owned())
+            .collect()
+    }
 
     #[test]
     fn default_runs_cover_webkit_journeys_and_the_chromium_pwa() {
@@ -335,6 +366,59 @@ mod tests {
             },
         ];
         assert_eq!(engines_for_runs(&runs), [CHROMIUM, WEBKIT]);
+    }
+
+    #[test]
+    fn browser_runs_use_nextest_with_the_owned_thread_and_selection_policy() {
+        let webkit = browser_harness_command(
+            Path::new("/workspace"),
+            BrowserRun {
+                engine: WEBKIT,
+                selection: BrowserRunSelection::Exclude(PWA_JOURNEY_FILTER),
+            },
+            BrowserHarnessAction::Run,
+        );
+        assert_eq!(
+            command_arguments(&webkit),
+            [
+                "nextest",
+                "run",
+                "-p",
+                "mimux-e2e",
+                "--test",
+                "browser",
+                "--test-threads",
+                TEST_THREADS,
+                "--no-fail-fast",
+                "--",
+                "--skip",
+                PWA_JOURNEY_FILTER,
+            ]
+        );
+
+        let chromium = browser_harness_command(
+            Path::new("/workspace"),
+            BrowserRun {
+                engine: CHROMIUM,
+                selection: BrowserRunSelection::Only(PWA_JOURNEY_FILTER),
+            },
+            BrowserHarnessAction::Run,
+        );
+        assert_eq!(
+            command_arguments(&chromium),
+            [
+                "nextest",
+                "run",
+                "-p",
+                "mimux-e2e",
+                "--test",
+                "browser",
+                "--test-threads",
+                TEST_THREADS,
+                "--no-fail-fast",
+                PWA_JOURNEY_FILTER,
+            ]
+        );
     }
 
     #[test]

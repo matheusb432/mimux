@@ -2,14 +2,15 @@ use std::{net::SocketAddr, path::PathBuf, time::Duration};
 
 use anyhow::Context as _;
 use clap::Parser as _;
-use mimux_application::ports::FileSystem as _;
+use mimux_application::{ports::FileSystem as _, system_settings::get_system_settings};
+use mimux_models::TerminalShellLifecycle;
 
 use crate::{
     build_picker_child,
     cli::{Cli, Cmd, MultiplexerKind, ServeArgs},
     is_loopback,
-    mux::{compose_driver, compose_terminal, resolve_serve_kind},
-    state::{AppState, ConfiguredProjectMuxClient, DynTerminal, StreamState},
+    mux::{compose_driver, compose_terminal, resolve_terminal_shell_lifecycle},
+    state::{AppState, ConfiguredAutostartManager, ConfiguredMuxClient, DynTerminal, StreamState},
 };
 
 /// Parses and runs the `mimux-server` process root.
@@ -25,32 +26,36 @@ pub async fn run() -> anyhow::Result<()> {
         Some(Cmd::Up(arguments)) => crate::ops::run_up(&arguments, cli.serve.mux),
         Some(Cmd::Down) => crate::ops::run_down(),
         Some(Cmd::Status { json }) => {
-            if cli.serve.hermetic {
-                anyhow::bail!("hermetic mode has no multiplexer");
-            }
+            ensure_multiplexer_available(cli.serve.hermetic)?;
             let multiplexer = compose_driver(
                 cli.serve.mux.unwrap_or(MultiplexerKind::Tmux),
-                resolved_home(),
+                resolved_home()?,
             );
             crate::ops::run_status(multiplexer.as_ref(), json)
         }
         Some(Cmd::Pick(arguments)) => {
-            if cli.serve.hermetic {
-                anyhow::bail!("hermetic mode has no multiplexer");
-            }
+            ensure_multiplexer_available(cli.serve.hermetic)?;
             let multiplexer = compose_driver(
                 cli.serve.mux.unwrap_or(MultiplexerKind::Tmux),
-                resolved_home(),
+                resolved_home()?,
             );
             crate::picker::run_pick(multiplexer.as_ref(), arguments.attach.as_deref())
         }
     }
 }
 
-fn resolved_home() -> PathBuf {
+fn ensure_multiplexer_available(hermetic: bool) -> anyhow::Result<()> {
+    if hermetic {
+        anyhow::bail!("hermetic mode has no multiplexer");
+    }
+    Ok(())
+}
+
+fn resolved_home() -> anyhow::Result<PathBuf> {
     mimux_infra::fs::LocalFileSystem
         .home_dir()
-        .unwrap_or_else(|| PathBuf::from("/"))
+        .or_else(|| std::env::current_dir().ok())
+        .context("resolving the current user's home directory")
 }
 
 fn xdg_data_home_for_platform(
@@ -88,29 +93,49 @@ async fn run_serve(arguments: ServeArgs) -> anyhow::Result<()> {
     let database_path = mimux_infra::db::database_path_in(data_root.as_path());
     let pool = mimux_infra::db::build_runtime_pool(&database_path)
         .await
-        .context("opening application database")?;
-    mimux_infra::db::check_database_ready(&pool)
-        .await
-        .with_context(|| format!("checking database readiness at {}", database_path.display()))?;
-    let database = mimux_infra::SqliteStore::new(pool);
-
-    let multiplexer_kind = resolve_serve_kind(arguments.mux, arguments.hermetic, debug_build);
-    let home = resolved_home();
-    let terminal: DynTerminal = compose_terminal(multiplexer_kind, home.clone());
-    let project_mux = if arguments.hermetic {
-        ConfiguredProjectMuxClient::None(mimux_infra::hermetic::NullProjectMuxClient)
-    } else {
-        ConfiguredProjectMuxClient::Tmux(mimux_infra::tmux::TmuxProjectClient {
-            tmux_bin: "tmux".to_owned(),
-        })
+        .with_context(|| {
+            format!(
+                "migrating application database at {}",
+                database_path.display()
+            )
+        })?;
+    let configured_lifecycle = {
+        let mut connection = pool
+            .acquire()
+            .await
+            .context("acquiring database connection for startup settings")?;
+        get_system_settings::execute(get_system_settings::GetSystemSettings, &mut connection)
+            .await
+            .context("reading startup system settings")?
+            .terminal_shell_lifecycle()
+    };
+    let active_lifecycle = resolve_terminal_shell_lifecycle(arguments.mux, configured_lifecycle);
+    let terminal_adapter_lifecycle = (!arguments.hermetic).then_some(active_lifecycle);
+    let multiplexer_kind = matches!(
+        terminal_adapter_lifecycle,
+        Some(TerminalShellLifecycle::Tmux)
+    )
+    .then_some(MultiplexerKind::Tmux);
+    let home = resolved_home()?;
+    let terminal: DynTerminal = compose_terminal(terminal_adapter_lifecycle, home.clone());
+    let mux = match multiplexer_kind {
+        Some(MultiplexerKind::Tmux) => {
+            ConfiguredMuxClient::Tmux(mimux_infra::tmux::TmuxMuxClient {
+                tmux_bin: "tmux".to_owned(),
+            })
+        }
+        None => ConfiguredMuxClient::None(mimux_infra::hermetic::NullMuxClient),
     };
 
     let picker = build_picker_child(&self_executable, multiplexer_kind);
+    let autostart = compose_autostart_manager(arguments.hermetic, &self_executable, port);
     let state = AppState::new(
-        database,
+        pool,
+        autostart,
         StreamState::new(picker, working_directory.clone()),
-        project_mux,
+        mux,
         terminal,
+        active_lifecycle,
     );
     let grpc_api = crate::grpc::GrpcApi::build(state.clone()).await?;
     let (grpc_router, grpc_health) = grpc_api.into_parts();
@@ -142,6 +167,20 @@ async fn run_serve(arguments: ServeArgs) -> anyhow::Result<()> {
         Duration::from_secs(2),
     )
     .await
+}
+
+fn compose_autostart_manager(
+    hermetic: bool,
+    server: &str,
+    port: u16,
+) -> ConfiguredAutostartManager {
+    if hermetic {
+        ConfiguredAutostartManager::None(mimux_infra::hermetic::NullAutostartManager)
+    } else {
+        ConfiguredAutostartManager::Native(mimux_infra::autostart::NativeAutostartManager::new(
+            server, port,
+        ))
+    }
 }
 
 async fn shutdown_signal() {

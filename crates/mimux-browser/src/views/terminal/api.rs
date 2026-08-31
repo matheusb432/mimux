@@ -1,8 +1,8 @@
 //! Terminal HTTP and WebSocket client boundaries.
 
 pub(crate) mod check_terminal_session;
-pub(super) mod create_project_mux_session;
-pub(super) mod project_mux_sessions;
+pub(super) mod create_project_terminal_sessions;
+pub(super) mod list_terminal_sessions;
 
 use nutype::nutype;
 use url::Url;

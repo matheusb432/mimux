@@ -36,6 +36,7 @@ impl MultiplexerFixture {
 /// Returns an error when the fixture cannot be written or made executable.
 pub fn tmux(live: &[&str]) -> Result<MultiplexerFixture> {
     let script = "#!/bin/sh
+[ \"$1\" = \"-N\" ] && shift
 sessions=$(dirname \"$0\")/sessions
 case \"$1\" in
 list-sessions)
@@ -48,6 +49,7 @@ has-session)
   grep -Fqx \"$target\" \"$sessions\"
   ;;
 new-session)
+  [ -n \"${MIMUX_TEST_TMUX_USER_SCOPE:-}\" ] || exit 65
   [ \"$2\" = \"-d\" ] && [ \"$3\" = \"-s\" ] && [ \"$5\" = \"-c\" ] || exit 64
   [ -d \"$6\" ] || exit 1
   grep -Fqx \"$4\" \"$sessions\" && exit 1
@@ -63,6 +65,17 @@ attach-session)
   ;;
 esac
 ";
+    let systemd_run = "#!/bin/sh
+while [ \"$#\" -gt 0 ]; do
+  if [ \"$1\" = \"--\" ]; then
+    shift
+    export MIMUX_TEST_TMUX_USER_SCOPE=1
+    exec \"$@\"
+  fi
+  shift
+done
+exit 64
+";
     let directory = tempfile::tempdir().context("creating the tmux fixture directory")?;
     let mut sessions = live.join("\n");
     if !sessions.is_empty() {
@@ -71,6 +84,7 @@ esac
     std::fs::write(directory.path().join("sessions"), sessions)
         .context("writing the tmux fixture session state")?;
     write_executable(&directory.path().join("tmux"), script)?;
+    write_executable(&directory.path().join("systemd-run"), systemd_run)?;
     Ok(MultiplexerFixture {
         kind: "tmux",
         directory,

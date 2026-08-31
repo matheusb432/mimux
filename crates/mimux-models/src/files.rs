@@ -1,4 +1,5 @@
 use std::{
+    collections::{HashSet, VecDeque},
     fmt::{self, Debug, Formatter},
     path::{Path, PathBuf},
 };
@@ -6,6 +7,104 @@ use std::{
 use thiserror::Error;
 
 const UPLOAD_FILE_NAME_BYTES_MAX: usize = 255;
+
+/// Maximum number of recent files retained for one terminal session.
+pub const RECENT_FILES_MAX: usize = 30;
+
+/// Identifies one validated absolute file path discovered in terminal output.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct RecentFilePath(PathBuf);
+
+impl RecentFilePath {
+    pub fn try_new(path: impl Into<PathBuf>) -> Result<Self, RecentFilePathError> {
+        let path = path.into();
+        let is_linux_absolute = path.as_os_str().as_encoded_bytes().starts_with(b"/");
+        if !path.is_absolute() && !is_linux_absolute {
+            return Err(RecentFilePathError { path });
+        }
+        Ok(Self(path))
+    }
+
+    #[must_use]
+    pub fn as_path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for RecentFilePath {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}", self.0.display())
+    }
+}
+
+impl From<RecentFilePath> for PathBuf {
+    fn from(path: RecentFilePath) -> Self {
+        path.0
+    }
+}
+
+#[derive(Clone, Debug, Error, Eq, PartialEq)]
+#[error("recent file path must be absolute: {}", path.display())]
+pub struct RecentFilePathError {
+    path: PathBuf,
+}
+
+/// Newest-first, duplicate-free recent files for one logical terminal session.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct RecentFiles(VecDeque<RecentFilePath>);
+
+impl RecentFiles {
+    pub fn try_new(paths: Vec<RecentFilePath>) -> Result<Self, RecentFilesError> {
+        if paths.len() > RECENT_FILES_MAX {
+            return Err(RecentFilesError::TooMany {
+                maximum: RECENT_FILES_MAX,
+            });
+        }
+        let mut unique = HashSet::with_capacity(paths.len());
+        if let Some(path) = paths
+            .iter()
+            .find(|path| !unique.insert((*path).clone()))
+            .cloned()
+        {
+            return Err(RecentFilesError::Duplicate { path });
+        }
+        Ok(Self(paths.into()))
+    }
+
+    /// Records a path as most recent and reports whether the ordered snapshot changed.
+    pub fn record(&mut self, path: RecentFilePath) -> bool {
+        if self.0.front() == Some(&path) {
+            return false;
+        }
+        self.0.retain(|existing| existing != &path);
+        self.0.push_front(path);
+        self.0.truncate(RECENT_FILES_MAX);
+        true
+    }
+
+    #[must_use]
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = &RecentFilePath> {
+        self.0.iter()
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, Error, Eq, PartialEq)]
+pub enum RecentFilesError {
+    #[error("a terminal session may retain at most {maximum} recent files")]
+    TooMany { maximum: usize },
+    #[error("recent file list contains a duplicate path: {path}")]
+    Duplicate { path: RecentFilePath },
+}
 
 #[derive(Debug, Eq, PartialEq)]
 pub struct UploadDirectoryPath(PathBuf);
@@ -193,6 +292,16 @@ const fn upload_file_bytes_error() -> UploadFileBytesError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recent_file_paths_and_snapshots_revalidate_transport_input() {
+        assert!(RecentFilePath::try_new("notes.md").is_err());
+        let duplicate = RecentFilePath::try_new("/tmp/notes.md").unwrap();
+        assert!(matches!(
+            RecentFiles::try_new(vec![duplicate.clone(), duplicate]),
+            Err(RecentFilesError::Duplicate { .. })
+        ));
+    }
 
     #[test]
     fn upload_directory_requires_an_absolute_path() {

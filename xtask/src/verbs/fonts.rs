@@ -205,8 +205,7 @@ mod tests {
 
     #[test]
     fn build_assets_propagates_subset_error_with_face_context() {
-        let err =
-            build_assets(FACES, &|_| bail!("boom")).expect_err("must surface subsetter failure");
+        let err = build_assets(FACES, &|_| bail!("boom")).unwrap_err();
         let msg = format!("{err:#}");
         assert!(
             msg.contains("subsetting"),
@@ -217,8 +216,7 @@ mod tests {
 
     #[test]
     fn build_assets_rejects_non_woff2_output() {
-        let err = build_assets(FACES, &|_| Ok(b"not-a-font".to_vec()))
-            .expect_err("must reject invalid subset output");
+        let err = build_assets(FACES, &|_| Ok(b"not-a-font".to_vec())).unwrap_err();
         assert!(
             err.to_string().contains("did not produce WOFF2"),
             "must identify invalid subset output; got: {err:#}"

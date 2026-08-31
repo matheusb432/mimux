@@ -9,6 +9,7 @@ pub mod ops;
 pub mod paths;
 pub mod picker;
 mod process_root;
+mod recent_files;
 pub mod state;
 pub mod stream;
 
@@ -44,6 +45,7 @@ pub fn build_picker_child(self_exe: &str, resolved_mux: Option<cli::MultiplexerK
 }
 
 /// Returns whether an address belongs to the IP loopback range.
+#[must_use]
 pub fn is_loopback(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => v4.is_loopback(),

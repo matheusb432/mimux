@@ -21,32 +21,30 @@ pub fn migrate_data_home(data_home: &Path) {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
-            .expect("build migration runtime");
+            .unwrap();
         runtime.block_on(async move {
             let pool = mimux_infra::db::build_migration_pool(&database_path)
                 .await
-                .expect("open migration database");
+                .unwrap();
             mimux_infra::db::migrate_database(&database_path, &pool)
                 .await
-                .expect("migrate test database");
+                .unwrap();
             pool.close().await;
         });
     })
     .join()
-    .expect("migration thread panicked");
+    .unwrap();
 }
 
 pub fn lock_port_allocator() -> MutexGuard<'static, ()> {
-    PORT_ALLOCATOR
-        .lock()
-        .expect("port allocator mutex poisoned")
+    PORT_ALLOCATOR.lock().unwrap()
 }
 
 pub fn free_port() -> u16 {
     TcpListener::bind("127.0.0.1:0")
-        .expect("bind ephemeral port")
+        .unwrap()
         .local_addr()
-        .expect("read ephemeral port")
+        .unwrap()
         .port()
 }
 
@@ -64,7 +62,21 @@ impl ServerProcess {
 
     /// Returns the server PID for `/proc` child-process assertions.
     pub fn pid(&self) -> u32 {
-        self.child.as_ref().expect("child present until drop").id()
+        self.child.as_ref().unwrap().id()
+    }
+
+    /// Replaces the child on the same port and waits for the new process to accept connections.
+    pub fn restart(mut self, spawn: impl FnOnce(u16) -> Child) -> Self {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        let mut restarted = Self {
+            child: Some(spawn(self.port)),
+            port: self.port,
+        };
+        wait_until_listening(self.port, restarted.child.as_mut().unwrap());
+        restarted
     }
 }
 
@@ -80,14 +92,14 @@ impl Drop for ServerProcess {
 /// Performs a blocking GET and returns status, content type, and body.
 pub fn http_get(port: u16, path: &str) -> (u16, String, String) {
     let url = format!("http://127.0.0.1:{port}{path}");
-    let resp = reqwest::blocking::get(&url).expect("HTTP GET failed");
+    let resp = reqwest::blocking::get(&url).unwrap();
     let status = resp.status().as_u16();
     let ctype = resp
         .headers()
         .get("content-type")
         .map(|v| v.to_str().unwrap_or_default().to_string())
         .unwrap_or_default();
-    (status, ctype, resp.text().expect("body text"))
+    (status, ctype, resp.text().unwrap())
 }
 
 /// Starts a server on an ephemeral port and waits until it accepts connections.
@@ -98,10 +110,7 @@ pub fn spawn_on_free_port(spawn: impl FnOnce(u16) -> Child) -> ServerProcess {
         child: Some(spawn(port)),
         port,
     };
-    wait_until_listening(
-        port,
-        server.child.as_mut().expect("child present during startup"),
-    );
+    wait_until_listening(port, server.child.as_mut().unwrap());
     server
 }
 
@@ -111,9 +120,11 @@ fn wait_until_listening(port: u16, child: &mut Child) {
         if TcpStream::connect(("127.0.0.1", port)).is_ok() {
             return;
         }
-        if let Some(status) = child.try_wait().expect("poll child status") {
-            panic!("mimux-server exited before listening on 127.0.0.1:{port}: {status}");
-        }
+        let status = child.try_wait().unwrap();
+        assert!(
+            status.is_none(),
+            "mimux-server exited before listening on 127.0.0.1:{port}: {status:?}"
+        );
         assert!(
             Instant::now() < deadline,
             "mimux-server did not listen on 127.0.0.1:{port} within 5s"

@@ -7,14 +7,19 @@ license.workspace = true
 repository.workspace = true
 publish = ["crates-io"]
 
+[features]
+benchmark-support = []
+
 [dependencies]
 anyhow = { workspace = true }
 cqrsy = { workspace = true }
 mimux-models = { workspace = true }
 mime_guess = "2"
+serde_json = { workspace = true }
 sqlx = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = ["rt"] }
+tokio = { workspace = true, features = ["rt", "sync"] }
+vte = "0.15.0"
 
 [dev-dependencies]
 tempfile = { workspace = true }

@@ -20,7 +20,7 @@ use terminal_touch_interaction::use_terminal_touch_interaction;
 
 use super::{
     terminal_model::{
-        terminal_tabs::{step_open_terminal_project, step_project_session},
+        terminal_tabs::{step_open_terminal_project, step_project_session, visible_tabs},
         terminal_touch_gesture::{
             TerminalTouchNavigation,
             TerminalTouchNavigation::{Project, ProjectSession},
@@ -40,14 +40,14 @@ use super::{
 use crate::{
     app::application_navigation::use_app_navigation,
     entities::{
-        profiles::api::query::use_get_profiles,
+        profiles::api::query::use_get_active_profile,
         projects::{api::query::use_list_projects, enabled_projects},
         terminal_settings::{
             terminal_settings_storage::TerminalSettingsContext, terminal_theme_palette::colors_for,
         },
     },
-    shared::toast::toast_context::ToastContext,
-    views::terminal::project_mux_sessions::ProjectMuxSessionsContext,
+    shared::{error::log_error, toast::toast_context::ToastContext},
+    views::terminal::available_terminal_sessions::AvailableTerminalSessionsContext,
 };
 
 type TerminalRendererTeardown = Box<dyn FnOnce()>;
@@ -148,42 +148,52 @@ pub(in crate::views::terminal) fn TerminalSessionRendererHost(
 fn use_terminal_touch_navigation() -> Callback<TerminalTouchNavigation, bool> {
     let terminal_sessions_ctx = expect_context::<TerminalSessionsContext>();
     let app_navigation = use_app_navigation();
-    let profiles_resource = use_get_profiles();
+    let active_profile_resource = use_get_active_profile();
     let projects_resource = use_list_projects();
-    let project_mux_sessions = expect_context::<ProjectMuxSessionsContext>();
+    let available_terminal_sessions = expect_context::<AvailableTerminalSessionsContext>();
+    let profile_tabs = expect_context::<super::profile_terminal_tabs::ProfileTerminalTabsContext>();
     Callback::new(move |navigation: TerminalTouchNavigation| {
         let Some(active) = terminal_sessions_ctx.active_terminal.get_untracked() else {
             return false;
         };
-        let profiles = profiles_resource.get_untracked().and_then(Result::ok);
-        let profile_projects = profiles
-            .as_ref()
-            .and_then(mimux_models::Profiles::active_profile)
-            .map(mimux_models::Profile::projects);
+        let active_profile = active_profile_resource
+            .get_untracked()
+            .and_then(Result::ok)
+            .flatten();
+        let profile_projects = active_profile.as_ref().map(mimux_models::Profile::projects);
         let projects = enabled_projects(
             projects_resource
                 .get_untracked()
                 .and_then(Result::ok)
                 .unwrap_or_default(),
         );
-        let project_sessions = project_mux_sessions
-            .groups_untracked()
+        let available_session_names = available_terminal_sessions
+            .session_names_untracked()
             .and_then(Result::ok)
             .unwrap_or_default();
+        let profile_tabs_snapshot = profile_tabs.tabs_untracked();
+        let project_selections = profile_tabs.project_selections_untracked();
         let next = terminal_sessions_ctx
             .sessions
             .with_untracked(|sessions| match navigation {
-                Project(direction) => step_open_terminal_project(
-                    profile_projects,
+                Project(direction) => {
+                    let tabs = visible_tabs(
+                        profile_projects,
+                        profile_tabs_snapshot.as_ref(),
+                        Some(&project_selections),
+                        &projects,
+                        &available_session_names,
+                        &sessions.names(),
+                    );
+                    step_open_terminal_project(&tabs, &active, direction)
+                }
+                ProjectSession(direction) => step_project_session(
+                    profile_tabs_snapshot.as_ref(),
                     &projects,
-                    &project_sessions,
-                    &sessions.names(),
+                    &available_session_names,
                     &active,
                     direction,
                 ),
-                ProjectSession(direction) => {
-                    step_project_session(&project_sessions, &active, direction)
-                }
             });
         let Some(name) = next else {
             return false;
@@ -191,6 +201,31 @@ fn use_terminal_touch_navigation() -> Callback<TerminalTouchNavigation, bool> {
         app_navigation.terminal.terminal(name);
         true
     })
+}
+
+async fn mount_terminal_renderer(
+    lifecycle: TerminalRendererMountLifecycle,
+    host_element: web_sys::HtmlDivElement,
+    configuration: TerminalRendererConfig,
+    session_name: SessionName,
+    registration: TerminalRuntimeRegistration,
+    toasts: ToastContext,
+    mount_error_message: String,
+) {
+    await_terminal_font(&configuration).await;
+    if !lifecycle.is_alive() {
+        return;
+    }
+    let teardown =
+        match mount_terminal_session(&host_element, &configuration, &session_name, registration) {
+            Ok(teardown) => teardown,
+            Err(error) => {
+                log_error("terminal renderer mount failed", error);
+                toasts.error(mount_error_message);
+                return;
+            }
+        };
+    lifecycle.install(teardown);
 }
 
 fn synchronize_terminal_session_mount(
@@ -237,28 +272,15 @@ fn synchronize_terminal_session_mount(
             move || lifecycle.dispose()
         });
 
-        spawn_local(async move {
-            await_terminal_font(&configuration).await;
-            if !lifecycle.is_alive() {
-                return;
-            }
-            let teardown = match mount_terminal_session(
-                &host_element,
-                &configuration,
-                &session_name,
-                registration,
-            ) {
-                Ok(teardown) => teardown,
-                Err(error) => {
-                    web_sys::console::error_1(
-                        &format!("terminal renderer mount failed: {error:#}").into(),
-                    );
-                    toasts.error(mount_error_message.clone());
-                    return;
-                }
-            };
-            lifecycle.install(teardown);
-        });
+        spawn_local(mount_terminal_renderer(
+            lifecycle,
+            host_element,
+            configuration,
+            session_name,
+            registration,
+            toasts,
+            mount_error_message.clone(),
+        ));
     });
 }
 

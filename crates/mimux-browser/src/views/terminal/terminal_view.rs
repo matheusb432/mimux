@@ -2,24 +2,31 @@ use gloo_timers::future::TimeoutFuture;
 use leptos::{prelude::*, task::spawn_local};
 use leptos_i18n::{t_string, td_string};
 use mimux_client::MimuxClient;
-use mimux_i18n::{create_project_mux_session_confirmation, terminal_rejection_message, use_i18n};
-use mimux_models::{Project, SessionName};
+use mimux_i18n::{
+    create_project_terminal_session_confirmation, terminal_rejection_message, use_i18n,
+};
+use mimux_models::{ProfileId, Project, SessionName};
 use mimux_wire::terminal::TerminalRejection;
 
 use super::{
-    api::create_project_mux_session,
+    api::create_project_terminal_sessions,
+    available_terminal_sessions::AvailableTerminalSessionsContext,
+    profile_terminal_tabs::{ProfileTerminalTabsContext, persist_closed_terminals},
     terminal_session_renderer_host::TerminalSessionRendererHost,
     terminal_session_state::TerminalSessionState,
     terminal_state::{
         MissingSessionDialogState, SessionGeneration, TerminalFailure, TerminalSession,
-        TerminalSessionsContext, TerminalStatus, terminal_failure_message, terminal_status_label,
+        TerminalSessions, TerminalSessionsContext, TerminalStatus, terminal_failure_message,
+        terminal_status_label,
     },
     ui::{
         project_session_creator::{ProjectSessionCreator, provide_project_session_creator},
+        terminal_action_execution::provide_terminal_action_handlers,
         terminal_command_palette::provide_terminal_command_palette,
         terminal_floating_actions::TerminalFloatingActions,
         terminal_keybar::TerminalKeybar,
         terminal_keyboard_directional_control::TerminalKeyboardDirectionalControl,
+        terminal_quick_read::TerminalQuickRead,
         terminal_scroll_joystick::TerminalScrollJoystick,
         terminal_selection_interaction::TerminalSelectionInteraction,
         terminal_status::TerminalStatusGlyph,
@@ -36,11 +43,12 @@ use crate::{
         },
     },
     shared::{
-        grpc::log_request_error,
+        error::log_error,
         toast::toast_context::ToastContext,
         ui::{
             button::{Button, ButtonSize, ButtonVariant},
             dialog::{ConfirmationDialog, ConfirmationDialogContent, DialogActions},
+            floating_control::{FloatingControl, FloatingControlPlacement},
             lucide_icon::LucideIcon,
             screen::TerminalScreen,
             status_state::StatusState,
@@ -90,6 +98,7 @@ fn MissingMuxSessionDialog() -> impl IntoView {
     let i18n = use_i18n();
     let dialog_state = expect_context::<TerminalSessionsContext>().missing_session_dialog;
     let projects_resource = use_list_projects();
+    let profile_tabs = expect_context::<ProfileTerminalTabsContext>();
 
     view! {
         <ConfirmationDialog open=dialog_state
@@ -98,18 +107,41 @@ fn MissingMuxSessionDialog() -> impl IntoView {
                 let Some(session_name) = dialog_state.session_name() else {
                     return ().into_any();
                 };
+                let durable_project_id = profile_tabs.project_id_for_session(&session_name);
                 let project = projects_resource
                     .get()
                     .and_then(Result::ok)
                     .and_then(|projects| {
-                        enabled_projects(projects)
-                            .into_iter()
-                            .find(|project| {
-                                project.mux_session_name().as_ref() == session_name.as_ref()
+                        let projects = enabled_projects(projects);
+                        durable_project_id
+                            .as_ref()
+                            .and_then(|project_id| {
+                                projects.iter().find(|project| project.id() == project_id).cloned()
+                            })
+                            .or_else(|| {
+                                projects
+                                    .iter()
+                                    .find(|project| {
+                                        SessionName::from(project.mux_session_name().clone())
+                                            == session_name
+                                    })
+                                    .cloned()
+                            })
+                            .or_else(|| {
+                                projects
+                                    .into_iter()
+                                    .find(|project| {
+                                        project
+                                            .mux_session_name()
+                                            .allowed_session_names()
+                                            .contains(&session_name)
+                                    })
                             })
                     });
                 if let Some(project) = project {
-                    view! { <MissingProjectMuxSessionDialogContent project dialog_state /> }
+                    view! {
+                        <MissingProjectMuxSessionDialogContent project session_name dialog_state />
+                    }
                         .into_any()
                 } else {
                     let description = if projects_resource.get().is_none() {
@@ -147,20 +179,21 @@ fn MissingMuxSessionDialog() -> impl IntoView {
 #[component]
 fn MissingProjectMuxSessionDialogContent(
     project: Project,
+    session_name: SessionName,
     dialog_state: MissingSessionDialogState,
 ) -> impl IntoView {
     let i18n = use_i18n();
     let app_navigation = use_app_navigation();
     let terminal_sessions_ctx = expect_context::<TerminalSessionsContext>();
+    let available_terminal_sessions = expect_context::<AvailableTerminalSessionsContext>();
     let grpc_client = expect_context::<MimuxClient>();
     let toasts = expect_context::<ToastContext>();
     let creating = RwSignal::new(false);
     let project_id = project.id().clone();
-    let session_name = SessionName::from(project.mux_session_name().clone());
-    let description = create_project_mux_session_confirmation(
+    let description = create_project_terminal_session_confirmation(
         i18n.get_locale(),
         project.display_name().as_ref(),
-        project.mux_session_name().as_ref(),
+        session_name.as_ref(),
     );
     let create = Callback::new(move |()| {
         if creating.get_untracked() {
@@ -172,13 +205,14 @@ fn MissingProjectMuxSessionDialogContent(
         let session_name = session_name.clone();
         let locale = i18n.get_locale_untracked();
         spawn_local(async move {
-            let result = create_project_mux_session::create_project_mux_session(
+            let result = create_project_terminal_sessions::create_project_terminal_sessions(
                 &grpc_client,
                 &project_id,
-                &session_name,
+                std::slice::from_ref(&session_name),
             )
             .await;
             creating.set(false);
+            available_terminal_sessions.refetch();
             match result {
                 Ok(()) => {
                     dialog_state.dismiss();
@@ -186,10 +220,7 @@ fn MissingProjectMuxSessionDialogContent(
                     app_navigation.terminal.terminal(session_name);
                 }
                 Err(error) => {
-                    log_request_error(
-                        "creating a managed project multiplexer session failed",
-                        &error,
-                    );
+                    log_error("creating a managed project terminal session failed", error);
                     toasts.error(
                         td_string!(locale, terminal_errors.create_session_failed).to_owned(),
                     );
@@ -250,6 +281,7 @@ fn TerminalLayout() -> impl IntoView {
     );
     provide_context(selection_interaction);
     provide_project_session_creator();
+    provide_terminal_action_handlers();
     provide_terminal_command_palette();
 
     view! {
@@ -322,6 +354,57 @@ struct PersistentTerminalSessionBindings {
     on_missing: Callback<SessionName>,
 }
 
+fn schedule_active_terminal_refit(
+    terminal_sessions: TerminalSessionsContext,
+    generation: SessionGeneration,
+) {
+    spawn_local(async move {
+        TimeoutFuture::new(0).await;
+        terminal_sessions.refit_and_restore_keyboard_focus(generation);
+    });
+}
+
+fn reconcile_terminal_activation(
+    active_now: bool,
+    was_active: Option<bool>,
+    terminal_sessions: TerminalSessionsContext,
+    generation: SessionGeneration,
+    selection_interaction: &TerminalSelectionInteraction,
+) {
+    if !active_now && was_active == Some(true) {
+        terminal_sessions.deactivate(generation);
+        selection_interaction.suspend();
+    }
+    if active_now && was_active != Some(true) {
+        terminal_sessions.activate(generation);
+        schedule_active_terminal_refit(terminal_sessions, generation);
+    }
+}
+
+enum EndedSessionOutcome {
+    Stale,
+    Retained,
+    Closed(Option<SessionName>),
+}
+
+fn handle_ended_session(
+    sessions: &mut TerminalSessions,
+    session_name: &SessionName,
+    generation: SessionGeneration,
+) -> EndedSessionOutcome {
+    let Some(session) = sessions.find(session_name) else {
+        return EndedSessionOutcome::Stale;
+    };
+    if session.generation != generation {
+        return EndedSessionOutcome::Stale;
+    }
+    if session.profile_id.is_some() {
+        sessions.set_failure(session_name, generation, TerminalFailure::RetryExhausted);
+        return EndedSessionOutcome::Retained;
+    }
+    EndedSessionOutcome::Closed(sessions.close_sessions(std::slice::from_ref(session_name)))
+}
+
 fn use_persistent_terminal_session(session: TerminalSession) -> PersistentTerminalSessionBindings {
     let terminal_session_state = TerminalSessionState::new();
     provide_context(terminal_session_state);
@@ -342,18 +425,13 @@ fn use_persistent_terminal_session(session: TerminalSession) -> PersistentTermin
     let activation_selection = selection_interaction.clone();
     Effect::new(move |was_active| {
         let active_now = is_active.get();
-        if !active_now && was_active == Some(true) {
-            terminal_sessions_ctx.deactivate(generation);
-        }
-        if active_now && was_active != Some(true) {
-            terminal_sessions_ctx.activate(generation);
-            spawn_local(async move {
-                TimeoutFuture::new(0).await;
-                terminal_sessions_ctx.refit_and_restore_keyboard_focus(generation);
-            });
-        } else if !active_now && was_active == Some(true) {
-            activation_selection.suspend();
-        }
+        reconcile_terminal_activation(
+            active_now,
+            was_active,
+            terminal_sessions_ctx,
+            generation,
+            &activation_selection,
+        );
         active_now
     });
 
@@ -362,18 +440,9 @@ fn use_persistent_terminal_session(session: TerminalSession) -> PersistentTermin
         let was_active = terminal_sessions_ctx
             .active_terminal
             .with_untracked(|active| active.as_ref() == Some(&ended_name));
-        let closed = terminal_sessions.try_update(|sessions| {
-            let current_generation = sessions.find(&ended_name).map(|session| session.generation);
-            if current_generation == Some(generation) {
-                (
-                    true,
-                    sessions.close_sessions(std::slice::from_ref(&ended_name)),
-                )
-            } else {
-                (false, None)
-            }
-        });
-        let Some((true, next)) = closed else {
+        let closed = terminal_sessions
+            .try_update(|sessions| handle_ended_session(sessions, &ended_name, generation));
+        let Some(EndedSessionOutcome::Closed(next)) = closed else {
             return;
         };
         if !was_active {
@@ -446,7 +515,12 @@ fn ActiveTerminalChrome() -> impl IntoView {
                 <TerminalConnectionControls />
             </div>
             <TerminalKeyboardDirectionalControl />
-            <TerminalScrollJoystick />
+            <FloatingControl placement=FloatingControlPlacement::MiddleEnd>
+                <div class="flex flex-col items-center gap-2">
+                    <TerminalQuickRead />
+                    <TerminalScrollJoystick />
+                </div>
+            </FloatingControl>
         </>
     }
 }
@@ -483,10 +557,73 @@ struct TerminalConnectionControlsBindings {
     close: Callback<()>,
 }
 
+struct CloseActiveTerminalRequest {
+    grpc_client: MimuxClient,
+    profile_id: Option<ProfileId>,
+    generation: Option<SessionGeneration>,
+    active: SessionName,
+    project_replacement: Option<SessionName>,
+    terminal_sessions: RwSignal<TerminalSessions>,
+    active_terminal: RwSignal<Option<SessionName>>,
+    app_navigation: crate::app::application_navigation::AppNavigation,
+    toasts: ToastContext,
+    locale: mimux_i18n::Locale,
+}
+
+fn terminal_ownership(
+    sessions: &TerminalSessions,
+    active: &SessionName,
+) -> (Option<ProfileId>, Option<SessionGeneration>) {
+    sessions.find(active).map_or((None, None), |session| {
+        (session.profile_id, Some(session.generation))
+    })
+}
+
+async fn close_active_terminal(request: CloseActiveTerminalRequest) {
+    let persisted = persist_closed_terminals(
+        &request.grpc_client,
+        request.profile_id,
+        std::slice::from_ref(&request.active),
+    )
+    .await;
+    if let Err(error) = persisted {
+        log_error("saving closed profile terminal tab failed", error);
+        request.toasts.error(terminal_rejection_message(
+            request.locale,
+            &TerminalRejection::SessionInspectionFailed,
+        ));
+        return;
+    }
+    let ownership_changed = request.terminal_sessions.with_untracked(|sessions| {
+        sessions.find(&request.active).is_some_and(|session| {
+            session.profile_id != request.profile_id
+                || Some(session.generation) != request.generation
+        })
+    });
+    if ownership_changed {
+        return;
+    }
+    let next = request
+        .terminal_sessions
+        .try_update(|sessions| sessions.close_sessions(std::slice::from_ref(&request.active)))
+        .flatten();
+    if request.active_terminal.get_untracked().as_ref() != Some(&request.active) {
+        return;
+    }
+    match request.project_replacement.or(next) {
+        Some(name) => request.app_navigation.terminal.terminal(name),
+        None => request.app_navigation.terminal.picker(),
+    }
+}
+
 fn use_terminal_connection_controls() -> TerminalConnectionControlsBindings {
+    let i18n = use_i18n();
     let terminal_sessions_ctx = expect_context::<TerminalSessionsContext>();
     let terminal_sessions = terminal_sessions_ctx.sessions;
     let app_navigation = use_app_navigation();
+    let grpc_client = expect_context::<MimuxClient>();
+    let profile_tabs = expect_context::<ProfileTerminalTabsContext>();
+    let toasts = expect_context::<ToastContext>();
     let presentation = Memo::new(move |_| {
         let active = terminal_sessions_ctx.active_terminal.get();
         terminal_sessions.with(|sessions| {
@@ -501,15 +638,24 @@ fn use_terminal_connection_controls() -> TerminalConnectionControlsBindings {
         let Some(active) = terminal_sessions_ctx.active_terminal.get_untracked() else {
             return;
         };
-        spawn_local(async move {
-            let next = terminal_sessions
-                .try_update(|sessions| sessions.close_sessions(std::slice::from_ref(&active)))
-                .flatten();
-            match next {
-                Some(name) => app_navigation.terminal.terminal(name),
-                None => app_navigation.terminal.picker(),
-            }
-        });
+        let (profile_id, generation) =
+            terminal_sessions.with_untracked(|sessions| terminal_ownership(sessions, &active));
+        let project_replacement =
+            profile_tabs.replacement_after_close(&active, std::slice::from_ref(&active));
+        let grpc_client = grpc_client.clone();
+        let locale = i18n.get_locale_untracked();
+        spawn_local(close_active_terminal(CloseActiveTerminalRequest {
+            grpc_client,
+            profile_id,
+            generation,
+            active,
+            project_replacement,
+            terminal_sessions,
+            active_terminal: terminal_sessions_ctx.active_terminal,
+            app_navigation,
+            toasts,
+            locale,
+        }));
     });
 
     TerminalConnectionControlsBindings {
@@ -581,23 +727,20 @@ mod tests {
     use super::*;
     use crate::{
         entities::terminal_settings::terminal_settings_model::{
-            ShortcutOrder, TerminalSettingsLoad, load_terminal_settings,
+            TerminalSettingsLoad, load_terminal_settings,
         },
         views::terminal::terminal_state::{TerminalFailure, TerminalSessions, TerminalStatus},
     };
 
     fn name(value: &str) -> SessionName {
-        SessionName::try_new(value.to_owned()).expect("valid session name")
+        SessionName::try_new(value.to_owned()).unwrap()
     }
 
     fn session(connection: ConnState, failure: Option<TerminalFailure>) -> TerminalSession {
         let mut sessions = TerminalSessions::default();
         let session_name = name("work");
-        sessions.open(session_name.clone()).expect("open terminal");
-        let generation = sessions
-            .find(&session_name)
-            .expect("opened terminal")
-            .generation;
+        sessions.open(session_name.clone()).unwrap();
+        let generation = sessions.find(&session_name).unwrap().generation;
         match failure {
             Some(failure) => {
                 sessions.set_failure(&session_name, generation, failure);
@@ -606,60 +749,25 @@ mod tests {
                 sessions.set_connection(&session_name, generation, connection);
             }
         }
-        sessions
-            .find(&session_name)
-            .expect("terminal remains")
-            .clone()
+        sessions.find(&session_name).unwrap().clone()
     }
 
-    fn settings(
-        font_size: &str,
-        shortcuts: &str,
-        theme: &str,
-        directional_control: &str,
-    ) -> TerminalSettings {
-        match load_terminal_settings(font_size, shortcuts, theme, directional_control) {
-            TerminalSettingsLoad::Valid(settings) => settings,
-            TerminalSettingsLoad::Repaired { issues, .. } => {
-                panic!("expected valid terminal settings, got repairs: {issues:?}")
-            }
+    fn settings(font_size: &str, theme: &str, directional_control: &str) -> TerminalSettings {
+        match load_terminal_settings(font_size, theme, directional_control) {
+            TerminalSettingsLoad::Valid(settings) => Some(settings),
+            TerminalSettingsLoad::Repaired { .. } => None,
         }
+        .unwrap()
     }
 
     #[test]
     fn renderer_mount_settings_track_only_renderer_preferences() {
-        let base = settings(
-            "11",
-            ShortcutOrder::DEFAULT_STORAGE,
-            "ayu-mirage",
-            "joystick",
-        );
-        let changed_shortcuts = settings(
-            "11",
-            "!esc,tab,ctrl,alt,interrupt,backspace,left,up,down,right,home,end",
-            "ayu-mirage",
-            "joystick",
-        );
-        let changed_font = settings(
-            "12",
-            ShortcutOrder::DEFAULT_STORAGE,
-            "ayu-mirage",
-            "joystick",
-        );
-        let changed_theme = settings(
-            "11",
-            ShortcutOrder::DEFAULT_STORAGE,
-            "one-dark-pro",
-            "joystick",
-        );
-        let changed_directional_control =
-            settings("11", ShortcutOrder::DEFAULT_STORAGE, "ayu-mirage", "dpad");
+        let base = settings("11", "ayu-mirage", "joystick");
+        let changed_font = settings("12", "ayu-mirage", "joystick");
+        let changed_theme = settings("11", "one-dark-pro", "joystick");
+        let changed_directional_control = settings("11", "ayu-mirage", "dpad");
 
         let base_mount = TerminalRendererMountSettings::from(&base);
-        assert_eq!(
-            TerminalRendererMountSettings::from(&changed_shortcuts),
-            base_mount
-        );
         assert_eq!(
             TerminalRendererMountSettings::from(&changed_directional_control),
             base_mount

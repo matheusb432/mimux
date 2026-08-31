@@ -7,7 +7,7 @@ use mimux_models::ProjectId;
 use mimux_wire::v1::CreateProjectRequest;
 
 use super::query::reconcile_project_queries_after_mutation;
-use crate::{entities::projects::ProjectMetadata, shared::grpc::EndpointApiError};
+use crate::{entities::projects::ProjectMetadata, shared::grpc::RequestError};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct CreateProject {
@@ -15,8 +15,32 @@ pub(crate) struct CreateProject {
     pub(crate) metadata: ProjectMetadata,
 }
 
+async fn create_project(
+    grpc_client: &MimuxClient,
+    input: &CreateProject,
+) -> Result<(), RequestError> {
+    grpc_client
+        .projects()
+        .create_project(request(CreateProjectRequest {
+            project_id: input.project_id.to_string(),
+            display_name: input.metadata.display_name.to_string(),
+            directory: input.metadata.directory.to_string(),
+            mux_session_name: input.metadata.mux_session_name.to_string(),
+            color: None,
+            viewable_extensions: input
+                .metadata
+                .viewable_extensions
+                .as_slice()
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+        }))
+        .await?;
+    Ok(())
+}
+
 pub(crate) fn use_create_project(
-    on_result: impl Fn(Result<(), EndpointApiError>) + 'static,
+    on_result: impl Fn(Result<(), RequestError>) + 'static,
 ) -> Action<CreateProject, ()> {
     let grpc_client = expect_context::<MimuxClient>();
     let query_client = expect_context::<QueryClient>();
@@ -28,20 +52,7 @@ pub(crate) fn use_create_project(
         let input = input.clone();
         let on_result = Rc::clone(&on_result);
         async move {
-            let result: Result<(), EndpointApiError> = async {
-                let _response = grpc_client
-                    .projects()
-                    .create_project(request(CreateProjectRequest {
-                        project_id: input.project_id.to_string(),
-                        display_name: input.metadata.display_name.to_string(),
-                        directory: input.metadata.directory.to_string(),
-                        mux_session_name: input.metadata.mux_session_name.to_string(),
-                        color: None,
-                    }))
-                    .await?;
-                Ok(())
-            }
-            .await;
+            let result = create_project(&grpc_client, &input).await;
             on_result(result.clone());
             reconcile_project_queries_after_mutation(query_client, &result).await;
         }

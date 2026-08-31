@@ -27,17 +27,22 @@ fn collect(artifacts: &Path, evidences: bool) -> Result<Vec<PathBuf>> {
     let mut directories = Vec::new();
     let outcomes: &[&str] = if evidences { &OUTCOMES } else { &["fail"] };
     for outcome in outcomes {
-        for engine in entries_of(&artifacts.join(outcome))? {
-            let contains_png = entries_of(&engine)?
-                .iter()
-                .any(|path| path.extension().is_some_and(|extension| extension == "png"));
-            if contains_png && let Ok(relative) = engine.strip_prefix(artifacts) {
-                directories.push(relative.to_path_buf());
-            }
-        }
+        collect_outcome(artifacts, outcome, &mut directories)?;
     }
     directories.sort();
     Ok(directories)
+}
+
+fn collect_outcome(artifacts: &Path, outcome: &str, directories: &mut Vec<PathBuf>) -> Result<()> {
+    for engine in entries_of(&artifacts.join(outcome))? {
+        let contains_png = entries_of(&engine)?
+            .iter()
+            .any(|path| path.extension().is_some_and(|extension| extension == "png"));
+        if contains_png && let Ok(relative) = engine.strip_prefix(artifacts) {
+            directories.push(relative.to_path_buf());
+        }
+    }
+    Ok(())
 }
 
 fn entries_of(directory: &Path) -> Result<Vec<PathBuf>> {
@@ -89,19 +94,18 @@ mod tests {
 
     fn write(root: &Path, relative: &str) -> PathBuf {
         let path = root.join(relative);
-        fs::create_dir_all(path.parent().expect("evidence files sit in a directory"))
-            .expect("creating an evidence directory");
-        fs::write(&path, "evidence").expect("writing an evidence file");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "evidence").unwrap();
         path
     }
 
     #[test]
     fn an_evidence_run_prunes_both_outcomes() {
-        let root = tempfile::tempdir().expect("tempdir");
+        let root = tempfile::tempdir().unwrap();
         let success = write(root.path(), "success/chromium/files_tab.png");
         let failure = write(root.path(), "fail/webkit/files_tab.zip");
 
-        prune(root.path(), true).expect("pruning");
+        prune(root.path(), true).unwrap();
 
         assert!(!success.exists());
         assert!(!failure.exists());
@@ -109,11 +113,11 @@ mod tests {
 
     #[test]
     fn a_plain_run_prunes_only_what_it_can_write() {
-        let root = tempfile::tempdir().expect("tempdir");
+        let root = tempfile::tempdir().unwrap();
         let success = write(root.path(), "success/chromium/files_tab.png");
         let failure = write(root.path(), "fail/webkit/files_tab.zip");
 
-        prune(root.path(), false).expect("pruning");
+        prune(root.path(), false).unwrap();
 
         assert!(success.exists(), "a plain run writes no passing evidence");
         assert!(!failure.exists());
@@ -121,20 +125,20 @@ mod tests {
 
     #[test]
     fn pruning_a_missing_root_is_not_an_error() {
-        let root = tempfile::tempdir().expect("tempdir");
-        prune(root.path(), true).expect("pruning");
+        let root = tempfile::tempdir().unwrap();
+        prune(root.path(), true).unwrap();
     }
 
     #[test]
     fn the_report_names_png_parent_directories_once() {
-        let root = tempfile::tempdir().expect("tempdir");
+        let root = tempfile::tempdir().unwrap();
         write(root.path(), "success/chromium/files_tab.png");
         write(root.path(), "success/chromium/files_tab.zip");
         write(root.path(), "success/chromium/terminal_touch.png");
         write(root.path(), "success/webkit/files_tab.png");
         write(root.path(), "fail/webkit/files_tab.zip");
 
-        let report = report(root.path(), true).expect("report");
+        let report = report(root.path(), true).unwrap();
 
         assert_eq!(
             report,
@@ -147,18 +151,18 @@ mod tests {
 
     #[test]
     fn an_empty_root_reports_that_nothing_was_written() {
-        let root = tempfile::tempdir().expect("tempdir");
-        let report = report(root.path(), false).expect("report");
+        let root = tempfile::tempdir().unwrap();
+        let report = report(root.path(), false).unwrap();
         assert!(report.starts_with("evidence: none written under"));
     }
 
     #[test]
     fn a_plain_report_excludes_preserved_success_evidence() {
-        let root = tempfile::tempdir().expect("tempdir");
+        let root = tempfile::tempdir().unwrap();
         write(root.path(), "success/chromium/files_tab.png");
 
         assert_eq!(
-            report(root.path(), false).expect("report"),
+            report(root.path(), false).unwrap(),
             format!("evidence: none written under {}", root.path().display())
         );
     }

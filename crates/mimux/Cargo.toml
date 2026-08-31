@@ -2,7 +2,7 @@
 name = "mimux"
 version.workspace = true
 edition.workspace = true
-description = "Installable Mimux command, server, and database migrator."
+description = "Installable Mimux command and server."
 license.workspace = true
 repository.workspace = true
 readme = "../../README.md"
@@ -16,18 +16,15 @@ path = "src/bin/mimux.rs"
 name = "mimux-server"
 path = "src/bin/mimux-server.rs"
 
-[[bin]]
-name = "mimux-migrator"
-path = "src/bin/mimux-migrator.rs"
-
 [dependencies]
 anyhow = { workspace = true }
 mimux-cli = { workspace = true }
-mimux-migrator = { workspace = true }
 mimux-server = { workspace = true }
 
 [dev-dependencies]
+sqlx = { workspace = true }
 tempfile = { workspace = true }
+tokio = { workspace = true, features = ["rt"] }
 
 [lints]
 workspace = true

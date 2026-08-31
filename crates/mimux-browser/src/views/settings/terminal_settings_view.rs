@@ -6,21 +6,20 @@ use mimux_ui_contracts::test_ids;
 use crate::{
     app::application_navigation::use_app_navigation,
     entities::terminal_settings::{
-        terminal_settings_model::{ShortcutMove, TerminalDirectionalControl, TerminalTheme},
+        terminal_settings_model::{TerminalDirectionalControl, TerminalTheme},
         terminal_settings_storage::TerminalSettingsContext,
         terminal_theme_palette::colors_for,
     },
     shared::ui::{
         app_bar::AppBar,
         card::Card,
-        eyebrow::{Eyebrow, Overline},
+        eyebrow::Eyebrow,
         field_label::FieldLabel,
-        icon_button::{IconButton, IconButtonTone},
+        icon_button::IconButton,
         list_item_text::ListItemText,
         lucide_icon::LucideIcon,
         note::Note,
         radio_indicator::RadioIndicator,
-        radio_toggle::RadioToggle,
         screen::Screen,
         screen_body::{ScreenBody, ScreenBodyPresentation},
         select::{Select, SelectOption},
@@ -99,14 +98,6 @@ pub(crate) fn TerminalSettingsView() -> impl IntoView {
     let i18n = use_i18n();
     let app_navigation = use_app_navigation();
     let settings = expect_context::<TerminalSettingsContext>();
-    let shortcuts_editing = RwSignal::new(false);
-    let shortcuts_edit_label = Signal::derive(move || {
-        if shortcuts_editing.get() {
-            t_string!(i18n, common.done).to_owned()
-        } else {
-            t_string!(i18n, common.edit).to_owned()
-        }
-    });
     let font_size = move || settings.settings.get().font_size().as_px().to_string();
     let decrease_font = move |()| {
         let next = settings.settings.get_untracked().font_size().step(-1);
@@ -219,135 +210,6 @@ pub(crate) fn TerminalSettingsView() -> impl IntoView {
                             .into_any()
                     }
                 }}
-
-                <div class="mt-2 flex min-h-11 items-center justify-between px-1">
-                    <Overline>{t_string!(i18n, terminal_settings.shortcuts)}</Overline>
-                    <IconButton
-                        tone=IconButtonTone::Accent
-                        aria_label_signal=shortcuts_edit_label
-                        aria_pressed=shortcuts_editing
-                        on_click=Callback::new(move |()| {
-                            shortcuts_editing.update(|editing| *editing = !*editing);
-                        })
-                    >
-                        <LucideIcon icon=icondata::LuPencil size=18 />
-                    </IconButton>
-                </div>
-                <Card>
-                    <For
-                        each=move || settings.settings.get().shortcuts().slots().to_vec()
-                        key=|slot| slot.id().to_string()
-                        let:slot
-                    >
-                        {
-                            let id = slot.id();
-                            let label = id.label();
-                            let can_move_up = move || {
-                                settings
-                                    .settings
-                                    .with(|current| {
-                                        current.shortcuts().can_move(id, ShortcutMove::Up)
-                                    })
-                            };
-                            let can_move_down = move || {
-                                settings
-                                    .settings
-                                    .with(|current| {
-                                        current.shortcuts().can_move(id, ShortcutMove::Down)
-                                    })
-                            };
-                            view! {
-                                <SettingsRow>
-                                    <ListItemText>
-                                        <span>{label}</span>
-                                    </ListItemText>
-                                    {move || {
-                                        if shortcuts_editing.get() {
-                                            view! {
-                                                <IconButton
-                                                    compact=true
-                                                    on_click=Callback::new(move |()| {
-                                                        if settings
-                                                            .settings
-                                                            .with(|current| {
-                                                                current.shortcuts().can_move(id, ShortcutMove::Up)
-                                                            })
-                                                        {
-                                                            settings.move_shortcut.run((id, ShortcutMove::Up));
-                                                        }
-                                                    })
-                                                    aria_label=t_string!(
-                                                        i18n,
-                                                        terminal_settings.move_shortcut_up,
-                                                        label = label,
-                                                    )
-                                                    disabled=Signal::derive(move || !can_move_up())
-                                                >
-                                                    <LucideIcon icon=icondata::LuChevronUp size=17 />
-                                                </IconButton>
-                                                <IconButton
-                                                    compact=true
-                                                    on_click=Callback::new(move |()| {
-                                                        if settings
-                                                            .settings
-                                                            .with(|current| {
-                                                                current.shortcuts().can_move(id, ShortcutMove::Down)
-                                                            })
-                                                        {
-                                                            settings.move_shortcut.run((id, ShortcutMove::Down));
-                                                        }
-                                                    })
-                                                    aria_label=t_string!(
-                                                        i18n,
-                                                        terminal_settings.move_shortcut_down,
-                                                        label = label,
-                                                    )
-                                                    disabled=Signal::derive(move || !can_move_down())
-                                                >
-                                                    <LucideIcon icon=icondata::LuChevronDown size=17 />
-                                                </IconButton>
-                                                <RadioToggle
-                                                    active=Signal::derive(move || {
-                                                        settings
-                                                            .settings
-                                                            .with(|current| { current.shortcuts().is_enabled(id) })
-                                                            .unwrap_or(false)
-                                                    })
-                                                    aria_label=t_string!(
-                                                        i18n,
-                                                        terminal_settings.toggle_shortcut,
-                                                        label = label,
-                                                    )
-                                                    on_click=Callback::new(move |()| {
-                                                        settings.toggle_shortcut.run(id);
-                                                    })
-                                                />
-                                            }
-                                                .into_any()
-                                        } else {
-                                            view! {
-                                                <span class="text-micro font-semibold text-faint">
-                                                    {move || {
-                                                        if settings
-                                                            .settings
-                                                            .with(|current| { current.shortcuts().is_enabled(id) })
-                                                            .unwrap_or(false)
-                                                        {
-                                                            t_string!(i18n, common.visible)
-                                                        } else {
-                                                            t_string!(i18n, common.hidden)
-                                                        }
-                                                    }}
-                                                </span>
-                                            }
-                                                .into_any()
-                                        }
-                                    }}
-                                </SettingsRow>
-                            }
-                        }
-                    </For>
-                </Card>
 
             </ScreenBody>
         </Screen>

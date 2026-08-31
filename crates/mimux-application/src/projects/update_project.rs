@@ -1,8 +1,13 @@
-use mimux_models::{ProjectColor, ProjectId, ProjectMuxSessionName, ProjectName, ProjectPath};
+use anyhow::Context as _;
+use mimux_models::{
+    ProjectColor, ProjectId, ProjectMuxSessionName, ProjectName, ProjectPath,
+    ViewableFileExtensions,
+};
 use sqlx::error::ErrorKind;
 use thiserror::Error;
 
-use crate::ports::AppDbStore;
+use super::encode_viewable_extensions;
+use crate::database;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ProjectColorChange {
@@ -18,6 +23,7 @@ pub struct UpdateProject {
     pub directory: Option<ProjectPath>,
     pub mux_session_name: Option<ProjectMuxSessionName>,
     pub color: ProjectColorChange,
+    pub viewable_extensions: Option<ViewableFileExtensions>,
 }
 
 impl UpdateProject {
@@ -27,6 +33,7 @@ impl UpdateProject {
             || self.directory.is_some()
             || self.mux_session_name.is_some()
             || !matches!(self.color, ProjectColorChange::Unchanged)
+            || self.viewable_extensions.is_some()
     }
 }
 
@@ -46,7 +53,7 @@ pub enum UpdateProjectError {
 #[cqrsy::command]
 pub async fn execute(
     command: UpdateProject,
-    database: &impl AppDbStore,
+    connection: &mut sqlx::SqliteConnection,
 ) -> Result<(), UpdateProjectError> {
     if !command.has_changes() {
         return Err(UpdateProjectError::NoChanges);
@@ -60,6 +67,28 @@ pub async fn execute(
         ProjectColorChange::Set(color) => (true, Some(color.to_string())),
         ProjectColorChange::Clear => (true, None),
     };
+    let viewable_extensions = command
+        .viewable_extensions
+        .as_ref()
+        .map(encode_viewable_extensions)
+        .transpose()
+        .context("preparing project viewable file extensions")?;
+    let mut transaction = database::begin_write(connection)
+        .await
+        .context("starting project update transaction")?;
+    if let Some(mux_session_name) = &command.mux_session_name {
+        sqlx::query(
+            "DELETE FROM profile_terminal_tab \
+             WHERE project_id = ?1 \
+               AND EXISTS (SELECT 1 FROM project \
+                           WHERE project_id = ?1 AND mux_session_name <> ?2)",
+        )
+        .bind(command.project_id.as_ref())
+        .bind(mux_session_name.as_ref())
+        .execute(&mut *transaction)
+        .await
+        .context("closing terminal tabs after project session rename")?;
+    }
     let result = sqlx::query!(
         r#"
         UPDATE project
@@ -67,7 +96,8 @@ pub async fn execute(
             display_name = CASE WHEN ?2 THEN ?3 ELSE display_name END,
             directory = CASE WHEN ?4 THEN ?5 ELSE directory END,
             mux_session_name = CASE WHEN ?6 THEN ?7 ELSE mux_session_name END,
-            color = CASE WHEN ?8 THEN ?9 ELSE color END
+            color = CASE WHEN ?8 THEN ?9 ELSE color END,
+            viewable_extensions = CASE WHEN ?10 THEN ?11 ELSE viewable_extensions END
         WHERE project_id = ?1
         "#,
         command.project_id.as_ref(),
@@ -79,15 +109,23 @@ pub async fn execute(
         mux_session_name,
         update_color,
         color,
+        viewable_extensions.is_some(),
+        viewable_extensions,
     )
-    .execute(database.pool())
+    .execute(&mut *transaction)
     .await;
 
     match result {
         Ok(result) if result.rows_affected() == 0 => Err(UpdateProjectError::NotFound {
             project_id: command.project_id,
         }),
-        Ok(_) => Ok(()),
+        Ok(_) => {
+            transaction
+                .commit()
+                .await
+                .context("committing project update transaction")?;
+            Ok(())
+        }
         Err(error)
             if error.as_database_error().is_some_and(|database_error| {
                 database_error.kind() == ErrorKind::UniqueViolation

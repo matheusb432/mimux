@@ -1,5 +1,5 @@
 use bytes::{Buf, Bytes};
-use mimux_models::SessionName;
+use mimux_models::{RecentFilePath, RecentFiles, SessionName};
 use prost::Message as _;
 use thiserror::Error;
 
@@ -128,12 +128,23 @@ pub enum TerminalRejection {
     OpenFailed,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TerminalReconnectPolicy {
+    Automatic,
+    Explicit,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TerminalServerFrame {
-    Hello,
+    Hello {
+        reconnect_policy: TerminalReconnectPolicy,
+    },
     Output(TerminalData),
+    RecentFiles(RecentFiles),
     Heartbeat,
-    Rejected { error: TerminalRejection },
+    Rejected {
+        error: TerminalRejection,
+    },
     Ended,
 }
 
@@ -151,6 +162,12 @@ pub enum DecodeTerminalFrameError {
     InvalidSessionName,
     #[error("terminal rejection has no reason")]
     MissingRejectionReason,
+    #[error("terminal hello has an unknown reconnect policy")]
+    UnknownReconnectPolicy,
+    #[error("terminal recent-files frame contains an invalid path")]
+    InvalidRecentFilePath,
+    #[error("terminal recent-files frame is invalid")]
+    InvalidRecentFiles,
     #[error(transparent)]
     Dimensions(#[from] TerminalDimensionsError),
     #[error(transparent)]
@@ -200,10 +217,26 @@ pub fn decode_terminal_server_frame(
         .payload
         .ok_or(DecodeTerminalFrameError::MissingPayload)?;
     match payload {
-        v1::terminal_server_frame::Payload::Hello(_) => Ok(TerminalServerFrame::Hello),
+        v1::terminal_server_frame::Payload::Hello(hello) => Ok(TerminalServerFrame::Hello {
+            reconnect_policy: decode_reconnect_policy(hello.reconnect_policy)?,
+        }),
         v1::terminal_server_frame::Payload::Output(output) => Ok(TerminalServerFrame::Output(
             TerminalData::try_new(output.data)?,
         )),
+        v1::terminal_server_frame::Payload::RecentFiles(recent_files) => {
+            let paths = recent_files
+                .paths
+                .into_iter()
+                .map(|path| {
+                    RecentFilePath::try_new(path)
+                        .map_err(|_| DecodeTerminalFrameError::InvalidRecentFilePath)
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(TerminalServerFrame::RecentFiles(
+                RecentFiles::try_new(paths)
+                    .map_err(|_| DecodeTerminalFrameError::InvalidRecentFiles)?,
+            ))
+        }
         v1::terminal_server_frame::Payload::Heartbeat(_) => Ok(TerminalServerFrame::Heartbeat),
         v1::terminal_server_frame::Payload::Rejected(rejected) => {
             Ok(TerminalServerFrame::Rejected {
@@ -250,16 +283,46 @@ fn server_frame_to_proto(frame: &TerminalServerFrame) -> v1::TerminalServerFrame
     use v1::terminal_server_frame::Payload;
 
     let payload = match frame {
-        TerminalServerFrame::Hello => Payload::Hello(v1::TerminalServerHello {}),
+        TerminalServerFrame::Hello { reconnect_policy } => {
+            Payload::Hello(v1::TerminalServerHello {
+                reconnect_policy: encode_reconnect_policy(*reconnect_policy).into(),
+            })
+        }
         TerminalServerFrame::Output(data) => Payload::Output(v1::TerminalOutput {
             data: data.0.clone(),
         }),
+        TerminalServerFrame::RecentFiles(recent_files) => {
+            Payload::RecentFiles(v1::TerminalRecentFiles {
+                paths: recent_files.iter().map(ToString::to_string).collect(),
+            })
+        }
         TerminalServerFrame::Heartbeat => Payload::Heartbeat(v1::TerminalHeartbeat {}),
         TerminalServerFrame::Rejected { error } => Payload::Rejected(rejection_to_proto(error)),
         TerminalServerFrame::Ended => Payload::Ended(v1::TerminalEnded {}),
     };
     v1::TerminalServerFrame {
         payload: Some(payload),
+    }
+}
+
+fn encode_reconnect_policy(policy: TerminalReconnectPolicy) -> v1::TerminalReconnectPolicy {
+    match policy {
+        TerminalReconnectPolicy::Automatic => v1::TerminalReconnectPolicy::Automatic,
+        TerminalReconnectPolicy::Explicit => v1::TerminalReconnectPolicy::Explicit,
+    }
+}
+
+fn decode_reconnect_policy(
+    value: i32,
+) -> Result<TerminalReconnectPolicy, DecodeTerminalFrameError> {
+    match v1::TerminalReconnectPolicy::try_from(value)
+        .map_err(|_| DecodeTerminalFrameError::UnknownReconnectPolicy)?
+    {
+        v1::TerminalReconnectPolicy::Unspecified => {
+            Err(DecodeTerminalFrameError::UnknownReconnectPolicy)
+        }
+        v1::TerminalReconnectPolicy::Automatic => Ok(TerminalReconnectPolicy::Automatic),
+        v1::TerminalReconnectPolicy::Explicit => Ok(TerminalReconnectPolicy::Explicit),
     }
 }
 
@@ -348,11 +411,11 @@ mod tests {
     use super::*;
 
     fn dimensions() -> TerminalDimensions {
-        TerminalDimensions::try_new(120, 40).expect("valid dimensions")
+        TerminalDimensions::try_new(120, 40).unwrap()
     }
 
     fn session_name() -> SessionName {
-        SessionName::try_new("work").expect("valid session name")
+        SessionName::try_new("work").unwrap()
     }
 
     #[test]
@@ -423,8 +486,17 @@ mod tests {
         }
 
         let server_frames = [
-            TerminalServerFrame::Hello,
+            TerminalServerFrame::Hello {
+                reconnect_policy: TerminalReconnectPolicy::Automatic,
+            },
             TerminalServerFrame::Output(TerminalData::try_new(b"output".as_slice()).unwrap()),
+            TerminalServerFrame::RecentFiles(
+                RecentFiles::try_new(vec![
+                    RecentFilePath::try_new("/srv/notes.md").unwrap(),
+                    RecentFilePath::try_new("/tmp/spec.md").unwrap(),
+                ])
+                .unwrap(),
+            ),
             TerminalServerFrame::Heartbeat,
             TerminalServerFrame::Rejected {
                 error: TerminalRejection::SessionNotFound {
@@ -467,6 +539,19 @@ mod tests {
         assert!(matches!(
             decode_terminal_client_frame(noncanonical.as_slice()),
             Err(DecodeTerminalFrameError::InvalidSessionName)
+        ));
+
+        let unspecified_reconnect_policy = v1::TerminalServerFrame {
+            payload: Some(v1::terminal_server_frame::Payload::Hello(
+                v1::TerminalServerHello {
+                    reconnect_policy: v1::TerminalReconnectPolicy::Unspecified.into(),
+                },
+            )),
+        }
+        .encode_to_vec();
+        assert!(matches!(
+            decode_terminal_server_frame(unspecified_reconnect_policy.as_slice()),
+            Err(DecodeTerminalFrameError::UnknownReconnectPolicy)
         ));
     }
 

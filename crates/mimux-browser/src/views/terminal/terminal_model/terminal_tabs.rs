@@ -1,6 +1,10 @@
-//! Pure terminal-tab grouping and focus selection.
+//! Pure terminal-tab grouping and browser-local focus selection.
 
-use mimux_models::{ProfileProject, Project, ProjectId, ProjectMuxSessions, SessionName};
+use std::collections::HashMap;
+
+use mimux_models::{ProfileProject, ProfileTerminalTabs, Project, ProjectId, SessionName};
+
+use super::project_sessions::{project_for_session, project_session_names};
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(in crate::views::terminal) struct VisibleTerminalTab {
@@ -27,13 +31,26 @@ impl VisibleTerminalTab {
 /// Builds one tab per profile project followed by ungrouped open sessions.
 pub(in crate::views::terminal) fn visible_tabs(
     profile_projects: Option<&[ProfileProject]>,
+    profile_tabs: Option<&ProfileTerminalTabs>,
+    project_selections: Option<&HashMap<ProjectId, SessionName>>,
     projects: &[Project],
-    project_sessions: &[ProjectMuxSessions],
+    available_terminal_sessions: &[SessionName],
     open: &[SessionName],
 ) -> Vec<VisibleTerminalTab> {
     let Some(profile_projects) = profile_projects else {
         return open.iter().cloned().map(ungrouped_open_tab).collect();
     };
+
+    let mut represented_session_names = available_terminal_sessions.to_vec();
+    for name in open.iter().chain(
+        profile_tabs
+            .into_iter()
+            .flat_map(ProfileTerminalTabs::session_names),
+    ) {
+        if !represented_session_names.contains(name) {
+            represented_session_names.push(name.clone());
+        }
+    }
 
     let mut visible = profile_projects
         .iter()
@@ -42,20 +59,19 @@ pub(in crate::views::terminal) fn visible_tabs(
                 .iter()
                 .find(|candidate| candidate.id() == profile_project.id())?;
             let canonical_name = SessionName::from(project.mux_session_name().clone());
-            let session_names = project_sessions
-                .iter()
-                .find(|group| {
-                    group.project_id() == project.id()
-                        && group.canonical_session_name() == project.mux_session_name()
-                })
-                .map_or_else(
-                    || vec![canonical_name.clone()],
-                    |group| group.session_names().to_vec(),
-                );
-            let activation_name = session_names
-                .iter()
-                .find(|name| open.contains(name))
+            let session_names =
+                project_session_names(project, projects, &represented_session_names);
+            let browser_selection =
+                project_selections.and_then(|selections| selections.get(project.id()));
+            let activation_name = browser_selection
+                .filter(|name| session_names.contains(name))
                 .cloned()
+                .or_else(|| {
+                    session_names
+                        .iter()
+                        .find(|name| open.contains(name))
+                        .cloned()
+                })
                 .unwrap_or_else(|| canonical_name.clone());
             let is_open = session_names.iter().any(|name| open.contains(name));
             Some(VisibleTerminalTab {
@@ -89,17 +105,11 @@ fn ungrouped_open_tab(name: SessionName) -> VisibleTerminalTab {
 }
 
 pub(in crate::views::terminal) fn step_open_terminal_project(
-    profile_projects: Option<&[ProfileProject]>,
-    projects: &[Project],
-    project_sessions: &[ProjectMuxSessions],
-    open: &[SessionName],
+    tabs: &[VisibleTerminalTab],
     current: &SessionName,
     direction: TerminalTabDirection,
 ) -> Option<SessionName> {
-    let tabs = visible_tabs(profile_projects, projects, project_sessions, open)
-        .into_iter()
-        .filter(|tab| tab.is_open)
-        .collect::<Vec<_>>();
+    let tabs = tabs.iter().filter(|tab| tab.is_open).collect::<Vec<_>>();
     if tabs.len() < 2 {
         return None;
     }
@@ -113,29 +123,38 @@ pub(in crate::views::terminal) fn step_open_terminal_project(
 
 /// Selects a project-local neighbor without wrapping at either boundary.
 pub(in crate::views::terminal) fn step_project_session(
-    project_sessions: &[ProjectMuxSessions],
+    profile_tabs: Option<&ProfileTerminalTabs>,
+    projects: &[Project],
+    available_terminal_sessions: &[SessionName],
     current: &SessionName,
     direction: TerminalTabDirection,
 ) -> Option<SessionName> {
-    let group = project_sessions
-        .iter()
-        .find(|group| group.contains(current))?;
-    let current_index = group
-        .session_names()
+    let mut represented_session_names = available_terminal_sessions.to_vec();
+    for name in profile_tabs
+        .into_iter()
+        .flat_map(ProfileTerminalTabs::session_names)
+    {
+        if !represented_session_names.contains(name) {
+            represented_session_names.push(name.clone());
+        }
+    }
+    let project = project_for_session(projects, &represented_session_names, current)?;
+    let session_names = project_session_names(project, projects, &represented_session_names);
+    let current_index = session_names
         .iter()
         .position(|session_name| session_name == current)?;
     let next_index = match direction {
         TerminalTabDirection::Previous => current_index.checked_sub(1)?,
         TerminalTabDirection::Next => current_index.checked_add(1)?,
     };
-    group.session_names().get(next_index).cloned()
+    session_names.get(next_index).cloned()
 }
 
 #[cfg(test)]
 mod tests {
     use mimux_models::{
-        Project, ProjectAppearance, ProjectColor, ProjectId, ProjectMuxSessionName,
-        ProjectMuxSessions, ProjectName,
+        ProfileId, ProfileTerminalTab, Project, ProjectColor, ProjectId, ProjectMuxSessionName,
+        ProjectName,
     };
 
     use super::*;
@@ -150,12 +169,7 @@ mod tests {
 
     fn profile_projects(ids: &[&str]) -> Vec<ProfileProject> {
         ids.iter()
-            .map(|value| {
-                ProfileProject::new(
-                    ProjectId::try_new(*value).unwrap(),
-                    ProjectAppearance::default(),
-                )
-            })
+            .map(|value| ProfileProject::new(ProjectId::try_new(*value).unwrap()))
             .collect()
     }
 
@@ -176,24 +190,17 @@ mod tests {
         )
     }
 
-    fn project_sessions(id: &str, canonical: &str, sessions: &[&str]) -> ProjectMuxSessions {
-        ProjectMuxSessions::try_new(
-            ProjectId::try_new(id).unwrap(),
-            ProjectMuxSessionName::try_new(canonical).unwrap(),
-            names(sessions),
-        )
-        .unwrap()
-    }
-
     #[test]
     fn visible_tabs_group_project_local_sessions_under_the_canonical_tab() {
         let tabs = visible_tabs(
             Some(&profile_projects(&["MUX", "LOM"])),
+            None,
+            None,
             &[
                 tracked_project("MUX", "mux"),
                 tracked_project("LOM", "loom"),
             ],
-            &[project_sessions("MUX", "mux", &["mux", "mux-1", "mux-2"])],
+            &names(&["mux", "mux-1", "mux-2"]),
             &names(&["mux-2", "scratch"]),
         );
 
@@ -214,51 +221,63 @@ mod tests {
             tracked_project("MUX", "mux"),
             tracked_project("LOM", "loom"),
         ];
-        let groups = [project_sessions("MUX", "mux", &["mux", "mux-1", "mux-2"])];
+        let live = names(&["mux", "mux-1", "mux-2", "loom"]);
         let open = names(&["mux", "mux-1", "loom"]);
+        let tabs = visible_tabs(Some(&profile_projects), None, None, &projects, &live, &open);
 
         assert_eq!(
-            step_open_terminal_project(
-                Some(&profile_projects),
-                &projects,
-                &groups,
-                &open,
-                &name("mux-1"),
-                TerminalTabDirection::Next,
-            ),
+            step_open_terminal_project(&tabs, &name("mux-1"), TerminalTabDirection::Next,),
             Some(name("loom"))
         );
         assert_eq!(
-            step_open_terminal_project(
-                Some(&profile_projects),
-                &projects,
-                &groups,
-                &open,
-                &name("loom"),
-                TerminalTabDirection::Next,
-            ),
+            step_open_terminal_project(&tabs, &name("loom"), TerminalTabDirection::Next,),
             Some(name("mux"))
         );
     }
 
     #[test]
     fn vertical_steps_are_bounded_within_one_project() {
-        let groups = [project_sessions("MUX", "mux", &["mux", "mux-1", "mux-2"])];
+        let projects = [tracked_project("MUX", "mux")];
+        let live = names(&["mux", "mux-1", "mux-2"]);
 
         assert_eq!(
-            step_project_session(&groups, &name("mux"), TerminalTabDirection::Next),
+            step_project_session(
+                None,
+                &projects,
+                &live,
+                &name("mux"),
+                TerminalTabDirection::Next,
+            ),
             Some(name("mux-1"))
         );
         assert_eq!(
-            step_project_session(&groups, &name("mux-1"), TerminalTabDirection::Previous),
+            step_project_session(
+                None,
+                &projects,
+                &live,
+                &name("mux-1"),
+                TerminalTabDirection::Previous,
+            ),
             Some(name("mux"))
         );
         assert_eq!(
-            step_project_session(&groups, &name("mux"), TerminalTabDirection::Previous),
+            step_project_session(
+                None,
+                &projects,
+                &live,
+                &name("mux"),
+                TerminalTabDirection::Previous,
+            ),
             None
         );
         assert_eq!(
-            step_project_session(&groups, &name("mux-2"), TerminalTabDirection::Next),
+            step_project_session(
+                None,
+                &projects,
+                &live,
+                &name("mux-2"),
+                TerminalTabDirection::Next,
+            ),
             None
         );
     }
@@ -268,6 +287,8 @@ mod tests {
         assert_eq!(
             visible_tabs(
                 Some(&profile_projects(&["AA", "BB", "CC"])),
+                None,
+                None,
                 &tracked_projects(&["AA", "BB", "CC"]),
                 &[],
                 &names(&["scratch", "cc", "aa"]),
@@ -287,11 +308,36 @@ mod tests {
     #[test]
     fn visible_tabs_without_a_profile_match_open_sessions() {
         assert_eq!(
-            visible_tabs(None, &[], &[], &names(&["scratch", "logs"]))
+            visible_tabs(None, None, None, &[], &[], &names(&["scratch", "logs"]))
                 .into_iter()
                 .map(|tab| tab.name)
                 .collect::<Vec<_>>(),
             names(&["scratch", "logs"])
         );
+    }
+
+    #[test]
+    fn browser_local_project_selection_wins_after_navigation_away() {
+        let project_id = ProjectId::try_new("MUX").unwrap();
+        let profile_tabs = ProfileTerminalTabs::try_new(
+            ProfileId::try_new(1).unwrap(),
+            vec![
+                ProfileTerminalTab::new(project_id.clone(), name("mux")),
+                ProfileTerminalTab::new(project_id.clone(), name("mux-1")),
+            ],
+        )
+        .unwrap();
+        let selections = HashMap::from([(project_id, name("mux-1"))]);
+
+        let tabs = visible_tabs(
+            Some(&profile_projects(&["MUX"])),
+            Some(&profile_tabs),
+            Some(&selections),
+            &[tracked_project("MUX", "mux")],
+            &names(&["mux", "mux-1"]),
+            &names(&["mux", "mux-1"]),
+        );
+
+        assert_eq!(tabs[0].activation_name, name("mux-1"));
     }
 }

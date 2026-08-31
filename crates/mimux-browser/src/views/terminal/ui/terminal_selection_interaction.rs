@@ -15,7 +15,7 @@ use super::super::{
         TerminalGridCell, TerminalSelectionDrag, TerminalSelectionEndpoints,
     },
     terminal_runtime::terminal_clipboard::{
-        ClipboardWriteError, ClipboardWriteRequest, request_clipboard_write,
+        ClipboardError, ClipboardWriteRequest, request_clipboard_write,
     },
     terminal_state::TerminalSessionsContext,
 };
@@ -312,15 +312,13 @@ impl TerminalSelectionInteraction {
             futures_util::pin_mut!(request);
             futures_util::pin_mut!(timeout);
             match select(request, timeout).await {
-                Either::Left((result, _)) => {
-                    interaction.finish_clipboard_write(generation, result);
-                }
+                Either::Left((result, _)) => interaction.finish_clipboard_write(generation, result),
                 Either::Right(((), _)) => interaction.handle_clipboard_write_timeout(generation),
             }
         });
     }
 
-    fn finish_clipboard_write(&self, generation: u64, result: Result<(), ClipboardWriteError>) {
+    fn finish_clipboard_write(&self, generation: u64, result: Result<(), ClipboardError>) {
         if !self.state.write_is_current(generation) {
             return;
         }
@@ -348,13 +346,13 @@ impl TerminalSelectionInteraction {
         ));
     }
 
-    fn report_clipboard_error(&self, error: ClipboardWriteError) {
+    fn report_clipboard_error(&self, error: ClipboardError) {
         match error {
-            ClipboardWriteError::Unsupported => self.state.toasts.warning(td_string!(
+            ClipboardError::Unsupported => self.state.toasts.warning(td_string!(
                 self.state.locale,
                 terminal_clipboard.copy_unavailable
             )),
-            ClipboardWriteError::Rejected => {
+            ClipboardError::Rejected => {
                 self.state.toasts.warning(td_string!(
                     self.state.locale,
                     terminal_clipboard.access_denied

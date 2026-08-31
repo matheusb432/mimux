@@ -52,27 +52,44 @@ fn collect_violations(root: &Path) -> Result<Vec<Violation>> {
     };
 
     for node in &resolve.nodes {
-        let Some(source) = workspace_crates.get(&node.id) else {
-            continue;
-        };
-        for dependency in &node.deps {
-            let Some(target) = workspace_crates.get(&dependency.pkg) else {
-                continue;
-            };
-            for kind in dependency_kinds(dependency) {
-                if let Some(rule) = forbidden_rule(source.role, target.role) {
-                    violations.push(Violation::Dependency {
-                        source: source.directory.clone(),
-                        target: target.directory.clone(),
-                        kind,
-                        rule,
-                    });
-                }
-            }
-        }
+        collect_node_violations(node, &workspace_crates, &mut violations);
     }
     violations.sort();
     Ok(violations)
+}
+
+fn collect_node_violations(
+    node: &cargo_metadata::Node,
+    workspace_crates: &HashMap<PackageId, WorkspaceCrate<'_>>,
+    violations: &mut Vec<Violation>,
+) {
+    let Some(source) = workspace_crates.get(&node.id) else {
+        return;
+    };
+    for dependency in &node.deps {
+        collect_dependency_violations(source, dependency, workspace_crates, violations);
+    }
+}
+
+fn collect_dependency_violations(
+    source: &WorkspaceCrate<'_>,
+    dependency: &cargo_metadata::NodeDep,
+    workspace_crates: &HashMap<PackageId, WorkspaceCrate<'_>>,
+    violations: &mut Vec<Violation>,
+) {
+    let Some(target) = workspace_crates.get(&dependency.pkg) else {
+        return;
+    };
+    for kind in dependency_kinds(dependency) {
+        if let Some(rule) = forbidden_rule(source.role, target.role) {
+            violations.push(Violation::Dependency {
+                source: source.directory.clone(),
+                target: target.directory.clone(),
+                kind,
+                rule,
+            });
+        }
+    }
 }
 
 fn load_metadata(root: &Path) -> Result<Metadata> {
@@ -128,6 +145,7 @@ enum Role {
     Wire,
     Application,
     Infra,
+    NativeService,
     Migrator,
     Server,
     Cli,
@@ -150,6 +168,7 @@ const PACKAGE_ROLES: &[(&str, Role)] = &[
     ("mimux-e2e", Role::TestHarness),
     ("mimux-i18n", Role::Frontend),
     ("mimux-infra", Role::Infra),
+    ("mimux-native-service", Role::NativeService),
     ("mimux-migrator", Role::Migrator),
     ("mimux-models", Role::Models),
     ("mimux-server", Role::Server),
@@ -180,36 +199,42 @@ fn forbidden_rule(source: Role, target: Role) -> Option<&'static str> {
             Role::Frontend | Role::Client | Role::Transport,
             Role::Server | Role::Application | Role::Infra,
         ) => "frontend crates may not depend on backend crates",
-        (Role::Models, _) => "models may not depend on workspace crates",
+        (Role::Models | Role::NativeService, _) => {
+            "models and native-service adapters may not depend on workspace crates"
+        }
         (Role::Wire, _) => "wire may depend only on models",
         (Role::Application, _) => "application may depend only on models or wire",
-        (Role::Infra, _) => "infra may depend only on application or models",
-        (Role::Migrator, _) => "migrator may depend only on infrastructure",
+        (Role::Infra, _) => {
+            "infra may depend only on application, models, migration, or native-service adapters"
+        }
+        (Role::Migrator, _) => "migration library may not depend on workspace crates",
         (Role::Server, _) => "server may depend only on models, wire, application, or infra",
-        (Role::Cli, _) => "installed CLI may not depend on other workspace crates",
+        (Role::Cli, _) => "installed CLI may depend only on native-service adapters",
         (Role::Distribution, _) => "distribution may depend only on installed process-root crates",
         (Role::Transport, _) => "transport may depend only on wire",
         (Role::Frontend, _) => "frontend crates may not depend on the client process root",
         (Role::Client, _) => {
             "client may depend only on models, wire, transport, or frontend libraries"
         }
-        (Role::Automation, _) => "automation may not depend on product crates",
+        (Role::Automation, _) => "automation may depend only on infrastructure and test support",
         (Role::TestHarness | Role::Unclassified, _) => return None,
     })
 }
 
 fn allowed(source: Role, target: Role) -> bool {
     match source {
-        Role::Models | Role::Cli | Role::Unclassified => false,
+        Role::Models | Role::NativeService | Role::Migrator | Role::Unclassified => false,
         Role::Wire => target == Role::Models,
         Role::Application => matches!(target, Role::Models | Role::Wire),
-        Role::Infra => matches!(target, Role::Models | Role::Application),
-        Role::Migrator => target == Role::Infra,
+        Role::Infra => matches!(
+            target,
+            Role::Models | Role::Application | Role::NativeService | Role::Migrator
+        ),
         Role::Server => matches!(
             target,
             Role::Models | Role::Wire | Role::Application | Role::Infra
         ),
-        Role::Distribution => matches!(target, Role::Cli | Role::Server | Role::Migrator),
+        Role::Distribution => matches!(target, Role::Cli | Role::Server),
         Role::Transport => target == Role::Wire,
         Role::Frontend => matches!(
             target,
@@ -219,7 +244,8 @@ fn allowed(source: Role, target: Role) -> bool {
             target,
             Role::Models | Role::Wire | Role::Transport | Role::Frontend
         ),
-        Role::Automation => matches!(target, Role::Automation | Role::TestHarness),
+        Role::Cli => target == Role::NativeService,
+        Role::Automation => matches!(target, Role::Automation | Role::Infra | Role::TestHarness),
         Role::TestHarness => true,
     }
 }
@@ -308,13 +334,21 @@ mod tests {
     }
 
     #[test]
-    fn migrator_package_is_a_migration_process_root() {
+    fn migrator_package_is_a_migration_library() {
         assert!(matches!(classify("mimux-migrator"), Some(Role::Migrator)));
     }
 
     #[test]
     fn installed_cli_is_an_independent_process_root() {
         assert!(matches!(classify("mimux-cli"), Some(Role::Cli)));
+    }
+
+    #[test]
+    fn native_service_is_a_shared_adapter() {
+        assert!(matches!(
+            classify("mimux-native-service"),
+            Some(Role::NativeService)
+        ));
     }
 
     #[test]

@@ -3,17 +3,20 @@ use std::{collections::HashMap, rc::Rc};
 use leptos::prelude::*;
 use leptos_i18n::td_string;
 use mimux_i18n::{Locale, terminal_rejection_message};
-use mimux_models::SessionName;
+use mimux_models::{
+    PROFILE_TERMINAL_TABS_MAX, ProfileId, ProfileTerminalTabs, RecentFiles, SessionName,
+};
 use mimux_transport::{
     client::ConnState,
     limits::{RECONNECT_ATTEMPTS_MAX, ReconnectAttempt},
 };
 use mimux_wire::terminal::TerminalRejection;
+use thiserror::Error;
 
 use super::terminal_model::{
     terminal_input::TerminalModifier, terminal_selection::TerminalGridCell,
 };
-pub(in crate::views::terminal) const MAX_OPEN_TERMINALS: usize = 8;
+pub(in crate::views::terminal) const MAX_OPEN_TERMINALS: usize = PROFILE_TERMINAL_TABS_MAX;
 
 #[derive(Clone, Copy)]
 pub(in crate::views::terminal) struct MissingSessionDialogState {
@@ -144,9 +147,11 @@ pub(in crate::views::terminal) fn terminal_failure_message(
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(in crate::views::terminal) struct TerminalSession {
     pub name: SessionName,
+    pub profile_id: Option<ProfileId>,
     pub generation: SessionGeneration,
     pub connection: ConnState,
     pub failure: Option<TerminalFailure>,
+    pub recent_files: RecentFiles,
 }
 
 impl TerminalSession {
@@ -172,8 +177,9 @@ impl TerminalSession {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
 pub(crate) enum OpenTerminalError {
+    #[error("the terminal limit of {maximum} is reached")]
     LimitReached { maximum: usize },
 }
 
@@ -190,9 +196,19 @@ pub(in crate::views::terminal) struct TerminalSessions {
 }
 
 impl TerminalSessions {
+    #[cfg(test)]
     pub fn open(&mut self, name: SessionName) -> Result<(), OpenTerminalError> {
+        self.open_with_profile(name, None)
+    }
+
+    pub fn open_with_profile(
+        &mut self,
+        name: SessionName,
+        profile_id: Option<ProfileId>,
+    ) -> Result<(), OpenTerminalError> {
         self.can_open(&name)?;
-        if self.find(&name).is_some() {
+        if let Some(session) = self.find_mut(&name) {
+            session.profile_id = profile_id.or(session.profile_id);
             return Ok(());
         }
 
@@ -200,9 +216,11 @@ impl TerminalSessions {
         let generation = SessionGeneration(self.next_generation);
         self.sessions.push(TerminalSession {
             name,
+            profile_id,
             generation,
             connection: ConnState::Connecting,
             failure: None,
+            recent_files: RecentFiles::default(),
         });
         Ok(())
     }
@@ -232,6 +250,77 @@ impl TerminalSessions {
     #[must_use]
     pub fn find(&self, name: &SessionName) -> Option<&TerminalSession> {
         self.sessions.iter().find(|session| &session.name == name)
+    }
+
+    fn find_mut(&mut self, name: &SessionName) -> Option<&mut TerminalSession> {
+        self.sessions
+            .iter_mut()
+            .find(|session| &session.name == name)
+    }
+
+    pub fn reconcile_profile_tabs(
+        &mut self,
+        previous_profile_id: Option<ProfileId>,
+        tabs: &ProfileTerminalTabs,
+    ) {
+        let profile_id = tabs.profile_id();
+        let target_names = tabs.session_names().cloned().collect::<Vec<_>>();
+        self.retain_workspace_sessions(previous_profile_id, profile_id, &target_names);
+        self.assign_workspace_profile(profile_id, &target_names);
+        self.make_room_for_workspace(&target_names);
+
+        for name in target_names {
+            let result = self.open_with_profile(name, Some(profile_id));
+            debug_assert!(
+                result.is_ok(),
+                "validated profile tabs must fit terminal capacity"
+            );
+        }
+    }
+
+    pub fn reconcile_without_profile(&mut self, previous_profile_id: Option<ProfileId>) {
+        if previous_profile_id.is_some() {
+            self.sessions.clear();
+        }
+    }
+
+    fn retain_workspace_sessions(
+        &mut self,
+        previous_profile_id: Option<ProfileId>,
+        profile_id: ProfileId,
+        target_names: &[SessionName],
+    ) {
+        let switching_profiles = previous_profile_id.is_some_and(|previous| previous != profile_id);
+        if switching_profiles {
+            self.sessions
+                .retain(|session| target_names.contains(&session.name));
+            return;
+        }
+        if previous_profile_id == Some(profile_id) {
+            retain_same_profile_sessions(&mut self.sessions, profile_id, target_names);
+        }
+    }
+
+    fn assign_workspace_profile(&mut self, profile_id: ProfileId, target_names: &[SessionName]) {
+        self.sessions
+            .iter_mut()
+            .filter(|session| target_names.contains(&session.name))
+            .for_each(|session| session.profile_id = Some(profile_id));
+    }
+
+    fn make_room_for_workspace(&mut self, target_names: &[SessionName]) {
+        let missing_count = target_names
+            .iter()
+            .filter(|name| self.find(name).is_none())
+            .count();
+        let overflow = self
+            .sessions
+            .len()
+            .saturating_add(missing_count)
+            .saturating_sub(MAX_OPEN_TERMINALS);
+        for _ in 0..overflow {
+            remove_last_unrepresented_session(&mut self.sessions, target_names);
+        }
     }
 
     pub fn close_sessions(&mut self, names: &[SessionName]) -> Option<SessionName> {
@@ -281,6 +370,19 @@ impl TerminalSessions {
         true
     }
 
+    pub fn set_recent_files(
+        &mut self,
+        name: &SessionName,
+        generation: SessionGeneration,
+        recent_files: RecentFiles,
+    ) -> bool {
+        let Some(session) = self.find_matching_mut(name, generation) else {
+            return false;
+        };
+        session.recent_files = recent_files;
+        true
+    }
+
     fn find_matching_mut(
         &mut self,
         name: &SessionName,
@@ -289,6 +391,28 @@ impl TerminalSessions {
         self.sessions
             .iter_mut()
             .find(|session| &session.name == name && session.generation == generation)
+    }
+}
+
+fn retain_same_profile_sessions(
+    sessions: &mut Vec<TerminalSession>,
+    profile_id: ProfileId,
+    target_names: &[SessionName],
+) {
+    sessions.retain(|session| {
+        session.profile_id != Some(profile_id) || target_names.contains(&session.name)
+    });
+}
+
+fn remove_last_unrepresented_session(
+    sessions: &mut Vec<TerminalSession>,
+    target_names: &[SessionName],
+) {
+    let removable = sessions
+        .iter()
+        .rposition(|session| !target_names.contains(&session.name));
+    if let Some(removable) = removable {
+        sessions.remove(removable);
     }
 }
 
@@ -305,6 +429,25 @@ pub(crate) struct TerminalSessionsContext {
         RwSignal<HashMap<SessionGeneration, MountedTerminalCapabilities>, LocalStorage>,
 }
 
+fn use_generation_capabilities(
+    mounted: &HashMap<SessionGeneration, MountedTerminalCapabilities>,
+    generation: SessionGeneration,
+    use_capabilities: impl FnOnce(&MountedTerminalCapabilities),
+) {
+    if let Some(capabilities) = mounted.get(&generation) {
+        use_capabilities(capabilities);
+    }
+}
+
+fn retry_generation(
+    mounted: &HashMap<SessionGeneration, MountedTerminalCapabilities>,
+    generation: SessionGeneration,
+) {
+    if let Some(capabilities) = mounted.get(&generation) {
+        (capabilities.retry)();
+    }
+}
+
 impl TerminalSessionsContext {
     pub(crate) fn show_missing_session_dialog(self, session_name: SessionName) {
         self.missing_session_dialog.show(session_name);
@@ -318,12 +461,15 @@ impl TerminalSessionsContext {
             .try_with_untracked(|sessions| sessions.can_open(name))
     }
 
-    pub(crate) fn try_activate_terminal(
+    pub(crate) fn try_activate_profile_terminal(
         self,
         name: SessionName,
+        profile_id: Option<ProfileId>,
     ) -> Option<Result<(), OpenTerminalError>> {
         let active_terminal = name.clone();
-        let result = self.sessions.try_update(|sessions| sessions.open(name));
+        let result = self
+            .sessions
+            .try_update(|sessions| sessions.open_with_profile(name, profile_id));
         if matches!(result, Some(Ok(()))) {
             self.active_terminal.set(Some(active_terminal));
         }
@@ -422,14 +568,13 @@ impl TerminalSessionsContext {
         })
     }
 
-    pub(in crate::views::terminal) fn active_terminal_can_retry(self) -> bool {
+    pub(in crate::views::terminal) fn active_recent_files(self) -> RecentFiles {
         let active_terminal = self.active_terminal.get();
         self.sessions.with(|sessions| {
             active_terminal
                 .as_ref()
                 .and_then(|name| sessions.find(name))
-                .and_then(TerminalSession::failure)
-                .is_some()
+                .map_or_else(RecentFiles::default, |session| session.recent_files.clone())
         })
     }
 
@@ -457,10 +602,7 @@ impl TerminalSessionsContext {
             return;
         };
         self.mounted_capabilities.with_untracked(|mounted| {
-            let Some(capabilities) = mounted.get(&active_generation) else {
-                return;
-            };
-            use_capabilities(capabilities);
+            use_generation_capabilities(mounted, active_generation, use_capabilities);
         });
     }
 
@@ -491,6 +633,10 @@ impl TerminalSessionsContext {
         self.with_active_capabilities_untracked(|capabilities| (capabilities.focus)());
     }
 
+    pub(in crate::views::terminal) fn blur_active_terminal(self) {
+        self.release_keyboard_focus();
+    }
+
     pub(in crate::views::terminal) fn retry_terminal(self, name: &SessionName) {
         let generation = self
             .sessions
@@ -499,9 +645,7 @@ impl TerminalSessionsContext {
             return;
         };
         self.mounted_capabilities.with_untracked(|mounted| {
-            if let Some(capabilities) = mounted.get(&generation) {
-                (capabilities.retry)();
-            }
+            retry_generation(mounted, generation);
         });
     }
 
@@ -541,11 +685,36 @@ mod tests {
 
     use super::*;
     fn name(value: &str) -> SessionName {
-        SessionName::try_new(value.to_owned()).expect("valid session name")
+        SessionName::try_new(value.to_owned()).unwrap()
     }
 
     fn target(value: &str) -> SessionName {
         name(value)
+    }
+
+    fn names(values: &[&str]) -> Vec<SessionName> {
+        values.iter().map(|value| name(value)).collect()
+    }
+
+    fn project_tabs(
+        project_id: &str,
+        session_names: &[&str],
+    ) -> Vec<mimux_models::ProfileTerminalTab> {
+        let project_id = mimux_models::ProjectId::try_new(project_id).unwrap();
+        session_names
+            .iter()
+            .map(|session_name| {
+                mimux_models::ProfileTerminalTab::new(project_id.clone(), name(session_name))
+            })
+            .collect()
+    }
+
+    fn profile_tabs(profile_id: i64, projects: &[(&str, &[&str])]) -> ProfileTerminalTabs {
+        let tabs = projects
+            .iter()
+            .flat_map(|(project_id, session_names)| project_tabs(project_id, session_names))
+            .collect();
+        ProfileTerminalTabs::try_new(ProfileId::try_new(profile_id).unwrap(), tabs).unwrap()
     }
 
     type CapabilityEvents = Rc<RefCell<Vec<&'static str>>>;
@@ -662,20 +831,18 @@ mod tests {
     fn opening_sessions_preserves_unique_order() {
         let mut sessions = TerminalSessions::default();
 
-        sessions.open(target("a")).expect("open a");
-        sessions.open(target("b")).expect("open b");
-        sessions.open(target("a")).expect("select a");
+        sessions.open(target("a")).unwrap();
+        sessions.open(target("b")).unwrap();
+        sessions.open(target("a")).unwrap();
 
         assert_eq!(sessions.names(), vec![name("a"), name("b")]);
     }
 
     #[test]
-    fn ninth_runtime_is_rejected() {
+    fn seventeenth_runtime_is_rejected() {
         let mut sessions = TerminalSessions::default();
         for index in 0..MAX_OPEN_TERMINALS {
-            sessions
-                .open(target(&format!("tab-{index}")))
-                .expect("open within capacity");
+            sessions.open(target(&format!("tab-{index}"))).unwrap();
         }
 
         assert_eq!(
@@ -691,7 +858,7 @@ mod tests {
     fn close_prefers_the_right_neighbor_then_the_left() {
         let mut sessions = TerminalSessions::default();
         for value in ["a", "b", "c"] {
-            sessions.open(target(value)).expect("open session");
+            sessions.open(target(value)).unwrap();
         }
 
         assert_eq!(sessions.close_sessions(&[name("b")]), Some(name("c")));
@@ -703,7 +870,7 @@ mod tests {
     fn close_sessions_removes_a_group_and_keeps_other_app_sessions_open() {
         let mut sessions = TerminalSessions::default();
         for value in ["mux", "loom", "mux-1", "mux-2"] {
-            sessions.open(target(value)).expect("open session");
+            sessions.open(target(value)).unwrap();
         }
 
         assert_eq!(
@@ -714,16 +881,57 @@ mod tests {
     }
 
     #[test]
+    fn profile_tab_reconciliation_restores_tabs_and_keeps_runtime_only_tabs_for_same_profile() {
+        let profile_id = ProfileId::try_new(1).unwrap();
+        let mut sessions = TerminalSessions::default();
+        sessions.open(name("scratch")).unwrap();
+        let initial = profile_tabs(1, &[("MUX", &["mux", "mux-1"])]);
+
+        sessions.reconcile_profile_tabs(None, &initial);
+
+        assert_eq!(sessions.names(), names(&["scratch", "mux", "mux-1"]));
+        assert_eq!(sessions.find(&name("scratch")).unwrap().profile_id, None);
+        assert_eq!(
+            sessions.find(&name("mux-1")).unwrap().profile_id,
+            Some(profile_id)
+        );
+
+        let closed = profile_tabs(1, &[("MUX", &["mux"])]);
+        sessions.reconcile_profile_tabs(Some(profile_id), &closed);
+        assert_eq!(sessions.names(), names(&["scratch", "mux"]));
+    }
+
+    #[test]
+    fn profile_switch_preserves_exact_overlap_and_closes_everything_else() {
+        let first_profile_id = ProfileId::try_new(1).unwrap();
+        let second_profile_id = ProfileId::try_new(2).unwrap();
+        let mut sessions = TerminalSessions::default();
+        sessions
+            .open_with_profile(name("shared"), Some(first_profile_id))
+            .unwrap();
+        sessions
+            .open_with_profile(name("old"), Some(first_profile_id))
+            .unwrap();
+        sessions.open(name("scratch")).unwrap();
+        let next = profile_tabs(2, &[("NEW", &["shared", "new"])]);
+
+        sessions.reconcile_profile_tabs(Some(first_profile_id), &next);
+
+        assert_eq!(sessions.names(), names(&["shared", "new"]));
+        assert_eq!(
+            sessions.find(&name("shared")).unwrap().profile_id,
+            Some(second_profile_id)
+        );
+    }
+
+    #[test]
     fn stale_runtime_updates_cannot_mutate_a_reopened_session() {
         let mut sessions = TerminalSessions::default();
-        sessions.open(target("a")).expect("first open");
-        let first = sessions.find(&name("a")).expect("first session").generation;
+        sessions.open(target("a")).unwrap();
+        let first = sessions.find(&name("a")).unwrap().generation;
         sessions.close_sessions(&[name("a")]);
-        sessions.open(target("a")).expect("second open");
-        let second = sessions
-            .find(&name("a"))
-            .expect("second session")
-            .generation;
+        sessions.open(target("a")).unwrap();
+        let second = sessions.find(&name("a")).unwrap().generation;
 
         assert_ne!(first, second);
         assert!(!sessions.set_connection(&name("a"), first, ConnState::Failed,));
@@ -737,11 +945,8 @@ mod tests {
     #[test]
     fn failure_is_owned_by_the_matching_runtime() {
         let mut sessions = TerminalSessions::default();
-        sessions.open(target("work")).expect("open session");
-        let generation = sessions
-            .find(&name("work"))
-            .expect("open terminal")
-            .generation;
+        sessions.open(target("work")).unwrap();
+        let generation = sessions.find(&name("work")).unwrap().generation;
 
         assert!(!sessions.set_failure(
             &name("work"),
@@ -750,7 +955,7 @@ mod tests {
         ));
         assert!(sessions.set_failure(&name("work"), generation, TerminalFailure::RetryExhausted,));
 
-        let session = sessions.find(&name("work")).expect("session remains");
+        let session = sessions.find(&name("work")).unwrap();
         assert_eq!(session.connection, ConnState::Failed);
         assert_eq!(session.failure, Some(TerminalFailure::RetryExhausted));
     }
@@ -758,11 +963,11 @@ mod tests {
     #[test]
     fn status_presentation_reports_connection_progress() {
         let mut sessions = TerminalSessions::default();
-        sessions.open(target("a")).expect("open session");
-        let generation = sessions.find(&name("a")).expect("open terminal").generation;
+        sessions.open(target("a")).unwrap();
+        let generation = sessions.find(&name("a")).unwrap().generation;
 
         assert_eq!(
-            sessions.find(&name("a")).expect("session").status(),
+            sessions.find(&name("a")).unwrap().status(),
             TerminalStatus::Connecting
         );
 
@@ -774,7 +979,7 @@ mod tests {
             },
         );
         assert_eq!(
-            sessions.find(&name("a")).expect("session").status(),
+            sessions.find(&name("a")).unwrap().status(),
             TerminalStatus::Reconnecting {
                 attempt: ReconnectAttempt::Third,
             }
@@ -784,15 +989,15 @@ mod tests {
     #[test]
     fn rejected_failure_is_retained_for_presentation() {
         let mut sessions = TerminalSessions::default();
-        sessions.open(target("a")).expect("open session");
-        let generation = sessions.find(&name("a")).expect("open terminal").generation;
+        sessions.open(target("a")).unwrap();
+        let generation = sessions.find(&name("a")).unwrap().generation;
 
         sessions.set_failure(
             &name("a"),
             generation,
             TerminalFailure::Rejected(TerminalRejection::SessionInspectionFailed),
         );
-        let session = sessions.find(&name("a")).expect("session");
+        let session = sessions.find(&name("a")).unwrap();
         assert_eq!(
             session.failure(),
             Some(&TerminalFailure::Rejected(
@@ -830,7 +1035,7 @@ mod tests {
                     maximum: MAX_OPEN_TERMINALS,
                 },
             ),
-            "Close a terminal before opening another (maximum 8)",
+            "Close a terminal before opening another (maximum 16)",
         );
     }
 }

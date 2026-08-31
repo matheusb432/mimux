@@ -1,7 +1,7 @@
 use leptos::prelude::*;
 use leptos_i18n::t_string;
 use mimux_i18n::use_i18n;
-use mimux_models::{Profiles, ProjectId};
+use mimux_models::{Profile, ProjectId};
 use mimux_ui_contracts::test_ids;
 
 use crate::{
@@ -9,15 +9,18 @@ use crate::{
     entities::{
         profiles::{
             add_project_dialog::AddProjectDialogContent,
-            api::query::{GetProfilesRequestError, use_get_profiles},
+            api::query::{ActiveProfileResource, use_get_active_profile},
         },
         projects::api::query::use_list_projects,
     },
-    shared::ui::{
-        dialog::{DialogRoot, use_dialog_control},
-        header_icon_button::HeaderIconButton,
-        lucide_icon::LucideIcon,
-        tab_rail::TabRailAction,
+    shared::{
+        grpc::RequestError,
+        ui::{
+            dialog::{DialogRoot, use_dialog_control},
+            header_icon_button::HeaderIconButton,
+            lucide_icon::LucideIcon,
+            tab_rail::TabRailAction,
+        },
     },
 };
 
@@ -27,42 +30,41 @@ pub(in crate::views::terminal) enum AddProjectActionPresentation {
     TabRail,
 }
 
+fn active_profile_project_ids(
+    profile: Option<Result<Option<Profile>, RequestError>>,
+) -> Vec<ProjectId> {
+    let Some(Ok(Some(profile))) = profile else {
+        return Vec::new();
+    };
+    profile
+        .projects()
+        .iter()
+        .map(|project| project.id().clone())
+        .collect()
+}
+
 #[component]
 pub(in crate::views::terminal) fn AddProjectAction(
     presentation: AddProjectActionPresentation,
 ) -> impl IntoView {
-    let profiles_resource = use_get_profiles();
+    let active_profile_resource = use_get_active_profile();
     let projects_resource = use_list_projects();
-    let profile_project_ids = Signal::derive(move || {
-        profiles_resource
-            .get()
-            .and_then(Result::ok)
-            .and_then(|profiles| {
-                profiles.active_profile().map(|profile| {
-                    profile
-                        .projects()
-                        .iter()
-                        .map(|project| project.id().clone())
-                        .collect::<Vec<ProjectId>>()
-                })
-            })
-            .unwrap_or_default()
-    });
+    let profile_project_ids =
+        Signal::derive(move || active_profile_project_ids(active_profile_resource.get()));
 
     view! {
         <DialogRoot>
-            <AddProjectTrigger profiles_resource presentation />
+            <AddProjectTrigger active_profile_resource presentation />
             {move || {
-                profiles_resource
+                active_profile_resource
                     .get()
                     .and_then(Result::ok)
-                    .and_then(|profiles| {
-                        profiles.active_profile().map(|profile| profile.name().clone())
-                    })
-                    .map(|profile_name| {
+                    .flatten()
+                    .map(|profile| {
                         view! {
                             <AddProjectDialogContent
-                                profile_name
+                                profile_id=profile.id()
+                                profile_name=profile.name().clone()
                                 profile_project_ids
                                 projects_resource
                             />
@@ -75,22 +77,23 @@ pub(in crate::views::terminal) fn AddProjectAction(
 
 #[component]
 fn AddProjectTrigger(
-    profiles_resource: LocalResource<Result<Profiles, GetProfilesRequestError>>,
+    active_profile_resource: ActiveProfileResource,
     presentation: AddProjectActionPresentation,
 ) -> impl IntoView {
     let i18n = use_i18n();
     let app_navigation = use_app_navigation();
     let dialog = use_dialog_control();
     let test_id = test_ids::DIALOG_TRIGGER.value().to_owned();
-    let disabled =
-        Signal::derive(move || !profiles_resource.with(|result| matches!(result, Some(Ok(_)))));
+    let disabled = Signal::derive(move || {
+        !active_profile_resource.with(|result| matches!(result, Some(Ok(_))))
+    });
     let trigger_test_id = test_id.clone();
     let on_click = Callback::new(move |()| {
-        let active_profile_exists = profiles_resource.with_untracked(|result| {
+        let active_profile_exists = active_profile_resource.with_untracked(|result| {
             result
                 .as_ref()
                 .and_then(|result| result.as_ref().ok())
-                .and_then(Profiles::active_profile)
+                .and_then(Option::as_ref)
                 .is_some()
         });
         if active_profile_exists {

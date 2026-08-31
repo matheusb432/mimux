@@ -27,10 +27,10 @@ pub enum Command {
     },
     /// Create and migrate the disposable database used by online SQL compilation.
     DatabaseSetup,
+    /// Apply migrations to the platform application database.
+    Migrate,
     /// Run browser smoke tests on chromium and webkit.
     TestBrowser(TestBrowserArgs),
-    /// Run non-E2E workspace tests by default, browser tests, or both.
-    Test(TestArgs),
     /// Run named Rust Criterion terminal benchmarks.
     Bench(BenchArguments),
     /// Measure the vendored xterm renderer in a Playwright browser.
@@ -52,49 +52,6 @@ pub struct BuildArgs {
     /// Build both halves with release optimizations.
     #[arg(long)]
     pub release: bool,
-}
-
-#[derive(clap::Args)]
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "one field per command-line switch; clap owns the shape"
-)]
-#[command(args_conflicts_with_subcommands = true)]
-pub struct TestArgs {
-    #[command(subcommand)]
-    pub command: Option<TestCommand>,
-    /// Run browser smoke tests only.
-    #[arg(long, conflicts_with = "all")]
-    pub e2e: bool,
-    /// Run host and browser tests.
-    #[arg(long, conflicts_with = "e2e")]
-    pub all: bool,
-    /// Keep screenshots for passing browser specs.
-    #[arg(long)]
-    pub evidences: bool,
-    /// Stream test output while retaining logs.
-    #[arg(long)]
-    pub verbose: bool,
-    /// Emit one JSON test report to stdout.
-    #[arg(long)]
-    pub json: bool,
-    /// Extra cargo test arguments; package selectors replace the default workspace scope.
-    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-    pub cargo_arguments: Vec<String>,
-}
-
-#[derive(Subcommand)]
-pub enum TestCommand {
-    /// Collect workspace test coverage by default with cargo-llvm-cov.
-    Coverage(TestCoverageArguments),
-}
-
-#[derive(clap::Args)]
-#[command(disable_help_flag = true)]
-pub struct TestCoverageArguments {
-    /// Extra cargo-llvm-cov arguments; output defaults to --quiet when unspecified.
-    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-    pub arguments_extra: Vec<String>,
 }
 
 #[derive(clap::Args)]

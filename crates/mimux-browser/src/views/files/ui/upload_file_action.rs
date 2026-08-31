@@ -3,13 +3,16 @@ use leptos_fetch::QueryClient;
 use leptos_i18n::{t_string, td_string};
 use mimux_client::MimuxClient;
 use mimux_i18n::{Locale, upload_file_error_message, use_i18n};
+use mimux_models::UploadFileNameError;
 use mimux_ui_contracts::test_ids;
 use mimux_wire::v1::ErrorReason;
+use thiserror::Error;
 
 use crate::{
     shared::{
-        file::read_file_bytes,
-        grpc::{ClientApiError, EndpointApiError, log_request_error},
+        error::log_error,
+        file::{BrowserFileError, read_file_bytes},
+        grpc::{RequestError, report_request_error},
         toast::toast_context::ToastContext,
         ui::{
             button::{Button, ButtonVariant},
@@ -107,7 +110,7 @@ fn UploadFileActionContent(
                     {
                         Ok(_) => picker.open(),
                         Err(error) => {
-                            log_request_error("retrying file-upload constraints failed", &error);
+                            log_error("retrying file-upload constraints failed", error);
                             toasts.error(
                                 td_string!(locale, files.upload_constraints_failed).to_owned(),
                             );
@@ -187,10 +190,7 @@ fn UploadFileActionContent(
                 )
                 .await
                 .map_err(UploadAttemptError::Request),
-                Err(error) => {
-                    log_browser_file_read_error(&error);
-                    Err(UploadAttemptError::Read)
-                }
+                Err(error) => Err(UploadAttemptError::Read(error)),
             };
 
             match result {
@@ -214,10 +214,7 @@ fn UploadFileActionContent(
                             )
                             .await
                     {
-                        log_request_error(
-                            "refreshing file-upload constraints failed",
-                            &refresh_error,
-                        );
+                        log_error("refreshing file-upload constraints failed", refresh_error);
                     }
                     let message = error.message(locale);
                     flow.update(|flow| {
@@ -364,43 +361,49 @@ fn UploadFileActionContent(
     }
 }
 
+#[derive(Debug, Error)]
 enum UploadAttemptError {
-    Read,
-    Request(upload_file::UploadFileRequestError),
+    #[error("the selected browser file could not be read")]
+    Read(#[source] BrowserFileError),
+    #[error(transparent)]
+    Request(#[from] RequestError),
 }
 
 impl UploadAttemptError {
     fn requires_constraint_refresh(&self) -> bool {
         matches!(
             self,
-            Self::Request(EndpointApiError::Api { error })
+            Self::Request(RequestError::Api { detail })
                 if matches!(
-                    ErrorReason::try_from(error.reason),
+                    ErrorReason::try_from(detail.reason),
                     Ok(ErrorReason::ExtensionNotAllowed | ErrorReason::FileTooLarge)
                 )
         )
     }
 
-    fn message(&self, locale: Locale) -> String {
+    fn message(self, locale: Locale) -> String {
         match self {
-            Self::Read => td_string!(locale, files.upload_read_failed).to_owned(),
-            Self::Request(error) => {
-                log_request_error("uploading a browser file failed", error);
-                match error {
-                    EndpointApiError::Api { error } => upload_file_error_message(locale, error),
-                    EndpointApiError::Client(error) => client_error_message(locale, error),
-                }
+            Self::Read(error) => {
+                log_error("reading the selected browser file failed", error);
+                td_string!(locale, files.upload_read_failed).to_owned()
             }
+            Self::Request(error) => report_request_error(
+                "uploading a browser file failed",
+                locale,
+                &error,
+                upload_file_error_message,
+            ),
         }
     }
 }
 
 fn upload_selection_error_message(locale: Locale, error: &UploadSelectionError) -> String {
     match error {
-        UploadSelectionError::InvalidFileName { .. } => {
+        UploadSelectionError::FileName(UploadFileNameError::Invalid { .. }) => {
             td_string!(locale, files.upload_invalid_file_name).to_owned()
         }
-        UploadSelectionError::ExtensionNotAllowed { .. } => {
+        UploadSelectionError::FileName(UploadFileNameError::ExtensionNotAllowed { .. })
+        | UploadSelectionError::ExtensionNotAllowed { .. } => {
             td_string!(locale, files.upload_extension_not_allowed).to_owned()
         }
         UploadSelectionError::TooLarge { size_bytes_max, .. } => {
@@ -423,23 +426,6 @@ fn exact_browser_file_size(size: f64) -> Option<u64> {
         reason = "Blob.size is checked above as an exact nonnegative JavaScript integer"
     )]
     Some(size as u64)
-}
-
-fn client_error_message(locale: Locale, error: &ClientApiError) -> String {
-    match error {
-        ClientApiError::Timeout => td_string!(locale, errors.client.timeout).to_owned(),
-        ClientApiError::Transport => td_string!(locale, errors.client.transport).to_owned(),
-        ClientApiError::InvalidResponse => {
-            td_string!(locale, errors.client.invalid_response).to_owned()
-        }
-    }
-}
-
-fn log_browser_file_read_error(error: &wasm_bindgen::JsValue) {
-    #[cfg(target_arch = "wasm32")]
-    web_sys::console::error_2(&"reading the selected browser file failed".into(), error);
-    #[cfg(not(target_arch = "wasm32"))]
-    eprintln!("reading the selected browser file failed: {error:?}");
 }
 
 #[cfg(test)]

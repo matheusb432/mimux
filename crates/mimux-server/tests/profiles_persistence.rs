@@ -1,26 +1,18 @@
 #![cfg(test)]
 
-use std::{
-    sync::{
-        Arc, Condvar, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::Duration,
-};
+use std::time::Duration;
 
 use mimux_application::{
-    ports::AppDbStore,
     profiles::{
-        add_profile_projects, create_profile, delete_profile, delete_profile_project, get_profiles,
-        move_profile_project, set_active_profile, set_profile_file_filter,
+        add_profile_projects, create_profile, delete_profile, delete_profile_project,
+        get_active_profile, list_profiles, move_profile_project, set_active_profile,
+        set_profile_file_filter, update_profile,
     },
-    projects::{create_project, set_project_appearance, update_project},
+    projects::create_project,
 };
-use mimux_infra::SqliteStore;
 use mimux_models::{
-    ProfileFileFilter, ProfileName, ProjectColor, ProjectIcon, ProjectId, ProjectMoveDirection,
+    Profile, ProfileFileFilter, ProfileId, ProfileName, ProjectId, ProjectMoveDirection,
 };
-use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 
 fn profile_name(value: &str) -> ProfileName {
     ProfileName::try_new(value).unwrap()
@@ -30,23 +22,15 @@ fn project_id(value: &str) -> ProjectId {
     ProjectId::try_new(value).unwrap()
 }
 
-fn project_icon(value: &str) -> ProjectIcon {
-    ProjectIcon::try_new(value).unwrap()
-}
-
-fn project_color(value: &str) -> ProjectColor {
-    ProjectColor::try_new(value).unwrap()
-}
-
 fn move_project(
-    profile_name: &str,
+    profile_id: ProfileId,
     project_id: &str,
     position: u32,
     direction: ProjectMoveDirection,
     adjacent_project_id: &str,
 ) -> move_profile_project::MoveProfileProject {
     move_profile_project::MoveProfileProject {
-        profile_name: self::profile_name(profile_name),
+        profile_id,
         project_id: self::project_id(project_id),
         position,
         direction,
@@ -54,65 +38,25 @@ fn move_project(
     }
 }
 
-fn project(id: &str, color: &str) -> mimux_models::Project {
-    let id = mimux_models::ProjectId::try_new(id).unwrap();
-    mimux_models::Project::new(
-        id.clone(),
-        mimux_models::ProjectName::try_new(id.as_ref().to_ascii_lowercase()).unwrap(),
-        mimux_models::ProjectMuxSessionName::try_new(id.as_ref().to_ascii_lowercase()).unwrap(),
-        mimux_models::ProjectPath::try_new(format!("/tmp/{}", id.as_ref().to_ascii_lowercase()))
-            .unwrap(),
-        Some(mimux_models::ProjectColor::try_new(color).unwrap()),
-        mimux_models::ProjectStatus::Enabled,
+fn projects_update(
+    observed: &[&str],
+    replacement: &[&str],
+) -> update_profile::ProfileProjectsUpdate {
+    update_profile::ProfileProjectsUpdate::try_new(
+        observed.iter().map(|value| project_id(value)).collect(),
+        replacement.iter().map(|value| project_id(value)).collect(),
     )
-}
-
-fn appearance_color(profile: &mimux_models::Profile, id: &str) -> mimux_models::ProjectColor {
-    profile
-        .project_appearance(&mimux_models::ProjectId::try_new(id).unwrap())
-        .unwrap()
-        .color()
+    .unwrap()
 }
 
 struct TestDatabase {
-    store: SqliteStore,
+    pool: sqlx::SqlitePool,
     directory: tempfile::TempDir,
 }
 
-struct ReadGate {
-    entered: tokio::sync::Notify,
-    entered_once: AtomicBool,
-    released: Mutex<bool>,
-    released_changed: Condvar,
-}
-
-impl ReadGate {
-    fn new() -> Self {
-        Self {
-            entered: tokio::sync::Notify::new(),
-            entered_once: AtomicBool::new(false),
-            released: Mutex::new(false),
-            released_changed: Condvar::new(),
-        }
-    }
-
-    fn wait_once(&self) -> bool {
-        if self.entered_once.swap(true, Ordering::SeqCst) {
-            return true;
-        }
-
-        self.entered.notify_one();
-        let released = self.released.lock().unwrap();
-        let (released, timeout) = self
-            .released_changed
-            .wait_timeout_while(released, Duration::from_secs(5), |released| !*released)
-            .unwrap();
-        !timeout.timed_out() || *released
-    }
-
-    fn release(&self) {
-        *self.released.lock().unwrap() = true;
-        self.released_changed.notify_one();
+impl TestDatabase {
+    async fn connection(&self) -> sqlx::pool::PoolConnection<sqlx::Sqlite> {
+        self.pool.acquire().await.unwrap()
     }
 }
 
@@ -130,24 +74,34 @@ async fn database() -> TestDatabase {
         .await
         .unwrap();
     mimux_infra::db::check_database_ready(&pool).await.unwrap();
-    TestDatabase {
-        store: SqliteStore::new(pool),
-        directory,
-    }
+    TestDatabase { pool, directory }
 }
 
-async fn create(database: &TestDatabase, profile_name: &str) {
+async fn create(database: &TestDatabase, profile_name: &str) -> ProfileId {
+    let mut connection = database.connection().await;
     create_profile::execute(
         create_profile::CreateProfile {
             profile_name: self::profile_name(profile_name),
         },
-        &database.store,
+        &mut connection,
     )
     .await
+    .unwrap()
+}
+
+async fn stored_profile_id(database: &TestDatabase, profile_name: &str) -> ProfileId {
+    let profile_id = sqlx::query_scalar!(
+        "SELECT profile_id AS `profile_id!` FROM profile WHERE name = ?1",
+        profile_name,
+    )
+    .fetch_one(&database.pool)
+    .await
     .unwrap();
+    ProfileId::try_new(profile_id).unwrap()
 }
 
 async fn add_projects(database: &TestDatabase, profile_name: &str, project_ids: &[&str]) {
+    let mut connection = database.connection().await;
     for project_id in project_ids {
         let project_id = self::project_id(project_id);
         let normalized = project_id.as_ref().to_ascii_lowercase();
@@ -159,8 +113,9 @@ async fn add_projects(database: &TestDatabase, profile_name: &str, project_ids: 
                     .unwrap(),
                 mux_session_name: mimux_models::ProjectMuxSessionName::try_new(normalized).unwrap(),
                 color: None,
+                viewable_extensions: mimux_models::ViewableFileExtensions::default(),
             },
-            &database.store,
+            &mut connection,
         )
         .await;
         assert!(
@@ -173,39 +128,22 @@ async fn add_projects(database: &TestDatabase, profile_name: &str, project_ids: 
     }
     add_profile_projects::execute(
         add_profile_projects::AddProfileProjects {
-            profile_name: self::profile_name(profile_name),
+            profile_id: stored_profile_id(database, profile_name).await,
             project_ids: project_ids.iter().map(|value| project_id(value)).collect(),
         },
-        &database.store,
-    )
-    .await
-    .unwrap();
-}
-
-async fn store_project_color(database: &TestDatabase, project: &mimux_models::Project) {
-    update_project::execute(
-        update_project::UpdateProject {
-            project_id: project.id().clone(),
-            display_name: Some(project.display_name().clone()),
-            directory: Some(project.path().clone()),
-            mux_session_name: Some(project.mux_session_name().clone()),
-            color: project.configured_color().map_or(
-                update_project::ProjectColorChange::Clear,
-                update_project::ProjectColorChange::Set,
-            ),
-        },
-        &database.store,
+        &mut connection,
     )
     .await
     .unwrap();
 }
 
 async fn activate(database: &TestDatabase, profile_name: &str) {
+    let mut connection = database.connection().await;
     set_active_profile::execute(
         set_active_profile::SetActiveProfile {
-            profile_name: self::profile_name(profile_name),
+            profile_id: stored_profile_id(database, profile_name).await,
         },
-        &database.store,
+        &mut connection,
     )
     .await
     .unwrap();
@@ -216,78 +154,63 @@ async fn set_file_filter(
     profile_name: &str,
     file_filter: ProfileFileFilter,
 ) {
+    let mut connection = database.connection().await;
     set_profile_file_filter::execute(
         set_profile_file_filter::SetProfileFileFilter {
-            profile_name: self::profile_name(profile_name),
+            profile_id: stored_profile_id(database, profile_name).await,
             file_filter,
         },
-        &database.store,
+        &mut connection,
     )
     .await
     .unwrap();
 }
 
-async fn set_project_color_override(
-    database: &TestDatabase,
-    project_id: &str,
-    color_override: Option<&str>,
-) {
-    set_project_appearance::execute(
-        set_project_appearance::SetProjectAppearance {
-            project_id: self::project_id(project_id),
-            icon: project_icon("folder-git-2"),
-            color_override: color_override.map(project_color),
-        },
-        &database.store,
-    )
-    .await
-    .unwrap();
-}
-
-async fn profiles(database: &TestDatabase) -> mimux_models::Profiles {
-    get_profiles::execute(get_profiles::GetProfiles, &database.store)
+async fn profiles(database: &TestDatabase) -> Vec<Profile> {
+    let mut connection = database.connection().await;
+    list_profiles::execute(list_profiles::ListProfiles, &mut connection)
         .await
         .unwrap()
 }
 
 fn project_ids<'profiles>(
-    profiles: &'profiles mimux_models::Profiles,
+    profiles: &'profiles [Profile],
     profile_name: &str,
 ) -> Vec<&'profiles str> {
-    profiles
-        .profile(&self::profile_name(profile_name))
-        .unwrap()
+    profile(profiles, profile_name)
         .projects()
         .iter()
         .map(|project| project.id().as_ref())
         .collect()
 }
 
+fn profile<'profiles>(profiles: &'profiles [Profile], profile_name: &str) -> &'profiles Profile {
+    profiles
+        .iter()
+        .find(|profile| profile.name().as_str() == profile_name)
+        .unwrap()
+}
+
 #[tokio::test]
 async fn creates_ordered_profiles_and_trims_profile_names() {
     let database = database().await;
 
-    let empty = get_profiles::execute(get_profiles::GetProfiles, &database.store)
-        .await
-        .unwrap();
-    assert_eq!(empty, mimux_models::Profiles::default());
+    let empty = profiles(&database).await;
+    assert!(empty.is_empty());
 
     create(&database, "  work  ").await;
     create(&database, "personal").await;
 
-    let profiles = get_profiles::execute(get_profiles::GetProfiles, &database.store)
-        .await
-        .unwrap();
+    let profiles = profiles(&database).await;
     assert_eq!(
         profiles
-            .profiles()
             .iter()
             .map(|profile| profile.name().as_str())
             .collect::<Vec<_>>(),
         ["work", "personal"]
     );
     let positions: Vec<i64> = sqlx::query_scalar("SELECT position FROM profile ORDER BY position")
-        .fetch_all(database.store.pool())
+        .fetch_all(&database.pool)
         .await
         .unwrap();
     assert_eq!(positions, [0, 1]);
@@ -298,11 +221,12 @@ async fn creates_reject_duplicate_normalized_names_without_writing() {
     let database = database().await;
     create(&database, "work").await;
 
+    let mut connection = database.connection().await;
     let error = create_profile::execute(
         create_profile::CreateProfile {
             profile_name: profile_name(" work "),
         },
-        &database.store,
+        &mut connection,
     )
     .await
     .unwrap_err();
@@ -311,14 +235,8 @@ async fn creates_reject_duplicate_normalized_names_without_writing() {
         error,
         create_profile::CreateProfileError::AlreadyExists(name) if name.as_str() == "work"
     ));
-    assert_eq!(
-        get_profiles::execute(get_profiles::GetProfiles, &database.store)
-            .await
-            .unwrap()
-            .profiles()
-            .len(),
-        1
-    );
+    drop(connection);
+    assert_eq!(profiles(&database).await.len(), 1);
 }
 
 #[tokio::test]
@@ -328,16 +246,77 @@ async fn appends_projects_in_order_and_skips_duplicates() {
     add_projects(&database, "work", &["ONE", "TWO"]).await;
     add_projects(&database, "work", &["TWO", "TRI"]).await;
 
-    let profiles = get_profiles::execute(get_profiles::GetProfiles, &database.store)
-        .await
-        .unwrap();
+    let profiles = profiles(&database).await;
     assert_eq!(project_ids(&profiles, "work"), ["ONE", "TWO", "TRI"]);
     let positions: Vec<i64> =
         sqlx::query_scalar("SELECT position FROM profile_project ORDER BY position")
-            .fetch_all(database.store.pool())
+            .fetch_all(&database.pool)
             .await
             .unwrap();
     assert_eq!(positions, [0, 1, 2]);
+}
+
+#[tokio::test]
+async fn profile_update_replaces_project_membership_and_order_idempotently() {
+    let database = database().await;
+    let profile_id = create(&database, "work").await;
+    add_projects(&database, "work", &["ONE", "TWO", "TRI"]).await;
+    let retained_membership_id = sqlx::query_scalar!(
+        "SELECT profile_project_id AS `profile_project_id!` FROM profile_project WHERE profile_id = ?1 AND project_id = 'TWO'",
+        profile_id.as_ref(),
+    )
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+    let mut connection = database.connection().await;
+
+    for _ in 0..2 {
+        update_profile::execute(
+            update_profile::UpdateProfile {
+                profile_id,
+                projects: projects_update(&["ONE", "TWO", "TRI"], &["TRI", "TWO"]),
+            },
+            &mut connection,
+        )
+        .await
+        .unwrap();
+    }
+
+    let updated = list_profiles::execute(list_profiles::ListProfiles, &mut connection)
+        .await
+        .unwrap();
+    assert_eq!(project_ids(&updated, "work"), ["TRI", "TWO"]);
+    let retained_membership_id_after = sqlx::query_scalar!(
+        "SELECT profile_project_id AS `profile_project_id!` FROM profile_project WHERE profile_id = ?1 AND project_id = 'TWO'",
+        profile_id.as_ref(),
+    )
+    .fetch_one(&mut *connection)
+    .await
+    .unwrap();
+    assert_eq!(retained_membership_id_after, retained_membership_id);
+
+    let conflict = update_profile::execute(
+        update_profile::UpdateProfile {
+            profile_id,
+            projects: projects_update(&["ONE", "TWO", "TRI"], &["TWO", "TRI"]),
+        },
+        &mut connection,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(
+        conflict,
+        update_profile::UpdateProfileError::Conflict
+    ));
+    assert_eq!(
+        project_ids(
+            &list_profiles::execute(list_profiles::ListProfiles, &mut connection)
+                .await
+                .unwrap(),
+            "work",
+        ),
+        ["TRI", "TWO"]
+    );
 }
 
 #[tokio::test]
@@ -350,168 +329,14 @@ async fn file_filter_updates_one_profile_idempotently() {
         set_file_filter(&database, "work", ProfileFileFilter::AllFiles).await;
         let profiles = profiles(&database).await;
         assert_eq!(
-            profiles
-                .profile(&profile_name("work"))
-                .unwrap()
-                .file_filter(),
+            profile(&profiles, "work").file_filter(),
             ProfileFileFilter::AllFiles,
         );
         assert_eq!(
-            profiles
-                .profile(&profile_name("personal"))
-                .unwrap()
-                .file_filter(),
+            profile(&profiles, "personal").file_filter(),
             ProfileFileFilter::ProfileProjects,
         );
     }
-}
-
-#[tokio::test]
-async fn project_appearance_is_shared_by_profiles_and_persists() {
-    let database = database().await;
-    create(&database, "work").await;
-    create(&database, "personal").await;
-    add_projects(&database, "work", &["SHR"]).await;
-
-    set_project_appearance::execute(
-        set_project_appearance::SetProjectAppearance {
-            project_id: project_id("SHR"),
-            icon: project_icon("database"),
-            color_override: Some(project_color("#39a89f")),
-        },
-        &database.store,
-    )
-    .await
-    .unwrap();
-    add_projects(&database, "personal", &["SHR"]).await;
-    let updated = profiles(&database).await;
-    let work = updated.profile(&profile_name("work")).unwrap();
-    let personal = updated.profile(&profile_name("personal")).unwrap();
-    let expected_appearance = mimux_models::ProjectAppearance::with_color_override(
-        mimux_models::ProjectIcon::try_new("database").unwrap(),
-        mimux_models::ProjectColor::try_new("#39a89f").unwrap(),
-    );
-    assert_eq!(
-        work.project_appearance(work.projects()[0].id()),
-        Some(&expected_appearance)
-    );
-    assert_eq!(
-        personal.project_appearance(personal.projects()[0].id()),
-        Some(&expected_appearance)
-    );
-}
-
-#[tokio::test]
-async fn effective_colors_use_override_then_project_color_then_mimux_default() {
-    let database = database().await;
-    create(&database, "work").await;
-    add_projects(&database, "work", &["LOM", "SMP", "MUX"]).await;
-    store_project_color(&database, &project("LOM", "#112233")).await;
-    store_project_color(&database, &project("SMP", "#445566")).await;
-
-    let sourced = get_profiles::execute(get_profiles::GetProfiles, &database.store)
-        .await
-        .unwrap();
-    let profile = sourced.profile(&profile_name("work")).unwrap();
-    assert_eq!(appearance_color(profile, "LOM").to_string(), "#112233");
-    assert_eq!(appearance_color(profile, "SMP").to_string(), "#445566");
-    assert_eq!(
-        appearance_color(profile, "MUX"),
-        mimux_models::ProjectColor::default()
-    );
-
-    set_project_color_override(&database, "LOM", Some("#abcdef")).await;
-    let stored_override: Option<String> = sqlx::query_scalar(
-        "SELECT appearance_color_override \
-             FROM project WHERE project_id = 'LOM'",
-    )
-    .fetch_one(database.store.pool())
-    .await
-    .unwrap();
-    assert_eq!(stored_override.as_deref(), Some("#abcdef"));
-
-    let overridden = get_profiles::execute(get_profiles::GetProfiles, &database.store)
-        .await
-        .unwrap();
-    let profile = overridden.profile(&profile_name("work")).unwrap();
-    assert_eq!(appearance_color(profile, "LOM").to_string(), "#abcdef");
-    assert_eq!(
-        profile
-            .project_appearance(&mimux_models::ProjectId::try_new("LOM").unwrap())
-            .unwrap()
-            .color_override()
-            .unwrap()
-            .to_string(),
-        "#abcdef"
-    );
-
-    set_project_color_override(&database, "LOM", None).await;
-    let stored_override: Option<String> = sqlx::query_scalar(
-        "SELECT appearance_color_override \
-             FROM project WHERE project_id = 'LOM'",
-    )
-    .fetch_one(database.store.pool())
-    .await
-    .unwrap();
-    assert_eq!(stored_override, None);
-
-    let inherited = get_profiles::execute(get_profiles::GetProfiles, &database.store)
-        .await
-        .unwrap();
-    let profile = inherited.profile(&profile_name("work")).unwrap();
-    assert_eq!(appearance_color(profile, "LOM").to_string(), "#112233");
-    assert_eq!(
-        profile
-            .project_appearance(&mimux_models::ProjectId::try_new("LOM").unwrap())
-            .unwrap()
-            .color_override(),
-        None
-    );
-}
-
-#[tokio::test]
-async fn project_appearance_accepts_typed_values_and_reports_missing_projects() {
-    let database = database().await;
-    create(&database, "work").await;
-    add_projects(&database, "work", &["ONE"]).await;
-
-    set_project_appearance::execute(
-        set_project_appearance::SetProjectAppearance {
-            project_id: project_id("ONE"),
-            icon: project_icon("gamepad-2"),
-            color_override: Some(project_color("#39a89f")),
-        },
-        &database.store,
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        profiles(&database)
-            .await
-            .profile(&profile_name("work"))
-            .unwrap()
-            .project_appearance(&mimux_models::ProjectId::try_new("ONE").unwrap())
-            .unwrap()
-            .icon()
-            .as_str(),
-        "gamepad-2"
-    );
-
-    let missing = set_project_appearance::execute(
-        set_project_appearance::SetProjectAppearance {
-            project_id: project_id("GHO"),
-            icon: project_icon("database"),
-            color_override: Some(project_color("#39a89f")),
-        },
-        &database.store,
-    )
-    .await
-    .unwrap_err();
-    assert!(matches!(
-        missing,
-        set_project_appearance::SetProjectAppearanceError::ProjectNotFound { project_id }
-            if project_id.as_ref() == "GHO"
-    ));
 }
 
 #[tokio::test]
@@ -519,34 +344,40 @@ async fn move_is_optimistic_idempotent_and_rolls_back_conflicts() {
     let database = database().await;
     create(&database, "work").await;
     add_projects(&database, "work", &["ONE", "TWO", "TRI"]).await;
+    let profile_id = stored_profile_id(&database, "work").await;
+    let mut connection = database.connection().await;
     move_profile_project::execute(
-        move_project("work", "TWO", 1, ProjectMoveDirection::Up, "ONE"),
-        &database.store,
+        move_project(profile_id, "TWO", 1, ProjectMoveDirection::Up, "ONE"),
+        &mut connection,
     )
     .await
     .unwrap();
     move_profile_project::execute(
-        move_project("work", "TWO", 1, ProjectMoveDirection::Up, "ONE"),
-        &database.store,
+        move_project(profile_id, "TWO", 1, ProjectMoveDirection::Up, "ONE"),
+        &mut connection,
     )
     .await
     .unwrap();
-    let retry = profiles(&database).await;
+    let retry = list_profiles::execute(list_profiles::ListProfiles, &mut connection)
+        .await
+        .unwrap();
     assert_eq!(project_ids(&retry, "work"), ["TWO", "ONE", "TRI"]);
 
     move_profile_project::execute(
-        move_project("work", "ONE", 1, ProjectMoveDirection::Down, "TRI"),
-        &database.store,
+        move_project(profile_id, "ONE", 1, ProjectMoveDirection::Down, "TRI"),
+        &mut connection,
     )
     .await
     .unwrap();
-    let moved_down = profiles(&database).await;
+    let moved_down = list_profiles::execute(list_profiles::ListProfiles, &mut connection)
+        .await
+        .unwrap();
     assert_eq!(project_ids(&moved_down, "work"), ["TWO", "TRI", "ONE"]);
 
     let before = moved_down.clone();
     let conflict = move_profile_project::execute(
-        move_project("work", "ONE", 0, ProjectMoveDirection::Up, "TWO"),
-        &database.store,
+        move_project(profile_id, "ONE", 0, ProjectMoveDirection::Up, "TWO"),
+        &mut connection,
     )
     .await
     .unwrap_err();
@@ -555,7 +386,7 @@ async fn move_is_optimistic_idempotent_and_rolls_back_conflicts() {
         move_profile_project::MoveProfileProjectError::Conflict
     ));
     assert_eq!(
-        get_profiles::execute(get_profiles::GetProfiles, &database.store)
+        list_profiles::execute(list_profiles::ListProfiles, &mut connection)
             .await
             .unwrap(),
         before
@@ -566,53 +397,54 @@ async fn move_is_optimistic_idempotent_and_rolls_back_conflicts() {
 async fn unknown_selection_preserves_active_profile_and_delete_compacts_positions() {
     let database = database().await;
     create(&database, "first").await;
-    create(&database, "work").await;
+    let work_profile_id = create(&database, "work").await;
     create(&database, "last").await;
     activate(&database, "work").await;
 
+    let mut connection = database.connection().await;
     let error = set_active_profile::execute(
         set_active_profile::SetActiveProfile {
-            profile_name: profile_name("GHO"),
+            profile_id: ProfileId::try_new(999).unwrap(),
         },
-        &database.store,
+        &mut connection,
     )
     .await
     .unwrap_err();
     assert!(matches!(
         error,
-        set_active_profile::SetActiveProfileError::ProfileNotFound(profile)
-            if profile.as_str() == "GHO"
+        set_active_profile::SetActiveProfileError::ProfileNotFound(profile_id)
+            if profile_id == ProfileId::try_new(999).unwrap()
     ));
-    let profiles_selected = get_profiles::execute(get_profiles::GetProfiles, &database.store)
-        .await
-        .unwrap();
-    assert_eq!(
-        profiles_selected
-            .active_profile_name()
-            .map(mimux_models::ProfileName::as_str),
-        Some("work")
-    );
+    let active_profile =
+        get_active_profile::execute(get_active_profile::GetActiveProfile, &mut connection)
+            .await
+            .unwrap();
+    assert_eq!(active_profile.id(), work_profile_id);
 
     delete_profile::execute(
         delete_profile::DeleteProfile {
-            profile_name: profile_name("work"),
+            profile_id: work_profile_id,
         },
-        &database.store,
+        &mut connection,
     )
     .await
     .unwrap();
-    let profiles = profiles(&database).await;
-    assert_eq!(profiles.active_profile_name(), None);
+    let profiles = list_profiles::execute(list_profiles::ListProfiles, &mut connection)
+        .await
+        .unwrap();
+    assert!(matches!(
+        get_active_profile::execute(get_active_profile::GetActiveProfile, &mut connection).await,
+        Err(get_active_profile::GetActiveProfileError::NoActiveProfile)
+    ));
     assert_eq!(
         profiles
-            .profiles()
             .iter()
             .map(|profile| profile.name().as_str())
             .collect::<Vec<_>>(),
         ["first", "last"]
     );
     let positions: Vec<i64> = sqlx::query_scalar("SELECT position FROM profile ORDER BY position")
-        .fetch_all(database.store.pool())
+        .fetch_all(&mut *connection)
         .await
         .unwrap();
     assert_eq!(positions, [0, 1]);
@@ -621,21 +453,17 @@ async fn unknown_selection_preserves_active_profile_and_delete_compacts_position
 #[tokio::test]
 async fn second_writer_waits_for_an_overlapping_write_transaction() {
     let database = database().await;
-    create(&database, "work").await;
+    let profile_id = create(&database, "work").await;
     add_projects(&database, "work", &["ONE", "TWO"]).await;
 
-    let blocking_writer = database
-        .store
-        .pool()
-        .begin_with("BEGIN IMMEDIATE")
-        .await
-        .unwrap();
+    let blocking_writer = database.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    let mut delete_connection = database.connection().await;
     let delete = delete_profile_project::execute(
         delete_profile_project::DeleteProfileProject {
-            profile_name: profile_name("work"),
+            profile_id,
             project_id: project_id("ONE"),
         },
-        &database.store,
+        &mut delete_connection,
     );
     tokio::pin!(delete);
     assert!(
@@ -654,94 +482,19 @@ async fn second_writer_waits_for_an_overlapping_write_transaction() {
 }
 
 #[tokio::test]
-async fn get_keeps_active_profile_and_rows_in_one_snapshot_during_deletion() {
-    let database = database().await;
-    create(&database, "work").await;
-    activate(&database, "work").await;
-
-    let options = SqliteConnectOptions::new()
-        .filename(mimux_infra::db::database_path_in(database.directory.path()))
-        .foreign_keys(true)
-        .journal_mode(SqliteJournalMode::Wal)
-        .busy_timeout(Duration::from_secs(5));
-    let reader_pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .acquire_timeout(Duration::from_secs(5))
-        .connect_with(options)
-        .await
-        .unwrap();
-    let gate = Arc::new(ReadGate::new());
-    {
-        let mut connection = reader_pool.acquire().await.unwrap();
-        let mut handle = tokio::time::timeout(Duration::from_secs(5), connection.lock_handle())
-            .await
-            .expect("locking the SQLite reader handle timed out")
-            .unwrap();
-        let gate_for_handler = Arc::clone(&gate);
-        handle.set_progress_handler(10, move || gate_for_handler.wait_once());
-    }
-    let reader = SqliteStore::new(reader_pool);
-    let read =
-        tokio::spawn(
-            async move { get_profiles::execute(get_profiles::GetProfiles, &reader).await },
-        );
-
-    if tokio::time::timeout(Duration::from_secs(5), gate.entered.notified())
-        .await
-        .is_err()
-    {
-        gate.release();
-        let _ = tokio::time::timeout(Duration::from_secs(5), read).await;
-        panic!("SQLite reader did not reach the interleaving gate");
-    }
-    let delete = tokio::time::timeout(
-        Duration::from_secs(5),
-        delete_profile::execute(
-            delete_profile::DeleteProfile {
-                profile_name: profile_name("work"),
-            },
-            &database.store,
-        ),
-    )
-    .await;
-    gate.release();
-    let read = tokio::time::timeout(Duration::from_secs(5), read).await;
-
-    delete.expect("overlapping delete timed out").unwrap();
-    let profiles = read
-        .expect("overlapping read timed out")
-        .expect("overlapping read task panicked")
-        .unwrap();
-    assert_eq!(
-        profiles
-            .active_profile_name()
-            .map(mimux_models::ProfileName::as_str),
-        Some("work")
-    );
-    assert!(profiles.profile(&profile_name("work")).is_some());
-    assert!(
-        get_profiles::execute(get_profiles::GetProfiles, &database.store)
-            .await
-            .unwrap()
-            .profile(&profile_name("work"))
-            .is_none()
-    );
-}
-
-#[tokio::test]
 async fn rows_survive_reopening_the_same_database() {
     let database = database().await;
     create(&database, "work").await;
     add_projects(&database, "work", &["ONE"]).await;
     let database_path = mimux_infra::db::database_path_in(database.directory.path());
-    drop(database.store);
+    drop(database.pool);
 
     let pool = mimux_infra::db::build_runtime_pool(&database_path)
         .await
         .unwrap();
     mimux_infra::db::check_database_ready(&pool).await.unwrap();
-    let reopened = SqliteStore::new(pool);
-    let profiles = get_profiles::execute(get_profiles::GetProfiles, &reopened)
+    let mut connection = pool.acquire().await.unwrap();
+    let profiles = list_profiles::execute(list_profiles::ListProfiles, &mut connection)
         .await
         .unwrap();
     assert_eq!(project_ids(&profiles, "work"), ["ONE"]);
@@ -750,51 +503,51 @@ async fn rows_survive_reopening_the_same_database() {
 #[tokio::test]
 async fn normalizes_project_ids_before_restart_move_and_compacting_delete() {
     let database = database().await;
-    create(&database, "work").await;
+    let profile_id = create(&database, "work").await;
     add_projects(&database, "work", &[" mux ", "MUX", "loom"]).await;
 
     let project_ids_stored: Vec<String> =
         sqlx::query_scalar("SELECT project_id FROM profile_project ORDER BY position")
-            .fetch_all(database.store.pool())
+            .fetch_all(&database.pool)
             .await
             .unwrap();
     assert_eq!(project_ids_stored, ["MUX", "LOOM"]);
 
     let database_path = mimux_infra::db::database_path_in(database.directory.path());
-    drop(database.store);
+    drop(database.pool);
     let pool = mimux_infra::db::build_runtime_pool(&database_path)
         .await
         .unwrap();
     mimux_infra::db::check_database_ready(&pool).await.unwrap();
-    let reopened = SqliteStore::new(pool);
+    let mut connection = pool.acquire().await.unwrap();
 
     move_profile_project::execute(
-        move_project("work", "LOOM", 1, ProjectMoveDirection::Up, "MUX"),
-        &reopened,
+        move_project(profile_id, "LOOM", 1, ProjectMoveDirection::Up, "MUX"),
+        &mut connection,
     )
     .await
     .unwrap();
-    let moved = get_profiles::execute(get_profiles::GetProfiles, &reopened)
+    let moved = list_profiles::execute(list_profiles::ListProfiles, &mut connection)
         .await
         .unwrap();
     assert_eq!(project_ids(&moved, "work"), ["LOOM", "MUX"]);
 
     delete_profile_project::execute(
         delete_profile_project::DeleteProfileProject {
-            profile_name: profile_name("work"),
+            profile_id,
             project_id: project_id("MUX"),
         },
-        &reopened,
+        &mut connection,
     )
     .await
     .unwrap();
-    let deleted = get_profiles::execute(get_profiles::GetProfiles, &reopened)
+    let deleted = list_profiles::execute(list_profiles::ListProfiles, &mut connection)
         .await
         .unwrap();
     assert_eq!(project_ids(&deleted, "work"), ["LOOM"]);
     let positions: Vec<i64> =
         sqlx::query_scalar("SELECT position FROM profile_project ORDER BY position")
-            .fetch_all(reopened.pool())
+            .fetch_all(&mut *connection)
             .await
             .unwrap();
     assert_eq!(positions, [0]);
@@ -804,15 +557,16 @@ async fn normalizes_project_ids_before_restart_move_and_compacting_delete() {
 async fn rejects_invalid_rows_when_reconstructing_the_model() {
     let database = database().await;
     sqlx::query("INSERT INTO profile (name, position) VALUES ('', 0)")
-        .execute(database.store.pool())
+        .execute(&database.pool)
         .await
         .unwrap();
 
-    let error = get_profiles::execute(get_profiles::GetProfiles, &database.store)
+    let mut connection = database.connection().await;
+    let error = list_profiles::execute(list_profiles::ListProfiles, &mut connection)
         .await
         .unwrap_err();
     assert!(matches!(
         error,
-        get_profiles::GetProfilesError::Unexpected(_)
+        list_profiles::ListProfilesError::Unexpected(_)
     ));
 }

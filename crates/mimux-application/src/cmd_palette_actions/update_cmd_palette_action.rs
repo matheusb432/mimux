@@ -1,11 +1,8 @@
-use mimux_models::{
-    CmdPaletteAction, CmdPaletteActionConfiguration, CmdPaletteActionId, CmdPaletteItemLabel,
-};
+use mimux_models::{CmdPaletteActionConfiguration, CmdPaletteActionId, CmdPaletteItemLabel};
 use sqlx::error::ErrorKind;
 use thiserror::Error;
 
-use super::persistence::action_storage;
-use crate::ports::AppDbStore;
+use super::action_storage;
 
 #[derive(Debug)]
 pub struct UpdateCmdPaletteAction {
@@ -26,10 +23,11 @@ pub enum UpdateCmdPaletteActionError {
 #[cqrsy::command]
 pub async fn execute(
     command: UpdateCmdPaletteAction,
-    database: &impl AppDbStore,
-) -> Result<CmdPaletteAction, UpdateCmdPaletteActionError> {
+    connection: &mut sqlx::SqliteConnection,
+) -> Result<(), UpdateCmdPaletteActionError> {
     let storage = action_storage(command.configuration.definition());
     let cmd_palette_action_kind = storage.kind.as_str();
+    let display_name = command.configuration.label().map(AsRef::as_ref);
     let update = sqlx::query!(
         r#"
         UPDATE cmd_palette_action
@@ -39,18 +37,20 @@ pub async fn execute(
             icon_id = ?4,
             keypress_key = ?5,
             keypress_modifier = ?6,
-            terminal_text = ?7
+            terminal_text = ?7,
+            terminal_text_submit = ?8
         WHERE cmd_palette_action_id = ?1
         "#,
         command.cmd_palette_action_id.as_ref(),
         cmd_palette_action_kind,
-        command.configuration.label().as_ref(),
+        display_name,
         command.configuration.icon().as_ref(),
         storage.keypress_key,
         storage.keypress_modifier,
         storage.terminal_text,
+        storage.terminal_text_submit,
     )
-    .execute(database.pool())
+    .execute(connection)
     .await;
     let update = match update {
         Ok(update) => update,
@@ -59,9 +59,12 @@ pub async fn execute(
                 database_error.kind() == ErrorKind::UniqueViolation
             }) =>
         {
-            return Err(UpdateCmdPaletteActionError::AlreadyExists(
-                command.configuration.label().clone(),
-            ));
+            let Some(label) = command.configuration.label().cloned() else {
+                return Err(anyhow::Error::new(error)
+                    .context("updating unlabeled command palette action")
+                    .into());
+            };
+            return Err(UpdateCmdPaletteActionError::AlreadyExists(label));
         }
         Err(error) => {
             return Err(anyhow::Error::new(error)
@@ -75,8 +78,5 @@ pub async fn execute(
         ));
     }
 
-    Ok(CmdPaletteAction::new(
-        command.cmd_palette_action_id,
-        command.configuration,
-    ))
+    Ok(())
 }

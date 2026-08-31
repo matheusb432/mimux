@@ -13,8 +13,8 @@ use axum::{
 };
 use futures_util::StreamExt as _;
 use mimux_wire::terminal::{
-    TerminalClientFrame, TerminalServerFrame, decode_terminal_client_frame,
-    encode_terminal_server_frame,
+    TerminalClientFrame, TerminalReconnectPolicy, TerminalServerFrame,
+    decode_terminal_client_frame, encode_terminal_server_frame,
 };
 
 pub use super::core::{BridgeCore, BridgeInput, BridgeOutput, BridgeStopReason, PeerFrame};
@@ -89,7 +89,9 @@ async fn run_echo(mut socket: WebSocket, state: BenchmarkState) {
             session.resize(dimensions.columns(), dimensions.rows());
             if socket
                 .send(Message::binary(encode_terminal_server_frame(
-                    &TerminalServerFrame::Hello,
+                    &TerminalServerFrame::Hello {
+                        reconnect_policy: TerminalReconnectPolicy::Explicit,
+                    },
                 )))
                 .await
                 .is_err()
@@ -100,5 +102,5 @@ async fn run_echo(mut socket: WebSocket, state: BenchmarkState) {
         }
     };
 
-    bridge_with_protocol(socket, session, "benchmark-echo".to_owned(), protocol).await;
+    bridge_with_protocol(socket, session, "benchmark-echo".to_owned(), protocol, None).await;
 }

@@ -2,8 +2,6 @@ use mimux_models::CmdPaletteActionId;
 use sqlx::error::ErrorKind;
 use thiserror::Error;
 
-use crate::ports::AppDbStore;
-
 #[derive(Debug)]
 pub struct DeleteCmdPaletteAction {
     pub cmd_palette_action_id: CmdPaletteActionId,
@@ -22,7 +20,7 @@ pub enum DeleteCmdPaletteActionError {
 #[cqrsy::command]
 pub async fn execute(
     command: DeleteCmdPaletteAction,
-    database: &impl AppDbStore,
+    connection: &mut sqlx::SqliteConnection,
 ) -> Result<(), DeleteCmdPaletteActionError> {
     let delete = sqlx::query_scalar!(
         r#"
@@ -32,7 +30,7 @@ pub async fn execute(
         "#,
         command.cmd_palette_action_id.as_ref(),
     )
-    .fetch_optional(database.pool())
+    .fetch_optional(connection)
     .await;
     match delete {
         Ok(Some(_)) => {}

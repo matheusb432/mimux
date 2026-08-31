@@ -1,8 +1,15 @@
 use std::{error::Error, path::PathBuf, sync::Arc, time::Duration};
 
 use mimux_wire::v1::{
-    GetUploadFileConstraintsRequest, GetUploadFileConstraintsResponse,
-    file_service_client::FileServiceClient,
+    AddProfileProjectsRequest, CloseProfileTerminalTabsRequest, CreateProfileRequest,
+    CreateProjectRequest, DisableAutostartRequest, EnableAutostartRequest, ErrorDetail,
+    ErrorReason, GetSystemSettingsRequest, GetUploadFileConstraintsRequest,
+    GetUploadFileConstraintsResponse, OpenProfileTerminalTabRequest,
+    WatchProfileTerminalTabsRequest, WatchProfileTerminalTabsResponse,
+    file_service_client::FileServiceClient, profile_service_client::ProfileServiceClient,
+    profile_terminal_tab_service_client::ProfileTerminalTabServiceClient,
+    project_service_client::ProjectServiceClient,
+    system_settings_service_client::SystemSettingsServiceClient,
 };
 use prost::Message as _;
 use prost_types::FileDescriptorProto;
@@ -20,19 +27,25 @@ use tonic_reflection::pb::v1::{
 };
 
 use super::{GrpcApi, serve};
-use crate::state::{AppState, ConfiguredProjectMuxClient, StreamState};
+use crate::state::{AppState, ConfiguredAutostartManager, ConfiguredMuxClient, StreamState};
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
 const FILE_SERVICE_NAME: &str = "mimux.v1.FileService";
-const SERVICE_NAMES: [&str; 5] = [
+const SERVICE_NAMES: &[&str] = &[
     FILE_SERVICE_NAME,
     "mimux.v1.CommandPaletteService",
     "mimux.v1.ProfileService",
+    "mimux.v1.ProfileTerminalTabService",
     "mimux.v1.ProjectService",
+    "mimux.v1.SystemSettingsService",
     "mimux.v1.TerminalSessionService",
 ];
 const TEST_SHUTDOWN_GRACE_PERIOD: Duration = Duration::from_millis(250);
+
+async fn wait_for_shutdown(shutdown: oneshot::Receiver<()>) {
+    let _ = shutdown.await;
+}
 
 struct TestServer {
     address: std::net::SocketAddr,
@@ -52,13 +65,15 @@ impl TestServer {
         let pool = mimux_infra::db::build_runtime_pool(&database_path).await?;
         mimux_infra::db::check_database_ready(&pool).await?;
         let state = AppState::new(
-            mimux_infra::SqliteStore::new(pool),
+            pool,
+            ConfiguredAutostartManager::None(mimux_infra::hermetic::NullAutostartManager),
             StreamState::new(
                 crate::build_picker_child("mimux-server", None),
                 PathBuf::from("/"),
             ),
-            ConfiguredProjectMuxClient::None(mimux_infra::hermetic::NullProjectMuxClient),
+            ConfiguredMuxClient::None(mimux_infra::hermetic::NullMuxClient),
             Arc::new(mimux_infra::hermetic::NullTerminalClient),
+            mimux_models::TerminalShellLifecycle::Tmux,
         );
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -71,9 +86,7 @@ impl TestServer {
                 listener,
                 router,
                 health,
-                async move {
-                    let _ = shutdown_receiver.await;
-                },
+                wait_for_shutdown(shutdown_receiver),
                 TEST_SHUTDOWN_GRACE_PERIOD,
             )
             .await
@@ -115,6 +128,138 @@ async fn serves_application_health_reflection_and_grpc_web() -> TestResult {
     assert_grpc_web_file_constraints(server.address).await?;
 
     server.stop().await
+}
+
+#[tokio::test]
+async fn autostart_mutations_are_idempotent_and_visible_through_system_settings() -> TestResult {
+    let server = TestServer::start().await?;
+    let mut settings = SystemSettingsServiceClient::new(server.channel.clone());
+
+    for _ in 0..2 {
+        settings.enable_autostart(EnableAutostartRequest {}).await?;
+    }
+    let enabled = settings
+        .get_system_settings(GetSystemSettingsRequest {})
+        .await?
+        .into_inner()
+        .settings
+        .ok_or("system settings response was empty")?;
+    assert!(enabled.autostart_enabled);
+
+    for _ in 0..2 {
+        settings
+            .disable_autostart(DisableAutostartRequest {})
+            .await?;
+    }
+    let disabled = settings
+        .get_system_settings(GetSystemSettingsRequest {})
+        .await?
+        .into_inner()
+        .settings
+        .ok_or("system settings response was empty")?;
+    assert!(!disabled.autostart_enabled);
+
+    server.stop().await
+}
+
+#[tokio::test]
+async fn profile_terminal_tabs_stream_initial_and_mutated_snapshots() -> TestResult {
+    let server = TestServer::start().await?;
+    ProjectServiceClient::new(server.channel.clone())
+        .create_project(CreateProjectRequest {
+            project_id: "MUX".to_owned(),
+            display_name: "mimux".to_owned(),
+            directory: "/srv/mimux".to_owned(),
+            mux_session_name: "mimux".to_owned(),
+            color: None,
+            viewable_extensions: vec!["md".to_owned()],
+        })
+        .await?;
+    let profile_id = ProfileServiceClient::new(server.channel.clone())
+        .create_profile(CreateProfileRequest {
+            profile_name: "work".to_owned(),
+        })
+        .await?
+        .into_inner()
+        .profile_id;
+    ProfileServiceClient::new(server.channel.clone())
+        .add_profile_projects(AddProfileProjectsRequest {
+            profile_id,
+            project_ids: vec!["MUX".to_owned()],
+        })
+        .await?;
+
+    let mut client = ProfileTerminalTabServiceClient::new(server.channel.clone());
+    let mut updates = client
+        .watch_profile_terminal_tabs(WatchProfileTerminalTabsRequest { profile_id })
+        .await?
+        .into_inner();
+    let initial = next_tabs(&mut updates).await?;
+    assert!(initial.tabs.is_empty());
+
+    client
+        .open_profile_terminal_tab(OpenProfileTerminalTabRequest {
+            profile_id,
+            session_name: "mimux".to_owned(),
+        })
+        .await?;
+    let opened = next_tabs(&mut updates).await?;
+    assert_eq!(opened.tabs.len(), 1);
+    assert_eq!(opened.tabs[0].project_id, "MUX");
+    assert_eq!(opened.tabs[0].session_name, "mimux");
+
+    client
+        .open_profile_terminal_tab(OpenProfileTerminalTabRequest {
+            profile_id,
+            session_name: "mimux-1".to_owned(),
+        })
+        .await?;
+    let second = next_tabs(&mut updates).await?;
+    assert_eq!(
+        second
+            .tabs
+            .iter()
+            .map(|tab| tab.session_name.as_str())
+            .collect::<Vec<_>>(),
+        ["mimux", "mimux-1"]
+    );
+
+    client
+        .close_profile_terminal_tabs(CloseProfileTerminalTabsRequest {
+            profile_id,
+            session_names: vec!["mimux-1".to_owned()],
+        })
+        .await?;
+    let closed = next_tabs(&mut updates).await?;
+    assert_eq!(closed.tabs.len(), 1);
+    assert_eq!(closed.tabs[0].session_name, "mimux");
+
+    let status = client
+        .open_profile_terminal_tab(OpenProfileTerminalTabRequest {
+            profile_id,
+            session_name: "scratch".to_owned(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(status.code(), tonic::Code::FailedPrecondition);
+    let detail = ErrorDetail::decode(status.details())?;
+    assert_eq!(
+        ErrorReason::try_from(detail.reason)?,
+        ErrorReason::ProfileTerminalSessionNotManaged
+    );
+
+    server.stop().await
+}
+
+async fn next_tabs(
+    updates: &mut tonic::Streaming<WatchProfileTerminalTabsResponse>,
+) -> TestResult<mimux_wire::v1::ProfileTerminalTabs> {
+    tokio::time::timeout(Duration::from_secs(1), updates.message())
+        .await
+        .map_err(|_| "profile terminal tab update timed out")??
+        .ok_or("profile terminal tab stream ended")?
+        .tabs
+        .ok_or_else(|| "profile terminal tab response was empty".into())
 }
 
 async fn assert_grpc_web_file_constraints(address: std::net::SocketAddr) -> TestResult {
@@ -185,7 +330,7 @@ async fn shutdown_reports_not_serving_and_stops_with_open_health_watches() -> Te
 }
 
 async fn assert_health_serving(channel: Channel) -> TestResult {
-    for service in std::iter::once("").chain(SERVICE_NAMES) {
+    for service in std::iter::once("").chain(SERVICE_NAMES.iter().copied()) {
         let response = HealthClient::new(channel.clone())
             .check(HealthCheckRequest {
                 service: service.to_owned(),
@@ -232,7 +377,7 @@ async fn assert_reflection_describes_application_services(channel: Channel) -> T
         Some(MessageResponse::ListServicesResponse(response)) => response.service,
         _ => return Err("reflection returned an unexpected response".into()),
     };
-    for expected in SERVICE_NAMES {
+    for &expected in SERVICE_NAMES {
         assert!(services.iter().any(|service| service.name == expected));
     }
 
@@ -256,7 +401,8 @@ async fn assert_reflection_describes_application_services(channel: Channel) -> T
             .map(|method| method.name.as_deref())
             .collect::<Vec<_>>(),
         [
-            Some("GetFileListing"),
+            Some("GetProfileFileScope"),
+            Some("ListDirectory"),
             Some("ReadFile"),
             Some("GetUploadFileConstraints"),
             Some("UploadFile"),

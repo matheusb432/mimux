@@ -4,7 +4,7 @@ Read [Project architecture](architecture.md) before changing crate boundaries an
 
 ## Ownership
 
-`crates/mimux-cli` owns the behavior exposed by the installed `mimux` binary. It is an independent process root with no dependency on other workspace crates; `crates/mimux` supplies the distribution wrapper.
+`crates/mimux-cli` owns the behavior exposed by the installed `mimux` binary. It is an independent process root that shares only the narrow `mimux-native-service` adapter with backend infrastructure; `crates/mimux` supplies the distribution wrapper.
 
 The installed command owns setup, local lifecycle, health, and optional private access:
 
@@ -20,7 +20,7 @@ mimux tailscale status
 mimux tailscale disable
 ```
 
-`mimux setup` validates the sibling `mimux-server` and `mimux-migrator` versions, validates `tmux`, runs the migrator while the service is stopped, writes the user TOML configuration, and registers the native user service with autostart disabled. Cargo owns binary installation and replacement; do not add a downloader, copied runtime directory, self-updater, backup manager, or custom rollback state machine.
+`mimux setup` validates the sibling `mimux-server` version, validates `tmux` only when an existing database selects the persistent tmux lifecycle, writes the user TOML configuration, and registers the native user service with the persisted autostart preference. A missing or pre-settings database uses direct shell and disabled autostart. The server creates and migrates the database on startup. Cargo owns binary installation and replacement; do not add a downloader, copied runtime directory, self-updater, backup manager, or custom rollback state machine.
 
 Tailscale access and server lifecycle are independent: setup and startup must not inspect or mutate Tailscale, and enabling a Serve mapping must not require, inspect, or start `mimux-server`.
 
@@ -28,7 +28,8 @@ Tailscale access and server lifecycle are independent: setup and startup must no
 
 The CLI gathers local state without calling a Mimux application endpoint:
 
-- `mimux status` reads Linux process and TCP listener state, then requires one `mimux-server` process to own every listener on the configured port.
+- `mimux status` reads process and TCP listener state, then requires one `mimux-server` process to own every listener on the configured port. Linux retains its `/proc` ownership adapter; macOS and Windows use `listeners`.
+- Autostart commands serialize against `system_settings`, update the native user service, and commit the matching database value. If database persistence fails, they attempt to restore the previous native state.
 - Tailscale commands invoke `tailscale` and classify the typed JSON returned by `tailscale status --json` and `tailscale serve status --json`.
 
 The CLI must not call a Mimux gRPC or WebSocket endpoint. Keep network, process, filesystem, and environment reads in the imperative shell; keep version, prerequisite, health, ownership, and Serve-handler classification as local decisions over gathered values.
@@ -60,6 +61,8 @@ For live Tailscale verification, inspect the original handler first, use an expl
 
 ## Lifecycle boundary
 
-Use the `service-manager` crate at the lifecycle boundary. Setup registers but does not start the service, `up` and `down` own runtime state, and autostart remains opt-in through explicit actions. A setup failure after shutdown leaves the service stopped so the operator can fix the cause and rerun setup. SQLx owns transactionality of each migration; Mimux does not roll back binaries or application data.
+Use `mimux-native-service` as the native lifecycle boundary. Setup registers but does not start the service, `up` and `down` own runtime state, and autostart remains opt-in through explicit actions in the CLI or System settings. Database and prerequisite preflight happens before setup stops an existing service. SQLx owns transactionality of each startup migration; Mimux does not roll back binaries or application data.
 
-The install package exposes matching `mimux`, `mimux-server`, and `mimux-migrator` executables. The CLI locates the latter two beside its own executable and rejects missing or mismatched versions before mutation. macOS and Windows 11 support belongs to MUX-0180; the current setup path is Linux-only.
+Keep platform mechanics behind that boundary. Linux uses the existing systemd-user `service-manager` adapter. macOS uses `launchctl bootstrap`, `bootout`, `kickstart`, and `print` in the current `gui/<uid>` domain. Windows uses a current-user Task Scheduler definition with `InteractiveToken` and `LUA`; do not turn the ordinary server executable into an SCM service or introduce an administrator requirement. A logon trigger represents enabled autostart on Windows, while its absence represents disabled autostart.
+
+The install package exposes matching `mimux` and `mimux-server` executables. The CLI locates the server beside its own executable and rejects a missing or mismatched version before mutation.

@@ -23,7 +23,6 @@ const PROCESS_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 struct UpPlan {
     build_backend: Step,
-    migrate_database: Step,
     run_backend: Step,
     serve_client: Step,
 }
@@ -47,14 +46,12 @@ impl Drop for RunningChild {
     }
 }
 
-fn plan(root: &Path, release: bool) -> UpPlan {
+fn plan(_root: &Path, release: bool) -> UpPlan {
     let mut build_args = vec![
         "build".to_owned(),
         "--quiet".to_owned(),
         "-p".to_owned(),
         "mimux-server".to_owned(),
-        "-p".to_owned(),
-        "mimux-migrator".to_owned(),
     ];
     if release {
         build_args.push("--release".to_owned());
@@ -65,26 +62,8 @@ fn plan(root: &Path, release: bool) -> UpPlan {
     } else {
         "target/debug/mimux-server"
     };
-    let migrator_binary = if release {
-        "target/release/mimux-migrator"
-    } else {
-        "target/debug/mimux-migrator"
-    };
-    let mut migrate_database = Step::new(
-        "migrate development database",
-        migrator_binary,
-        Vec::<String>::new(),
-    );
-    migrate_database.env_overrides.push((
-        "MIMUX_DATABASE_PATH",
-        root.join(".run/dev-state/data/mimux/mimux.db")
-            .display()
-            .to_string(),
-    ));
-
     UpPlan {
         build_backend: Step::new("build backend", "cargo", build_args),
-        migrate_database,
         run_backend: Step {
             label: format!("run mimux-server (hermetic, port {BACKEND_SERVER_PORT})"),
             program: backend_binary.into(),
@@ -109,7 +88,6 @@ pub fn exec(root: &Path, args: &crate::cli::UpArgs) -> Result<()> {
     database::setup_development(root)?;
     let plan = plan(root, args.release);
     task::run(&plan.build_backend, root)?;
-    task::run(&plan.migrate_database, root)?;
 
     let interrupted = Arc::new(AtomicBool::new(false));
     let interrupted_for_handler = Arc::clone(&interrupted);
@@ -166,6 +144,16 @@ fn wait_for_backend(child: &mut Child, interrupted: &AtomicBool) -> Result<()> {
     }
 }
 
+fn trunk_finished(trunk: &mut Child) -> Result<bool> {
+    let Some(status) = trunk.try_wait()? else {
+        return Ok(false);
+    };
+    if status.success() {
+        return Ok(true);
+    }
+    bail!("Trunk exited while serving ({status})")
+}
+
 fn supervise(backend: &mut Child, trunk: &mut Child, interrupted: &AtomicBool) -> Result<()> {
     loop {
         if interrupted.load(Ordering::Relaxed) {
@@ -174,11 +162,8 @@ fn supervise(backend: &mut Child, trunk: &mut Child, interrupted: &AtomicBool) -
         if let Some(status) = backend.try_wait()? {
             bail!("mimux-server exited while Trunk was serving ({status})");
         }
-        if let Some(status) = trunk.try_wait()? {
-            if status.success() {
-                return Ok(());
-            }
-            bail!("Trunk exited while serving ({status})");
+        if trunk_finished(trunk)? {
+            return Ok(());
         }
         thread::sleep(PROCESS_POLL_INTERVAL);
     }
@@ -197,25 +182,7 @@ mod tests {
         assert_eq!(plan.build_backend.program, Path::new("cargo"));
         assert_eq!(
             plan.build_backend.args,
-            [
-                "build",
-                "--quiet",
-                "-p",
-                "mimux-server",
-                "-p",
-                "mimux-migrator"
-            ]
-        );
-        assert_eq!(
-            plan.migrate_database.program,
-            Path::new("target/debug/mimux-migrator")
-        );
-        assert_eq!(
-            plan.migrate_database.env_overrides,
-            [(
-                "MIMUX_DATABASE_PATH",
-                "/workspace/mimux/.run/dev-state/data/mimux/mimux.db".to_owned()
-            )]
+            ["build", "--quiet", "-p", "mimux-server"]
         );
         assert_eq!(
             plan.run_backend.program,
@@ -245,10 +212,6 @@ mod tests {
         assert_eq!(
             plan.run_backend.program,
             Path::new("target/release/mimux-server")
-        );
-        assert_eq!(
-            plan.migrate_database.program,
-            Path::new("target/release/mimux-migrator")
         );
         assert!(
             plan.serve_client

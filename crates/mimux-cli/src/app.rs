@@ -12,18 +12,23 @@ const DEFAULT_PORT: u16 = 7681;
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(25);
 
 pub fn run(cli: Cli) -> Outcome {
-    match run_inner(cli) {
+    let result = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| Error::Unexpected(format!("starting the CLI runtime failed: {error}")))
+        .and_then(|runtime| runtime.block_on(run_inner(cli)));
+    match result {
         Ok(outcome) => outcome,
         Err(error) => Outcome::from_error(&error),
     }
 }
 
-fn run_inner(cli: Cli) -> Result<Outcome, Error> {
+async fn run_inner(cli: Cli) -> Result<Outcome, Error> {
     match cli.command {
         Command::Setup => {
             let mut configuration = UserConfig::load()?;
             let port = configured_port(cli.port, &configuration)?;
-            crate::lifecycle::setup(port, &mut configuration)
+            crate::lifecycle::setup(port, &mut configuration).await
         }
         Command::Up => crate::lifecycle::up(),
         Command::Down => crate::lifecycle::down(),
@@ -35,8 +40,8 @@ fn run_inner(cli: Cli) -> Result<Outcome, Error> {
             let configuration = UserConfig::load()?;
             let port = configured_port(cli.port, &configuration)?;
             match args.command {
-                AutostartCommand::Enable => crate::lifecycle::set_autostart(port, true),
-                AutostartCommand::Disable => crate::lifecycle::set_autostart(port, false),
+                AutostartCommand::Enable => crate::lifecycle::set_autostart(port, true).await,
+                AutostartCommand::Disable => crate::lifecycle::set_autostart(port, false).await,
             }
         }
         Command::Tailscale(args) => {

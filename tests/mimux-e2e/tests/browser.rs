@@ -8,17 +8,25 @@
 #[path = "browser/support.rs"]
 mod support;
 
+#[path = "browser/command_palette_journey.rs"]
+mod command_palette_journey;
 #[path = "browser/files_journey.rs"]
 mod files_journey;
+#[path = "browser/keybar_journey.rs"]
+mod keybar_journey;
 #[path = "browser/profile_journey.rs"]
 mod profile_journey;
 #[path = "browser/project_management_journey.rs"]
 mod project_management_journey;
 #[path = "browser/pwa_journey.rs"]
 mod pwa_journey;
+#[path = "browser/system_settings_journey.rs"]
+mod system_settings_journey;
 #[path = "browser/terminal_input_journey.rs"]
 mod terminal_input_journey;
 #[path = "browser/terminal_journey.rs"]
 mod terminal_journey;
+#[path = "browser/terminal_quick_read_journey.rs"]
+mod terminal_quick_read_journey;
 #[path = "browser/terminal_to_files_journey.rs"]
 mod terminal_to_files_journey;

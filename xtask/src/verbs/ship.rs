@@ -2,7 +2,7 @@ use std::path::Path;
 
 use anyhow::{Result, bail};
 
-use super::{build, database, test};
+use super::{build, database};
 use crate::task::{self, Step};
 
 const REQUIRED_CMDS: &[&str] = &["cargo", "trunk", "tmux"];
@@ -50,7 +50,10 @@ pub fn exec(root: &Path, args: &crate::cli::ShipArgs) -> Result<()> {
     build::exec(root, true)?;
 
     if !args.force {
-        test::exec_all(root)?;
+        task::run(
+            &Step::new("full test matrix", "just", ["_test-all-prebuilt"]),
+            root,
+        )?;
     }
 
     deploy(root)?;

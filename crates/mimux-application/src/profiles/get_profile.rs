@@ -1,0 +1,88 @@
+use anyhow::Context;
+use mimux_models::{Profile, ProfileId, ProfileName, ProjectId};
+use sqlx::Acquire as _;
+use thiserror::Error;
+
+#[derive(Debug)]
+pub struct GetProfile {
+    pub profile_id: ProfileId,
+}
+
+#[derive(Debug, Error)]
+pub enum GetProfileError {
+    #[error("profile not found: {0}")]
+    NotFound(ProfileId),
+    #[error(transparent)]
+    Unexpected(#[from] anyhow::Error),
+}
+
+/// Returns one profile by its stable identity.
+#[cqrsy::query]
+pub async fn execute(
+    query: GetProfile,
+    connection: &mut sqlx::SqliteConnection,
+) -> Result<Profile, GetProfileError> {
+    let mut transaction = connection
+        .begin()
+        .await
+        .context("starting profile read transaction")?;
+    let profile = load_profile(&mut transaction, query.profile_id)
+        .await?
+        .ok_or(GetProfileError::NotFound(query.profile_id))?;
+    transaction
+        .commit()
+        .await
+        .context("committing profile read transaction")?;
+    Ok(profile)
+}
+
+async fn load_profile(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    profile_id: ProfileId,
+) -> anyhow::Result<Option<Profile>> {
+    let Some(row) = sqlx::query!(
+        r#"
+        SELECT
+            name AS "profile_name!",
+            file_filter AS "file_filter!"
+        FROM profile
+        WHERE profile_id = ?1
+        "#,
+        profile_id.as_ref(),
+    )
+    .fetch_optional(&mut **transaction)
+    .await
+    .context("reading profile")?
+    else {
+        return Ok(None);
+    };
+    let project_ids = sqlx::query_scalar!(
+        r#"
+        SELECT project.project_id AS "project_id!"
+        FROM profile_project
+        JOIN project
+          ON project.project_id = profile_project.project_id
+         AND project.disabled_at IS NULL
+        WHERE profile_project.profile_id = ?1
+          AND profile_project.position IS NOT NULL
+        ORDER BY profile_project.position
+        "#,
+        profile_id.as_ref(),
+    )
+    .fetch_all(&mut **transaction)
+    .await
+    .context("reading ordered profile project identities")?
+    .into_iter()
+    .map(ProjectId::try_new)
+    .collect::<Result<Vec<_>, _>>()
+    .context("validating stored profile project identities")?;
+    let profile_name =
+        ProfileName::try_new(row.profile_name).context("validating stored profile name")?;
+    let file_filter = row
+        .file_filter
+        .parse()
+        .context("validating stored profile file filter")?;
+    Profile::try_new(profile_id, profile_name, project_ids, file_filter)
+        .context("validating stored profile")
+        .map(Some)
+}

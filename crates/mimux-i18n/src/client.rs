@@ -11,8 +11,8 @@ use mimux_wire::{
 };
 
 /// Provides the locale selected from the browser without persisting it.
-#[component]
-pub fn MimuxI18nProvider(children: Children) -> impl IntoView {
+#[must_use]
+pub fn mimux_i18n_provider(children: Children) -> impl IntoView {
     let initial_locale = browser_locale();
 
     view! {
@@ -102,8 +102,8 @@ pub fn profile_overview_duplicate_name(locale: Locale, profile_name: &str) -> St
 
 /// Presents a profile-listing RPC error in `locale`.
 #[must_use]
-pub fn get_profiles_error_message(locale: Locale, _: &ErrorDetail) -> String {
-    td_string!(locale, errors.api.get_profiles.unexpected).to_owned()
+pub fn list_profiles_error_message(locale: Locale, _: &ErrorDetail) -> String {
+    td_string!(locale, errors.api.list_profiles.unexpected).to_owned()
 }
 
 /// Presents a profile-creation RPC error in `locale`.
@@ -234,9 +234,9 @@ fn project_not_found_message(
         .map_or_else(unexpected, not_found)
 }
 
-/// Presents the confirmation for creating one managed project's multiplexer session.
+/// Presents the confirmation for creating one managed project's terminal session.
 #[must_use]
-pub fn create_project_mux_session_confirmation(
+pub fn create_project_terminal_session_confirmation(
     locale: Locale,
     project_name: &str,
     session_name: &str,
@@ -252,29 +252,41 @@ pub fn create_project_mux_session_confirmation(
 /// Presents a profile-project append RPC error in `locale`.
 #[must_use]
 pub fn add_profile_projects_error_message(locale: Locale, error: &ErrorDetail) -> String {
-    if error_reason(error) == ErrorReason::ProfileNotFound
-        && let Some(profile_name) = error.profile_name.as_deref()
-    {
-        return td_string!(
-            locale,
-            errors.api.add_profile_projects.profile_not_found,
-            profile_name = profile_name
-        );
+    if error_reason(error) == ErrorReason::ProfileNotFound {
+        return td_string!(locale, errors.api.add_profile_projects.profile_not_found).to_owned();
     }
     td_string!(locale, errors.api.add_profile_projects.unexpected).to_owned()
+}
+
+/// Presents a profile update RPC error in `locale`.
+#[must_use]
+pub fn update_profile_error_message(locale: Locale, error: &ErrorDetail) -> String {
+    match error_reason(error) {
+        ErrorReason::ProfileNotFound => {
+            td_string!(locale, errors.api.update_profile.profile_not_found).to_owned()
+        }
+        ErrorReason::ProjectNotFound => error.project_id.as_deref().map_or_else(
+            || td_string!(locale, errors.api.update_profile.unexpected).to_owned(),
+            |project_id| {
+                td_string!(
+                    locale,
+                    errors.api.update_profile.project_not_found,
+                    project_id = project_id
+                )
+            },
+        ),
+        ErrorReason::ProjectOrderConflict => {
+            td_string!(locale, errors.api.update_profile.conflict).to_owned()
+        }
+        _ => td_string!(locale, errors.api.update_profile.unexpected).to_owned(),
+    }
 }
 
 /// Presents a profile-deletion RPC error in `locale`.
 #[must_use]
 pub fn delete_profile_error_message(locale: Locale, error: &ErrorDetail) -> String {
-    if error_reason(error) == ErrorReason::ProfileNotFound
-        && let Some(profile_name) = error.profile_name.as_deref()
-    {
-        return td_string!(
-            locale,
-            errors.api.delete_profile.profile_not_found,
-            profile_name = profile_name
-        );
+    if error_reason(error) == ErrorReason::ProfileNotFound {
+        return td_string!(locale, errors.api.delete_profile.profile_not_found).to_owned();
     }
     td_string!(locale, errors.api.delete_profile.unexpected).to_owned()
 }
@@ -283,13 +295,11 @@ pub fn delete_profile_error_message(locale: Locale, error: &ErrorDetail) -> Stri
 #[must_use]
 pub fn delete_profile_project_error_message(locale: Locale, error: &ErrorDetail) -> String {
     if error_reason(error) == ErrorReason::ProfileProjectNotFound
-        && let (Some(profile_name), Some(project_id)) =
-            (error.profile_name.as_deref(), error.project_id.as_deref())
+        && let Some(project_id) = error.project_id.as_deref()
     {
         return td_string!(
             locale,
             errors.api.delete_profile_project.project_not_found,
-            profile_name = profile_name,
             project_id = project_id
         );
     }
@@ -301,16 +311,12 @@ pub fn delete_profile_project_error_message(locale: Locale, error: &ErrorDetail)
 pub fn move_profile_project_error_message(locale: Locale, error: &ErrorDetail) -> String {
     match error_reason(error) {
         ErrorReason::ProfileProjectNotFound => {
-            let Some(profile_name) = error.profile_name.as_deref() else {
-                return td_string!(locale, errors.api.move_profile_project.unexpected).to_owned();
-            };
             let Some(project_id) = error.project_id.as_deref() else {
                 return td_string!(locale, errors.api.move_profile_project.unexpected).to_owned();
             };
             td_string!(
                 locale,
                 errors.api.move_profile_project.project_not_found,
-                profile_name = profile_name,
                 project_id = project_id
             )
         }
@@ -324,14 +330,8 @@ pub fn move_profile_project_error_message(locale: Locale, error: &ErrorDetail) -
 /// Presents an active-profile update RPC error in `locale`.
 #[must_use]
 pub fn set_active_profile_error_message(locale: Locale, error: &ErrorDetail) -> String {
-    if error_reason(error) == ErrorReason::ProfileNotFound
-        && let Some(profile_name) = error.profile_name.as_deref()
-    {
-        return td_string!(
-            locale,
-            errors.api.set_active_profile.profile_not_found,
-            profile_name = profile_name
-        );
+    if error_reason(error) == ErrorReason::ProfileNotFound {
+        return td_string!(locale, errors.api.set_active_profile.profile_not_found).to_owned();
     }
     td_string!(locale, errors.api.set_active_profile.unexpected).to_owned()
 }
@@ -339,14 +339,8 @@ pub fn set_active_profile_error_message(locale: Locale, error: &ErrorDetail) -> 
 /// Presents a profile file-filter update RPC error in `locale`.
 #[must_use]
 pub fn set_profile_file_filter_error_message(locale: Locale, error: &ErrorDetail) -> String {
-    if error_reason(error) == ErrorReason::ProfileNotFound
-        && let Some(profile_name) = error.profile_name.as_deref()
-    {
-        return td_string!(
-            locale,
-            errors.api.set_profile_file_filter.profile_not_found,
-            profile_name = profile_name
-        );
+    if error_reason(error) == ErrorReason::ProfileNotFound {
+        return td_string!(locale, errors.api.set_profile_file_filter.profile_not_found).to_owned();
     }
     td_string!(locale, errors.api.set_profile_file_filter.unexpected).to_owned()
 }
@@ -364,6 +358,158 @@ pub fn set_project_appearance_error_message(locale: Locale, error: &ErrorDetail)
         );
     }
     td_string!(locale, errors.api.set_project_appearance.unexpected).to_owned()
+}
+
+/// Presents a shared command-palette action listing error in `locale`.
+#[must_use]
+pub fn list_command_palette_actions_error_message(locale: Locale, _: &ErrorDetail) -> String {
+    td_string!(locale, errors.api.list_command_palette_actions.unexpected).to_owned()
+}
+
+/// Presents a shared command-palette action creation error in `locale`.
+#[must_use]
+pub fn create_command_palette_action_error_message(locale: Locale, error: &ErrorDetail) -> String {
+    match error_reason(error) {
+        ErrorReason::CommandPaletteInvalidDefinition => td_string!(
+            locale,
+            errors.api.create_command_palette_action.invalid_definition
+        )
+        .to_owned(),
+        ErrorReason::CommandPaletteActionAlreadyExists => error.label.as_deref().map_or_else(
+            || td_string!(locale, errors.api.create_command_palette_action.unexpected).to_owned(),
+            |label| {
+                td_string!(
+                    locale,
+                    errors.api.create_command_palette_action.already_exists,
+                    label = label
+                )
+            },
+        ),
+        ErrorReason::CommandPaletteActionLimitReached => td_string!(
+            locale,
+            errors.api.create_command_palette_action.limit_reached
+        )
+        .to_owned(),
+        _ => td_string!(locale, errors.api.create_command_palette_action.unexpected).to_owned(),
+    }
+}
+
+/// Presents a shared command-palette action update error in `locale`.
+#[must_use]
+pub fn update_command_palette_action_error_message(locale: Locale, error: &ErrorDetail) -> String {
+    match error_reason(error) {
+        ErrorReason::CommandPaletteActionNotFound => {
+            td_string!(locale, errors.api.update_command_palette_action.not_found).to_owned()
+        }
+        ErrorReason::CommandPaletteInvalidDefinition => td_string!(
+            locale,
+            errors.api.update_command_palette_action.invalid_definition
+        )
+        .to_owned(),
+        ErrorReason::CommandPaletteActionAlreadyExists => error.label.as_deref().map_or_else(
+            || td_string!(locale, errors.api.update_command_palette_action.unexpected).to_owned(),
+            |label| {
+                td_string!(
+                    locale,
+                    errors.api.update_command_palette_action.already_exists,
+                    label = label
+                )
+            },
+        ),
+        _ => td_string!(locale, errors.api.update_command_palette_action.unexpected).to_owned(),
+    }
+}
+
+/// Presents a profile command-palette loading error in `locale`.
+#[must_use]
+pub fn get_profile_command_palette_error_message(locale: Locale, error: &ErrorDetail) -> String {
+    if error_reason(error) == ErrorReason::ProfileNotFound {
+        return td_string!(
+            locale,
+            errors.api.get_profile_command_palette.profile_not_found
+        )
+        .to_owned();
+    }
+    td_string!(locale, errors.api.get_profile_command_palette.unexpected).to_owned()
+}
+
+/// Presents a profile keybar loading error in `locale`.
+#[must_use]
+pub fn get_profile_keybar_error_message(locale: Locale, error: &ErrorDetail) -> String {
+    if error_reason(error) == ErrorReason::ProfileNotFound {
+        return td_string!(locale, errors.api.get_profile_keybar.profile_not_found).to_owned();
+    }
+    td_string!(locale, errors.api.get_profile_keybar.unexpected).to_owned()
+}
+
+/// Presents a profile command-palette replacement error in `locale`.
+#[must_use]
+pub fn replace_profile_command_palette_error_message(
+    locale: Locale,
+    error: &ErrorDetail,
+) -> String {
+    match error_reason(error) {
+        ErrorReason::ProfileNotFound => td_string!(
+            locale,
+            errors.api.replace_profile_command_palette.profile_not_found
+        )
+        .to_owned(),
+        ErrorReason::CommandPaletteActionNotFound => error.command_palette_action_id.map_or_else(
+            || {
+                td_string!(
+                    locale,
+                    errors.api.replace_profile_command_palette.unexpected
+                )
+                .to_owned()
+            },
+            |action_id| {
+                td_string!(
+                    locale,
+                    errors.api.replace_profile_command_palette.action_not_found,
+                    action_id = action_id
+                )
+            },
+        ),
+        ErrorReason::CommandPaletteInvalidConfiguration => td_string!(
+            locale,
+            errors
+                .api
+                .replace_profile_command_palette
+                .invalid_configuration
+        )
+        .to_owned(),
+        _ => td_string!(
+            locale,
+            errors.api.replace_profile_command_palette.unexpected
+        )
+        .to_owned(),
+    }
+}
+
+/// Presents a profile keybar replacement error in `locale`.
+#[must_use]
+pub fn replace_profile_keybar_error_message(locale: Locale, error: &ErrorDetail) -> String {
+    match error_reason(error) {
+        ErrorReason::ProfileNotFound => {
+            td_string!(locale, errors.api.replace_profile_keybar.profile_not_found).to_owned()
+        }
+        ErrorReason::CommandPaletteActionNotFound => error.command_palette_action_id.map_or_else(
+            || td_string!(locale, errors.api.replace_profile_keybar.unexpected).to_owned(),
+            |action_id| {
+                td_string!(
+                    locale,
+                    errors.api.replace_profile_keybar.action_not_found,
+                    action_id = action_id
+                )
+            },
+        ),
+        ErrorReason::CommandPaletteInvalidConfiguration => td_string!(
+            locale,
+            errors.api.replace_profile_keybar.invalid_configuration
+        )
+        .to_owned(),
+        _ => td_string!(locale, errors.api.replace_profile_keybar.unexpected).to_owned(),
+    }
 }
 
 /// Presents a terminal WebSocket rejection in `locale`.
@@ -550,15 +696,19 @@ mod tests {
     };
 
     use super::{
-        Locale, add_profile_projects_error_message, create_profile_error_message,
-        create_project_error_message, create_project_mux_session_confirmation,
-        delete_profile_error_message, delete_profile_project_error_message,
-        delete_project_error_message, disable_project_error_message, enable_project_error_message,
-        get_profiles_error_message, list_files_error_message, list_projects_error_message,
+        Locale, add_profile_projects_error_message, create_command_palette_action_error_message,
+        create_profile_error_message, create_project_error_message,
+        create_project_terminal_session_confirmation, delete_profile_error_message,
+        delete_profile_project_error_message, delete_project_error_message,
+        disable_project_error_message, enable_project_error_message,
+        get_profile_command_palette_error_message, list_files_error_message,
+        list_profiles_error_message, list_projects_error_message,
         move_profile_project_error_message, profile_overview_project_count,
-        read_file_error_message, resolve_locale, set_active_profile_error_message,
-        set_profile_file_filter_error_message, set_project_appearance_error_message,
-        terminal_rejection_message, update_project_error_message, upload_file_error_message,
+        read_file_error_message, replace_profile_command_palette_error_message, resolve_locale,
+        set_active_profile_error_message, set_profile_file_filter_error_message,
+        set_project_appearance_error_message, terminal_rejection_message,
+        update_command_palette_action_error_message, update_profile_error_message,
+        update_project_error_message, upload_file_error_message,
     };
 
     fn detail(reason: ErrorReason) -> ErrorDetail {
@@ -592,12 +742,57 @@ mod tests {
             "Um perfil chamado \"trabalho\" já existe.",
         );
         assert_eq!(
-            get_profiles_error_message(Locale::en, &detail(ErrorReason::Unexpected)),
+            list_profiles_error_message(Locale::en, &detail(ErrorReason::Unexpected)),
             "Profiles could not be loaded. Try again.",
         );
         assert_eq!(
-            get_profiles_error_message(Locale::pt_BR, &detail(ErrorReason::Unexpected)),
+            list_profiles_error_message(Locale::pt_BR, &detail(ErrorReason::Unexpected)),
             "Não foi possível carregar os perfis. Tente novamente.",
+        );
+    }
+
+    #[test]
+    fn command_palette_errors_preserve_action_and_profile_details() {
+        let duplicate = ErrorDetail {
+            label: Some("Git status".to_owned()),
+            ..detail(ErrorReason::CommandPaletteActionAlreadyExists)
+        };
+        assert_eq!(
+            create_command_palette_action_error_message(Locale::en, &duplicate),
+            "A shared action named \"Git status\" already exists."
+        );
+        assert_eq!(
+            create_command_palette_action_error_message(Locale::pt_BR, &duplicate),
+            "Já existe uma ação compartilhada chamada \"Git status\"."
+        );
+        assert_eq!(
+            update_command_palette_action_error_message(Locale::en, &duplicate),
+            "A shared action named \"Git status\" already exists."
+        );
+        assert_eq!(
+            update_command_palette_action_error_message(
+                Locale::pt_BR,
+                &detail(ErrorReason::CommandPaletteActionNotFound)
+            ),
+            "Esta ação compartilhada não existe mais."
+        );
+
+        let missing_profile = ErrorDetail {
+            profile_id: Some(17),
+            ..detail(ErrorReason::ProfileNotFound)
+        };
+        assert_eq!(
+            get_profile_command_palette_error_message(Locale::en, &missing_profile),
+            "This profile no longer exists."
+        );
+
+        let missing_action = ErrorDetail {
+            command_palette_action_id: Some(17),
+            ..detail(ErrorReason::CommandPaletteActionNotFound)
+        };
+        assert_eq!(
+            replace_profile_command_palette_error_message(Locale::pt_BR, &missing_action),
+            "A ação compartilhada 17 não existe mais."
         );
     }
 
@@ -617,11 +812,11 @@ mod tests {
         );
         assert_eq!(
             terminal_rejection_message(Locale::en, &TerminalRejection::SessionInspectionFailed),
-            "Multiplexer sessions could not be inspected.",
+            "Terminal availability could not be checked.",
         );
         assert_eq!(
             terminal_rejection_message(Locale::pt_BR, &TerminalRejection::SessionInspectionFailed,),
-            "Não foi possível inspecionar as sessões do multiplexador.",
+            "Não foi possível verificar a disponibilidade do terminal.",
         );
         assert_eq!(
             terminal_rejection_message(Locale::en, &TerminalRejection::OpenFailed),
@@ -636,12 +831,12 @@ mod tests {
     #[test]
     fn project_session_confirmation_names_the_project_and_managed_session() {
         assert_eq!(
-            create_project_mux_session_confirmation(Locale::en, "mimux", "mimux-work"),
-            "No multiplexer session exists for mimux. Create one with name mimux-work?",
+            create_project_terminal_session_confirmation(Locale::en, "mimux", "mimux-work"),
+            "No terminal session exists for mimux. Create one with name mimux-work?",
         );
         assert_eq!(
-            create_project_mux_session_confirmation(Locale::pt_BR, "mimux", "mimux-work"),
-            "Não existe uma sessão do multiplexador para mimux. Criar uma com o nome mimux-work?",
+            create_project_terminal_session_confirmation(Locale::pt_BR, "mimux", "mimux-work"),
+            "Não existe uma sessão do terminal para mimux. Criar uma com o nome mimux-work?",
         );
     }
 
@@ -691,30 +886,44 @@ mod tests {
     #[test]
     fn remaining_profile_endpoint_errors_preserve_details_in_both_locales() {
         let profile_missing = ErrorDetail {
-            profile_name: Some("trabalho".to_owned()),
+            profile_id: Some(23),
             ..detail(ErrorReason::ProfileNotFound)
         };
         assert_eq!(
             add_profile_projects_error_message(Locale::en, &profile_missing),
-            "The profile \"trabalho\" no longer exists.",
+            "This profile no longer exists.",
         );
         assert_eq!(
             add_profile_projects_error_message(Locale::pt_BR, &profile_missing),
-            "O perfil \"trabalho\" não existe mais.",
+            "Este perfil não existe mais.",
         );
 
         let project_missing = ErrorDetail {
-            profile_name: Some("trabalho".to_owned()),
+            profile_id: Some(23),
             project_id: Some("MUX".to_owned()),
             ..detail(ErrorReason::ProfileProjectNotFound)
         };
         assert_eq!(
             delete_profile_project_error_message(Locale::en, &project_missing),
-            "\"MUX\" is no longer in \"trabalho\".",
+            "\"MUX\" is no longer in this profile.",
         );
         assert_eq!(
             delete_profile_project_error_message(Locale::pt_BR, &project_missing),
-            "\"MUX\" não está mais em \"trabalho\".",
+            "\"MUX\" não está mais neste perfil.",
+        );
+
+        let unavailable_project = ErrorDetail {
+            profile_id: Some(23),
+            project_id: Some("MUX".to_owned()),
+            ..detail(ErrorReason::ProjectNotFound)
+        };
+        assert_eq!(
+            update_profile_error_message(Locale::en, &unavailable_project),
+            "The project \"MUX\" is unavailable.",
+        );
+        assert_eq!(
+            update_profile_error_message(Locale::pt_BR, &unavailable_project),
+            "O projeto \"MUX\" está indisponível.",
         );
 
         assert_eq!(

@@ -5,7 +5,7 @@ use leptos_router::{
     components::{Outlet, ParentRoute, Route, Routes},
 };
 use mimux_i18n::use_i18n;
-use mimux_models::{ProfileName, ProjectId, SessionName};
+use mimux_models::{ProfileId, ProjectId, SessionName};
 
 use super::application_layout::AppLayout;
 use crate::{
@@ -15,13 +15,15 @@ use crate::{
         settings::{
             application_settings_view::ApplicationSettingsView,
             profile_settings_view::{
-                ProfileSettingsView, profile_detail::ProfileDetailView,
+                ProfileSettingsView, profile_command_palette_view::ProfileCommandPaletteView,
+                profile_detail::ProfileDetailView, profile_keybar_view::ProfileKeybarView,
                 profile_overview::ProfileOverview,
             },
             project_settings_view::{
                 ProjectSettingsView, project_create_view::ProjectCreateView,
                 project_detail_view::ProjectDetailView, project_overview::ProjectOverview,
             },
+            system_settings_view::SystemSettingsView,
             terminal_settings_view::TerminalSettingsView,
         },
         terminal::terminal_picker_view::TerminalPickerView,
@@ -34,6 +36,7 @@ pub(super) enum AppRoute {
     TerminalSession,
     Files,
     ApplicationSettings,
+    SystemSettings,
     TerminalSettings,
     ProfileSettings,
     ProjectSettings,
@@ -41,12 +44,16 @@ pub(super) enum AppRoute {
 }
 
 impl AppRoute {
+    const PROFILE_COMMAND_PALETTE_SEGMENT: &'static str = "command-palette";
+    const PROFILE_KEYBAR_SEGMENT: &'static str = "keybar";
+
     pub(super) const fn path(self) -> &'static str {
         match self {
             Self::TerminalPicker => "/",
             Self::TerminalSession => "/terminal",
             Self::Files => "/files",
             Self::ApplicationSettings => "/settings",
+            Self::SystemSettings => "/settings/system",
             Self::TerminalSettings => "/settings/terminal",
             Self::ProfileSettings => "/settings/profiles",
             Self::ProjectSettings => "/settings/projects",
@@ -58,11 +65,23 @@ impl AppRoute {
         format!("{}?term={name}", Self::TerminalSession.path())
     }
 
-    pub(super) fn profile_url(name: &ProfileName) -> String {
+    pub(super) fn profile_url(profile_id: ProfileId) -> String {
+        format!("{}/{profile_id}", Self::ProfileSettings.path())
+    }
+
+    pub(super) fn profile_command_palette_url(profile_id: ProfileId) -> String {
         format!(
             "{}/{}",
-            Self::ProfileSettings.path(),
-            leptos_router::location::Url::escape(name.as_str())
+            Self::profile_url(profile_id),
+            Self::PROFILE_COMMAND_PALETTE_SEGMENT
+        )
+    }
+
+    pub(super) fn profile_keybar_url(profile_id: ProfileId) -> String {
+        format!(
+            "{}/{}",
+            Self::profile_url(profile_id),
+            Self::PROFILE_KEYBAR_SEGMENT
         )
     }
 
@@ -90,6 +109,7 @@ pub(super) fn AppRoutes() -> impl IntoView {
                 <Route path=StaticSegment(AppRoute::Files) view=FilesView />
                 <ParentRoute path=StaticSegment(AppRoute::ApplicationSettings) view=Outlet>
                     <Route path=() view=ApplicationSettingsView />
+                    <Route path=StaticSegment(AppRoute::SystemSettings) view=SystemSettingsView />
                     <Route
                         path=StaticSegment(AppRoute::TerminalSettings)
                         view=TerminalSettingsView
@@ -99,7 +119,17 @@ pub(super) fn AppRoutes() -> impl IntoView {
                         view=ProfileSettingsView
                     >
                         <Route path=() view=ProfileOverview />
-                        <Route path=ParamSegment("profile_name") view=ProfileDetailView />
+                        <ParentRoute path=ParamSegment("profile_id") view=Outlet>
+                            <Route path=() view=ProfileDetailView />
+                            <Route
+                                path=StaticSegment(AppRoute::PROFILE_COMMAND_PALETTE_SEGMENT)
+                                view=ProfileCommandPaletteView
+                            />
+                            <Route
+                                path=StaticSegment(AppRoute::PROFILE_KEYBAR_SEGMENT)
+                                view=ProfileKeybarView
+                            />
+                        </ParentRoute>
                     </ParentRoute>
                     <ParentRoute
                         path=StaticSegment(AppRoute::ProjectSettings)

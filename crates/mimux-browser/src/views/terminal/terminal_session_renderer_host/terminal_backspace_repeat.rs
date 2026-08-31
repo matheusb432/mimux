@@ -106,15 +106,26 @@ impl TerminalBackspaceRepeatDriver {
         }
     }
 
+    fn handle_delay(driver: &std::rc::Weak<Self>) {
+        let Some(driver) = driver.upgrade() else {
+            return;
+        };
+        driver.delay.borrow_mut().take();
+        driver.dispatch(TerminalBackspaceRepeatInput::DelayElapsed);
+    }
+
+    fn handle_interval(driver: &std::rc::Weak<Self>) {
+        let Some(driver) = driver.upgrade() else {
+            return;
+        };
+        driver.dispatch(TerminalBackspaceRepeatInput::IntervalElapsed);
+    }
+
     fn start_delay(self: &Rc<Self>) {
         self.cancel_timers();
         let driver = Rc::downgrade(self);
         let delay = Timeout::new(TERMINAL_KEY_REPEAT_DELAY_MS, move || {
-            let Some(driver) = driver.upgrade() else {
-                return;
-            };
-            driver.delay.borrow_mut().take();
-            driver.dispatch(TerminalBackspaceRepeatInput::DelayElapsed);
+            Self::handle_delay(&driver);
         });
         self.delay.borrow_mut().replace(delay);
     }
@@ -123,10 +134,7 @@ impl TerminalBackspaceRepeatDriver {
         self.cancel_timers();
         let driver = Rc::downgrade(self);
         let interval = Interval::new(TERMINAL_KEY_REPEAT_INTERVAL_MS, move || {
-            let Some(driver) = driver.upgrade() else {
-                return;
-            };
-            driver.dispatch(TerminalBackspaceRepeatInput::IntervalElapsed);
+            Self::handle_interval(&driver);
         });
         self.interval.borrow_mut().replace(interval);
     }

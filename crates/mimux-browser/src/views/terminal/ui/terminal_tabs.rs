@@ -2,15 +2,19 @@
 
 use leptos::{prelude::*, task::spawn_local};
 use leptos_i18n::{t_string, td_string};
-use mimux_i18n::use_i18n;
-use mimux_models::{ProjectId, SessionName};
+use mimux_client::MimuxClient;
+use mimux_i18n::{terminal_rejection_message, use_i18n};
+use mimux_models::{ProfileId, ProjectId, SessionName};
 use mimux_ui_contracts::test_ids;
 
 use super::{
     super::{
-        project_mux_sessions::ProjectMuxSessionsContext,
+        available_terminal_sessions::AvailableTerminalSessionsContext,
+        profile_terminal_tabs::{ProfileTerminalTabsContext, persist_closed_terminals},
         terminal_model::terminal_tabs::{VisibleTerminalTab, visible_tabs},
-        terminal_state::{TerminalSessions, TerminalSessionsContext, terminal_status_label},
+        terminal_state::{
+            SessionGeneration, TerminalSessions, TerminalSessionsContext, terminal_status_label,
+        },
     },
     add_project_action::{AddProjectAction, AddProjectActionPresentation},
     terminal_status::{TerminalSessionStatusGlyph, TerminalSessionStatusGlyphPresentation},
@@ -19,50 +23,54 @@ use crate::{
     app::application_navigation::use_app_navigation,
     entities::{
         profiles::{
-            api::query::use_get_profiles,
+            api::query::use_get_active_profile,
             project_appearance::{ProjectAppearanceMark, ProjectAppearanceMarkPresentation},
         },
         projects::{api::query::use_list_projects, enabled_projects},
     },
-    shared::ui::{
-        lucide_icon::LucideIcon,
-        tab_rail::{
-            TabRail, TabRailAction, TabRailActionTone, TabRailDismissButton, TabRailItem,
-            TabRailItemTrigger, TabRailLabel,
+    shared::{
+        error::log_error,
+        toast::toast_context::ToastContext,
+        ui::{
+            lucide_icon::LucideIcon,
+            tab_rail::{
+                TabRail, TabRailAction, TabRailActionTone, TabRailDismissButton, TabRailItem,
+                TabRailItemTrigger, TabRailLabel,
+            },
+            tab_rail_multi_option::TabRailMultiOption,
         },
-        tab_rail_multi_option::TabRailMultiOption,
     },
 };
 
-/// Renders one tab per profile project and groups its existing multiplexer sessions.
+/// Renders one tab per profile project and groups its available terminal sessions.
 #[component]
 pub(in crate::views::terminal) fn TerminalTabs() -> impl IntoView {
     let i18n = use_i18n();
     let app_navigation = use_app_navigation();
     let terminal_sessions = expect_context::<TerminalSessionsContext>().sessions;
-    let project_mux_sessions = expect_context::<ProjectMuxSessionsContext>();
-    let profiles_resource = use_get_profiles();
+    let available_terminal_sessions = expect_context::<AvailableTerminalSessionsContext>();
+    let active_profile_resource = use_get_active_profile();
     let projects_resource = use_list_projects();
+    let profile_tabs = expect_context::<ProfileTerminalTabsContext>();
     let visible_terminal_tabs = move || {
-        let profiles = profiles_resource.get().and_then(Result::ok);
-        let active_profile = profiles
-            .as_ref()
-            .and_then(mimux_models::Profiles::active_profile);
+        let active_profile = active_profile_resource.get().and_then(Result::ok).flatten();
         let projects = enabled_projects(
             projects_resource
                 .get()
                 .and_then(Result::ok)
                 .unwrap_or_default(),
         );
-        let project_sessions = project_mux_sessions
-            .groups()
+        let available_session_names = available_terminal_sessions
+            .session_names()
             .and_then(Result::ok)
             .unwrap_or_default();
         let open = terminal_sessions.with(TerminalSessions::names);
         visible_tabs(
-            active_profile.map(mimux_models::Profile::projects),
+            active_profile.as_ref().map(mimux_models::Profile::projects),
+            profile_tabs.tabs().as_ref(),
+            Some(&profile_tabs.project_selections()),
             &projects,
-            &project_sessions,
+            &available_session_names,
             &open,
         )
     };
@@ -154,19 +162,22 @@ fn TerminalTab(tab: VisibleTerminalTab) -> impl IntoView {
 
 #[component]
 fn TerminalTabAppearance(project_id: Option<ProjectId>) -> impl IntoView {
-    let profiles_resource = use_get_profiles();
+    let projects_resource = use_list_projects();
 
     view! {
         {move || {
-            profiles_resource
+            projects_resource
                 .get()
                 .and_then(Result::ok)
-                .and_then(|profiles| {
-                    let profile = profiles.active_profile()?;
+                .and_then(|projects| {
                     project_id
                         .as_ref()
-                        .and_then(|project_id| profile.project_appearance(project_id))
-                        .cloned()
+                        .and_then(|project_id| {
+                            projects
+                                .iter()
+                                .find(|project| project.id() == project_id)
+                                .map(|project| project.appearance().clone())
+                        })
                 })
                 .map_or_else(
                     || {
@@ -375,31 +386,53 @@ fn TerminalTabClose(session_names: Vec<SessionName>) -> impl IntoView {
     let terminal_sessions_ctx = expect_context::<TerminalSessionsContext>();
     let terminal_sessions = terminal_sessions_ctx.sessions;
     let app_navigation = use_app_navigation();
+    let grpc_client = expect_context::<MimuxClient>();
+    let profile_tabs = expect_context::<ProfileTerminalTabsContext>();
+    let toasts = expect_context::<ToastContext>();
     let bindings = use_terminal_tab(&session_names);
     let is_open = bindings.is_open;
     let is_active = bindings.is_active;
     let close_terminal_tab = Callback::new(move |terminal_names: Vec<SessionName>| {
-        let closed_active_terminal =
-            terminal_sessions_ctx
-                .active_terminal
-                .with_untracked(|active| {
-                    active
-                        .as_ref()
-                        .is_some_and(|active| terminal_names.contains(active))
-                });
+        let active = terminal_sessions_ctx.active_terminal.get_untracked();
+        let closed_active_terminal = active
+            .as_ref()
+            .is_some_and(|active| terminal_names.contains(active));
+        let profile_id = terminal_sessions.with_untracked(|sessions| {
+            terminal_names
+                .iter()
+                .find_map(|name| sessions.find(name).and_then(|session| session.profile_id))
+        });
+        let ownership = terminal_sessions.with_untracked(|sessions| {
+            terminal_names
+                .iter()
+                .filter_map(|name| {
+                    sessions
+                        .find(name)
+                        .map(|session| (name.clone(), session.profile_id, session.generation))
+                })
+                .collect()
+        });
+        let project_replacement = active
+            .as_ref()
+            .and_then(|active| profile_tabs.replacement_after_close(active, &terminal_names));
+        let grpc_client = grpc_client.clone();
+        let locale = i18n.get_locale_untracked();
         // Defer mutation until the handler unwinds; synchronous navigation disposes this reactive
         // scope reentrantly.
-        spawn_local(async move {
-            let next = terminal_sessions
-                .try_update(|sessions| sessions.close_sessions(&terminal_names))
-                .flatten();
-            if closed_active_terminal {
-                match next {
-                    Some(name) => app_navigation.terminal.terminal(name),
-                    None => app_navigation.terminal.picker(),
-                }
-            }
-        });
+        spawn_local(close_terminal_tab(CloseTerminalTabRequest {
+            grpc_client,
+            profile_id,
+            terminal_names,
+            ownership,
+            closed_active_terminal,
+            project_replacement,
+            terminal_sessions,
+            active_terminal: terminal_sessions_ctx.active_terminal,
+            closed_active_name: active,
+            app_navigation,
+            toasts,
+            locale,
+        }));
     });
 
     view! {
@@ -422,4 +455,67 @@ fn TerminalTabClose(session_names: Vec<SessionName>) -> impl IntoView {
         }}
     }
     .into_any()
+}
+
+struct CloseTerminalTabRequest {
+    grpc_client: MimuxClient,
+    profile_id: Option<ProfileId>,
+    terminal_names: Vec<SessionName>,
+    ownership: Vec<(SessionName, Option<ProfileId>, SessionGeneration)>,
+    closed_active_terminal: bool,
+    project_replacement: Option<SessionName>,
+    terminal_sessions: RwSignal<TerminalSessions>,
+    active_terminal: RwSignal<Option<SessionName>>,
+    closed_active_name: Option<SessionName>,
+    app_navigation: crate::app::application_navigation::AppNavigation,
+    toasts: ToastContext,
+    locale: mimux_i18n::Locale,
+}
+
+fn terminal_ownership_changed(
+    sessions: &TerminalSessions,
+    ownership: &[(SessionName, Option<ProfileId>, SessionGeneration)],
+) -> bool {
+    ownership.iter().any(|(name, profile_id, generation)| {
+        sessions.find(name).is_some_and(|session| {
+            session.profile_id != *profile_id || session.generation != *generation
+        })
+    })
+}
+
+async fn close_terminal_tab(request: CloseTerminalTabRequest) {
+    let persisted = persist_closed_terminals(
+        &request.grpc_client,
+        request.profile_id,
+        &request.terminal_names,
+    )
+    .await;
+    if let Err(error) = persisted {
+        log_error("saving closed profile terminal tabs failed", error);
+        request.toasts.error(terminal_rejection_message(
+            request.locale,
+            &mimux_wire::terminal::TerminalRejection::SessionInspectionFailed,
+        ));
+        return;
+    }
+    let ownership_changed = request
+        .terminal_sessions
+        .with_untracked(|sessions| terminal_ownership_changed(sessions, &request.ownership));
+    if ownership_changed {
+        return;
+    }
+    let next = request
+        .terminal_sessions
+        .try_update(|sessions| sessions.close_sessions(&request.terminal_names))
+        .flatten();
+    if !request.closed_active_terminal {
+        return;
+    }
+    if request.active_terminal.get_untracked() != request.closed_active_name {
+        return;
+    }
+    match request.project_replacement.or(next) {
+        Some(name) => request.app_navigation.terminal.terminal(name),
+        None => request.app_navigation.terminal.picker(),
+    }
 }

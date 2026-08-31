@@ -1,7 +1,6 @@
 use std::{
     fs::File,
     io::{self, Read},
-    os::fd::{AsRawFd, RawFd},
     path::{Path, PathBuf},
 };
 
@@ -14,8 +13,7 @@ use sqlx::{
 };
 
 use crate::ports::{
-    AppDbStore, FileDirectoryEntry, FileMetadata, FileSystem, FileSystemError, FileSystemErrorKind,
-    OpenedPath,
+    FileDirectoryEntry, FileMetadata, FileSystem, FileSystemError, FileSystemErrorKind, OpenedPath,
 };
 
 #[derive(Clone)]
@@ -33,7 +31,7 @@ impl TestDatabase {
             .max_connections(1)
             .connect_with(options)
             .await
-            .expect("connect in-memory test database");
+            .unwrap();
 
         for statement in [
             "CREATE TABLE profile (
@@ -67,13 +65,23 @@ impl TestDatabase {
             ) STRICT",
             "INSERT INTO profile_state (profile_state_id, active_profile_id) VALUES (1, NULL)",
         ] {
-            sqlx::query(statement)
-                .execute(&pool)
-                .await
-                .expect("create test database schema");
+            sqlx::query(statement).execute(&pool).await.unwrap();
         }
 
         Self { pool }
+    }
+
+    pub(super) fn pool(&self) -> &SqlitePool {
+        &self.pool
+    }
+
+    pub(super) async fn profile_id(&self, name: &str) -> mimux_models::ProfileId {
+        let profile_id = sqlx::query_scalar("SELECT profile_id FROM profile WHERE name = ?1")
+            .bind(name)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap();
+        mimux_models::ProfileId::try_new(profile_id).unwrap()
     }
 
     pub(super) async fn create_profile(&self, name: &str, file_filter: ProfileFileFilter) {
@@ -85,7 +93,7 @@ impl TestDatabase {
         .bind(file_filter.as_str())
         .execute(&self.pool)
         .await
-        .expect("create test profile");
+        .unwrap();
     }
 
     pub(super) async fn seed_projects(&self, profile: &str, projects: &[&str]) {
@@ -93,9 +101,9 @@ impl TestDatabase {
             .bind(profile)
             .fetch_one(&self.pool)
             .await
-            .expect("resolve test profile");
+            .unwrap();
         for (position, project) in projects.iter().enumerate() {
-            let project_id = ProjectId::try_new(*project).expect("valid test project ID");
+            let project_id = ProjectId::try_new(*project).unwrap();
             sqlx::query(
                 "INSERT INTO project (
                     project_id, display_name, directory, mux_session_name
@@ -111,17 +119,17 @@ impl TestDatabase {
             ))
             .execute(&self.pool)
             .await
-            .expect("seed project");
+            .unwrap();
             sqlx::query(
                 "INSERT INTO profile_project (profile_id, project_id, position)
                  VALUES (?1, ?2, ?3)",
             )
             .bind(profile_id)
             .bind(project_id.to_string())
-            .bind(i64::try_from(position).expect("test project position fits i64"))
+            .bind(i64::try_from(position).unwrap())
             .execute(&self.pool)
             .await
-            .expect("seed profile project");
+            .unwrap();
         }
     }
 
@@ -146,40 +154,16 @@ impl TestDatabase {
             .bind(project.configured_color().map(|color| color.to_string()))
             .execute(&self.pool)
             .await
-            .expect("store test project");
+            .unwrap();
         }
     }
 
     pub(super) async fn disable_project(&self, project_id: &str) {
         sqlx::query("UPDATE project SET disabled_at = 'disabled' WHERE project_id = ?1")
-            .bind(
-                ProjectId::try_new(project_id)
-                    .expect("valid test project ID")
-                    .as_ref(),
-            )
+            .bind(ProjectId::try_new(project_id).unwrap().as_ref())
             .execute(&self.pool)
             .await
-            .expect("disable test project");
-    }
-
-    pub(super) async fn activate(&self, profile: &str) {
-        sqlx::query(
-            "UPDATE profile_state
-             SET active_profile_id = (
-                 SELECT profile_id FROM profile WHERE name = ?1
-             )
-             WHERE profile_state_id = 1",
-        )
-        .bind(profile)
-        .execute(&self.pool)
-        .await
-        .expect("activate test profile");
-    }
-}
-
-impl AppDbStore for TestDatabase {
-    fn pool(&self) -> &SqlitePool {
-        &self.pool
+            .unwrap();
     }
 }
 
@@ -210,19 +194,25 @@ impl FileSystem for TempFileSystem {
 }
 
 struct TempOpenedPath {
-    file: File,
+    file: Option<File>,
     path: PathBuf,
     metadata: FileMetadata,
 }
 
 impl TempOpenedPath {
     fn open(path: &Path) -> Result<Self, FileSystemError> {
-        let file = File::open(path).map_err(|error| file_system_error(&error))?;
-        let metadata = file
+        let path = path
+            .canonicalize()
+            .map_err(|error| file_system_error(&error))?;
+        let metadata = path
             .metadata()
             .map(|metadata| file_metadata(&metadata))
             .map_err(|error| file_system_error(&error))?;
-        let path = descriptor_path(file.as_raw_fd())?;
+        let file = if metadata.is_file {
+            Some(File::open(&path).map_err(|error| file_system_error(&error))?)
+        } else {
+            None
+        };
         Ok(Self {
             file,
             path,
@@ -261,6 +251,8 @@ impl OpenedPath for TempOpenedPath {
     fn read(&mut self) -> Result<Vec<u8>, FileSystemError> {
         let mut bytes = Vec::new();
         self.file
+            .as_mut()
+            .ok_or_else(not_a_file)?
             .read_to_end(&mut bytes)
             .map_err(|error| file_system_error(&error))?;
         Ok(bytes)
@@ -268,7 +260,9 @@ impl OpenedPath for TempOpenedPath {
 
     fn read_bounded(&mut self, bytes_max: u64) -> Result<Vec<u8>, FileSystemError> {
         let mut bytes = Vec::new();
-        (&mut self.file)
+        self.file
+            .as_mut()
+            .ok_or_else(not_a_file)?
             .take(bytes_max.saturating_add(1))
             .read_to_end(&mut bytes)
             .map_err(|error| file_system_error(&error))?;
@@ -278,11 +272,10 @@ impl OpenedPath for TempOpenedPath {
 
 pub(super) fn project(path: impl Into<PathBuf>, id: &str) -> Project {
     Project::new(
-        ProjectId::try_new(id).expect("valid test project ID"),
-        ProjectName::try_new(id.to_ascii_lowercase()).expect("valid test project name"),
-        ProjectMuxSessionName::try_new(id.to_ascii_lowercase())
-            .expect("valid test project mux session name"),
-        mimux_models::ProjectPath::try_new(path).expect("valid test project path"),
+        ProjectId::try_new(id).unwrap(),
+        ProjectName::try_new(id.to_ascii_lowercase()).unwrap(),
+        ProjectMuxSessionName::try_new(id.to_ascii_lowercase()).unwrap(),
+        mimux_models::ProjectPath::try_new(path).unwrap(),
         Some(ProjectColor::default()),
         mimux_models::ProjectStatus::Enabled,
     )
@@ -306,7 +299,9 @@ fn file_metadata(metadata: &std::fs::Metadata) -> FileMetadata {
     }
 }
 
-fn descriptor_path(descriptor: RawFd) -> Result<PathBuf, FileSystemError> {
-    std::fs::read_link(format!("/proc/self/fd/{descriptor}"))
-        .map_err(|error| file_system_error(&error))
+fn not_a_file() -> FileSystemError {
+    FileSystemError::new(
+        FileSystemErrorKind::Unexpected,
+        "opened path is not a regular file",
+    )
 }

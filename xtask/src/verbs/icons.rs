@@ -49,15 +49,14 @@ mod tests {
 
     #[test]
     fn fresh_icons_match_the_committed_pwa_assets() {
-        let temp = tempfile::tempdir().expect("creating temporary repository root");
+        let temp = tempfile::tempdir().unwrap();
         let pwa_dir = temp.path().join("crates/mimux-browser/pwa");
         let source_dir = temp.path().join("crates/mimux-browser/src/app/assets");
-        std::fs::create_dir_all(&pwa_dir).expect("creating temporary PWA directory");
-        std::fs::create_dir_all(&source_dir).expect("creating temporary app assets directory");
-        std::fs::write(source_dir.join("app-icon.svg"), CANONICAL_SVG)
-            .expect("writing temporary canonical SVG");
+        std::fs::create_dir_all(&pwa_dir).unwrap();
+        std::fs::create_dir_all(&source_dir).unwrap();
+        std::fs::write(source_dir.join("app-icon.svg"), CANONICAL_SVG).unwrap();
 
-        exec(temp.path()).expect("rendering temporary PWA icons");
+        exec(temp.path()).unwrap();
 
         let generated_dir = pwa_dir.join("icons");
         let output_paths = icon_paths(temp.path());
@@ -68,12 +67,12 @@ mod tests {
         assert_eq!(output_paths, expected_paths, "icon output paths drifted");
 
         let committed_dir = std::env::current_dir()
-            .expect("resolving the current directory failed")
+            .unwrap()
             .ancestors()
             .find(|directory| {
                 directory.join("Cargo.toml").is_file() && directory.join("xtask").is_dir()
             })
-            .expect("resolving the workspace root failed")
+            .unwrap()
             .join("crates/mimux-browser/pwa/icons");
         for (file_name, size) in ICONS {
             let generated_path = generated_dir.join(file_name);
@@ -84,8 +83,7 @@ mod tests {
                 "{file_name} dimensions drifted"
             );
             assert!(
-                std::fs::read(&generated_path).expect("reading freshly rendered icon")
-                    == std::fs::read(&committed_path).expect("reading committed icon"),
+                std::fs::read(&generated_path).unwrap() == std::fs::read(&committed_path).unwrap(),
                 "{file_name} differs from a fresh render"
             );
         }
@@ -94,13 +92,13 @@ mod tests {
     fn icon_paths(root: &Path) -> Vec<PathBuf> {
         let icon_dir = root.join("crates/mimux-browser/pwa/icons");
         let mut paths = std::fs::read_dir(&icon_dir)
-            .expect("reading generated icon directory")
+            .unwrap()
             .map(|entry| {
                 entry
-                    .expect("reading generated icon entry")
+                    .unwrap()
                     .path()
                     .strip_prefix(root)
-                    .expect("generated icon is under the temporary repository root")
+                    .unwrap()
                     .to_path_buf()
             })
             .collect::<Vec<_>>();
@@ -109,15 +107,15 @@ mod tests {
     }
 
     fn png_dimensions(path: &Path) -> (u32, u32) {
-        let bytes = std::fs::read(path).expect("reading PNG icon");
+        let bytes = std::fs::read(path).unwrap();
         assert!(
             bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
             "{} is not a PNG",
             path.display()
         );
         assert!(bytes.len() >= 24, "{} has no PNG header", path.display());
-        let width = u32::from_be_bytes(bytes[16..20].try_into().expect("reading PNG width"));
-        let height = u32::from_be_bytes(bytes[20..24].try_into().expect("reading PNG height"));
+        let width = u32::from_be_bytes(bytes[16..20].try_into().unwrap());
+        let height = u32::from_be_bytes(bytes[20..24].try_into().unwrap());
         (width, height)
     }
 }

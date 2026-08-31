@@ -2,7 +2,7 @@
 
 use fuzzy_matcher::{FuzzyMatcher, skim::SkimMatcherV2};
 
-use super::get_file_listing::FileEntry;
+use super::list_directory::FileEntry;
 
 pub(in crate::views::files) fn is_absolute_query(query: &str) -> bool {
     query.starts_with('/')
@@ -41,7 +41,7 @@ pub(in crate::views::files) fn ranked_entry_indices(
 
 #[cfg(test)]
 mod tests {
-    use super::{super::get_file_listing::FileEntryKind, *};
+    use super::{super::list_directory::FileEntryKind, *};
 
     fn entry(name: &str, kind: FileEntryKind) -> FileEntry {
         FileEntry {

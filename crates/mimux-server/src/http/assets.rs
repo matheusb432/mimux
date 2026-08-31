@@ -73,10 +73,7 @@ mod navigation_tests {
 
     #[test]
     fn extensionless_html_requests_use_client_routing() {
-        let headers = HeaderMap::from_iter([(
-            header::ACCEPT,
-            "text/html".parse().expect("valid accept header"),
-        )]);
+        let headers = HeaderMap::from_iter([(header::ACCEPT, "text/html".parse().unwrap())]);
 
         assert!(is_client_navigation(&headers, "files"));
         assert!(is_client_navigation(&headers, "settings/terminal"));
@@ -85,10 +82,7 @@ mod navigation_tests {
 
     #[test]
     fn extensionless_non_html_requests_remain_missing_assets() {
-        let headers = HeaderMap::from_iter([(
-            header::ACCEPT,
-            "application/json".parse().expect("valid accept header"),
-        )]);
+        let headers = HeaderMap::from_iter([(header::ACCEPT, "application/json".parse().unwrap())]);
 
         assert!(!is_client_navigation(&headers, "missing"));
     }
@@ -100,8 +94,8 @@ mod tests {
 
     #[test]
     fn compressed_index_decodes_to_smaller_identical_content() {
-        let original = Asset::get("index.html").expect("embedded index");
-        let compressed = Asset::compressed("index.html").expect("compressed index");
+        let original = Asset::get("index.html").unwrap();
+        let compressed = Asset::compressed("index.html").unwrap();
         assert_eq!(compressed.data.decoded(), original.data.as_ref());
         assert!(compressed.data.compressed().len() < original.data.len());
         eprintln!(

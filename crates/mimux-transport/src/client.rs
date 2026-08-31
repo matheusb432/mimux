@@ -91,18 +91,7 @@ impl ConnCore {
                 self.last_seen = now;
                 self.request_socket_open(now);
             }
-            ConnInput::VisibilityResumed(now) => {
-                self.pending
-                    .push_back(ConnEffect::ReconcileRendererAfterResume);
-                if !self.automatic_reconnect
-                    || !matches!(self.state, ConnState::Connected | ConnState::Degraded)
-                {
-                    return;
-                }
-                self.transition(ConnState::Connecting);
-                self.last_seen = now;
-                self.request_socket_open(now);
-            }
+            ConnInput::VisibilityResumed(now) => self.resume_visibility(now),
             ConnInput::Retry(now) => {
                 self.reconnect_at = None;
                 self.automatic_reconnect = true;
@@ -123,12 +112,7 @@ impl ConnCore {
                 self.connection_ready_deadline = None;
                 self.schedule_reconnect(now);
             }
-            ConnInput::FrameReceived(now) => {
-                self.last_seen = now;
-                if self.state == ConnState::Degraded {
-                    self.transition(ConnState::Connected);
-                }
-            }
+            ConnInput::FrameReceived(now) => self.record_frame(now),
             ConnInput::AutomaticReconnectChanged(enabled) => {
                 self.automatic_reconnect = enabled;
             }
@@ -147,6 +131,26 @@ impl ConnCore {
         ConnEffect::Deadline(self.next_deadline())
     }
 
+    fn resume_visibility(&mut self, now: Millis) {
+        self.pending
+            .push_back(ConnEffect::ReconcileRendererAfterResume);
+        if !self.automatic_reconnect
+            || !matches!(self.state, ConnState::Connected | ConnState::Degraded)
+        {
+            return;
+        }
+        self.transition(ConnState::Connecting);
+        self.last_seen = now;
+        self.request_socket_open(now);
+    }
+
+    fn record_frame(&mut self, now: Millis) {
+        self.last_seen = now;
+        if self.state == ConnState::Degraded {
+            self.transition(ConnState::Connected);
+        }
+    }
+
     fn on_tick(&mut self, now: Millis) {
         if let Some(at) = self.reconnect_at
             && now >= at
@@ -163,19 +167,25 @@ impl ConnCore {
             self.schedule_reconnect(now);
             return;
         }
-        if self.state == ConnState::Connected || self.state == ConnState::Degraded {
-            if now.saturating_sub(self.last_seen) > LIVENESS_TIMEOUT_MS {
-                self.schedule_reconnect(now);
-            } else if now.saturating_sub(self.last_seen) > HEARTBEAT_PERIOD_MS {
-                self.transition(ConnState::Degraded);
-                if now.saturating_sub(self.last_heartbeat) >= HEARTBEAT_PERIOD_MS {
-                    self.last_heartbeat = now;
-                    self.pending.push_back(ConnEffect::SendHeartbeat);
-                }
-            } else if now.saturating_sub(self.last_heartbeat) >= HEARTBEAT_PERIOD_MS {
-                self.last_heartbeat = now;
-                self.pending.push_back(ConnEffect::SendHeartbeat);
-            }
+        if !matches!(self.state, ConnState::Connected | ConnState::Degraded) {
+            return;
+        }
+        if now.saturating_sub(self.last_seen) > LIVENESS_TIMEOUT_MS {
+            self.schedule_reconnect(now);
+            return;
+        }
+        if now.saturating_sub(self.last_seen) > HEARTBEAT_PERIOD_MS {
+            self.transition(ConnState::Degraded);
+            self.send_heartbeat_if_due(now);
+            return;
+        }
+        self.send_heartbeat_if_due(now);
+    }
+
+    fn send_heartbeat_if_due(&mut self, now: Millis) {
+        if now.saturating_sub(self.last_heartbeat) >= HEARTBEAT_PERIOD_MS {
+            self.last_heartbeat = now;
+            self.pending.push_back(ConnEffect::SendHeartbeat);
         }
     }
 
@@ -184,15 +194,9 @@ impl ConnCore {
             self.fail_connection();
             return;
         }
-        let attempt = match self.state {
-            ConnState::Reconnecting { attempt } => {
-                let Some(attempt) = attempt.next() else {
-                    self.fail_connection();
-                    return;
-                };
-                attempt
-            }
-            _ => ReconnectAttempt::First,
+        let Some(attempt) = next_reconnect_attempt(self.state) else {
+            self.fail_connection();
+            return;
         };
         let delay = Self::backoff_ms(
             attempt.backoff_index(),
@@ -238,6 +242,17 @@ impl ConnCore {
         .flatten()
         .min()
         .map_or(ConnectionDeadline::Inactive, ConnectionDeadline::At)
+    }
+}
+
+fn next_reconnect_attempt(state: ConnState) -> Option<ReconnectAttempt> {
+    match state {
+        ConnState::Reconnecting { attempt } => attempt.next(),
+        ConnState::New
+        | ConnState::Connecting
+        | ConnState::Connected
+        | ConnState::Degraded
+        | ConnState::Failed => Some(ReconnectAttempt::First),
     }
 }
 

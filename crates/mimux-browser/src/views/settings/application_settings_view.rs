@@ -70,6 +70,16 @@ pub(crate) fn ApplicationSettingsView() -> impl IntoView {
                     {rows}
                 </Card>
 
+                <Eyebrow>{t_string!(i18n, application_settings.system_eyebrow)}</Eyebrow>
+                <Card>
+                    <LinkRow
+                        label=t_string!(i18n, application_settings.system)
+                        hint=t_string!(i18n, application_settings.system_hint)
+                        test_id=test_ids::SYSTEM_SETTINGS_ROW.value()
+                        on_click=Callback::new(move |()| app_navigation.settings.system())
+                    />
+                </Card>
+
                 <Eyebrow>{t_string!(i18n, application_settings.terminal_eyebrow)}</Eyebrow>
                 <Card>
                     <LinkRow

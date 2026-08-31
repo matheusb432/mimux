@@ -10,6 +10,7 @@ pub struct GetUploadFileConstraintsOk {
 }
 
 #[cqrsy::query]
+#[must_use]
 pub fn execute(_: GetUploadFileConstraints) -> GetUploadFileConstraintsOk {
     GetUploadFileConstraintsOk {
         extensions_allowed: UploadFileName::EXTENSIONS_ALLOWED,

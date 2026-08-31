@@ -1,18 +1,18 @@
-//! Project-local multiplexer session creation without terminal navigation.
+//! Project-local terminal session creation that opens the first selected session.
 
 use leptos::{prelude::*, task::spawn_local};
 use leptos_i18n::{t_string, td_string};
 use mimux_client::MimuxClient;
 use mimux_i18n::use_i18n;
-use mimux_models::{ProjectMuxSessions, SessionName};
+use mimux_models::{Project, SessionName};
 use mimux_ui_contracts::test_ids;
 
 use super::super::{
-    api::project_mux_sessions::create_project_mux_sessions,
-    project_mux_sessions::ProjectMuxSessionsContext,
+    api::create_project_terminal_sessions::create_project_terminal_sessions,
+    available_terminal_sessions::AvailableTerminalSessionsContext,
 };
 use crate::shared::{
-    grpc::log_request_error,
+    error::log_error,
     toast::toast_context::ToastContext,
     ui::{
         button::{Button, ButtonSize, ButtonVariant},
@@ -24,32 +24,35 @@ use crate::shared::{
 #[derive(Clone, Copy)]
 pub(in crate::views::terminal) struct ProjectSessionCreatorContext {
     open: RwSignal<bool>,
-    group: RwSignal<Option<ProjectMuxSessions>>,
+    project: RwSignal<Option<Project>>,
     selected: RwSignal<Vec<SessionName>>,
     creating: RwSignal<bool>,
-    active_session: RwSignal<Option<SessionName>>,
 }
 
 impl ProjectSessionCreatorContext {
-    pub(in crate::views::terminal) fn can_open(self, group: &ProjectMuxSessions) -> bool {
+    pub(in crate::views::terminal) fn can_open(
+        self,
+        project: &Project,
+        available_session_names: &[SessionName],
+    ) -> bool {
         !self.creating.get()
-            && group
-                .creation_session_names()
+            && project
+                .mux_session_name()
+                .additional_session_names()
                 .iter()
-                .any(|session_name| !group.contains(session_name))
+                .any(|session_name| !available_session_names.contains(session_name))
     }
 
     pub(in crate::views::terminal) fn open(
         self,
-        group: ProjectMuxSessions,
-        active_session: SessionName,
+        project: Project,
+        available_session_names: &[SessionName],
     ) {
-        if !self.can_open(&group) {
+        if !self.can_open(&project, available_session_names) {
             return;
         }
         self.selected.set(Vec::new());
-        self.active_session.set(Some(active_session));
-        self.group.set(Some(group));
+        self.project.set(Some(project));
         self.open.set(true);
     }
 
@@ -58,9 +61,8 @@ impl ProjectSessionCreatorContext {
             return;
         }
         self.open.set(false);
-        self.group.set(None);
+        self.project.set(None);
         self.selected.set(Vec::new());
-        self.active_session.set(None);
     }
 
     fn contains_selected(self, session_name: &SessionName) -> bool {
@@ -68,15 +70,21 @@ impl ProjectSessionCreatorContext {
             .with(|selected| selected.contains(session_name))
     }
 
+    fn update_selection(
+        selection: &mut Vec<SessionName>,
+        session_name: SessionName,
+        selected: bool,
+    ) {
+        match (selected, selection.contains(&session_name)) {
+            (true, false) => selection.push(session_name),
+            (false, _) => selection.retain(|existing| existing != &session_name),
+            (true, true) => {}
+        }
+    }
+
     fn select(self, session_name: SessionName, selected: bool) {
         self.selected.update(|selection| {
-            if selected {
-                if !selection.contains(&session_name) {
-                    selection.push(session_name);
-                }
-            } else {
-                selection.retain(|existing| existing != &session_name);
-            }
+            Self::update_selection(selection, session_name, selected);
         });
     }
 }
@@ -84,10 +92,9 @@ impl ProjectSessionCreatorContext {
 pub(in crate::views::terminal) fn provide_project_session_creator() {
     provide_context(ProjectSessionCreatorContext {
         open: RwSignal::new(false),
-        group: RwSignal::new(None),
+        project: RwSignal::new(None),
         selected: RwSignal::new(Vec::new()),
         creating: RwSignal::new(false),
-        active_session: RwSignal::new(None),
     });
 }
 
@@ -100,22 +107,30 @@ pub(in crate::views::terminal) fn ProjectSessionCreator() -> impl IntoView {
             creator.open.get()
         }>
             {move || {
-                creator.group.get().map(|group| view! { <ProjectSessionCreatorPanel group /> })
+                creator
+                    .project
+                    .get()
+                    .map(|project| view! { <ProjectSessionCreatorPanel project /> })
             }}
         </Show>
     }
 }
 
 #[component]
-fn ProjectSessionCreatorPanel(group: ProjectMuxSessions) -> impl IntoView {
+fn ProjectSessionCreatorPanel(project: Project) -> impl IntoView {
     let i18n = use_i18n();
     let creator = expect_context::<ProjectSessionCreatorContext>();
-    let project_mux_sessions = expect_context::<ProjectMuxSessionsContext>();
+    let available_terminal_sessions = expect_context::<AvailableTerminalSessionsContext>();
     let grpc_client = expect_context::<MimuxClient>();
     let toasts = expect_context::<ToastContext>();
-    let [first_candidate, second_candidate] = group.creation_session_names();
-    let first_exists = group.contains(&first_candidate);
-    let second_exists = group.contains(&second_candidate);
+    let app_navigation = crate::app::application_navigation::use_app_navigation();
+    let [first_candidate, second_candidate] = project.mux_session_name().additional_session_names();
+    let first_exists_name = first_candidate.clone();
+    let second_exists_name = second_candidate.clone();
+    let first_exists =
+        Signal::derive(move || available_terminal_sessions.contains(&first_exists_name));
+    let second_exists =
+        Signal::derive(move || available_terminal_sessions.contains(&second_exists_name));
     let selection_summary = Signal::derive(move || {
         let count = creator.selected.with(Vec::len);
         if count == 0 {
@@ -142,32 +157,27 @@ fn ProjectSessionCreatorPanel(group: ProjectMuxSessions) -> impl IntoView {
             )
         }
     };
-    let project_id = group.project_id().clone();
-    let canonical_name = SessionName::from(group.canonical_session_name().clone());
+    let project_id = project.id().clone();
     let submit = Callback::new(move |()| {
         if creator.creating.get_untracked() {
             return;
         }
         let selected = creator.selected.get_untracked();
-        if selected.is_empty() {
+        let Some(created_session) = selected.first().cloned() else {
             return;
-        }
+        };
         creator.creating.set(true);
         let grpc_client = grpc_client.clone();
         let project_id = project_id.clone();
-        let active_session = creator
-            .active_session
-            .get_untracked()
-            .unwrap_or_else(|| canonical_name.clone());
         let locale = i18n.get_locale_untracked();
         spawn_local(async move {
             let result =
-                create_project_mux_sessions(&grpc_client, &project_id, selected.clone()).await;
+                create_project_terminal_sessions(&grpc_client, &project_id, &selected).await;
             creator.creating.set(false);
+            available_terminal_sessions.refetch();
             match result {
                 Ok(()) => {
                     creator.dismiss();
-                    project_mux_sessions.refetch();
                     let separator = td_string!(locale, project_session_creator.joiner).to_owned();
                     let sessions = selected
                         .iter()
@@ -177,12 +187,12 @@ fn ProjectSessionCreatorPanel(group: ProjectMuxSessions) -> impl IntoView {
                     toasts.success(td_string!(
                         locale,
                         project_session_creator.created,
-                        sessions = sessions.as_str(),
-                        active_session = active_session.as_ref()
+                        sessions = sessions.as_str()
                     ));
+                    app_navigation.terminal.terminal(created_session);
                 }
                 Err(error) => {
-                    log_request_error("creating project multiplexer sessions failed", &error);
+                    log_error("creating project terminal sessions failed", error);
                     toasts.error(
                         td_string!(locale, terminal_errors.create_session_failed).to_owned(),
                     );
@@ -244,15 +254,15 @@ fn ProjectSessionCreatorPanel(group: ProjectMuxSessions) -> impl IntoView {
 }
 
 #[component]
-fn ProjectSessionCreationOption(name: SessionName, exists: bool) -> impl IntoView {
+fn ProjectSessionCreationOption(name: SessionName, exists: Signal<bool>) -> impl IntoView {
     let i18n = use_i18n();
     let creator = expect_context::<ProjectSessionCreatorContext>();
     let checked_name = name.clone();
     let changed_name = name.clone();
     let accessible_name = name.to_string();
     let test_id = test_ids::project_session_creation_option(name.as_ref());
-    let checked = Signal::derive(move || exists || creator.contains_selected(&checked_name));
-    let disabled = Signal::derive(move || exists || creator.creating.get());
+    let checked = Signal::derive(move || exists.get() || creator.contains_selected(&checked_name));
+    let disabled = Signal::derive(move || exists.get() || creator.creating.get());
 
     view! {
         <Checkbox
@@ -261,7 +271,7 @@ fn ProjectSessionCreationOption(name: SessionName, exists: bool) -> impl IntoVie
             disabled
             aria_label=accessible_name
             on_change=Callback::new(move |selected| {
-                if !exists {
+                if !exists.get_untracked() {
                     creator.select(changed_name.clone(), selected);
                 }
             })
@@ -270,7 +280,7 @@ fn ProjectSessionCreationOption(name: SessionName, exists: bool) -> impl IntoVie
                 <span class="block font-mono text-sm font-semibold">{name.to_string()}</span>
                 <span class="mt-0.5 block text-xs text-faint">
                     {move || {
-                        if exists {
+                        if exists.get() {
                             t_string!(i18n, project_session_creator.already_exists)
                         } else {
                             t_string!(i18n, project_session_creator.available)

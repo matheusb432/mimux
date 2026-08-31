@@ -24,6 +24,29 @@ fn drain_client(client: &mut ConnCore) -> Vec<ConnEffect> {
     }
 }
 
+fn active_deadline(effect: &ConnEffect) -> Millis {
+    match effect {
+        ConnEffect::Deadline(ConnectionDeadline::At(deadline)) => Some(*deadline),
+        _ => None,
+    }
+    .unwrap()
+}
+
+fn wait_for_reconnect_deadline(client: &mut ConnCore, attempt: ReconnectAttempt) -> Millis {
+    loop {
+        match client.poll_effect() {
+            ConnEffect::Deadline(ConnectionDeadline::At(deadline)) => return deadline,
+            ConnEffect::StateChanged(ConnState::Reconnecting {
+                attempt: reported_attempt,
+            }) => assert_eq!(reported_attempt, attempt),
+            effect => assert_eq!(
+                effect,
+                ConnEffect::StateChanged(ConnState::Reconnecting { attempt })
+            ),
+        }
+    }
+}
+
 #[test]
 fn reconnect_state_reports_attempt_budget() {
     let mut client = ConnCore::new(0, 0);
@@ -64,19 +87,11 @@ fn unanswered_handshakes_advance_through_bounded_reconnect_cycle() {
 
     for (index, attempt) in RECONNECT_ATTEMPTS.into_iter().enumerate() {
         assert_eq!(client.state(), ConnState::Reconnecting { attempt });
-        let reconnect_at = match client.poll_effect() {
-            ConnEffect::Deadline(ConnectionDeadline::At(reconnect_at)) => reconnect_at,
-            effect => panic!("missing reconnect deadline: {effect:?}"),
-        };
+        let reconnect_at = active_deadline(&client.poll_effect());
         client.handle_input(ConnInput::Timeout(reconnect_at));
         assert_eq!(client.poll_effect(), ConnEffect::OpenSocket);
 
-        let connection_ready_deadline = match client.poll_effect() {
-            ConnEffect::Deadline(ConnectionDeadline::At(connection_ready_deadline)) => {
-                connection_ready_deadline
-            }
-            effect => panic!("missing connection-ready deadline: {effect:?}"),
-        };
+        let connection_ready_deadline = active_deadline(&client.poll_effect());
         assert!(connection_ready_deadline > reconnect_at);
         client.handle_input(ConnInput::Timeout(connection_ready_deadline));
 
@@ -109,18 +124,7 @@ fn closed_socket_reconnect_cycle_stops_after_five_attempts() {
 
     for attempt in RECONNECT_ATTEMPTS {
         client.handle_input(ConnInput::SocketClosed(now));
-        let reconnect_at = loop {
-            match client.poll_effect() {
-                ConnEffect::Deadline(ConnectionDeadline::At(at)) => break at,
-                ConnEffect::StateChanged(ConnState::Reconnecting {
-                    attempt: reported_attempt,
-                }) if reported_attempt == attempt => {}
-                effect => panic!(
-                    "attempt {} produced unexpected effect: {effect:?}",
-                    attempt.number()
-                ),
-            }
-        };
+        let reconnect_at = wait_for_reconnect_deadline(&mut client, attempt);
 
         assert!(reconnect_at > now);
         let delay = reconnect_at - now;
@@ -153,15 +157,11 @@ fn manual_retry_resets_an_exhausted_cycle() {
 
     for _ in 0..5 {
         client.handle_input(ConnInput::SocketClosed(now));
-        let reconnect_at = match client.poll_effect() {
-            ConnEffect::StateChanged(ConnState::Reconnecting { .. }) => {
-                match client.poll_effect() {
-                    ConnEffect::Deadline(ConnectionDeadline::At(reconnect_at)) => reconnect_at,
-                    effect => panic!("missing reconnect deadline: {effect:?}"),
-                }
-            }
-            effect => panic!("missing reconnect state: {effect:?}"),
-        };
+        assert!(matches!(
+            client.poll_effect(),
+            ConnEffect::StateChanged(ConnState::Reconnecting { .. })
+        ));
+        let reconnect_at = active_deadline(&client.poll_effect());
         client.handle_input(ConnInput::Timeout(reconnect_at));
         assert_eq!(client.poll_effect(), ConnEffect::OpenSocket);
         now = reconnect_at;
@@ -189,15 +189,13 @@ fn successful_handshake_resets_the_retry_budget() {
     let mut client = ConnCore::new(0, 0);
 
     client.handle_input(ConnInput::SocketClosed(0));
-    let reconnect_at = match client.poll_effect() {
+    assert_eq!(
+        client.poll_effect(),
         ConnEffect::StateChanged(ConnState::Reconnecting {
             attempt: ReconnectAttempt::First,
-        }) => match client.poll_effect() {
-            ConnEffect::Deadline(ConnectionDeadline::At(reconnect_at)) => reconnect_at,
-            effect => panic!("missing reconnect deadline: {effect:?}"),
-        },
-        effect => panic!("missing first reconnect state: {effect:?}"),
-    };
+        })
+    );
+    let reconnect_at = active_deadline(&client.poll_effect());
     client.handle_input(ConnInput::Timeout(reconnect_at));
     assert_eq!(client.poll_effect(), ConnEffect::OpenSocket);
     client.handle_input(ConnInput::SocketOpen(reconnect_at + 1));

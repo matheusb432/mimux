@@ -1,21 +1,19 @@
 #![cfg(test)]
 
 use mimux_application::{
-    ports::AppDbStore as _,
-    profiles::{add_profile_projects, create_profile, get_profiles},
+    profiles::{add_profile_projects, create_profile, list_profiles},
     projects::{
         create_project, delete_project, disable_project, enable_project, get_project,
         list_projects, set_project_appearance, update_project,
     },
 };
-use mimux_infra::SqliteStore;
 use mimux_models::{
     ProfileName, ProjectColor, ProjectIcon, ProjectId, ProjectMuxSessionName, ProjectName,
-    ProjectPath, ProjectStatus,
+    ProjectPath, ProjectStatus, ViewableFileExtensions,
 };
 
 struct TestDatabase {
-    store: SqliteStore,
+    pool: sqlx::SqlitePool,
     _directory: tempfile::TempDir,
 }
 
@@ -33,7 +31,7 @@ async fn database() -> TestDatabase {
         .await
         .unwrap();
     TestDatabase {
-        store: SqliteStore::new(pool),
+        pool,
         _directory: directory,
     }
 }
@@ -42,7 +40,7 @@ fn project_id(value: &str) -> ProjectId {
     ProjectId::try_new(value).unwrap()
 }
 
-async fn create_project(database: &TestDatabase, id: &str, color: Option<&str>) {
+async fn create_project(connection: &mut sqlx::SqliteConnection, id: &str, color: Option<&str>) {
     let id = project_id(id);
     let normalized = id.as_ref().to_ascii_lowercase();
     create_project::execute(
@@ -52,8 +50,9 @@ async fn create_project(database: &TestDatabase, id: &str, color: Option<&str>) 
             directory: ProjectPath::try_new(format!("/projects/{normalized}")).unwrap(),
             mux_session_name: ProjectMuxSessionName::try_new(normalized).unwrap(),
             color: color.map(|color| ProjectColor::try_new(color).unwrap()),
+            viewable_extensions: mimux_models::ViewableFileExtensions::default(),
         },
-        &database.store,
+        connection,
     )
     .await
     .unwrap();
@@ -62,20 +61,21 @@ async fn create_project(database: &TestDatabase, id: &str, color: Option<&str>) 
 #[tokio::test]
 async fn crud_preserves_optional_color_status_and_sorted_identity() {
     let database = database().await;
-    create_project(&database, "ZED", Some("#123456")).await;
-    create_project(&database, "LOM", None).await;
+    let mut connection = database.pool.acquire().await.unwrap();
+    create_project(&mut connection, "ZED", Some("#123456")).await;
+    create_project(&mut connection, "LOM", None).await;
     set_project_appearance::execute(
         set_project_appearance::SetProjectAppearance {
             project_id: project_id("ZED"),
             icon: ProjectIcon::try_new("gamepad-2").unwrap(),
             color_override: Some(ProjectColor::try_new("#abcdef").unwrap()),
         },
-        &database.store,
+        &mut connection,
     )
     .await
     .unwrap();
 
-    let listed = list_projects::execute(list_projects::ListProjects, &database.store)
+    let listed = list_projects::execute(list_projects::ListProjects, &mut connection)
         .await
         .unwrap();
     assert_eq!(
@@ -87,6 +87,10 @@ async fn crud_preserves_optional_color_status_and_sorted_identity() {
     );
     assert_eq!(listed[0].configured_color(), None);
     assert_eq!(listed[0].color(), ProjectColor::default());
+    assert_eq!(
+        listed[0].viewable_extensions(),
+        &ViewableFileExtensions::default()
+    );
     assert_eq!(listed[1].appearance().icon().as_str(), "gamepad-2");
     assert_eq!(
         listed[1].appearance().color_override(),
@@ -102,8 +106,9 @@ async fn crud_preserves_optional_color_status_and_sorted_identity() {
             color: update_project::ProjectColorChange::Set(
                 ProjectColor::try_new("#abcdef").unwrap(),
             ),
+            viewable_extensions: Some(ViewableFileExtensions::try_new(["md", "rs"]).unwrap()),
         },
-        &database.store,
+        &mut connection,
     )
     .await
     .unwrap();
@@ -114,8 +119,9 @@ async fn crud_preserves_optional_color_status_and_sorted_identity() {
             directory: None,
             mux_session_name: None,
             color: update_project::ProjectColorChange::Clear,
+            viewable_extensions: None,
         },
-        &database.store,
+        &mut connection,
     )
     .await
     .unwrap();
@@ -123,13 +129,22 @@ async fn crud_preserves_optional_color_status_and_sorted_identity() {
         get_project::GetProject {
             project_id: project_id("LOM"),
         },
-        &database.store,
+        &mut connection,
     )
     .await
     .unwrap();
     assert_eq!(project.display_name().as_ref(), "loom tools");
     assert_eq!(project.configured_color(), None);
     assert_eq!(project.status(), ProjectStatus::Enabled);
+    assert_eq!(
+        project
+            .viewable_extensions()
+            .as_slice()
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        ["md", "rs"]
+    );
 
     let conflict = update_project::execute(
         update_project::UpdateProject {
@@ -138,8 +153,9 @@ async fn crud_preserves_optional_color_status_and_sorted_identity() {
             directory: None,
             mux_session_name: None,
             color: update_project::ProjectColorChange::Unchanged,
+            viewable_extensions: None,
         },
-        &database.store,
+        &mut connection,
     )
     .await
     .unwrap_err();
@@ -152,23 +168,24 @@ async fn crud_preserves_optional_color_status_and_sorted_identity() {
 #[tokio::test]
 async fn disable_retains_membership_without_order_enable_appends_and_delete_compacts() {
     let database = database().await;
-    create_profile::execute(
+    let mut connection = database.pool.acquire().await.unwrap();
+    let profile_id = create_profile::execute(
         create_profile::CreateProfile {
             profile_name: ProfileName::try_new("work").unwrap(),
         },
-        &database.store,
+        &mut connection,
     )
     .await
     .unwrap();
     for id in ["ONE", "TWO", "TRI"] {
-        create_project(&database, id, None).await;
+        create_project(&mut connection, id, None).await;
     }
     add_profile_projects::execute(
         add_profile_projects::AddProfileProjects {
-            profile_name: ProfileName::try_new("work").unwrap(),
+            profile_id,
             project_ids: ["ONE", "TWO", "TRI"].into_iter().map(project_id).collect(),
         },
-        &database.store,
+        &mut connection,
     )
     .await
     .unwrap();
@@ -177,13 +194,13 @@ async fn disable_retains_membership_without_order_enable_appends_and_delete_comp
         disable_project::DisableProject {
             project_id: project_id("TWO"),
         },
-        &database.store,
+        &mut connection,
     )
     .await
     .unwrap();
     let positions: Vec<(String, Option<i64>)> =
         sqlx::query_as("SELECT project_id, position FROM profile_project ORDER BY project_id")
-            .fetch_all(database.store.pool())
+            .fetch_all(&mut *connection)
             .await
             .unwrap();
     assert_eq!(
@@ -194,11 +211,11 @@ async fn disable_retains_membership_without_order_enable_appends_and_delete_comp
             ("TWO".to_owned(), None),
         ]
     );
-    let visible = get_profiles::execute(get_profiles::GetProfiles, &database.store)
+    let visible = list_profiles::execute(list_profiles::ListProfiles, &mut connection)
         .await
         .unwrap();
     assert_eq!(
-        visible.profiles()[0]
+        visible[0]
             .projects()
             .iter()
             .map(|project| project.id().as_ref())
@@ -209,7 +226,7 @@ async fn disable_retains_membership_without_order_enable_appends_and_delete_comp
         disable_project::DisableProject {
             project_id: project_id("TWO"),
         },
-        &database.store,
+        &mut connection,
     )
     .await
     .unwrap_err();
@@ -222,7 +239,7 @@ async fn disable_retains_membership_without_order_enable_appends_and_delete_comp
         enable_project::EnableProject {
             project_id: project_id("TWO"),
         },
-        &database.store,
+        &mut connection,
     )
     .await
     .unwrap();
@@ -230,13 +247,13 @@ async fn disable_retains_membership_without_order_enable_appends_and_delete_comp
         delete_project::DeleteProject {
             project_id: project_id("TRI"),
         },
-        &database.store,
+        &mut connection,
     )
     .await
     .unwrap();
     let ordered: Vec<(String, i64)> =
         sqlx::query_as("SELECT project_id, position FROM profile_project ORDER BY position")
-            .fetch_all(database.store.pool())
+            .fetch_all(&mut *connection)
             .await
             .unwrap();
     assert_eq!(ordered, [("ONE".to_owned(), 0), ("TWO".to_owned(), 1)]);

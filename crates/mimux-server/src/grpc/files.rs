@@ -1,24 +1,32 @@
 use mimux_application::files::{
+    get_profile_file_scope::{
+        self, GetProfileFileScope, GetProfileFileScopeError, ProfileFileRoot, ProfileFileScope,
+    },
     get_upload_file_constraints::{self, GetUploadFileConstraints},
     list_directory::{
-        self, DirectoryEntry, DirectoryEntryKind, DirectoryListing, ListDirectory,
-        ProfileFileFilterRoot,
+        self, AbsoluteDirectoryPath, DirectoryEntry, DirectoryEntryKind, DirectoryListing,
+        ListDirectory, ListDirectoryError,
     },
     read_file::{self, ReadFile},
     upload_file::{self, UploadFile},
 };
 use mimux_models::{UploadDirectoryPath, UploadFileBytes, UploadFileName, UploadFileNameError};
 use mimux_wire::v1::{
-    self, ErrorDetail, ErrorReason, FileEntry, FileEntryKind, FileListing, GetFileListingRequest,
-    GetFileListingResponse, GetUploadFileConstraintsRequest, GetUploadFileConstraintsResponse,
-    ProfileFileFilterListing, ReadFileRequest, ReadFileResponse, UploadFileRequest,
-    UploadFileResponse, file_listing, file_service_server::FileService,
+    self, AllFilesScope, ErrorDetail, ErrorReason, FileEntry, FileEntryKind,
+    GetProfileFileScopeRequest, GetProfileFileScopeResponse, GetUploadFileConstraintsRequest,
+    GetUploadFileConstraintsResponse, ListDirectoryRequest, ListDirectoryResponse,
+    ProjectDirectoryScope, ReadFileRequest, ReadFileResponse, UploadFileRequest,
+    UploadFileResponse, file_service_server::FileService, list_directory_request,
+    profile_file_scope,
 };
 use tonic::{Code, Request, Response, Status};
 
 use crate::{
     file_operations::{FileOperationAdmission, FileOperationError},
-    grpc::{error_detail, logged_status, status},
+    grpc::{
+        acquire_database_connection, decode_profile_id, error_detail, invalid_argument,
+        logged_status, profile_not_found, status,
+    },
     state::AppState,
 };
 
@@ -35,23 +43,66 @@ impl FileApi {
 
 #[tonic::async_trait]
 impl FileService for FileApi {
-    async fn get_file_listing(
+    async fn get_profile_file_scope(
         &self,
-        request: Request<GetFileListingRequest>,
-    ) -> Result<Response<GetFileListingResponse>, Status> {
+        request: Request<GetProfileFileScopeRequest>,
+    ) -> Result<Response<GetProfileFileScopeResponse>, Status> {
+        let profile_id = decode_profile_id(request.into_inner().profile_id)?;
+        let permit = self
+            .state
+            .file_operations
+            .try_acquire()
+            .ok_or_else(busy_status)?;
         let file_system = self.state.file_system;
-        let database = self.state.database.clone();
-        let admission = self.state.file_operations.clone();
-        let path = request.into_inner().path;
-        let listing = admission
-            .run(move || async move {
-                list_directory::execute(ListDirectory { path }, &database, &file_system).await
-            })
+        let mut connection = acquire_database_connection(&self.state.database).await?;
+        let scope = FileOperationAdmission::run_permitted(permit, move || async move {
+            get_profile_file_scope::execute(
+                GetProfileFileScope { profile_id },
+                &mut connection,
+                &file_system,
+            )
+            .await
+        })
+        .await
+        .map_err(file_operation_status)?
+        .map_err(get_profile_file_scope_status)?;
+        Ok(Response::new(GetProfileFileScopeResponse {
+            scope: Some(encode_profile_file_scope(scope)),
+        }))
+    }
+
+    async fn list_directory(
+        &self,
+        request: Request<ListDirectoryRequest>,
+    ) -> Result<Response<ListDirectoryResponse>, Status> {
+        let query = match request.into_inner().target {
+            Some(list_directory_request::Target::Home(_)) => ListDirectory::Home,
+            Some(list_directory_request::Target::AbsolutePath(path)) => {
+                ListDirectory::AbsolutePath(AbsoluteDirectoryPath::try_new(path).map_err(
+                    |error| {
+                        status(
+                            Code::InvalidArgument,
+                            "file path must be absolute",
+                            ErrorDetail {
+                                path: Some(error.path),
+                                ..error_detail(ErrorReason::PathMustBeAbsolute)
+                            },
+                        )
+                    },
+                )?)
+            }
+            None => return Err(invalid_argument("target")),
+        };
+        let file_system = self.state.file_system;
+        let directory = self
+            .state
+            .file_operations
+            .run(move || async move { list_directory::execute(query, &file_system) })
             .await
             .map_err(file_operation_status)?
             .map_err(list_directory_status)?;
-        Ok(Response::new(GetFileListingResponse {
-            listing: Some(encode_listing(listing)),
+        Ok(Response::new(ListDirectoryResponse {
+            directory: Some(encode_directory_listing(directory)),
         }))
     }
 
@@ -135,38 +186,33 @@ impl FileService for FileApi {
     }
 }
 
-fn encode_listing(listing: DirectoryListing) -> FileListing {
-    let value = match listing {
-        DirectoryListing::ProfileFilter { roots } => {
-            file_listing::Value::ProfileFilter(ProfileFileFilterListing {
-                roots: roots.into_iter().map(encode_filter_root).collect(),
+fn encode_profile_file_scope(scope: ProfileFileScope) -> v1::ProfileFileScope {
+    let value = match scope {
+        ProfileFileScope::AllFiles => profile_file_scope::Value::AllFiles(AllFilesScope {}),
+        ProfileFileScope::ProjectDirectories { roots } => {
+            profile_file_scope::Value::ProjectDirectories(ProjectDirectoryScope {
+                roots: roots.into_iter().map(encode_profile_file_root).collect(),
             })
         }
-        DirectoryListing::Directory {
-            path,
-            parent,
-            filter_root,
-            entries,
-        } => file_listing::Value::Directory(v1::DirectoryListing {
-            path: path.to_string_lossy().into_owned(),
-            parent: parent.map(|path| path.to_string_lossy().into_owned()),
-            filter_root: filter_root.map(encode_filter_root),
-            entries: entries.into_iter().map(encode_entry).collect(),
-        }),
     };
-    FileListing { value: Some(value) }
+    v1::ProfileFileScope { value: Some(value) }
 }
 
-fn encode_filter_root(root: ProfileFileFilterRoot) -> v1::ProfileFileFilterRoot {
-    let ProfileFileFilterRoot {
-        project_name,
-        path,
-        project_mux_session_name,
-    } = root;
-    v1::ProfileFileFilterRoot {
-        project_name: project_name.to_string(),
+fn encode_profile_file_root(root: ProfileFileRoot) -> v1::ProfileFileRoot {
+    let ProfileFileRoot { project_id, path } = root;
+    v1::ProfileFileRoot {
+        project_id: project_id.to_string(),
         path: path.to_string_lossy().into_owned(),
-        project_mux_session_name: project_mux_session_name.to_string(),
+    }
+}
+
+fn encode_directory_listing(listing: DirectoryListing) -> v1::DirectoryListing {
+    v1::DirectoryListing {
+        path: listing.path.to_string_lossy().into_owned(),
+        parent: listing
+            .parent
+            .map(|path| path.to_string_lossy().into_owned()),
+        entries: listing.entries.into_iter().map(encode_entry).collect(),
     }
 }
 
@@ -185,17 +231,9 @@ fn encode_entry(entry: DirectoryEntry) -> FileEntry {
     }
 }
 
-fn list_directory_status(error: list_directory::Error) -> Status {
+fn list_directory_status(error: ListDirectoryError) -> Status {
     match error {
-        list_directory::Error::PathMustBeAbsolute { path } => status(
-            Code::InvalidArgument,
-            "file path must be absolute",
-            ErrorDetail {
-                path: Some(path),
-                ..error_detail(ErrorReason::PathMustBeAbsolute)
-            },
-        ),
-        list_directory::Error::NotDirectory { path } => status(
+        ListDirectoryError::NotDirectory { path } => status(
             Code::FailedPrecondition,
             "file path is not a directory",
             ErrorDetail {
@@ -203,7 +241,7 @@ fn list_directory_status(error: list_directory::Error) -> Status {
                 ..error_detail(ErrorReason::NotDirectory)
             },
         ),
-        list_directory::Error::NotFound { path, message } => logged_status(
+        ListDirectoryError::NotFound { path, message } => logged_status(
             "file listing failed",
             &message,
             Code::NotFound,
@@ -213,7 +251,7 @@ fn list_directory_status(error: list_directory::Error) -> Status {
                 ..error_detail(ErrorReason::NotFound)
             },
         ),
-        list_directory::Error::PermissionDenied { path, message } => logged_status(
+        ListDirectoryError::PermissionDenied { path, message } => logged_status(
             "file listing failed",
             &message,
             Code::PermissionDenied,
@@ -223,13 +261,26 @@ fn list_directory_status(error: list_directory::Error) -> Status {
                 ..error_detail(ErrorReason::AccessDenied)
             },
         ),
-        error @ (list_directory::Error::NoHomeDirectory
-        | list_directory::Error::Unexpected { .. }
-        | list_directory::Error::Database { .. }) => logged_status(
-            "file listing failed",
+        error @ (ListDirectoryError::NoHomeDirectory | ListDirectoryError::Unexpected { .. }) => {
+            logged_status(
+                "file listing failed",
+                &error,
+                Code::Internal,
+                "file listing failed",
+                error_detail(ErrorReason::Unexpected),
+            )
+        }
+    }
+}
+
+fn get_profile_file_scope_status(error: GetProfileFileScopeError) -> Status {
+    match error {
+        GetProfileFileScopeError::ProfileNotFound(profile_id) => profile_not_found(profile_id),
+        GetProfileFileScopeError::Unexpected(error) => logged_status(
+            "profile file scope failed",
             &error,
             Code::Internal,
-            "file listing failed",
+            "profile file scope failed",
             error_detail(ErrorReason::Unexpected),
         ),
     }

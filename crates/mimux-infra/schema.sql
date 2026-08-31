@@ -1,11 +1,14 @@
-CREATE TABLE cmd_palette_action (
+CREATE TABLE "cmd_palette_action" (
     cmd_palette_action_id   INTEGER PRIMARY KEY,
     cmd_palette_action_kind TEXT NOT NULL
         REFERENCES cmd_palette_action_kind (cmd_palette_action_kind),
-    display_name            TEXT NOT NULL UNIQUE
+    display_name            TEXT UNIQUE
         CHECK (
-            length(CAST(display_name AS BLOB)) BETWEEN 1 AND 64
-            AND display_name = trim(display_name)
+            display_name IS NULL
+            OR (
+                length(CAST(display_name AS BLOB)) BETWEEN 1 AND 64
+                AND display_name = trim(display_name)
+            )
         ),
     icon_id                 TEXT NOT NULL
         CHECK (
@@ -42,6 +45,14 @@ CREATE TABLE cmd_palette_action (
         CHECK (
             terminal_text IS NULL
             OR length(CAST(terminal_text AS BLOB)) BETWEEN 1 AND 512
+        ),
+    terminal_text_submit    INTEGER NOT NULL DEFAULT 0
+        CHECK (
+            terminal_text_submit IN (0, 1)
+            AND (
+                terminal_text_submit = 0
+                OR cmd_palette_action_kind = 'text'
+            )
         ),
     CHECK (
         (cmd_palette_action_kind = 'keypress'
@@ -94,24 +105,35 @@ CREATE TABLE cmd_palette_menu (
     UNIQUE (profile_id, display_name)
 ) STRICT;
 
-CREATE TABLE cmd_palette_menu_entry (
+CREATE TABLE "cmd_palette_menu_entry" (
     cmd_palette_menu_entry_id INTEGER PRIMARY KEY,
     profile_id                INTEGER NOT NULL,
     cmd_palette_menu_id       INTEGER NOT NULL,
     position                  INTEGER NOT NULL CHECK (position >= 0),
     cmd_palette_action_id     INTEGER
-        REFERENCES cmd_palette_action (cmd_palette_action_id) ON DELETE RESTRICT,
+        REFERENCES "cmd_palette_action" (cmd_palette_action_id) ON DELETE RESTRICT,
     built_in_action           TEXT
         CHECK (
             built_in_action IS NULL
             OR built_in_action IN (
+                'escape',
+                'tab',
+                'control',
+                'alt',
+                'interrupt',
+                'backspace',
+                'left',
+                'up',
+                'down',
+                'right',
+                'home',
+                'end',
                 'open_terminal_picker',
                 'create_project_session',
                 'paste_clipboard',
                 'begin_selection',
                 'open_settings',
-                'cycle_theme',
-                'reconnect'
+                'cycle_theme'
             )
         ),
     child_cmd_palette_menu_id INTEGER,
@@ -151,6 +173,45 @@ CREATE TABLE profile_cmd_palette (
         ON DELETE CASCADE
 ) STRICT;
 
+CREATE TABLE "profile_keybar_action" (
+    profile_keybar_action_id INTEGER PRIMARY KEY,
+    profile_id               INTEGER NOT NULL
+        REFERENCES profile (profile_id) ON DELETE CASCADE,
+    position                 INTEGER NOT NULL CHECK (position BETWEEN 0 AND 31),
+    cmd_palette_action_id    INTEGER
+        REFERENCES "cmd_palette_action" (cmd_palette_action_id) ON DELETE RESTRICT,
+    built_in_action          TEXT
+        CHECK (
+            built_in_action IS NULL
+            OR built_in_action IN (
+                'escape',
+                'tab',
+                'control',
+                'alt',
+                'interrupt',
+                'backspace',
+                'left',
+                'up',
+                'down',
+                'right',
+                'home',
+                'end',
+                'open_terminal_picker',
+                'create_project_session',
+                'paste_clipboard',
+                'begin_selection',
+                'open_settings',
+                'cycle_theme'
+            )
+        ),
+    CHECK (
+        (cmd_palette_action_id IS NOT NULL)
+        + (built_in_action IS NOT NULL)
+        = 1
+    ),
+    UNIQUE (profile_id, position)
+) STRICT;
+
 CREATE TABLE profile_project (
     profile_project_id INTEGER PRIMARY KEY,
     profile_id         INTEGER NOT NULL REFERENCES profile (profile_id) ON DELETE CASCADE,
@@ -163,6 +224,15 @@ CREATE TABLE profile_project (
 CREATE TABLE profile_state (
     profile_state_id  INTEGER PRIMARY KEY CHECK (profile_state_id = 1),
     active_profile_id INTEGER REFERENCES profile (profile_id) ON DELETE SET NULL
+) STRICT;
+
+CREATE TABLE profile_terminal_tab (
+    profile_id   INTEGER NOT NULL,
+    project_id   TEXT NOT NULL,
+    session_name TEXT NOT NULL,
+    PRIMARY KEY (profile_id, session_name),
+    FOREIGN KEY (profile_id, project_id)
+        REFERENCES profile_project (profile_id, project_id) ON DELETE CASCADE
 ) STRICT;
 
 CREATE TABLE project (
@@ -209,6 +279,19 @@ CREATE TABLE project (
         CHECK (strftime('%Y-%m-%dT%H:%M:%fZ', created_at) IS created_at),
     disabled_at               TEXT
         CHECK (strftime('%Y-%m-%dT%H:%M:%fZ', disabled_at) IS disabled_at)
+, viewable_extensions TEXT NOT NULL DEFAULT '["md"]'
+CHECK (
+    json_valid(viewable_extensions)
+    AND json_type(viewable_extensions) = 'array'
+    AND json_array_length(viewable_extensions) <= 32
+)) STRICT;
+
+CREATE TABLE "system_settings" (
+    system_settings_id       INTEGER PRIMARY KEY CHECK (system_settings_id = 1),
+    terminal_shell_lifecycle TEXT NOT NULL DEFAULT 'shell'
+        CHECK (terminal_shell_lifecycle IN ('tmux', 'shell')),
+    autostart_enabled        INTEGER NOT NULL DEFAULT 0
+        CHECK (autostart_enabled IN (0, 1))
 ) STRICT;
 
 CREATE INDEX cmd_palette_action_display_name_nocase
@@ -237,8 +320,21 @@ WHERE child_cmd_palette_menu_id IS NOT NULL;
 CREATE INDEX cmd_palette_menu_entry_profile_order
 ON cmd_palette_menu_entry (profile_id, cmd_palette_menu_id, position);
 
+CREATE UNIQUE INDEX profile_keybar_action_built_in_unique
+ON profile_keybar_action (profile_id, built_in_action)
+WHERE built_in_action IS NOT NULL;
+
+CREATE INDEX profile_keybar_action_custom
+ON profile_keybar_action (cmd_palette_action_id)
+WHERE cmd_palette_action_id IS NOT NULL;
+
+CREATE UNIQUE INDEX profile_keybar_action_custom_unique
+ON profile_keybar_action (profile_id, cmd_palette_action_id)
+WHERE cmd_palette_action_id IS NOT NULL;
+
 CREATE TRIGGER cmd_palette_action_display_name_control_insert
 BEFORE INSERT ON cmd_palette_action
+WHEN NEW.display_name IS NOT NULL
 BEGIN
     SELECT RAISE(ABORT, 'command palette action label contains a control character')
     WHERE EXISTS (
@@ -260,6 +356,7 @@ END;
 
 CREATE TRIGGER cmd_palette_action_display_name_control_update
 BEFORE UPDATE OF display_name ON cmd_palette_action
+WHEN NEW.display_name IS NOT NULL
 BEGIN
     SELECT RAISE(ABORT, 'command palette action label contains a control character')
     WHERE EXISTS (
@@ -407,4 +504,10 @@ BEGIN
         FROM descendant
         WHERE cmd_palette_menu_id = NEW.cmd_palette_menu_id
     );
+END;
+
+CREATE TRIGGER system_settings_prevent_delete
+BEFORE DELETE ON system_settings
+BEGIN
+    SELECT RAISE(ABORT, 'system settings row cannot be deleted');
 END;

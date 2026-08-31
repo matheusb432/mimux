@@ -1,7 +1,5 @@
 //! Validated terminal preference values and storage repair decisions.
 
-use std::{collections::HashSet, fmt};
-
 use thiserror::Error;
 
 /// Validated terminal font size in CSS pixels.
@@ -12,6 +10,14 @@ impl TerminalFontSize {
     pub const MIN: Self = Self(10);
     pub const MAX: Self = Self(20);
     pub const DEFAULT: Self = Self(11);
+
+    fn nearest_bound(px: i64) -> Self {
+        if px < i64::from(Self::MIN.0) {
+            Self::MIN
+        } else {
+            Self::MAX
+        }
+    }
 
     /// Validates a font size against the supported range.
     pub fn new(px: u8) -> Result<Self, TerminalSettingsIssue> {
@@ -38,7 +44,7 @@ impl TerminalFontSize {
         let max = i64::from(Self::MAX.0);
         if px < min || px > max {
             return (
-                if px < min { Self::MIN } else { Self::MAX },
+                Self::nearest_bound(px),
                 Some(TerminalSettingsIssue::FontSizeOutOfRange {
                     raw: raw.into(),
                     min: Self::MIN.0,
@@ -79,289 +85,6 @@ impl TerminalFontSize {
     pub fn to_storage(self) -> String {
         self.0.to_string()
     }
-}
-
-/// A configurable keybar shortcut.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ShortcutId {
-    Esc,
-    Tab,
-    Ctrl,
-    Alt,
-    Interrupt,
-    Backspace,
-    Left,
-    Up,
-    Down,
-    Right,
-    Home,
-    End,
-}
-
-impl ShortcutId {
-    pub const ALL: [Self; 12] = [
-        Self::Esc,
-        Self::Tab,
-        Self::Ctrl,
-        Self::Alt,
-        Self::Interrupt,
-        Self::Backspace,
-        Self::Left,
-        Self::Up,
-        Self::Down,
-        Self::Right,
-        Self::Home,
-        Self::End,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Esc => "Esc",
-            Self::Tab => "Tab",
-            Self::Ctrl => "Ctrl",
-            Self::Alt => "Alt",
-            Self::Interrupt => "^C",
-            Self::Backspace => "\u{232b}",
-            Self::Left => "\u{2190}",
-            Self::Up => "\u{2191}",
-            Self::Down => "\u{2193}",
-            Self::Right => "\u{2192}",
-            Self::Home => "Home",
-            Self::End => "End",
-        }
-    }
-
-    fn storage_id(self) -> &'static str {
-        match self {
-            Self::Esc => "esc",
-            Self::Tab => "tab",
-            Self::Ctrl => "ctrl",
-            Self::Alt => "alt",
-            Self::Interrupt => "interrupt",
-            Self::Backspace => "backspace",
-            Self::Left => "left",
-            Self::Up => "up",
-            Self::Down => "down",
-            Self::Right => "right",
-            Self::Home => "home",
-            Self::End => "end",
-        }
-    }
-}
-
-impl TryFrom<&str> for ShortcutId {
-    type Error = TerminalSettingsIssue;
-
-    fn try_from(raw: &str) -> Result<Self, Self::Error> {
-        let id = match raw {
-            "esc" => Self::Esc,
-            "tab" => Self::Tab,
-            "ctrl" => Self::Ctrl,
-            "alt" => Self::Alt,
-            "interrupt" => Self::Interrupt,
-            "backspace" => Self::Backspace,
-            "left" => Self::Left,
-            "up" => Self::Up,
-            "down" => Self::Down,
-            "right" => Self::Right,
-            "home" | "page_up" => Self::Home,
-            "end" | "page_down" => Self::End,
-            other => {
-                return Err(TerminalSettingsIssue::UnknownShortcut { raw: other.into() });
-            }
-        };
-        Ok(id)
-    }
-}
-
-/// Whether a shortcut appears in the keybar.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ShortcutState {
-    Enabled,
-    Disabled,
-}
-
-/// Direction for moving a shortcut within the keybar.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ShortcutMove {
-    Up,
-    Down,
-}
-
-/// A shortcut and its visibility state at one position in the keybar.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ShortcutSlot {
-    id: ShortcutId,
-    state: ShortcutState,
-}
-
-impl ShortcutSlot {
-    pub fn id(self) -> ShortcutId {
-        self.id
-    }
-
-    pub fn enabled(self) -> bool {
-        self.state == ShortcutState::Enabled
-    }
-
-    fn storage_token(self) -> String {
-        let id = self.id.storage_id();
-        if self.enabled() {
-            id.to_string()
-        } else {
-            format!("!{id}")
-        }
-    }
-}
-
-/// Complete, ordered keybar shortcut configuration.
-///
-/// Every [`ShortcutId`] appears exactly once; disabled shortcuts retain their position.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ShortcutOrder(Vec<ShortcutSlot>);
-
-impl Default for ShortcutOrder {
-    fn default() -> Self {
-        match Self::from_storage(Self::DEFAULT_STORAGE) {
-            TerminalShortcutLoad::Valid(order) | TerminalShortcutLoad::Repaired { order, .. } => {
-                order
-            }
-        }
-    }
-}
-
-impl ShortcutOrder {
-    pub const DEFAULT_STORAGE: &str =
-        "esc,tab,ctrl,alt,interrupt,backspace,left,up,down,right,home,end";
-
-    /// Parses storage and restores missing shortcuts as disabled entries.
-    pub fn from_storage(raw: &str) -> TerminalShortcutLoad {
-        if raw.trim().is_empty() {
-            return TerminalShortcutLoad::Repaired {
-                order: Self::default(),
-                issues: vec![TerminalSettingsIssue::EmptyShortcutStorage],
-            };
-        }
-
-        let mut slots = Vec::new();
-        let mut seen = HashSet::new();
-        let mut issues = Vec::new();
-
-        for token in raw
-            .split(',')
-            .map(str::trim)
-            .filter(|token| !token.is_empty())
-        {
-            let (state, id_raw) = token
-                .strip_prefix('!')
-                .map_or((ShortcutState::Enabled, token), |id| {
-                    (ShortcutState::Disabled, id)
-                });
-
-            match ShortcutId::try_from(id_raw) {
-                Ok(id) if seen.insert(id) => slots.push(ShortcutSlot { id, state }),
-                Ok(id) => issues.push(TerminalSettingsIssue::DuplicateShortcut { id }),
-                Err(issue) => issues.push(issue),
-            }
-        }
-
-        for id in ShortcutId::ALL {
-            if seen.insert(id) {
-                slots.push(ShortcutSlot {
-                    id,
-                    state: ShortcutState::Disabled,
-                });
-                issues.push(TerminalSettingsIssue::MissingShortcut { id });
-            }
-        }
-
-        let order = Self(slots);
-        if issues.is_empty() {
-            TerminalShortcutLoad::Valid(order)
-        } else {
-            TerminalShortcutLoad::Repaired { order, issues }
-        }
-    }
-
-    pub fn slots(&self) -> &[ShortcutSlot] {
-        &self.0
-    }
-
-    pub fn enabled(&self) -> impl Iterator<Item = ShortcutSlot> + '_ {
-        self.0.iter().copied().filter(|slot| slot.enabled())
-    }
-
-    pub fn is_enabled(&self, id: ShortcutId) -> Option<bool> {
-        self.0
-            .iter()
-            .find(|slot| slot.id == id)
-            .map(|slot| slot.enabled())
-    }
-
-    pub fn toggle(&self, id: ShortcutId) -> Self {
-        let mut slots = self.0.clone();
-        if let Some(slot) = slots.iter_mut().find(|slot| slot.id == id) {
-            slot.state = match slot.state {
-                ShortcutState::Enabled => ShortcutState::Disabled,
-                ShortcutState::Disabled => ShortcutState::Enabled,
-            };
-        }
-        Self(slots)
-    }
-
-    pub fn can_move(&self, id: ShortcutId, direction: ShortcutMove) -> bool {
-        self.0
-            .iter()
-            .position(|slot| slot.id == id)
-            .is_some_and(|pos| match direction {
-                ShortcutMove::Up => pos > 0,
-                ShortcutMove::Down => pos + 1 < self.0.len(),
-            })
-    }
-
-    /// Moves a shortcut one position in the requested direction.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`TerminalSettingsIssue::MissingShortcut`] when the shortcut is absent or
-    /// [`TerminalSettingsIssue::MoveUnavailable`] at an edge.
-    pub fn move_slot(
-        &self,
-        id: ShortcutId,
-        direction: ShortcutMove,
-    ) -> Result<Self, TerminalSettingsIssue> {
-        let Some(pos) = self.0.iter().position(|slot| slot.id == id) else {
-            return Err(TerminalSettingsIssue::MissingShortcut { id });
-        };
-
-        let target = match direction {
-            ShortcutMove::Up if pos > 0 => pos - 1,
-            ShortcutMove::Down if pos + 1 < self.0.len() => pos + 1,
-            _ => return Err(TerminalSettingsIssue::MoveUnavailable { id, direction }),
-        };
-
-        let mut slots = self.0.clone();
-        slots.swap(pos, target);
-        Ok(Self(slots))
-    }
-
-    pub fn to_storage(&self) -> String {
-        self.0
-            .iter()
-            .map(|slot| slot.storage_token())
-            .collect::<Vec<_>>()
-            .join(",")
-    }
-}
-
-/// Result of loading a shortcut order, including any repairs made.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TerminalShortcutLoad {
-    Valid(ShortcutOrder),
-    Repaired {
-        order: ShortcutOrder,
-        issues: Vec<TerminalSettingsIssue>,
-    },
 }
 
 /// A selectable terminal color scheme.
@@ -497,7 +220,6 @@ impl TryFrom<&str> for TerminalDirectionalControl {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TerminalSettings {
     font_size: TerminalFontSize,
-    shortcuts: ShortcutOrder,
     terminal_theme: TerminalTheme,
     directional_control: TerminalDirectionalControl,
 }
@@ -505,10 +227,6 @@ pub struct TerminalSettings {
 impl TerminalSettings {
     pub fn font_size(&self) -> TerminalFontSize {
         self.font_size
-    }
-
-    pub fn shortcuts(&self) -> &ShortcutOrder {
-        &self.shortcuts
     }
 
     pub fn terminal_theme(&self) -> TerminalTheme {
@@ -524,7 +242,6 @@ impl Default for TerminalSettings {
     fn default() -> Self {
         Self {
             font_size: TerminalFontSize::DEFAULT,
-            shortcuts: ShortcutOrder::default(),
             terminal_theme: TerminalTheme::DEFAULT,
             directional_control: TerminalDirectionalControl::DEFAULT,
         }
@@ -544,16 +261,11 @@ pub enum TerminalSettingsLoad {
 /// Loads all terminal preferences and reports repaired storage values.
 pub fn load_terminal_settings(
     raw_font: &str,
-    raw_shortcuts: &str,
     raw_theme: &str,
     raw_directional_control: &str,
 ) -> TerminalSettingsLoad {
     let (font_size, font_issue) = TerminalFontSize::repair(raw_font);
-    let shortcut_load = ShortcutOrder::from_storage(raw_shortcuts);
-    let (shortcuts, mut issues) = match shortcut_load {
-        TerminalShortcutLoad::Valid(order) => (order, Vec::new()),
-        TerminalShortcutLoad::Repaired { order, issues } => (order, issues),
-    };
+    let mut issues = Vec::new();
     let (terminal_theme, theme_issue) = TerminalTheme::repair(raw_theme);
     let (directional_control, directional_control_issue) =
         TerminalDirectionalControl::repair(raw_directional_control);
@@ -570,7 +282,6 @@ pub fn load_terminal_settings(
 
     let settings = TerminalSettings {
         font_size,
-        shortcuts,
         terminal_theme,
         directional_control,
     };
@@ -587,29 +298,10 @@ pub enum TerminalSettingsIssue {
     InvalidFontSize { raw: String },
     #[error("terminal font size {raw} is outside {min}..={max}")]
     FontSizeOutOfRange { raw: String, min: u8, max: u8 },
-    #[error("terminal shortcut storage is empty")]
-    EmptyShortcutStorage,
-    #[error("unknown terminal shortcut: {raw}")]
-    UnknownShortcut { raw: String },
-    #[error("duplicate terminal shortcut: {id}")]
-    DuplicateShortcut { id: ShortcutId },
-    #[error("missing terminal shortcut: {id}")]
-    MissingShortcut { id: ShortcutId },
-    #[error("cannot move terminal shortcut {id} {direction:?}")]
-    MoveUnavailable {
-        id: ShortcutId,
-        direction: ShortcutMove,
-    },
     #[error("unknown terminal theme: {raw}")]
     UnknownTerminalTheme { raw: String },
     #[error("unknown terminal directional control: {raw}")]
     UnknownDirectionalControl { raw: String },
-}
-
-impl fmt::Display for ShortcutId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.storage_id())
-    }
 }
 
 #[cfg(test)]

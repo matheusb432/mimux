@@ -1,18 +1,18 @@
 use anyhow::Context;
-use mimux_models::ProfileName;
+use mimux_models::ProfileId;
 use thiserror::Error;
 
-use crate::ports::AppDbStore;
+use crate::database;
 
 #[derive(Debug)]
 pub struct SetActiveProfile {
-    pub profile_name: ProfileName,
+    pub profile_id: ProfileId,
 }
 
 #[derive(Debug, Error)]
 pub enum SetActiveProfileError {
     #[error("profile not found: {0}")]
-    ProfileNotFound(ProfileName),
+    ProfileNotFound(ProfileId),
     #[error(transparent)]
     Unexpected(#[from] anyhow::Error),
 }
@@ -21,10 +21,9 @@ pub enum SetActiveProfileError {
 #[cqrsy::command]
 pub async fn execute(
     command: SetActiveProfile,
-    database: &impl AppDbStore,
+    connection: &mut sqlx::SqliteConnection,
 ) -> Result<(), SetActiveProfileError> {
-    let mut transaction = database
-        .begin_write()
+    let mut transaction = database::begin_write(connection)
         .await
         .context("starting active profile transaction")?;
     let result = sqlx::query!(
@@ -33,22 +32,22 @@ pub async fn execute(
         SET active_profile_id = (
             SELECT profile_id
             FROM profile
-            WHERE name = ?1
+            WHERE profile_id = ?1
         )
         WHERE profile_state_id = 1
           AND EXISTS (
             SELECT 1
             FROM profile
-            WHERE name = ?1
+            WHERE profile_id = ?1
         )
         "#,
-        command.profile_name.as_str(),
+        command.profile_id.as_ref(),
     )
     .execute(&mut *transaction)
     .await
     .context("selecting active profile")?;
     if result.rows_affected() == 0 {
-        return Err(SetActiveProfileError::ProfileNotFound(command.profile_name));
+        return Err(SetActiveProfileError::ProfileNotFound(command.profile_id));
     }
 
     transaction

@@ -1,29 +1,38 @@
 # Terminal benchmarks
 
-The `mimux-benchmarks` package owns deterministic Criterion workloads for the terminal bridge, client transport state machine, and terminal wire protocol. Benchmark support is kept out of the default workspace build; compile every target with:
+The `mimux-benchmarks` package owns deterministic Criterion workloads for quick-read ingestion, the terminal bridge, the client transport state machine, and the terminal wire protocol. Benchmark support is kept out of the default workspace build; compile every target with:
 
 ```bash
 cargo check -p mimux-benchmarks --all-targets
 ```
 
-Run a named Rust benchmark through the repository automation:
+Create or replace the machine-local Criterion baseline, then compare against it:
 
 ```bash
-just bench --benchmark terminal-bridge --case pty-output/4k
-just bench --benchmark terminal-bridge --fast
-just bench --benchmark terminal-transport
-just bench --benchmark terminal-wire
+just bench terminal-quick-read --update
+just bench terminal-quick-read
+just bench terminal-quick-read tmux-popup/wrapped-path --quick
 ```
 
-The fast preset uses 100 Criterion samples, five seconds of warm-up, five seconds of measurement, no plots, and no saved baseline. It is a bounded local signal, not a regression verdict.
+The optional target defaults to `all`. The optional case is forwarded as an exact Criterion filter,
+and `--quick` asks Criterion to stop once it reaches statistical significance. Every generated
+Criterion artifact lives under `.artifacts/benchmarks/criterion`.
 
 The native cases measure these production boundaries:
 
 | Target | Cases | Boundary |
 | -- | -- | -- |
+| `terminal-quick-read` | `path-free/4k`, `ansi-path/single-chunk`, `tmux-popup/wrapped-path`, `tmux-popup/32-chunks` | `TerminalQuickReadIngestor::ingest(&[u8])` over prebuilt terminal bytes |
 | `terminal-bridge` | `pty-output/4k`, `pty-output/32x4k` | `mimux-server` PTY bytes becoming bounded peer frames |
 | `terminal-transport` | `reconnect-cycle`, `heartbeat-cycle` | `mimux-transport::ConnCore` connection lifecycle |
 | `terminal-wire` | raw and Protobuf data at 1 B, 64 B, 8 KiB, and 64 KiB; lifecycle controls | terminal envelope serialization and decoding without WebSocket, PTY, or renderer work |
+
+The tmux popup workload is a bounded slice of an attached tmux 3.4 client capture. The client used
+`TERM=xterm-256color` at 42 columns by 12 rows; the popup was 36 columns by 8 rows and printed the
+same application source path as the main-pane correctness fixture. The slice contains only the
+cursor-addressed wrapped path and its first following control boundary. The 32-chunk workload
+replays that capture 31 times through evenly partitioned, deliberately unaligned chunks. Fixture
+construction and candidate-count checks run before Criterion starts timing.
 
 ## Paired transport report
 
@@ -71,8 +80,15 @@ The browser cases use fresh xterm instances, deterministic ANSI payloads, bounde
 
 ## Baselines
 
-`baselines/<benchmark>/<runner>.toml` stores accepted measurements for one compatible hardware, operating-system, power, and browser-runner series. Normal runs do not modify these files.
+The `local` Criterion baseline under `.artifacts/benchmarks/criterion` stores accepted native
+measurements for one compatible hardware, operating-system, and power-policy series. Normal native
+runs compare against it without replacing it. Browser and custom transport baselines retain their
+separate typed report formats.
 
 Update a baseline only after measuring the exact recorded commit at least three times with the same toolchain, runner, power profile, and competing-load conditions. Review means, medians, confidence intervals, and outliers. A noisy or conflicting series is inconclusive and must not become a regression threshold.
 
-Each native baseline records the Criterion slope point estimate and its 95% confidence interval, workload bytes or timed event count, sample counts, outliers, runner hardware, operating system, power policy, and the measurement commit. Browser baselines record each browser timing directly and must state when repeatability is inconclusive. Wall-clock values are comparable only within the same runner series. Criterion output under `target/criterion/` remains generated and ignored.
+Each native measurement reports the Criterion slope point estimate and its 95% confidence interval,
+sample counts, and outliers. Measurement reports must also record workload bytes or timed event
+count, runner hardware, operating system, power policy, and the measured commit. Browser baselines
+record each browser timing directly and must state when repeatability is inconclusive. Wall-clock
+values are comparable only within the same runner series.

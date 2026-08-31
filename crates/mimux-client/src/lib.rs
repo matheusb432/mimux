@@ -5,7 +5,9 @@ use std::time::Duration;
 use mimux_wire::v1::{
     ErrorDetail, ErrorReason, command_palette_service_client::CommandPaletteServiceClient,
     file_service_client::FileServiceClient, profile_service_client::ProfileServiceClient,
+    profile_terminal_tab_service_client::ProfileTerminalTabServiceClient,
     project_service_client::ProjectServiceClient,
+    system_settings_service_client::SystemSettingsServiceClient,
     terminal_session_service_client::TerminalSessionServiceClient,
 };
 use prost::Message as _;
@@ -109,6 +111,12 @@ pub fn request<T>(message: T) -> Request<T> {
     request_with_timeout(message, REQUEST_TIMEOUT)
 }
 
+/// Builds a request whose lifetime is controlled by its streaming consumer.
+#[must_use]
+pub fn stream_request<T>(message: T) -> Request<T> {
+    Request::new(message)
+}
+
 #[must_use]
 pub fn upload_request<T>(message: T) -> Request<T> {
     request_with_timeout(message, UPLOAD_REQUEST_TIMEOUT)
@@ -135,7 +143,9 @@ pub struct MimuxClient {
     files: FileServiceClient<ClientTransport>,
     command_palette: CommandPaletteServiceClient<ClientTransport>,
     profiles: ProfileServiceClient<ClientTransport>,
+    profile_terminal_tabs: ProfileTerminalTabServiceClient<ClientTransport>,
     projects: ProjectServiceClient<ClientTransport>,
+    system_settings: SystemSettingsServiceClient<ClientTransport>,
     terminal_sessions: TerminalSessionServiceClient<ClientTransport>,
 }
 
@@ -182,7 +192,13 @@ impl MimuxClient {
             profiles: ProfileServiceClient::new(transport.clone())
                 .max_encoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
                 .max_decoding_message_size(MAX_RESPONSE_MESSAGE_SIZE),
+            profile_terminal_tabs: ProfileTerminalTabServiceClient::new(transport.clone())
+                .max_encoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
+                .max_decoding_message_size(MAX_RESPONSE_MESSAGE_SIZE),
             projects: ProjectServiceClient::new(transport.clone())
+                .max_encoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
+                .max_decoding_message_size(MAX_RESPONSE_MESSAGE_SIZE),
+            system_settings: SystemSettingsServiceClient::new(transport.clone())
                 .max_encoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
                 .max_decoding_message_size(MAX_RESPONSE_MESSAGE_SIZE),
             terminal_sessions: TerminalSessionServiceClient::new(transport)
@@ -207,8 +223,18 @@ impl MimuxClient {
     }
 
     #[must_use]
+    pub fn profile_terminal_tabs(&self) -> ProfileTerminalTabServiceClient<ClientTransport> {
+        self.profile_terminal_tabs.clone()
+    }
+
+    #[must_use]
     pub fn projects(&self) -> ProjectServiceClient<ClientTransport> {
         self.projects.clone()
+    }
+
+    #[must_use]
+    pub fn system_settings(&self) -> SystemSettingsServiceClient<ClientTransport> {
+        self.system_settings.clone()
     }
 
     #[must_use]

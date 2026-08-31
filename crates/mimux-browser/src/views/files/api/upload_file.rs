@@ -1,9 +1,7 @@
 use mimux_client::{MimuxClient, upload_request};
 use mimux_wire::v1::UploadFileRequest;
 
-use crate::shared::grpc::{EndpointApiError, endpoint_error};
-
-pub(in crate::views::files) type UploadFileRequestError = EndpointApiError;
+use crate::shared::grpc::RequestError;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(in crate::views::files) struct UploadedFile {
@@ -16,7 +14,7 @@ pub(in crate::views::files) async fn upload_file(
     directory: &str,
     file_name: &str,
     bytes: Vec<u8>,
-) -> Result<UploadedFile, UploadFileRequestError> {
+) -> Result<UploadedFile, RequestError> {
     let response = grpc_client
         .files()
         .upload_file(upload_request(UploadFileRequest {
@@ -24,8 +22,7 @@ pub(in crate::views::files) async fn upload_file(
             file_name: file_name.to_owned(),
             data: bytes,
         }))
-        .await
-        .map_err(endpoint_error)?
+        .await?
         .into_inner();
     Ok(UploadedFile {
         path: response.path,

@@ -4,8 +4,8 @@ mod protobuf;
 #[cfg(feature = "grpc")]
 pub use protobuf::{
     DecodeTerminalFrameError, TERMINAL_DATA_BYTES_MAX, TerminalClientFrame, TerminalData,
-    TerminalDataError, TerminalDimensions, TerminalDimensionsError, TerminalRejection,
-    TerminalServerFrame, TerminalTarget, decode_terminal_client_frame,
+    TerminalDataError, TerminalDimensions, TerminalDimensionsError, TerminalReconnectPolicy,
+    TerminalRejection, TerminalServerFrame, TerminalTarget, decode_terminal_client_frame,
     decode_terminal_server_frame, encode_terminal_client_frame, encode_terminal_server_frame,
 };
 

@@ -1,10 +1,11 @@
 use leptos::prelude::*;
 use leptos_i18n::{t_string, td_string};
-use mimux_i18n::{Locale, get_profiles_error_message, list_projects_error_message, use_i18n};
+use mimux_i18n::{list_profiles_error_message, list_projects_error_message, use_i18n};
 use mimux_ui_contracts::test_ids;
 
 use super::{
-    project_mux_sessions::ProjectMuxSessionsContext,
+    available_terminal_sessions::AvailableTerminalSessionsContext,
+    profile_terminal_tabs::ProfileTerminalTabsContext,
     terminal_model::terminal_tabs::visible_tabs,
     terminal_state::{TerminalSessions, TerminalSessionsContext, terminal_status_label},
     ui::{
@@ -16,16 +17,16 @@ use crate::{
     app::application_navigation::use_app_navigation,
     entities::{
         profiles::{
-            api::query::{GetProfilesRequestError, invalidate_profile_queries, use_get_profiles},
+            api::query::{invalidate_profile_queries, use_get_active_profile},
             project_appearance::ProjectAppearanceMark,
         },
         projects::{
-            api::query::{ListProjectsRequestError, invalidate_project_queries, use_list_projects},
+            api::query::{invalidate_project_queries, use_list_projects},
             enabled_projects,
         },
     },
     shared::{
-        grpc::{ClientApiError, EndpointApiError, log_request_error},
+        grpc::report_request_error,
         ui::{
             app_bar::AppBar,
             button::{Button, ButtonSize, ButtonVariant},
@@ -52,16 +53,14 @@ use crate::{
 pub(crate) fn TerminalPickerView() -> impl IntoView {
     let i18n = use_i18n();
     let app_navigation = use_app_navigation();
-    let profiles_resource = use_get_profiles();
+    let active_profile_resource = use_get_active_profile();
     let terminal_sessions = expect_context::<TerminalSessionsContext>().sessions;
     let projects_resource = use_list_projects();
-    let project_mux_sessions = expect_context::<ProjectMuxSessionsContext>();
+    let available_terminal_sessions = expect_context::<AvailableTerminalSessionsContext>();
+    let profile_tabs = expect_context::<ProfileTerminalTabsContext>();
 
     let visible = move || {
-        let profiles = profiles_resource.get().and_then(Result::ok);
-        let active_profile = profiles
-            .as_ref()
-            .and_then(mimux_models::Profiles::active_profile);
+        let active_profile = active_profile_resource.get().and_then(Result::ok).flatten();
         let projects = enabled_projects(
             projects_resource
                 .get()
@@ -69,14 +68,16 @@ pub(crate) fn TerminalPickerView() -> impl IntoView {
                 .unwrap_or_default(),
         );
         let open_tabs = terminal_sessions.with(TerminalSessions::names);
-        let project_sessions = project_mux_sessions
-            .groups()
+        let available_session_names = available_terminal_sessions
+            .session_names()
             .and_then(Result::ok)
             .unwrap_or_default();
         visible_tabs(
-            active_profile.map(mimux_models::Profile::projects),
+            active_profile.as_ref().map(mimux_models::Profile::projects),
+            profile_tabs.tabs().as_ref(),
+            Some(&profile_tabs.project_selections()),
             &projects,
-            &project_sessions,
+            &available_session_names,
             &open_tabs,
         )
     };
@@ -96,17 +97,28 @@ pub(crate) fn TerminalPickerView() -> impl IntoView {
             <ScreenBody presentation=ScreenBodyPresentation::Picker>
                 <Eyebrow>{move || t_string!(i18n, terminal.projects)}</Eyebrow>
                 {move || {
-                    let profile_error = profiles_resource
+                    let profile_error = active_profile_resource
                         .get()
                         .and_then(Result::err)
-                        .map(|error| get_profiles_request_error_message(i18n.get_locale(), &error));
+                        .map(|error| {
+                            report_request_error(
+                                "loading profiles for terminal picker failed",
+                                i18n.get_locale(),
+                                &error,
+                                list_profiles_error_message,
+                            )
+                        });
                     let project_error = projects_resource
                         .get()
                         .and_then(Result::err)
-                        .map(|error| list_projects_request_error_message(
-                            i18n.get_locale(),
-                            &error,
-                        ));
+                        .map(|error| {
+                            report_request_error(
+                                "loading projects for terminal picker failed",
+                                i18n.get_locale(),
+                                &error,
+                                list_projects_error_message,
+                            )
+                        });
                     profile_error
                         .or(project_error)
                         .map(|message| {
@@ -136,7 +148,7 @@ pub(crate) fn TerminalPickerView() -> impl IntoView {
                 }}
                 {move || {
                     let tabs = visible();
-                    let profiles = profiles_resource.get();
+                    let profiles = active_profile_resource.get();
                     let projects = projects_resource.get();
                     match (profiles, projects) {
                         (None, _) | (_, None) if tabs.is_empty() => {
@@ -184,15 +196,17 @@ pub(crate) fn TerminalPickerView() -> impl IntoView {
                                                         })
                                                     >
                                                         {move || {
-                                                            profiles_resource
+                                                            projects_resource
                                                                 .get()
                                                                 .and_then(Result::ok)
-                                                                .and_then(|profiles| {
-                                                                    let profile = profiles.active_profile()?;
+                                                                .and_then(|projects| {
                                                                     appearance_project_id
                                                                         .as_ref()
                                                                         .and_then(|project_id| {
-                                                                            profile.project_appearance(project_id).cloned()
+                                                                            projects
+                                                                                .iter()
+                                                                                .find(|project| project.id() == project_id)
+                                                                                .map(|project| project.appearance().clone())
                                                                         })
                                                                 })
                                                                 .map_or_else(
@@ -310,31 +324,5 @@ pub(crate) fn TerminalPickerView() -> impl IntoView {
                 }}
             </ScreenBody>
         </Screen>
-    }
-}
-
-fn get_profiles_request_error_message(locale: Locale, error: &GetProfilesRequestError) -> String {
-    log_request_error("loading profiles for terminal picker failed", error);
-    match error {
-        EndpointApiError::Api { error, .. } => get_profiles_error_message(locale, error),
-        EndpointApiError::Client(error) => client_error_message(locale, error),
-    }
-}
-
-fn list_projects_request_error_message(locale: Locale, error: &ListProjectsRequestError) -> String {
-    log_request_error("loading projects for terminal picker failed", error);
-    match error {
-        EndpointApiError::Api { error, .. } => list_projects_error_message(locale, error),
-        EndpointApiError::Client(error) => client_error_message(locale, error),
-    }
-}
-
-fn client_error_message(locale: Locale, error: &ClientApiError) -> String {
-    match error {
-        ClientApiError::Timeout => td_string!(locale, errors.client.timeout).to_owned(),
-        ClientApiError::Transport => td_string!(locale, errors.client.transport).to_owned(),
-        ClientApiError::InvalidResponse => {
-            td_string!(locale, errors.client.invalid_response).to_owned()
-        }
     }
 }

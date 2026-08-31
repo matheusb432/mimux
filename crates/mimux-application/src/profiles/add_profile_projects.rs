@@ -1,45 +1,43 @@
 use anyhow::Context;
-use mimux_models::{ProfileName, ProjectId};
+use mimux_models::{ProfileId, ProjectId};
 use thiserror::Error;
 
-use crate::ports::AppDbStore;
+use crate::database;
 
 #[derive(Debug)]
 pub struct AddProfileProjects {
-    pub profile_name: ProfileName,
+    pub profile_id: ProfileId,
     pub project_ids: Vec<ProjectId>,
 }
 
 #[derive(Debug, Error)]
 pub enum AddProfileProjectsError {
-    #[error("no profile named \"{0}\"")]
-    ProfileNotFound(ProfileName),
+    #[error("profile not found: {0}")]
+    ProfileNotFound(ProfileId),
     #[error(transparent)]
     Unexpected(#[from] anyhow::Error),
 }
 
-/// Appends the given projects to the named profile, skipping ones it already has.
+/// Appends the given projects to the profile, skipping ones it already has.
 #[cqrsy::command]
 pub async fn execute(
     command: AddProfileProjects,
-    database: &impl AppDbStore,
+    connection: &mut sqlx::SqliteConnection,
 ) -> Result<(), AddProfileProjectsError> {
-    let mut transaction = database
-        .begin_write()
+    let mut transaction = database::begin_write(connection)
         .await
         .context("starting profile projects append transaction")?;
-    let profile_id = sqlx::query_scalar!(
-        r#"
-        SELECT profile_id
-        FROM profile
-        WHERE name = ?1
-        "#,
-        command.profile_name.as_str(),
+    let profile_id = *command.profile_id.as_ref();
+    let profile_exists = sqlx::query_scalar!(
+        "SELECT EXISTS(SELECT 1 FROM profile WHERE profile_id = ?1) AS `exists!: bool`",
+        profile_id,
     )
-    .fetch_optional(&mut *transaction)
+    .fetch_one(&mut *transaction)
     .await
-    .context("resolving profile for project append")?
-    .ok_or_else(|| AddProfileProjectsError::ProfileNotFound(command.profile_name.clone()))?;
+    .context("checking profile for project append")?;
+    if !profile_exists {
+        return Err(AddProfileProjectsError::ProfileNotFound(command.profile_id));
+    }
 
     for project_id in &command.project_ids {
         sqlx::query!(

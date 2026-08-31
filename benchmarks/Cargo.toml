@@ -10,6 +10,10 @@ name = "terminal_bridge"
 harness = false
 
 [[bench]]
+name = "terminal_quick_read"
+harness = false
+
+[[bench]]
 name = "terminal_transport"
 harness = false
 
@@ -39,6 +43,7 @@ tokio-tungstenite = "0.29"
 
 [dev-dependencies]
 criterion = { workspace = true }
+mimux-application = { workspace = true, features = ["benchmark-support"] }
 mimux-transport = { workspace = true }
 
 [lints]

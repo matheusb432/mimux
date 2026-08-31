@@ -86,18 +86,22 @@ mod tests {
         b.len() == 7 && b[0] == b'#' && b[1..].iter().all(u8::is_ascii_hexdigit)
     }
 
+    fn assert_wellformed(theme: TerminalTheme) {
+        let palette = colors_for(theme);
+        assert!(is_hex6(palette.background), "{}: bg", theme.id());
+        assert!(is_hex6(palette.foreground), "{}: fg", theme.id());
+        assert!(is_hex6(palette.cursor), "{}: cursor", theme.id());
+        assert!(is_hex6(palette.selection), "{}: selection", theme.id());
+        assert_eq!(palette.ansi.len(), 16);
+        for (index, color) in palette.ansi.iter().enumerate() {
+            assert!(is_hex6(color), "{}: ansi[{index}]", theme.id());
+        }
+    }
+
     #[test]
     fn every_theme_is_wellformed() {
         for theme in TerminalTheme::ALL {
-            let p = colors_for(theme);
-            assert!(is_hex6(p.background), "{}: bg", theme.id());
-            assert!(is_hex6(p.foreground), "{}: fg", theme.id());
-            assert!(is_hex6(p.cursor), "{}: cursor", theme.id());
-            assert!(is_hex6(p.selection), "{}: selection", theme.id());
-            assert_eq!(p.ansi.len(), 16);
-            for (i, c) in p.ansi.iter().enumerate() {
-                assert!(is_hex6(c), "{}: ansi[{i}]", theme.id());
-            }
+            assert_wellformed(theme);
         }
     }
 

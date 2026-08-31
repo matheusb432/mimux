@@ -7,7 +7,9 @@ use leptos_forms_rs::{
 use leptos_i18n::{t_string, td_string};
 use mimux_client::MimuxClient;
 use mimux_i18n::{Locale, list_files_error_message, use_i18n};
-use mimux_models::{Project, ProjectId, ProjectMuxSessionName, ProjectName, ProjectPath};
+use mimux_models::{
+    Project, ProjectId, ProjectMuxSessionName, ProjectName, ProjectPath, ViewableFileExtensions,
+};
 use mimux_ui_contracts::test_ids;
 use serde::{Deserialize, Serialize};
 
@@ -62,7 +64,10 @@ impl ProjectFormValues {
         }
     }
 
-    fn validated(&self) -> Result<ValidatedProjectForm, ValidationErrors> {
+    fn validated(
+        &self,
+        viewable_extensions: ViewableFileExtensions,
+    ) -> Result<ValidatedProjectForm, ValidationErrors> {
         let mut errors = ValidationErrors::new();
         let project_id = validate_field(
             &mut errors,
@@ -96,6 +101,7 @@ impl ProjectFormValues {
                         display_name,
                         directory,
                         mux_session_name,
+                        viewable_extensions,
                     },
                 })
             }
@@ -137,7 +143,8 @@ impl Form for ProjectFormValues {
     }
 
     fn validate(&self) -> Result<(), ValidationErrors> {
-        self.validated().map(|_| ())
+        self.validated(ViewableFileExtensions::default())
+            .map(|_| ())
     }
 
     fn default_values() -> Self {
@@ -183,7 +190,7 @@ pub(super) enum ProjectFormMode {
 #[component]
 #[expect(
     clippy::too_many_lines,
-    reason = "the shared form keeps all five field bindings and their submission contract together"
+    reason = "the shared form keeps all four field bindings and their submission contract together"
 )]
 pub(super) fn ProjectForm(
     mode: ProjectFormMode,
@@ -193,6 +200,13 @@ pub(super) fn ProjectForm(
     on_submit: Callback<ValidatedProjectForm>,
 ) -> impl IntoView {
     let i18n = use_i18n();
+    let viewable_extensions = StoredValue::new(
+        project
+            .as_ref()
+            .map_or_else(ViewableFileExtensions::default, |project| {
+                project.viewable_extensions().clone()
+            }),
+    );
     let initial_values = project.map_or_else(ProjectFormValues::default, |project| {
         ProjectFormValues::from_project(&project)
     });
@@ -224,7 +238,6 @@ pub(super) fn ProjectForm(
         use_field_error(&form, MUX_SESSION_NAME_FIELD),
         locale,
     );
-
     let project_id_form = form.clone();
     let display_name_form = form.clone();
     let directory_form = form.clone();
@@ -235,7 +248,7 @@ pub(super) fn ProjectForm(
         let Ok(values) = submit_form.submit() else {
             return;
         };
-        let Ok(validated) = values.validated() else {
+        let Ok(validated) = values.validated(viewable_extensions.get_value()) else {
             submit_form.mark_not_submitting();
             return;
         };
@@ -467,6 +480,8 @@ fn folder_picker_labels(locale: Locale) -> FolderPickerLabels {
 
 #[cfg(test)]
 mod tests {
+    use mimux_models::ViewableFileExtension;
+
     use super::*;
 
     #[test]
@@ -494,18 +509,31 @@ mod tests {
             directory: "/srv/mimux".to_owned(),
             mux_session_name: "mimux-work".to_owned(),
         };
+        let viewable_extensions = ViewableFileExtensions::try_new([".MD", "rs", "md"]).unwrap();
 
-        let validated = form.validated().unwrap();
+        let validated = form.validated(viewable_extensions).unwrap();
 
         assert_eq!(validated.project_id.as_ref(), "MUX");
         assert_eq!(validated.metadata.display_name.as_ref(), "Mimux");
         assert_eq!(validated.metadata.directory.to_string(), "/srv/mimux");
         assert_eq!(validated.metadata.mux_session_name.as_ref(), "mimux-work");
+        assert_eq!(
+            validated
+                .metadata
+                .viewable_extensions
+                .as_slice()
+                .iter()
+                .map(ViewableFileExtension::as_str)
+                .collect::<Vec<_>>(),
+            ["md", "rs"]
+        );
     }
 
     #[test]
     fn validation_assigns_each_failure_to_its_field() {
-        let errors = ProjectFormValues::default().validated().unwrap_err();
+        let errors = ProjectFormValues::default()
+            .validated(ViewableFileExtensions::default())
+            .unwrap_err();
 
         for field in [
             PROJECT_ID_FIELD,

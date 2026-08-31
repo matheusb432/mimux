@@ -125,15 +125,11 @@ impl RadialMenuItems {
                 maximum: RADIAL_MENU_ITEMS_MAX,
             });
         }
-        for (index, item) in items.iter().enumerate() {
-            if items[..index]
-                .iter()
-                .any(|candidate| candidate.key == item.key)
-            {
-                return Err(RadialMenuItemsError::DuplicateKey {
-                    key: item.key.to_string(),
-                });
-            }
+        let mut keys = std::collections::HashSet::with_capacity(items.len());
+        if let Some(duplicate) = items.iter().find(|item| !keys.insert(item.key.clone())) {
+            return Err(RadialMenuItemsError::DuplicateKey {
+                key: duplicate.key.to_string(),
+            });
         }
 
         Ok(Self(items))
@@ -187,6 +183,27 @@ pub struct RadialMenuGraph {
     wheels: Vec<RadialMenuWheel>,
 }
 
+fn missing_target_key<'a>(
+    wheel: &'a RadialMenuWheel,
+    wheel_keys: &std::collections::HashSet<RadialMenuKey>,
+) -> Option<&'a RadialMenuKey> {
+    wheel.items.iter().find_map(|item| match &item.target {
+        RadialMenuItemTarget::Menu(target_key) if !wheel_keys.contains(target_key) => {
+            Some(target_key)
+        }
+        RadialMenuItemTarget::Action(_) | RadialMenuItemTarget::Menu(_) => None,
+    })
+}
+
+fn missing_target<'a>(
+    wheels: &'a [RadialMenuWheel],
+    wheel_keys: &std::collections::HashSet<RadialMenuKey>,
+) -> Option<(&'a RadialMenuKey, &'a RadialMenuKey)> {
+    wheels.iter().find_map(|wheel| {
+        missing_target_key(wheel, wheel_keys).map(|target_key| (&wheel.key, target_key))
+    })
+}
+
 impl RadialMenuGraph {
     pub fn try_new(
         root_wheel_key: impl Into<String>,
@@ -198,35 +215,29 @@ impl RadialMenuGraph {
         }
 
         let mut wheel_keys = std::collections::HashSet::with_capacity(wheels.len());
-        for wheel in &wheels {
-            if !wheel_keys.insert(wheel.key.clone()) {
-                return Err(RadialMenuGraphError::DuplicateWheelKey {
-                    key: wheel.key.to_string(),
-                });
-            }
-            if wheel.items.is_empty() {
-                return Err(RadialMenuGraphError::EmptyWheel {
-                    key: wheel.key.to_string(),
-                });
-            }
+        if let Some(duplicate) = wheels
+            .iter()
+            .find(|wheel| !wheel_keys.insert(wheel.key.clone()))
+        {
+            return Err(RadialMenuGraphError::DuplicateWheelKey {
+                key: duplicate.key.to_string(),
+            });
+        }
+        if let Some(empty) = wheels.iter().find(|wheel| wheel.items.is_empty()) {
+            return Err(RadialMenuGraphError::EmptyWheel {
+                key: empty.key.to_string(),
+            });
         }
         if !wheel_keys.contains(&root_wheel_key) {
             return Err(RadialMenuGraphError::RootNotFound {
                 key: root_wheel_key.to_string(),
             });
         }
-        for wheel in &wheels {
-            if let Some(target_key) = wheel.items.iter().find_map(|item| match &item.target {
-                RadialMenuItemTarget::Menu(target_key) if !wheel_keys.contains(target_key) => {
-                    Some(target_key)
-                }
-                RadialMenuItemTarget::Action(_) | RadialMenuItemTarget::Menu(_) => None,
-            }) {
-                return Err(RadialMenuGraphError::TargetNotFound {
-                    source_key: wheel.key.to_string(),
-                    target_key: target_key.to_string(),
-                });
-            }
+        if let Some((source_key, target_key)) = missing_target(&wheels, &wheel_keys) {
+            return Err(RadialMenuGraphError::TargetNotFound {
+                source_key: source_key.to_string(),
+                target_key: target_key.to_string(),
+            });
         }
 
         Ok(Self {

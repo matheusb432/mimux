@@ -8,13 +8,14 @@ use mimux_wire::v1::{ProjectChanges, UpdateProjectRequest};
 use prost_types::FieldMask;
 
 use super::query::reconcile_project_queries_after_mutation;
-use crate::{entities::projects::ProjectMetadata, shared::grpc::EndpointApiError};
+use crate::{entities::projects::ProjectMetadata, shared::grpc::RequestError};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ProjectMetadataField {
     DisplayName,
     Directory,
     MuxSessionName,
+    ViewableExtensions,
 }
 
 impl ProjectMetadataField {
@@ -23,6 +24,7 @@ impl ProjectMetadataField {
             Self::DisplayName => "display_name",
             Self::Directory => "directory",
             Self::MuxSessionName => "mux_session_name",
+            Self::ViewableExtensions => "viewable_extensions",
         }
     }
 }
@@ -46,6 +48,9 @@ impl UpdateProject {
         if project.mux_session_name() != &metadata.mux_session_name {
             fields.push(ProjectMetadataField::MuxSessionName);
         }
+        if project.viewable_extensions() != &metadata.viewable_extensions {
+            fields.push(ProjectMetadataField::ViewableExtensions);
+        }
         (!fields.is_empty()).then(|| Self {
             project_id: project.id().clone(),
             metadata,
@@ -61,6 +66,13 @@ impl UpdateProject {
                 directory: self.metadata.directory.to_string(),
                 mux_session_name: self.metadata.mux_session_name.to_string(),
                 color: None,
+                viewable_extensions: self
+                    .metadata
+                    .viewable_extensions
+                    .as_slice()
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
             }),
             update_mask: Some(FieldMask {
                 paths: self
@@ -74,8 +86,19 @@ impl UpdateProject {
     }
 }
 
+async fn update_project(
+    grpc_client: &MimuxClient,
+    request_value: UpdateProjectRequest,
+) -> Result<(), RequestError> {
+    grpc_client
+        .projects()
+        .update_project(request(request_value))
+        .await?;
+    Ok(())
+}
+
 pub(crate) fn use_update_project(
-    on_result: impl Fn(Result<(), EndpointApiError>) + 'static,
+    on_result: impl Fn(Result<(), RequestError>) + 'static,
 ) -> Action<UpdateProject, ()> {
     let grpc_client = expect_context::<MimuxClient>();
     let query_client = expect_context::<QueryClient>();
@@ -87,14 +110,7 @@ pub(crate) fn use_update_project(
         let request_value = input.clone().into_request();
         let on_result = Rc::clone(&on_result);
         async move {
-            let result: Result<(), EndpointApiError> = async {
-                let _response = grpc_client
-                    .projects()
-                    .update_project(request(request_value))
-                    .await?;
-                Ok(())
-            }
-            .await;
+            let result = update_project(&grpc_client, request_value).await;
             on_result(result.clone());
             reconcile_project_queries_after_mutation(query_client, &result).await;
         }
@@ -103,7 +119,9 @@ pub(crate) fn use_update_project(
 
 #[cfg(test)]
 mod tests {
-    use mimux_models::{ProjectMuxSessionName, ProjectName, ProjectPath, ProjectStatus};
+    use mimux_models::{
+        ProjectMuxSessionName, ProjectName, ProjectPath, ProjectStatus, ViewableFileExtensions,
+    };
 
     use super::*;
 
@@ -132,6 +150,7 @@ mod tests {
             display_name: ProjectName::try_new("Mimux browser").unwrap(),
             directory: ProjectPath::try_new("/srv/mimux").unwrap(),
             mux_session_name: ProjectMuxSessionName::try_new("mimux").unwrap(),
+            viewable_extensions: ViewableFileExtensions::default(),
         };
 
         let request = UpdateProject::between(&project(), metadata)

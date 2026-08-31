@@ -7,10 +7,7 @@ use mimux_models::{ProjectAppearance, ProjectId};
 use mimux_wire::v1::SetProjectAppearanceRequest;
 
 use super::query::reconcile_project_queries_after_mutation;
-use crate::{
-    entities::profiles::api::query::reconcile_profile_queries_after_mutation,
-    shared::grpc::EndpointApiError,
-};
+use crate::shared::grpc::RequestError;
 
 #[derive(Clone)]
 pub(crate) struct SetProjectAppearance {
@@ -18,8 +15,26 @@ pub(crate) struct SetProjectAppearance {
     pub appearance: ProjectAppearance,
 }
 
+async fn set_project_appearance(
+    grpc_client: &MimuxClient,
+    input: &SetProjectAppearance,
+) -> Result<(), RequestError> {
+    grpc_client
+        .projects()
+        .set_project_appearance(request(SetProjectAppearanceRequest {
+            project_id: input.project_id.to_string(),
+            icon: input.appearance.icon().as_str().to_owned(),
+            color_override: input
+                .appearance
+                .color_override()
+                .map(|color| color.to_string()),
+        }))
+        .await?;
+    Ok(())
+}
+
 pub(crate) fn use_set_project_appearance(
-    on_result: impl Fn(Result<(), EndpointApiError>) + 'static,
+    on_result: impl Fn(Result<(), RequestError>) + 'static,
 ) -> Action<SetProjectAppearance, ()> {
     let grpc_client = expect_context::<MimuxClient>();
     let query_client = expect_context::<QueryClient>();
@@ -31,23 +46,8 @@ pub(crate) fn use_set_project_appearance(
         let input = input.clone();
         let on_result = Rc::clone(&on_result);
         async move {
-            let result: Result<(), EndpointApiError> = async {
-                let _response = grpc_client
-                    .projects()
-                    .set_project_appearance(request(SetProjectAppearanceRequest {
-                        project_id: input.project_id.to_string(),
-                        icon: input.appearance.icon().as_str().to_owned(),
-                        color_override: input
-                            .appearance
-                            .color_override()
-                            .map(|color| color.to_string()),
-                    }))
-                    .await?;
-                Ok(())
-            }
-            .await;
+            let result = set_project_appearance(&grpc_client, &input).await;
             on_result(result.clone());
-            reconcile_profile_queries_after_mutation(query_client, &result).await;
             reconcile_project_queries_after_mutation(query_client, &result).await;
         }
     })

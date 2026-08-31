@@ -18,14 +18,19 @@ path = "src/lib.rs"
 [dependencies]
 anyhow = { workspace = true }
 clap = { workspace = true }
-directories = "6.0.0"
+directories = { workspace = true }
+mimux-native-service = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-service-manager = "0.11.0"
+sqlx = { workspace = true }
 tempfile = { workspace = true }
 thiserror = { workspace = true }
+tokio = { workspace = true, features = ["rt", "time"] }
 toml_edit = "0.25.13"
 wait-timeout = { workspace = true }
+
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+listeners = "0.6.1"
 
 [lints]
 workspace = true

@@ -14,30 +14,120 @@ pub enum PickAction {
 
 /// Maps a user's menu input to an action against the current session list.
 /// Numbers are 1-based menu indices; anything else attaches by exact name.
+#[must_use]
 pub fn resolve_choice(choice: &str, sessions: &[String]) -> PickAction {
     let c = choice.trim();
     match c {
         "q" => PickAction::Quit,
         "" => PickAction::None,
         "n" => PickAction::New,
-        _ => {
-            if c.bytes().all(|b| b.is_ascii_digit()) {
-                let idx: usize = match c.parse() {
-                    Ok(i) => i,
-                    Err(_) => return PickAction::Invalid, // Numeric overflow.
-                };
-                if (1..=sessions.len()).contains(&idx) {
-                    return PickAction::Attach(sessions[idx - 1].clone());
-                }
-                return PickAction::Invalid;
-            }
-            if sessions.iter().any(|s| s == c) {
-                PickAction::Attach(c.to_string())
-            } else {
-                PickAction::Invalid
-            }
+        _ => resolve_candidate(c, sessions),
+    }
+}
+
+fn resolve_candidate(candidate: &str, sessions: &[String]) -> PickAction {
+    if candidate.bytes().all(|byte| byte.is_ascii_digit()) {
+        return candidate
+            .parse::<usize>()
+            .ok()
+            .and_then(|index| index.checked_sub(1))
+            .and_then(|index| sessions.get(index))
+            .map_or(PickAction::Invalid, |session| {
+                PickAction::Attach(session.clone())
+            });
+    }
+    if sessions.iter().any(|session| session == candidate) {
+        PickAction::Attach(candidate.to_owned())
+    } else {
+        PickAction::Invalid
+    }
+}
+
+enum PickLoop {
+    Continue,
+    Stop,
+}
+
+fn render_sessions(label: &str, sessions: &[String]) {
+    println!("=== {label} sessions ===");
+    if sessions.is_empty() {
+        println!("  (none running)");
+        return;
+    }
+    for (index, session) in sessions.iter().enumerate() {
+        println!("{:2}) {}", index + 1, session);
+    }
+}
+
+fn attach_or_report(multiplexer: &dyn mimux_infra::multiplexer::Multiplexer, target: &str) {
+    if let Err(error) = multiplexer.attach_or_create(target) {
+        println!("{error}");
+        std::thread::sleep(std::time::Duration::from_millis(800));
+    }
+}
+
+fn prompt_new_session(
+    stdin: &std::io::Stdin,
+    line: &mut String,
+    multiplexer: &dyn mimux_infra::multiplexer::Multiplexer,
+) -> anyhow::Result<PickLoop> {
+    use std::io::{BufRead as _, Write as _};
+
+    print!("new session name: ");
+    std::io::stdout().flush()?;
+    line.clear();
+    if stdin.lock().read_line(line)? == 0 {
+        return Ok(PickLoop::Stop);
+    }
+    attach_or_report(multiplexer, line.trim());
+    Ok(PickLoop::Continue)
+}
+
+fn handle_pick_action(
+    action: PickAction,
+    stdin: &std::io::Stdin,
+    line: &mut String,
+    multiplexer: &dyn mimux_infra::multiplexer::Multiplexer,
+) -> anyhow::Result<PickLoop> {
+    match action {
+        PickAction::Quit => Ok(PickLoop::Stop),
+        PickAction::None => Ok(PickLoop::Continue),
+        PickAction::New => prompt_new_session(stdin, line, multiplexer),
+        PickAction::Attach(target) => {
+            attach_or_report(multiplexer, &target);
+            Ok(PickLoop::Continue)
+        }
+        PickAction::Invalid => {
+            println!("no such session");
+            std::thread::sleep(std::time::Duration::from_millis(800));
+            Ok(PickLoop::Continue)
         }
     }
+}
+
+fn run_pick_iteration(
+    stdin: &std::io::Stdin,
+    line: &mut String,
+    multiplexer: &dyn mimux_infra::multiplexer::Multiplexer,
+) -> anyhow::Result<PickLoop> {
+    use std::io::{BufRead as _, Write as _};
+
+    print!("\x1b[2J\x1b[H");
+    let sessions = multiplexer
+        .live_sessions()
+        .into_iter()
+        .map(|name| name.as_ref().to_owned())
+        .collect::<Vec<_>>();
+    render_sessions(multiplexer.label(), &sessions);
+    println!("\n  n) new session    q) quit    [number/name] to attach");
+    print!("pick: ");
+    std::io::stdout().flush()?;
+
+    line.clear();
+    if stdin.lock().read_line(line)? == 0 {
+        return Ok(PickLoop::Stop);
+    }
+    handle_pick_action(resolve_choice(line, &sessions), stdin, line, multiplexer)
 }
 
 /// Runs the selected multiplexer picker until `q` or EOF.
@@ -49,8 +139,6 @@ pub fn run_pick(
     multiplexer: &dyn mimux_infra::multiplexer::Multiplexer,
     attach: Option<&str>,
 ) -> anyhow::Result<()> {
-    use std::io::{BufRead, Write};
-
     if let Some(session) = attach {
         multiplexer.attach_or_create(session)?;
         return Ok(());
@@ -58,56 +146,7 @@ pub fn run_pick(
 
     let stdin = std::io::stdin();
     let mut line = String::new();
-    loop {
-        print!("\x1b[2J\x1b[H");
-        let sessions = multiplexer
-            .live_sessions()
-            .into_iter()
-            .map(|name| name.as_ref().to_owned())
-            .collect::<Vec<_>>();
-        println!("=== {} sessions ===", multiplexer.label());
-        if sessions.is_empty() {
-            println!("  (none running)");
-        } else {
-            for (i, s) in sessions.iter().enumerate() {
-                println!("{:2}) {}", i + 1, s);
-            }
-        }
-        println!("\n  n) new session    q) quit    [number/name] to attach");
-        print!("pick: ");
-        std::io::stdout().flush()?;
-
-        line.clear();
-        if stdin.lock().read_line(&mut line)? == 0 {
-            break; // The WebSocket-backed PTY closed.
-        }
-        match resolve_choice(&line, &sessions) {
-            PickAction::Quit => break,
-            PickAction::None => {}
-            PickAction::New => {
-                print!("new session name: ");
-                std::io::stdout().flush()?;
-                line.clear();
-                if stdin.lock().read_line(&mut line)? == 0 {
-                    break;
-                }
-                if let Err(e) = multiplexer.attach_or_create(line.trim()) {
-                    println!("{e}");
-                    std::thread::sleep(std::time::Duration::from_millis(800));
-                }
-            }
-            PickAction::Attach(target) => {
-                if let Err(error) = multiplexer.attach_or_create(&target) {
-                    println!("{error}");
-                    std::thread::sleep(std::time::Duration::from_millis(800));
-                }
-            }
-            PickAction::Invalid => {
-                println!("no such session");
-                std::thread::sleep(std::time::Duration::from_millis(800));
-            }
-        }
-    }
+    while let PickLoop::Continue = run_pick_iteration(&stdin, &mut line, multiplexer)? {}
     Ok(())
 }
 

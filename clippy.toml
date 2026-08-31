@@ -1,12 +1,5 @@
-# Clippy tuning for this repo's Rust crates. One root file; Clippy discovers
-# it from each crate's manifest dir. `msrv` is intentionally unset: the fleet
-# tracks latest stable, so Clippy may suggest the newest APIs.
-
-# Internal binaries: let Clippy suggest better signatures freely.
 avoid-breaking-exported-api = false
 allow-unwrap-in-tests = true
-allow-expect-in-tests = true
-allow-panic-in-tests = true
-
-# Pairs with the fleet `cognitive_complexity` opt-in; matches the fleet threshold (clippy default is 25).
-cognitive-complexity-threshold = 30
+allow-expect-in-tests = false
+allow-panic-in-tests = false
+excessive-nesting-threshold = 3

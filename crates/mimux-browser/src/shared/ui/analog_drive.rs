@@ -225,17 +225,21 @@ fn pointer_finish_callback(
     })
 }
 
+fn drive_from_keyboard(state: &PointerDriveState, event: &web_sys::KeyboardEvent) {
+    let Some(direction) = keyboard_drive_direction(state.options.axes, event.key().as_str()) else {
+        return;
+    };
+    event.prevent_default();
+    if state.on_drive_start.run(()) {
+        state.on_drive.run(direction);
+        state.on_drive_end.run(());
+    }
+}
+
 fn key_down_callback(state: PointerDriveState) -> Callback<web_sys::KeyboardEvent> {
     let state = SendWrapper::new(state);
     Callback::new(move |event: web_sys::KeyboardEvent| {
-        if let Some(direction) = keyboard_drive_direction(state.options.axes, event.key().as_str())
-        {
-            event.prevent_default();
-            if state.on_drive_start.run(()) {
-                state.on_drive.run(direction);
-                state.on_drive_end.run(());
-            }
-        }
+        drive_from_keyboard(&state, &event);
     })
 }
 

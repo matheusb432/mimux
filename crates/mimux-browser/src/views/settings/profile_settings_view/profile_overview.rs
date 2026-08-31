@@ -1,21 +1,21 @@
 use leptos::{ev::KeyboardEvent, prelude::*};
-use leptos_i18n::{t_string, td_string, tu_string};
+use leptos_i18n::{t_string, tu_string};
 use mimux_i18n::{
-    Locale, create_profile_error_message, get_profiles_error_message, profile_overview_added,
+    create_profile_error_message, list_profiles_error_message, profile_overview_added,
     profile_overview_duplicate_name, profile_overview_project_count, use_i18n,
 };
-use mimux_models::ProfileName;
+use mimux_models::{ProfileName, ProfileNameError};
 use mimux_ui_contracts::test_ids;
 
 use super::profile_helpers::{ProfileNameInputError, validate_profile_name};
 use crate::{
     app::application_navigation::use_app_navigation,
     entities::profiles::api::{
-        create_profile::{CreateProfileRequestError, use_create_profile},
-        query::{GetProfilesRequestError, invalidate_profile_queries, use_get_profiles},
+        create_profile::use_create_profile,
+        query::{invalidate_profile_queries, use_get_active_profile, use_list_profiles},
     },
     shared::{
-        grpc::{ClientApiError, EndpointApiError, log_request_error},
+        grpc::report_request_error,
         toast::toast_context::ToastContext,
         ui::{
             app_bar::AppBar,
@@ -47,7 +47,8 @@ use crate::{
 )]
 pub(crate) fn ProfileOverview() -> impl IntoView {
     let app_navigation = use_app_navigation();
-    let profiles_resource = use_get_profiles();
+    let profiles_resource = use_list_profiles();
+    let active_profile_resource = use_get_active_profile();
     let i18n = use_i18n();
 
     view! {
@@ -66,12 +67,14 @@ pub(crate) fn ProfileOverview() -> impl IntoView {
                         />
                     }
                 }>
-                    {move || match profiles_resource.get() {
-                        None => ().into_any(),
-                        Some(Err(error)) => {
-                            let message = get_profiles_request_error_message(
+                    {move || match (profiles_resource.get(), active_profile_resource.get()) {
+                        (None, _) | (_, None) => ().into_any(),
+                        (Some(Err(error)), _) | (_, Some(Err(error))) => {
+                            let message = report_request_error(
+                                "loading profiles failed",
                                 i18n.get_locale(),
                                 &error,
+                                list_profiles_error_message,
                             );
                             let action: Children = Box::new(move || {
                                 view! {
@@ -96,7 +99,7 @@ pub(crate) fn ProfileOverview() -> impl IntoView {
                             }
                                 .into_any()
                         }
-                        Some(Ok(profiles)) if profiles.profiles().is_empty() => {
+                        (Some(Ok(profiles)), Some(Ok(_))) if profiles.is_empty() => {
                             view! {
                                 <StatusState
                                     message=t_string!(i18n, profile_overview.empty)
@@ -105,18 +108,20 @@ pub(crate) fn ProfileOverview() -> impl IntoView {
                             }
                                 .into_any()
                         }
-                        Some(Ok(profiles)) => {
-                            let active_profile_name = profiles.active_profile_name();
+                        (Some(Ok(profiles)), Some(Ok(active_profile))) => {
+                            let active_profile_id = active_profile
+                                .as_ref()
+                                .map(mimux_models::Profile::id);
                             let rows = profiles
-                                .profiles()
                                 .iter()
                                 .enumerate()
                                 .map(|(index, profile)| {
                                     (
                                         index,
+                                        profile.id(),
                                         profile.name().clone(),
                                         profile.projects().len(),
-                                        active_profile_name == Some(profile.name()),
+                                        active_profile_id == Some(profile.id()),
                                     )
                                 })
                                 .collect::<Vec<_>>();
@@ -124,14 +129,19 @@ pub(crate) fn ProfileOverview() -> impl IntoView {
                                 <Card presentation=CardPresentation::List>
                                     <For
                                         each=move || rows.clone()
-                                        key=|(_, profile_name, _, is_active)| {
-                                            (profile_name.as_str().to_owned(), *is_active)
+                                        key=|(_, profile_id, _, _, is_active)| {
+                                            (*profile_id, *is_active)
                                         }
                                         let:row
                                     >
                                         {
-                                            let (_, profile_name, project_count, is_active) = row;
-                                            let selected_profile_name_value = profile_name.clone();
+                                            let (
+                                                _,
+                                                profile_id,
+                                                profile_name,
+                                                project_count,
+                                                is_active,
+                                            ) = row;
                                             let profile_name_label = profile_name.as_str().to_owned();
                                             let test_id = test_ids::profile_row(&profile_name_label);
                                             let project_label = profile_overview_project_count(
@@ -142,9 +152,7 @@ pub(crate) fn ProfileOverview() -> impl IntoView {
                                                 <SettingsRow
                                                     test_id=test_id
                                                     on_click=Callback::new(move |()| {
-                                                        app_navigation
-                                                            .settings
-                                                            .profile(selected_profile_name_value.clone());
+                                                        app_navigation.settings.profile(profile_id);
                                                     })
                                                 >
                                                     <IconTile>
@@ -205,34 +213,34 @@ fn AddProfileDialog() -> impl IntoView {
 
 #[component]
 fn AddProfileForm() -> impl IntoView {
-    let profiles_resource = use_get_profiles();
+    let profiles_resource = use_list_profiles();
     let i18n = use_i18n();
     let toasts = expect_context::<ToastContext>();
     let dialog = use_dialog_control();
     let profile_name_input = RwSignal::new(String::new());
     let submitted_profile_name = RwSignal::new(None::<ProfileName>);
-    let create_profile = use_create_profile(
-        move |result: Result<(), CreateProfileRequestError>| match result {
-            Ok(()) => {
-                if let Some(submitted_profile_name_value) = submitted_profile_name.get_untracked() {
-                    toasts.success(profile_overview_added(
-                        i18n.get_locale_untracked(),
-                        submitted_profile_name_value.as_str(),
-                    ));
-                }
-                submitted_profile_name.set(None);
-                profile_name_input.set(String::new());
-                dialog.close();
-            }
-            Err(error) => {
-                submitted_profile_name.set(None);
-                toasts.error(create_profile_request_error_message(
+    let create_profile = use_create_profile(move |result| match result {
+        Ok(_) => {
+            if let Some(submitted_profile_name_value) = submitted_profile_name.get_untracked() {
+                toasts.success(profile_overview_added(
                     i18n.get_locale_untracked(),
-                    &error,
+                    submitted_profile_name_value.as_str(),
                 ));
             }
-        },
-    );
+            submitted_profile_name.set(None);
+            profile_name_input.set(String::new());
+            dialog.close();
+        }
+        Err(error) => {
+            submitted_profile_name.set(None);
+            toasts.error(report_request_error(
+                "creating a profile failed",
+                i18n.get_locale_untracked(),
+                &error,
+                create_profile_error_message,
+            ));
+        }
+    });
 
     let submit = move || {
         let profiles = profiles_resource
@@ -244,7 +252,7 @@ fn AddProfileForm() -> impl IntoView {
                 submitted_profile_name.set(Some(profile_name.clone()));
                 create_profile.dispatch_local(profile_name);
             }
-            Err(ProfileNameInputError::Blank) => {
+            Err(ProfileNameInputError::Invalid(ProfileNameError::Blank)) => {
                 toasts.warning(tu_string!(i18n, profile_overview.blank_name));
             }
             Err(ProfileNameInputError::Duplicate(existing)) => {
@@ -289,34 +297,4 @@ fn AddProfileForm() -> impl IntoView {
             </Button>
         </DialogActions>
     }
-}
-
-fn get_profiles_request_error_message(locale: Locale, error: &GetProfilesRequestError) -> String {
-    log_request_error("loading profiles failed", error);
-    match error {
-        EndpointApiError::Api { error, .. } => get_profiles_error_message(locale, error),
-        EndpointApiError::Client(error) => client_error_message(locale, error),
-    }
-}
-
-fn create_profile_request_error_message(
-    locale: Locale,
-    error: &CreateProfileRequestError,
-) -> String {
-    log_request_error("creating a profile failed", error);
-    match error {
-        EndpointApiError::Api { error, .. } => create_profile_error_message(locale, error),
-        EndpointApiError::Client(error) => client_error_message(locale, error),
-    }
-}
-
-fn client_error_message(locale: Locale, error: &ClientApiError) -> String {
-    let message = match error {
-        ClientApiError::Timeout => td_string!(locale, errors.client.timeout),
-        ClientApiError::Transport => td_string!(locale, errors.client.transport),
-        ClientApiError::InvalidResponse => {
-            td_string!(locale, errors.client.invalid_response)
-        }
-    };
-    message.to_owned()
 }

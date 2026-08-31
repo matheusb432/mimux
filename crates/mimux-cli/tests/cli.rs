@@ -1,3 +1,5 @@
+#![cfg(target_os = "linux")]
+
 use std::{fs, net::TcpListener, thread, time::Duration};
 
 mod support;

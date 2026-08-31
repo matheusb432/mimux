@@ -9,10 +9,11 @@ use mimux_e2e::{
     console, handles, poll, terminal,
 };
 use mimux_wire::v1::{
-    CommandPaletteActionConfiguration, CommandPaletteActionDefinition, CommandPaletteBuiltInAction,
-    CommandPaletteMenu, CommandPaletteMenuTarget, CreateCommandPaletteActionRequest,
-    ReplaceProfileCommandPaletteRequest, command_palette_action_definition,
-    command_palette_menu_target,
+    CommandPaletteActionConfiguration, CommandPaletteActionDefinition, CommandPaletteMenu,
+    CommandPaletteMenuTarget, CreateCommandPaletteActionRequest, GetActiveProfileRequest,
+    ReplaceProfileCommandPaletteRequest, ReplaceProfileKeybarRequest, TerminalActionTarget,
+    TerminalBuiltInAction, command_palette_action_definition, command_palette_menu_target,
+    terminal_action_target,
 };
 use playwright_rs::{
     expect,
@@ -21,7 +22,7 @@ use playwright_rs::{
 
 use crate::support::{
     Spec, TerminalSwipeDirection, dialog, filter_has_text, focus_terminal, get_button,
-    get_button_within, seed_clipboard, swipe_terminal, tap_terminal,
+    get_button_within, get_group, seed_clipboard, swipe_terminal, tap_terminal,
 };
 
 const PASTE_COMMAND: &str = "printf 'paste-marker\\n'\n";
@@ -258,11 +259,14 @@ async fn use_directional_control_setting(page: &Page) -> Result<()> {
     Ok(())
 }
 
-async fn use_keybar_without_restoring_terminal_focus(page: &Page) -> Result<()> {
+async fn use_keybar_without_restoring_terminal_focus(page: &Page, action_id: i64) -> Result<()> {
     let focus_guard = page.locator(handles::TERMINAL_COMMAND_PALETTE);
     let escape_key = page.get_by_test_id(&handles::terminal_key("Esc"));
     let control_key = page.get_by_test_id(&handles::terminal_key("Ctrl"));
     let up_key = page.get_by_test_id(&handles::terminal_key("\u{2191}"));
+    let custom_action = page.get_by_test_id(&handles::terminal_keybar_action(&format!(
+        "action:{action_id}"
+    )));
 
     focus_guard.focus().await?;
     escape_key.tap(None).await?;
@@ -277,8 +281,33 @@ async fn use_keybar_without_restoring_terminal_focus(page: &Page) -> Result<()> 
     expect(control_key.clone())
         .to_have_attribute("aria-pressed", "true")
         .await?;
+    let marker_count = terminal::snapshot(page)
+        .await?
+        .lines
+        .iter()
+        .filter(|line| line.contains("palette-action-marker"))
+        .count();
+    custom_action.tap(None).await?;
+    expect(control_key.clone())
+        .to_have_attribute("aria-pressed", "true")
+        .await?;
+    poll::until(
+        "the shared keybar action to send its exact bytes",
+        Duration::from_secs(2),
+        || async {
+            Ok(terminal::snapshot(page)
+                .await?
+                .lines
+                .iter()
+                .filter(|line| line.contains("palette-action-marker"))
+                .count()
+                > marker_count)
+        },
+    )
+    .await?;
     up_key.tap(None).await?;
-    terminal::expect_buffer_contains(page, "modified-arrow^[[1;5A").await?;
+    let modified_arrow = format!("modified-arrow{PALETTE_COMMAND}^[[1;5A");
+    terminal::expect_buffer_contains(page, &modified_arrow).await?;
     expect(control_key.clone())
         .to_have_attribute("aria-pressed", "false")
         .await?;
@@ -293,31 +322,43 @@ async fn use_keybar_without_restoring_terminal_focus(page: &Page) -> Result<()> 
     Ok(())
 }
 
-async fn configure_nested_command_palette(server: &app::ServerProcess) -> Result<()> {
-    let client = MimuxClient::connect(server.origin()).await?;
-    let action = client
+async fn create_text_action(client: &MimuxClient, label: &str, submit: bool) -> Result<i64> {
+    Ok(client
         .command_palette()
         .create_command_palette_action(request(CreateCommandPaletteActionRequest {
             configuration: Some(CommandPaletteActionConfiguration {
-                label: "Palette command".to_owned(),
+                label: Some(label.to_owned()),
                 icon: "terminal".to_owned(),
                 definition: Some(CommandPaletteActionDefinition {
                     value: Some(command_palette_action_definition::Value::Text(
                         PALETTE_COMMAND.to_owned(),
                     )),
+                    submit,
                 }),
             }),
         }))
         .await?
         .into_inner()
-        .action
-        .ok_or_else(|| anyhow!("created command-palette action response is empty"))?;
-    let action_id = action.command_palette_action_id;
+        .command_palette_action_id)
+}
+
+async fn configure_nested_command_palette(server: &app::ServerProcess) -> Result<i64> {
+    let client = MimuxClient::connect(server.origin()).await?;
+    let profile_id = client
+        .profiles()
+        .get_active_profile(request(GetActiveProfileRequest {}))
+        .await?
+        .into_inner()
+        .profile
+        .ok_or_else(|| anyhow!("active profile response is empty"))?
+        .profile_id;
+    let palette_action_id = create_text_action(&client, "Palette command", true).await?;
+    let keybar_action_id = create_text_action(&client, "Palette text", false).await?;
 
     client
         .command_palette()
         .replace_profile_command_palette(request(ReplaceProfileCommandPaletteRequest {
-            profile_name: "work".to_owned(),
+            profile_id,
             root_command_palette_menu_id: 1,
             menus: vec![
                 CommandPaletteMenu {
@@ -327,7 +368,7 @@ async fn configure_nested_command_palette(server: &app::ServerProcess) -> Result
                     entries: vec![
                         menu_target(command_palette_menu_target::Value::CommandPaletteMenuId(2)),
                         menu_target(command_palette_menu_target::Value::CommandPaletteActionId(
-                            action_id,
+                            palette_action_id,
                         )),
                     ],
                 },
@@ -336,12 +377,11 @@ async fn configure_nested_command_palette(server: &app::ServerProcess) -> Result
                     label: "Terminal actions".to_owned(),
                     icon: "terminal".to_owned(),
                     entries: [
-                        CommandPaletteBuiltInAction::OpenTerminalPicker,
-                        CommandPaletteBuiltInAction::PasteClipboard,
-                        CommandPaletteBuiltInAction::BeginSelection,
-                        CommandPaletteBuiltInAction::OpenSettings,
-                        CommandPaletteBuiltInAction::CycleTheme,
-                        CommandPaletteBuiltInAction::Reconnect,
+                        TerminalBuiltInAction::OpenTerminalPicker,
+                        TerminalBuiltInAction::PasteClipboard,
+                        TerminalBuiltInAction::BeginSelection,
+                        TerminalBuiltInAction::OpenSettings,
+                        TerminalBuiltInAction::CycleTheme,
                     ]
                     .into_iter()
                     .map(|action| {
@@ -354,7 +394,38 @@ async fn configure_nested_command_palette(server: &app::ServerProcess) -> Result
             ],
         }))
         .await?;
-    Ok(())
+    let mut keybar_actions = [
+        TerminalBuiltInAction::Escape,
+        TerminalBuiltInAction::Tab,
+        TerminalBuiltInAction::Control,
+        TerminalBuiltInAction::Alt,
+        TerminalBuiltInAction::Interrupt,
+        TerminalBuiltInAction::Backspace,
+        TerminalBuiltInAction::Left,
+        TerminalBuiltInAction::Up,
+        TerminalBuiltInAction::Down,
+        TerminalBuiltInAction::Right,
+        TerminalBuiltInAction::Home,
+        TerminalBuiltInAction::End,
+    ]
+    .into_iter()
+    .map(|action| TerminalActionTarget {
+        value: Some(terminal_action_target::Value::BuiltInAction(action.into())),
+    })
+    .collect::<Vec<_>>();
+    keybar_actions.push(TerminalActionTarget {
+        value: Some(terminal_action_target::Value::CommandPaletteActionId(
+            keybar_action_id,
+        )),
+    });
+    client
+        .command_palette()
+        .replace_profile_keybar(request(ReplaceProfileKeybarRequest {
+            profile_id,
+            actions: keybar_actions,
+        }))
+        .await?;
+    Ok(keybar_action_id)
 }
 
 fn menu_target(value: command_palette_menu_target::Value) -> CommandPaletteMenuTarget {
@@ -365,12 +436,13 @@ async fn use_nested_command_palette(page: &Page) -> Result<()> {
     focus_terminal(page).await?;
     let palette_trigger = page.locator(handles::TERMINAL_COMMAND_PALETTE);
     palette_trigger.tap(None).await?;
-    get_button(page, "Palette command").tap(None).await?;
+    let palette_actions = get_group(page, "Command palette actions");
+    get_button_within(&palette_actions, "Palette command")
+        .tap(None)
+        .await?;
     expect(palette_trigger.clone())
         .to_have_attribute("aria-expanded", "false")
         .await?;
-    focus_terminal(page).await?;
-    page.keyboard().press("Enter", None).await?;
     terminal::expect_buffer_contains(page, "palette-action-marker").await?;
 
     seed_clipboard(page, &scrollback_paste()).await?;
@@ -421,6 +493,13 @@ async fn scroll_terminal_with_joystick_and_swipe(page: &Page) -> Result<()> {
     .await
 }
 
+async fn repeated_backspace_erased_multiple_characters(page: &Page) -> Result<bool> {
+    Ok(!terminal::snapshot(page)
+        .await?
+        .cursor_line
+        .contains(SINGLE_BACKSPACE_RESULT))
+}
+
 /// A user can open a tmux session, use mobile input controls, paste a command, and close it.
 #[tokio::test]
 async fn user_operates_and_closes_a_mobile_tmux_session() -> Result<()> {
@@ -443,7 +522,7 @@ async fn user_operates_and_closes_a_mobile_tmux_session() -> Result<()> {
             ProfileFileFilterSeed::ProfileProjects,
         )?;
         let server = app::start(options).await?;
-        configure_nested_command_palette(&server).await?;
+        let shared_action_id = configure_nested_command_palette(&server).await?;
         let page = &spec.session.page;
         let errors = console::capture_errors(page).await?;
 
@@ -472,7 +551,7 @@ async fn user_operates_and_closes_a_mobile_tmux_session() -> Result<()> {
 
         use_nested_command_palette(page).await?;
 
-        use_keybar_without_restoring_terminal_focus(page).await?;
+        use_keybar_without_restoring_terminal_focus(page, shared_action_id).await?;
 
         page.keyboard()
             .type_text(HELD_BACKSPACE_PROBE, None)
@@ -482,12 +561,7 @@ async fn user_operates_and_closes_a_mobile_tmux_session() -> Result<()> {
         let repeated = poll::until(
             "a held native Backspace to erase more than one character",
             Duration::from_secs(2),
-            || async {
-                Ok(!terminal::snapshot(page)
-                    .await?
-                    .cursor_line
-                    .contains(SINGLE_BACKSPACE_RESULT))
-            },
+            || repeated_backspace_erased_multiple_characters(page),
         )
         .await;
         let released = page.keyboard().up("Backspace").await;

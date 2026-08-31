@@ -1,17 +1,30 @@
 //! Null adapters for hermetic mode.
 
 use mimux_application::ports::{
-    ProjectMuxClient, ProjectMuxClientError, TerminalClient, TerminalClientError, TerminalSession,
+    AutostartManager, AutostartManagerError, MuxClient, MuxClientError, TerminalClient,
+    TerminalClientError, TerminalSession, TerminalTarget,
 };
 
 /// Project-scoped tmux capability with no multiplexer.
 #[derive(Debug, Clone)]
-pub struct NullProjectMuxClient;
+pub struct NullMuxClient;
 
-impl ProjectMuxClient for NullProjectMuxClient {
+#[derive(Clone, Copy, Debug)]
+pub struct NullAutostartManager;
+
+impl AutostartManager for NullAutostartManager {
+    fn set_enabled(
+        &self,
+        _enabled: bool,
+    ) -> impl Future<Output = Result<(), AutostartManagerError>> {
+        std::future::ready(Ok(()))
+    }
+}
+
+impl MuxClient for NullMuxClient {
     fn session_names(
         &self,
-    ) -> impl Future<Output = Result<Vec<mimux_models::SessionName>, ProjectMuxClientError>> {
+    ) -> impl Future<Output = Result<Vec<mimux_models::SessionName>, MuxClientError>> {
         std::future::ready(Ok(Vec::new()))
     }
 
@@ -19,8 +32,8 @@ impl ProjectMuxClient for NullProjectMuxClient {
         &self,
         _session_name: &mimux_models::SessionName,
         _directory: &mimux_models::ProjectPath,
-    ) -> impl Future<Output = Result<(), ProjectMuxClientError>> {
-        std::future::ready(Err(ProjectMuxClientError::Creation {
+    ) -> impl Future<Output = Result<(), MuxClientError>> {
+        std::future::ready(Err(MuxClientError::Creation {
             message: "hermetic mode cannot create tmux sessions".to_owned(),
         }))
     }
@@ -31,25 +44,31 @@ impl ProjectMuxClient for NullProjectMuxClient {
 pub struct NullTerminalClient;
 
 impl TerminalClient for NullTerminalClient {
-    fn session_exists(
-        &self,
-        _name: &mimux_models::SessionName,
-    ) -> Result<bool, TerminalClientError> {
-        Err(TerminalClientError::InspectSession {
-            message: "hermetic mode has no tmux session discovery".to_owned(),
-        })
+    fn session_names(&self) -> Result<Vec<mimux_models::SessionName>, TerminalClientError> {
+        Ok(Vec::new())
+    }
+
+    fn target_exists(&self, _target: &TerminalTarget) -> Result<bool, TerminalClientError> {
+        Err(TerminalClientError::Inspection(anyhow::anyhow!(
+            "hermetic mode has no terminal target discovery"
+        )))
     }
 
     fn open(
         &self,
-        name: &mimux_models::SessionName,
+        target: &TerminalTarget,
     ) -> Result<Box<dyn TerminalSession>, TerminalClientError> {
-        Err(TerminalClientError::AttachSession {
-            message: format!(
-                "hermetic mode cannot attach tmux session '{}'",
-                name.as_ref()
-            ),
-        })
+        Err(TerminalClientError::Open(anyhow::anyhow!(
+            "hermetic mode cannot open terminal target '{}'",
+            target.session_name().as_ref()
+        )))
+    }
+
+    fn create(&self, target: &TerminalTarget) -> Result<(), TerminalClientError> {
+        Err(TerminalClientError::Creation(anyhow::anyhow!(
+            "hermetic mode cannot create terminal target '{}'",
+            target.session_name().as_ref()
+        )))
     }
 }
 
@@ -59,23 +78,17 @@ mod tests {
 
     #[tokio::test]
     async fn null_adapters_list_nothing() {
-        assert!(
-            NullProjectMuxClient
-                .session_names()
-                .await
-                .unwrap()
-                .is_empty()
-        );
+        assert!(NullMuxClient.session_names().await.unwrap().is_empty());
         let name = mimux_models::terminal::SessionName::try_new("work".to_string()).unwrap();
-        assert!(NullTerminalClient.session_exists(&name).is_err());
+        let target = TerminalTarget::MultiplexerSession { session_name: name };
+        assert!(NullTerminalClient.target_exists(&target).is_err());
     }
 
     #[test]
     fn attach_plan_fails_loud() {
         let name = mimux_models::terminal::SessionName::try_new("work".to_string()).unwrap();
-        match NullTerminalClient.open(&name) {
-            Ok(_) => panic!("expected error"),
-            Err(e) => assert!(e.to_string().contains("cannot attach")),
-        }
+        let target = TerminalTarget::MultiplexerSession { session_name: name };
+        let error = NullTerminalClient.open(&target).err().unwrap();
+        assert!(error.to_string().contains("failed to open"));
     }
 }

@@ -5,7 +5,12 @@ use leptos_i18n::t_string;
 use mimux_i18n::use_i18n;
 use mimux_ui_contracts::test_ids;
 
-use super::terminal_keybar::send_input;
+use super::{
+    terminal_action_execution::send_input,
+    terminal_floating_control_visibility::{
+        TerminalFloatingControlInteraction, TerminalFloatingControlSurface,
+    },
+};
 use crate::{
     shared::ui::{
         dpad::{Dpad, DpadDirection, DpadLabels},
@@ -41,28 +46,37 @@ pub fn TerminalKeyboardDpad() -> impl IntoView {
         t_string!(i18n, terminal_controls.move_down),
         t_string!(i18n, terminal_controls.move_left),
     );
+    let disabled = Signal::derive(move || !terminal_sessions_ctx.has_active_capabilities());
+    let floating_control_interaction = TerminalFloatingControlInteraction::new();
 
     view! {
         <FloatingControl placement=FloatingControlPlacement::MiddleStartNearEdge>
-            <Dpad
-                attr:data-testid=test_ids::TERMINAL_KEYBOARD_DPAD.value()
-                labels
-                repeat_delay_ms=TERMINAL_KEY_REPEAT_DELAY_MS
-                repeat_interval_ms=TERMINAL_KEY_REPEAT_INTERVAL_MS
-                disabled=Signal::derive(move || {
-                    !terminal_sessions_ctx.has_active_capabilities()
-                })
-                on_direction_start=Callback::new(move |()| {
-                    terminal_sessions_ctx.has_active_capabilities_untracked()
-                })
-                on_direction=Callback::new(move |direction| {
-                    send_input(
-                        terminal_sessions_ctx,
-                        TerminalInput::Key(terminal_arrow_key(direction)),
-                    );
-                })
-                on_direction_end=Callback::new(|()| {})
-            />
+            <TerminalFloatingControlSurface interaction=floating_control_interaction disabled>
+                <Dpad
+                    attr:data-testid=test_ids::TERMINAL_KEYBOARD_DPAD.value()
+                    attr:style="opacity: 1"
+                    labels
+                    repeat_delay_ms=TERMINAL_KEY_REPEAT_DELAY_MS
+                    repeat_interval_ms=TERMINAL_KEY_REPEAT_INTERVAL_MS
+                    disabled
+                    on_direction_start=Callback::new(move |()| {
+                        let available = terminal_sessions_ctx.has_active_capabilities_untracked();
+                        if available {
+                            floating_control_interaction.start_interaction();
+                        }
+                        available
+                    })
+                    on_direction=Callback::new(move |direction| {
+                        send_input(
+                            terminal_sessions_ctx,
+                            TerminalInput::Key(terminal_arrow_key(direction)),
+                        );
+                    })
+                    on_direction_end=Callback::new(move |()| {
+                        floating_control_interaction.finish_interaction();
+                    })
+                />
+            </TerminalFloatingControlSurface>
         </FloatingControl>
     }
 }

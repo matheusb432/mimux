@@ -1,23 +1,19 @@
 use leptos::prelude::*;
 use leptos_i18n::{t_string, td_string};
-use mimux_i18n::{
-    Locale, add_profile_projects_error_message, list_projects_error_message, use_i18n,
-};
-use mimux_models::{ProfileName, Project, ProjectId};
+use mimux_i18n::{add_profile_projects_error_message, list_projects_error_message, use_i18n};
+use mimux_models::{ProfileId, ProfileName, Project, ProjectId};
 use mimux_ui_contracts::test_ids;
 
 use crate::{
     entities::{
         profiles::api::{
-            add_profile_projects::{
-                AddProfileProjects, AddProfileProjectsRequestError, use_add_profile_projects,
-            },
+            add_profile_projects::{AddProfileProjects, use_add_profile_projects},
             query::invalidate_profile_queries,
         },
-        projects::api::query::{ListProjectsRequestError, invalidate_project_queries},
+        projects::api::query::invalidate_project_queries,
     },
     shared::{
-        grpc::{ClientApiError, EndpointApiError, log_request_error},
+        grpc::{RequestError, report_request_error},
         toast::toast_context::ToastContext,
         ui::{
             badge::{Badge, BadgeTone},
@@ -41,6 +37,15 @@ struct ProjectChoice {
     project_id: ProjectId,
     path: String,
     already_added: bool,
+}
+
+#[derive(Clone, Copy)]
+enum AddProjectSubmission {
+    Persisted {
+        profile_id: ProfileId,
+        profile_name: RwSignal<ProfileName>,
+    },
+    Draft(Callback<Vec<ProjectId>>),
 }
 
 fn project_choices(projects: &[Project], profile_project_ids: &[ProjectId]) -> Vec<ProjectChoice> {
@@ -69,9 +74,11 @@ fn choice_matches_filter(choice: &ProjectChoice, filter: &str) -> bool {
 pub(crate) fn AddProjectDialog(
     profile_name: ProfileName,
     profile_project_ids: Signal<Vec<ProjectId>>,
-    projects_resource: LocalResource<Result<Vec<Project>, ListProjectsRequestError>>,
+    projects_resource: LocalResource<Result<Vec<Project>, RequestError>>,
+    on_add: Callback<Vec<ProjectId>>,
 ) -> impl IntoView {
     let i18n = use_i18n();
+    let profile_name_label = String::from(profile_name);
 
     view! {
         <DialogRoot presentation=DialogRootPresentation::Flexible>
@@ -81,20 +88,30 @@ pub(crate) fn AddProjectDialog(
             >
                 {move || t_string!(i18n, add_project.trigger)}
             </DialogTrigger>
-            <AddProjectDialogContent
-                profile_name=profile_name.clone()
-                profile_project_ids
-                projects_resource
-            />
+            <DialogModal
+                title=td_string!(
+                    i18n.get_locale(),
+                    add_project.title,
+                    profile_name = profile_name_label.as_str()
+                )
+                description=t_string!(i18n, add_project.description)
+            >
+                <AddProjectForm
+                    submission=AddProjectSubmission::Draft(on_add)
+                    profile_project_ids
+                    projects_resource
+                />
+            </DialogModal>
         </DialogRoot>
     }
 }
 
 #[component]
 pub(crate) fn AddProjectDialogContent(
+    profile_id: ProfileId,
     profile_name: ProfileName,
     profile_project_ids: Signal<Vec<ProjectId>>,
-    projects_resource: LocalResource<Result<Vec<Project>, ListProjectsRequestError>>,
+    projects_resource: LocalResource<Result<Vec<Project>, RequestError>>,
 ) -> impl IntoView {
     let i18n = use_i18n();
     let profile_name_label = profile_name.as_str().to_owned();
@@ -109,16 +126,23 @@ pub(crate) fn AddProjectDialogContent(
             )
             description=t_string!(i18n, add_project.description)
         >
-            <AddProjectForm profile_name profile_project_ids projects_resource />
+            <AddProjectForm
+                submission=AddProjectSubmission::Persisted {
+                    profile_id,
+                    profile_name,
+                }
+                profile_project_ids
+                projects_resource
+            />
         </DialogModal>
     }
 }
 
 #[component]
 fn AddProjectForm(
-    profile_name: RwSignal<ProfileName>,
+    submission: AddProjectSubmission,
     profile_project_ids: Signal<Vec<ProjectId>>,
-    projects_resource: LocalResource<Result<Vec<Project>, ListProjectsRequestError>>,
+    projects_resource: LocalResource<Result<Vec<Project>, RequestError>>,
 ) -> impl IntoView {
     let i18n = use_i18n();
     let dialog = use_dialog_control();
@@ -126,41 +150,53 @@ fn AddProjectForm(
     let filter = RwSignal::new(String::new());
     let project_ids_selected = RwSignal::new(Vec::<ProjectId>::new());
     let selection_empty = Signal::derive(move || project_ids_selected.with(Vec::is_empty));
-    let add_projects =
-        use_add_profile_projects(move |result: Result<(), AddProfileProjectsRequestError>| {
-            match result {
-                Ok(()) => {
-                    let count = project_ids_selected.with_untracked(Vec::len);
-                    let saved_profile_name = profile_name.get_untracked();
-                    toasts.success(td_string!(
-                        i18n.get_locale_untracked(),
-                        add_project.added,
-                        count = count,
-                        profile_name = saved_profile_name.as_str()
-                    ));
-                    project_ids_selected.set(Vec::new());
-                    dialog.close();
-                }
-                Err(error) => {
-                    log_request_error("adding projects to a profile failed", &error);
-                    toasts.error(add_profile_projects_request_error_message(
-                        i18n.get_locale_untracked(),
-                        &error,
-                    ));
-                }
+    let add_projects = use_add_profile_projects(move |result| match result {
+        Ok(()) => {
+            let count = project_ids_selected.with_untracked(Vec::len);
+            if let AddProjectSubmission::Persisted { profile_name, .. } = submission {
+                let saved_profile_name = profile_name.get_untracked();
+                toasts.success(td_string!(
+                    i18n.get_locale_untracked(),
+                    add_project.added,
+                    count = count,
+                    profile_name = saved_profile_name.as_str()
+                ));
             }
-        });
-    let add_projects_pending = add_projects.pending();
+            project_ids_selected.set(Vec::new());
+            dialog.close();
+        }
+        Err(error) => {
+            toasts.error(report_request_error(
+                "adding projects to a profile failed",
+                i18n.get_locale_untracked(),
+                &error,
+                add_profile_projects_error_message,
+            ));
+        }
+    });
+    let add_projects_pending = Signal::derive(move || match submission {
+        AddProjectSubmission::Persisted { .. } => add_projects.pending().get(),
+        AddProjectSubmission::Draft(_) => false,
+    });
 
     let submit = Callback::new(move |()| {
         let project_ids = project_ids_selected.get_untracked();
         if project_ids.is_empty() {
             return;
         }
-        add_projects.dispatch_local(AddProfileProjects {
-            profile_name: profile_name.get_untracked(),
-            project_ids,
-        });
+        match submission {
+            AddProjectSubmission::Persisted { profile_id, .. } => {
+                add_projects.dispatch_local(AddProfileProjects {
+                    profile_id,
+                    project_ids,
+                });
+            }
+            AddProjectSubmission::Draft(on_add) => {
+                on_add.run(project_ids);
+                project_ids_selected.set(Vec::new());
+                dialog.close();
+            }
+        }
     });
 
     view! {
@@ -175,11 +211,15 @@ fn AddProjectForm(
             {move || match projects_resource.get() {
                 None => ().into_any(),
                 Some(Err(error)) => {
-                    log_request_error("loading tracked projects failed", &error);
                     view! {
                         <PickerMessage
                             title=t_string!(i18n, add_project.load_failed)
-                            detail=list_projects_request_error_message(i18n.get_locale(), &error)
+                            detail=report_request_error(
+                                "loading tracked projects failed",
+                                i18n.get_locale(),
+                                &error,
+                                list_projects_error_message,
+                            )
                         />
                         <DialogActions>
                             <DialogCloseButton>
@@ -376,34 +416,6 @@ fn PickerMessage(#[prop(into)] title: String, #[prop(into)] detail: String) -> i
             </NoticePanel>
         </div>
     }
-}
-
-fn add_profile_projects_request_error_message(
-    locale: Locale,
-    error: &AddProfileProjectsRequestError,
-) -> String {
-    match error {
-        EndpointApiError::Api { error, .. } => add_profile_projects_error_message(locale, error),
-        EndpointApiError::Client(error) => client_error_message(locale, error),
-    }
-}
-
-fn list_projects_request_error_message(locale: Locale, error: &ListProjectsRequestError) -> String {
-    match error {
-        EndpointApiError::Api { error, .. } => list_projects_error_message(locale, error),
-        EndpointApiError::Client(error) => client_error_message(locale, error),
-    }
-}
-
-fn client_error_message(locale: Locale, error: &ClientApiError) -> String {
-    let message = match error {
-        ClientApiError::Timeout => td_string!(locale, errors.client.timeout),
-        ClientApiError::Transport => td_string!(locale, errors.client.transport),
-        ClientApiError::InvalidResponse => {
-            td_string!(locale, errors.client.invalid_response)
-        }
-    };
-    message.to_owned()
 }
 
 #[cfg(test)]

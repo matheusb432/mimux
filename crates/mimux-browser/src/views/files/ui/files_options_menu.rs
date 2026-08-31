@@ -9,13 +9,11 @@ use mimux_ui_contracts::{element_ids, test_ids};
 use crate::{
     app::application_navigation::use_app_navigation,
     entities::profiles::api::{
-        query::use_get_profiles,
-        set_profile_file_filter::{
-            SetProfileFileFilter, SetProfileFileFilterRequestError, use_set_profile_file_filter,
-        },
+        query::use_get_active_profile,
+        set_profile_file_filter::{SetProfileFileFilter, use_set_profile_file_filter},
     },
     shared::{
-        grpc::{ClientApiError, EndpointApiError, log_request_error},
+        grpc::report_request_error,
         toast::toast_context::ToastContext,
         ui::{
             disclosure::use_disclosure_with_initial,
@@ -29,6 +27,31 @@ use crate::{
     views::files::files_view_state::{ActiveProfileFileFilter, active_profile_file_filter},
 };
 
+fn report_set_file_filter_result(
+    result: Result<(), crate::shared::grpc::RequestError>,
+    profile_name: Option<ProfileName>,
+    toasts: ToastContext,
+    locale: Locale,
+) {
+    match result {
+        Ok(()) => {
+            if let Some(profile_name) = profile_name {
+                toasts.success(td_string!(
+                    locale,
+                    files_options.file_filter_updated,
+                    profile_name = profile_name.as_str()
+                ));
+            }
+        }
+        Err(error) => toasts.error(report_request_error(
+            "updating the profile file filter from Files failed",
+            locale,
+            &error,
+            set_profile_file_filter_error_message,
+        )),
+    }
+}
+
 #[component]
 pub(in crate::views::files) fn FilesOptionsMenu(
     #[prop(optional, into)] disabled: Signal<bool>,
@@ -37,40 +60,21 @@ pub(in crate::views::files) fn FilesOptionsMenu(
     let disclosure = use_disclosure_with_initial(false);
     close_when_disabled(disabled, move || disclosure.close());
     let app_navigation = use_app_navigation();
-    let profiles_query = use_get_profiles();
+    let active_profile_query = use_get_active_profile();
     let active = Signal::derive(move || {
-        profiles_query.with(|profiles_result| match profiles_result {
-            Some(Ok(profiles)) => active_profile_file_filter(Some(profiles)),
+        active_profile_query.with(|profile_result| match profile_result {
+            Some(Ok(profile)) => active_profile_file_filter(profile.as_ref()),
             None | Some(Err(_)) => None,
         })
     });
     let all_files_selected = all_files_selected(active);
     let pending_profile_name = RwSignal::new(None::<ProfileName>);
     let toasts = expect_context::<ToastContext>();
-    let set_file_filter = use_set_profile_file_filter(
-        move |result: Result<(), SetProfileFileFilterRequestError>| {
-            let profile_name = pending_profile_name.try_get_untracked().flatten();
-            let _ = pending_profile_name.try_set(None);
-            match result {
-                Ok(()) => {
-                    if let Some(profile_name) = profile_name {
-                        toasts.success(td_string!(
-                            i18n.get_locale_untracked(),
-                            files_options.file_filter_updated,
-                            profile_name = profile_name.as_str()
-                        ));
-                    }
-                }
-                Err(error) => {
-                    log_request_error("updating the profile file filter from Files failed", &error);
-                    toasts.error(set_profile_file_filter_request_error_message(
-                        i18n.get_locale_untracked(),
-                        &error,
-                    ));
-                }
-            }
-        },
-    );
+    let set_file_filter = use_set_profile_file_filter(move |result| {
+        let profile_name = pending_profile_name.try_get_untracked().flatten();
+        let _ = pending_profile_name.try_set(None);
+        report_set_file_filter_result(result, profile_name, toasts, i18n.get_locale_untracked());
+    });
     let update_pending = set_file_filter.pending();
     let active_update_pending = Signal::derive(move || {
         let pending_profile_name = pending_profile_name.get();
@@ -184,6 +188,7 @@ fn FileFilterButton(
             on_click=Callback::new(move |()| {
                 if let Some(scope) = active.get_untracked() {
                     let profile_name = scope.profile_name_owned();
+                    let profile_id = scope.profile_id();
                     pending_profile_name.set(Some(profile_name.clone()));
                     let file_filter = match scope.file_filter() {
                         ProfileFileFilter::ProfileProjects => ProfileFileFilter::AllFiles,
@@ -192,7 +197,7 @@ fn FileFilterButton(
                     on_select.run(());
                     set_file_filter
                         .dispatch_local(SetProfileFileFilter {
-                            profile_name,
+                            profile_id,
                             file_filter,
                         });
                 }
@@ -219,25 +224,4 @@ fn FileFilterButton(
             <RadioIndicator active=all_files_selected />
         </SettingsRow>
     }
-}
-
-fn set_profile_file_filter_request_error_message(
-    locale: Locale,
-    error: &SetProfileFileFilterRequestError,
-) -> String {
-    match error {
-        EndpointApiError::Api { error, .. } => set_profile_file_filter_error_message(locale, error),
-        EndpointApiError::Client(error) => client_error_message(locale, error),
-    }
-}
-
-fn client_error_message(locale: Locale, error: &ClientApiError) -> String {
-    let message = match error {
-        ClientApiError::Timeout => td_string!(locale, errors.client.timeout),
-        ClientApiError::Transport => td_string!(locale, errors.client.transport),
-        ClientApiError::InvalidResponse => {
-            td_string!(locale, errors.client.invalid_response)
-        }
-    };
-    message.to_owned()
 }

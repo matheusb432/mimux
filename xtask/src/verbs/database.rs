@@ -19,6 +19,26 @@ pub fn setup_development(root: &Path) -> Result<()> {
     Ok(())
 }
 
+pub fn migrate_application() -> Result<()> {
+    let database_path = mimux_infra::db::database_path()?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .context("building the database migration runtime")?;
+    runtime.block_on(async {
+        let pool = mimux_infra::db::build_migration_pool(&database_path).await?;
+        mimux_infra::db::migrate_database(&database_path, &pool).await?;
+        mimux_infra::db::check_database_ready(&pool).await?;
+        pool.close().await;
+        Ok::<_, anyhow::Error>(())
+    })?;
+    println!(
+        "Application database migrations are current: `{}`",
+        database_path.display()
+    );
+    Ok(())
+}
+
 pub(super) fn setup(root: &Path, database_path: &Path) -> Result<()> {
     validate_migration_catalog(root)?;
     let parent = database_path
@@ -43,7 +63,7 @@ pub(super) fn setup(root: &Path, database_path: &Path) -> Result<()> {
 }
 
 fn migration_directory(root: &Path) -> PathBuf {
-    root.join("crates/mimux-infra/migrations")
+    root.join("crates/mimux-migrator/migrations")
 }
 
 fn validate_migration_catalog(root: &Path) -> Result<()> {
@@ -108,7 +128,7 @@ mod tests {
                 OsString::from("database"),
                 OsString::from("setup"),
                 OsString::from("--source"),
-                OsString::from("/repo/crates/mimux-infra/migrations"),
+                OsString::from("/repo/crates/mimux-migrator/migrations"),
                 OsString::from("--no-dotenv"),
                 OsString::from("--database-url"),
                 OsString::from("sqlite:///tmp/mimux.db"),

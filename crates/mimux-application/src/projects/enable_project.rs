@@ -2,7 +2,7 @@ use anyhow::Context;
 use mimux_models::ProjectId;
 use thiserror::Error;
 
-use crate::ports::AppDbStore;
+use crate::database;
 
 #[derive(Debug)]
 pub struct EnableProject {
@@ -23,10 +23,9 @@ pub enum EnableProjectError {
 #[cqrsy::command]
 pub async fn execute(
     command: EnableProject,
-    database: &impl AppDbStore,
+    connection: &mut sqlx::SqliteConnection,
 ) -> Result<(), EnableProjectError> {
-    let mut transaction = database
-        .begin_write()
+    let mut transaction = database::begin_write(connection)
         .await
         .context("starting project enable transaction")?;
     let state = sqlx::query!(

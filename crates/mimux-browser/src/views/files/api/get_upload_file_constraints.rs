@@ -5,7 +5,7 @@ use leptos_fetch::{QueryClient, QueryOptions, QueryScopeLocal};
 use mimux_client::{MimuxClient, request};
 use mimux_wire::v1::{GetUploadFileConstraintsRequest, GetUploadFileConstraintsResponse};
 
-use crate::shared::grpc::{ClientApiError, EndpointApiError, endpoint_error};
+use crate::shared::grpc::RequestError;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(in crate::views::files) struct UploadFileConstraints {
@@ -33,21 +33,28 @@ impl UploadFileConstraints {
     }
 }
 
+fn is_valid_extension_character(character: char) -> bool {
+    character.is_ascii_lowercase() || character.is_ascii_digit()
+}
+
+fn is_valid_extension<'a>(extension: &'a str, unique: &mut BTreeSet<&'a str>) -> bool {
+    !extension.is_empty()
+        && extension.chars().all(is_valid_extension_character)
+        && unique.insert(extension)
+}
+
 impl TryFrom<GetUploadFileConstraintsResponse> for UploadFileConstraints {
-    type Error = ClientApiError;
+    type Error = RequestError;
 
     fn try_from(value: GetUploadFileConstraintsResponse) -> Result<Self, Self::Error> {
         let mut unique = BTreeSet::new();
         let extensions_are_valid = !value.extensions_allowed.is_empty()
-            && value.extensions_allowed.iter().all(|extension| {
-                !extension.is_empty()
-                    && extension.chars().all(|character| {
-                        character.is_ascii_lowercase() || character.is_ascii_digit()
-                    })
-                    && unique.insert(extension.as_str())
-            });
+            && value
+                .extensions_allowed
+                .iter()
+                .all(|extension| is_valid_extension(extension, &mut unique));
         if !extensions_are_valid || value.size_bytes_max == 0 {
-            return Err(ClientApiError::InvalidResponse);
+            return Err(RequestError::InvalidResponse);
         }
 
         Ok(Self {
@@ -58,10 +65,10 @@ impl TryFrom<GetUploadFileConstraintsResponse> for UploadFileConstraints {
 }
 
 pub(in crate::views::files) type UploadFileConstraintsResource =
-    LocalResource<Result<UploadFileConstraints, EndpointApiError>>;
+    LocalResource<Result<UploadFileConstraints, RequestError>>;
 
 fn upload_file_constraints_query()
--> QueryScopeLocal<(), Result<UploadFileConstraints, EndpointApiError>> {
+-> QueryScopeLocal<(), Result<UploadFileConstraints, RequestError>> {
     QueryScopeLocal::new(fetch_upload_file_constraints).with_options(
         QueryOptions::new()
             .with_stale_time(Duration::MAX)
@@ -76,28 +83,26 @@ pub(in crate::views::files) fn use_upload_file_constraints() -> UploadFileConstr
 pub(in crate::views::files) async fn retry_upload_file_constraints(
     query_client: QueryClient,
     grpc_client: MimuxClient,
-) -> Result<UploadFileConstraints, EndpointApiError> {
+) -> Result<UploadFileConstraints, RequestError> {
     let result = fetch_upload_file_constraints_with_client(&grpc_client).await;
     query_client.set_query_local(upload_file_constraints_query(), (), result.clone());
     result
 }
 
-async fn fetch_upload_file_constraints() -> Result<UploadFileConstraints, EndpointApiError> {
+async fn fetch_upload_file_constraints() -> Result<UploadFileConstraints, RequestError> {
     let grpc_client = expect_context::<MimuxClient>();
     fetch_upload_file_constraints_with_client(&grpc_client).await
 }
 
 async fn fetch_upload_file_constraints_with_client(
     grpc_client: &MimuxClient,
-) -> Result<UploadFileConstraints, EndpointApiError> {
+) -> Result<UploadFileConstraints, RequestError> {
     grpc_client
         .files()
         .get_upload_file_constraints(request(GetUploadFileConstraintsRequest {}))
-        .await
-        .map_err(endpoint_error)?
+        .await?
         .into_inner()
         .try_into()
-        .map_err(EndpointApiError::from)
 }
 
 #[cfg(test)]
@@ -130,7 +135,7 @@ mod tests {
                     extensions_allowed,
                     size_bytes_max: 2048,
                 }),
-                Err(ClientApiError::InvalidResponse),
+                Err(RequestError::InvalidResponse),
             );
         }
     }

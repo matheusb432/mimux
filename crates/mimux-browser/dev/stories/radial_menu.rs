@@ -179,8 +179,7 @@ fn multi_session_feature() -> AnyView {
             mux_two_selected.set(false);
             session_creator_open.set(true);
             status.set(
-                "Choose sessions to create. Creation will keep the current session active."
-                    .to_owned(),
+                "Choose sessions to create. The first selection opens after creation.".to_owned(),
             );
             true
         },
@@ -248,17 +247,20 @@ fn multi_session_feature() -> AnyView {
                 created.push(name);
             }
         }
-        if created.is_empty() {
+        let Some(opened_name) = created.first().copied() else {
             return;
-        }
-        let active_name = active_session_name(&names, selected_session_index.get_untracked());
+        };
+        let Some(opened_index) = names.iter().position(|name| name == opened_name) else {
+            return;
+        };
         session_names.set(names);
+        selected_session_index.set(opened_index);
         mux_one_selected.set(false);
         mux_two_selected.set(false);
         session_creator_open.set(false);
         status.set(format!(
-            "Created {}. Still on {active_name}; choose the session name or swipe up/down to switch.",
-            created.join(" and ")
+            "Created {}. Opened {opened_name}.",
+            created.join(" and "),
         ));
     });
 
@@ -380,7 +382,7 @@ fn multi_session_feature() -> AnyView {
                         <div class="mb-3">
                             <h3 class="text-sm font-bold text-text">"Create project sessions"</h3>
                             <p class="mt-1 text-xs text-dim">
-                                "Create first; the active terminal will not change."
+                                "The first selected session opens after creation."
                             </p>
                         </div>
                         <CheckboxDropdown

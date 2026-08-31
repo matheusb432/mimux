@@ -20,13 +20,14 @@ pub fn ToggleOption(
     children: Children,
     selected: Signal<bool>,
     on_click: Callback<()>,
+    #[prop(optional, into)] disabled: Signal<bool>,
     #[prop(optional, into)] aria_label: Option<String>,
     #[prop(optional, into)] test_id: Option<String>,
 ) -> impl IntoView {
     view! {
         <button
             type="button"
-            class="rounded-md border px-2 py-1.5 text-caption font-semibold cursor-pointer motion-safe:transition-transform motion-safe:active:scale-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            class="cursor-pointer rounded-md border px-2 py-1.5 text-caption font-semibold motion-safe:transition-transform motion-safe:active:scale-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50"
             class:border-accent=move || selected.get()
             class=("bg-accent/15", move || selected.get())
             class:text-accent=move || selected.get()
@@ -36,6 +37,7 @@ pub fn ToggleOption(
             data-testid=test_id
             aria-label=aria_label
             aria-pressed=move || selected.get().to_string()
+            prop:disabled=move || disabled.get()
             on:click=move |_| on_click.run(())
         >
             {children()}

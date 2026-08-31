@@ -5,14 +5,18 @@ use std::{
 };
 
 use anyhow::Context as _;
-use axum::{BoxError, Router, error_handling::HandleErrorLayer, http::StatusCode};
-use mimux_models::UploadFileBytes;
+use axum::{
+    BoxError, Router, error_handling::HandleErrorLayer, http::StatusCode, serve::ListenerExt as _,
+};
+use mimux_models::{ProfileId, UploadFileBytes};
 use mimux_wire::{
     FILE_DESCRIPTOR_SET,
     v1::{
         ErrorDetail, ErrorReason, command_palette_service_server::CommandPaletteServiceServer,
         file_service_server::FileServiceServer, profile_service_server::ProfileServiceServer,
+        profile_terminal_tab_service_server::ProfileTerminalTabServiceServer,
         project_service_server::ProjectServiceServer,
+        system_settings_service_server::SystemSettingsServiceServer,
         terminal_session_service_server::TerminalSessionServiceServer,
     },
 };
@@ -25,14 +29,18 @@ use crate::state::AppState;
 
 mod command_palette;
 mod files;
+mod profile_terminal_tabs;
 mod profiles;
 mod projects;
+mod system_settings;
 mod terminal_sessions;
 
 use command_palette::CommandPaletteApi;
 use files::FileApi;
+use profile_terminal_tabs::ProfileTerminalTabApi;
 use profiles::ProfileApi;
 use projects::ProjectApi;
+use system_settings::SystemSettingsApi;
 use terminal_sessions::TerminalSessionApi;
 
 const MAX_CONCURRENT_REQUESTS: usize = 16;
@@ -58,9 +66,17 @@ impl GrpcApi {
         let profile_server = ProfileServiceServer::new(ProfileApi::new(state.clone()))
             .max_decoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
             .max_encoding_message_size(MAX_RESPONSE_MESSAGE_SIZE);
+        let profile_terminal_tab_server =
+            ProfileTerminalTabServiceServer::new(ProfileTerminalTabApi::new(state.clone()))
+                .max_decoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
+                .max_encoding_message_size(MAX_RESPONSE_MESSAGE_SIZE);
         let project_server = ProjectServiceServer::new(ProjectApi::new(state.clone()))
             .max_decoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
             .max_encoding_message_size(MAX_RESPONSE_MESSAGE_SIZE);
+        let system_settings_server =
+            SystemSettingsServiceServer::new(SystemSettingsApi::new(state.clone()))
+                .max_decoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
+                .max_encoding_message_size(MAX_RESPONSE_MESSAGE_SIZE);
         let terminal_session_server =
             TerminalSessionServiceServer::new(TerminalSessionApi::new(state))
                 .max_decoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
@@ -77,7 +93,13 @@ impl GrpcApi {
             .set_serving::<ProfileServiceServer<ProfileApi>>()
             .await;
         health_reporter
+            .set_serving::<ProfileTerminalTabServiceServer<ProfileTerminalTabApi>>()
+            .await;
+        health_reporter
             .set_serving::<ProjectServiceServer<ProjectApi>>()
+            .await;
+        health_reporter
+            .set_serving::<SystemSettingsServiceServer<SystemSettingsApi>>()
             .await;
         health_reporter
             .set_serving::<TerminalSessionServiceServer<TerminalSessionApi>>()
@@ -100,7 +122,11 @@ impl GrpcApi {
             tonic::service::Routes::new(tonic_web::GrpcWebLayer::new().named_layer(file_server))
                 .add_service(tonic_web::GrpcWebLayer::new().named_layer(command_palette_server))
                 .add_service(tonic_web::GrpcWebLayer::new().named_layer(profile_server))
+                .add_service(
+                    tonic_web::GrpcWebLayer::new().named_layer(profile_terminal_tab_server),
+                )
                 .add_service(tonic_web::GrpcWebLayer::new().named_layer(project_server))
+                .add_service(tonic_web::GrpcWebLayer::new().named_layer(system_settings_server))
                 .add_service(tonic_web::GrpcWebLayer::new().named_layer(terminal_session_server))
                 .add_service(tonic_web::GrpcWebLayer::new().named_layer(health_server))
                 .add_service(reflection_server)
@@ -148,7 +174,13 @@ impl GrpcHealth {
             .set_not_serving::<ProfileServiceServer<ProfileApi>>()
             .await;
         self.reporter
+            .set_not_serving::<ProfileTerminalTabServiceServer<ProfileTerminalTabApi>>()
+            .await;
+        self.reporter
             .set_not_serving::<ProjectServiceServer<ProjectApi>>()
+            .await;
+        self.reporter
+            .set_not_serving::<SystemSettingsServiceServer<SystemSettingsApi>>()
             .await;
         self.reporter
             .set_not_serving::<TerminalSessionServiceServer<TerminalSessionApi>>()
@@ -182,8 +214,23 @@ pub(super) fn logged_status(
     status(code, message, detail)
 }
 
+pub(super) async fn acquire_database_connection(
+    database: &sqlx::SqlitePool,
+) -> Result<sqlx::pool::PoolConnection<sqlx::Sqlite>, Status> {
+    database.acquire().await.map_err(|error| {
+        logged_status(
+            "acquiring application database connection failed",
+            &error,
+            Code::Internal,
+            "application database is unavailable",
+            error_detail(ErrorReason::Unexpected),
+        )
+    })
+}
+
 pub(super) fn invalid_argument(field: &'static str) -> Status {
     let message = match field {
+        "profile_id" => "profile ID is invalid",
         "profile_name" => "profile name is invalid",
         "project_id" => "project ID is invalid",
         "project_ids" => "project IDs are invalid",
@@ -194,6 +241,7 @@ pub(super) fn invalid_argument(field: &'static str) -> Status {
         "color_override" => "project color override is invalid",
         "session_name" => "terminal session name is invalid",
         "session_names" => "terminal session names are invalid",
+        "terminal_shell_lifecycle" => "terminal shell lifecycle is invalid",
         "command_palette_action_id" => "command palette action ID is invalid",
         _ => "request field is invalid",
     };
@@ -201,6 +249,21 @@ pub(super) fn invalid_argument(field: &'static str) -> Status {
         Code::InvalidArgument,
         message,
         error_detail(ErrorReason::InvalidArgument),
+    )
+}
+
+pub(super) fn decode_profile_id(value: i64) -> Result<ProfileId, Status> {
+    ProfileId::try_new(value).map_err(|_| invalid_argument("profile_id"))
+}
+
+pub(super) fn profile_not_found(profile_id: ProfileId) -> Status {
+    status(
+        Code::NotFound,
+        "profile was not found",
+        ErrorDetail {
+            profile_id: Some(*profile_id.as_ref()),
+            ..error_detail(ErrorReason::ProfileNotFound)
+        },
     )
 }
 
@@ -219,6 +282,11 @@ pub(crate) async fn serve(
         crate::is_loopback(local_address.ip()),
         "server listener must use a loopback address"
     );
+    let listener = listener.tap_io(|tcp_stream| {
+        if let Err(error) = tcp_stream.set_nodelay(true) {
+            eprintln!("mimux-server: failed to set TCP_NODELAY on incoming connection: {error}");
+        }
+    });
     let (shutdown_started_sender, shutdown_started_receiver) = tokio::sync::oneshot::channel();
     let graceful_shutdown = async move {
         shutdown.await;

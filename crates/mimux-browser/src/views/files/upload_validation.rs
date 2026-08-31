@@ -1,4 +1,5 @@
 use mimux_models::{UploadFileName, UploadFileNameError};
+use thiserror::Error;
 
 use super::api::get_upload_file_constraints::UploadFileConstraints;
 
@@ -14,7 +15,7 @@ impl UploadSelection {
         size_bytes: u64,
         constraints: &UploadFileConstraints,
     ) -> Result<Self, UploadSelectionError> {
-        let file_name = UploadFileName::try_new(file_name).map_err(UploadSelectionError::from)?;
+        let file_name = UploadFileName::try_new(file_name)?;
         let extension = file_name
             .as_str()
             .rsplit_once('.')
@@ -47,29 +48,17 @@ impl UploadSelection {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Error, Eq, PartialEq)]
 pub(super) enum UploadSelectionError {
-    InvalidFileName {
-        file_name: String,
-    },
-    ExtensionNotAllowed {
-        extension: Option<String>,
-    },
+    #[error(transparent)]
+    FileName(#[from] UploadFileNameError),
+    #[error("the upload filename extension is not allowed")]
+    ExtensionNotAllowed { extension: Option<String> },
+    #[error("the upload has {size_bytes} bytes; the maximum is {size_bytes_max}")]
     TooLarge {
         size_bytes: u64,
         size_bytes_max: u64,
     },
-}
-
-impl From<UploadFileNameError> for UploadSelectionError {
-    fn from(error: UploadFileNameError) -> Self {
-        match error {
-            UploadFileNameError::Invalid { file_name } => Self::InvalidFileName { file_name },
-            UploadFileNameError::ExtensionNotAllowed { extension } => {
-                Self::ExtensionNotAllowed { extension }
-            }
-        }
-    }
 }
 
 #[cfg(test)]
@@ -94,9 +83,11 @@ mod tests {
         assert_eq!(selection.size_bytes(), 1024);
         assert_eq!(
             UploadSelection::validate("notes.exe", 12, &constraints()),
-            Err(UploadSelectionError::ExtensionNotAllowed {
-                extension: Some("exe".into()),
-            }),
+            Err(UploadSelectionError::FileName(
+                UploadFileNameError::ExtensionNotAllowed {
+                    extension: Some("exe".into()),
+                }
+            )),
         );
         assert_eq!(
             UploadSelection::validate("notes.md", 1025, &constraints()),
@@ -111,9 +102,11 @@ mod tests {
     fn selection_rejects_unsafe_file_names() {
         assert_eq!(
             UploadSelection::validate("../notes.md", 12, &constraints()),
-            Err(UploadSelectionError::InvalidFileName {
-                file_name: "../notes.md".into(),
-            }),
+            Err(UploadSelectionError::FileName(
+                UploadFileNameError::Invalid {
+                    file_name: "../notes.md".into(),
+                }
+            )),
         );
     }
 }

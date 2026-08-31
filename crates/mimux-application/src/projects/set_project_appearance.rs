@@ -2,8 +2,6 @@ use anyhow::Context;
 use mimux_models::{ProjectColor, ProjectIcon, ProjectId};
 use thiserror::Error;
 
-use crate::ports::AppDbStore;
-
 #[derive(Debug)]
 pub struct SetProjectAppearance {
     pub project_id: ProjectId,
@@ -23,7 +21,7 @@ pub enum SetProjectAppearanceError {
 #[cqrsy::command]
 pub async fn execute(
     command: SetProjectAppearance,
-    database: &impl AppDbStore,
+    connection: &mut sqlx::SqliteConnection,
 ) -> Result<(), SetProjectAppearanceError> {
     let color_override = command.color_override.map(|color| color.to_string());
     let result = sqlx::query!(
@@ -37,7 +35,7 @@ pub async fn execute(
         command.icon.as_str(),
         color_override,
     )
-    .execute(database.pool())
+    .execute(connection)
     .await
     .context("setting project appearance")?;
     if result.rows_affected() == 0 {

@@ -9,8 +9,9 @@ use mimux_e2e::{
     console, handles, terminal,
 };
 use mimux_wire::v1::{
-    CommandPaletteBuiltInAction, GetProfileCommandPaletteRequest,
-    ReplaceProfileCommandPaletteRequest, command_palette_menu_target,
+    CommandPaletteMenu, GetActiveProfileRequest, GetProfileCommandPaletteRequest,
+    OpenProfileTerminalTabRequest, ReplaceProfileCommandPaletteRequest, TerminalBuiltInAction,
+    command_palette_menu_target,
 };
 use playwright_rs::{Page, expect, expect_page, protocol::SelectOption};
 
@@ -23,44 +24,76 @@ use crate::support::{
 const ALPHA_SESSION: &str = "alpha_work";
 const BETA_SESSION: &str = "beta_work";
 const GAMMA_SESSION: &str = "gamma_work";
-const TERMINAL_CAPACITY: usize = 8;
-const TERMINAL_CAPACITY_PROJECT_IDS: [&str; TERMINAL_CAPACITY + 1] =
-    ["PA", "PB", "PC", "PD", "PE", "PF", "PG", "PH", "PI"];
+const TERMINAL_CAPACITY: usize = 16;
+const TERMINAL_CAPACITY_PROJECT_IDS: [&str; TERMINAL_CAPACITY + 1] = [
+    "PA", "PB", "PC", "PD", "PE", "PF", "PG", "PH", "PI", "PJ", "PK", "PL", "PM", "PN", "PO", "PP",
+    "PQ",
+];
+
+fn add_create_session_action(root_menu_id: i64, menus: &mut [CommandPaletteMenu]) -> bool {
+    let Some(root) = menus
+        .iter_mut()
+        .find(|menu| menu.command_palette_menu_id == root_menu_id)
+    else {
+        return false;
+    };
+    root.entries.push(mimux_wire::v1::CommandPaletteMenuTarget {
+        value: Some(command_palette_menu_target::Value::BuiltInAction(
+            TerminalBuiltInAction::CreateProjectSession.into(),
+        )),
+    });
+    true
+}
 
 async fn configure_new_session_action(server: &app::ServerProcess) -> Result<()> {
     let client = MimuxClient::connect(server.origin()).await?;
+    let profile_id = client
+        .profiles()
+        .get_active_profile(request(GetActiveProfileRequest {}))
+        .await?
+        .into_inner()
+        .profile
+        .ok_or_else(|| anyhow::anyhow!("active profile response is empty"))?
+        .profile_id;
     let mut palette = client
         .command_palette()
-        .get_profile_command_palette(request(GetProfileCommandPaletteRequest {
-            profile_name: "work".to_owned(),
-        }))
+        .get_profile_command_palette(request(GetProfileCommandPaletteRequest { profile_id }))
         .await?
         .into_inner()
         .command_palette
         .ok_or_else(|| anyhow::anyhow!("profile command palette response is empty"))?;
-    let mut replaced = false;
-    for menu in &mut palette.menus {
-        for entry in &mut menu.entries {
-            if entry.value
-                == Some(command_palette_menu_target::Value::BuiltInAction(
-                    CommandPaletteBuiltInAction::Reconnect.into(),
-                ))
-            {
-                entry.value = Some(command_palette_menu_target::Value::BuiltInAction(
-                    CommandPaletteBuiltInAction::CreateProjectSession.into(),
-                ));
-                replaced = true;
-            }
-        }
-    }
-    ensure!(replaced, "default command palette has no reconnect action");
+    let added = add_create_session_action(palette.root_command_palette_menu_id, &mut palette.menus);
+    ensure!(added, "default command palette has no root menu");
 
     client
         .command_palette()
         .replace_profile_command_palette(request(ReplaceProfileCommandPaletteRequest {
-            profile_name: "work".to_owned(),
+            profile_id,
             root_command_palette_menu_id: palette.root_command_palette_menu_id,
             menus: palette.menus,
+        }))
+        .await?;
+    Ok(())
+}
+
+async fn persist_profile_terminal_tab(
+    server: &app::ServerProcess,
+    session_name: &str,
+) -> Result<()> {
+    let client = MimuxClient::connect(server.origin()).await?;
+    let profile_id = client
+        .profiles()
+        .get_active_profile(request(GetActiveProfileRequest {}))
+        .await?
+        .into_inner()
+        .profile
+        .ok_or_else(|| anyhow::anyhow!("active profile response is empty"))?
+        .profile_id;
+    client
+        .profile_terminal_tabs()
+        .open_profile_terminal_tab(request(OpenProfileTerminalTabRequest {
+            profile_id,
+            session_name: session_name.to_owned(),
         }))
         .await?;
     Ok(())
@@ -100,7 +133,9 @@ async fn close_grouped_project_and_reopen(
     page.locator(handles::terminal_tab("delta"))
         .click(None)
         .await?;
-    expect_page(page).to_have_url(delta_url).await?;
+    expect_page(page)
+        .to_have_url(&server.url("/terminal?term=delta-1"))
+        .await?;
     get_button(page, "Close terminal tab").click(None).await?;
     expect_page(page)
         .to_have_url(&server.url("/terminal?term=atlas"))
@@ -129,6 +164,33 @@ async fn close_grouped_project_and_reopen(
         .await?;
     expect(page.locator(handles::TERMINAL_TAB_ITEM))
         .to_have_count(4)
+        .await?;
+    Ok(())
+}
+
+async fn assert_grouped_sessions_restore(page: &Page, server: &app::ServerProcess) -> Result<()> {
+    page.reload(None).await?;
+    expect(page.locator(handles::TERM_HOST))
+        .to_be_visible()
+        .await?;
+    expect_page(page)
+        .to_have_url(&server.url("/terminal?term=delta-1"))
+        .await?;
+    expect(page.locator(handles::TERMINAL_TAB_ITEM))
+        .to_have_count(4)
+        .await?;
+    let restored_selector = page.locator(handles::PROJECT_SESSION_SELECTOR);
+    expect(restored_selector.clone()).to_be_visible().await?;
+    expect(restored_selector).to_have_value("1").await?;
+
+    page.locator(handles::TERMINAL_PICKER_NAVIGATION)
+        .click(None)
+        .await?;
+    page.locator(handles::session_button("delta"))
+        .click(None)
+        .await?;
+    expect_page(page)
+        .to_have_url(&server.url("/terminal?term=delta-1"))
         .await?;
     Ok(())
 }
@@ -248,9 +310,9 @@ async fn tracked_terminals_survive_tab_and_application_navigation() -> Result<()
     spec.finish(outcome).await
 }
 
-/// A user creates project-local sessions separately, then selects them by tap or vertical swipe.
+/// A user creates project-local sessions, lands on the first selection, then swipes between them.
 #[tokio::test]
-async fn project_tabs_group_created_sessions_without_creation_navigation() -> Result<()> {
+async fn project_tabs_open_first_created_session() -> Result<()> {
     let Some(spec) = Spec::start("terminal_grouped_project_sessions").await? else {
         return Ok(());
     };
@@ -263,6 +325,7 @@ async fn project_tabs_group_created_sessions_without_creation_navigation() -> Re
         let page = &spec.session.page;
         let errors = console::capture_errors(page).await?;
         let delta_url = server.url("/terminal?term=delta");
+        let delta_one_url = server.url("/terminal?term=delta-1");
 
         page.goto(&server.url("/?term=delta"), None).await?;
         expect_page(page).to_have_url(&delta_url).await?;
@@ -308,10 +371,10 @@ async fn project_tabs_group_created_sessions_without_creation_navigation() -> Re
         get_button(page, "Create 2 sessions").click(None).await?;
 
         expect(project_session_creator).to_be_hidden().await?;
-        expect_page(page).to_have_url(&delta_url).await?;
+        expect_page(page).to_have_url(&delta_one_url).await?;
         expect(filter_has_text(
             &page.locator(handles::TOAST_BUTTON),
-            "Created delta-1 and delta-2. Still on delta",
+            "Created delta-1 and delta-2.",
         ))
         .to_be_visible()
         .await?;
@@ -328,19 +391,15 @@ async fn project_tabs_group_created_sessions_without_creation_navigation() -> Re
                 "delta-2 - session 3 of 3",
             ]
         );
-        selector.select_option(SelectOption::Index(1), None).await?;
-        expect_page(page)
-            .to_have_url(&server.url("/terminal?term=delta-1"))
-            .await?;
 
         swipe_terminal_two_finger(page, TerminalSwipeDirection::Up).await?;
         expect_page(page)
             .to_have_url(&server.url("/terminal?term=delta-2"))
             .await?;
         swipe_terminal_two_finger(page, TerminalSwipeDirection::Down).await?;
-        expect_page(page)
-            .to_have_url(&server.url("/terminal?term=delta-1"))
-            .await?;
+        expect_page(page).to_have_url(&delta_one_url).await?;
+
+        assert_grouped_sessions_restore(page, &server).await?;
         close_grouped_project_and_reopen(page, &server, &delta_url).await?;
         errors.assert_silent()
     }
@@ -409,6 +468,43 @@ async fn terminal_plus_actions_open_the_active_profiles_add_project_dialog() -> 
     spec.finish(outcome).await
 }
 
+fn terminal_capacity_projects(workspace: &Path) -> Result<(Vec<String>, Vec<TrackedProjectSeed>)> {
+    let mut sessions = Vec::new();
+    let mut projects = Vec::new();
+    for (index, project_id) in TERMINAL_CAPACITY_PROJECT_IDS.into_iter().enumerate() {
+        let session_name = format!("project_{index}");
+        let project_path = workspace.join(&session_name);
+        std::fs::create_dir(&project_path)?;
+        projects.push(TrackedProjectSeed::new(
+            project_path,
+            project_id,
+            format!("Project {index}"),
+            session_name.clone(),
+        ));
+        sessions.push(session_name);
+    }
+    Ok((sessions, projects))
+}
+
+async fn open_capacity_tabs(
+    page: &Page,
+    server: &app::ServerProcess,
+    sessions: &[String],
+) -> Result<()> {
+    for session_name in &sessions[1..TERMINAL_CAPACITY] {
+        page.locator(handles::terminal_tab(session_name))
+            .click(None)
+            .await?;
+        expect_page(page)
+            .to_have_url(&server.url(&format!("/terminal?term={session_name}")))
+            .await?;
+        expect(page.locator(handles::TERM_HOST))
+            .to_be_visible()
+            .await?;
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn terminal_capacity_errors_preserve_the_current_surface() -> Result<()> {
     let Some(spec) = Spec::start("terminal_capacity").await? else {
@@ -417,20 +513,7 @@ async fn terminal_capacity_errors_preserve_the_current_surface() -> Result<()> {
 
     let outcome = async {
         let workspace = tempfile::tempdir()?;
-        let mut sessions = Vec::new();
-        let mut projects = Vec::new();
-        for (index, project_id) in TERMINAL_CAPACITY_PROJECT_IDS.into_iter().enumerate() {
-            let session_name = format!("project_{index}");
-            let project_path = workspace.path().join(&session_name);
-            std::fs::create_dir(&project_path)?;
-            projects.push(TrackedProjectSeed::new(
-                project_path,
-                project_id,
-                format!("Project {index}"),
-                session_name.clone(),
-            ));
-            sessions.push(session_name);
-        }
+        let (sessions, projects) = terminal_capacity_projects(workspace.path())?;
         let options = ServerOptions::tracked_profile(
             "work",
             projects,
@@ -450,17 +533,7 @@ async fn terminal_capacity_errors_preserve_the_current_surface() -> Result<()> {
             .to_be_visible()
             .await?;
 
-        for session_name in &sessions[1..TERMINAL_CAPACITY] {
-            page.locator(handles::terminal_tab(session_name))
-                .click(None)
-                .await?;
-            expect_page(page)
-                .to_have_url(&server.url(&format!("/terminal?term={session_name}")))
-                .await?;
-            expect(page.locator(handles::TERM_HOST))
-                .to_be_visible()
-                .await?;
-        }
+        open_capacity_tabs(page, &server, &sessions).await?;
 
         let terminal_url = server.url(&format!(
             "/terminal?term={}",
@@ -546,7 +619,7 @@ async fn missing_project_tmux_session_can_be_cancelled_then_created() -> Result<
         project_session.click(None).await?;
         let confirmation = filter_has_text(
             &dialog(page),
-            "No multiplexer session exists for existing. Create one with name existing_work?",
+            "No terminal session exists for existing. Create one with name existing_work?",
         );
         expect(confirmation.clone()).to_be_visible().await?;
         expect_page(page).to_have_url(&picker_url).await?;
@@ -584,6 +657,67 @@ async fn missing_project_tmux_session_can_be_cancelled_then_created() -> Result<
         focus_terminal(page).await?;
         page.keyboard().type_text("existing-session", None).await?;
         terminal::expect_buffer_contains(page, "existing-session").await?;
+        errors.assert_silent()
+    }
+    .await;
+
+    spec.finish(outcome).await
+}
+
+#[tokio::test]
+async fn restored_missing_project_slot_prompts_only_when_navigated_to() -> Result<()> {
+    let Some(spec) = Spec::start("terminal_restored_missing_project_slot").await? else {
+        return Ok(());
+    };
+
+    let outcome = async {
+        let workspace = tempfile::tempdir()?;
+        let project_path = workspace.path().join("existing");
+        std::fs::create_dir(&project_path)?;
+        let options = ServerOptions::tracked_profile(
+            "work",
+            vec![
+                TrackedProjectSeed::new(&project_path, "EXT", "existing", "existing_work")
+                    .without_initial_session(),
+            ],
+            ProfileFileFilterSeed::ProfileProjects,
+        )?;
+        let server = app::start(options).await?;
+        persist_profile_terminal_tab(&server, "existing_work-1").await?;
+        let page = &spec.session.page;
+        let errors = console::capture_errors(page).await?;
+
+        page.goto(&server.origin(), None).await?;
+        let confirmation = filter_has_text(
+            &dialog(page),
+            "No terminal session exists for existing. Create one with name existing_work-1?",
+        );
+        expect(confirmation.clone()).to_be_hidden().await?;
+
+        page.locator(handles::session_button("existing_work"))
+            .click(None)
+            .await?;
+        expect(confirmation.clone()).to_be_visible().await?;
+        expect_page(page).to_have_url(&server.url("/")).await?;
+        get_button_within(&confirmation, "Cancel")
+            .click(None)
+            .await?;
+        expect(confirmation.clone()).to_be_hidden().await?;
+
+        page.locator(handles::session_button("existing_work"))
+            .click(None)
+            .await?;
+        expect(confirmation.clone()).to_be_visible().await?;
+        get_button_within(&confirmation, "Create")
+            .click(None)
+            .await?;
+        expect_page(page)
+            .to_have_url(&server.url("/terminal?term=existing_work-1"))
+            .await?;
+        expect(page.locator(handles::TERM_HOST))
+            .to_be_visible()
+            .await?;
+        expect(confirmation).to_be_hidden().await?;
         errors.assert_silent()
     }
     .await;

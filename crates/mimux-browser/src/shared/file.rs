@@ -1,9 +1,23 @@
+use thiserror::Error;
+use wasm_bindgen::JsValue;
 use wasm_bindgen_futures::JsFuture;
+
+use super::error::opaque_diagnostic;
+
+#[derive(Debug, Error)]
+#[error("the browser file API rejected the operation")]
+pub(crate) struct BrowserFileError(#[source] anyhow::Error);
+
+impl From<JsValue> for BrowserFileError {
+    fn from(error: JsValue) -> Self {
+        Self(opaque_diagnostic(&error))
+    }
+}
 
 pub(crate) struct ObjectUrl(String);
 
 impl ObjectUrl {
-    pub(crate) fn try_new(bytes: &[u8], content_type: &str) -> Result<Self, wasm_bindgen::JsValue> {
+    pub(crate) fn try_new(bytes: &[u8], content_type: &str) -> Result<Self, BrowserFileError> {
         let parts = js_sys::Array::new();
         parts.push(&js_sys::Uint8Array::from(bytes));
         let options = web_sys::BlobPropertyBag::new();
@@ -23,7 +37,7 @@ impl Drop for ObjectUrl {
     }
 }
 
-pub(crate) async fn read_file_bytes(file: web_sys::File) -> Result<Vec<u8>, wasm_bindgen::JsValue> {
+pub(crate) async fn read_file_bytes(file: web_sys::File) -> Result<Vec<u8>, BrowserFileError> {
     let buffer = JsFuture::from(file.array_buffer()).await?;
     Ok(js_sys::Uint8Array::new(&buffer).to_vec())
 }

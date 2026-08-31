@@ -2,33 +2,42 @@
 
 pub mod cmd_palette;
 pub mod files;
+pub mod profile_terminal_tabs;
 pub mod profiles;
 pub mod project;
+pub mod system_settings;
 pub mod terminal;
 
 pub use cmd_palette::{
     CMD_PALETTE_ACTIONS_MAX, CMD_PALETTE_MENU_ENTRIES_MAX, CMD_PALETTE_MENUS_PER_PROFILE_MAX,
     CmdPaletteAction, CmdPaletteActionConfiguration, CmdPaletteActionDefinition,
     CmdPaletteActionId, CmdPaletteActionIdError, CmdPaletteActionKind, CmdPaletteActionKindError,
-    CmdPaletteActionText, CmdPaletteActionTextError, CmdPaletteBuiltInAction,
-    CmdPaletteBuiltInActionError, CmdPaletteIcon, CmdPaletteIconError, CmdPaletteItemLabel,
-    CmdPaletteItemLabelError, CmdPaletteKeypress, CmdPaletteKeypressError, CmdPaletteKeypressKey,
-    CmdPaletteKeypressKeyError, CmdPaletteKeypressModifier, CmdPaletteKeypressModifierError,
-    CmdPaletteMenu, CmdPaletteMenuGraph, CmdPaletteMenuGraphError, CmdPaletteMenuId,
-    CmdPaletteMenuIdError, CmdPaletteMenuTarget, ProfileCmdPalette, ProfileCmdPaletteError,
+    CmdPaletteActionText, CmdPaletteActionTextError, CmdPaletteIcon, CmdPaletteIconError,
+    CmdPaletteItemLabel, CmdPaletteItemLabelError, CmdPaletteKeypress, CmdPaletteKeypressError,
+    CmdPaletteKeypressKey, CmdPaletteKeypressKeyError, CmdPaletteKeypressModifier,
+    CmdPaletteKeypressModifierError, CmdPaletteMenu, CmdPaletteMenuGraph, CmdPaletteMenuGraphError,
+    CmdPaletteMenuId, CmdPaletteMenuIdError, CmdPaletteMenuTarget, CmdPaletteTextAction,
+    PROFILE_KEYBAR_ACTIONS_MAX, ProfileKeybarConfiguration, ProfileKeybarConfigurationError,
+    TerminalActionTarget, TerminalBuiltInAction, TerminalBuiltInActionError,
 };
 pub use files::{
+    RECENT_FILES_MAX, RecentFilePath, RecentFilePathError, RecentFiles, RecentFilesError,
     UploadDirectoryPath, UploadDirectoryPathError, UploadFileBytes, UploadFileBytesBuilder,
     UploadFileBytesError, UploadFileName, UploadFileNameError,
 };
+pub use profile_terminal_tabs::{
+    PROFILE_TERMINAL_TABS_MAX, ProfileTerminalTab, ProfileTerminalTabs, ProfileTerminalTabsError,
+};
 pub use profiles::{
-    Profile, ProfileError, ProfileFileFilter, ProfileFileFilterError, ProfileName,
-    ProfileNameError, ProfileProject, Profiles, ProfilesError, ProjectAppearance, ProjectIcon,
-    ProjectIconError, ProjectMoveDirection,
+    Profile, ProfileError, ProfileFileFilter, ProfileFileFilterError, ProfileId, ProfileIdError,
+    ProfileName, ProfileNameError, ProfileProject, ProjectMoveDirection,
 };
 pub use project::{
-    PROJECT_TMUX_SESSIONS_MAX, Project, ProjectColor, ProjectColorError, ProjectId, ProjectIdError,
-    ProjectMuxSessionName, ProjectMuxSessionNameError, ProjectMuxSessions, ProjectMuxSessionsError,
-    ProjectName, ProjectNameError, ProjectPath, ProjectPathError, ProjectStatus,
+    PROJECT_TMUX_SESSIONS_MAX, Project, ProjectAppearance, ProjectColor, ProjectColorError,
+    ProjectIcon, ProjectIconError, ProjectId, ProjectIdError, ProjectMuxSessionName,
+    ProjectMuxSessionNameError, ProjectName, ProjectNameError, ProjectPath, ProjectPathError,
+    ProjectStatus, VIEWABLE_FILE_EXTENSIONS_MAX, ViewableFileExtension, ViewableFileExtensionError,
+    ViewableFileExtensions, ViewableFileExtensionsError,
 };
+pub use system_settings::{SystemSettings, TerminalShellLifecycle, TerminalShellLifecycleError};
 pub use terminal::{SessionName, SessionNameError, terminal_control_byte};

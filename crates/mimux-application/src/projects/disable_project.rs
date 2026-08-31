@@ -2,7 +2,7 @@ use anyhow::Context;
 use mimux_models::ProjectId;
 use thiserror::Error;
 
-use crate::{ports::AppDbStore, profiles::persistence::compact_project_positions_after};
+use crate::{database, profiles::compact_project_positions_after};
 
 #[derive(Debug)]
 pub struct DisableProject {
@@ -23,10 +23,9 @@ pub enum DisableProjectError {
 #[cqrsy::command]
 pub async fn execute(
     command: DisableProject,
-    database: &impl AppDbStore,
+    connection: &mut sqlx::SqliteConnection,
 ) -> Result<(), DisableProjectError> {
-    let mut transaction = database
-        .begin_write()
+    let mut transaction = database::begin_write(connection)
         .await
         .context("starting project disable transaction")?;
     let state = sqlx::query!(
@@ -74,6 +73,11 @@ pub async fn execute(
     .execute(&mut *transaction)
     .await
     .context("clearing disabled project membership positions")?;
+    sqlx::query("DELETE FROM profile_terminal_tab WHERE project_id = ?1")
+        .bind(command.project_id.as_ref())
+        .execute(&mut *transaction)
+        .await
+        .context("closing terminal tabs for disabled project")?;
 
     for membership in memberships {
         if let Some(position) = membership.position {

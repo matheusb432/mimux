@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use parking_lot::Mutex;
-use playwright_rs::protocol::Page;
+use playwright_rs::protocol::{ConsoleMessage, Page};
 
 /// Notices the browser engine itself emits at error level, which say nothing
 /// about the application.
@@ -25,6 +25,14 @@ const ENGINE_NOTICES: &[&str] = &["Viewport argument key \"interactive-widget\""
 #[derive(Clone, Default)]
 pub struct ConsoleErrors {
     messages: Arc<Mutex<Vec<String>>>,
+}
+
+fn record_console_message(sink: &ConsoleErrors, message: &ConsoleMessage) {
+    let text = message.text();
+    let from_engine = ENGINE_NOTICES.iter().any(|notice| text.contains(notice));
+    if message.type_() == "error" && !from_engine {
+        sink.messages.lock().push(text.to_owned());
+    }
 }
 
 impl ConsoleErrors {
@@ -80,15 +88,8 @@ pub async fn capture_errors(page: &Page) -> Result<ConsoleErrors> {
     let errors = ConsoleErrors::default();
     let sink = errors.clone();
     page.on_console(move |message| {
-        let sink = sink.clone();
-        async move {
-            let text = message.text();
-            let from_engine = ENGINE_NOTICES.iter().any(|notice| text.contains(notice));
-            if message.type_() == "error" && !from_engine {
-                sink.messages.lock().push(text.to_owned());
-            }
-            Ok(())
-        }
+        record_console_message(&sink, &message);
+        std::future::ready(Ok(()))
     })
     .await?;
     Ok(errors)

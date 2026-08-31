@@ -490,20 +490,33 @@ impl TwoTouchGesture {
         }
     }
 
-    fn move_to(&mut self, point: TerminalTouchPoint) {
-        if self.first.pointer_id() == point.pointer_id {
-            self.first.current = point;
-        } else if self.second.pointer_id() == point.pointer_id {
-            self.second.current = point;
-        } else {
+    fn update_point(&mut self, point: TerminalTouchPoint) -> bool {
+        match (
+            self.first.pointer_id() == point.pointer_id,
+            self.second.pointer_id() == point.pointer_id,
+        ) {
+            (true, _) => self.first.current = point,
+            (_, true) => self.second.current = point,
+            (false, false) => return false,
+        }
+        true
+    }
+
+    fn lock_axis_if_moved(&mut self) {
+        if self.axis.is_some() {
             return;
         }
-        if self.axis.is_none() {
-            let delta = self.centroid_delta_twice();
-            if movement_exceeds_tolerance(delta, TOUCH_MOVEMENT_PX_MAX * 2) {
-                self.axis = dominant_axis(delta);
-            }
+        let delta = self.centroid_delta_twice();
+        if movement_exceeds_tolerance(delta, TOUCH_MOVEMENT_PX_MAX * 2) {
+            self.axis = dominant_axis(delta);
         }
+    }
+
+    fn move_to(&mut self, point: TerminalTouchPoint) {
+        if !self.update_point(point) {
+            return;
+        }
+        self.lock_axis_if_moved();
     }
 
     fn finish(mut self, point: TerminalTouchPoint) -> Option<TerminalTouchGestureAction> {

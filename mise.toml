@@ -19,6 +19,8 @@ buf = "1.72.0"
 deno = "2.9.2"
 protoc = "35.1"
 "cargo-binstall" = "1.21.1"
+"cargo:cargo-nextest" = { version = "0.9.143", depends = ["rust", "cargo-binstall"] }
+"cargo:cargo-llvm-cov" = { version = "0.8.7", depends = ["rust", "cargo-binstall"] }
 "cargo:trunk" = { version = "0.21.14", depends = ["rust", "cargo-binstall"] }
 "cargo:leptosfmt" = { version = "0.1.33", depends = ["rust", "cargo-binstall"] }
 

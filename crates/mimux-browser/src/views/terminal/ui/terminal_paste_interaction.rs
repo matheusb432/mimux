@@ -9,7 +9,7 @@ use send_wrapper::SendWrapper;
 
 use super::super::{
     terminal_runtime::terminal_clipboard::{
-        ClipboardReadError, ClipboardReadRequest, request_clipboard_read,
+        ClipboardError, ClipboardReadRequest, request_clipboard_read,
     },
     terminal_state::TerminalSessionsContext,
 };
@@ -132,7 +132,7 @@ impl TerminalPasteInteraction {
         });
     }
 
-    fn finish_clipboard_read(&self, generation: u64, result: Result<String, ClipboardReadError>) {
+    fn finish_clipboard_read(&self, generation: u64, result: Result<String, ClipboardError>) {
         if !self.state.clear_current_read(generation) {
             return;
         }
@@ -141,23 +141,25 @@ impl TerminalPasteInteraction {
                 .state
                 .toasts
                 .warning(td_string!(self.state.locale, terminal_clipboard.empty)),
-            Ok(text) => {
-                let pasted = self
-                    .state
-                    .terminal_sessions_ctx
-                    .try_with_active_capabilities_untracked(|capabilities| {
-                        (capabilities.paste)(&text);
-                    });
-                if !pasted {
-                    self.state.toasts.warning(td_string!(
-                        self.state.locale,
-                        terminal_clipboard.not_ready_for_paste
-                    ));
-                }
-            }
+            Ok(text) => self.paste_text(&text),
             Err(error) => self.report_clipboard_error(error),
         }
         self.state.terminal_sessions_ctx.restore_keyboard_focus();
+    }
+
+    fn paste_text(&self, text: &str) {
+        let pasted = self
+            .state
+            .terminal_sessions_ctx
+            .try_with_active_capabilities_untracked(|capabilities| {
+                (capabilities.paste)(text);
+            });
+        if !pasted {
+            self.state.toasts.warning(td_string!(
+                self.state.locale,
+                terminal_clipboard.not_ready_for_paste
+            ));
+        }
     }
 
     fn handle_clipboard_read_timeout(&self, generation: u64) {
@@ -171,13 +173,13 @@ impl TerminalPasteInteraction {
         self.state.terminal_sessions_ctx.restore_keyboard_focus();
     }
 
-    fn report_clipboard_error(&self, error: ClipboardReadError) {
+    fn report_clipboard_error(&self, error: ClipboardError) {
         match error {
-            ClipboardReadError::Unsupported => self.state.toasts.warning(td_string!(
+            ClipboardError::Unsupported => self.state.toasts.warning(td_string!(
                 self.state.locale,
                 terminal_clipboard.paste_unavailable
             )),
-            ClipboardReadError::Rejected => {
+            ClipboardError::Rejected => {
                 self.state.toasts.warning(td_string!(
                     self.state.locale,
                     terminal_clipboard.access_denied

@@ -1,7 +1,7 @@
 use mimux_client::{MimuxClient, request};
-use mimux_wire::v1::{FileEntryKind, GetFileListingRequest, file_listing};
+use mimux_wire::v1::{FileEntryKind, ListDirectoryRequest, list_directory_request};
 
-use crate::shared::grpc::{EndpointApiError, invalid_response};
+use crate::shared::grpc::RequestError;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct ProjectDirectory {
@@ -13,20 +13,18 @@ pub(crate) struct ProjectDirectory {
 pub(crate) async fn list_project_directory(
     grpc_client: &MimuxClient,
     path: String,
-) -> Result<ProjectDirectory, EndpointApiError> {
+) -> Result<ProjectDirectory, RequestError> {
     let listing = grpc_client
         .files()
-        .get_file_listing(request(GetFileListingRequest { path: Some(path) }))
+        .list_directory(request(ListDirectoryRequest {
+            target: Some(list_directory_request::Target::AbsolutePath(path)),
+        }))
         .await?
         .into_inner()
-        .listing
-        .and_then(|listing| listing.value)
-        .ok_or_else(invalid_response)?;
-    let file_listing::Value::Directory(directory) = listing else {
-        return Err(invalid_response());
-    };
+        .directory
+        .ok_or_else(RequestError::invalid_response)?;
 
-    let child_directories = directory
+    let child_directories = listing
         .entries
         .into_iter()
         .filter_map(|entry| {
@@ -39,8 +37,8 @@ pub(crate) async fn list_project_directory(
         })
         .collect();
     Ok(ProjectDirectory {
-        path: directory.path,
-        parent: directory.parent,
+        path: listing.path,
+        parent: listing.parent,
         child_directories,
     })
 }

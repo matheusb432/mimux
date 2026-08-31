@@ -3,11 +3,11 @@
 use leptos::{html, leptos_dom::helpers::request_animation_frame, prelude::*, task::spawn_local};
 use leptos_i18n::t_string;
 use mimux_i18n::use_i18n;
-use mimux_models::ProjectMuxSessionName;
+use mimux_models::ProjectId;
 use mimux_ui_contracts::test_ids;
 
 use crate::{
-    entities::profiles::api::query::use_get_profiles,
+    entities::profiles::api::query::use_get_active_profile,
     shared::ui::{
         app_bar::AppBar,
         header_icon_button::HeaderIconButton,
@@ -19,8 +19,9 @@ use crate::{
     views::files::{
         api::{
             file_search,
-            get_file_listing::{self, FileListing},
+            get_profile_file_scope::{ProfileFileScope, use_active_profile_file_scope},
             get_upload_file_constraints,
+            list_directory::{self, DirectoryListing, DirectoryTarget},
         },
         files_view_state::{FilesViewState, active_profile_file_filter},
         ui::{
@@ -34,7 +35,7 @@ use crate::{
 struct FilesAppBarDirectory {
     path: String,
     title: String,
-    project: Option<ProjectMuxSessionName>,
+    project_id: Option<ProjectId>,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -48,6 +49,23 @@ impl ProfileFetchState {
     const fn is_ready(self) -> bool {
         matches!(self, Self::Ready)
     }
+}
+
+fn schedule_search_focus(search_open: RwSignal<bool>, search_input: NodeRef<html::Input>) {
+    request_animation_frame(move || {
+        if search_open.get_untracked()
+            && let Some(input) = search_input.get()
+        {
+            let _ = input.focus();
+        }
+    });
+}
+
+fn directory_name(path: &str) -> String {
+    path.rsplit('/')
+        .find(|segment| !segment.is_empty())
+        .unwrap_or("/")
+        .to_string()
 }
 
 #[component]
@@ -68,13 +86,7 @@ pub(in crate::views::files) fn FilesAppBar(
         if !search_open.get() {
             return;
         }
-        request_animation_frame(move || {
-            if search_open.get_untracked()
-                && let Some(input) = search_input.get()
-            {
-                let _ = input.focus();
-            }
-        });
+        schedule_search_focus(search_open, search_input);
     });
 
     view! {
@@ -103,8 +115,13 @@ fn FilesAppBarContent(
     let files_state = expect_context::<FilesViewState>();
     let current_directory = files_state.current_directory();
     let listing_generation = files_state.listing_generation();
-    let listing = get_file_listing::use_list_directory(move || get_file_listing::GetFileListing {
-        path: current_directory.get(),
+    let active_profile_resource = use_get_active_profile();
+    let profile_file_scope =
+        use_active_profile_file_scope(active_profile_resource, listing_generation);
+    let listing = list_directory::use_list_directory(move || list_directory::ListDirectory {
+        target: current_directory
+            .get()
+            .map_or(DirectoryTarget::Home, DirectoryTarget::AbsolutePath),
         generation: listing_generation.get(),
     });
     let directory = Memo::new(move |_| {
@@ -112,27 +129,28 @@ fn FilesAppBarContent(
             return None;
         }
 
-        match listing.get() {
-            Some((
-                generation,
-                Ok(FileListing::Directory {
-                    path, filter_root, ..
-                }),
-            )) if generation == listing_generation.get() => {
+        match (profile_file_scope.get(), listing.get()) {
+            (Some(Some(Ok(ProfileFileScope::ProjectDirectories { .. }))), _)
+                if current_directory.get().is_none() =>
+            {
+                None
+            }
+            (Some(scope), Some((generation, Ok(DirectoryListing { path, .. }))))
+                if generation == listing_generation.get() =>
+            {
+                let filter_root = scope
+                    .as_ref()
+                    .and_then(|result| result.as_ref().ok())
+                    .and_then(|scope| scope.root_for_path(&path));
                 let title = filter_root.as_ref().map_or_else(
-                    || {
-                        path.rsplit('/')
-                            .find(|segment| !segment.is_empty())
-                            .unwrap_or("/")
-                            .to_string()
-                    },
-                    |filter_root| filter_root.project_name.to_string(),
+                    || directory_name(&path),
+                    |filter_root| directory_name(&filter_root.path),
                 );
-                let project = filter_root.map(|filter_root| filter_root.project_mux_session_name);
+                let project_id = filter_root.map(|filter_root| filter_root.project_id);
                 Some(FilesAppBarDirectory {
                     path,
                     title,
-                    project,
+                    project_id,
                 })
             }
             _ => None,
@@ -164,7 +182,7 @@ fn FilesAppBarContent(
                 {move || {
                     directory
                         .get()
-                        .and_then(|directory| directory.project)
+                        .and_then(|directory| directory.project_id)
                         .map_or_else(
                             || {
                                 view! {
@@ -174,9 +192,7 @@ fn FilesAppBarContent(
                                 }
                                     .into_any()
                             },
-                            |project| {
-                                view! { <ProjectRootMark project=Some(project) /> }.into_any()
-                            },
+                            |project_id| { view! { <ProjectRootMark project_id /> }.into_any() },
                         )
                 }}
                 <h1
@@ -262,25 +278,26 @@ fn FilesSearchForm(
     let query = files_state.query();
     let viewing = files_state.viewing();
     let submitting = RwSignal::new(false);
-    let profiles_query = use_get_profiles();
+    let active_profile_query = use_get_active_profile();
     let submit_absolute_path = Callback::new(move |path: String| {
         submitting.set(true);
         let generation = listing_generation.get_untracked();
-        let profiles_at_submission = profiles_query.get_untracked().and_then(Result::ok);
+        let profile_at_submission = active_profile_query.get_untracked().and_then(Result::ok);
         let profile_filter_at_submission =
-            active_profile_file_filter(profiles_at_submission.as_ref());
-        let lookup = get_file_listing::list_directory(path.clone());
+            active_profile_file_filter(profile_at_submission.as_ref().and_then(Option::as_ref));
+        let lookup = list_directory::list_directory(path.clone());
         spawn_local(async move {
             let result = lookup.await;
             if listing_generation.get_untracked() != generation {
                 return;
             }
 
-            let profiles_current = profiles_query
+            let profile_current = active_profile_query
                 .try_get_untracked()
                 .flatten()
                 .and_then(Result::ok);
-            if active_profile_file_filter(profiles_current.as_ref()) != profile_filter_at_submission
+            if active_profile_file_filter(profile_current.as_ref().and_then(Option::as_ref))
+                != profile_filter_at_submission
             {
                 let _ = submitting.try_set(false);
                 return;
@@ -290,13 +307,9 @@ fn FilesSearchForm(
             let _ = search_open.try_set(false);
             let _ = submitting.try_set(false);
             match result {
-                Ok(FileListing::Directory { path, .. }) => {
+                Ok(DirectoryListing { path, .. }) => {
                     viewing.set(None);
                     current_directory.set(Some(path));
-                }
-                Ok(FileListing::ProfileFilter { .. }) => {
-                    viewing.set(None);
-                    current_directory.set(None);
                 }
                 Err(_) => {
                     let _ = viewing.try_set(Some(path));

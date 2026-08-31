@@ -270,6 +270,77 @@ fn build_options(configuration: &TerminalRendererConfig) -> JsValue {
     options.into()
 }
 
+fn handle_xterm_data(
+    data: &JsValue,
+    verbatim_input_active: &Cell<bool>,
+    input_handler: &dyn Fn(TerminalInput),
+) {
+    let Some(text) = data.as_string() else {
+        return;
+    };
+    let input = if verbatim_input_active.get() {
+        TerminalInput::Verbatim(text.into_bytes())
+    } else {
+        TerminalInput::from_xterm_data(text)
+    };
+    input_handler(input);
+}
+
+fn clear_completed_composition(
+    composition_active: &Cell<bool>,
+    terminal_helper_textarea: &RefCell<Option<web_sys::HtmlTextAreaElement>>,
+) {
+    if !composition_active.get()
+        && let Some(textarea) = terminal_helper_textarea.borrow().as_ref()
+    {
+        textarea.set_value("");
+    }
+}
+
+fn renderer_key_event(event: &web_sys::KeyboardEvent) -> TerminalRendererKeyEvent {
+    if event.key() != "Backspace" {
+        return TerminalRendererKeyEvent::NonBackspacePressed;
+    }
+    let kind = if event.repeat() {
+        TerminalBackspaceKeyPressKind::NativeRepeat
+    } else {
+        TerminalBackspaceKeyPressKind::Initial
+    };
+    TerminalRendererKeyEvent::Backspace(TerminalBackspaceKeyEvent::Pressed { kind })
+}
+
+fn handle_custom_key_event(
+    key_event_handler: &dyn Fn(TerminalRendererKeyEvent),
+    event: &web_sys::KeyboardEvent,
+) -> bool {
+    if event.type_() == "keyup" && event.key() == "Backspace" {
+        key_event_handler(TerminalRendererKeyEvent::Backspace(
+            TerminalBackspaceKeyEvent::Released,
+        ));
+    }
+    true
+}
+
+fn remove_event_listener(
+    textarea: &web_sys::HtmlTextAreaElement,
+    event_name: &str,
+    callback: Option<EventClosure>,
+) {
+    if let Some(callback) = callback {
+        let _ = textarea
+            .remove_event_listener_with_callback(event_name, callback.as_ref().unchecked_ref());
+    }
+}
+
+fn remove_composition_listeners(
+    textarea: &web_sys::HtmlTextAreaElement,
+    start_callback: Option<EventClosure>,
+    end_callback: Option<EventClosure>,
+) {
+    remove_event_listener(textarea, "compositionstart", start_callback);
+    remove_event_listener(textarea, "compositionend", end_callback);
+}
+
 impl TerminalRenderer for XtermRenderer {
     fn mount(&self, node: &web_sys::Element) {
         self.terminal.open(node);
@@ -302,20 +373,9 @@ impl TerminalRenderer for XtermRenderer {
         let composition_active = Rc::clone(&self.composition_active);
         let verbatim_input_active = Rc::clone(&self.verbatim_input_active);
         let closure = Closure::wrap(Box::new(move |data: JsValue| {
-            if let Some(text) = data.as_string() {
-                let input = if verbatim_input_active.get() {
-                    TerminalInput::Verbatim(text.into_bytes())
-                } else {
-                    TerminalInput::from_xterm_data(text)
-                };
-                input_handler(input);
-            }
+            handle_xterm_data(&data, &verbatim_input_active, input_handler.as_ref());
             // Keep completed text out of the next mobile-keyboard input frame.
-            if !composition_active.get()
-                && let Some(textarea) = terminal_helper_textarea.borrow().as_ref()
-            {
-                textarea.set_value("");
-            }
+            clear_completed_composition(&composition_active, &terminal_helper_textarea);
         }) as Box<dyn FnMut(JsValue)>);
         self.terminal.on_data(&closure);
         *self.input_callback.borrow_mut() = Some(closure);
@@ -327,29 +387,14 @@ impl TerminalRenderer for XtermRenderer {
         let pressed_handler = Rc::clone(&key_event_handler);
         let key_callback = Closure::wrap(Box::new(move |event: XtermKeyEvent| {
             let dom_event = event.dom_event();
-            let renderer_event = if dom_event.key() == "Backspace" {
-                let kind = if dom_event.repeat() {
-                    TerminalBackspaceKeyPressKind::NativeRepeat
-                } else {
-                    TerminalBackspaceKeyPressKind::Initial
-                };
-                TerminalRendererKeyEvent::Backspace(TerminalBackspaceKeyEvent::Pressed { kind })
-            } else {
-                TerminalRendererKeyEvent::NonBackspacePressed
-            };
-            pressed_handler(renderer_event);
+            pressed_handler(renderer_key_event(&dom_event));
         }) as Box<dyn FnMut(XtermKeyEvent)>);
         self.terminal.on_key(&key_callback);
         *self.key_callback.borrow_mut() = Some(key_callback);
 
         let custom_key_event_callback =
             Closure::wrap(Box::new(move |event: web_sys::KeyboardEvent| -> bool {
-                if event.type_() == "keyup" && event.key() == "Backspace" {
-                    key_event_handler(TerminalRendererKeyEvent::Backspace(
-                        TerminalBackspaceKeyEvent::Released,
-                    ));
-                }
-                true
+                handle_custom_key_event(key_event_handler.as_ref(), &event)
             })
                 as Box<dyn FnMut(web_sys::KeyboardEvent) -> bool>);
         self.terminal
@@ -416,18 +461,11 @@ impl TerminalRenderer for XtermRenderer {
     fn dispose(&self) {
         // Remove browser listeners before dropping their callback trampolines.
         if let Some(textarea) = self.terminal_helper_textarea.borrow_mut().take() {
-            if let Some(callback) = self.composition_start_callback.borrow_mut().take() {
-                let _ = textarea.remove_event_listener_with_callback(
-                    "compositionstart",
-                    callback.as_ref().unchecked_ref(),
-                );
-            }
-            if let Some(callback) = self.composition_end_callback.borrow_mut().take() {
-                let _ = textarea.remove_event_listener_with_callback(
-                    "compositionend",
-                    callback.as_ref().unchecked_ref(),
-                );
-            }
+            remove_composition_listeners(
+                &textarea,
+                self.composition_start_callback.borrow_mut().take(),
+                self.composition_end_callback.borrow_mut().take(),
+            );
         }
         if let Some(node) = self.terminal_host.borrow_mut().take() {
             let _ = js_sys::Reflect::set(

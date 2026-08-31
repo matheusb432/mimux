@@ -1,18 +1,18 @@
 use anyhow::Context;
-use mimux_models::ProfileName;
+use mimux_models::ProfileId;
 use thiserror::Error;
 
-use crate::ports::AppDbStore;
+use crate::database;
 
 #[derive(Debug)]
 pub struct DeleteProfile {
-    pub profile_name: ProfileName,
+    pub profile_id: ProfileId,
 }
 
 #[derive(Debug, Error)]
 pub enum DeleteProfileError {
     #[error("profile not found: {0}")]
-    ProfileNotFound(ProfileName),
+    ProfileNotFound(ProfileId),
     #[error(transparent)]
     Unexpected(#[from] anyhow::Error),
 }
@@ -21,24 +21,23 @@ pub enum DeleteProfileError {
 #[cqrsy::command]
 pub async fn execute(
     command: DeleteProfile,
-    database: &impl AppDbStore,
+    connection: &mut sqlx::SqliteConnection,
 ) -> Result<(), DeleteProfileError> {
-    let mut transaction = database
-        .begin_write()
+    let mut transaction = database::begin_write(connection)
         .await
         .context("starting profile delete transaction")?;
     let removed_position = sqlx::query_scalar!(
-        "SELECT position FROM profile WHERE name = ?1",
-        command.profile_name.as_str(),
+        "SELECT position FROM profile WHERE profile_id = ?1",
+        command.profile_id.as_ref(),
     )
     .fetch_optional(&mut *transaction)
     .await
     .context("resolving profile to delete")?
-    .ok_or_else(|| DeleteProfileError::ProfileNotFound(command.profile_name.clone()))?;
+    .ok_or(DeleteProfileError::ProfileNotFound(command.profile_id))?;
 
     sqlx::query!(
-        "DELETE FROM profile WHERE name = ?1",
-        command.profile_name.as_str(),
+        "DELETE FROM profile WHERE profile_id = ?1",
+        command.profile_id.as_ref(),
     )
     .execute(&mut *transaction)
     .await

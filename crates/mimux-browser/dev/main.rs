@@ -4,10 +4,14 @@ mod analog_drive;
 mod application_theme_context;
 #[path = "../src/shared/theme/application_theme_palette.rs"]
 mod application_theme_palette;
+#[path = "../src/shared/ui/badge.rs"]
+mod badge;
 #[path = "../src/shared/ui/bottom_shelf.rs"]
 mod bottom_shelf;
 #[path = "../src/shared/ui/button.rs"]
 mod button;
+#[path = "../src/shared/ui/card.rs"]
+mod card;
 #[path = "../src/shared/ui/checkbox.rs"]
 mod checkbox;
 #[path = "../src/shared/ui/checkbox_dropdown.rs"]
@@ -27,6 +31,12 @@ mod dialog;
 mod disclosure;
 #[path = "../src/shared/ui/dpad.rs"]
 mod dpad;
+#[allow(
+    dead_code,
+    reason = "the icon picker preview uses Overline while the app also uses Eyebrow"
+)]
+#[path = "../src/shared/ui/eyebrow.rs"]
+mod eyebrow;
 #[path = "../src/shared/ui/field_error.rs"]
 mod field_error;
 #[path = "../src/shared/ui/field_label.rs"]
@@ -45,21 +55,39 @@ mod file_system_browser;
 mod folder_picker;
 #[path = "../src/shared/ui/icon_button.rs"]
 mod icon_button;
+#[path = "../src/shared/ui/icon_picker.rs"]
+mod icon_picker;
 #[path = "../src/shared/ui/icon_tile.rs"]
 mod icon_tile;
 #[path = "../src/shared/ui/joystick.rs"]
 mod joystick;
+#[path = "../src/shared/ui/key_combination_picker.rs"]
+mod key_combination_picker;
+#[path = "../src/shared/ui/keycap.rs"]
+mod keycap;
 #[path = "../src/shared/ui/list_item_text.rs"]
 mod list_item_text;
 #[path = "../src/shared/ui/list_row.rs"]
 mod list_row;
 #[path = "../src/shared/ui/lucide_icon.rs"]
 mod lucide_icon;
+#[path = "../src/shared/ui/notice_panel.rs"]
+mod notice_panel;
+#[path = "../src/shared/ui/paginated_grid.rs"]
+mod paginated_grid;
 mod preview;
+#[path = "../src/entities/project_icon_catalog.rs"]
+mod project_icon_catalog;
 #[path = "../src/shared/ui/radial_menu.rs"]
 mod radial_menu;
+#[path = "../src/shared/ui/reorderable_list_item.rs"]
+mod reorderable_list_item;
 #[path = "../src/shared/ui/select.rs"]
 mod select;
+#[path = "../src/shared/ui/selectable_tile.rs"]
+mod selectable_tile;
+#[path = "../src/shared/ui/settings_row.rs"]
+mod settings_row;
 #[path = "../src/shared/ui/status_state.rs"]
 mod status_state;
 mod stories;
@@ -70,6 +98,15 @@ mod tab_rail_multi_option;
 #[path = "../src/shared/ui/text_input.rs"]
 mod text_input;
 mod xterm_preview;
+
+#[cfg(test)]
+mod shared {
+    pub(crate) mod ui {
+        pub(crate) mod radial_menu {
+            pub(crate) use crate::radial_menu::*;
+        }
+    }
+}
 
 fn main() {
     holt_book::run_book();

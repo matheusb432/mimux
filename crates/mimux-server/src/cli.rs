@@ -54,7 +54,7 @@ pub struct ServeArgs {
     /// Interface to bind. Only loopback addresses are accepted.
     #[arg(long, default_value = "127.0.0.1")]
     pub interface: IpAddr,
-    /// Multiplexer driver. Defaults to tmux in release and the null adapter in debug.
+    /// Multiplexer override. Without it, the persisted global terminal setting is used.
     #[arg(long, value_enum, global = true, conflicts_with = "hermetic")]
     pub mux: Option<MultiplexerKind>,
     /// Uses `.run/dev-state/` configuration and null multiplexer and project adapters.
@@ -112,10 +112,12 @@ mod tests {
     #[test]
     fn up_parses_with_port() {
         let c = Cli::try_parse_from(["mimux-server", "up", "--port", "7777"]).unwrap();
-        match c.cmd {
-            Some(Cmd::Up(a)) => assert_eq!(a.port, Some(7777)),
-            other => panic!("expected Up, got {other:?}"),
+        let port = match c.cmd {
+            Some(Cmd::Up(arguments)) => Some(arguments.port),
+            _ => None,
         }
+        .unwrap();
+        assert_eq!(port, Some(7777));
     }
 
     #[test]

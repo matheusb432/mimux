@@ -3,14 +3,12 @@ use std::time::Duration;
 use leptos::prelude::*;
 use leptos_fetch::{QueryClient, QueryOptions, QueryScopeLocal};
 use mimux_client::{MimuxClient, request};
-use mimux_models::Project;
-use mimux_wire::v1::ListProjectsRequest;
+use mimux_models::{Project, ProjectId};
+use mimux_wire::v1::{GetProjectRequest, ListProjectsRequest};
 
-use crate::shared::grpc::{EndpointApiError, RequestError, invalid_response};
+use crate::shared::grpc::RequestError;
 
-pub(crate) type ListProjectsRequestError = EndpointApiError;
-
-fn list_projects_query() -> QueryScopeLocal<(), Result<Vec<Project>, ListProjectsRequestError>> {
+fn list_projects_query() -> QueryScopeLocal<(), Result<Vec<Project>, RequestError>> {
     QueryScopeLocal::new(|| async {
         let response = expect_context::<MimuxClient>()
             .projects()
@@ -23,7 +21,7 @@ fn list_projects_query() -> QueryScopeLocal<(), Result<Vec<Project>, ListProject
             .into_iter()
             .map(Project::try_from)
             .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| invalid_response())
+            .map_err(|_| RequestError::InvalidResponse)
     })
     .with_options(
         QueryOptions::new()
@@ -32,20 +30,48 @@ fn list_projects_query() -> QueryScopeLocal<(), Result<Vec<Project>, ListProject
     )
 }
 
-pub(crate) fn use_list_projects() -> LocalResource<Result<Vec<Project>, ListProjectsRequestError>> {
+fn project_query() -> QueryScopeLocal<ProjectId, Result<Project, RequestError>> {
+    QueryScopeLocal::new(|project_id: ProjectId| async move {
+        expect_context::<MimuxClient>()
+            .projects()
+            .get_project(request(GetProjectRequest {
+                project_id: project_id.to_string(),
+            }))
+            .await?
+            .into_inner()
+            .project
+            .ok_or(RequestError::InvalidResponse)?
+            .try_into()
+            .map_err(|_| RequestError::InvalidResponse)
+    })
+    .with_options(
+        QueryOptions::new()
+            .with_stale_time(Duration::from_secs(30))
+            .with_gc_time(Duration::from_mins(5)),
+    )
+}
+
+pub(crate) fn use_list_projects() -> LocalResource<Result<Vec<Project>, RequestError>> {
     expect_context::<QueryClient>().local_resource(list_projects_query(), || ())
 }
 
-pub(crate) fn invalidate_project_queries() {
-    expect_context::<QueryClient>().invalidate_query_scope(list_projects_query());
+pub(crate) fn use_get_project(
+    project_id: ProjectId,
+) -> LocalResource<Result<Project, RequestError>> {
+    let project_id = StoredValue::new(project_id);
+    expect_context::<QueryClient>().local_resource(project_query(), move || project_id.get_value())
 }
 
-pub(crate) async fn reconcile_project_queries_after_mutation<Error>(
+pub(crate) fn invalidate_project_queries() {
+    let query_client = expect_context::<QueryClient>();
+    query_client.invalidate_query_scope(list_projects_query());
+    query_client.invalidate_query_scope(project_query());
+}
+
+pub(crate) async fn reconcile_project_queries_after_mutation(
     query_client: QueryClient,
-    result: &Result<(), Error>,
-) where
-    Error: RequestError,
-{
+    result: &Result<(), RequestError>,
+) {
     let requires_reconciliation = match result {
         Ok(()) => true,
         Err(error) => error.requires_reconciliation(),
@@ -55,6 +81,7 @@ pub(crate) async fn reconcile_project_queries_after_mutation<Error>(
     }
 
     query_client.invalidate_query_scope(list_projects_query());
+    query_client.invalidate_query_scope(project_query());
     let _ = query_client
         .fetch_query_local(list_projects_query(), ())
         .await;

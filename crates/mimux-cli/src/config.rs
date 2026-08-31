@@ -65,6 +65,20 @@ impl UserConfig {
     }
 }
 
+pub fn database_path() -> Result<PathBuf, Error> {
+    if let Some(path) = std::env::var_os("MIMUX_DATABASE_PATH").filter(|path| !path.is_empty()) {
+        return Ok(path.into());
+    }
+    ProjectDirs::from("", "", "mimux")
+        .map(|directories| directories.data_local_dir().join("mimux.db"))
+        .ok_or_else(|| {
+            Error::Unavailable(
+                "the platform user data directory is unavailable; set MIMUX_DATABASE_PATH"
+                    .to_owned(),
+            )
+        })
+}
+
 fn config_path(override_path: Option<OsString>) -> Result<PathBuf, Error> {
     if let Some(path) = override_path {
         if path.is_empty() {

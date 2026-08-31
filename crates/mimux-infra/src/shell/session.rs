@@ -1,0 +1,323 @@
+use std::{
+    collections::VecDeque,
+    io::Read,
+    path::Path,
+    sync::{
+        Arc, Mutex, MutexGuard,
+        mpsc::{Receiver, Sender, SyncSender, TrySendError, sync_channel},
+    },
+    thread::JoinHandle,
+};
+
+use anyhow::Context as _;
+use mimux_application::ports::{
+    TerminalIo, TerminalSession, TerminalWorkingDirectory, TerminalWorkingDirectoryError,
+};
+
+use crate::pty::PtyProcess;
+
+const ATTACHMENT_OUTPUT_QUEUE_DEPTH: usize = 32;
+const DETACHED_OUTPUT_BYTES_MAX: usize = 1024 * 1024;
+const PTY_READ_BUFFER_BYTES: usize = 8 * 1024;
+
+fn lock_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn get_mut_recover<T>(mutex: &mut Mutex<T>) -> &mut T {
+    mutex
+        .get_mut()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+struct AttachmentIdentity;
+
+struct ActiveAttachment {
+    identity: Arc<AttachmentIdentity>,
+    sender: SyncSender<Vec<u8>>,
+}
+
+#[derive(Default)]
+struct ShellOutput {
+    active: Option<ActiveAttachment>,
+    detached: VecDeque<Vec<u8>>,
+    detached_bytes: usize,
+    ended: bool,
+}
+
+impl ShellOutput {
+    fn forward(&mut self, bytes: Vec<u8>) {
+        let Some(active) = self.active.take() else {
+            self.buffer_detached(bytes);
+            return;
+        };
+        match active.sender.try_send(bytes) {
+            Ok(()) => self.active = Some(active),
+            Err(TrySendError::Full(bytes) | TrySendError::Disconnected(bytes)) => {
+                self.buffer_detached(bytes);
+            }
+        }
+    }
+
+    fn buffer_detached(&mut self, bytes: Vec<u8>) {
+        self.detached_bytes = self.detached_bytes.saturating_add(bytes.len());
+        self.detached.push_back(bytes);
+        while self.detached_bytes > DETACHED_OUTPUT_BYTES_MAX && self.discard_oldest() {}
+    }
+
+    fn discard_oldest(&mut self) -> bool {
+        let Some(discarded) = self.detached.pop_front() else {
+            self.detached_bytes = 0;
+            return false;
+        };
+        self.detached_bytes = self.detached_bytes.saturating_sub(discarded.len());
+        true
+    }
+
+    fn attach(
+        &mut self,
+        identity: Arc<AttachmentIdentity>,
+        sender: SyncSender<Vec<u8>>,
+    ) -> Option<VecDeque<Vec<u8>>> {
+        if self.ended {
+            return None;
+        }
+        self.active = Some(ActiveAttachment { identity, sender });
+        self.detached_bytes = 0;
+        Some(std::mem::take(&mut self.detached))
+    }
+
+    fn detach(&mut self, identity: &Arc<AttachmentIdentity>) {
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|active| Arc::ptr_eq(&active.identity, identity))
+        {
+            self.active = None;
+        }
+    }
+
+    fn end(&mut self) {
+        self.ended = true;
+        self.active = None;
+    }
+}
+
+pub(super) struct ManagedShell {
+    process: Mutex<Option<PtyProcess>>,
+    input: Option<Sender<Vec<u8>>>,
+    output: Mutex<ShellOutput>,
+    output_handle: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl ManagedShell {
+    pub(super) fn spawn(directory: &Path, child_label: &str) -> anyhow::Result<Arc<Self>> {
+        let mut process = PtyProcess::spawn_default_shell(directory, child_label.to_owned())?;
+        let io = process
+            .take_io()
+            .context("taking persistent shell byte streams")?;
+        let (reader, input) = io.into_parts();
+        let shell = Arc::new(Self {
+            process: Mutex::new(Some(process)),
+            input: Some(input),
+            output: Mutex::new(ShellOutput::default()),
+            output_handle: Mutex::new(None),
+        });
+        let weak_shell = Arc::downgrade(&shell);
+        let output_handle = std::thread::Builder::new()
+            .name(format!("mimux-{child_label}-output"))
+            .spawn(move || pump_output(reader, &weak_shell))
+            .context("spawning persistent shell output pump")?;
+        *lock_recover(&shell.output_handle) = Some(output_handle);
+        Ok(shell)
+    }
+
+    pub(super) fn is_ended(&self) -> bool {
+        lock_recover(&self.output).ended
+    }
+
+    pub(super) fn attach(self: &Arc<Self>) -> Option<Box<dyn TerminalSession>> {
+        let identity = Arc::new(AttachmentIdentity);
+        let (sender, receiver) = sync_channel(ATTACHMENT_OUTPUT_QUEUE_DEPTH);
+        let detached = lock_recover(&self.output).attach(Arc::clone(&identity), sender)?;
+        let reader = ShellAttachmentReader::new(detached, receiver);
+        Some(Box::new(ShellAttachment {
+            shell: Arc::clone(self),
+            identity,
+            io: Some(TerminalIo::new(
+                Box::new(reader),
+                self.input.as_ref()?.clone(),
+            )),
+        }))
+    }
+
+    fn detach(&self, identity: &Arc<AttachmentIdentity>) {
+        lock_recover(&self.output).detach(identity);
+    }
+
+    fn resize(&self, columns: u16, rows: u16) {
+        if let Some(process) = lock_recover(&self.process).as_ref() {
+            process.resize(columns, rows);
+        }
+    }
+}
+
+impl Drop for ManagedShell {
+    fn drop(&mut self) {
+        self.input.take();
+        if let Some(process) = get_mut_recover(&mut self.process).take() {
+            process.shutdown();
+        }
+        if let Some(output_handle) = get_mut_recover(&mut self.output_handle).take()
+            && output_handle.thread().id() != std::thread::current().id()
+        {
+            let _ = output_handle.join();
+        }
+    }
+}
+
+fn pump_output(mut reader: Box<dyn Read + Send>, weak_shell: &std::sync::Weak<ManagedShell>) {
+    let mut buffer = [0; PTY_READ_BUFFER_BYTES];
+    loop {
+        let count = match reader.read(&mut buffer) {
+            Ok(0) | Err(_) => break,
+            Ok(count) => count,
+        };
+        let Some(shell) = weak_shell.upgrade() else {
+            return;
+        };
+        lock_recover(&shell.output).forward(buffer[..count].to_vec());
+    }
+    if let Some(shell) = weak_shell.upgrade() {
+        lock_recover(&shell.output).end();
+    }
+}
+
+struct ShellAttachmentReader {
+    detached: VecDeque<Vec<u8>>,
+    receiver: Receiver<Vec<u8>>,
+    current: Vec<u8>,
+    current_offset: usize,
+}
+
+impl ShellAttachmentReader {
+    fn new(detached: VecDeque<Vec<u8>>, receiver: Receiver<Vec<u8>>) -> Self {
+        Self {
+            detached,
+            receiver,
+            current: Vec::new(),
+            current_offset: 0,
+        }
+    }
+
+    fn next_chunk(&mut self) -> Option<Vec<u8>> {
+        self.detached
+            .pop_front()
+            .or_else(|| self.receiver.recv().ok())
+    }
+
+    fn refill_current(&mut self) -> bool {
+        let Some(next) = self.next_chunk() else {
+            return false;
+        };
+        self.current = next;
+        self.current_offset = 0;
+        true
+    }
+}
+
+impl Read for ShellAttachmentReader {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        if buffer.is_empty() {
+            return Ok(0);
+        }
+        while self.current_offset >= self.current.len() && self.refill_current() {}
+        if self.current_offset >= self.current.len() {
+            return Ok(0);
+        }
+        let available = &self.current[self.current_offset..];
+        let count = available.len().min(buffer.len());
+        buffer[..count].copy_from_slice(&available[..count]);
+        self.current_offset += count;
+        Ok(count)
+    }
+}
+
+struct ShellAttachment {
+    shell: Arc<ManagedShell>,
+    identity: Arc<AttachmentIdentity>,
+    io: Option<TerminalIo>,
+}
+
+struct UnavailableWorkingDirectory;
+
+impl TerminalWorkingDirectory for UnavailableWorkingDirectory {
+    fn current_directory(&self) -> Result<std::path::PathBuf, TerminalWorkingDirectoryError> {
+        Err(TerminalWorkingDirectoryError::Unavailable)
+    }
+}
+
+impl Drop for ShellAttachment {
+    fn drop(&mut self) {
+        self.shell.detach(&self.identity);
+    }
+}
+
+impl TerminalSession for ShellAttachment {
+    fn take_io(&mut self) -> Option<TerminalIo> {
+        self.io.take()
+    }
+
+    fn working_directory(&self) -> Arc<dyn TerminalWorkingDirectory> {
+        let process = lock_recover(&self.shell.process);
+        process.as_ref().map_or_else(
+            || Arc::new(UnavailableWorkingDirectory) as Arc<dyn TerminalWorkingDirectory>,
+            mimux_application::ports::TerminalSession::working_directory,
+        )
+    }
+
+    fn resize(&self, columns: u16, rows: u16) {
+        self.shell.resize(columns, rows);
+    }
+
+    fn shutdown(self: Box<Self>) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detached_output_stays_within_its_byte_bound() {
+        let mut output = ShellOutput::default();
+
+        output.buffer_detached(vec![1; DETACHED_OUTPUT_BYTES_MAX]);
+        output.buffer_detached(vec![2]);
+
+        assert_eq!(output.detached_bytes, 1);
+        assert_eq!(output.detached, [vec![2]]);
+    }
+
+    #[test]
+    fn replaced_attachment_cannot_detach_its_successor() {
+        let mut output = ShellOutput::default();
+        let first = Arc::new(AttachmentIdentity);
+        let second = Arc::new(AttachmentIdentity);
+        let (first_sender, first_receiver) = sync_channel(1);
+        let (second_sender, _second_receiver) = sync_channel(1);
+
+        output.attach(Arc::clone(&first), first_sender).unwrap();
+        output.attach(Arc::clone(&second), second_sender).unwrap();
+        output.detach(&first);
+
+        assert!(first_receiver.recv().is_err());
+        assert!(
+            output
+                .active
+                .as_ref()
+                .is_some_and(|active| Arc::ptr_eq(&active.identity, &second))
+        );
+    }
+}

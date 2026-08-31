@@ -1,0 +1,100 @@
+use anyhow::Context;
+use mimux_models::{Profile, ProfileId, ProfileName, ProjectId};
+use sqlx::Acquire as _;
+use thiserror::Error;
+
+#[derive(Debug)]
+pub struct ListProfiles;
+
+#[derive(Debug, Error)]
+pub enum ListProfilesError {
+    #[error(transparent)]
+    Unexpected(#[from] anyhow::Error),
+}
+
+/// Returns every profile in display order.
+#[cqrsy::query]
+pub async fn execute(
+    _query: ListProfiles,
+    connection: &mut sqlx::SqliteConnection,
+) -> Result<Vec<Profile>, ListProfilesError> {
+    let mut transaction = connection
+        .begin()
+        .await
+        .context("starting profile list transaction")?;
+    let profiles = load_profiles(&mut transaction).await?;
+    transaction
+        .commit()
+        .await
+        .context("committing profile list transaction")?;
+    Ok(profiles)
+}
+
+async fn load_profiles(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+) -> anyhow::Result<Vec<Profile>> {
+    let rows = sqlx::query!(
+        r#"
+        SELECT
+            profile.profile_id AS "profile_id!",
+            profile.name AS "profile_name!",
+            profile.file_filter AS "file_filter!",
+            project.project_id AS "project_id?"
+        FROM profile
+        LEFT JOIN profile_project
+          ON profile_project.profile_id = profile.profile_id
+         AND profile_project.position IS NOT NULL
+         AND EXISTS (
+             SELECT 1
+             FROM project
+             WHERE project.project_id = profile_project.project_id
+               AND project.disabled_at IS NULL
+         )
+        LEFT JOIN project
+          ON project.project_id = profile_project.project_id
+         AND project.disabled_at IS NULL
+        ORDER BY profile.position, profile_project.position
+        "#,
+    )
+    .fetch_all(&mut **transaction)
+    .await
+    .context("reading ordered profiles")?;
+
+    let mut profiles = Vec::new();
+    let mut current_profile_id = None;
+    for row in rows {
+        let project = row
+            .project_id
+            .map(ProjectId::try_new)
+            .transpose()
+            .context("validating stored project identity")?;
+
+        if current_profile_id != Some(row.profile_id) {
+            current_profile_id = Some(row.profile_id);
+            let profile_id =
+                ProfileId::try_new(row.profile_id).context("validating stored profile identity")?;
+            let profile_name =
+                ProfileName::try_new(row.profile_name).context("validating stored profile name")?;
+            let file_filter = row
+                .file_filter
+                .parse()
+                .context("validating stored profile file filter")?;
+            profiles.push((profile_id, profile_name, Vec::new(), file_filter));
+        }
+        if let Some(project) = project {
+            profiles
+                .last_mut()
+                .context("grouping stored project with its profile")?
+                .2
+                .push(project);
+        }
+    }
+
+    profiles
+        .into_iter()
+        .map(|(profile_id, profile_name, projects, file_filter)| {
+            Profile::try_new(profile_id, profile_name, projects, file_filter)
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .context("validating stored profiles")
+}

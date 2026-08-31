@@ -30,14 +30,16 @@ impl BridgeCancellation {
 mod tests {
     use super::BridgeCancellation;
 
+    async fn wait_for_cancellation(waiter: BridgeCancellation) {
+        waiter.cancelled().await;
+    }
+
     #[tokio::test]
     async fn cancel_wakes_waiters() {
         let shutdown = BridgeCancellation::new();
         let waiter = shutdown.clone();
 
-        let wait = tokio::spawn(async move {
-            waiter.cancelled().await;
-        });
+        let wait = tokio::spawn(wait_for_cancellation(waiter));
 
         shutdown.cancel();
         wait.await.unwrap();

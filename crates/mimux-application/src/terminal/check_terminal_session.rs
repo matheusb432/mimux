@@ -1,6 +1,9 @@
-use mimux_models::SessionName;
+use std::sync::Arc;
+
+use mimux_models::{SessionName, TerminalShellLifecycle};
 use thiserror::Error;
 
+use super::resolve_terminal_target;
 use crate::ports::{TerminalClient, TerminalClientError};
 
 #[derive(Debug)]
@@ -16,19 +19,38 @@ pub enum CheckTerminalSessionOk {
 
 #[derive(Debug, Error)]
 pub enum CheckTerminalSessionError {
-    #[error("inspecting multiplexer session")]
-    Inspection(#[from] TerminalClientError),
+    #[error("terminal target is unavailable")]
+    TargetUnavailable,
+    #[error("inspecting terminal target")]
+    Inspection(#[source] TerminalClientError),
+    #[error("preparing terminal target")]
+    Preparation(#[source] anyhow::Error),
+    #[error("terminal inspection worker failed")]
+    Worker(#[source] tokio::task::JoinError),
 }
 
-pub fn execute(
+pub async fn execute(
     query: CheckTerminalSession,
-    terminal: &dyn TerminalClient,
+    lifecycle: TerminalShellLifecycle,
+    database: &sqlx::SqlitePool,
+    terminal: Arc<dyn TerminalClient>,
 ) -> Result<CheckTerminalSessionOk, CheckTerminalSessionError> {
-    let CheckTerminalSession { session_name } = query;
-    let live = terminal.session_exists(&session_name)?;
-    Ok(if live {
-        CheckTerminalSessionOk::Live
-    } else {
-        CheckTerminalSessionOk::Missing
-    })
+    let Some(target) = resolve_terminal_target(lifecycle, database, query.session_name)
+        .await
+        .map_err(CheckTerminalSessionError::Preparation)?
+    else {
+        return match lifecycle {
+            TerminalShellLifecycle::Tmux => Ok(CheckTerminalSessionOk::Missing),
+            TerminalShellLifecycle::Shell => Err(CheckTerminalSessionError::TargetUnavailable),
+        };
+    };
+    let live = tokio::task::spawn_blocking(move || terminal.target_exists(&target))
+        .await
+        .map_err(CheckTerminalSessionError::Worker)?
+        .map_err(CheckTerminalSessionError::Inspection)?;
+    match (lifecycle, live) {
+        (_, true) => Ok(CheckTerminalSessionOk::Live),
+        (TerminalShellLifecycle::Tmux, false) => Ok(CheckTerminalSessionOk::Missing),
+        (TerminalShellLifecycle::Shell, false) => Err(CheckTerminalSessionError::TargetUnavailable),
+    }
 }

@@ -127,6 +127,18 @@ pub fn get_button(page: &Page, name: &str) -> Locator {
     page.get_by_role(AriaRole::Button, Some(named_exactly(name)))
 }
 
+/// The group carrying the accessible name `name`.
+#[must_use]
+pub fn get_group(page: &Page, name: &str) -> Locator {
+    page.get_by_role(AriaRole::Group, Some(named_exactly(name)))
+}
+
+/// The list carrying the accessible name `name`.
+#[must_use]
+pub fn get_list(page: &Page, name: &str) -> Locator {
+    page.get_by_role(AriaRole::List, Some(named_exactly(name)))
+}
+
 /// The button carrying the accessible name `name`, searched only inside
 /// `scope`.
 #[must_use]

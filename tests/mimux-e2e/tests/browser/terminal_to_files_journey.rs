@@ -14,6 +14,19 @@ const FIXTURE_NAME: &str = "journey.txt";
 const FIXTURE_BODY: &str = "opened from the terminal clipboard journey\n";
 const PHONE_COLUMNS_MAX: u32 = 40;
 
+async fn grant_clipboard_permissions(spec: &Spec, server: &app::ServerProcess) -> Result<()> {
+    if Engine::from_env() == Engine::Chromium {
+        spec.session
+            .context
+            .grant_permissions(
+                &["clipboard-read", "clipboard-write"],
+                GrantPermissionsOptions::default().origin(server.origin()),
+            )
+            .await?;
+    }
+    Ok(())
+}
+
 /// A user can copy a path from terminal output and open that path in Files.
 #[tokio::test]
 async fn copied_terminal_path_opens_in_files() -> Result<()> {
@@ -55,15 +68,7 @@ async fn copied_terminal_path_opens_in_files() -> Result<()> {
             file_filter: ProfileFileFilterSeed::AllFiles,
         });
         let server = app::start(options).await?;
-        if Engine::from_env() == Engine::Chromium {
-            spec.session
-                .context
-                .grant_permissions(
-                    &["clipboard-read", "clipboard-write"],
-                    GrantPermissionsOptions::default().origin(server.origin()),
-                )
-                .await?;
-        }
+        grant_clipboard_permissions(&spec, &server).await?;
 
         let page = &spec.session.page;
         page.goto(&server.url("/?term=files_work"), None).await?;

@@ -128,21 +128,32 @@ fn collect_samples(root: &Path) -> Result<Vec<CollectedSample>> {
         } else {
             [ProtocolMode::RawBaseline, ProtocolMode::Protobuf]
         };
-        for workload in [WorkloadKind::Interactive, WorkloadKind::Bulk] {
-            for mode in modes {
-                sequence = sequence.saturating_add(1);
-                println!(
-                    "measuring launch={launch}/{RUN_COUNT} workload={workload:?} mode={mode:?}"
-                );
-                samples.push(run_worker(
-                    root,
-                    &executable,
-                    launch,
-                    sequence,
-                    mode,
-                    workload,
-                )?);
-            }
+        samples.extend(collect_launch_samples(
+            root,
+            &executable,
+            launch,
+            modes,
+            &mut sequence,
+        )?);
+    }
+    Ok(samples)
+}
+
+fn collect_launch_samples(
+    root: &Path,
+    executable: &Path,
+    launch: u8,
+    modes: [ProtocolMode; 2],
+    sequence: &mut u32,
+) -> Result<Vec<CollectedSample>> {
+    let mut samples = Vec::with_capacity(4);
+    for workload in [WorkloadKind::Interactive, WorkloadKind::Bulk] {
+        for &mode in &modes {
+            *sequence = sequence.saturating_add(1);
+            println!("measuring launch={launch}/{RUN_COUNT} workload={workload:?} mode={mode:?}");
+            samples.push(run_worker(
+                root, executable, launch, *sequence, mode, workload,
+            )?);
         }
     }
     Ok(samples)
@@ -332,21 +343,21 @@ fn process_tree(root_pid: u32) -> Result<Vec<ProcessSample>> {
     }
 
     let mut included = BTreeSet::from([root_pid]);
-    loop {
-        let before = included.len();
-        for process in &processes {
-            if included.contains(&process.parent_pid) {
-                included.insert(process.pid);
-            }
-        }
-        if included.len() == before {
-            break;
-        }
-    }
+    while include_process_children(&processes, &mut included) {}
     Ok(processes
         .into_iter()
         .filter(|process| included.contains(&process.pid))
         .collect())
+}
+
+fn include_process_children(processes: &[ProcessSample], included: &mut BTreeSet<u32>) -> bool {
+    let before = included.len();
+    for process in processes {
+        if included.contains(&process.parent_pid) {
+            included.insert(process.pid);
+        }
+    }
+    included.len() != before
 }
 
 fn parse_process_stat(pid: u32, stat: &str) -> Option<ProcessSample> {

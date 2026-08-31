@@ -74,6 +74,26 @@ pub(crate) fn run(arguments: &BenchArguments, root: &std::path::Path) -> Result<
     task::run(&step, root)
 }
 
+fn append_standard_arguments(
+    arguments: &mut Vec<String>,
+    benchmark: Benchmark,
+    case: Option<BenchmarkCase>,
+    sample_size: Option<usize>,
+    criterion_arguments: &[String],
+) -> Result<()> {
+    if let Some(case) = case {
+        if case.benchmark() != benchmark {
+            bail!("benchmark case {case} belongs to {}", case.benchmark());
+        }
+        arguments.extend([case.to_string(), "--exact".to_owned()]);
+    }
+    if let Some(sample_size) = sample_size {
+        arguments.extend(["--sample-size".to_owned(), sample_size.to_string()]);
+    }
+    arguments.extend(criterion_arguments.iter().cloned());
+    Ok(())
+}
+
 fn benchmark_step(
     benchmark: Benchmark,
     selection: BenchmarkSelection,
@@ -94,16 +114,13 @@ fn benchmark_step(
 
     match selection {
         BenchmarkSelection::Standard { case, sample_size } => {
-            if let Some(case) = case {
-                if case.benchmark() != benchmark {
-                    bail!("benchmark case {case} belongs to {}", case.benchmark());
-                }
-                arguments.extend([case.to_string(), "--exact".to_owned()]);
-            }
-            if let Some(sample_size) = sample_size {
-                arguments.extend(["--sample-size".to_owned(), sample_size.to_string()]);
-            }
-            arguments.extend(criterion_arguments.iter().cloned());
+            append_standard_arguments(
+                &mut arguments,
+                benchmark,
+                case,
+                sample_size,
+                criterion_arguments,
+            )?;
         }
         BenchmarkSelection::Fast => {
             let fast_cases = benchmark.fast_cases();
@@ -155,7 +172,7 @@ mod tests {
             },
             &["--save-baseline".to_owned(), "candidate".to_owned()],
         )
-        .expect("bridge case belongs to bridge benchmark");
+        .unwrap();
 
         assert_eq!(
             argument_strings(&step),
@@ -178,8 +195,7 @@ mod tests {
 
     #[test]
     fn benchmark_step_uses_catalogue_fast_cases() {
-        let step = benchmark_step(Benchmark::Bridge, BenchmarkSelection::Fast, &[])
-            .expect("bridge benchmark has a fast preset");
+        let step = benchmark_step(Benchmark::Bridge, BenchmarkSelection::Fast, &[]).unwrap();
 
         assert_eq!(
             argument_strings(&step),
@@ -218,9 +234,7 @@ mod tests {
             },
             &[],
         );
-        let Err(error) = result else {
-            panic!("wire case does not belong to bridge benchmark");
-        };
+        let error = result.err().unwrap();
 
         assert_eq!(
             error.to_string(),

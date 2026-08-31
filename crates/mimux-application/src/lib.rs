@@ -3,8 +3,11 @@
 //! process root.
 
 pub mod cmd_palette_actions;
+mod database;
 pub mod files;
 pub mod ports;
+pub mod profile_terminal_tabs;
 pub mod profiles;
 pub mod projects;
+pub mod system_settings;
 pub mod terminal;

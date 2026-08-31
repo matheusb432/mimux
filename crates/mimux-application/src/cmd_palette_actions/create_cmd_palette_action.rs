@@ -1,13 +1,12 @@
 use anyhow::Context;
 use mimux_models::{
-    CMD_PALETTE_ACTIONS_MAX, CmdPaletteAction, CmdPaletteActionConfiguration, CmdPaletteActionId,
-    CmdPaletteItemLabel,
+    CMD_PALETTE_ACTIONS_MAX, CmdPaletteActionConfiguration, CmdPaletteActionId, CmdPaletteItemLabel,
 };
 use sqlx::error::ErrorKind;
 use thiserror::Error;
 
-use super::persistence::action_storage;
-use crate::ports::AppDbStore;
+use super::action_storage;
+use crate::database;
 
 #[derive(Debug)]
 pub struct CreateCmdPaletteAction {
@@ -27,14 +26,14 @@ pub enum CreateCmdPaletteActionError {
 #[cqrsy::command]
 pub async fn execute(
     command: CreateCmdPaletteAction,
-    database: &impl AppDbStore,
-) -> Result<CmdPaletteAction, CreateCmdPaletteActionError> {
-    let mut transaction = database
-        .begin_write()
+    connection: &mut sqlx::SqliteConnection,
+) -> Result<CmdPaletteActionId, CreateCmdPaletteActionError> {
+    let mut transaction = database::begin_write(connection)
         .await
         .context("starting command palette action create transaction")?;
     let storage = action_storage(command.configuration.definition());
     let cmd_palette_action_kind = storage.kind.as_str();
+    let display_name = command.configuration.label().map(AsRef::as_ref);
     let insert = sqlx::query_scalar!(
         r#"
         INSERT INTO cmd_palette_action (
@@ -43,17 +42,19 @@ pub async fn execute(
             icon_id,
             keypress_key,
             keypress_modifier,
-            terminal_text
+            terminal_text,
+            terminal_text_submit
         )
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
         RETURNING cmd_palette_action_id AS "cmd_palette_action_id!: i64"
         "#,
         cmd_palette_action_kind,
-        command.configuration.label().as_ref(),
+        display_name,
         command.configuration.icon().as_ref(),
         storage.keypress_key,
         storage.keypress_modifier,
         storage.terminal_text,
+        storage.terminal_text_submit,
     )
     .fetch_one(&mut *transaction)
     .await;
@@ -65,9 +66,12 @@ pub async fn execute(
                 database_error.kind() == ErrorKind::UniqueViolation
             }) =>
         {
-            return Err(CreateCmdPaletteActionError::AlreadyExists(
-                command.configuration.label().clone(),
-            ));
+            let Some(label) = command.configuration.label().cloned() else {
+                return Err(anyhow::Error::new(error)
+                    .context("inserting unlabeled command palette action")
+                    .into());
+            };
+            return Err(CreateCmdPaletteActionError::AlreadyExists(label));
         }
         Err(error) => {
             return Err(anyhow::Error::new(error)
@@ -87,8 +91,5 @@ pub async fn execute(
         .commit()
         .await
         .context("committing command palette action create transaction")?;
-    Ok(CmdPaletteAction::new(
-        cmd_palette_action_id,
-        command.configuration,
-    ))
+    Ok(cmd_palette_action_id)
 }

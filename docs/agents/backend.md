@@ -12,11 +12,11 @@ Keep application operations local to their feature. Add a shared helper or port 
 
 ## Database lifecycle
 
-The migration catalog lives in `crates/mimux-infra/migrations` and uses gapless four-digit versions such as `0001_initial_schema.sql`. Refresh `crates/mimux-infra/schema.sql` with `just backend schema`; `just check` rejects snapshot or migration-version drift.
+The migration catalog lives in `crates/mimux-migrator/migrations` and uses gapless four-digit versions such as `0001_initial_schema.sql`. `mimux-migrator` is a library consumed by infrastructure, not an installed process. Refresh `crates/mimux-infra/schema.sql` with `just infra schema`; `just check` rejects snapshot or migration-version drift.
 
-SQLx checks queries online against the ignored `.run/dev-state/data/mimux/mimux.db`. `just setup`, `just backend migrate-dev`, and the build automation initialize that disposable database without a query cache.
+SQLx checks queries online against the ignored `.run/dev-state/data/mimux/mimux.db`. `just setup`, `just infra migrate-dev`, and the build automation initialize that disposable database without a query cache.
 
-Only `mimux-migrator` creates or changes application schema. The long-running server opens an existing database and verifies that its migration ledger exactly matches the embedded catalog. Release deployment therefore stops the server, runs the migrator, and starts the server in that order.
+Infrastructure applies the embedded catalog while constructing the server's runtime pool, before any listener is bound or application state is read. A per-database lock serializes concurrent starts, SQLx applies each migration transactionally, and readiness validation rejects dirty, unknown, or changed ledger entries. `just infra migrate` enters the same library through xtask for explicit maintenance; there is no shipped migrator executable.
 
 ## Stream and process lifecycles
 

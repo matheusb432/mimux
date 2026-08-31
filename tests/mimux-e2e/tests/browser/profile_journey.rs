@@ -52,7 +52,13 @@ async fn configure_work_profile(page: &Page, server: &app::ServerProcess) -> Res
     expect(get_button(page, "Set work active"))
         .to_have_attribute("aria-pressed", "true")
         .await?;
-    get_button(page, "Edit").click(None).await?;
+    let edit_profile = get_button(page, "Edit");
+    expect(edit_profile.locator("svg")).to_have_count(1).await?;
+    edit_profile.click(None).await?;
+    expect(get_button(page, "Cancel")).to_be_visible().await?;
+    expect(get_button(page, "Save changes"))
+        .to_be_disabled()
+        .await?;
 
     page.locator(handles::PROFILE_ADD_PROJECT_TRIGGER)
         .click(None)
@@ -69,15 +75,16 @@ async fn configure_work_profile(page: &Page, server: &app::ServerProcess) -> Res
     get_button_within(&picker, "Add 2 projects")
         .click(None)
         .await?;
-    expect(page.get_by_text("Added 2 projects to \"work\"", false))
-        .to_be_visible()
-        .await?;
 
     get_button(page, "Move SMP up").click(None).await?;
-    expect(page.get_by_text("Moved \"SMP\"", false))
+    expect(page.get_by_text("Unsaved", true))
         .to_be_visible()
         .await?;
-    get_button(page, "Done").click(None).await?;
+    get_button(page, "Save changes").click(None).await?;
+    expect(page.get_by_text("Saved projects for \"work\"", true))
+        .to_be_visible()
+        .await?;
+    expect(get_button(page, "Edit")).to_be_visible().await?;
     page.locator(handles::APP_BAR_NAVIGATION)
         .click(None)
         .await?;

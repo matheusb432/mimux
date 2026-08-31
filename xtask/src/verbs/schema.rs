@@ -30,7 +30,7 @@ pub fn exec(root: &Path, check: bool) -> Result<()> {
             .with_context(|| format!("reading schema snapshot {}", snapshot_path.display()))?;
         if current != generated {
             bail!(
-                "schema snapshot is stale: {}\nrun `just backend schema`",
+                "schema snapshot is stale: {}\nrun `just infra schema`",
                 snapshot_path.display()
             );
         }

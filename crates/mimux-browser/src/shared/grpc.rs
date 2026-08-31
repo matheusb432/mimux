@@ -1,106 +1,74 @@
-use std::fmt::Display;
-
 use leptos_i18n::td_string;
 use mimux_client::RpcError;
 use mimux_i18n::Locale;
-use mimux_wire::v1::ErrorDetail;
+use mimux_wire::v1::{ErrorDetail, ErrorReason};
 use thiserror::Error;
 use tonic::{Code, Status};
 
+use super::error::log_error;
+
 #[derive(Clone, Debug, Error, Eq, PartialEq)]
-pub(crate) enum ClientApiError {
+pub(crate) enum RequestError {
     #[error("request timed out")]
     Timeout,
     #[error("network error - is the box reachable?")]
     Transport,
     #[error("unexpected response from the server")]
     InvalidResponse,
+    #[error("server error: {detail:?}")]
+    Api { detail: Box<ErrorDetail> },
 }
 
-#[derive(Clone, Debug, Error, Eq, PartialEq)]
-pub(crate) enum EndpointApiError {
-    #[error(transparent)]
-    Client(#[from] ClientApiError),
-    #[error("server error: {error:?}")]
-    Api { error: Box<ErrorDetail> },
-}
+impl RequestError {
+    pub(crate) const fn invalid_response() -> Self {
+        Self::InvalidResponse
+    }
 
-impl From<RpcError> for EndpointApiError {
-    fn from(error: RpcError) -> Self {
-        if let Some(detail) = error.detail().cloned() {
-            return Self::Api {
-                error: Box::new(detail),
-            };
-        }
-        let error = match error.code() {
-            Code::DeadlineExceeded => ClientApiError::Timeout,
-            Code::DataLoss => ClientApiError::InvalidResponse,
-            _ => ClientApiError::Transport,
-        };
-        Self::Client(error)
+    pub(crate) const fn requires_reconciliation(&self) -> bool {
+        !matches!(self, Self::Api { .. })
+    }
+
+    pub(crate) fn has_api_reason(&self, reason: ErrorReason) -> bool {
+        matches!(self, Self::Api { detail } if detail.reason == i32::from(reason))
     }
 }
 
-impl From<Status> for EndpointApiError {
+impl From<RpcError> for RequestError {
+    fn from(error: RpcError) -> Self {
+        if let Some(detail) = error.detail().cloned() {
+            return Self::Api {
+                detail: Box::new(detail),
+            };
+        }
+        match error.code() {
+            Code::DeadlineExceeded => Self::Timeout,
+            Code::DataLoss => Self::InvalidResponse,
+            _ => Self::Transport,
+        }
+    }
+}
+
+impl From<Status> for RequestError {
     fn from(status: Status) -> Self {
         RpcError::from(status).into()
     }
 }
 
-pub(crate) trait RequestError {
-    fn requires_reconciliation(&self) -> bool;
-}
-
-impl RequestError for EndpointApiError {
-    fn requires_reconciliation(&self) -> bool {
-        match self {
-            Self::Client(_) => true,
-            Self::Api { .. } => false,
-        }
-    }
-}
-
-pub(crate) fn log_request_error(context: &str, error: &impl Display) {
-    let report = request_error_report(context, error);
-    let message = format!("{report:#}");
-    #[cfg(target_arch = "wasm32")]
-    web_sys::console::error_1(&message.into());
-    #[cfg(not(target_arch = "wasm32"))]
-    eprintln!("{message}");
-}
-
 pub(crate) fn report_request_error(
-    context: &str,
+    context: impl Into<String>,
     locale: Locale,
-    error: &EndpointApiError,
+    error: &RequestError,
     api_error_message: impl FnOnce(Locale, &ErrorDetail) -> String,
 ) -> String {
-    log_request_error(context, error);
+    log_error(context, error.clone());
     match error {
-        EndpointApiError::Api { error } => api_error_message(locale, error),
-        EndpointApiError::Client(error) => client_error_message(locale, error),
+        RequestError::Api { detail } => api_error_message(locale, detail),
+        RequestError::Timeout => td_string!(locale, errors.client.timeout).to_owned(),
+        RequestError::Transport => td_string!(locale, errors.client.transport).to_owned(),
+        RequestError::InvalidResponse => {
+            td_string!(locale, errors.client.invalid_response).to_owned()
+        }
     }
-}
-
-fn client_error_message(locale: Locale, error: &ClientApiError) -> String {
-    let message = match error {
-        ClientApiError::Timeout => td_string!(locale, errors.client.timeout),
-        ClientApiError::Transport => td_string!(locale, errors.client.transport),
-        ClientApiError::InvalidResponse => td_string!(locale, errors.client.invalid_response),
-    };
-    message.to_owned()
-}
-
-fn request_error_report(context: &str, error: &impl Display) -> anyhow::Error {
-    anyhow::Error::msg(error.to_string()).context(context.to_owned())
-}
-
-pub(crate) fn endpoint_error(status: tonic::Status) -> EndpointApiError {
-    status.into()
-}
-
-pub(crate) fn invalid_response() -> EndpointApiError {
-    RpcError::invalid_response().into()
 }
 
 #[cfg(test)]
@@ -113,30 +81,24 @@ mod tests {
     #[test]
     fn tonic_statuses_keep_client_failure_categories() {
         for (status, expected) in [
-            (
-                Status::deadline_exceeded("deadline"),
-                ClientApiError::Timeout,
-            ),
+            (Status::deadline_exceeded("deadline"), RequestError::Timeout),
             (
                 Status::data_loss("invalid data"),
-                ClientApiError::InvalidResponse,
+                RequestError::InvalidResponse,
             ),
-            (Status::unavailable("offline"), ClientApiError::Transport),
+            (Status::unavailable("offline"), RequestError::Transport),
         ] {
-            assert_eq!(EndpointApiError::from(status), expected.into());
+            assert_eq!(RequestError::from(status), expected);
         }
     }
 
     #[test]
     fn request_errors_keep_localized_client_categories() {
         for (error, expected) in [
-            (ClientApiError::Timeout, "The request timed out. Try again."),
+            (RequestError::Timeout, "The request timed out. Try again."),
+            (RequestError::Transport, "Mimux could not reach the server."),
             (
-                ClientApiError::Transport,
-                "Mimux could not reach the server.",
-            ),
-            (
-                ClientApiError::InvalidResponse,
+                RequestError::InvalidResponse,
                 "The server returned an unexpected response.",
             ),
         ] {
@@ -144,7 +106,7 @@ mod tests {
                 report_request_error(
                     "loading projects failed",
                     Locale::en,
-                    &EndpointApiError::Client(error),
+                    &error,
                     list_projects_error_message,
                 ),
                 expected,
@@ -154,8 +116,8 @@ mod tests {
 
     #[test]
     fn request_errors_delegate_typed_api_details() {
-        let error = EndpointApiError::Api {
-            error: Box::new(ErrorDetail {
+        let error = RequestError::Api {
+            detail: Box::new(ErrorDetail {
                 reason: ErrorReason::ProjectNotFound.into(),
                 project_id: Some("MUX".to_owned()),
                 ..ErrorDetail::default()
@@ -174,15 +136,15 @@ mod tests {
     }
 
     #[test]
-    fn request_error_report_keeps_operation_context() {
-        let error = EndpointApiError::Client(ClientApiError::Timeout);
-
-        assert_eq!(
-            format!(
-                "{:#}",
-                request_error_report("loading projects failed", &error)
-            ),
-            "loading projects failed: request timed out",
+    fn only_uncertain_request_outcomes_require_reconciliation() {
+        assert!(RequestError::Timeout.requires_reconciliation());
+        assert!(RequestError::Transport.requires_reconciliation());
+        assert!(RequestError::InvalidResponse.requires_reconciliation());
+        assert!(
+            !RequestError::Api {
+                detail: Box::new(ErrorDetail::default()),
+            }
+            .requires_reconciliation()
         );
     }
 }

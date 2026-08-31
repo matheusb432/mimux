@@ -84,11 +84,9 @@ pub(crate) fn validated_session_names(raw_names: Vec<String>) -> Vec<SessionName
 
 pub(crate) fn run_interactive(
     driver: &'static str,
-    executable: &str,
-    args: &[String],
+    command: &mut Command,
 ) -> Result<(), MultiplexerError> {
-    let status = Command::new(executable)
-        .args(args)
+    let status = command
         .status()
         .map_err(|source| MultiplexerError::Start { driver, source })?;
     if !status.success() {

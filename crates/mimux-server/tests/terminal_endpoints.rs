@@ -1,4 +1,4 @@
-#![cfg(test)]
+#![cfg(unix)]
 
 //! Drives terminal WebSocket behavior through a real server with stubbed external tools.
 
@@ -9,16 +9,19 @@ use std::{
 };
 
 use futures_util::{SinkExt, StreamExt};
-use mimux_models::SessionName;
+use mimux_models::{RecentFiles, SessionName};
 use mimux_wire::{
     terminal::{
-        TerminalClientFrame, TerminalData, TerminalDimensions, TerminalRejection,
-        TerminalServerFrame, TerminalTarget, decode_terminal_server_frame,
+        TerminalClientFrame, TerminalData, TerminalDimensions, TerminalReconnectPolicy,
+        TerminalRejection, TerminalServerFrame, TerminalTarget, decode_terminal_server_frame,
         encode_terminal_client_frame,
     },
     v1::{
-        CheckTerminalSessionRequest, ErrorDetail, ErrorReason, GetUploadFileConstraintsRequest,
-        file_service_client::FileServiceClient,
+        CheckTerminalSessionRequest, CreateProjectRequest, CreateProjectTerminalSessionsRequest,
+        ErrorDetail, ErrorReason, GetSystemSettingsRequest, GetUploadFileConstraintsRequest,
+        ListTerminalSessionsRequest, SetTerminalShellLifecycleRequest, TerminalShellLifecycle,
+        file_service_client::FileServiceClient, project_service_client::ProjectServiceClient,
+        system_settings_service_client::SystemSettingsServiceClient,
         terminal_session_service_client::TerminalSessionServiceClient,
     },
 };
@@ -27,7 +30,7 @@ use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream,
     tungstenite::{Message, protocol::frame::coding::CloseCode},
 };
-use tonic::transport::Endpoint;
+use tonic::transport::{Channel, Endpoint};
 
 mod support;
 
@@ -39,8 +42,8 @@ mod common {
 
         super::support::migrate_data_home(&cwd.join("xdg-data"));
         let executable_dir = cwd.join(format!("mimux-test-bin-{port}"));
-        std::fs::create_dir(&executable_dir).expect("create fixture executable directory");
-        symlink(tmux_source, executable_dir.join("tmux")).expect("link tmux fixture");
+        std::fs::create_dir(&executable_dir).unwrap();
+        symlink(tmux_source, executable_dir.join("tmux")).unwrap();
         let path = std::iter::once(executable_dir)
             .chain(std::env::split_paths(
                 &std::env::var_os("PATH").unwrap_or_default(),
@@ -57,14 +60,11 @@ mod common {
                 "tmux",
             ])
             .env("LOOM_DATA_DIR", cwd.join("loom-data"))
-            .env(
-                "PATH",
-                std::env::join_paths(path).expect("join fixture PATH"),
-            )
+            .env("PATH", std::env::join_paths(path).unwrap())
             .env("XDG_DATA_HOME", cwd.join("xdg-data"))
             .current_dir(cwd)
             .spawn()
-            .expect("spawn mimux-server")
+            .unwrap()
     }
 
     pub fn stub_tmux_empty() -> &'static str {
@@ -75,46 +75,41 @@ mod common {
     /// The marker distinguishes createless named attaches from the picker bridge.
     pub fn stub_tmux_echo_args() -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("tmux");
         std::fs::write(
             &script,
-            "#!/bin/sh\ncase \"$1\" in\n  list-sessions) printf 'itest:0\\n' ;;\n  has-session) exit 0 ;;\n  attach-session) printf 'TMUX_ARGS:%s\\n' \"$*\"; exec cat ;;\n  *) printf 'unexpected tmux args: %s\\n' \"$*\" >&2; exit 64 ;;\nesac\n",
-        )
-        .expect("write stub tmux");
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
-            .expect("chmod stub tmux");
+            "#!/bin/sh\ncase \"$*\" in\n  'list-sessions -F #{session_name}:#{session_attached}') printf 'itest:0\\n' ;;\n  'has-session -t =itest') exit 0 ;;\n  '-N attach-session -t =itest') printf 'TMUX_ARGS:%s\\n' \"$*\"; exec cat ;;\n  *) printf 'unexpected tmux args: %s\\n' \"$*\" >&2; exit 64 ;;\nesac\n",
+        ).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         dir.keep().join("tmux")
     }
 
     /// Reports `itest` as present, then exits cleanly after emitting one marker.
     pub fn stub_tmux_exits() -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("tmux");
         std::fs::write(
             &script,
-            "#!/bin/sh\ncase \"$1\" in\n  list-sessions) printf 'itest:0\\n' ;;\n  has-session) exit 0 ;;\n  attach-session) printf 'TMUX_EXITED\\n' ;;\n  *) exit 64 ;;\nesac\n",
-        )
-        .expect("write exiting tmux stub");
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
-            .expect("chmod exiting tmux stub");
+            "#!/bin/sh\ncase \"$*\" in\n  'list-sessions -F #{session_name}:#{session_attached}') printf 'itest:0\\n' ;;\n  'has-session -t =itest') exit 0 ;;\n  '-N attach-session -t =itest') printf 'TMUX_EXITED\\n' ;;\n  *) exit 64 ;;\nesac\n",
+        ).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         dir.keep().join("tmux")
     }
 
     /// Records every invocation in a marker file before failing.
     pub fn stub_tmux_marks_calls() -> (tempfile::TempDir, PathBuf) {
         use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = tempfile::tempdir().unwrap();
         let marker = dir.path().join("called");
         let script = dir.path().join("tmux");
         std::fs::write(
             &script,
             format!("#!/bin/sh\ntouch '{}'\nexit 1\n", marker.display()),
         )
-        .expect("write stub tmux");
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
-            .expect("chmod stub tmux");
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         let path = script.clone();
         (dir, path)
     }
@@ -136,29 +131,42 @@ mod common {
             mux,
         ]);
         command
-            .env(
-                "PATH",
-                std::env::join_paths(path).expect("join fixture PATH"),
-            )
+            .env("PATH", std::env::join_paths(path).unwrap())
             .env("LOOM_DATA_DIR", cwd.join("loom-data"))
             .env("XDG_DATA_HOME", cwd.join("xdg-data"))
             .current_dir(cwd)
             .spawn()
-            .expect("spawn mimux-server")
+            .unwrap()
+    }
+
+    pub fn spawn_server_from_settings(port: u16, cwd: &Path, executable_dir: &Path) -> Child {
+        super::support::migrate_data_home(&cwd.join("xdg-data"));
+        let path = std::iter::once(executable_dir.to_path_buf())
+            .chain(std::env::split_paths(
+                &std::env::var_os("PATH").unwrap_or_default(),
+            ))
+            .collect::<Vec<_>>();
+        Command::new(env!("CARGO_BIN_EXE_mimux-server"))
+            .args(["--port", &port.to_string(), "--interface", "127.0.0.1"])
+            .env("PATH", std::env::join_paths(path).unwrap())
+            .env("SHELL", "/bin/sh")
+            .env("LOOM_DATA_DIR", cwd.join("loom-data"))
+            .env("XDG_DATA_HOME", cwd.join("xdg-data"))
+            .current_dir(cwd)
+            .spawn()
+            .unwrap()
     }
 
     pub fn strict_tmux() -> tempfile::TempDir {
         use std::os::unix::fs::PermissionsExt;
 
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("tmux");
         std::fs::write(
             &script,
-            "#!/bin/sh\ncase \"$*\" in\n  'list-sessions -F #{session_name}:#{session_attached}') printf 'itest:0\\n' ;;\n  'has-session -t =itest') exit 0 ;;\n  'has-session -t =missing') exit 1 ;;\n  'attach-session -t =itest') printf 'TMUX_EXISTING_READY\\n'; exec cat ;;\n  *) printf 'unexpected tmux args: %s\\n' \"$*\" >&2; exit 64 ;;\nesac\n",
-        )
-        .expect("write strict tmux fixture");
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
-            .expect("chmod strict tmux fixture");
+            "#!/bin/sh\ncase \"$*\" in\n  'list-sessions -F #{session_name}:#{session_attached}') printf 'itest:0\\n' ;;\n  'has-session -t =itest') exit 0 ;;\n  'has-session -t =missing') exit 1 ;;\n  '-N attach-session -t =itest') printf 'TMUX_EXISTING_READY\\n'; exec cat ;;\n  *) printf 'unexpected tmux args: %s\\n' \"$*\" >&2; exit 64 ;;\nesac\n",
+        ).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         dir
     }
 }
@@ -166,24 +174,24 @@ mod common {
 type TestWebSocket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 
 fn terminal_dimensions() -> TerminalDimensions {
-    TerminalDimensions::try_new(120, 40).expect("valid terminal dimensions")
+    TerminalDimensions::try_new(120, 40).unwrap()
 }
 
 fn session_name(value: &str) -> SessionName {
-    SessionName::try_new(value).expect("valid terminal session name")
+    SessionName::try_new(value).unwrap()
 }
 
 async fn connect_terminal(port: u16) -> TestWebSocket {
     tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/ws"))
         .await
-        .expect("connect to terminal WebSocket")
+        .unwrap()
         .0
 }
 
 async fn send_client_frame(ws: &mut TestWebSocket, frame: &TerminalClientFrame) {
     ws.send(Message::binary(encode_terminal_client_frame(frame)))
         .await
-        .expect("send terminal client frame");
+        .unwrap();
 }
 
 async fn send_named_hello(ws: &mut TestWebSocket, name: &str) {
@@ -199,41 +207,67 @@ async fn send_named_hello(ws: &mut TestWebSocket, name: &str) {
 
 async fn next_server_frame(ws: &mut TestWebSocket) -> TerminalServerFrame {
     loop {
-        match ws
-            .next()
-            .await
-            .expect("terminal frame")
-            .expect("valid frame")
-        {
-            Message::Binary(encoded) => {
-                return decode_terminal_server_frame(encoded).expect("valid server frame");
-            }
-            Message::Ping(_) | Message::Pong(_) => {}
-            message => panic!("expected a binary terminal frame, got {message:?}"),
+        let message = ws.next().await.unwrap().unwrap();
+        if matches!(message, Message::Ping(_) | Message::Pong(_)) {
+            continue;
+        }
+        let encoded = match message {
+            Message::Binary(encoded) => Some(encoded),
+            _ => None,
+        }
+        .unwrap();
+        return decode_terminal_server_frame(encoded).unwrap();
+    }
+}
+
+async fn next_recent_files(ws: &mut TestWebSocket) -> RecentFiles {
+    tokio::time::timeout(Duration::from_secs(3), wait_for_recent_files(ws))
+        .await
+        .unwrap()
+}
+
+async fn wait_for_recent_files(ws: &mut TestWebSocket) -> RecentFiles {
+    loop {
+        let frame = next_server_frame(ws).await;
+        if let TerminalServerFrame::RecentFiles(files) = frame {
+            return files;
         }
     }
 }
 
 async fn next_close_code(ws: &mut TestWebSocket) -> CloseCode {
     loop {
-        match ws.next().await.expect("close frame").expect("valid frame") {
-            Message::Close(Some(close)) => return close.code,
-            Message::Ping(_) | Message::Pong(_) => {}
-            message => panic!("expected a WebSocket close frame, got {message:?}"),
+        let message = ws.next().await.unwrap().unwrap();
+        if matches!(message, Message::Ping(_) | Message::Pong(_)) {
+            continue;
         }
+        let close = match message {
+            Message::Close(Some(close)) => Some(close),
+            _ => None,
+        }
+        .unwrap();
+        return close.code;
     }
 }
 
 async fn connect_named_terminal(port: u16, name: &str) -> TestWebSocket {
     let mut ws = connect_terminal(port).await;
     send_named_hello(&mut ws, name).await;
-    assert_eq!(next_server_frame(&mut ws).await, TerminalServerFrame::Hello);
+    let reconnect_policy = if name == mimux_server::ECHO_TERM {
+        TerminalReconnectPolicy::Explicit
+    } else {
+        TerminalReconnectPolicy::Automatic
+    };
+    assert_eq!(
+        next_server_frame(&mut ws).await,
+        TerminalServerFrame::Hello { reconnect_policy }
+    );
     ws
 }
 
 #[tokio::test]
 async fn picker_target_completes_the_in_band_handshake() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = tempfile::tempdir().unwrap();
     let server = support::spawn_on_free_port(|port| {
         common::spawn_server(port, tmp.path(), common::stub_tmux_empty())
     });
@@ -248,27 +282,28 @@ async fn picker_target_completes_the_in_band_handshake() {
     )
     .await;
 
-    assert_eq!(next_server_frame(&mut ws).await, TerminalServerFrame::Hello);
+    assert_eq!(
+        next_server_frame(&mut ws).await,
+        TerminalServerFrame::Hello {
+            reconnect_policy: TerminalReconnectPolicy::Explicit,
+        }
+    );
     let _ = ws.close(None).await;
 }
 
 #[tokio::test]
 async fn one_listener_serves_terminal_websocket_and_native_grpc() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = tempfile::tempdir().unwrap();
     let server = support::spawn_on_free_port(|port| {
         common::spawn_server(port, tmp.path(), common::stub_tmux_empty())
     });
 
-    let endpoint = Endpoint::from_shared(format!("http://127.0.0.1:{}", server.port()))
-        .expect("valid native gRPC endpoint");
-    let channel = endpoint
-        .connect()
-        .await
-        .expect("connect native gRPC client");
+    let endpoint = Endpoint::from_shared(format!("http://127.0.0.1:{}", server.port())).unwrap();
+    let channel = endpoint.connect().await.unwrap();
     let response = FileServiceClient::new(channel)
         .get_upload_file_constraints(GetUploadFileConstraintsRequest {})
         .await
-        .expect("call FileService on the production listener")
+        .unwrap()
         .into_inner();
     assert!(!response.extensions_allowed.is_empty());
 
@@ -279,38 +314,514 @@ async fn one_listener_serves_terminal_websocket_and_native_grpc() {
 }
 
 async fn send_terminal_input(ws: &mut TestWebSocket, bytes: Vec<u8>) {
-    let data = TerminalData::try_new(bytes).expect("bounded terminal input");
+    let data = TerminalData::try_new(bytes).unwrap();
     send_client_frame(ws, &TerminalClientFrame::Input(data)).await;
+}
+
+enum SocketEvent {
+    Frame(TerminalServerFrame),
+    InvalidFrame(String),
+    Control,
+    Closed,
+    TimedOut,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum TimeoutAction {
+    Continue,
+    Stop,
+}
+
+#[must_use]
+fn decode_socket_event(encoded: bytes::Bytes) -> SocketEvent {
+    match decode_terminal_server_frame(encoded) {
+        Ok(frame) => SocketEvent::Frame(frame),
+        Err(error) => SocketEvent::InvalidFrame(error.to_string()),
+    }
+}
+
+async fn next_socket_event<S>(ws: &mut S, wait: Duration) -> SocketEvent
+where
+    S: futures_util::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
+{
+    match tokio::time::timeout(wait, ws.next()).await {
+        Ok(Some(Ok(Message::Binary(encoded)))) => decode_socket_event(encoded),
+        Ok(Some(Ok(Message::Close(_)) | Err(_)) | None) => SocketEvent::Closed,
+        Ok(Some(Ok(_))) => SocketEvent::Control,
+        Err(_) => SocketEvent::TimedOut,
+    }
+}
+
+async fn append_next_output<S>(
+    ws: &mut S,
+    output: &mut Vec<u8>,
+    wait: Duration,
+    timeout_action: TimeoutAction,
+) -> bool
+where
+    S: futures_util::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
+{
+    match next_socket_event(ws, wait).await {
+        SocketEvent::Frame(TerminalServerFrame::Output(data)) => {
+            output.extend_from_slice(data.as_bytes());
+            true
+        }
+        SocketEvent::Frame(_) | SocketEvent::InvalidFrame(_) | SocketEvent::Control => true,
+        SocketEvent::Closed => false,
+        SocketEvent::TimedOut => timeout_action == TimeoutAction::Continue,
+    }
+}
+
+async fn collect_terminal_output<S, F>(
+    ws: &mut S,
+    bound: Duration,
+    wait: Duration,
+    timeout_action: TimeoutAction,
+    complete: F,
+) -> Vec<u8>
+where
+    S: futures_util::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
+    F: Fn(&[u8]) -> bool,
+{
+    let deadline = tokio::time::Instant::now() + bound;
+    let mut output = Vec::new();
+    while tokio::time::Instant::now() < deadline
+        && !complete(&output)
+        && append_next_output(ws, &mut output, wait, timeout_action).await
+    {}
+    output
+}
+
+#[derive(Default)]
+struct TerminalExitObservation {
+    ended: bool,
+    closed: bool,
+}
+
+async fn record_next_exit(
+    ws: &mut TestWebSocket,
+    observation: &mut TerminalExitObservation,
+) -> bool {
+    match next_socket_event(ws, Duration::from_millis(500)).await {
+        SocketEvent::Frame(TerminalServerFrame::Ended) => {
+            observation.ended = true;
+            true
+        }
+        SocketEvent::Closed => {
+            observation.closed = true;
+            false
+        }
+        SocketEvent::Frame(_)
+        | SocketEvent::InvalidFrame(_)
+        | SocketEvent::Control
+        | SocketEvent::TimedOut => true,
+    }
+}
+
+async fn observe_terminal_exit(ws: &mut TestWebSocket) -> TerminalExitObservation {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    let mut observation = TerminalExitObservation::default();
+    while tokio::time::Instant::now() < deadline && record_next_exit(ws, &mut observation).await {}
+    observation
+}
+
+async fn flood_input(ws: &mut TestWebSocket, encoded: &[u8]) {
+    for _ in 0..512 {
+        if ws.send(Message::binary(encoded.to_vec())).await.is_err() {
+            return;
+        }
+    }
+}
+
+async fn wait_for_socket_close(ws: &mut TestWebSocket) -> bool {
+    loop {
+        match ws.next().await {
+            Some(Ok(Message::Close(_)) | Err(_)) | None => return true,
+            Some(Ok(_)) => {}
+        }
+    }
+}
+
+async fn echo_roundtrip_with_default_bound(port: u16) -> Result<(), String> {
+    echo_roundtrip(port, Duration::from_secs(10)).await
+}
+
+async fn run_echo_batch(port: u16) {
+    let mut tasks = tokio::task::JoinSet::new();
+    for _ in 0..16 {
+        tasks.spawn(echo_roundtrip_with_default_bound(port));
+    }
+    while let Some(result) = tasks.join_next().await {
+        result.unwrap().unwrap();
+    }
+}
+
+async fn wait_for_child_baseline(parent_pid: u32, baseline: &[u32], round: usize) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while direct_child_pids(parent_pid) != baseline {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "round {round} leaked children"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+async fn run_concurrent_echo_round(port: u16, parent_pid: u32, baseline: &[u32], round: usize) {
+    run_echo_batch(port).await;
+    wait_for_child_baseline(parent_pid, baseline, round).await;
+}
+
+async fn receive_handshake(ws: &mut TestWebSocket) -> Result<TerminalServerFrame, String> {
+    loop {
+        match ws.next().await {
+            Some(Ok(Message::Binary(encoded))) => {
+                return decode_terminal_server_frame(encoded)
+                    .map_err(|error| format!("handshake decode failed: {error}"));
+            }
+            Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+            Some(Ok(message)) => return Err(format!("unexpected handshake frame: {message:?}")),
+            Some(Err(error)) => return Err(format!("handshake receive failed: {error}")),
+            None => return Err("socket closed before handshake".to_string()),
+        }
+    }
+}
+
+async fn append_next_echo_output(
+    ws: &mut TestWebSocket,
+    output: &mut Vec<u8>,
+) -> Result<bool, String> {
+    match next_socket_event(ws, Duration::from_millis(300)).await {
+        SocketEvent::Frame(TerminalServerFrame::Output(data)) => {
+            output.extend_from_slice(data.as_bytes());
+            Ok(true)
+        }
+        SocketEvent::InvalidFrame(error) => Err(format!("output decode failed: {error}")),
+        SocketEvent::Frame(_) | SocketEvent::Control => Ok(true),
+        SocketEvent::Closed | SocketEvent::TimedOut => Ok(false),
+    }
+}
+
+async fn collect_echo_output(ws: &mut TestWebSocket, bound: Duration) -> Result<Vec<u8>, String> {
+    let deadline = tokio::time::Instant::now() + bound;
+    let mut output = Vec::new();
+    while tokio::time::Instant::now() < deadline
+        && !output.contains(&b'x')
+        && append_next_echo_output(ws, &mut output).await?
+    {}
+    Ok(output)
 }
 
 async fn collect_until_terminal_ready<S>(ws: &mut S, ready: &str) -> Vec<u8>
 where
     S: futures_util::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
 {
-    let mut collected = Vec::new();
-    let deadline = tokio::time::Instant::now() + Duration::from_millis(1500);
-    while tokio::time::Instant::now() < deadline {
-        match tokio::time::timeout(Duration::from_millis(300), ws.next()).await {
-            Ok(Some(Ok(Message::Binary(bytes)))) => {
-                if let Ok(TerminalServerFrame::Output(data)) = decode_terminal_server_frame(bytes) {
-                    collected.extend_from_slice(data.as_bytes());
-                }
-                let output = String::from_utf8_lossy(&collected);
-                if output.contains("hello") && output.contains(ready) {
-                    break;
-                }
-            }
-            Ok(Some(Ok(Message::Close(_))) | None) | Err(_) => break,
-            _ => {}
+    collect_terminal_output(
+        ws,
+        Duration::from_millis(1500),
+        Duration::from_millis(300),
+        TimeoutAction::Stop,
+        |output| {
+            let output = String::from_utf8_lossy(output);
+            output.contains("hello") && output.contains(ready)
+        },
+    )
+    .await
+}
+
+fn assert_terminal_lifecycle(
+    settings: mimux_wire::v1::SystemSettings,
+    configured: TerminalShellLifecycle,
+    active: TerminalShellLifecycle,
+) {
+    assert_eq!(
+        settings.configured_terminal_shell_lifecycle,
+        i32::from(configured)
+    );
+    assert_eq!(settings.active_terminal_shell_lifecycle, i32::from(active));
+}
+
+async fn assert_direct_shell_directory(ws: &mut TestWebSocket, directory: &Path) {
+    send_terminal_input(ws, b"pwd\n".to_vec()).await;
+    let expected_directory = directory.to_string_lossy().into_owned();
+    let output = collect_terminal_output(
+        ws,
+        Duration::from_secs(3),
+        Duration::from_millis(300),
+        TimeoutAction::Continue,
+        |output| String::from_utf8_lossy(output).contains(&expected_directory),
+    )
+    .await;
+    assert!(
+        String::from_utf8_lossy(&output).contains(&expected_directory),
+        "direct shell did not start in the project directory: {output:?}"
+    );
+}
+
+async fn assert_missing_direct_shell_target_is_not_treated_as_mux_session(
+    channel: Channel,
+    port: u16,
+    data_root: &Path,
+) {
+    ProjectServiceClient::new(channel.clone())
+        .create_project(CreateProjectRequest {
+            project_id: "MISS".to_owned(),
+            display_name: "Missing".to_owned(),
+            directory: data_root
+                .join("missing-project")
+                .to_string_lossy()
+                .into_owned(),
+            mux_session_name: "missing".to_owned(),
+            color: None,
+            viewable_extensions: vec!["md".to_owned()],
+        })
+        .await
+        .unwrap();
+    let error = TerminalSessionServiceClient::new(channel)
+        .check_terminal_session(CheckTerminalSessionRequest {
+            session_name: "missing".to_owned(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), tonic::Code::Unavailable);
+
+    let mut ws = connect_terminal(port).await;
+    send_named_hello(&mut ws, "missing").await;
+    assert_eq!(
+        next_server_frame(&mut ws).await,
+        TerminalServerFrame::Rejected {
+            error: TerminalRejection::OpenFailed,
         }
+    );
+}
+
+struct DirectShellServer {
+    process: support::ServerProcess,
+    channel: Channel,
+}
+
+impl DirectShellServer {
+    fn port(&self) -> u16 {
+        self.process.port()
     }
-    collected
+}
+
+async fn spawn_direct_shell_server(
+    cwd: &Path,
+    project_directory: &Path,
+    executable_directory: &Path,
+) -> DirectShellServer {
+    let server = support::spawn_on_free_port(|port| {
+        common::spawn_server_from_settings(port, cwd, executable_directory)
+    });
+    let channel = Endpoint::from_shared(format!("http://127.0.0.1:{}", server.port()))
+        .unwrap()
+        .connect()
+        .await
+        .unwrap();
+    ProjectServiceClient::new(channel.clone())
+        .create_project(CreateProjectRequest {
+            project_id: "WORK".to_owned(),
+            display_name: "Work".to_owned(),
+            directory: project_directory.to_string_lossy().into_owned(),
+            mux_session_name: "work".to_owned(),
+            color: None,
+            viewable_extensions: vec!["md".to_owned()],
+        })
+        .await
+        .unwrap();
+    let mut settings = SystemSettingsServiceClient::new(channel);
+    let initial = settings
+        .get_system_settings(GetSystemSettingsRequest {})
+        .await
+        .unwrap()
+        .into_inner()
+        .settings
+        .unwrap();
+    assert_terminal_lifecycle(
+        initial,
+        TerminalShellLifecycle::Shell,
+        TerminalShellLifecycle::Shell,
+    );
+    let saved = settings
+        .set_terminal_shell_lifecycle(SetTerminalShellLifecycleRequest {
+            terminal_shell_lifecycle: i32::from(TerminalShellLifecycle::Tmux),
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .settings
+        .unwrap();
+    assert_terminal_lifecycle(
+        saved,
+        TerminalShellLifecycle::Tmux,
+        TerminalShellLifecycle::Shell,
+    );
+    let saved = settings
+        .set_terminal_shell_lifecycle(SetTerminalShellLifecycleRequest {
+            terminal_shell_lifecycle: i32::from(TerminalShellLifecycle::Shell),
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .settings
+        .unwrap();
+    assert_terminal_lifecycle(
+        saved,
+        TerminalShellLifecycle::Shell,
+        TerminalShellLifecycle::Shell,
+    );
+    drop(settings);
+
+    let process =
+        server.restart(|port| common::spawn_server_from_settings(port, cwd, executable_directory));
+    let channel = Endpoint::from_shared(format!("http://127.0.0.1:{}", process.port()))
+        .unwrap()
+        .connect()
+        .await
+        .unwrap();
+    let active = SystemSettingsServiceClient::new(channel.clone())
+        .get_system_settings(GetSystemSettingsRequest {})
+        .await
+        .unwrap()
+        .into_inner()
+        .settings
+        .unwrap();
+    assert_terminal_lifecycle(
+        active,
+        TerminalShellLifecycle::Shell,
+        TerminalShellLifecycle::Shell,
+    );
+    DirectShellServer { process, channel }
+}
+
+async fn assert_direct_shell_reconnect_preserves_state(
+    server: &DirectShellServer,
+    project_directory: &Path,
+) {
+    let mut ws = connect_terminal(server.port()).await;
+    send_named_hello(&mut ws, "work").await;
+    assert_eq!(
+        next_server_frame(&mut ws).await,
+        TerminalServerFrame::Hello {
+            reconnect_policy: TerminalReconnectPolicy::Automatic,
+        }
+    );
+    assert_direct_shell_directory(&mut ws, project_directory).await;
+    send_terminal_input(
+        &mut ws,
+        b"export MIMUX_RECONNECT_MARKER=preserved; printf 'MIMUX_SET\\n'\n".to_vec(),
+    )
+    .await;
+    let initialized = collect_terminal_output(
+        &mut ws,
+        Duration::from_secs(3),
+        Duration::from_millis(300),
+        TimeoutAction::Continue,
+        |output| String::from_utf8_lossy(output).contains("MIMUX_SET"),
+    )
+    .await;
+    assert!(String::from_utf8_lossy(&initialized).contains("MIMUX_SET"));
+    ws.close(None).await.unwrap();
+
+    let available = TerminalSessionServiceClient::new(server.channel.clone())
+        .list_terminal_sessions(ListTerminalSessionsRequest {})
+        .await
+        .unwrap()
+        .into_inner()
+        .session_names;
+    assert_eq!(available, ["work"]);
+
+    let mut reconnected = connect_terminal(server.port()).await;
+    send_named_hello(&mut reconnected, "work").await;
+    assert_eq!(
+        next_server_frame(&mut reconnected).await,
+        TerminalServerFrame::Hello {
+            reconnect_policy: TerminalReconnectPolicy::Automatic,
+        }
+    );
+    send_terminal_input(
+        &mut reconnected,
+        b"printf 'MIMUX_RECONNECTED=%s\\n' \"$MIMUX_RECONNECT_MARKER\"\n".to_vec(),
+    )
+    .await;
+    let output = collect_terminal_output(
+        &mut reconnected,
+        Duration::from_secs(3),
+        Duration::from_millis(300),
+        TimeoutAction::Continue,
+        |output| String::from_utf8_lossy(output).contains("MIMUX_RECONNECTED=preserved"),
+    )
+    .await;
+    assert!(
+        String::from_utf8_lossy(&output).contains("MIMUX_RECONNECTED=preserved"),
+        "direct shell state was lost across WebSocket reconnect: {output:?}"
+    );
+}
+
+#[tokio::test]
+async fn global_shell_lifecycle_preserves_named_sessions_across_websocket_reconnects() {
+    let cwd = tempfile::tempdir().unwrap();
+    let project_directory = cwd.path().join("managed-project");
+    std::fs::create_dir(&project_directory).unwrap();
+    let (tmux_stub, tmux_path) = common::stub_tmux_marks_calls();
+    let tmux_marker = tmux_path.parent().unwrap().join("called");
+
+    let server = spawn_direct_shell_server(cwd.path(), &project_directory, tmux_stub.path()).await;
+    let available = TerminalSessionServiceClient::new(server.channel.clone())
+        .list_terminal_sessions(ListTerminalSessionsRequest {})
+        .await
+        .unwrap()
+        .into_inner()
+        .session_names;
+    assert!(available.is_empty());
+
+    assert_missing_direct_shell_target_is_not_treated_as_mux_session(
+        server.channel.clone(),
+        server.port(),
+        cwd.path(),
+    )
+    .await;
+    assert_direct_shell_reconnect_preserves_state(&server, &project_directory).await;
+    assert!(!tmux_marker.exists(), "shell lifecycle invoked tmux");
+}
+
+#[tokio::test]
+async fn direct_shell_session_creation_starts_each_selected_project_shell() {
+    let cwd = tempfile::tempdir().unwrap();
+    let project_directory = cwd.path().join("managed-project");
+    std::fs::create_dir(&project_directory).unwrap();
+    let (tmux_stub, tmux_path) = common::stub_tmux_marks_calls();
+    let tmux_marker = tmux_path.parent().unwrap().join("called");
+    let server = spawn_direct_shell_server(cwd.path(), &project_directory, tmux_stub.path()).await;
+
+    ProjectServiceClient::new(server.channel.clone())
+        .create_project_terminal_sessions(CreateProjectTerminalSessionsRequest {
+            project_id: "WORK".to_owned(),
+            session_names: vec!["work-2".to_owned(), "work-1".to_owned()],
+        })
+        .await
+        .unwrap();
+
+    let available = TerminalSessionServiceClient::new(server.channel.clone())
+        .list_terminal_sessions(ListTerminalSessionsRequest {})
+        .await
+        .unwrap()
+        .into_inner()
+        .session_names;
+    assert_eq!(available, ["work-1", "work-2"]);
+    for session_name in ["work-1", "work-2"] {
+        let mut ws = connect_named_terminal(server.port(), session_name).await;
+        assert_direct_shell_directory(&mut ws, &project_directory).await;
+        ws.close(None).await.unwrap();
+    }
+    assert!(!tmux_marker.exists(), "shell session creation invoked tmux");
 }
 
 #[tokio::test]
 async fn tmux_named_session_bridges_the_real_server_boundary() {
     let mux = common::strict_tmux();
-    let cwd = tempfile::tempdir().expect("tempdir");
+    let cwd = tempfile::tempdir().unwrap();
     let server = support::spawn_on_free_port(|port| {
         common::spawn_server_with_mux(port, cwd.path(), "tmux", mux.path())
     });
@@ -333,40 +844,26 @@ async fn tmux_named_session_bridges_the_real_server_boundary() {
 #[tokio::test]
 async fn clean_terminal_exit_is_announced_before_socket_close() {
     let stub = common::stub_tmux_exits();
-    let cwd = tempfile::tempdir().expect("tempdir");
+    let cwd = tempfile::tempdir().unwrap();
     let server = support::spawn_on_free_port(|port| {
-        common::spawn_server(port, cwd.path(), stub.to_str().expect("stub path"))
+        common::spawn_server(port, cwd.path(), stub.to_str().unwrap())
     });
 
     let mut ws = connect_named_terminal(server.port(), "itest").await;
 
-    let mut ended = false;
-    let mut closed = false;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-    while tokio::time::Instant::now() < deadline {
-        match tokio::time::timeout(Duration::from_millis(500), ws.next()).await {
-            Ok(Some(Ok(Message::Binary(encoded)))) => {
-                ended = matches!(
-                    decode_terminal_server_frame(encoded),
-                    Ok(TerminalServerFrame::Ended)
-                );
-            }
-            Ok(Some(Ok(Message::Close(_)) | Err(_)) | None) => {
-                closed = true;
-                break;
-            }
-            _ => {}
-        }
-    }
+    let observation = observe_terminal_exit(&mut ws).await;
 
-    assert!(ended, "clean terminal exit was not announced");
-    assert!(closed, "socket did not close after terminal exit");
+    assert!(observation.ended, "clean terminal exit was not announced");
+    assert!(
+        observation.closed,
+        "socket did not close after terminal exit"
+    );
 }
 
 #[tokio::test]
 async fn invalid_session_name_closes_with_a_protocol_error() {
     let mux = common::strict_tmux();
-    let cwd = tempfile::tempdir().expect("tempdir");
+    let cwd = tempfile::tempdir().unwrap();
     let server = support::spawn_on_free_port(|port| {
         common::spawn_server_with_mux(port, cwd.path(), "tmux", mux.path())
     });
@@ -385,50 +882,46 @@ async fn invalid_session_name_closes_with_a_protocol_error() {
         )),
     }
     .encode_to_vec();
-    ws.send(Message::binary(invalid))
-        .await
-        .expect("send invalid hello");
+    ws.send(Message::binary(invalid)).await.unwrap();
 
-    let close = ws.next().await.expect("close frame").expect("valid close");
-    let Message::Close(Some(close)) = close else {
-        panic!("invalid terminal hello should close the WebSocket");
-    };
+    let close = ws.next().await.unwrap().unwrap();
+    let close = match close {
+        Message::Close(Some(close)) => Some(close),
+        _ => None,
+    }
+    .unwrap();
     assert_eq!(close.code, CloseCode::Protocol);
 }
 
 #[tokio::test]
 async fn malformed_first_frame_closes_with_a_protocol_error() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = tempfile::tempdir().unwrap();
     let server = support::spawn_on_free_port(|port| {
         common::spawn_server(port, tmp.path(), common::stub_tmux_empty())
     });
     let mut ws = connect_terminal(server.port()).await;
 
-    ws.send(Message::binary(vec![0x80]))
-        .await
-        .expect("send malformed protobuf");
+    ws.send(Message::binary(vec![0x80])).await.unwrap();
 
     assert_eq!(next_close_code(&mut ws).await, CloseCode::Protocol);
 }
 
 #[tokio::test]
 async fn text_first_frame_closes_with_a_protocol_error() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = tempfile::tempdir().unwrap();
     let server = support::spawn_on_free_port(|port| {
         common::spawn_server(port, tmp.path(), common::stub_tmux_empty())
     });
     let mut ws = connect_terminal(server.port()).await;
 
-    ws.send(Message::text("hello"))
-        .await
-        .expect("send text frame");
+    ws.send(Message::text("hello")).await.unwrap();
 
     assert_eq!(next_close_code(&mut ws).await, CloseCode::Protocol);
 }
 
 #[tokio::test]
 async fn input_before_hello_closes_with_a_protocol_error() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = tempfile::tempdir().unwrap();
     let server = support::spawn_on_free_port(|port| {
         common::spawn_server(port, tmp.path(), common::stub_tmux_empty())
     });
@@ -441,7 +934,7 @@ async fn input_before_hello_closes_with_a_protocol_error() {
 
 #[tokio::test]
 async fn duplicate_hello_closes_with_a_protocol_error() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = tempfile::tempdir().unwrap();
     let server = support::spawn_on_free_port(|port| {
         common::spawn_server(port, tmp.path(), common::stub_tmux_empty())
     });
@@ -454,7 +947,7 @@ async fn duplicate_hello_closes_with_a_protocol_error() {
 
 #[tokio::test]
 async fn missing_hello_times_out_with_a_protocol_error() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = tempfile::tempdir().unwrap();
     let server = support::spawn_on_free_port(|port| {
         common::spawn_server(port, tmp.path(), common::stub_tmux_empty())
     });
@@ -462,7 +955,7 @@ async fn missing_hello_times_out_with_a_protocol_error() {
 
     let close_code = tokio::time::timeout(Duration::from_secs(7), next_close_code(&mut ws))
         .await
-        .expect("terminal hello timeout should close the socket");
+        .unwrap();
 
     assert_eq!(close_code, CloseCode::Protocol);
 }
@@ -470,7 +963,7 @@ async fn missing_hello_times_out_with_a_protocol_error() {
 #[tokio::test]
 async fn term_attach_bridges_bytes_through_stub_tmux() {
     let stub = common::stub_tmux_echo_args();
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = tempfile::tempdir().unwrap();
     let server = support::spawn_on_free_port(|port| {
         common::spawn_server(port, tmp.path(), stub.to_str().unwrap())
     });
@@ -480,30 +973,22 @@ async fn term_attach_bridges_bytes_through_stub_tmux() {
     // Newline flushes `cat`; PTY echo can duplicate the token.
     send_terminal_input(&mut ws, b"hello\n".to_vec()).await;
 
-    let mut collected = Vec::<u8>::new();
-    let deadline = tokio::time::Instant::now() + Duration::from_millis(1500);
-    loop {
-        if tokio::time::Instant::now() >= deadline {
-            break;
-        }
-        match tokio::time::timeout(Duration::from_millis(300), ws.next()).await {
-            Ok(Some(Ok(Message::Binary(encoded)))) => {
-                if let Ok(TerminalServerFrame::Output(data)) = decode_terminal_server_frame(encoded)
-                {
-                    collected.extend_from_slice(data.as_bytes());
-                }
-            }
-            Ok(Some(Ok(Message::Close(_))) | None) | Err(_) => break,
-            _ => {}
-        }
-    }
+    let collected = collect_terminal_output(
+        &mut ws,
+        Duration::from_millis(1500),
+        Duration::from_millis(300),
+        TimeoutAction::Stop,
+        |_| false,
+    )
+    .await;
 
     let output = String::from_utf8_lossy(&collected);
 
-    // A named live session must use a plain attach command instead of the picker bridge's
+    // A named live session must use a non-starting attach command instead of the picker bridge's
     // attach-or-create command.
     assert!(
-        output.contains("attach-session -t =itest") && !output.contains("new-session -A -s itest"),
+        output.contains("-N attach-session -t =itest")
+            && !output.contains("new-session -A -s itest"),
         "expected createless tmux args marker in output (proves resolved session_name attach), got: {output:?}"
     );
     assert!(
@@ -515,10 +1000,40 @@ async fn term_attach_bridges_bytes_through_stub_tmux() {
 }
 
 #[tokio::test]
+async fn named_terminal_detects_files_and_replays_session_history_after_reconnect() {
+    let tmp = tempfile::tempdir().unwrap();
+    let detected_path = tmp.path().join("agent-note.md");
+    std::fs::write(&detected_path, "quick read\n").unwrap();
+    let tmux = common::stub_tmux_echo_args();
+    let tmux = tmux.to_str().unwrap();
+    let server = support::spawn_on_free_port(|port| common::spawn_server(port, tmp.path(), tmux));
+    let mut ws = connect_named_terminal(server.port(), "itest").await;
+
+    assert!(next_recent_files(&mut ws).await.is_empty());
+    send_terminal_input(
+        &mut ws,
+        format!("{}\n", detected_path.display()).into_bytes(),
+    )
+    .await;
+
+    let detected = next_recent_files(&mut ws).await;
+    assert_eq!(
+        detected.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        [detected_path.to_string_lossy()]
+    );
+    ws.close(None).await.unwrap();
+    drop(ws);
+
+    let mut reconnected = connect_named_terminal(server.port(), "itest").await;
+    assert_eq!(next_recent_files(&mut reconnected).await, detected);
+    let _ = reconnected.close(None).await;
+}
+
+#[tokio::test]
 async fn echo_term_bridges_without_resolving_or_touching_tmux() {
     // The marker catches both session-resolution and process-spawn calls.
     let (marker_dir, tmux) = common::stub_tmux_marks_calls();
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = tempfile::tempdir().unwrap();
     let server = support::spawn_on_free_port(|port| {
         common::spawn_server(port, tmp.path(), tmux.to_str().unwrap())
     });
@@ -527,23 +1042,14 @@ async fn echo_term_bridges_without_resolving_or_touching_tmux() {
 
     send_terminal_input(&mut ws, b"hi\n".to_vec()).await;
 
-    let mut collected = Vec::<u8>::new();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
-    loop {
-        if tokio::time::Instant::now() >= deadline {
-            break;
-        }
-        match tokio::time::timeout(Duration::from_millis(300), ws.next()).await {
-            Ok(Some(Ok(Message::Binary(encoded)))) => {
-                if let Ok(TerminalServerFrame::Output(data)) = decode_terminal_server_frame(encoded)
-                {
-                    collected.extend_from_slice(data.as_bytes());
-                }
-            }
-            Ok(Some(Ok(Message::Close(_))) | None) | Err(_) => break,
-            _ => {}
-        }
-    }
+    let collected = collect_terminal_output(
+        &mut ws,
+        Duration::from_secs(1),
+        Duration::from_millis(300),
+        TimeoutAction::Stop,
+        |_| false,
+    )
+    .await;
     let output = String::from_utf8_lossy(&collected);
     assert!(
         output.contains("hi"),
@@ -563,7 +1069,7 @@ async fn echo_term_bridges_without_resolving_or_touching_tmux() {
 #[tokio::test]
 async fn echo_term_teardown_kills_and_reaps_child() {
     let (marker_dir, tmux) = common::stub_tmux_marks_calls();
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = tempfile::tempdir().unwrap();
     let server = support::spawn_on_free_port(|port| {
         common::spawn_server(port, tmp.path(), tmux.to_str().unwrap())
     });
@@ -574,44 +1080,25 @@ async fn echo_term_teardown_kills_and_reaps_child() {
     // Confirm the child is serving before measuring teardown.
     send_terminal_input(&mut ws, b"hi\n".to_vec()).await;
 
-    let mut collected = Vec::<u8>::new();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
-    while tokio::time::Instant::now() < deadline {
-        match tokio::time::timeout(Duration::from_millis(300), ws.next()).await {
-            Ok(Some(Ok(Message::Binary(encoded)))) => {
-                if let Ok(TerminalServerFrame::Output(data)) = decode_terminal_server_frame(encoded)
-                {
-                    collected.extend_from_slice(data.as_bytes());
-                }
-            }
-            // Control frames do not end output collection.
-            Ok(Some(Ok(Message::Ping(_) | Message::Pong(_)))) => {}
-            _ => break,
-        }
-    }
+    let collected = collect_terminal_output(
+        &mut ws,
+        Duration::from_secs(1),
+        Duration::from_millis(300),
+        TimeoutAction::Stop,
+        |output| String::from_utf8_lossy(output).contains("hi"),
+    )
+    .await;
     assert!(
         String::from_utf8_lossy(&collected).contains("hi"),
         "expected 'hi' echo before asserting teardown, got: {collected:?}"
     );
 
-    let cat_pid = find_child_pid(server_pid, "cat")
-        .unwrap_or_else(|| panic!("expected a live 'cat' child of server pid {server_pid}"));
+    let cat_pid = find_child_pid(server_pid, "cat").unwrap();
 
     let _ = ws.close(None).await;
     drop(ws);
 
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        if !proc_exists(cat_pid) {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "cat child pid {cat_pid} still present under /proc after 5s; \
-             bridge teardown may be deadlocked"
-        );
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    wait_for_process_exit(cat_pid, Duration::from_secs(5)).await;
 
     drop(marker_dir);
 }
@@ -620,7 +1107,7 @@ async fn echo_term_teardown_kills_and_reaps_child() {
 /// Flooded echo output saturates the send path; the bridge must cancel and reap the child.
 #[tokio::test]
 async fn echo_term_teardown_survives_nondraining_client() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = tempfile::tempdir().unwrap();
     let server = support::spawn_on_free_port(|port| {
         common::spawn_server(port, tmp.path(), common::stub_tmux_empty())
     });
@@ -630,59 +1117,35 @@ async fn echo_term_teardown_survives_nondraining_client() {
 
     // Establish a working bridge before applying backpressure.
     send_terminal_input(&mut ws, b"hi\n".to_vec()).await;
-    let mut collected = Vec::<u8>::new();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
-    while tokio::time::Instant::now() < deadline && !collected.contains(&b'i') {
-        match tokio::time::timeout(Duration::from_millis(300), ws.next()).await {
-            Ok(Some(Ok(Message::Binary(encoded)))) => {
-                if let Ok(TerminalServerFrame::Output(data)) = decode_terminal_server_frame(encoded)
-                {
-                    collected.extend_from_slice(data.as_bytes());
-                }
-            }
-            _ => break,
-        }
-    }
+    let collected = collect_terminal_output(
+        &mut ws,
+        Duration::from_secs(1),
+        Duration::from_millis(300),
+        TimeoutAction::Stop,
+        |output| output.contains(&b'i'),
+    )
+    .await;
     assert!(
         String::from_utf8_lossy(&collected).contains("hi"),
         "expected 'hi' echo before asserting backpressure teardown, got: {collected:?}"
     );
 
-    let cat_pid = find_child_pid(server_pid, "cat")
-        .unwrap_or_else(|| panic!("expected a live 'cat' child of server pid {server_pid}"));
+    let cat_pid = find_child_pid(server_pid, "cat").unwrap();
 
     // 32 MiB exceeds the 2 MiB PTY channel plus typical socket buffering.
     // Bound the flood because sender blockage is setup; child reaping is the assertion.
-    let chunk = TerminalData::try_new(vec![b'x'; 64 * 1024]).expect("maximum-sized input");
+    let chunk = TerminalData::try_new(vec![b'x'; 64 * 1024]).unwrap();
     let encoded = encode_terminal_client_frame(&TerminalClientFrame::Input(chunk));
-    let flood = async {
-        for _ in 0..512 {
-            if ws.send(Message::binary(encoded.clone())).await.is_err() {
-                break;
-            }
-        }
-    };
-    let _ = tokio::time::timeout(Duration::from_secs(10), flood).await;
+    let _ = tokio::time::timeout(Duration::from_secs(10), flood_input(&mut ws, &encoded)).await;
 
-    let deadline = std::time::Instant::now() + Duration::from_secs(15);
-    loop {
-        if !proc_exists(cat_pid) {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "cat child pid {cat_pid} still present under /proc after 15s; \
-             bridge teardown may be deadlocked on the saturated send path"
-        );
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    wait_for_process_exit(cat_pid, Duration::from_secs(15)).await;
 }
 
 /// Detects reader-join deadlocks by closing more terminals than Tokio has workers.
 /// A blocked join consumes one worker per round; the final round fails after worker exhaustion.
 #[tokio::test]
 async fn echo_term_teardown_survives_worker_saturation() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = tempfile::tempdir().unwrap();
     let server = support::spawn_on_free_port(|port| {
         common::spawn_server(port, tmp.path(), common::stub_tmux_empty())
     });
@@ -690,72 +1153,51 @@ async fn echo_term_teardown_survives_worker_saturation() {
 
     let rounds = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get) + 4;
 
-    for i in 0..rounds {
-        echo_roundtrip(port, Duration::from_secs(2))
-            .await
-            .unwrap_or_else(|e| panic!("round {i}/{rounds} failed: {e}"));
+    for _ in 0..rounds {
+        echo_roundtrip(port, Duration::from_secs(2)).await.unwrap();
     }
 
     // A wider final bound distinguishes worker exhaustion from normal round latency.
-    echo_roundtrip(port, Duration::from_secs(10))
-        .await
-        .expect("final echo terminal roundtrip must succeed after saturation rounds");
+    echo_roundtrip(port, Duration::from_secs(10)).await.unwrap();
 }
 
 #[tokio::test]
 async fn echo_accepts_input_larger_than_read_buffer() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = tempfile::tempdir().unwrap();
     let server = support::spawn_on_free_port(|port| {
         common::spawn_server(port, tmp.path(), common::stub_tmux_empty())
     });
     let mut ws = connect_named_terminal(server.port(), mimux_server::ECHO_TERM).await;
     let payload = vec![b'x'; 64 * 1024];
     send_terminal_input(&mut ws, payload.clone()).await;
-    let mut collected = Vec::new();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    while collected.len() < payload.len() && tokio::time::Instant::now() < deadline {
-        match tokio::time::timeout(Duration::from_millis(500), ws.next()).await {
-            Ok(Some(Ok(Message::Binary(encoded)))) => {
-                if let Ok(TerminalServerFrame::Output(data)) = decode_terminal_server_frame(encoded)
-                {
-                    collected.extend_from_slice(data.as_bytes());
-                }
-            }
-            Ok(Some(Ok(Message::Ping(_) | Message::Pong(_)))) | Err(_) => {}
-            other => panic!("socket stopped before the payload was echoed: {other:?}"),
-        }
-    }
+    let collected = collect_terminal_output(
+        &mut ws,
+        Duration::from_secs(10),
+        Duration::from_millis(500),
+        TimeoutAction::Continue,
+        |output| output.len() >= payload.len(),
+    )
+    .await;
     assert!(collected.len() >= payload.len());
 
     send_terminal_input(&mut ws, b"done\n".to_vec()).await;
-    let mut observed_done = false;
-    let mut done_output = Vec::new();
-    let done_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    while tokio::time::Instant::now() < done_deadline {
-        match tokio::time::timeout(Duration::from_millis(500), ws.next()).await {
-            Ok(Some(Ok(Message::Binary(encoded)))) => {
-                if let Ok(TerminalServerFrame::Output(data)) = decode_terminal_server_frame(encoded)
-                {
-                    done_output.extend_from_slice(data.as_bytes());
-                    if done_output.windows(5).any(|window| window == b"done\n") {
-                        observed_done = true;
-                        break;
-                    }
-                }
-            }
-            Ok(Some(Ok(_))) | Err(_) => {}
-            other => panic!("socket stopped before done was echoed: {other:?}"),
-        }
-    }
+    let done_output = collect_terminal_output(
+        &mut ws,
+        Duration::from_secs(10),
+        Duration::from_millis(500),
+        TimeoutAction::Continue,
+        |output| output.windows(5).any(|window| window == b"done\n"),
+    )
+    .await;
     assert!(
-        observed_done,
+        done_output.windows(5).any(|window| window == b"done\n"),
         "socket did not remain usable after the large input"
     );
 }
 
 #[tokio::test]
 async fn oversized_message_closes_socket_and_reaps_echo_child() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = tempfile::tempdir().unwrap();
     let server = support::spawn_on_free_port(|port| {
         common::spawn_server(port, tmp.path(), common::stub_tmux_empty())
     });
@@ -763,58 +1205,34 @@ async fn oversized_message_closes_socket_and_reaps_echo_child() {
     let mut ws = connect_named_terminal(server.port(), mimux_server::ECHO_TERM).await;
     let cat_pid = wait_for_child_pid(server_pid, "cat", Duration::from_secs(2))
         .await
-        .expect("echo child");
+        .unwrap();
 
     ws.send(Message::binary(vec![b'x'; 1024 * 1024 + 1]))
         .await
         .unwrap();
-    let closed = tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            match ws.next().await {
-                Some(Ok(Message::Close(_)) | Err(_)) | None => break true,
-                Some(Ok(_)) => {}
-            }
-        }
-    })
-    .await
-    .unwrap_or(false);
+    let closed = tokio::time::timeout(Duration::from_secs(5), wait_for_socket_close(&mut ws))
+        .await
+        .unwrap_or(false);
     assert!(closed, "oversized message did not close the socket");
     wait_for_process_exit(cat_pid, Duration::from_secs(5)).await;
     echo_roundtrip(server.port(), Duration::from_secs(10))
         .await
-        .expect("fresh echo roundtrip after oversized message");
+        .unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn concurrent_echo_rounds_return_children_to_baseline() {
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = tempfile::tempdir().unwrap();
     let server = support::spawn_on_free_port(|port| {
         common::spawn_server(port, tmp.path(), common::stub_tmux_empty())
     });
     let baseline = direct_child_pids(server.pid());
     for round in 0..10 {
-        let mut tasks = tokio::task::JoinSet::new();
-        for _ in 0..16 {
-            let port = server.port();
-            tasks.spawn(async move { echo_roundtrip(port, Duration::from_secs(10)).await });
-        }
-        while let Some(result) = tasks.join_next().await {
-            result
-                .unwrap_or_else(|error| panic!("round {round} task failed: {error}"))
-                .unwrap_or_else(|error| panic!("round {round} echo failed: {error}"));
-        }
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-        while direct_child_pids(server.pid()) != baseline {
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "round {round} leaked children"
-            );
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+        run_concurrent_echo_round(server.port(), server.pid(), &baseline, round).await;
     }
     echo_roundtrip(server.port(), Duration::from_secs(10))
         .await
-        .expect("final echo roundtrip");
+        .unwrap();
 }
 
 /// Runs a bounded echo-terminal round trip and returns diagnostics to the saturation test.
@@ -837,25 +1255,14 @@ async fn echo_roundtrip(port: u16, bound: Duration) -> Result<(), String> {
         .await
         .map_err(|e| format!("hello send failed: {e}"))?;
 
-    let handshake = tokio::time::timeout(bound, async {
-        loop {
-            match ws.next().await {
-                Some(Ok(Message::Binary(encoded))) => {
-                    return decode_terminal_server_frame(encoded)
-                        .map_err(|error| format!("handshake decode failed: {error}"));
-                }
-                Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
-                Some(Ok(message)) => {
-                    return Err(format!("unexpected handshake frame: {message:?}"));
-                }
-                Some(Err(error)) => return Err(format!("handshake receive failed: {error}")),
-                None => return Err("socket closed before handshake".to_string()),
-            }
-        }
-    })
-    .await
-    .map_err(|_| "handshake timed out".to_string())??;
-    if handshake != TerminalServerFrame::Hello {
+    let handshake = tokio::time::timeout(bound, receive_handshake(&mut ws))
+        .await
+        .map_err(|_| "handshake timed out".to_string())??;
+    if handshake
+        != (TerminalServerFrame::Hello {
+            reconnect_policy: TerminalReconnectPolicy::Explicit,
+        })
+    {
         return Err(format!("unexpected handshake response: {handshake:?}"));
     }
 
@@ -867,21 +1274,7 @@ async fn echo_roundtrip(port: u16, bound: Duration) -> Result<(), String> {
         .await
         .map_err(|e| format!("input send failed: {e}"))?;
 
-    let mut collected = Vec::<u8>::new();
-    let deadline = tokio::time::Instant::now() + bound;
-    while tokio::time::Instant::now() < deadline && !collected.contains(&b'x') {
-        match tokio::time::timeout(Duration::from_millis(300), ws.next()).await {
-            Ok(Some(Ok(Message::Binary(encoded)))) => match decode_terminal_server_frame(encoded) {
-                Ok(TerminalServerFrame::Output(data)) => {
-                    collected.extend_from_slice(data.as_bytes());
-                }
-                Ok(_) => {}
-                Err(error) => return Err(format!("output decode failed: {error}")),
-            },
-            Ok(Some(Ok(Message::Close(_))) | None) | Err(_) => break,
-            _ => {}
-        }
-    }
+    let collected = collect_echo_output(&mut ws, bound).await?;
     if !collected.contains(&b'x') {
         return Err(format!("no echo observed, got {collected:?}"));
     }
@@ -978,7 +1371,7 @@ fn proc_exists(pid: u32) -> bool {
 #[tokio::test]
 async fn missing_tmux_session_is_rejected_without_opening_a_terminal() {
     let mux = common::strict_tmux();
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = tempfile::tempdir().unwrap();
     let server = support::spawn_on_free_port(|port| {
         common::spawn_server_with_mux(port, tmp.path(), "tmux", mux.path())
     });
@@ -1003,7 +1396,7 @@ async fn missing_tmux_session_is_rejected_without_opening_a_terminal() {
 #[tokio::test]
 async fn unexpected_tmux_inspection_failure_is_operational_error() {
     let mux = common::strict_tmux();
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = tempfile::tempdir().unwrap();
     let server = support::spawn_on_free_port(|port| {
         common::spawn_server_with_mux(port, tmp.path(), "tmux", mux.path())
     });
@@ -1022,15 +1415,15 @@ async fn unexpected_tmux_inspection_failure_is_operational_error() {
 #[tokio::test]
 async fn terminal_session_health_distinguishes_live_missing_and_unavailable() {
     let mux = common::strict_tmux();
-    let tmp = tempfile::tempdir().expect("tempdir");
+    let tmp = tempfile::tempdir().unwrap();
     let server = support::spawn_on_free_port(|port| {
         common::spawn_server_with_mux(port, tmp.path(), "tmux", mux.path())
     });
     let channel = Endpoint::from_shared(format!("http://127.0.0.1:{}", server.port()))
-        .expect("valid native gRPC endpoint")
+        .unwrap()
         .connect()
         .await
-        .expect("connect native gRPC client");
+        .unwrap();
     let mut client = TerminalSessionServiceClient::new(channel);
 
     let live = client
@@ -1038,7 +1431,7 @@ async fn terminal_session_health_distinguishes_live_missing_and_unavailable() {
             session_name: "itest".to_owned(),
         })
         .await
-        .expect("request live terminal session health")
+        .unwrap()
         .into_inner();
     assert!(live.live);
 
@@ -1047,7 +1440,7 @@ async fn terminal_session_health_distinguishes_live_missing_and_unavailable() {
             session_name: "missing".to_owned(),
         })
         .await
-        .expect("request missing terminal session health")
+        .unwrap()
         .into_inner();
     assert!(!missing.live);
 
@@ -1056,12 +1449,10 @@ async fn terminal_session_health_distinguishes_live_missing_and_unavailable() {
             session_name: "unexpected".to_owned(),
         })
         .await
-        .expect_err("unexpected terminal inspection must fail");
+        .unwrap_err();
     assert_eq!(unavailable.code(), tonic::Code::Unavailable);
     assert_eq!(
-        ErrorDetail::decode(unavailable.details())
-            .expect("decode terminal error detail")
-            .reason(),
+        ErrorDetail::decode(unavailable.details()).unwrap().reason(),
         ErrorReason::TerminalUnavailable,
     );
 }

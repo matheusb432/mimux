@@ -206,6 +206,14 @@ impl TerminalTouchInteraction {
         }
     }
 
+    fn handle_hold_timeout(interaction: &std::rc::Weak<Self>, pointer_id: i32) {
+        let Some(interaction) = interaction.upgrade() else {
+            return;
+        };
+        interaction.hold_timeout.borrow_mut().take();
+        interaction.hold(pointer_id);
+    }
+
     fn refresh_hold_timeout(self: &Rc<Self>) {
         let Some(pointer_id) = self.gesture.borrow().hold_pointer_id() else {
             self.hold_timeout.borrow_mut().take();
@@ -218,11 +226,7 @@ impl TerminalTouchInteraction {
         self.hold_timeout.replace(Some(Timeout::new(
             TERMINAL_TOUCH_HOLD_DURATION_MS,
             move || {
-                let Some(interaction) = interaction.upgrade() else {
-                    return;
-                };
-                interaction.hold_timeout.borrow_mut().take();
-                interaction.hold(pointer_id);
+                Self::handle_hold_timeout(&interaction, pointer_id);
             },
         )));
     }
@@ -274,13 +278,18 @@ impl TerminalTouchInteraction {
 
     fn scroll(&self, ticks: i32) {
         if self.wheel_gesture.borrow().is_none() {
-            let wheel_gesture = self
-                .terminal_sessions_ctx
-                .map_active_capabilities_untracked(|capabilities| {
-                    (capabilities.begin_wheel_gesture)()
-                });
+            let wheel_gesture = self.begin_wheel_gesture();
             self.wheel_gesture.replace(wheel_gesture);
         }
+        self.drive_wheel(ticks);
+    }
+
+    fn begin_wheel_gesture(&self) -> Option<TerminalWheelGesture> {
+        self.terminal_sessions_ctx
+            .map_active_capabilities_untracked(|capabilities| (capabilities.begin_wheel_gesture)())
+    }
+
+    fn drive_wheel(&self, ticks: i32) {
         if ticks != 0
             && let Some(wheel_gesture) = self.wheel_gesture.borrow().as_ref()
         {

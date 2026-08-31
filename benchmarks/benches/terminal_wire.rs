@@ -4,9 +4,9 @@ use criterion::{Criterion, criterion_group, criterion_main};
 use mimux_benchmarks::{Benchmark, BenchmarkCase};
 use mimux_models::SessionName;
 use mimux_wire::terminal::{
-    TerminalClientFrame, TerminalData, TerminalDimensions, TerminalRejection, TerminalServerFrame,
-    TerminalTarget, decode_terminal_client_frame, decode_terminal_server_frame,
-    encode_terminal_client_frame, encode_terminal_server_frame,
+    TerminalClientFrame, TerminalData, TerminalDimensions, TerminalReconnectPolicy,
+    TerminalRejection, TerminalServerFrame, TerminalTarget, decode_terminal_client_frame,
+    decode_terminal_server_frame, encode_terminal_client_frame, encode_terminal_server_frame,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
@@ -250,7 +250,9 @@ fn bench_server_controls(c: &mut Criterion, session_name: &SessionName) {
         c,
         BenchmarkCase::WireServerHelloEncode,
         BenchmarkCase::WireServerHelloDecode,
-        &TerminalServerFrame::Hello,
+        &TerminalServerFrame::Hello {
+            reconnect_policy: TerminalReconnectPolicy::Explicit,
+        },
     );
     bench_server_frame(
         c,

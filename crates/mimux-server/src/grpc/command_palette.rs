@@ -3,26 +3,32 @@ use mimux_application::cmd_palette_actions::{
     delete_cmd_palette_action::{self, DeleteCmdPaletteActionError},
     get_cmd_palette_actions::{self, GetCmdPaletteActionsError},
     get_profile_cmd_palette::{self, GetProfileCmdPaletteError},
+    get_profile_keybar::{self, GetProfileKeybarError},
     replace_profile_cmd_palette::{self, ReplaceProfileCmdPaletteError},
+    replace_profile_keybar::{self, ReplaceProfileKeybarError},
     update_cmd_palette_action::{self, UpdateCmdPaletteActionError},
 };
-use mimux_models::{CmdPaletteActionConfiguration, CmdPaletteActionId, ProfileName};
+use mimux_models::{CmdPaletteActionConfiguration, CmdPaletteActionId};
 use mimux_wire::{
-    decode_command_palette_graph,
+    decode_command_palette_graph, decode_profile_keybar_configuration,
     v1::{
         CreateCommandPaletteActionRequest, CreateCommandPaletteActionResponse,
         DeleteCommandPaletteActionRequest, DeleteCommandPaletteActionResponse, ErrorDetail,
         ErrorReason, GetProfileCommandPaletteRequest, GetProfileCommandPaletteResponse,
-        ListCommandPaletteActionsRequest, ListCommandPaletteActionsResponse,
-        ReplaceProfileCommandPaletteRequest, ReplaceProfileCommandPaletteResponse,
-        UpdateCommandPaletteActionRequest, UpdateCommandPaletteActionResponse,
-        command_palette_service_server::CommandPaletteService,
+        GetProfileKeybarRequest, GetProfileKeybarResponse, ListCommandPaletteActionsRequest,
+        ListCommandPaletteActionsResponse, ReplaceProfileCommandPaletteRequest,
+        ReplaceProfileCommandPaletteResponse, ReplaceProfileKeybarRequest,
+        ReplaceProfileKeybarResponse, UpdateCommandPaletteActionRequest,
+        UpdateCommandPaletteActionResponse, command_palette_service_server::CommandPaletteService,
     },
 };
 use tonic::{Code, Request, Response, Status};
 
 use crate::{
-    grpc::{error_detail, invalid_argument, logged_status, status},
+    grpc::{
+        acquire_database_connection, decode_profile_id, error_detail, invalid_argument,
+        logged_status, profile_not_found, status,
+    },
     state::AppState,
 };
 
@@ -43,9 +49,10 @@ impl CommandPaletteService for CommandPaletteApi {
         &self,
         _: Request<ListCommandPaletteActionsRequest>,
     ) -> Result<Response<ListCommandPaletteActionsResponse>, Status> {
+        let mut connection = acquire_database_connection(&self.state.database).await?;
         let actions = get_cmd_palette_actions::execute(
             get_cmd_palette_actions::GetCmdPaletteActions,
-            &self.state.database,
+            &mut connection,
         )
         .await
         .map_err(list_actions_status)?;
@@ -59,14 +66,15 @@ impl CommandPaletteService for CommandPaletteApi {
         request: Request<CreateCommandPaletteActionRequest>,
     ) -> Result<Response<CreateCommandPaletteActionResponse>, Status> {
         let configuration = decode_configuration(request.into_inner().configuration)?;
-        let action = create_cmd_palette_action::execute(
+        let mut connection = acquire_database_connection(&self.state.database).await?;
+        let action_id = create_cmd_palette_action::execute(
             create_cmd_palette_action::CreateCmdPaletteAction { configuration },
-            &self.state.database,
+            &mut connection,
         )
         .await
         .map_err(create_action_status)?;
         Ok(Response::new(CreateCommandPaletteActionResponse {
-            action: Some((&action).into()),
+            command_palette_action_id: *action_id.as_ref(),
         }))
     }
 
@@ -77,18 +85,17 @@ impl CommandPaletteService for CommandPaletteApi {
         let request = request.into_inner();
         let action_id = decode_action_id(request.command_palette_action_id)?;
         let configuration = decode_configuration(request.configuration)?;
-        let action = update_cmd_palette_action::execute(
+        let mut connection = acquire_database_connection(&self.state.database).await?;
+        update_cmd_palette_action::execute(
             update_cmd_palette_action::UpdateCmdPaletteAction {
                 cmd_palette_action_id: action_id,
                 configuration,
             },
-            &self.state.database,
+            &mut connection,
         )
         .await
         .map_err(update_action_status)?;
-        Ok(Response::new(UpdateCommandPaletteActionResponse {
-            action: Some((&action).into()),
-        }))
+        Ok(Response::new(UpdateCommandPaletteActionResponse {}))
     }
 
     async fn delete_command_palette_action(
@@ -96,11 +103,12 @@ impl CommandPaletteService for CommandPaletteApi {
         request: Request<DeleteCommandPaletteActionRequest>,
     ) -> Result<Response<DeleteCommandPaletteActionResponse>, Status> {
         let action_id = decode_action_id(request.into_inner().command_palette_action_id)?;
+        let mut connection = acquire_database_connection(&self.state.database).await?;
         delete_cmd_palette_action::execute(
             delete_cmd_palette_action::DeleteCmdPaletteAction {
                 cmd_palette_action_id: action_id,
             },
-            &self.state.database,
+            &mut connection,
         )
         .await
         .map_err(delete_action_status)?;
@@ -111,10 +119,11 @@ impl CommandPaletteService for CommandPaletteApi {
         &self,
         request: Request<GetProfileCommandPaletteRequest>,
     ) -> Result<Response<GetProfileCommandPaletteResponse>, Status> {
-        let profile_name = decode_profile_name(request.into_inner().profile_name)?;
+        let profile_id = decode_profile_id(request.into_inner().profile_id)?;
+        let mut connection = acquire_database_connection(&self.state.database).await?;
         let command_palette = get_profile_cmd_palette::execute(
-            get_profile_cmd_palette::GetProfileCmdPalette { profile_name },
-            &self.state.database,
+            get_profile_cmd_palette::GetProfileCmdPalette { profile_id },
+            &mut connection,
         )
         .await
         .map_err(get_profile_command_palette_status)?;
@@ -128,7 +137,7 @@ impl CommandPaletteService for CommandPaletteApi {
         request: Request<ReplaceProfileCommandPaletteRequest>,
     ) -> Result<Response<ReplaceProfileCommandPaletteResponse>, Status> {
         let request = request.into_inner();
-        let profile_name = decode_profile_name(request.profile_name)?;
+        let profile_id = decode_profile_id(request.profile_id)?;
         let graph =
             decode_command_palette_graph(request.root_command_palette_menu_id, request.menus)
                 .map_err(|_| {
@@ -138,18 +147,57 @@ impl CommandPaletteService for CommandPaletteApi {
                         error_detail(ErrorReason::CommandPaletteInvalidConfiguration),
                     )
                 })?;
-        let command_palette = replace_profile_cmd_palette::execute(
-            replace_profile_cmd_palette::ReplaceProfileCmdPalette {
-                profile_name,
-                graph,
-            },
-            &self.state.database,
+        let mut connection = acquire_database_connection(&self.state.database).await?;
+        replace_profile_cmd_palette::execute(
+            replace_profile_cmd_palette::ReplaceProfileCmdPalette { profile_id, graph },
+            &mut connection,
         )
         .await
         .map_err(replace_profile_command_palette_status)?;
-        Ok(Response::new(ReplaceProfileCommandPaletteResponse {
-            command_palette: Some((&command_palette).into()),
+        Ok(Response::new(ReplaceProfileCommandPaletteResponse {}))
+    }
+
+    async fn get_profile_keybar(
+        &self,
+        request: Request<GetProfileKeybarRequest>,
+    ) -> Result<Response<GetProfileKeybarResponse>, Status> {
+        let profile_id = decode_profile_id(request.into_inner().profile_id)?;
+        let mut connection = acquire_database_connection(&self.state.database).await?;
+        let keybar = get_profile_keybar::execute(
+            get_profile_keybar::GetProfileKeybar { profile_id },
+            &mut connection,
+        )
+        .await
+        .map_err(get_profile_keybar_status)?;
+        Ok(Response::new(GetProfileKeybarResponse {
+            keybar: Some((&keybar).into()),
         }))
+    }
+
+    async fn replace_profile_keybar(
+        &self,
+        request: Request<ReplaceProfileKeybarRequest>,
+    ) -> Result<Response<ReplaceProfileKeybarResponse>, Status> {
+        let request = request.into_inner();
+        let profile_id = decode_profile_id(request.profile_id)?;
+        let configuration = decode_profile_keybar_configuration(request.actions).map_err(|_| {
+            status(
+                Code::InvalidArgument,
+                "profile keybar configuration is invalid",
+                error_detail(ErrorReason::CommandPaletteInvalidConfiguration),
+            )
+        })?;
+        let mut connection = acquire_database_connection(&self.state.database).await?;
+        replace_profile_keybar::execute(
+            replace_profile_keybar::ReplaceProfileKeybar {
+                profile_id,
+                configuration,
+            },
+            &mut connection,
+        )
+        .await
+        .map_err(replace_profile_keybar_status)?;
+        Ok(Response::new(ReplaceProfileKeybarResponse {}))
     }
 }
 
@@ -164,10 +212,6 @@ fn decode_configuration(
 
 fn decode_action_id(value: i64) -> Result<CmdPaletteActionId, Status> {
     CmdPaletteActionId::try_new(value).map_err(|_| invalid_argument("command_palette_action_id"))
-}
-
-fn decode_profile_name(value: String) -> Result<ProfileName, Status> {
-    ProfileName::try_new(value).map_err(|_| invalid_argument("profile_name"))
 }
 
 fn invalid_definition(message: &'static str) -> Status {
@@ -259,7 +303,7 @@ fn delete_action_status(error: DeleteCmdPaletteActionError) -> Status {
 
 fn get_profile_command_palette_status(error: GetProfileCmdPaletteError) -> Status {
     match error {
-        GetProfileCmdPaletteError::ProfileNotFound(profile_name) => profile_not_found(profile_name),
+        GetProfileCmdPaletteError::ProfileNotFound(profile_id) => profile_not_found(profile_id),
         GetProfileCmdPaletteError::Unexpected(error) => logged_status(
             "loading profile command palette failed",
             &error,
@@ -272,9 +316,7 @@ fn get_profile_command_palette_status(error: GetProfileCmdPaletteError) -> Statu
 
 fn replace_profile_command_palette_status(error: ReplaceProfileCmdPaletteError) -> Status {
     match error {
-        ReplaceProfileCmdPaletteError::ProfileNotFound(profile_name) => {
-            profile_not_found(profile_name)
-        }
+        ReplaceProfileCmdPaletteError::ProfileNotFound(profile_id) => profile_not_found(profile_id),
         ReplaceProfileCmdPaletteError::CmdPaletteActionNotFound(action_id) => {
             action_not_found(action_id)
         }
@@ -288,16 +330,33 @@ fn replace_profile_command_palette_status(error: ReplaceProfileCmdPaletteError) 
     }
 }
 
-fn profile_not_found(profile_name: ProfileName) -> Status {
-    let profile_name = String::from(profile_name);
-    status(
-        Code::NotFound,
-        "profile was not found",
-        ErrorDetail {
-            profile_name: Some(profile_name),
-            ..error_detail(ErrorReason::ProfileNotFound)
-        },
-    )
+fn get_profile_keybar_status(error: GetProfileKeybarError) -> Status {
+    match error {
+        GetProfileKeybarError::ProfileNotFound(profile_id) => profile_not_found(profile_id),
+        GetProfileKeybarError::Unexpected(error) => logged_status(
+            "loading profile keybar failed",
+            &error,
+            Code::Internal,
+            "profile keybar could not be loaded",
+            error_detail(ErrorReason::Unexpected),
+        ),
+    }
+}
+
+fn replace_profile_keybar_status(error: ReplaceProfileKeybarError) -> Status {
+    match error {
+        ReplaceProfileKeybarError::ProfileNotFound(profile_id) => profile_not_found(profile_id),
+        ReplaceProfileKeybarError::CmdPaletteActionNotFound(action_id) => {
+            action_not_found(action_id)
+        }
+        ReplaceProfileKeybarError::Unexpected(error) => logged_status(
+            "replacing profile keybar failed",
+            &error,
+            Code::Internal,
+            "profile keybar could not be replaced",
+            error_detail(ErrorReason::Unexpected),
+        ),
+    }
 }
 
 fn action_not_found(action_id: CmdPaletteActionId) -> Status {

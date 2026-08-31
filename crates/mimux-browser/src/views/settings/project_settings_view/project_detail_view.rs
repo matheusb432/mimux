@@ -14,12 +14,12 @@ use crate::{
         profiles::api::query::invalidate_profile_queries,
         projects::api::{
             UpdateProject,
-            query::{invalidate_project_queries, use_list_projects},
+            query::{invalidate_project_queries, use_get_project},
             use_delete_project, use_disable_project, use_enable_project, use_update_project,
         },
     },
     shared::{
-        grpc::{EndpointApiError, report_request_error},
+        grpc::report_request_error,
         toast::toast_context::ToastContext,
         ui::{
             app_bar::AppBar,
@@ -61,8 +61,7 @@ pub(crate) fn ProjectDetailView() -> impl IntoView {
 #[component]
 fn ProjectDetail(project_id: ProjectId) -> impl IntoView {
     let i18n = use_i18n();
-    let projects_resource = use_list_projects();
-    let project_id_for_lookup = project_id.clone();
+    let project_resource = use_get_project(project_id);
 
     view! {
         <Transition fallback=move || {
@@ -75,7 +74,7 @@ fn ProjectDetail(project_id: ProjectId) -> impl IntoView {
                 </Screen>
             }
         }>
-            {move || match projects_resource.get() {
+            {move || match project_resource.get() {
                 None => ().into_any(),
                 Some(Err(error)) => {
                     let message = report_request_error(
@@ -107,15 +106,7 @@ fn ProjectDetail(project_id: ProjectId) -> impl IntoView {
                     }
                         .into_any()
                 }
-                Some(Ok(projects)) => {
-                    projects
-                        .into_iter()
-                        .find(|project| project.id() == &project_id_for_lookup)
-                        .map_or_else(
-                            || view! { <ProjectNotFound /> }.into_any(),
-                            |project| view! { <ProjectDetailContent project /> }.into_any(),
-                        )
-                }
+                Some(Ok(project)) => view! { <ProjectDetailContent project /> }.into_any(),
             }}
         </Transition>
     }
@@ -130,27 +121,24 @@ fn ProjectDetailContent(project: Project) -> impl IntoView {
     let project_id_label = project_id.to_string();
 
     let updated_project_id = project_id_label.clone();
-    let update_project = use_update_project(move |result: Result<(), EndpointApiError>| {
-        invalidate_profile_queries();
-        match result {
-            Ok(()) => toasts.success(td_string!(
+    let update_project = use_update_project(move |result| match result {
+        Ok(()) => toasts.success(td_string!(
+            i18n.get_locale_untracked(),
+            project_detail.updated,
+            project_id = updated_project_id.as_str()
+        )),
+        Err(error) => {
+            toasts.error(report_request_error(
+                "updating a project failed",
                 i18n.get_locale_untracked(),
-                project_detail.updated,
-                project_id = updated_project_id.as_str()
-            )),
-            Err(error) => {
-                toasts.error(report_request_error(
-                    "updating a project failed",
-                    i18n.get_locale_untracked(),
-                    &error,
-                    update_project_error_message,
-                ));
-            }
+                &error,
+                update_project_error_message,
+            ));
         }
     });
 
     let disabled_project_id = project_id_label.clone();
-    let disable_project = use_disable_project(move |result: Result<(), EndpointApiError>| {
+    let disable_project = use_disable_project(move |result| {
         invalidate_profile_queries();
         match result {
             Ok(()) => toasts.success(td_string!(
@@ -170,7 +158,7 @@ fn ProjectDetailContent(project: Project) -> impl IntoView {
     });
 
     let enabled_project_id = project_id_label.clone();
-    let enable_project = use_enable_project(move |result: Result<(), EndpointApiError>| {
+    let enable_project = use_enable_project(move |result| {
         invalidate_profile_queries();
         match result {
             Ok(()) => toasts.success(td_string!(
@@ -190,7 +178,7 @@ fn ProjectDetailContent(project: Project) -> impl IntoView {
     });
 
     let deleted_project_id = project_id_label.clone();
-    let delete_project = use_delete_project(move |result: Result<(), EndpointApiError>| {
+    let delete_project = use_delete_project(move |result| {
         invalidate_profile_queries();
         match result {
             Ok(()) => {

@@ -1,8 +1,8 @@
 use anyhow::Context;
-use mimux_models::{ProfileName, ProjectId, ProjectMoveDirection};
+use mimux_models::{ProfileId, ProjectId, ProjectMoveDirection};
 use thiserror::Error;
 
-use crate::ports::AppDbStore;
+use crate::database;
 
 #[derive(Debug, PartialEq, Eq)]
 enum MoveState {
@@ -15,7 +15,7 @@ enum MoveState {
 
 #[derive(Debug)]
 pub struct MoveProfileProject {
-    pub profile_name: ProfileName,
+    pub profile_id: ProfileId,
     pub project_id: ProjectId,
     pub position: u32,
     pub direction: ProjectMoveDirection,
@@ -24,9 +24,9 @@ pub struct MoveProfileProject {
 
 #[derive(Debug, Error)]
 pub enum MoveProfileProjectError {
-    #[error("project not found: {profile_name}/{project_id}")]
+    #[error("project not found: {profile_id}/{project_id}")]
     ProjectNotFound {
-        profile_name: ProfileName,
+        profile_id: ProfileId,
         project_id: ProjectId,
     },
     #[error("project ordering changed")]
@@ -39,20 +39,18 @@ pub enum MoveProfileProjectError {
 #[cqrsy::command]
 pub async fn execute(
     command: MoveProfileProject,
-    database: &impl AppDbStore,
+    connection: &mut sqlx::SqliteConnection,
 ) -> Result<(), MoveProfileProjectError> {
     if command.adjacent_project_id == command.project_id {
         return Err(MoveProfileProjectError::Conflict);
     }
 
-    let mut transaction = database
-        .begin_write()
+    let mut transaction = database::begin_write(connection)
         .await
         .context("starting project move transaction")?;
     let rows = sqlx::query!(
         r#"
         SELECT
-            profile.profile_id AS "profile_id!",
             target.position AS "target_position?",
             adjacent.position AS "adjacent_position?"
         FROM profile
@@ -62,11 +60,11 @@ pub async fn execute(
         LEFT JOIN profile_project AS adjacent
           ON adjacent.profile_id = profile.profile_id
          AND adjacent.project_id = ?2
-        WHERE profile.name = ?3
+        WHERE profile.profile_id = ?3
         "#,
         command.project_id.as_ref(),
         command.adjacent_project_id.as_ref(),
-        command.profile_name.as_str(),
+        command.profile_id.as_ref(),
     )
     .fetch_optional(&mut *transaction)
     .await
@@ -93,7 +91,7 @@ pub async fn execute(
         } => {
             swap_project_positions(
                 &mut transaction,
-                rows.profile_id,
+                *command.profile_id.as_ref(),
                 command.project_id.as_ref(),
                 command.adjacent_project_id.as_ref(),
                 target_position,
@@ -203,7 +201,7 @@ fn classify_move(
 
 fn project_not_found(command: &MoveProfileProject) -> MoveProfileProjectError {
     MoveProfileProjectError::ProjectNotFound {
-        profile_name: command.profile_name.clone(),
+        profile_id: command.profile_id,
         project_id: command.project_id.clone(),
     }
 }

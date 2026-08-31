@@ -1,15 +1,52 @@
 use std::{
     io::Read,
+    path::PathBuf,
     sync::{Arc, mpsc::Sender},
 };
 
-use mimux_models::SessionName;
+use mimux_models::{ProjectPath, SessionName};
 use thiserror::Error;
+
+/// A validated terminal destination prepared by the application layer.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum TerminalTarget {
+    MultiplexerSession {
+        session_name: SessionName,
+    },
+    ProjectShell {
+        session_name: SessionName,
+        directory: ProjectPath,
+    },
+}
+
+impl TerminalTarget {
+    #[must_use]
+    pub const fn session_name(&self) -> &SessionName {
+        match self {
+            Self::MultiplexerSession { session_name } | Self::ProjectShell { session_name, .. } => {
+                session_name
+            }
+        }
+    }
+}
 
 /// The owned byte streams transferred from one terminal session to its bridge.
 pub struct TerminalIo {
     reader: Box<dyn Read + Send>,
     input: Sender<Vec<u8>>,
+}
+
+/// Resolves the live working directory represented by one terminal attachment.
+pub trait TerminalWorkingDirectory: Send + Sync {
+    fn current_directory(&self) -> Result<PathBuf, TerminalWorkingDirectoryError>;
+}
+
+struct UnavailableTerminalWorkingDirectory;
+
+impl TerminalWorkingDirectory for UnavailableTerminalWorkingDirectory {
+    fn current_directory(&self) -> Result<PathBuf, TerminalWorkingDirectoryError> {
+        Err(TerminalWorkingDirectoryError::Unavailable)
+    }
 }
 
 impl TerminalIo {
@@ -30,40 +67,86 @@ impl TerminalIo {
 /// child.
 pub trait TerminalSession: Send {
     fn take_io(&mut self) -> Option<TerminalIo>;
+    fn working_directory(&self) -> Arc<dyn TerminalWorkingDirectory> {
+        Arc::new(UnavailableTerminalWorkingDirectory)
+    }
     fn resize(&self, cols: u16, rows: u16);
     fn shutdown(self: Box<Self>);
 }
 
+#[derive(Debug, Error)]
+pub enum TerminalWorkingDirectoryError {
+    #[error("terminal working directory is unavailable")]
+    Unavailable,
+    #[error("failed to inspect terminal working directory")]
+    Inspection(#[source] anyhow::Error),
+}
+
 pub trait TerminalClient: Send + Sync + 'static {
-    /// Reports whether the exact multiplexer session exists.
+    /// Returns the names of terminal sessions owned by this adapter.
     ///
     /// # Errors
     ///
-    /// Returns an error when multiplexer session discovery cannot complete reliably.
-    fn session_exists(&self, name: &SessionName) -> Result<bool, TerminalClientError>;
+    /// Returns an error when session discovery cannot complete reliably.
+    fn session_names(&self) -> Result<Vec<SessionName>, TerminalClientError>;
 
-    /// Attaches a terminal to an existing multiplexer session.
+    /// Reports whether the prepared terminal target is available.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when target inspection cannot complete reliably.
+    fn target_exists(&self, target: &TerminalTarget) -> Result<bool, TerminalClientError>;
+
+    /// Opens a terminal for the prepared target.
     ///
     /// # Errors
     ///
     /// Returns an error when the terminal process cannot start.
-    fn open(&self, name: &SessionName) -> Result<Box<dyn TerminalSession>, TerminalClientError>;
+    fn open(
+        &self,
+        target: &TerminalTarget,
+    ) -> Result<Box<dyn TerminalSession>, TerminalClientError>;
+
+    /// Creates a detached terminal session for the prepared target.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the adapter cannot create the session.
+    fn create(&self, target: &TerminalTarget) -> Result<(), TerminalClientError>;
 }
 
 impl<T: TerminalClient + ?Sized> TerminalClient for Arc<T> {
-    fn session_exists(&self, name: &SessionName) -> Result<bool, TerminalClientError> {
-        (**self).session_exists(name)
+    fn session_names(&self) -> Result<Vec<SessionName>, TerminalClientError> {
+        (**self).session_names()
     }
 
-    fn open(&self, name: &SessionName) -> Result<Box<dyn TerminalSession>, TerminalClientError> {
-        (**self).open(name)
+    fn target_exists(&self, target: &TerminalTarget) -> Result<bool, TerminalClientError> {
+        (**self).target_exists(target)
+    }
+
+    fn open(
+        &self,
+        target: &TerminalTarget,
+    ) -> Result<Box<dyn TerminalSession>, TerminalClientError> {
+        (**self).open(target)
+    }
+
+    fn create(&self, target: &TerminalTarget) -> Result<(), TerminalClientError> {
+        (**self).create(target)
     }
 }
 
 #[derive(Debug, Error)]
 pub enum TerminalClientError {
-    #[error("failed to inspect multiplexer session: {message}")]
-    InspectSession { message: String },
-    #[error("failed to attach multiplexer session: {message}")]
-    AttachSession { message: String },
+    #[error("failed to inspect terminal target")]
+    Inspection(#[source] anyhow::Error),
+    #[error("failed to open terminal target")]
+    Open(#[source] anyhow::Error),
+    #[error("failed to create terminal target")]
+    Creation(#[source] anyhow::Error),
+    #[error("{adapter} terminal adapter does not support {target_kind} targets")]
+    UnsupportedTarget {
+        adapter: &'static str,
+        target_kind: &'static str,
+    },
 }

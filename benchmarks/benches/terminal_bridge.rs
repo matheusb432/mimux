@@ -32,6 +32,13 @@ fn terminal_data(bytes: Vec<u8>) -> TerminalData {
     }
 }
 
+fn consume_frames((mut core, frames): (BridgeCore, Vec<TerminalData>)) {
+    for data in frames {
+        core.handle_input(BridgeInput::FromPty(0, data));
+        black_box(core.poll_output());
+    }
+}
+
 fn terminal_bridge(c: &mut Criterion) {
     let one_frame = terminal_data(payload(FRAME_BYTES_4K));
     c.bench_function(BenchmarkCase::BridgePtyOutput4k.as_str(), |b| {
@@ -51,12 +58,7 @@ fn terminal_bridge(c: &mut Criterion) {
     c.bench_function(BenchmarkCase::BridgePtyOutput32x4k.as_str(), |b| {
         b.iter_batched(
             || (BridgeCore::new(0), batch.clone()),
-            |(mut core, frames)| {
-                for data in frames {
-                    core.handle_input(BridgeInput::FromPty(0, data));
-                    black_box(core.poll_output());
-                }
-            },
+            consume_frames,
             BatchSize::SmallInput,
         );
     });

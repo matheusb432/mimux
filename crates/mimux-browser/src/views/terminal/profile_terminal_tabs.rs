@@ -1,0 +1,616 @@
+//! Per-profile terminal-tab intent and browser-runtime reconciliation.
+
+use std::collections::HashMap;
+
+use futures_util::future::{AbortHandle, Abortable};
+use gloo_timers::future::TimeoutFuture;
+use leptos::{prelude::*, task::spawn_local};
+use leptos_router::{NavigateOptions, hooks::use_navigate};
+use mimux_client::{MimuxClient, request, stream_request};
+use mimux_models::{ProfileId, ProfileTerminalTabs, ProjectId, SessionName};
+use mimux_wire::v1::{
+    CloseProfileTerminalTabsRequest, ErrorReason, OpenProfileTerminalTabRequest,
+    WatchProfileTerminalTabsRequest, WatchProfileTerminalTabsResponse,
+};
+
+use super::terminal_state::TerminalSessionsContext;
+use crate::{
+    entities::profiles::api::query::use_get_active_profile,
+    shared::{
+        error::{log_error, log_warning},
+        grpc::RequestError,
+    },
+};
+
+const STREAM_RECONNECT_DELAY_INITIAL_MS: u32 = 250;
+const STREAM_RECONNECT_DELAY_MAX_MS: u32 = 5_000;
+
+#[derive(Clone, Copy)]
+pub(crate) struct ProfileTerminalTabsContext {
+    tabs: RwSignal<Option<ProfileTerminalTabs>>,
+    active_profile_id: RwSignal<Option<ProfileId>>,
+    active_profile_loaded: RwSignal<bool>,
+    project_selections: RwSignal<HashMap<(ProfileId, ProjectId), SessionName>>,
+}
+
+impl ProfileTerminalTabsContext {
+    #[must_use]
+    pub(crate) fn active_profile_loaded(self) -> bool {
+        self.active_profile_loaded.get()
+    }
+
+    #[must_use]
+    pub(crate) fn active_profile_id_untracked(self) -> Option<ProfileId> {
+        self.active_profile_id.get_untracked()
+    }
+
+    #[must_use]
+    pub(crate) fn tabs(self) -> Option<ProfileTerminalTabs> {
+        self.tabs.get()
+    }
+
+    #[must_use]
+    pub(crate) fn tabs_untracked(self) -> Option<ProfileTerminalTabs> {
+        self.tabs.get_untracked()
+    }
+
+    #[must_use]
+    pub(crate) fn project_selections(self) -> HashMap<ProjectId, SessionName> {
+        let tabs = self.tabs.get();
+        self.project_selections
+            .with(|selections| selections_for_profile(tabs.as_ref(), selections))
+    }
+
+    #[must_use]
+    pub(crate) fn project_selections_untracked(self) -> HashMap<ProjectId, SessionName> {
+        let tabs = self.tabs.get_untracked();
+        self.project_selections
+            .with_untracked(|selections| selections_for_profile(tabs.as_ref(), selections))
+    }
+
+    #[must_use]
+    pub(crate) fn project_id_for_session(self, session_name: &SessionName) -> Option<ProjectId> {
+        self.tabs.with(|tabs| {
+            tabs.as_ref()
+                .and_then(|tabs| tabs.project_id_for_session(session_name))
+                .cloned()
+        })
+    }
+
+    #[must_use]
+    pub(crate) fn replacement_after_close(
+        self,
+        active: &SessionName,
+        closing: &[SessionName],
+    ) -> Option<SessionName> {
+        self.tabs.with_untracked(|tabs| {
+            let tabs = tabs.as_ref()?;
+            replacement_for_close(tabs, active, closing)
+        })
+    }
+}
+
+fn replacement_for_close(
+    tabs: &ProfileTerminalTabs,
+    active: &SessionName,
+    closing: &[SessionName],
+) -> Option<SessionName> {
+    let active_project_id = tabs.project_id_for_session(active)?;
+    tabs.tabs_for_project(active_project_id)
+        .map(mimux_models::ProfileTerminalTab::session_name)
+        .find(|session_name| !closing.contains(session_name))
+        .cloned()
+        .or_else(|| adjacent_remaining_tab(tabs, active, closing))
+}
+
+fn adjacent_remaining_tab(
+    tabs: &ProfileTerminalTabs,
+    active: &SessionName,
+    closing: &[SessionName],
+) -> Option<SessionName> {
+    let remaining = tabs
+        .tabs()
+        .iter()
+        .filter(|tab| !closing.contains(tab.session_name()))
+        .collect::<Vec<_>>();
+    let active_index = tabs
+        .tabs()
+        .iter()
+        .position(|tab| tab.session_name() == active)?;
+    remaining
+        .get(active_index)
+        .or_else(|| remaining.last())
+        .map(|tab| tab.session_name().clone())
+}
+
+fn selections_for_profile(
+    tabs: Option<&ProfileTerminalTabs>,
+    selections: &HashMap<(ProfileId, ProjectId), SessionName>,
+) -> HashMap<ProjectId, SessionName> {
+    let Some(tabs) = tabs else {
+        return HashMap::new();
+    };
+    selections
+        .iter()
+        .filter(|((profile_id, _), _)| *profile_id == tabs.profile_id())
+        .map(|((_, project_id), session_name)| (project_id.clone(), session_name.clone()))
+        .collect()
+}
+
+fn prune_closed_selections(
+    selections: &mut HashMap<(ProfileId, ProjectId), SessionName>,
+    tabs: &ProfileTerminalTabs,
+) {
+    selections.retain(|(profile_id, project_id), session_name| {
+        *profile_id != tabs.profile_id()
+            || tabs.project_id_for_session(session_name) == Some(project_id)
+    });
+}
+
+pub(crate) fn provide_profile_terminal_tabs() {
+    let context = ProfileTerminalTabsContext {
+        tabs: RwSignal::new(None),
+        active_profile_id: RwSignal::new(None),
+        active_profile_loaded: RwSignal::new(false),
+        project_selections: RwSignal::new(HashMap::new()),
+    };
+    provide_context(context);
+
+    let grpc_client = expect_context::<MimuxClient>();
+    let terminal_sessions = expect_context::<TerminalSessionsContext>();
+    let active_profile = use_get_active_profile();
+    let stream_profile_id = RwSignal::new(None::<ProfileId>);
+    let abort_handle = RwSignal::<Option<AbortHandle>, LocalStorage>::new_local(None);
+    let navigate = use_navigate();
+    let navigate_to_picker = Callback::new(move |()| {
+        navigate(
+            "/",
+            NavigateOptions {
+                replace: true,
+                ..NavigateOptions::default()
+            },
+        );
+    });
+    let navigate = use_navigate();
+    let navigate_to_terminal = Callback::new(move |session_name: SessionName| {
+        navigate(
+            &format!("/terminal?term={session_name}"),
+            NavigateOptions {
+                replace: true,
+                ..NavigateOptions::default()
+            },
+        );
+    });
+
+    Effect::new(move |_| {
+        let Some(active) = terminal_sessions.active_terminal.get() else {
+            return;
+        };
+        let Some(tabs) = context.tabs.get() else {
+            return;
+        };
+        let Some(project_id) = tabs.project_id_for_session(&active).cloned() else {
+            return;
+        };
+        context
+            .project_selections
+            .update(|selections| _ = selections.insert((tabs.profile_id(), project_id), active));
+    });
+
+    Effect::new(move |_| {
+        let Some(profile_result) = active_profile.get() else {
+            context.active_profile_loaded.set(false);
+            return;
+        };
+        let Ok(profile) = profile_result else {
+            context.active_profile_loaded.set(false);
+            return;
+        };
+        let profile_id = profile.as_ref().map(mimux_models::Profile::id);
+        context.active_profile_loaded.set(true);
+        context.active_profile_id.set(profile_id);
+        if stream_profile_id.get_untracked() == profile_id {
+            return;
+        }
+
+        abort_current_stream(abort_handle);
+        stream_profile_id.set(profile_id);
+        let Some(profile_id) = profile_id else {
+            apply_no_profile(context, terminal_sessions, navigate_to_picker);
+            return;
+        };
+
+        let (handle, registration) = AbortHandle::new_pair();
+        abort_handle.set(Some(handle));
+        let grpc_client = grpc_client.clone();
+        spawn_local(async move {
+            let watch = watch_tabs(
+                grpc_client,
+                profile_id,
+                context,
+                terminal_sessions,
+                navigate_to_picker,
+                navigate_to_terminal,
+            );
+            let _ = Abortable::new(watch, registration).await;
+        });
+    });
+
+    on_cleanup(move || abort_current_stream(abort_handle));
+}
+
+fn abort_current_stream(abort_handle: RwSignal<Option<AbortHandle>, LocalStorage>) {
+    abort_handle.update(|handle| {
+        if let Some(handle) = handle.take() {
+            handle.abort();
+        }
+    });
+}
+
+async fn watch_tabs(
+    grpc_client: MimuxClient,
+    profile_id: ProfileId,
+    context: ProfileTerminalTabsContext,
+    terminal_sessions: TerminalSessionsContext,
+    navigate_to_picker: Callback<()>,
+    navigate_to_terminal: Callback<SessionName>,
+) {
+    let mut reconnect_delay_ms = STREAM_RECONNECT_DELAY_INITIAL_MS;
+    loop {
+        let response = grpc_client
+            .profile_terminal_tabs()
+            .watch_profile_terminal_tabs(stream_request(WatchProfileTerminalTabsRequest {
+                profile_id: *profile_id.as_ref(),
+            }))
+            .await;
+        match response {
+            Ok(response) => {
+                reconnect_delay_ms = STREAM_RECONNECT_DELAY_INITIAL_MS;
+                consume_tab_updates(
+                    response.into_inner(),
+                    profile_id,
+                    context,
+                    terminal_sessions,
+                    navigate_to_picker,
+                    navigate_to_terminal,
+                )
+                .await;
+            }
+            Err(error) => log_warning(
+                "opening profile terminal tab stream failed",
+                RequestError::from(error),
+            ),
+        }
+
+        TimeoutFuture::new(reconnect_delay_ms).await;
+        reconnect_delay_ms = reconnect_delay_ms
+            .saturating_mul(2)
+            .min(STREAM_RECONNECT_DELAY_MAX_MS);
+    }
+}
+
+async fn consume_tab_updates(
+    mut updates: tonic::Streaming<WatchProfileTerminalTabsResponse>,
+    profile_id: ProfileId,
+    context: ProfileTerminalTabsContext,
+    terminal_sessions: TerminalSessionsContext,
+    navigate_to_picker: Callback<()>,
+    navigate_to_terminal: Callback<SessionName>,
+) {
+    loop {
+        match updates.message().await {
+            Ok(Some(update)) => handle_tab_update(
+                update,
+                profile_id,
+                context,
+                terminal_sessions,
+                navigate_to_picker,
+                navigate_to_terminal,
+            ),
+            Ok(None) => return,
+            Err(error) => {
+                log_warning(
+                    "profile terminal tab stream failed",
+                    RequestError::from(error),
+                );
+                return;
+            }
+        }
+    }
+}
+
+fn handle_tab_update(
+    update: WatchProfileTerminalTabsResponse,
+    profile_id: ProfileId,
+    context: ProfileTerminalTabsContext,
+    terminal_sessions: TerminalSessionsContext,
+    navigate_to_picker: Callback<()>,
+    navigate_to_terminal: Callback<SessionName>,
+) {
+    if context.active_profile_id_untracked() != Some(profile_id) {
+        return;
+    }
+    let decoded = update
+        .tabs
+        .ok_or(RequestError::InvalidResponse)
+        .and_then(|tabs| {
+            ProfileTerminalTabs::try_from(tabs).map_err(|_| RequestError::InvalidResponse)
+        });
+    match decoded {
+        Ok(tabs) if tabs.profile_id() == profile_id => apply_tabs(
+            context,
+            terminal_sessions,
+            navigate_to_picker,
+            navigate_to_terminal,
+            tabs,
+        ),
+        Ok(_) => log_error(
+            "profile terminal tab stream returned another profile",
+            RequestError::InvalidResponse,
+        ),
+        Err(error) => log_error("decoding profile terminal tab update failed", error),
+    }
+}
+
+fn apply_tabs(
+    context: ProfileTerminalTabsContext,
+    terminal_sessions: TerminalSessionsContext,
+    navigate_to_picker: Callback<()>,
+    navigate_to_terminal: Callback<SessionName>,
+    tabs: ProfileTerminalTabs,
+) {
+    let previous = context.tabs.get_untracked();
+    if previous.as_ref() == Some(&tabs) {
+        return;
+    }
+    context
+        .project_selections
+        .update(|selections| prune_closed_selections(selections, &tabs));
+    let previous_profile_id = previous.as_ref().map(ProfileTerminalTabs::profile_id);
+    terminal_sessions
+        .sessions
+        .update(|sessions| sessions.reconcile_profile_tabs(previous_profile_id, &tabs));
+    reconcile_active_terminal(
+        previous.as_ref(),
+        &tabs,
+        context,
+        terminal_sessions,
+        navigate_to_picker,
+        navigate_to_terminal,
+    );
+    context.tabs.set(Some(tabs));
+}
+
+fn apply_no_profile(
+    context: ProfileTerminalTabsContext,
+    terminal_sessions: TerminalSessionsContext,
+    navigate_to_picker: Callback<()>,
+) {
+    let previous_profile_id = context
+        .tabs
+        .get_untracked()
+        .as_ref()
+        .map(ProfileTerminalTabs::profile_id);
+    terminal_sessions
+        .sessions
+        .update(|sessions| sessions.reconcile_without_profile(previous_profile_id));
+    context.tabs.set(None);
+    leave_removed_active_terminal(terminal_sessions, navigate_to_picker);
+}
+
+fn leave_removed_active_terminal(
+    terminal_sessions: TerminalSessionsContext,
+    navigate_to_picker: Callback<()>,
+) {
+    let active = terminal_sessions.active_terminal.get_untracked();
+    let active_exists = terminal_sessions.sessions.with_untracked(|sessions| {
+        active
+            .as_ref()
+            .is_none_or(|session_name| sessions.find(session_name).is_some())
+    });
+    if active_exists {
+        return;
+    }
+    terminal_sessions.active_terminal.set(None);
+    terminal_sessions.missing_session_dialog.dismiss();
+    navigate_to_picker.run(());
+}
+
+fn reconcile_active_terminal(
+    previous: Option<&ProfileTerminalTabs>,
+    tabs: &ProfileTerminalTabs,
+    context: ProfileTerminalTabsContext,
+    terminal_sessions: TerminalSessionsContext,
+    navigate_to_picker: Callback<()>,
+    navigate_to_terminal: Callback<SessionName>,
+) {
+    let active = terminal_sessions.active_terminal.get_untracked();
+    let active_exists = terminal_sessions.sessions.with_untracked(|sessions| {
+        active
+            .as_ref()
+            .is_none_or(|session_name| sessions.find(session_name).is_some())
+    });
+    if active_exists {
+        return;
+    }
+
+    let replacement = active.as_ref().and_then(|active| {
+        replacement_after_update(
+            previous.filter(|previous| previous.profile_id() == tabs.profile_id()),
+            tabs,
+            &context.project_selections.get_untracked(),
+            active,
+        )
+    });
+    terminal_sessions.missing_session_dialog.dismiss();
+    if let Some(replacement) = replacement {
+        terminal_sessions
+            .active_terminal
+            .set(Some(replacement.clone()));
+        navigate_to_terminal.run(replacement);
+    } else {
+        terminal_sessions.active_terminal.set(None);
+        navigate_to_picker.run(());
+    }
+}
+
+fn replacement_after_update(
+    previous: Option<&ProfileTerminalTabs>,
+    tabs: &ProfileTerminalTabs,
+    selections: &HashMap<(ProfileId, ProjectId), SessionName>,
+    active: &SessionName,
+) -> Option<SessionName> {
+    let previous = previous?;
+    let previous_tab_index = previous
+        .tabs()
+        .iter()
+        .position(|tab| tab.session_name() == active)?;
+    let previous_project_id = previous.project_id_for_session(active)?;
+    let select_project = |project_id: &ProjectId| {
+        selections
+            .get(&(tabs.profile_id(), project_id.clone()))
+            .filter(|selected| {
+                tabs.tabs_for_project(project_id)
+                    .any(|tab| tab.session_name() == *selected)
+            })
+            .cloned()
+            .or_else(|| {
+                tabs.tabs_for_project(project_id)
+                    .next()
+                    .map(|tab| tab.session_name().clone())
+            })
+    };
+    select_project(previous_project_id).or_else(|| {
+        tabs.tabs()
+            .get(previous_tab_index)
+            .or_else(|| tabs.tabs().last())
+            .and_then(|tab| select_project(tab.project_id()))
+    })
+}
+
+pub(crate) async fn persist_open_terminal(
+    grpc_client: &MimuxClient,
+    context: ProfileTerminalTabsContext,
+    session_name: &SessionName,
+) -> Result<Option<ProfileId>, RequestError> {
+    let Some(profile_id) = context.active_profile_id_untracked() else {
+        return Ok(None);
+    };
+    let result = grpc_client
+        .profile_terminal_tabs()
+        .open_profile_terminal_tab(request(OpenProfileTerminalTabRequest {
+            profile_id: *profile_id.as_ref(),
+            session_name: session_name.to_string(),
+        }))
+        .await;
+    match result {
+        Ok(_) => Ok(Some(profile_id)),
+        Err(error) => {
+            let error = RequestError::from(error);
+            if error.has_api_reason(ErrorReason::ProfileTerminalSessionNotManaged) {
+                Ok(None)
+            } else {
+                Err(error)
+            }
+        }
+    }
+}
+
+pub(crate) async fn persist_closed_terminals(
+    grpc_client: &MimuxClient,
+    profile_id: Option<ProfileId>,
+    session_names: &[SessionName],
+) -> Result<(), RequestError> {
+    let Some(profile_id) = profile_id else {
+        return Ok(());
+    };
+    grpc_client
+        .profile_terminal_tabs()
+        .close_profile_terminal_tabs(request(CloseProfileTerminalTabsRequest {
+            profile_id: *profile_id.as_ref(),
+            session_names: session_names.iter().map(ToString::to_string).collect(),
+        }))
+        .await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use mimux_models::ProfileTerminalTab;
+
+    use super::*;
+
+    fn tab(project_id: &str, session_name: &str) -> ProfileTerminalTab {
+        ProfileTerminalTab::new(
+            ProjectId::try_new(project_id).unwrap(),
+            SessionName::try_new(session_name).unwrap(),
+        )
+    }
+
+    fn tabs(values: &[(&str, &str)]) -> ProfileTerminalTabs {
+        ProfileTerminalTabs::try_new(
+            ProfileId::try_new(1).unwrap(),
+            values
+                .iter()
+                .map(|(project_id, session_name)| tab(project_id, session_name))
+                .collect(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn replacement_prefers_browser_local_selection_then_adjacent_tab() {
+        let previous = tabs(&[("MUX", "mux"), ("MUX", "mux-1"), ("LOM", "loom")]);
+        let remaining = tabs(&[("MUX", "mux"), ("LOM", "loom")]);
+        let selections = HashMap::from([(
+            (
+                ProfileId::try_new(1).unwrap(),
+                ProjectId::try_new("MUX").unwrap(),
+            ),
+            SessionName::try_new("mux").unwrap(),
+        )]);
+
+        assert_eq!(
+            replacement_after_update(
+                Some(&previous),
+                &remaining,
+                &selections,
+                &SessionName::try_new("mux-1").unwrap(),
+            ),
+            Some(SessionName::try_new("mux").unwrap())
+        );
+
+        let without_project = tabs(&[("LOM", "loom")]);
+        assert_eq!(
+            replacement_after_update(
+                Some(&previous),
+                &without_project,
+                &selections,
+                &SessionName::try_new("mux-1").unwrap(),
+            ),
+            Some(SessionName::try_new("loom").unwrap())
+        );
+    }
+
+    #[test]
+    fn closed_tabs_clear_only_their_profiles_browser_local_selection() {
+        let profile_id = ProfileId::try_new(1).unwrap();
+        let project_id = ProjectId::try_new("MUX").unwrap();
+        let other_profile_id = ProfileId::try_new(2).unwrap();
+        let mut selections = HashMap::from([
+            (
+                (profile_id, project_id.clone()),
+                SessionName::try_new("mux-1").unwrap(),
+            ),
+            (
+                (other_profile_id, project_id),
+                SessionName::try_new("mux-1").unwrap(),
+            ),
+        ]);
+
+        prune_closed_selections(&mut selections, &tabs(&[("MUX", "mux")]));
+
+        assert!(!selections.contains_key(&(profile_id, ProjectId::try_new("MUX").unwrap())));
+        assert!(selections.contains_key(&(other_profile_id, ProjectId::try_new("MUX").unwrap())));
+    }
+}

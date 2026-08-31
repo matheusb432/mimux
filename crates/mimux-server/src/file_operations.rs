@@ -74,6 +74,43 @@ mod tests {
 
     use super::*;
 
+    fn wait_for_release(release: &(Mutex<bool>, Condvar), started_sender: &mpsc::Sender<()>) {
+        started_sender.send(()).unwrap();
+        let (lock, condition) = release;
+        let released = lock.lock().unwrap();
+        drop(
+            condition
+                .wait_while(released, |released| !*released)
+                .unwrap(),
+        );
+    }
+
+    struct HeldOperation {
+        release: Arc<(Mutex<bool>, Condvar)>,
+        started_sender: mpsc::Sender<()>,
+    }
+
+    impl HeldOperation {
+        fn wait(self) -> std::future::Ready<()> {
+            wait_for_release(self.release.as_ref(), &self.started_sender);
+            std::future::ready(())
+        }
+    }
+
+    fn spawn_held_operation(
+        admission: FileOperationAdmission,
+        release: Arc<(Mutex<bool>, Condvar)>,
+        started_sender: mpsc::Sender<()>,
+    ) -> tokio::task::JoinHandle<Result<(), FileOperationError>> {
+        let operation = HeldOperation {
+            release,
+            started_sender,
+        };
+        tokio::spawn(async move { admission.run(move || operation.wait()).await })
+    }
+
+    async fn no_operation() {}
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn saturated_admission_rejects_without_queueing_or_waiting() {
         let admission = FileOperationAdmission::new(1);
@@ -81,27 +118,14 @@ mod tests {
         let (started_sender, started_receiver) = mpsc::channel();
         let first_admission = admission.clone();
         let first_release = release.clone();
-        let first = tokio::spawn(async move {
-            first_admission
-                .run(move || async move {
-                    started_sender.send(()).unwrap();
-                    let (lock, condition) = &*first_release;
-                    let released = lock.lock().unwrap();
-                    drop(
-                        condition
-                            .wait_while(released, |released| !*released)
-                            .unwrap(),
-                    );
-                })
-                .await
-        });
+        let first = spawn_held_operation(first_admission, first_release, started_sender);
         started_receiver
             .recv_timeout(Duration::from_secs(1))
-            .expect("first operation acquired the only permit");
+            .unwrap();
 
-        let second = tokio::time::timeout(Duration::from_secs(1), admission.run(|| async {}))
+        let second = tokio::time::timeout(Duration::from_secs(1), admission.run(no_operation))
             .await
-            .expect("saturated admission did not wait for the held permit");
+            .unwrap();
 
         assert!(matches!(second, Err(FileOperationError::Overloaded)));
 

@@ -1,7 +1,8 @@
 //! Terminal picker, session UI, state, and browser runtime.
 
 pub(crate) mod api;
-pub(crate) mod project_mux_sessions;
+pub(crate) mod available_terminal_sessions;
+pub(crate) mod profile_terminal_tabs;
 mod terminal_model;
 pub(crate) mod terminal_picker_view;
 mod terminal_runtime;

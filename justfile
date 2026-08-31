@@ -1,46 +1,51 @@
 set shell := ["bash", "-eu", "-o", "pipefail", "-c"]
 set windows-shell := ["bash", "-eu", "-o", "pipefail", "-c"]
+set positional-arguments
 
-mod backend 'just/backend.justfile'
+mod infra 'just/infra.justfile'
+mod cli 'just/cli.justfile'
 mod frontend 'just/frontend.justfile'
+mod server 'just/server.justfile'
 mod tls 'just/tls.justfile'
 
 _default:
     @just --list --unsorted
 
 # Build the frontend before the backend server that embeds it.
+[group('build')]
 build *args:
     @cargo run --quiet -p xtask -- build {{ args }}
 
 # Build only the Leptos client.
+[group('build')]
 build-client *args: (frontend::build args)
-
-# Build the embedded client and install all Mimux executables into Cargo's binary directory.
-install *args:
-    @just frontend build --release
-    @cargo install --path crates/mimux --locked --force {{ args }}
 
 # Serve the development-only component preview gallery.
 # Holt locates its preview stylesheet output through an OUT_DIR ancestor named `target`.
+[group('build')]
 preview-components *args:
     @CARGO_BUILD_BUILD_DIR='{{ justfile_directory() }}/target/build' NO_COLOR=true trunk --config crates/mimux-browser/dev/Trunk.toml serve {{ args }}
 
 # Apply all repository formatters.
+[group('quality')]
 fmt *args:
     cargo fmt --all
     leptosfmt --quiet crates/mimux-browser/src crates/mimux-browser/dev
 
 # Check formatting without modifying files.
+[group('quality')]
 fmt-check *args:
     cargo fmt --all --check
     leptosfmt --quiet --check crates/mimux-browser/src crates/mimux-browser/dev
 
 # Run Clippy across the workspace with warnings denied.
+[group('quality')]
 lint *args:
     buf lint
     PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD=1 cargo clippy --workspace --all-targets -- -D warnings
 
 # Run the complete read-only static gate.
+[group('quality')]
 check *args: fmt-check lint
     cargo run --quiet -p xtask -- check-structure
     cargo run --quiet -p xtask -- check-shared-libraries
@@ -49,54 +54,120 @@ check *args: fmt-check lint
     ast-grep test --test-dir rule-tests --skip-snapshot-tests
 
 # Apply machine-applicable fixes and reformat.
+[group('quality')]
 fix *args:
     PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD=1 cargo clippy --fix --workspace --all-targets --allow-dirty {{ args }}
     just fmt
 
 # Report missing repository-scoped mise tools without changing the host.
+[group('setup')]
 doctor:
     @mise ls --local --missing --locked --no-header
 
 # Provision system packages and development tools with Mise.
+[group('setup')]
 bootstrap *args:
     mise bootstrap --yes {{ args }}
 
 # Fetch dependencies and initialize the disposable development database.
+[group('setup')]
 setup *args:
     cargo fetch {{ args }}
     cargo run --quiet -p xtask -- database-setup
 
 # Run the release gate, rebuild, and deploy the loopback server.
+[group('release')]
 [unix]
 ship *args:
     @cargo run --quiet -p xtask -- ship {{ args }}
 
 # Run the hot-reloading hermetic development server.
+[group('development')]
 [unix]
 up *args:
     @cargo run --quiet -p xtask -- up {{ args }}
 
 # Stop the detached server.
-down *args: (backend::down args)
+[group('development')]
+down *args: (server::down args)
 
 # Report server and multiplexer status.
-status *args: (backend::status args)
+[group('development')]
+status *args: (server::status args)
 
 # Select a multiplexer session interactively.
-pick *args: (backend::pick args)
+[group('development')]
+pick *args: (server::pick args)
 
-# Run non-E2E workspace tests by default; use --e2e, --all, or `just test coverage` for broader scopes.
+# Run the non-E2E workspace with Nextest. Extra arguments select a focused Cargo scope.
+[group('quality')]
 test *args:
-    @cargo run --quiet -p xtask -- test {{ args }}
+    @if [ "$#" -eq 0 ]; then \
+      cargo nextest run --workspace --exclude mimux-e2e; \
+    else \
+      cargo nextest run "$@"; \
+    fi
 
-# Run named Criterion terminal benchmarks; --fast selects the bounded preset.
-bench *args:
-    @cargo run --quiet -p xtask -- bench {{ args }}
+# Run workspace doctests, which Nextest does not execute.
+[group('quality')]
+test-docs:
+    @cargo test --doc --workspace --exclude mimux-e2e
+
+# Build release artifacts, then run the browser journeys with a ten-minute process bound.
+[group('quality')]
+test-e2e *args:
+    @just build --release
+    @just _test-e2e "$@"
+
+# Run browser journeys and retain screenshots for passing specs.
+[group('quality')]
+test-e2e-evidences *args:
+    @TEST_EVIDENCES_OUTPUT_PATH="{{ justfile_directory() }}/.artifacts/e2e" just test-e2e "$@"
+
+# Run every host test, doctest, and release-built browser journey.
+[group('quality')]
+test-all *args:
+    @just test "$@"
+    @just test-docs
+    @just test-e2e
+
+[private]
+_test-e2e *args:
+    @timeout --signal=TERM --kill-after=30s 10m cargo run --quiet -p xtask -- test-browser "$@"
+
+# Run the full test matrix against release artifacts already built by the caller.
+[private]
+_test-all-prebuilt:
+    @just test
+    @just test-docs
+    @just _test-e2e
+
+# Collect Nextest and doctest coverage, then remove the isolated coverage target.
+[group('quality')]
+coverage *args:
+    @if [ "$#" -eq 0 ]; then \
+      cargo llvm-cov nextest --workspace --exclude mimux-e2e; \
+    else \
+      cargo llvm-cov nextest "$@"; \
+    fi
+    @cargo +nightly llvm-cov --doc --workspace
+    @cargo clean --target-dir target/llvm-cov-target
+
+# Compare Criterion terminal benchmarks against the local baseline. Use --update to replace it.
+[arg("benchmark", help="Benchmark target or all", pattern="all|terminal-bridge|terminal-quick-read|terminal-transport|terminal-wire")]
+[arg("case", help="Exact Criterion benchmark case")]
+[arg("update", long="update", value="--save-baseline local", help="Compare and replace the local baseline")]
+[arg("quick", long="quick", value="--quick", help="Stop once Criterion reaches statistical significance")]
+[group('performance')]
+bench benchmark="all" case="" update="--baseline local" quick="":
+    CRITERION_HOME="{{ justfile_directory() }}/.artifacts/benchmarks/criterion" cargo bench --locked -p mimux-benchmarks {{ if benchmark == "all" { "--bench terminal_bridge --bench terminal_quick_read --bench terminal_transport --bench terminal_wire" } else { "--bench " + replace(benchmark, "-", "_") } }} -- {{ if case == "" { "" } else { quote(case) + " --exact" } }} {{ update }} {{ quick }}
 
 # Compare raw and Protobuf terminal WebSockets with fixed release workloads and reports.
+[group('performance')]
 bench-transport *args:
     @cargo run --quiet --release -p mimux-benchmarks --bin terminal_transport_report -- {{ args }}
 
 # Measure the vendored xterm renderer in a pinned Playwright browser.
+[group('performance')]
 bench-browser *args:
     @cargo run --quiet -p xtask -- bench-browser {{ args }}

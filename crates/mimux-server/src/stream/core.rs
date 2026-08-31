@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 
+use mimux_models::RecentFiles;
 use mimux_wire::terminal::{
     HEARTBEAT_PERIOD_MS, LIVENESS_TIMEOUT_MS, TerminalData, TerminalServerFrame,
 };
@@ -29,6 +30,7 @@ pub enum PeerFrame {
 pub enum BridgeInput {
     FromPeer(Millis, PeerFrame),
     FromPty(Millis, TerminalData),
+    RecentFiles(Millis, RecentFiles),
     PtyEof(Millis),
     Timeout(Millis),
     OutputDepth(Millis, usize),
@@ -53,6 +55,7 @@ pub struct BridgeCore {
 }
 
 impl BridgeCore {
+    #[must_use]
     pub fn new(now: Millis) -> Self {
         Self {
             last_seen: now,
@@ -65,15 +68,16 @@ impl BridgeCore {
 
     pub fn handle_input(&mut self, input: BridgeInput) {
         match input {
-            BridgeInput::FromPeer(now, frame) => {
-                if frame != PeerFrame::ProtocolViolation {
-                    self.last_seen = now;
-                }
-                self.on_peer_frame(frame);
-            }
+            BridgeInput::FromPeer(now, frame) => self.record_peer_frame(now, frame),
             BridgeInput::FromPty(_, bytes) => {
                 self.pending
                     .push_back(BridgeOutput::ToPeer(TerminalServerFrame::Output(bytes)));
+            }
+            BridgeInput::RecentFiles(_, files) => {
+                self.pending
+                    .push_back(BridgeOutput::ToPeer(TerminalServerFrame::RecentFiles(
+                        files,
+                    )));
             }
             BridgeInput::PtyEof(_) => {
                 self.pending
@@ -81,16 +85,11 @@ impl BridgeCore {
                 self.stop(BridgeStopReason::PtyReaderExited);
             }
             BridgeInput::Timeout(now) => self.on_tick(now),
-            BridgeInput::OutputDepth(_, depth) => {
-                if depth >= WATERMARK_HIGH {
-                    self.degraded = true;
-                } else if depth <= WATERMARK_LOW {
-                    self.degraded = false;
-                }
-            }
+            BridgeInput::OutputDepth(_, depth) => self.update_output_depth(depth),
         }
     }
 
+    #[must_use]
     pub fn is_degraded(&self) -> bool {
         self.degraded
     }
@@ -99,6 +98,21 @@ impl BridgeCore {
         self.pending
             .pop_front()
             .unwrap_or_else(|| BridgeOutput::Timeout(self.next_deadline()))
+    }
+
+    fn record_peer_frame(&mut self, now: Millis, frame: PeerFrame) {
+        if frame != PeerFrame::ProtocolViolation {
+            self.last_seen = now;
+        }
+        self.on_peer_frame(frame);
+    }
+
+    fn update_output_depth(&mut self, depth: usize) {
+        if depth >= WATERMARK_HIGH {
+            self.degraded = true;
+        } else if depth <= WATERMARK_LOW {
+            self.degraded = false;
+        }
     }
 
     fn on_tick(&mut self, now: Millis) {
