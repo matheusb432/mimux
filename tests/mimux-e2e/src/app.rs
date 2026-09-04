@@ -127,6 +127,7 @@ impl TrackedProjectSeed {
             mux_session_name: self.mux_session_name.clone(),
             color: None,
             viewable_extensions: vec!["md".to_owned()],
+            file_ignore_mode: mimux_wire::v1::ProjectFileIgnoreMode::GitIgnore.into(),
         })
     }
 
@@ -206,6 +207,8 @@ pub struct ServerProcess {
     port: u16,
     /// Held so the temporary data home outlives the server.
     _data_home: tempfile::TempDir,
+    /// Held so the native autostart boundary stays isolated and executable.
+    _autostart: fixtures::AutostartFixture,
     /// Held so the executable fixture outlives the server's lazy operations.
     _multiplexer: Option<MultiplexerFixture>,
 }
@@ -295,6 +298,7 @@ fn free_port() -> Result<u16> {
 pub async fn start(options: ServerOptions) -> Result<ServerProcess> {
     let exe = server_exe().context("mimux-server release exe not built")?;
     let data_home = tempfile::tempdir().context("creating a temporary XDG_DATA_HOME")?;
+    let autostart = fixtures::autostart()?;
     let database_path = mimux_infra::db::database_path_in(data_home.path());
     let migration_pool = mimux_infra::db::build_migration_pool(&database_path).await?;
     mimux_infra::db::migrate_database(&database_path, &migration_pool).await?;
@@ -305,8 +309,11 @@ pub async fn start(options: ServerOptions) -> Result<ServerProcess> {
     command
         .args(["--interface", "127.0.0.1", "--port", &port.to_string()])
         .env("XDG_DATA_HOME", data_home.path())
+        .env("XDG_CONFIG_HOME", autostart.config_home())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+
+    let mut executable_directories = vec![autostart.executable_directory()];
 
     if let Some(cwd) = &options.cwd {
         command.current_dir(cwd);
@@ -316,14 +323,19 @@ pub async fn start(options: ServerOptions) -> Result<ServerProcess> {
     }
     if let Some(multiplexer) = &options.multiplexer {
         command.args(["--mux", multiplexer.kind]);
-        command.env("PATH", multiplexer.path_with_fixture_first()?);
+        executable_directories.insert(0, multiplexer.directory.path());
     }
+    command.env(
+        "PATH",
+        fixtures::path_with_fixtures_first(&executable_directories)?,
+    );
 
     let child = command.spawn().context("spawning mimux-server")?;
     let mut server = ServerProcess {
         child: Some(child),
         port,
         _data_home: data_home,
+        _autostart: autostart,
         _multiplexer: options.multiplexer,
     };
     wait_until_listening(&mut server).await?;

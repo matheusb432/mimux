@@ -7,6 +7,7 @@ import "google/protobuf/field_mask.proto";
 service FileService {
   rpc GetProfileFileScope(GetProfileFileScopeRequest) returns (GetProfileFileScopeResponse);
   rpc ListDirectory(ListDirectoryRequest) returns (ListDirectoryResponse);
+  rpc SearchFiles(SearchFilesRequest) returns (SearchFilesResponse);
   rpc ReadFile(ReadFileRequest) returns (ReadFileResponse);
   rpc GetUploadFileConstraints(GetUploadFileConstraintsRequest) returns (GetUploadFileConstraintsResponse);
   rpc UploadFile(UploadFileRequest) returns (UploadFileResponse);
@@ -17,6 +18,8 @@ service CommandPaletteService {
   rpc CreateCommandPaletteAction(CreateCommandPaletteActionRequest) returns (CreateCommandPaletteActionResponse);
   rpc UpdateCommandPaletteAction(UpdateCommandPaletteActionRequest) returns (UpdateCommandPaletteActionResponse);
   rpc DeleteCommandPaletteAction(DeleteCommandPaletteActionRequest) returns (DeleteCommandPaletteActionResponse);
+  rpc GetCommandPaletteActionPlacements(GetCommandPaletteActionPlacementsRequest) returns (GetCommandPaletteActionPlacementsResponse);
+  rpc ReplaceCommandPaletteActionPlacements(ReplaceCommandPaletteActionPlacementsRequest) returns (ReplaceCommandPaletteActionPlacementsResponse);
   rpc GetProfileCommandPalette(GetProfileCommandPaletteRequest) returns (GetProfileCommandPaletteResponse);
   rpc ReplaceProfileCommandPalette(ReplaceProfileCommandPaletteRequest) returns (ReplaceProfileCommandPaletteResponse);
   rpc GetProfileKeybar(GetProfileKeybarRequest) returns (GetProfileKeybarResponse);
@@ -63,6 +66,7 @@ service TerminalSessionService {
 service SystemSettingsService {
   rpc GetSystemSettings(GetSystemSettingsRequest) returns (GetSystemSettingsResponse);
   rpc SetTerminalShellLifecycle(SetTerminalShellLifecycleRequest) returns (SetTerminalShellLifecycleResponse);
+  rpc SetFileIconTheme(SetFileIconThemeRequest) returns (SetFileIconThemeResponse);
   rpc EnableAutostart(EnableAutostartRequest) returns (EnableAutostartResponse);
   rpc DisableAutostart(DisableAutostartRequest) returns (DisableAutostartResponse);
 }
@@ -97,10 +101,16 @@ message ListDirectoryRequest {
   oneof target {
     HomeDirectory home = 1;
     string absolute_path = 2;
+    ProjectDirectory project = 3;
   }
 }
 
 message HomeDirectory {}
+
+message ProjectDirectory {
+  string project_id = 1;
+  string path = 2;
+}
 
 message ListDirectoryResponse {
   DirectoryListing directory = 1;
@@ -128,6 +138,39 @@ enum FileEntryKind {
   FILE_ENTRY_KIND_SYMLINK_DIRECTORY = 3;
   FILE_ENTRY_KIND_SYMLINK_FILE = 4;
   FILE_ENTRY_KIND_OTHER = 5;
+}
+
+message SearchFilesRequest {
+  string query = 1;
+  oneof target {
+    HomeDirectory home = 2;
+    string absolute_path = 3;
+    ProjectDirectory project = 4;
+    int64 profile_id = 5;
+  }
+}
+
+message SearchFilesResponse {
+  repeated SearchFileEntry entries = 1;
+  repeated SearchFilesIncompleteReason incomplete_reasons = 2;
+}
+
+message SearchFileEntry {
+  string path = 1;
+  string root_path = 2;
+  string relative_path = 3;
+  optional string project_id = 4;
+  string name = 5;
+  FileEntryKind kind = 6;
+}
+
+enum SearchFilesIncompleteReason {
+  SEARCH_FILES_INCOMPLETE_REASON_UNSPECIFIED = 0;
+  SEARCH_FILES_INCOMPLETE_REASON_DEPTH_LIMIT = 1;
+  SEARCH_FILES_INCOMPLETE_REASON_ENTRY_LIMIT = 2;
+  SEARCH_FILES_INCOMPLETE_REASON_RESULT_LIMIT = 3;
+  SEARCH_FILES_INCOMPLETE_REASON_TIME_LIMIT = 4;
+  SEARCH_FILES_INCOMPLETE_REASON_LOCATION_UNAVAILABLE = 5;
 }
 
 message ReadFileRequest {
@@ -187,6 +230,21 @@ message DeleteCommandPaletteActionRequest {
 
 message DeleteCommandPaletteActionResponse {}
 
+message GetCommandPaletteActionPlacementsRequest {
+  int64 command_palette_action_id = 1;
+}
+
+message GetCommandPaletteActionPlacementsResponse {
+  repeated CommandPaletteActionProfilePlacement profiles = 1;
+}
+
+message ReplaceCommandPaletteActionPlacementsRequest {
+  int64 command_palette_action_id = 1;
+  repeated CommandPaletteActionPlacement placements = 2;
+}
+
+message ReplaceCommandPaletteActionPlacementsResponse {}
+
 message GetProfileCommandPaletteRequest {
   reserved 1;
   reserved "profile_name";
@@ -236,11 +294,30 @@ message CommandPaletteActionConfiguration {
   optional string label = 1;
   string icon = 2;
   CommandPaletteActionDefinition definition = 3;
+  optional string color_override = 4;
 }
 
 message CommandPaletteAction {
   int64 command_palette_action_id = 1;
   CommandPaletteActionConfiguration configuration = 2;
+}
+
+message CommandPaletteMenuPlacementOption {
+  int64 command_palette_menu_id = 1;
+  string label = 2;
+  bool root = 3;
+}
+
+message CommandPaletteActionPlacement {
+  int64 profile_id = 1;
+  repeated int64 command_palette_menu_ids = 2;
+  bool keybar = 3;
+}
+
+message CommandPaletteActionProfilePlacement {
+  string profile_name = 1;
+  repeated CommandPaletteMenuPlacementOption command_palette_menus = 2;
+  CommandPaletteActionPlacement placement = 3;
 }
 
 message CommandPaletteActionDefinition {
@@ -506,6 +583,7 @@ message CreateProjectRequest {
   string mux_session_name = 4;
   optional string color = 5;
   repeated string viewable_extensions = 6;
+  ProjectFileIgnoreMode file_ignore_mode = 7;
 }
 
 message CreateProjectResponse {}
@@ -522,6 +600,7 @@ message ProjectChanges {
   string mux_session_name = 3;
   optional string color = 4;
   repeated string viewable_extensions = 5;
+  ProjectFileIgnoreMode file_ignore_mode = 6;
 }
 
 message UpdateProjectResponse {}
@@ -561,12 +640,19 @@ message Project {
   ProjectStatus status = 6;
   ProjectAppearance appearance = 7;
   repeated string viewable_extensions = 8;
+  ProjectFileIgnoreMode file_ignore_mode = 9;
 }
 
 enum ProjectStatus {
   PROJECT_STATUS_UNSPECIFIED = 0;
   PROJECT_STATUS_ENABLED = 1;
   PROJECT_STATUS_DISABLED = 2;
+}
+
+enum ProjectFileIgnoreMode {
+  PROJECT_FILE_IGNORE_MODE_UNSPECIFIED = 0;
+  PROJECT_FILE_IGNORE_MODE_SHOW_ALL = 1;
+  PROJECT_FILE_IGNORE_MODE_GIT_IGNORE = 2;
 }
 
 message CreateProjectTerminalSessionsRequest {
@@ -604,6 +690,14 @@ message SetTerminalShellLifecycleResponse {
   SystemSettings settings = 1;
 }
 
+message SetFileIconThemeRequest {
+  FileIconTheme file_icon_theme = 1;
+}
+
+message SetFileIconThemeResponse {
+  SystemSettings settings = 1;
+}
+
 message EnableAutostartRequest {}
 
 message EnableAutostartResponse {}
@@ -616,12 +710,20 @@ message SystemSettings {
   TerminalShellLifecycle configured_terminal_shell_lifecycle = 1;
   TerminalShellLifecycle active_terminal_shell_lifecycle = 2;
   bool autostart_enabled = 3;
+  FileIconTheme file_icon_theme = 4;
 }
 
 enum TerminalShellLifecycle {
   TERMINAL_SHELL_LIFECYCLE_UNSPECIFIED = 0;
   TERMINAL_SHELL_LIFECYCLE_TMUX = 1;
   TERMINAL_SHELL_LIFECYCLE_SHELL = 2;
+}
+
+enum FileIconTheme {
+  FILE_ICON_THEME_UNSPECIFIED = 0;
+  FILE_ICON_THEME_CATPPUCCIN_LATTE = 1;
+  FILE_ICON_THEME_CATPPUCCIN_MACCHIATO = 2;
+  FILE_ICON_THEME_MATERIAL = 3;
 }
 
 message ErrorDetail {

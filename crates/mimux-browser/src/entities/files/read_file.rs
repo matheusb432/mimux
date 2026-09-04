@@ -7,29 +7,29 @@ use mimux_wire::v1::ReadFileRequest;
 use crate::shared::grpc::RequestError;
 
 #[derive(Clone, Debug)]
-pub(super) struct FileContent {
+pub(crate) struct FileContent {
     content_type: String,
     bytes: Vec<u8>,
 }
 
 impl FileContent {
-    pub(super) fn content_type(&self) -> &str {
+    pub(crate) fn content_type(&self) -> &str {
         &self.content_type
     }
 
-    pub(super) fn bytes(&self) -> &[u8] {
+    pub(crate) fn bytes(&self) -> &[u8] {
         &self.bytes
     }
 
-    pub(super) fn text_lossy(&self) -> Option<String> {
+    pub(crate) fn text_lossy(&self) -> Option<String> {
         is_text_content(&self.content_type)
             .then(|| String::from_utf8_lossy(&self.bytes).into_owned())
     }
 }
 
-pub(super) type ReadFileResource = LocalResource<Result<Rc<FileContent>, RequestError>>;
+pub(crate) type ReadFileResource = LocalResource<Result<Rc<FileContent>, RequestError>>;
 
-pub(super) fn use_read_file(path: String) -> ReadFileResource {
+pub(crate) fn use_read_file(path: String) -> ReadFileResource {
     let grpc_client = expect_context::<MimuxClient>();
     LocalResource::new(move || {
         let grpc_client = grpc_client.clone();

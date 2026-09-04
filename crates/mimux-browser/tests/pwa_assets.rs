@@ -6,7 +6,7 @@
 //! crate that owns the assets and run on every `just test` instead of behind
 //! the browser gate.
 
-use std::path::PathBuf;
+use std::{collections::BTreeSet, path::PathBuf};
 
 /// Smallest believable size for a real icon, in bytes. Anything under this is a
 /// leftover stub rather than artwork.
@@ -29,6 +29,35 @@ fn read(relative: &str) -> String {
 fn read_bytes(relative: &str) -> Vec<u8> {
     let path = client_dir().join(relative);
     std::fs::read(&path).unwrap()
+}
+
+fn catalog_asset_names(relative: &str) -> BTreeSet<String> {
+    let catalog = read(relative);
+    let mut lines = catalog.lines();
+    assert!(
+        lines
+            .next()
+            .is_some_and(|header| header.starts_with("mimux-file-icon-catalog-v1\t"))
+    );
+    let mut assets = BTreeSet::new();
+    for line in lines {
+        let fields = line.split('\t').collect::<Vec<_>>();
+        assert!(
+            matches!(fields.as_slice(), ["F" | "D", _] | ["e" | "f" | "d", _, _]),
+            "malformed file icon catalog line: {line}"
+        );
+        assets.insert(fields.last().unwrap().to_string());
+    }
+    assets
+}
+
+fn svg_asset_names(relative: &str) -> BTreeSet<String> {
+    std::fs::read_dir(client_dir().join(relative))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "svg"))
+        .map(|path| path.file_stem().unwrap().to_string_lossy().into_owned())
+        .collect()
 }
 
 #[test]
@@ -165,6 +194,81 @@ fn maple_mono_assets_are_source_owned_and_available_offline() {
         tailwind.contains("--font-mono: 'Maple Mono', ui-monospace, monospace;"),
         "font-mono utilities must prefer the embedded Maple Mono family"
     );
+}
+
+#[test]
+fn file_icons_are_source_owned_and_loaded_on_demand() {
+    let index = read("index.html");
+    assert!(
+        index.contains("src/shared/ui/file_icon/assets")
+            && index.contains("data-target-path=\"file-icons\""),
+        "index.html must copy the source-owned file icon packs"
+    );
+
+    let worker = read("pwa/sw.js");
+    let static_shell = worker
+        .split_once("const STATIC_SHELL = [")
+        .unwrap()
+        .1
+        .split_once("];\n")
+        .unwrap()
+        .0;
+    assert!(
+        !static_shell.contains("/file-icons/"),
+        "the application shell must not eagerly cache file icons"
+    );
+    for cache_contract in [
+        "FILE_ICON_CACHE",
+        "FILE_ICON_PATH_PREFIX",
+        "respondWithCachedAsset(event, FILE_ICON_CACHE)",
+        "event.waitUntil(response.then",
+    ] {
+        assert!(
+            worker.contains(cache_contract),
+            "the service worker must implement {cache_contract}"
+        );
+    }
+    let component = read("src/shared/ui/file_icon.rs");
+    assert!(component.contains("loading=\"lazy\""));
+    assert!(component.contains("LocalResource::new"));
+
+    for (asset_pack, release, commit, expected_asset_count, asset_directories) in [
+        (
+            "catppuccin-v1.26.0",
+            "v1.26.0",
+            "b6915da9f6889b683a110aa747de96c2820a537d",
+            442,
+            &["latte", "macchiato"][..],
+        ),
+        (
+            "material-icon-theme-v5.38.1",
+            "v5.38.1",
+            "448ab3977ef83b817c2c722ce7cd5034d195b39f",
+            629,
+            &["icons"][..],
+        ),
+    ] {
+        let asset_pack_path = format!("src/shared/ui/file_icon/assets/{asset_pack}");
+        let provenance = read(&format!("{asset_pack_path}/PROVENANCE.txt"));
+        assert!(provenance.contains(&format!("Release: {release}")));
+        assert!(provenance.contains(commit));
+        assert!(
+            client_dir()
+                .join(&asset_pack_path)
+                .join("LICENSE")
+                .is_file()
+        );
+
+        let catalog_assets = catalog_asset_names(&format!("{asset_pack_path}/catalog.tsv"));
+        assert_eq!(catalog_assets.len(), expected_asset_count);
+        for asset_directory in asset_directories {
+            assert_eq!(
+                svg_asset_names(&format!("{asset_pack_path}/{asset_directory}")),
+                catalog_assets,
+                "{asset_pack}/{asset_directory} must contain exactly the reachable SVGs"
+            );
+        }
+    }
 }
 
 #[test]

@@ -37,7 +37,7 @@ pub async fn execute(
     Ok(keybar)
 }
 
-async fn load_profile_keybar(
+pub(super) async fn load_profile_keybar(
     transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     profile_id: ProfileId,
 ) -> anyhow::Result<Option<ProfileKeybarConfiguration>> {

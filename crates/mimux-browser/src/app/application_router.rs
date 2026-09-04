@@ -5,9 +5,9 @@ use leptos_router::{
     components::{Outlet, ParentRoute, Route, Routes},
 };
 use mimux_i18n::use_i18n;
-use mimux_models::{ProfileId, ProjectId, SessionName};
+use mimux_models::{CmdPaletteActionId, ProfileId, ProjectId, SessionName};
 
-use super::application_layout::AppLayout;
+use super::{application_layout::AppLayout, settings_detail_layout::SettingsDetailLayout};
 use crate::{
     shared::ui::{screen::Screen, status_state::StatusState},
     views::{
@@ -24,6 +24,10 @@ use crate::{
                 project_detail_view::ProjectDetailView, project_overview::ProjectOverview,
             },
             system_settings_view::SystemSettingsView,
+            terminal_actions_view::{
+                TerminalActionCatalogView, TerminalActionCreateView, TerminalActionEditorView,
+                TerminalActionPlacementsView,
+            },
             terminal_settings_view::TerminalSettingsView,
         },
         terminal::terminal_picker_view::TerminalPickerView,
@@ -38,6 +42,8 @@ pub(super) enum AppRoute {
     ApplicationSettings,
     SystemSettings,
     TerminalSettings,
+    TerminalActions,
+    TerminalActionCreate,
     ProfileSettings,
     ProjectSettings,
     ProjectCreate,
@@ -46,6 +52,7 @@ pub(super) enum AppRoute {
 impl AppRoute {
     const PROFILE_COMMAND_PALETTE_SEGMENT: &'static str = "command-palette";
     const PROFILE_KEYBAR_SEGMENT: &'static str = "keybar";
+    const TERMINAL_ACTION_PLACEMENTS_SEGMENT: &'static str = "placements";
 
     pub(super) const fn path(self) -> &'static str {
         match self {
@@ -55,6 +62,8 @@ impl AppRoute {
             Self::ApplicationSettings => "/settings",
             Self::SystemSettings => "/settings/system",
             Self::TerminalSettings => "/settings/terminal",
+            Self::TerminalActions => "/settings/terminal/actions",
+            Self::TerminalActionCreate => "/settings/terminal/actions/new",
             Self::ProfileSettings => "/settings/profiles",
             Self::ProjectSettings => "/settings/projects",
             Self::ProjectCreate => "/settings/projects/new",
@@ -63,6 +72,19 @@ impl AppRoute {
 
     pub(super) fn terminal_url(name: &SessionName) -> String {
         format!("{}?term={name}", Self::TerminalSession.path())
+    }
+
+    pub(super) fn terminal_action_url(action_id: CmdPaletteActionId) -> String {
+        format!("{}/{action_id}", Self::TerminalActions.path())
+    }
+
+    pub(super) fn terminal_action_placements_url(action_id: CmdPaletteActionId) -> String {
+        format!(
+            "{}/{}/{}",
+            Self::TerminalActions.path(),
+            action_id,
+            Self::TERMINAL_ACTION_PLACEMENTS_SEGMENT
+        )
     }
 
     pub(super) fn profile_url(profile_id: ProfileId) -> String {
@@ -110,16 +132,29 @@ pub(super) fn AppRoutes() -> impl IntoView {
                 <ParentRoute path=StaticSegment(AppRoute::ApplicationSettings) view=Outlet>
                     <Route path=() view=ApplicationSettingsView />
                     <Route path=StaticSegment(AppRoute::SystemSettings) view=SystemSettingsView />
-                    <Route
-                        path=StaticSegment(AppRoute::TerminalSettings)
-                        view=TerminalSettingsView
-                    />
+                    <ParentRoute path=StaticSegment(AppRoute::TerminalSettings) view=Outlet>
+                        <Route path=() view=TerminalSettingsView />
+                        <ParentRoute path=StaticSegment(AppRoute::TerminalActions) view=Outlet>
+                            <Route path=() view=TerminalActionCatalogView />
+                            <Route
+                                path=StaticSegment(AppRoute::TerminalActionCreate)
+                                view=TerminalActionCreateView
+                            />
+                            <ParentRoute path=ParamSegment("action_id") view=SettingsDetailLayout>
+                                <Route path=() view=TerminalActionEditorView />
+                                <Route
+                                    path=StaticSegment(AppRoute::TERMINAL_ACTION_PLACEMENTS_SEGMENT)
+                                    view=TerminalActionPlacementsView
+                                />
+                            </ParentRoute>
+                        </ParentRoute>
+                    </ParentRoute>
                     <ParentRoute
                         path=StaticSegment(AppRoute::ProfileSettings)
                         view=ProfileSettingsView
                     >
                         <Route path=() view=ProfileOverview />
-                        <ParentRoute path=ParamSegment("profile_id") view=Outlet>
+                        <ParentRoute path=ParamSegment("profile_id") view=SettingsDetailLayout>
                             <Route path=() view=ProfileDetailView />
                             <Route
                                 path=StaticSegment(AppRoute::PROFILE_COMMAND_PALETTE_SEGMENT)
@@ -137,7 +172,9 @@ pub(super) fn AppRoutes() -> impl IntoView {
                     >
                         <Route path=() view=ProjectOverview />
                         <Route path=StaticSegment(AppRoute::ProjectCreate) view=ProjectCreateView />
-                        <Route path=ParamSegment("project_id") view=ProjectDetailView />
+                        <ParentRoute path=ParamSegment("project_id") view=SettingsDetailLayout>
+                            <Route path=() view=ProjectDetailView />
+                        </ParentRoute>
                     </ParentRoute>
                 </ParentRoute>
             </ParentRoute>

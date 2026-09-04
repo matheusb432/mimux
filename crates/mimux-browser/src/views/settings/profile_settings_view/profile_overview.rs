@@ -271,6 +271,7 @@ fn AddProfileForm() -> impl IntoView {
             </span>
             <TextInput
                 value=profile_name_input
+                on_input=Callback::new(move |value| profile_name_input.set(value))
                 test_id=test_ids::PROFILE_NAME_INPUT.value()
                 placeholder=t_string!(i18n, profile_overview.name_placeholder)
                 aria_label=t_string!(i18n, profile_overview.name_aria_label)

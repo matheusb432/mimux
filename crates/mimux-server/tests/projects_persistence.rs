@@ -8,8 +8,8 @@ use mimux_application::{
     },
 };
 use mimux_models::{
-    ProfileName, ProjectColor, ProjectIcon, ProjectId, ProjectMuxSessionName, ProjectName,
-    ProjectPath, ProjectStatus, ViewableFileExtensions,
+    ProfileName, ProjectColor, ProjectFileIgnoreMode, ProjectIcon, ProjectId,
+    ProjectMuxSessionName, ProjectName, ProjectPath, ProjectStatus, ViewableFileExtensions,
 };
 
 struct TestDatabase {
@@ -51,11 +51,22 @@ async fn create_project(connection: &mut sqlx::SqliteConnection, id: &str, color
             mux_session_name: ProjectMuxSessionName::try_new(normalized).unwrap(),
             color: color.map(|color| ProjectColor::try_new(color).unwrap()),
             viewable_extensions: mimux_models::ViewableFileExtensions::default(),
+            file_ignore_mode: ProjectFileIgnoreMode::GitIgnore,
         },
         connection,
     )
     .await
     .unwrap();
+}
+
+fn assert_default_project_settings(project: &mimux_models::Project) {
+    assert_eq!(project.configured_color(), None);
+    assert_eq!(project.color(), ProjectColor::default());
+    assert_eq!(
+        project.viewable_extensions(),
+        &ViewableFileExtensions::default()
+    );
+    assert_eq!(project.file_ignore_mode(), ProjectFileIgnoreMode::GitIgnore);
 }
 
 #[tokio::test]
@@ -85,12 +96,7 @@ async fn crud_preserves_optional_color_status_and_sorted_identity() {
             .collect::<Vec<_>>(),
         ["LOM", "ZED"]
     );
-    assert_eq!(listed[0].configured_color(), None);
-    assert_eq!(listed[0].color(), ProjectColor::default());
-    assert_eq!(
-        listed[0].viewable_extensions(),
-        &ViewableFileExtensions::default()
-    );
+    assert_default_project_settings(&listed[0]);
     assert_eq!(listed[1].appearance().icon().as_str(), "gamepad-2");
     assert_eq!(
         listed[1].appearance().color_override(),
@@ -107,6 +113,7 @@ async fn crud_preserves_optional_color_status_and_sorted_identity() {
                 ProjectColor::try_new("#abcdef").unwrap(),
             ),
             viewable_extensions: Some(ViewableFileExtensions::try_new(["md", "rs"]).unwrap()),
+            file_ignore_mode: Some(ProjectFileIgnoreMode::ShowAll),
         },
         &mut connection,
     )
@@ -120,6 +127,7 @@ async fn crud_preserves_optional_color_status_and_sorted_identity() {
             mux_session_name: None,
             color: update_project::ProjectColorChange::Clear,
             viewable_extensions: None,
+            file_ignore_mode: None,
         },
         &mut connection,
     )
@@ -145,6 +153,7 @@ async fn crud_preserves_optional_color_status_and_sorted_identity() {
             .collect::<Vec<_>>(),
         ["md", "rs"]
     );
+    assert_eq!(project.file_ignore_mode(), ProjectFileIgnoreMode::ShowAll);
 
     let conflict = update_project::execute(
         update_project::UpdateProject {
@@ -154,6 +163,7 @@ async fn crud_preserves_optional_color_status_and_sorted_identity() {
             mux_session_name: None,
             color: update_project::ProjectColorChange::Unchanged,
             viewable_extensions: None,
+            file_ignore_mode: None,
         },
         &mut connection,
     )

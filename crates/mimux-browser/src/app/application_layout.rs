@@ -31,7 +31,7 @@ fn TabBar() -> impl IntoView {
             class="fixed bottom-0 left-0 right-0 z-(--z-navigation) flex border-t border-line bg-surface pb-safe-area-bottom"
         >
             <TabBarButton
-                label=t_string!(i18n, navigation.terminal)
+                label=Signal::derive(move || t_string!(i18n, navigation.terminal).to_owned())
                 icon=icondata::LuSquareTerminal
                 active=terminal_active
                 test_id=test_ids::TERMINAL_TAB_BUTTON.value()
@@ -43,7 +43,7 @@ fn TabBar() -> impl IntoView {
                 })
             />
             <TabBarButton
-                label=t_string!(i18n, navigation.files)
+                label=Signal::derive(move || t_string!(i18n, navigation.files).to_owned())
                 icon=icondata::LuFolder
                 active=files_active
                 test_id=test_ids::FILES_TAB_BUTTON.value()

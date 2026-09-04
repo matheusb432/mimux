@@ -1,0 +1,22 @@
+use leptos::prelude::*;
+use leptos_router::components::Outlet;
+
+use crate::shared::ui::{
+    app_bar::{AppBar, RoutedAppBarController},
+    screen::Screen,
+};
+
+/// Keeps settings-detail navigation chrome mounted while nested route content changes.
+#[component]
+pub(super) fn SettingsDetailLayout() -> impl IntoView {
+    let app_bar = RoutedAppBarController::provide();
+
+    view! {
+        <Screen>
+            <AppBar title=app_bar.title() on_back=app_bar.on_back() back_label=app_bar.back_label()>
+                {move || app_bar.action()}
+            </AppBar>
+            <Outlet />
+        </Screen>
+    }
+}

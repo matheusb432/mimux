@@ -125,6 +125,9 @@ async fn project_catalog_management_reconciles_profile_views() -> Result<()> {
         open_projects_from_settings(page).await?;
         get_button(page, "New project").click(None).await?;
 
+        let gitignore_setting = page.get_by_label("Hide files ignored by Git", true);
+        expect(gitignore_setting.clone()).to_be_checked().await?;
+
         let create = get_button(page, "Create project");
         expect(create.clone()).to_be_enabled().await?;
         create.click(None).await?;
@@ -169,6 +172,40 @@ async fn project_catalog_management_reconciles_profile_views() -> Result<()> {
             .to_be_visible()
             .await?;
         expect(page.locator(handles::APP_BAR_TITLE))
+            .to_have_text("Projects")
+            .await?;
+        expect(page.get_by_test_id(&handles::project_row("MX")))
+            .to_be_visible()
+            .await?;
+        expect(
+            page.get_by_test_id(&handles::project_row("MX"))
+                .get_by_text(&project_directory.to_string_lossy(), true),
+        )
+        .not()
+        .to_be_visible()
+        .await?;
+
+        get_button(page, "Search projects").click(None).await?;
+        let project_search = page.get_by_label("Filter projects", true);
+        project_search.fill("missing", None).await?;
+        expect(page.get_by_text("No projects match your search.", true))
+            .to_be_visible()
+            .await?;
+        project_search.fill("browser", None).await?;
+        expect(page.get_by_test_id(&handles::project_row("MX")))
+            .to_be_visible()
+            .await?;
+        get_button(page, "Close project search").click(None).await?;
+
+        let project_row = page.get_by_test_id(&handles::project_row("MX"));
+        expect(project_row.clone())
+            .to_have_attribute("type", "button")
+            .await?;
+        expect(project_row.locator("button"))
+            .to_have_count(0)
+            .await?;
+        project_row.click(None).await?;
+        expect(page.locator(handles::APP_BAR_TITLE))
             .to_have_text("MX")
             .await?;
         expect(page.get_by_label("Project ID", true))
@@ -177,6 +214,11 @@ async fn project_catalog_management_reconciles_profile_views() -> Result<()> {
         expect(page.get_by_text("Existing tmux sessions stay unchanged.", true))
             .to_be_visible()
             .await?;
+        expect(page.get_by_label("Hide files ignored by Git", true))
+            .to_be_checked()
+            .await?;
+        let save_project = get_button(page, "Save changes");
+        expect(save_project.clone()).to_be_disabled().await?;
 
         page.get_by_label("Display name", true)
             .fill("Mimux Phone", None)
@@ -187,13 +229,54 @@ async fn project_catalog_management_reconciles_profile_views() -> Result<()> {
         page.get_by_label("Multiplexer session name", true)
             .fill("mimux-phone", None)
             .await?;
-        get_button(page, "Save changes").click(None).await?;
+        page.get_by_text("Hide files ignored by Git", true)
+            .click(None)
+            .await?;
+        expect(page.get_by_text("Unsaved", true))
+            .to_be_visible()
+            .await?;
+        expect(save_project.clone()).to_be_enabled().await?;
+        save_project.click(None).await?;
         expect(page.get_by_text("Updated project \"MX\"", true))
             .to_be_visible()
             .await?;
+        expect(get_button(page, "Save changes"))
+            .to_be_disabled()
+            .await?;
+        expect(page.get_by_label("Hide files ignored by Git", true))
+            .not()
+            .to_be_checked()
+            .await?;
+
+        get_button(page, "Appearance").click(None).await?;
+        let save_appearance = get_button(page, "Save appearance");
+        expect(save_appearance.clone()).to_be_disabled().await?;
+        page.locator(handles::PROJECT_ICON_SEARCH)
+            .fill("gamepad", None)
+            .await?;
+        page.get_by_test_id(&handles::project_icon_option("gamepad-2"))
+            .click(None)
+            .await?;
+        expect(page.get_by_text("Unsaved", true))
+            .to_be_visible()
+            .await?;
+        expect(save_appearance.clone()).to_be_enabled().await?;
+        save_appearance.click(None).await?;
+        expect(page.get_by_text("Updated appearance for \"MX\"", true))
+            .to_be_visible()
+            .await?;
+        expect(get_button(page, "Save appearance"))
+            .to_be_disabled()
+            .await?;
+        get_button(page, "Details").click(None).await?;
+        expect(page.get_by_label("Display name", true))
+            .to_have_value("Mimux Phone")
+            .await?;
 
         seed_profile_membership(&server).await?;
-        get_button(page, "Disable project").click(None).await?;
+        let active_project = page.get_by_label("Active", true);
+        expect(active_project.clone()).to_be_checked().await?;
+        active_project.click(None).await?;
         let disable_confirmation = dialog(page);
         expect(disable_confirmation.get_by_text("re-enabling appends it to each profile", false))
             .to_be_visible()
@@ -204,8 +287,9 @@ async fn project_catalog_management_reconciles_profile_views() -> Result<()> {
         expect(page.get_by_text("Disabled project \"MX\"", true))
             .to_be_visible()
             .await?;
-        expect(get_button(page, "Enable project"))
-            .to_be_visible()
+        expect(page.get_by_label("Active", true))
+            .not()
+            .to_be_checked()
             .await?;
 
         page.locator(handles::APP_BAR_NAVIGATION)
@@ -219,7 +303,7 @@ async fn project_catalog_management_reconciles_profile_views() -> Result<()> {
         page.get_by_label("Open MX settings", true)
             .click(None)
             .await?;
-        get_button(page, "Enable project").click(None).await?;
+        page.get_by_label("Active", true).click(None).await?;
         expect(page.get_by_text("Enabled project \"MX\"", true))
             .to_be_visible()
             .await?;

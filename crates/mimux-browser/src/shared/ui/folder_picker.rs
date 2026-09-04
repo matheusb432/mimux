@@ -130,7 +130,7 @@ fn FolderPickerDialog(
             description=description.get_value()
             presentation=DialogSheetPresentation::Floating
         >
-            <div class="min-h-0 flex-1 overflow-y-auto px-4">
+            <div class="h-folder-picker-body min-h-0 flex-none overflow-y-auto px-4">
                 {move || match state.get() {
                     FolderPickerState::Loading => {
                         view! {

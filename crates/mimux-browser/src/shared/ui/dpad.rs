@@ -134,7 +134,7 @@ pub fn Dpad(
             class="relative isolate h-24 w-24 touch-none select-none overflow-hidden rounded-full border border-line bg-surface shadow-popover outline-none focus-within:ring-2 focus-within:ring-accent focus-within:ring-offset-2 focus-within:ring-offset-bg"
             class:border-accent=move || interaction.active_direction.get().is_some()
             class:opacity-40=move || disabled.get()
-            class:opacity-50=move || !disabled.get()
+            class:opacity-45=move || !disabled.get()
             on:pointerdown=|event| {
                 event.prevent_default();
                 event.stop_propagation();
@@ -286,13 +286,6 @@ fn DpadButton(
             class=(direction.hitbox_clip_class(), true)
             class:bg-surface2=active
             class:text-accent2=active
-            class:opacity-40=move || {
-                !interaction.disabled.get()
-                    && interaction
-                        .active_direction
-                        .get()
-                        .is_some_and(|active_direction| active_direction != direction)
-            }
             on:pointerdown=press
             on:pointerup=release
             on:pointercancel=release

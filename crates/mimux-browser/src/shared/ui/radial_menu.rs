@@ -8,6 +8,7 @@ use leptos::{
     leptos_dom::helpers::{TimeoutHandle, set_timeout_with_handle},
     prelude::*,
 };
+use mimux_models::rgb_color::RgbColor;
 use thiserror::Error;
 
 use self::use_radial_menu::RadialMenuState;
@@ -79,10 +80,17 @@ pub struct RadialMenuItem {
     key: RadialMenuKey,
     label: String,
     icon: icondata::Icon,
+    color: Option<RgbColor>,
     target: RadialMenuItemTarget,
 }
 
 impl RadialMenuItem {
+    #[must_use]
+    pub const fn with_color(mut self, color: Option<RgbColor>) -> Self {
+        self.color = color;
+        self
+    }
+
     #[must_use]
     pub fn action(
         key: impl Into<String>,
@@ -94,6 +102,7 @@ impl RadialMenuItem {
             key: RadialMenuKey::new(key),
             label: label.into(),
             icon,
+            color: None,
             target: RadialMenuItemTarget::Action(action),
         }
     }
@@ -109,6 +118,7 @@ impl RadialMenuItem {
             key: RadialMenuKey::new(key),
             label: label.into(),
             icon,
+            color: None,
             target: RadialMenuItemTarget::Menu(RadialMenuKey::new(menu_key)),
         }
     }
@@ -574,6 +584,7 @@ fn RadialMenuActions(
                                 <RadialMenuActionButton
                                     label=item.label
                                     icon=item.icon
+                                    color=item.color
                                     available
                                     opens_menu
                                     open
@@ -620,6 +631,7 @@ fn radial_menu_action_items(
 fn RadialMenuActionButton(
     label: String,
     icon: icondata::Icon,
+    color: Option<RgbColor>,
     available: Signal<bool>,
     opens_menu: bool,
     open: RwSignal<bool>,
@@ -634,7 +646,7 @@ fn RadialMenuActionButton(
             on:click=move |_| on_select.run(())
         >
             <span class="relative inline-flex h-full w-full items-center justify-center rounded-[inherit] border border-line bg-surface text-dim shadow-popover backdrop-bl-md group-hover:bg-surface2 group-focus-visible:text-text group-disabled:opacity-50 group-disabled:hover:bg-surface">
-                <LucideIcon icon size=21 />
+                <LucideIcon icon color size=21 />
                 {opens_menu
                     .then(|| {
                         view! {

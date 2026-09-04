@@ -9,20 +9,14 @@ use std::{
 use mimux_models::{RecentFilePath, RecentFiles, SessionName};
 use tokio::sync::watch;
 
-#[cfg(any(test, feature = "benchmark-support"))]
-#[doc(hidden)]
-pub mod benchmark_support;
 mod detector;
 pub mod record_terminal_quick_read;
 
 const TERMINAL_QUICK_READ_SESSION_CAPACITY: usize = 128;
 
-/// One path-shaped terminal observation and its bounded fallback interpretations.
+/// A path-shaped token extracted from terminal output.
 #[derive(Debug)]
-pub struct TerminalQuickReadCandidate {
-    preferred: Option<String>,
-    fallbacks: Vec<String>,
-}
+pub struct TerminalQuickReadCandidate(String);
 
 /// Incrementally extracts quick-read candidates from raw terminal output.
 pub struct TerminalQuickReadIngestor {

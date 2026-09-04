@@ -2,6 +2,7 @@
     dead_code,
     reason = "support is compiled separately for each integration test"
 )]
+#![allow(clippy::unwrap_used, reason = "unwrap can be used in test setup")]
 
 use std::{
     net::{TcpListener, TcpStream},

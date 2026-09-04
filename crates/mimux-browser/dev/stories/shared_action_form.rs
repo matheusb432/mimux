@@ -46,6 +46,7 @@ pub(super) fn PreviewSharedActionForm(
                     <TextInput
                         id=label_id.get_value()
                         value=action_label
+                        on_input=Callback::new(move |value| action_label.set(value))
                         placeholder="Close pane"
                         aria_label="Action label"
                         surface=TextInputSurface::Raised

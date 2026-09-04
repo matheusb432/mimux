@@ -11,6 +11,7 @@ publish = ["crates-io"]
 anyhow = { workspace = true }
 mimux-application = { workspace = true }
 dirs = "6.0.0"
+ignore = { workspace = true }
 mimux-models = { workspace = true }
 mimux-migrator = { workspace = true }
 mimux-native-service = { workspace = true }

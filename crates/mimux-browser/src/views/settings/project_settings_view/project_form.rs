@@ -8,7 +8,8 @@ use leptos_i18n::{t_string, td_string};
 use mimux_client::MimuxClient;
 use mimux_i18n::{Locale, list_files_error_message, use_i18n};
 use mimux_models::{
-    Project, ProjectId, ProjectMuxSessionName, ProjectName, ProjectPath, ViewableFileExtensions,
+    Project, ProjectFileIgnoreMode, ProjectId, ProjectMuxSessionName, ProjectName, ProjectPath,
+    ViewableFileExtensions,
 };
 use mimux_ui_contracts::test_ids;
 use serde::{Deserialize, Serialize};
@@ -22,10 +23,12 @@ use crate::{
         grpc::report_request_error,
         ui::{
             button::{Button, ButtonType},
+            checkbox::Checkbox,
             field_label::FieldLabel,
             folder_picker::{
                 FolderPicker, FolderPickerDirectory, FolderPickerLabels, FolderPickerState,
             },
+            list_item_text::ListItemText,
             text_input::{TextInput, TextInputSurface},
         },
     },
@@ -40,6 +43,7 @@ const PROJECT_ID_INPUT_ID: &str = "project-form-id";
 const DISPLAY_NAME_INPUT_ID: &str = "project-form-display-name";
 const DIRECTORY_INPUT_ID: &str = "project-form-directory";
 const MUX_SESSION_NAME_INPUT_ID: &str = "project-form-mux-session-name";
+pub(super) const PROJECT_METADATA_FORM_ID: &str = "project-metadata-form";
 
 const INVALID_PROJECT_ID: &str = "invalid_project_id";
 const INVALID_DISPLAY_NAME: &str = "invalid_display_name";
@@ -67,6 +71,7 @@ impl ProjectFormValues {
     fn validated(
         &self,
         viewable_extensions: ViewableFileExtensions,
+        file_ignore_mode: ProjectFileIgnoreMode,
     ) -> Result<ValidatedProjectForm, ValidationErrors> {
         let mut errors = ValidationErrors::new();
         let project_id = validate_field(
@@ -102,6 +107,7 @@ impl ProjectFormValues {
                         directory,
                         mux_session_name,
                         viewable_extensions,
+                        file_ignore_mode,
                     },
                 })
             }
@@ -143,8 +149,11 @@ impl Form for ProjectFormValues {
     }
 
     fn validate(&self) -> Result<(), ValidationErrors> {
-        self.validated(ViewableFileExtensions::default())
-            .map(|_| ())
+        self.validated(
+            ViewableFileExtensions::default(),
+            ProjectFileIgnoreMode::default(),
+        )
+        .map(|_| ())
     }
 
     fn default_values() -> Self {
@@ -190,12 +199,13 @@ pub(super) enum ProjectFormMode {
 #[component]
 #[expect(
     clippy::too_many_lines,
-    reason = "the shared form keeps all four field bindings and their submission contract together"
+    reason = "the shared form keeps all project metadata bindings and their submission contract together"
 )]
 pub(super) fn ProjectForm(
     mode: ProjectFormMode,
     project: Option<Project>,
     pending: Signal<bool>,
+    dirty: RwSignal<bool>,
     #[prop(into)] submit_label: String,
     on_submit: Callback<ValidatedProjectForm>,
 ) -> impl IntoView {
@@ -207,9 +217,14 @@ pub(super) fn ProjectForm(
                 project.viewable_extensions().clone()
             }),
     );
+    let initial_file_ignore_mode = project
+        .as_ref()
+        .map_or_else(ProjectFileIgnoreMode::default, Project::file_ignore_mode);
+    let file_ignore_mode = RwSignal::new(initial_file_ignore_mode);
     let initial_values = project.map_or_else(ProjectFormValues::default, |project| {
         ProjectFormValues::from_project(&project)
     });
+    let saved_values = StoredValue::new(initial_values.clone());
     let (form, _, _) = use_form(initial_values.clone());
     let project_id = RwSignal::new(initial_values.project_id);
     let display_name = RwSignal::new(initial_values.display_name);
@@ -248,7 +263,10 @@ pub(super) fn ProjectForm(
         let Ok(values) = submit_form.submit() else {
             return;
         };
-        let Ok(validated) = values.validated(viewable_extensions.get_value()) else {
+        let Ok(validated) = values.validated(
+            viewable_extensions.get_value(),
+            file_ignore_mode.get_untracked(),
+        ) else {
             submit_form.mark_not_submitting();
             return;
         };
@@ -275,8 +293,20 @@ pub(super) fn ProjectForm(
     });
     let directory_form_for_picker = form.clone();
 
+    Effect::new(move |_| {
+        let initial_values = saved_values.get_value();
+        dirty.set(
+            project_id.get() != initial_values.project_id
+                || display_name.get() != initial_values.display_name
+                || directory.get() != initial_values.directory
+                || mux_session_name.get() != initial_values.mux_session_name
+                || file_ignore_mode.get() != initial_file_ignore_mode,
+        );
+    });
+
     view! {
         <form
+            id=PROJECT_METADATA_FORM_ID
             novalidate
             on:submit=move |event| {
                 event.prevent_default();
@@ -328,7 +358,8 @@ pub(super) fn ProjectForm(
                         error=directory_error
                         disabled=pending
                         required=true
-                        on_input=Callback::new(move |value| {
+                        on_input=Callback::new(move |value: String| {
+                            directory.set(value.clone());
                             set_form_field(&directory_form, DIRECTORY_FIELD, value);
                         })
                     />
@@ -357,6 +388,28 @@ pub(super) fn ProjectForm(
                         set_form_field(&mux_session_name_form, MUX_SESSION_NAME_FIELD, value);
                     })
                 />
+                <Checkbox
+                    checked=Signal::derive(move || {
+                        file_ignore_mode.get() == ProjectFileIgnoreMode::GitIgnore
+                    })
+                    disabled=pending
+                    aria_label=t_string!(i18n, project_form.hide_git_ignored_files)
+                    on_change=Callback::new(move |enabled| {
+                        file_ignore_mode
+                            .set(
+                                if enabled {
+                                    ProjectFileIgnoreMode::GitIgnore
+                                } else {
+                                    ProjectFileIgnoreMode::ShowAll
+                                },
+                            );
+                    })
+                >
+                    <ListItemText>
+                        <span>{t_string!(i18n, project_form.hide_git_ignored_files)}</span>
+                        <span>{t_string!(i18n, project_form.hide_git_ignored_files_hint)}</span>
+                    </ListItemText>
+                </Checkbox>
             </div>
 
             {(mode == ProjectFormMode::Update)
@@ -375,11 +428,16 @@ pub(super) fn ProjectForm(
                     }
                 })}
 
-            <div class="mt-4 flex justify-end">
-                <Button button_type=ButtonType::Submit loading=pending>
-                    {submit_label}
-                </Button>
-            </div>
+            {(mode == ProjectFormMode::Create)
+                .then(|| {
+                    view! {
+                        <div class="mt-4 flex justify-end">
+                            <Button button_type=ButtonType::Submit loading=pending>
+                                {submit_label.clone()}
+                            </Button>
+                        </div>
+                    }
+                })}
         </form>
     }
 }
@@ -397,6 +455,11 @@ fn ProjectTextField(
     #[prop(optional)] required: bool,
     on_input: Callback<String>,
 ) -> impl IntoView {
+    let update_value = Callback::new(move |next_value: String| {
+        value.set(next_value.clone());
+        on_input.run(next_value);
+    });
+
     view! {
         <div class="flex flex-col gap-1.5">
             {hint
@@ -417,7 +480,7 @@ fn ProjectTextField(
                 error
                 disabled
                 required
-                on_input
+                on_input=update_value
             />
         </div>
     }
@@ -511,7 +574,9 @@ mod tests {
         };
         let viewable_extensions = ViewableFileExtensions::try_new([".MD", "rs", "md"]).unwrap();
 
-        let validated = form.validated(viewable_extensions).unwrap();
+        let validated = form
+            .validated(viewable_extensions, ProjectFileIgnoreMode::ShowAll)
+            .unwrap();
 
         assert_eq!(validated.project_id.as_ref(), "MUX");
         assert_eq!(validated.metadata.display_name.as_ref(), "Mimux");
@@ -527,12 +592,19 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["md", "rs"]
         );
+        assert_eq!(
+            validated.metadata.file_ignore_mode,
+            ProjectFileIgnoreMode::ShowAll
+        );
     }
 
     #[test]
     fn validation_assigns_each_failure_to_its_field() {
         let errors = ProjectFormValues::default()
-            .validated(ViewableFileExtensions::default())
+            .validated(
+                ViewableFileExtensions::default(),
+                ProjectFileIgnoreMode::default(),
+            )
             .unwrap_err();
 
         for field in [

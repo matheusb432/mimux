@@ -9,7 +9,7 @@ pub mod set_project_appearance;
 pub mod update_project;
 
 use anyhow::Context as _;
-use mimux_models::{ViewableFileExtension, ViewableFileExtensions};
+use mimux_models::{ProjectFileIgnoreMode, ViewableFileExtension, ViewableFileExtensions};
 
 pub(crate) fn encode_viewable_extensions(
     extensions: &ViewableFileExtensions,
@@ -26,4 +26,8 @@ pub(crate) fn decode_viewable_extensions(raw: &str) -> anyhow::Result<ViewableFi
     let values = serde_json::from_str::<Vec<String>>(raw)
         .context("decoding stored viewable file extensions")?;
     ViewableFileExtensions::try_new(values).context("validating stored viewable file extensions")
+}
+
+pub(crate) fn decode_file_ignore_mode(raw: &str) -> anyhow::Result<ProjectFileIgnoreMode> {
+    ProjectFileIgnoreMode::try_from(raw).context("validating stored project file ignore mode")
 }

@@ -1,4 +1,5 @@
 #![cfg(unix)]
+#![allow(clippy::unwrap_used, reason = "unwrap can be used in test setup")]
 
 //! Drives terminal WebSocket behavior through a real server with stubbed external tools.
 
@@ -574,6 +575,7 @@ async fn assert_missing_direct_shell_target_is_not_treated_as_mux_session(
             mux_session_name: "missing".to_owned(),
             color: None,
             viewable_extensions: vec!["md".to_owned()],
+            file_ignore_mode: mimux_wire::v1::ProjectFileIgnoreMode::GitIgnore.into(),
         })
         .await
         .unwrap();
@@ -627,6 +629,7 @@ async fn spawn_direct_shell_server(
             mux_session_name: "work".to_owned(),
             color: None,
             viewable_extensions: vec!["md".to_owned()],
+            file_ignore_mode: mimux_wire::v1::ProjectFileIgnoreMode::GitIgnore.into(),
         })
         .await
         .unwrap();

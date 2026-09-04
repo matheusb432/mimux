@@ -1,4 +1,5 @@
 #![cfg(target_os = "linux")]
+#![allow(clippy::unwrap_used, reason = "unwrap can be used in test setup")]
 
 //! Runs operational CLI behavior tests against the compiled server binary.
 

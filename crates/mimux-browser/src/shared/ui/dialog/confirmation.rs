@@ -24,15 +24,20 @@ pub enum ConfirmationDialogTriggerPresentation {
 }
 
 /// Provides alert-dialog state and focus-return behavior for confirmation content.
+///
+/// Supply `trigger_test_id` when application state opens the dialog from a custom trigger.
 #[component]
 pub fn ConfirmationDialog(
     children: ChildrenFn,
     #[prop(optional)] open: Option<RwSignal<bool>>,
+    #[prop(optional, into)] trigger_test_id: Option<String>,
 ) -> impl IntoView {
     let open = open.unwrap_or_else(|| RwSignal::new(false));
     let boundary = NodeRef::<html::Div>::new();
     let dialog = DialogControl::new(open);
-    dialog.set_trigger_test_id(test_ids::DIALOG_CONFIRMATION_TRIGGER.value().to_owned());
+    dialog.set_trigger_test_id(
+        trigger_test_id.unwrap_or_else(|| test_ids::DIALOG_CONFIRMATION_TRIGGER.value().to_owned()),
+    );
     let trigger_test_id = dialog.trigger_test_id();
 
     view! {

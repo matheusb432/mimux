@@ -20,6 +20,15 @@ pub trait OpenedPath: Send {
     fn path(&self) -> &Path;
     fn metadata(&self) -> &FileMetadata;
     fn read_dir(&self) -> Result<Vec<FileDirectoryEntry>, FileSystemError>;
+    fn read_dir_bounded(
+        &self,
+        entries_max: usize,
+    ) -> Result<BoundedFileDirectoryEntries, FileSystemError> {
+        let mut entries = self.read_dir()?;
+        let has_more = entries.len() > entries_max;
+        entries.truncate(entries_max);
+        Ok(BoundedFileDirectoryEntries { entries, has_more })
+    }
     fn read(&mut self) -> Result<Vec<u8>, FileSystemError>;
     fn read_bounded(&mut self, _bytes_max: u64) -> Result<Vec<u8>, FileSystemError> {
         Err(FileSystemError::new(
@@ -27,6 +36,12 @@ pub trait OpenedPath: Send {
             "bounded reading is not supported",
         ))
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoundedFileDirectoryEntries {
+    pub entries: Vec<FileDirectoryEntry>,
+    pub has_more: bool,
 }
 
 impl<T: FileSystem + ?Sized> FileSystem for std::sync::Arc<T> {

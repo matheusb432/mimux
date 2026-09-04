@@ -130,7 +130,8 @@ fn build_radial_menu_item(
                 presentation.label,
                 presentation.icon,
                 action,
-            ))
+            )
+            .with_color(presentation.color))
         }
         CmdPaletteMenuTarget::Menu(cmd_palette_menu_id) => {
             let menu = graph

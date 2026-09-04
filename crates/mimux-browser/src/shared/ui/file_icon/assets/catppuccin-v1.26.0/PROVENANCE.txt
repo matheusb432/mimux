@@ -1,0 +1,7 @@
+Catppuccin Icons for VSCode
+Release: v1.26.0
+Commit: b6915da9f6889b683a110aa747de96c2820a537d
+VSIX SHA-256: 57566136d0a8ba8d040eb6e5be866c88ccbb04f3d219d3a7e52a19978900ff3d
+Source: https://github.com/catppuccin/vscode-icons
+Vendored content: locally curated filename, extension, and folder-name associations plus reachable Latte and Macchiato SVGs
+License: MIT; see LICENSE in this directory

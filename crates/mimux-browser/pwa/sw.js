@@ -1,5 +1,8 @@
-const CACHE_VERSION = '2026-08-11-dom-renderer';
+const CACHE_VERSION = '2026-09-03-file-icon-themes';
 const SHELL_CACHE = `mimux-shell-${CACHE_VERSION}`;
+const FILE_ICON_CACHE_VERSION = 'catppuccin-1.26.0-material-5.38.1-catalog-1';
+const FILE_ICON_CACHE = `mimux-file-icons-${FILE_ICON_CACHE_VERSION}`;
+const FILE_ICON_PATH_PREFIX = '/file-icons/';
 const STATIC_SHELL = [
   '/',
   '/index.html',
@@ -46,7 +49,12 @@ async function activateShell() {
   const staleShellCaches = keys.filter(
     (key) => key.startsWith('mimux-shell-') && key !== SHELL_CACHE,
   );
-  await Promise.all(keys.filter((key) => key !== SHELL_CACHE).map((key) => caches.delete(key)));
+  const staleFileIconCaches = keys.filter(
+    (key) => key.startsWith('mimux-file-icons-') && key !== FILE_ICON_CACHE,
+  );
+  await Promise.all(
+    [...staleShellCaches, ...staleFileIconCaches].map((key) => caches.delete(key)),
+  );
   await self.clients.claim();
 
   if (staleShellCaches.length === 0) return;
@@ -63,6 +71,24 @@ function isStaticAsset(pathname) {
   return /\.(?:css|js|wasm|png|svg|ico|woff2?|webmanifest)$/.test(pathname);
 }
 
+async function cacheFirst(request, cacheName) {
+  const cache = await caches.open(cacheName);
+  const cached = await cache.match(request);
+  if (cached) return cached;
+
+  const response = await fetch(request);
+  if (response && response.status === 200 && response.type === 'basic') {
+    await cache.put(request, response.clone()).catch(() => undefined);
+  }
+  return response;
+}
+
+function respondWithCachedAsset(event, cacheName) {
+  const response = cacheFirst(event.request, cacheName);
+  event.respondWith(response);
+  event.waitUntil(response.then(() => undefined, () => undefined));
+}
+
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
   if (event.request.url.includes('/ws')) return;
@@ -75,18 +101,13 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  if (url.pathname.startsWith(FILE_ICON_PATH_PREFIX)) {
+    respondWithCachedAsset(event, FILE_ICON_CACHE);
+    return;
+  }
+
   if (isStaticAsset(url.pathname)) {
-    event.respondWith(
-      caches.match(event.request).then((cached) => {
-        if (cached) return cached;
-        return fetch(event.request).then((response) => {
-          if (!response || response.status !== 200 || response.type !== 'basic') return response;
-          const copy = response.clone();
-          caches.open(SHELL_CACHE).then((cache) => cache.put(event.request, copy));
-          return response;
-        });
-      }),
-    );
+    respondWithCachedAsset(event, SHELL_CACHE);
     return;
   }
 

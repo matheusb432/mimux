@@ -4,6 +4,7 @@ mod application_layout;
 pub(crate) mod application_navigation;
 mod application_router;
 mod keyboard_viewport;
+mod settings_detail_layout;
 
 use leptos::prelude::*;
 use leptos_fetch::QueryClient;
@@ -19,12 +20,18 @@ use thiserror::Error;
 
 use crate::{
     app::application_navigation::provide_terminal_navigation,
-    entities::terminal_settings::terminal_settings_storage::provide_terminal_settings,
+    entities::{
+        system_settings::provide_system_settings,
+        terminal_settings::terminal_settings_storage::provide_terminal_settings,
+    },
     shared::{
         error::{log_error, opaque_diagnostic},
         theme::application_theme_context::provide_theme,
         toast::toast_context::{ToastLayer, provide_toasts},
-        ui::status_state::{StatusState, StatusStateVariant},
+        ui::{
+            file_icon::provide_file_icon_assets,
+            status_state::{StatusState, StatusStateVariant},
+        },
     },
     views::{
         files::files_view_state::provide_files_state,
@@ -74,10 +81,13 @@ fn AppShell() -> impl IntoView {
         }
     };
     QueryClient::new().provide();
-    provide_context(grpc_client);
+    provide_context(grpc_client.clone());
+    let system_settings = provide_system_settings(&grpc_client);
+    provide_file_icon_assets(system_settings.file_icon_theme());
     provide_toasts();
     provide_theme();
     provide_terminal_settings();
+    crate::entities::files::sort_order_storage::provide_file_sort_order();
     provide_files_state();
     provide_terminal_state();
     provide_profile_terminal_tabs();

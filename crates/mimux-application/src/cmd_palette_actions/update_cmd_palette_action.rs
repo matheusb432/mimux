@@ -27,6 +27,10 @@ pub async fn execute(
 ) -> Result<(), UpdateCmdPaletteActionError> {
     let storage = action_storage(command.configuration.definition());
     let cmd_palette_action_kind = storage.kind.as_str();
+    let color_override = command
+        .configuration
+        .color_override()
+        .map(|color| color.to_string());
     let display_name = command.configuration.label().map(AsRef::as_ref);
     let update = sqlx::query!(
         r#"
@@ -38,7 +42,8 @@ pub async fn execute(
             keypress_key = ?5,
             keypress_modifier = ?6,
             terminal_text = ?7,
-            terminal_text_submit = ?8
+            terminal_text_submit = ?8,
+            color_override = ?9
         WHERE cmd_palette_action_id = ?1
         "#,
         command.cmd_palette_action_id.as_ref(),
@@ -49,6 +54,7 @@ pub async fn execute(
         storage.keypress_modifier,
         storage.terminal_text,
         storage.terminal_text_submit,
+        color_override,
     )
     .execute(connection)
     .await;

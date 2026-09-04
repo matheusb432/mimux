@@ -23,44 +23,15 @@ pub fn execute(
     working_directory: &dyn TerminalWorkingDirectory,
     file_system: &impl FileSystem,
 ) -> RecordTerminalQuickReadOk {
-    let TerminalQuickReadCandidate {
-        preferred,
-        fallbacks,
-    } = command.candidate;
-    if let Some(preferred) = preferred
-        && let Some(path) = resolve_recent_file(
-            &preferred,
-            working_directory,
-            file_system,
-            &mut session.home_directory,
-        )
-    {
-        return record_path(session, path);
-    }
-
-    let mut recorded = false;
-    for fallback in fallbacks {
-        let Some(path) = resolve_recent_file(
-            &fallback,
-            working_directory,
-            file_system,
-            &mut session.home_directory,
-        ) else {
-            continue;
-        };
-        recorded |= session.sessions.record(&session.session_name, path);
-    }
-    if recorded {
-        RecordTerminalQuickReadOk::Recorded
-    } else {
-        RecordTerminalQuickReadOk::Unchanged
-    }
-}
-
-fn record_path(
-    session: &TerminalQuickReadSessionState,
-    path: RecentFilePath,
-) -> RecordTerminalQuickReadOk {
+    let TerminalQuickReadCandidate(candidate) = command.candidate;
+    let Some(path) = resolve_recent_file(
+        &candidate,
+        working_directory,
+        file_system,
+        &mut session.home_directory,
+    ) else {
+        return RecordTerminalQuickReadOk::Unchanged;
+    };
     if session.sessions.record(&session.session_name, path) {
         RecordTerminalQuickReadOk::Recorded
     } else {
@@ -196,20 +167,7 @@ mod tests {
     }
 
     fn candidate(path: &str) -> TerminalQuickReadCandidate {
-        TerminalQuickReadCandidate {
-            preferred: Some(path.to_owned()),
-            fallbacks: Vec::new(),
-        }
-    }
-
-    fn candidate_with_fallbacks(preferred: &str, fallbacks: &[&str]) -> TerminalQuickReadCandidate {
-        TerminalQuickReadCandidate {
-            preferred: Some(preferred.to_owned()),
-            fallbacks: fallbacks
-                .iter()
-                .map(|fallback| (*fallback).to_owned())
-                .collect(),
-        }
+        TerminalQuickReadCandidate(path.to_owned())
     }
 
     fn file_system(home_directory: &Path, regular_files: &[&Path]) -> TestFileSystem {
@@ -346,85 +304,6 @@ mod tests {
                 .collect::<Vec<_>>(),
             [rust, markdown]
         );
-    }
-
-    #[test]
-    fn command_resolves_cursor_fragments_only_when_the_joined_path_is_not_a_file() {
-        let project = Path::new("/project");
-        let before = Path::new("/project/before.md");
-        let after = Path::new("/project/after.md");
-        let file_system = file_system(Path::new("/home/test"), &[before, after]);
-        let working_directory = FixedWorkingDirectory {
-            path: project.to_path_buf(),
-            calls: AtomicUsize::new(0),
-        };
-        let sessions = TerminalQuickReadSessions::default();
-        let session_name = SessionName::try_new("work").unwrap();
-        let updates = sessions.subscribe(&session_name);
-        let mut session = TerminalQuickReadSessionState::new(session_name, sessions);
-
-        let result = record_terminal_quick_read::execute(
-            RecordTerminalQuickRead {
-                candidate: candidate_with_fallbacks(
-                    "before.mdafter.md",
-                    &["before.md", "after.md"],
-                ),
-            },
-            &mut session,
-            &working_directory,
-            &file_system,
-        );
-
-        assert_eq!(result, RecordTerminalQuickReadOk::Recorded);
-        assert_eq!(
-            updates
-                .snapshot()
-                .iter()
-                .map(RecentFilePath::as_path)
-                .collect::<Vec<_>>(),
-            [after, before]
-        );
-        assert_eq!(file_system.metadata_calls.load(Ordering::Relaxed), 3);
-    }
-
-    #[test]
-    fn command_prefers_a_valid_joined_path_over_cursor_fragments() {
-        let project = Path::new("/project");
-        let joined = Path::new("/project/before.mdafter.md");
-        let before = Path::new("/project/before.md");
-        let after = Path::new("/project/after.md");
-        let file_system = file_system(Path::new("/home/test"), &[joined, before, after]);
-        let working_directory = FixedWorkingDirectory {
-            path: project.to_path_buf(),
-            calls: AtomicUsize::new(0),
-        };
-        let sessions = TerminalQuickReadSessions::default();
-        let session_name = SessionName::try_new("work").unwrap();
-        let updates = sessions.subscribe(&session_name);
-        let mut session = TerminalQuickReadSessionState::new(session_name, sessions);
-
-        let result = record_terminal_quick_read::execute(
-            RecordTerminalQuickRead {
-                candidate: candidate_with_fallbacks(
-                    "before.mdafter.md",
-                    &["before.md", "after.md"],
-                ),
-            },
-            &mut session,
-            &working_directory,
-            &file_system,
-        );
-
-        assert_eq!(result, RecordTerminalQuickReadOk::Recorded);
-        assert_eq!(
-            updates
-                .snapshot()
-                .iter()
-                .map(RecentFilePath::as_path)
-                .collect::<Vec<_>>(),
-            [joined]
-        );
-        assert_eq!(file_system.metadata_calls.load(Ordering::Relaxed), 1);
     }
 
     #[test]

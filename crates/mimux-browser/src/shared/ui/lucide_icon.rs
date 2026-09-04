@@ -1,15 +1,17 @@
 use leptos::prelude::*;
+use mimux_models::rgb_color::RgbColor;
 
 /// Renders a Lucide icon with the application's fixed two-pixel stroke.
 #[component]
-pub fn LucideIcon(icon: icondata::Icon, #[prop(default = 20)] size: u8) -> impl IntoView {
+pub fn LucideIcon(
+    icon: icondata::Icon,
+    #[prop(default = 20)] size: u8,
+    #[prop(optional_no_strip)] color: Option<RgbColor>,
+) -> impl IntoView {
     let size = format!("{size}px");
-    view! {
-        <leptos_icons::Icon
-            icon=icon
-            width=size.clone()
-            height=size
-            style="display:block;stroke-width:2"
-        />
-    }
+    let style = color.map_or_else(
+        || "display:block;stroke-width:2".to_owned(),
+        |color| format!("display:block;stroke-width:2;color:{color}"),
+    );
+    view! { <leptos_icons::Icon icon=icon width=size.clone() height=size style=style /> }
 }

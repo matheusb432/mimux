@@ -7,8 +7,8 @@ use std::{
 use mimux_application::ports::{
     FileUploadStore, FileUploadStoreError, FileUploadStoreErrorKind,
     file_system::{
-        FileDirectoryEntry, FileMetadata, FileSystem, FileSystemError, FileSystemErrorKind,
-        OpenedPath,
+        BoundedFileDirectoryEntries, FileDirectoryEntry, FileMetadata, FileSystem, FileSystemError,
+        FileSystemErrorKind, OpenedPath,
     },
 };
 
@@ -105,27 +105,43 @@ impl OpenedPath for LocalOpenedPath {
     }
 
     fn read_dir(&self) -> Result<Vec<FileDirectoryEntry>, FileSystemError> {
+        Ok(self.read_dir_bounded(usize::MAX)?.entries)
+    }
+
+    fn read_dir_bounded(
+        &self,
+        entries_max: usize,
+    ) -> Result<BoundedFileDirectoryEntries, FileSystemError> {
         if !self.metadata.is_dir {
             return Err(FileSystemError::new(
                 FileSystemErrorKind::Unexpected,
                 "opened path is not a directory",
             ));
         }
-        std::fs::read_dir(&self.path)
-            .map_err(|error| io_error(&error))?
-            .map(|entry| {
-                let entry = entry.map_err(|error| io_error(&error))?;
-                let file_type = entry.file_type().map_err(|error| io_error(&error))?;
-                Ok(FileDirectoryEntry {
-                    name: entry.file_name().to_string_lossy().into_owned(),
-                    is_symlink: file_type.is_symlink(),
-                    metadata: entry
-                        .metadata()
-                        .ok()
-                        .map(|metadata| file_metadata(&metadata)),
-                })
-            })
-            .collect()
+        let mut entries = Vec::new();
+        for entry in std::fs::read_dir(&self.path).map_err(|error| io_error(&error))? {
+            let entry = entry.map_err(|error| io_error(&error))?;
+            let file_type = entry.file_type().map_err(|error| io_error(&error))?;
+            entries.push(FileDirectoryEntry {
+                name: entry.file_name().to_string_lossy().into_owned(),
+                is_symlink: file_type.is_symlink(),
+                metadata: entry
+                    .metadata()
+                    .ok()
+                    .map(|metadata| file_metadata(&metadata)),
+            });
+            if entries.len() > entries_max {
+                entries.truncate(entries_max);
+                return Ok(BoundedFileDirectoryEntries {
+                    entries,
+                    has_more: true,
+                });
+            }
+        }
+        Ok(BoundedFileDirectoryEntries {
+            entries,
+            has_more: false,
+        })
     }
 
     fn read(&mut self) -> Result<Vec<u8>, FileSystemError> {

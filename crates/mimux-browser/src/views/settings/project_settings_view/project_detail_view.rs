@@ -3,54 +3,77 @@ use leptos_i18n::{t_string, td_string};
 use leptos_router::hooks::use_params_map;
 use mimux_i18n::{
     delete_project_error_message, disable_project_error_message, enable_project_error_message,
-    list_projects_error_message, update_project_error_message, use_i18n,
+    list_projects_error_message, set_project_appearance_error_message,
+    update_project_error_message, use_i18n,
 };
 use mimux_models::{Project, ProjectId};
+use mimux_ui_contracts::test_ids;
 
-use super::project_form::{ProjectForm, ProjectFormMode, ValidatedProjectForm};
+use super::{
+    project_appearance::{ProjectAppearanceEditor, ProjectAppearanceEditorState},
+    project_form::{PROJECT_METADATA_FORM_ID, ProjectForm, ProjectFormMode, ValidatedProjectForm},
+};
 use crate::{
     app::application_navigation::use_app_navigation,
     entities::{
         profiles::api::query::invalidate_profile_queries,
         projects::api::{
-            UpdateProject,
+            SetProjectAppearance, UpdateProject,
             query::{invalidate_project_queries, use_get_project},
-            use_delete_project, use_disable_project, use_enable_project, use_update_project,
+            use_delete_project, use_disable_project, use_enable_project,
+            use_set_project_appearance, use_update_project,
         },
     },
     shared::{
         grpc::report_request_error,
         toast::toast_context::ToastContext,
         ui::{
-            app_bar::AppBar,
+            app_bar::{RoutedAppBarConfig, RoutedAppBarController},
             badge::{Badge, BadgeTone},
-            button::{Button, ButtonSize, ButtonVariant},
-            card::Card,
+            button::{Button, ButtonSize, ButtonType, ButtonVariant},
             dialog::{
                 ConfirmationCancelButton, ConfirmationDialog, ConfirmationDialogContent,
                 ConfirmationDialogTrigger, ConfirmationDialogTriggerPresentation, DialogActions,
             },
             eyebrow::Eyebrow,
-            icon_tile::IconTile,
+            icon_button::IconButton,
             list_item_text::ListItemText,
             lucide_icon::LucideIcon,
-            note::Note,
-            screen::Screen,
             screen_body::{ScreenBody, ScreenBodyPresentation},
-            settings_row::SettingsRow,
             status_state::{StatusState, StatusStateVariant},
+            tab_rail::{
+                TabRail, TabRailItem, TabRailItemTrigger, TabRailLabel, TabRailPresentation,
+            },
+            toggle::Toggle,
         },
     },
 };
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ProjectEditorTab {
+    Details,
+    Appearance,
+}
+
 #[component]
 pub(crate) fn ProjectDetailView() -> impl IntoView {
+    let app_navigation = use_app_navigation();
+    let i18n = use_i18n();
     let params = use_params_map();
     let project_id = params.with(|params| {
         params
             .get("project_id")
             .and_then(|project_id| ProjectId::try_new(project_id.clone()).ok())
     });
+    let title = project_id.as_ref().map_or_else(
+        || t_string!(i18n, project_overview.title).to_owned(),
+        ToString::to_string,
+    );
+    RoutedAppBarController::expect().configure(RoutedAppBarConfig::new(
+        title,
+        t_string!(i18n, project_detail.back_to_projects),
+        Callback::new(move |()| app_navigation.settings.projects()),
+    ));
 
     match project_id {
         Some(project_id) => view! { <ProjectDetail project_id /> }.into_any(),
@@ -62,16 +85,15 @@ pub(crate) fn ProjectDetailView() -> impl IntoView {
 fn ProjectDetail(project_id: ProjectId) -> impl IntoView {
     let i18n = use_i18n();
     let project_resource = use_get_project(project_id);
+    let active_tab = RwSignal::new(ProjectEditorTab::Details);
 
     view! {
         <Transition fallback=move || {
             view! {
-                <Screen>
-                    <StatusState
-                        message=t_string!(i18n, project_overview.loading)
-                        variant=StatusStateVariant::Loading
-                    />
-                </Screen>
+                <StatusState
+                    message=t_string!(i18n, project_overview.loading)
+                    variant=StatusStateVariant::Loading
+                />
             }
         }>
             {move || match project_resource.get() {
@@ -96,43 +118,68 @@ fn ProjectDetail(project_id: ProjectId) -> impl IntoView {
                             .into_any()
                     });
                     view! {
-                        <Screen>
-                            <StatusState
-                                message
-                                action=Some(action)
-                                variant=StatusStateVariant::Error
-                            />
-                        </Screen>
+                        <StatusState
+                            message
+                            action=Some(action)
+                            variant=StatusStateVariant::Error
+                        />
                     }
                         .into_any()
                 }
-                Some(Ok(project)) => view! { <ProjectDetailContent project /> }.into_any(),
+                Some(Ok(project)) => {
+                    view! { <ProjectDetailContent project active_tab /> }.into_any()
+                }
             }}
         </Transition>
     }
 }
 
 #[component]
-fn ProjectDetailContent(project: Project) -> impl IntoView {
+fn ProjectDetailContent(project: Project, active_tab: RwSignal<ProjectEditorTab>) -> impl IntoView {
     let i18n = use_i18n();
     let app_navigation = use_app_navigation();
     let toasts = expect_context::<ToastContext>();
     let project_id = project.id().clone();
     let project_id_label = project_id.to_string();
+    let metadata_dirty = RwSignal::new(false);
+    let appearance_state = ProjectAppearanceEditorState::new(project.appearance().clone());
 
     let updated_project_id = project_id_label.clone();
     let update_project = use_update_project(move |result| match result {
-        Ok(()) => toasts.success(td_string!(
-            i18n.get_locale_untracked(),
-            project_detail.updated,
-            project_id = updated_project_id.as_str()
-        )),
+        Ok(()) => {
+            metadata_dirty.set(false);
+            toasts.success(td_string!(
+                i18n.get_locale_untracked(),
+                project_detail.updated,
+                project_id = updated_project_id.as_str()
+            ));
+        }
         Err(error) => {
             toasts.error(report_request_error(
                 "updating a project failed",
                 i18n.get_locale_untracked(),
                 &error,
                 update_project_error_message,
+            ));
+        }
+    });
+
+    let appearance_project_label = project_id_label.clone();
+    let set_project_appearance = use_set_project_appearance(move |result| match result {
+        Ok(()) => {
+            appearance_state.mark_saved();
+            toasts.success(td_string!(
+                i18n.get_locale_untracked(),
+                project_appearance.updated,
+                project_id = appearance_project_label.as_str()
+            ));
+        }
+        Err(error) => {
+            toasts.error(report_request_error(
+                "updating project appearance failed",
+                i18n.get_locale_untracked(),
+                &error,
+                set_project_appearance_error_message,
             ));
         }
     });
@@ -201,38 +248,101 @@ fn ProjectDetailContent(project: Project) -> impl IntoView {
     });
 
     let project_for_update = project.clone();
+    let project_id_for_appearance = project_id.clone();
+    let appearance_editor_project_id = project_id.clone();
     let project_id_for_disable = RwSignal::new(project_id.clone());
     let project_id_for_enable = RwSignal::new(project_id.clone());
     let project_id_for_delete = RwSignal::new(project_id);
     let enabled = project.is_enabled();
-    let state_label = if enabled {
-        t_string!(i18n, project_detail.enabled).to_owned()
-    } else {
-        t_string!(i18n, project_detail.disabled).to_owned()
-    };
-    let state_hint = if enabled {
+    let active_hint = StoredValue::new(if enabled {
         t_string!(i18n, project_detail.enabled_hint).to_owned()
     } else {
         t_string!(i18n, project_detail.disabled_hint).to_owned()
-    };
+    });
     let app_bar_project_id = project_id_label.clone();
-    let badge_project_id = project_id_label.clone();
     let disable_dialog_project_id = project_id_label.clone();
     let delete_dialog_project_id = project_id_label;
+    let disable_confirmation_open = RwSignal::new(false);
+    let active_pending =
+        Signal::derive(move || disable_project.pending().get() || enable_project.pending().get());
+    let metadata_save_disabled =
+        Signal::derive(move || !metadata_dirty.get() || update_project.pending().get());
+    let appearance_save_disabled = Signal::derive(move || {
+        !appearance_state.is_dirty() || set_project_appearance.pending().get()
+    });
+    let save_appearance = Callback::new(move |()| {
+        set_project_appearance.dispatch_local(SetProjectAppearance {
+            project_id: project_id_for_appearance.clone(),
+            appearance: appearance_state.snapshot(),
+        });
+    });
+    let app_bar_action = ViewFn::from(move || match active_tab.get() {
+        ProjectEditorTab::Details => view! {
+            <IconButton
+                button_type=ButtonType::Submit
+                form_id=PROJECT_METADATA_FORM_ID
+                aria_label=t_string!(i18n, project_detail.save)
+                test_id=test_ids::PROJECT_SAVE.value()
+                disabled=metadata_save_disabled
+                aria_busy=update_project.pending()
+            >
+                <LucideIcon icon=icondata::LuSave size=18 />
+            </IconButton>
+        }
+        .into_any(),
+        ProjectEditorTab::Appearance => view! {
+            <IconButton
+                aria_label=t_string!(i18n, project_appearance.save)
+                test_id=test_ids::PROJECT_SAVE.value()
+                disabled=appearance_save_disabled
+                aria_busy=set_project_appearance.pending()
+                on_click=save_appearance
+            >
+                <LucideIcon icon=icondata::LuSave size=18 />
+            </IconButton>
+        }
+        .into_any(),
+    });
+    RoutedAppBarController::expect().configure(
+        RoutedAppBarConfig::new(
+            app_bar_project_id,
+            t_string!(i18n, project_detail.back_to_projects),
+            Callback::new(move |()| app_navigation.settings.projects()),
+        )
+        .with_action(app_bar_action),
+    );
 
     view! {
-        <Screen>
-            <AppBar
-                title=app_bar_project_id
-                on_back=Callback::new(move |()| app_navigation.settings.projects())
-                back_label=t_string!(i18n, project_detail.back_to_projects)
+        <TabRail
+            presentation=TabRailPresentation::Embedded
+            aria_label=t_string!(i18n, project_detail.editor_tabs).to_owned()
+        >
+            <ProjectEditorTabItem
+                tab=ProjectEditorTab::Details
+                active_tab
+                label=t_string!(i18n, project_detail.details_tab).to_owned()
             />
-            <ScreenBody presentation=ScreenBodyPresentation::Settings>
-                <Eyebrow>{t_string!(i18n, project_detail.metadata)}</Eyebrow>
+            <ProjectEditorTabItem
+                tab=ProjectEditorTab::Appearance
+                active_tab
+                label=t_string!(i18n, project_detail.appearance_tab).to_owned()
+            />
+        </TabRail>
+        <ScreenBody presentation=ScreenBodyPresentation::Settings>
+            <div class:hidden=move || active_tab.get() != ProjectEditorTab::Details>
+                <div class="flex items-center justify-between gap-3">
+                    <Eyebrow>{t_string!(i18n, project_detail.metadata)}</Eyebrow>
+                    <Show when=move || metadata_dirty.get()>
+                        <Badge tone=BadgeTone::Accent>
+                            {t_string!(i18n, project_detail.unsaved)}
+                        </Badge>
+                    </Show>
+                </div>
                 <ProjectForm
                     mode=ProjectFormMode::Update
                     project=Some(project.clone())
                     pending=update_project.pending().into()
+                    dirty=metadata_dirty
                     submit_label=t_string!(i18n, project_detail.save)
                     on_submit=Callback::new(move |values: ValidatedProjectForm| {
                         if let Some(update) = UpdateProject::between(
@@ -246,96 +356,59 @@ fn ProjectDetailContent(project: Project) -> impl IntoView {
                     })
                 />
 
-                <Eyebrow>{t_string!(i18n, project_detail.state)}</Eyebrow>
-                <Card>
-                    <SettingsRow>
-                        <IconTile>
-                            <LucideIcon
-                                icon=if enabled {
-                                    icondata::LuCircleCheck
-                                } else {
-                                    icondata::LuCircleOff
-                                }
-                                size=20
-                            />
-                        </IconTile>
-                        <ListItemText>
-                            <span>{state_label}</span>
-                            <span>{state_hint}</span>
-                        </ListItemText>
-                        <Badge tone=if enabled {
-                            BadgeTone::Accent
-                        } else {
-                            BadgeTone::Muted
-                        }>{badge_project_id}</Badge>
-                    </SettingsRow>
-                </Card>
-
-                {if enabled {
-                    ().into_any()
-                } else {
-                    view! {
-                        <Note>{t_string!(i18n, project_detail.enable_hint)}</Note>
-                        <Button
-                            loading=enable_project.pending()
-                            on_click=Callback::new(move |()| {
-                                enable_project
-                                    .dispatch_local(project_id_for_enable.get_untracked());
-                            })
-                        >
-                            {t_string!(i18n, project_detail.enable)}
-                        </Button>
-                    }
-                        .into_any()
-                }}
-
                 <Eyebrow>{t_string!(i18n, project_detail.danger_zone)}</Eyebrow>
                 <div class="rounded-lg border border-danger/40 bg-danger/5 p-3">
-                    {enabled
-                        .then(|| {
-                            view! {
-                                <div>
-                                    <p class="text-sm font-semibold text-text">
-                                        {t_string!(i18n, project_detail.disable)}
-                                    </p>
-                                    <p class="mt-1 mb-3 text-xs leading-relaxed text-dim">
-                                        {t_string!(i18n, project_detail.disable_hint)}
-                                    </p>
-                                    <ConfirmationDialog>
-                                        <ConfirmationDialogTrigger presentation=ConfirmationDialogTriggerPresentation::DangerAction>
-                                            {t_string!(i18n, project_detail.disable)}
-                                        </ConfirmationDialogTrigger>
-                                        <ConfirmationDialogContent
-                                            title=td_string!(
-                                                i18n.get_locale(),
-                                                project_detail.disable_title,
-                                                project_id = disable_dialog_project_id.as_str()
-                                            )
-                                            description=t_string!(
-                                                i18n,
-                                                project_detail.disable_description
-                                            )
-                                        >
-                                            <DialogActions>
-                                                <ConfirmationCancelButton>
-                                                    {t_string!(i18n, common.cancel)}
-                                                </ConfirmationCancelButton>
-                                                <Button
-                                                    variant=ButtonVariant::Danger
-                                                    loading=disable_project.pending()
-                                                    on_click=Callback::new(move |()| {
-                                                        disable_project
-                                                            .dispatch_local(project_id_for_disable.get_untracked());
-                                                    })
-                                                >
-                                                    {t_string!(i18n, project_detail.disable)}
-                                                </Button>
-                                            </DialogActions>
-                                        </ConfirmationDialogContent>
-                                    </ConfirmationDialog>
-                                </div>
-                            }
-                        })} <div class=("mt-4 border-t border-danger/25 pt-4", enabled)>
+                    <ConfirmationDialog
+                        open=disable_confirmation_open
+                        trigger_test_id=test_ids::PROJECT_ACTIVE.value()
+                    >
+                        <div class="flex min-h-touch-target items-center gap-3">
+                            <ListItemText>
+                                <span>{t_string!(i18n, project_detail.active)}</span>
+                                <span>{active_hint.get_value()}</span>
+                            </ListItemText>
+                            <Toggle
+                                checked=Signal::derive(move || enabled)
+                                disabled=active_pending
+                                aria_busy=active_pending
+                                aria_label=t_string!(i18n, project_detail.active)
+                                test_id=test_ids::PROJECT_ACTIVE.value()
+                                on_change=Callback::new(move |active| {
+                                    if active {
+                                        enable_project
+                                            .dispatch_local(project_id_for_enable.get_untracked());
+                                    } else {
+                                        disable_confirmation_open.set(true);
+                                    }
+                                })
+                            />
+                        </div>
+                        <ConfirmationDialogContent
+                            title=td_string!(
+                                i18n.get_locale(),
+                                project_detail.disable_title,
+                                project_id = disable_dialog_project_id.as_str()
+                            )
+                            description=t_string!(i18n, project_detail.disable_description)
+                        >
+                            <DialogActions>
+                                <ConfirmationCancelButton>
+                                    {t_string!(i18n, common.cancel)}
+                                </ConfirmationCancelButton>
+                                <Button
+                                    variant=ButtonVariant::Danger
+                                    loading=disable_project.pending()
+                                    on_click=Callback::new(move |()| {
+                                        disable_project
+                                            .dispatch_local(project_id_for_disable.get_untracked());
+                                    })
+                                >
+                                    {t_string!(i18n, project_detail.disable)}
+                                </Button>
+                            </DialogActions>
+                        </ConfirmationDialogContent>
+                    </ConfirmationDialog>
+                    <div class="mt-4 border-t border-danger/25 pt-4">
                         <p class="text-sm font-semibold text-text">
                             {t_string!(i18n, project_detail.delete)}
                         </p>
@@ -373,8 +446,41 @@ fn ProjectDetailContent(project: Project) -> impl IntoView {
                         </ConfirmationDialog>
                     </div>
                 </div>
-            </ScreenBody>
-        </Screen>
+            </div>
+            <div class:hidden=move || active_tab.get() != ProjectEditorTab::Appearance>
+                <ProjectAppearanceEditor
+                    project_label=appearance_editor_project_id.to_string()
+                    state=appearance_state
+                />
+            </div>
+        </ScreenBody>
+    }
+}
+
+#[component]
+fn ProjectEditorTabItem(
+    tab: ProjectEditorTab,
+    active_tab: RwSignal<ProjectEditorTab>,
+    label: String,
+) -> impl IntoView {
+    let active = Signal::derive(move || active_tab.get() == tab);
+    let available = Signal::derive(|| true);
+    let aria_label = Signal::derive({
+        let label = label.clone();
+        move || label.clone()
+    });
+
+    view! {
+        <TabRailItem active available>
+            <TabRailItemTrigger
+                active
+                available
+                aria_label
+                on_click=Callback::new(move |()| active_tab.set(tab))
+            >
+                <TabRailLabel>{label}</TabRailLabel>
+            </TabRailItemTrigger>
+        </TabRailItem>
     }
 }
 
@@ -382,11 +488,9 @@ fn ProjectDetailContent(project: Project) -> impl IntoView {
 fn ProjectNotFound() -> impl IntoView {
     let i18n = use_i18n();
     view! {
-        <Screen>
-            <StatusState
-                message=t_string!(i18n, project_detail.not_found)
-                variant=StatusStateVariant::Error
-            />
-        </Screen>
+        <StatusState
+            message=t_string!(i18n, project_detail.not_found)
+            variant=StatusStateVariant::Error
+        />
     }
 }

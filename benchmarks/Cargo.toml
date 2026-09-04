@@ -33,6 +33,7 @@ mimux-server = { workspace = true, features = ["benchmark-support"] }
 mimux-wire = { workspace = true, features = ["grpc"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
+tempfile = { workspace = true }
 tokio = { workspace = true, features = [
     "macros",
     "net",
@@ -40,10 +41,11 @@ tokio = { workspace = true, features = [
     "time",
 ] }
 tokio-tungstenite = "0.29"
+tonic = { workspace = true, features = ["transport"] }
 
 [dev-dependencies]
 criterion = { workspace = true }
-mimux-application = { workspace = true, features = ["benchmark-support"] }
+mimux-application = { workspace = true }
 mimux-transport = { workspace = true }
 
 [lints]

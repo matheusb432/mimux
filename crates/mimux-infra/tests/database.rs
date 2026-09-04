@@ -65,7 +65,7 @@ async fn runtime_pool_creates_and_migrates_a_missing_database() {
         .unwrap();
 
     assert!(database_path.exists());
-    assert_eq!(version_count, 10);
+    assert_eq!(version_count, 13);
 }
 
 #[tokio::test]
@@ -100,6 +100,9 @@ async fn migrator_creates_the_database_idempotently_and_runtime_accepts_it() {
             (8, "add profile terminal tabs".to_owned()),
             (9, "add project viewable extensions".to_owned()),
             (10, "add autostart".to_owned()),
+            (11, "add project file ignore mode".to_owned()),
+            (12, "add file icon theme".to_owned()),
+            (13, "add cmd palette action color".to_owned()),
         ]
     );
     migration_pool.close().await;
@@ -110,6 +113,37 @@ async fn migrator_creates_the_database_idempotently_and_runtime_accepts_it() {
     mimux_infra::db::check_database_ready(&runtime_pool)
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn version_ten_upgrade_enables_gitignore_for_existing_projects() {
+    let directory = tempfile::tempdir().unwrap();
+    let database_path = mimux_infra::db::database_path_in(directory.path());
+    let pool = mimux_infra::db::build_migration_pool(&database_path)
+        .await
+        .unwrap();
+    TEST_MIGRATOR.run_to(10, &pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO project (project_id, display_name, directory, mux_session_name) \
+         VALUES ('MUX', 'Mimux', '/projects/mimux', 'mimux')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    TEST_MIGRATOR.run(&pool).await.unwrap();
+
+    let mode: String =
+        sqlx::query_scalar("SELECT file_ignore_mode FROM project WHERE project_id = 'MUX'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(mode, "gitignore");
+    assert_sql_rejected(
+        &pool,
+        "UPDATE project SET file_ignore_mode = 'unknown' WHERE project_id = 'MUX'",
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -523,18 +557,22 @@ async fn migration_creates_the_singleton_profile_state_row() {
 }
 
 #[tokio::test]
-async fn system_settings_are_global_constrained_and_default_to_direct_shell() {
+async fn system_settings_are_global_constrained_and_use_application_defaults() {
     let directory = tempfile::tempdir().unwrap();
     let pool = migrated_pool(directory.path()).await;
 
-    let settings: (i64, String, bool) = sqlx::query_as(
-        "SELECT system_settings_id, terminal_shell_lifecycle, autostart_enabled \
+    let settings: (i64, String, bool, String) = sqlx::query_as(
+        "SELECT system_settings_id, terminal_shell_lifecycle, autostart_enabled, \
+                file_icon_theme \
          FROM system_settings",
     )
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(settings, (1, "shell".to_owned(), false));
+    assert_eq!(
+        settings,
+        (1, "shell".to_owned(), false, "catppuccin_latte".to_owned(),)
+    );
 
     assert_sql_rejected(
         &pool,
@@ -547,6 +585,11 @@ async fn system_settings_are_global_constrained_and_default_to_direct_shell() {
     )
     .await;
     assert_sql_rejected(&pool, "UPDATE system_settings SET autostart_enabled = 2").await;
+    assert_sql_rejected(
+        &pool,
+        "UPDATE system_settings SET file_icon_theme = 'catppuccin_mocha'",
+    )
+    .await;
     assert_sql_rejected(&pool, "DELETE FROM system_settings").await;
 
     sqlx::query("UPDATE system_settings SET terminal_shell_lifecycle = 'shell'")
@@ -559,6 +602,37 @@ async fn system_settings_are_global_constrained_and_default_to_direct_shell() {
             .await
             .unwrap();
     assert_eq!(lifecycle, "shell");
+}
+
+#[tokio::test]
+async fn version_twelve_upgrade_defaults_existing_settings_to_catppuccin_latte() {
+    let directory = tempfile::tempdir().unwrap();
+    let database_path = mimux_infra::db::database_path_in(directory.path());
+    let pool = mimux_infra::db::build_migration_pool(&database_path)
+        .await
+        .unwrap();
+    TEST_MIGRATOR.run_to(11, &pool).await.unwrap();
+    sqlx::query(
+        "UPDATE system_settings \
+         SET terminal_shell_lifecycle = 'tmux', autostart_enabled = 1",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    TEST_MIGRATOR.run(&pool).await.unwrap();
+
+    let settings: (String, bool, String) = sqlx::query_as(
+        "SELECT terminal_shell_lifecycle, autostart_enabled, file_icon_theme \
+         FROM system_settings",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        settings,
+        ("tmux".to_owned(), true, "catppuccin_latte".to_owned())
+    );
 }
 
 #[tokio::test]

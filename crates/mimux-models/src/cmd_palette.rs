@@ -7,7 +7,7 @@ use std::{
 use nutype::nutype;
 use thiserror::Error;
 
-use crate::terminal::terminal_control_byte;
+use crate::{ProfileId, ProfileName, rgb_color::RgbColor, terminal::terminal_control_byte};
 
 pub const CMD_PALETTE_ACTIONS_MAX: usize = 256;
 pub const CMD_PALETTE_MENUS_PER_PROFILE_MAX: usize = 64;
@@ -214,6 +214,7 @@ impl CmdPaletteActionDefinition {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CmdPaletteActionConfiguration {
+    color_override: Option<RgbColor>,
     label: Option<CmdPaletteItemLabel>,
     icon: CmdPaletteIcon,
     definition: CmdPaletteActionDefinition,
@@ -227,10 +228,22 @@ impl CmdPaletteActionConfiguration {
         definition: CmdPaletteActionDefinition,
     ) -> Self {
         Self {
+            color_override: None,
             label,
             icon,
             definition,
         }
+    }
+
+    #[must_use]
+    pub const fn with_color_override(mut self, color: Option<RgbColor>) -> Self {
+        self.color_override = color;
+        self
+    }
+
+    #[must_use]
+    pub const fn color_override(&self) -> Option<RgbColor> {
+        self.color_override
     }
 
     #[must_use]
@@ -274,6 +287,11 @@ impl CmdPaletteAction {
     #[must_use]
     pub fn icon(&self) -> &CmdPaletteIcon {
         self.configuration.icon()
+    }
+
+    #[must_use]
+    pub const fn color_override(&self) -> Option<RgbColor> {
+        self.configuration.color_override()
     }
 
     #[must_use]
@@ -601,6 +619,155 @@ pub struct ProfileKeybarConfiguration {
     placements: Vec<TerminalActionTarget>,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CmdPaletteMenuPlacementOption {
+    menu_id: CmdPaletteMenuId,
+    label: CmdPaletteItemLabel,
+    root: bool,
+}
+
+impl CmdPaletteMenuPlacementOption {
+    #[must_use]
+    pub const fn new(menu_id: CmdPaletteMenuId, label: CmdPaletteItemLabel, root: bool) -> Self {
+        Self {
+            menu_id,
+            label,
+            root,
+        }
+    }
+
+    #[must_use]
+    pub const fn menu_id(&self) -> CmdPaletteMenuId {
+        self.menu_id
+    }
+
+    #[must_use]
+    pub fn label(&self) -> &CmdPaletteItemLabel {
+        &self.label
+    }
+
+    #[must_use]
+    pub const fn root(&self) -> bool {
+        self.root
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CmdPaletteActionPlacement {
+    profile_id: ProfileId,
+    command_palette_menu_ids: Vec<CmdPaletteMenuId>,
+    keybar: bool,
+}
+
+impl CmdPaletteActionPlacement {
+    pub fn try_new(
+        profile_id: ProfileId,
+        command_palette_menu_ids: Vec<CmdPaletteMenuId>,
+        keybar: bool,
+    ) -> Result<Self, CmdPaletteActionPlacementError> {
+        let mut unique_menu_ids = HashSet::with_capacity(command_palette_menu_ids.len());
+        if let Some(menu_id) = command_palette_menu_ids
+            .iter()
+            .find(|menu_id| !unique_menu_ids.insert(**menu_id))
+        {
+            return Err(CmdPaletteActionPlacementError::DuplicateMenu { menu_id: *menu_id });
+        }
+
+        Ok(Self {
+            profile_id,
+            command_palette_menu_ids,
+            keybar,
+        })
+    }
+
+    #[must_use]
+    pub const fn profile_id(&self) -> ProfileId {
+        self.profile_id
+    }
+
+    #[must_use]
+    pub fn command_palette_menu_ids(&self) -> &[CmdPaletteMenuId] {
+        &self.command_palette_menu_ids
+    }
+
+    #[must_use]
+    pub const fn keybar(&self) -> bool {
+        self.keybar
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CmdPaletteActionProfilePlacement {
+    profile_name: ProfileName,
+    menu_options: Vec<CmdPaletteMenuPlacementOption>,
+    placement: CmdPaletteActionPlacement,
+}
+
+impl CmdPaletteActionProfilePlacement {
+    pub fn try_new(
+        profile_name: ProfileName,
+        menu_options: Vec<CmdPaletteMenuPlacementOption>,
+        placement: CmdPaletteActionPlacement,
+    ) -> Result<Self, CmdPaletteActionProfilePlacementError> {
+        let available_menu_ids = available_placement_menu_ids(&menu_options)?;
+        let root_count = menu_options.iter().filter(|option| option.root()).count();
+        if root_count != 1 {
+            return Err(CmdPaletteActionProfilePlacementError::InvalidRootCount {
+                count: root_count,
+            });
+        }
+        if let Some(menu_id) = placement
+            .command_palette_menu_ids()
+            .iter()
+            .find(|menu_id| !available_menu_ids.contains(menu_id))
+        {
+            return Err(CmdPaletteActionProfilePlacementError::UnavailableMenu {
+                menu_id: *menu_id,
+            });
+        }
+
+        Ok(Self {
+            profile_name,
+            menu_options,
+            placement,
+        })
+    }
+
+    #[must_use]
+    pub const fn profile_id(&self) -> ProfileId {
+        self.placement.profile_id()
+    }
+
+    #[must_use]
+    pub fn profile_name(&self) -> &ProfileName {
+        &self.profile_name
+    }
+
+    #[must_use]
+    pub fn menu_options(&self) -> &[CmdPaletteMenuPlacementOption] {
+        &self.menu_options
+    }
+
+    #[must_use]
+    pub const fn placement(&self) -> &CmdPaletteActionPlacement {
+        &self.placement
+    }
+}
+
+fn available_placement_menu_ids(
+    menu_options: &[CmdPaletteMenuPlacementOption],
+) -> Result<HashSet<CmdPaletteMenuId>, CmdPaletteActionProfilePlacementError> {
+    let mut available_menu_ids = HashSet::with_capacity(menu_options.len());
+    if let Some(menu_id) = menu_options
+        .iter()
+        .map(CmdPaletteMenuPlacementOption::menu_id)
+        .find(|menu_id| !available_menu_ids.insert(*menu_id))
+    {
+        return Err(CmdPaletteActionProfilePlacementError::DuplicateMenuOption { menu_id });
+    }
+    Ok(available_menu_ids)
+}
+
 impl ProfileKeybarConfiguration {
     pub fn try_new(
         placements: Vec<TerminalActionTarget>,
@@ -635,6 +802,22 @@ pub enum ProfileKeybarConfigurationError {
     TooManyPlacements { count: usize, max: usize },
     #[error("profile keybar contains duplicate target {target:?}")]
     DuplicateTarget { target: TerminalActionTarget },
+}
+
+#[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
+pub enum CmdPaletteActionPlacementError {
+    #[error("command palette action placement contains duplicate menu {menu_id}")]
+    DuplicateMenu { menu_id: CmdPaletteMenuId },
+}
+
+#[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
+pub enum CmdPaletteActionProfilePlacementError {
+    #[error("command palette action placement contains duplicate menu option {menu_id}")]
+    DuplicateMenuOption { menu_id: CmdPaletteMenuId },
+    #[error("command palette action placement has {count} root menus; expected exactly one")]
+    InvalidRootCount { count: usize },
+    #[error("command palette action placement references unavailable menu {menu_id}")]
+    UnavailableMenu { menu_id: CmdPaletteMenuId },
 }
 
 fn visit_menu(
@@ -950,6 +1133,64 @@ mod tests {
                 max: PROFILE_KEYBAR_ACTIONS_MAX,
             })
         ));
+    }
+
+    #[test]
+    fn action_placement_preserves_multiple_menu_usages_and_rejects_duplicates() {
+        let profile_id = ProfileId::try_new(7).unwrap();
+        let placement =
+            CmdPaletteActionPlacement::try_new(profile_id, vec![menu_id(2), menu_id(3)], true)
+                .unwrap();
+
+        assert_eq!(
+            placement.command_palette_menu_ids(),
+            [menu_id(2), menu_id(3)]
+        );
+        assert!(placement.keybar());
+        assert_eq!(
+            CmdPaletteActionPlacement::try_new(profile_id, vec![menu_id(2), menu_id(2)], false,),
+            Err(CmdPaletteActionPlacementError::DuplicateMenu {
+                menu_id: menu_id(2),
+            })
+        );
+    }
+
+    #[test]
+    fn action_profile_placement_requires_one_root_and_available_destinations() {
+        let profile_id = ProfileId::try_new(7).unwrap();
+        let options = vec![
+            CmdPaletteMenuPlacementOption::new(menu_id(1), label("Main"), true),
+            CmdPaletteMenuPlacementOption::new(menu_id(2), label("Tools"), false),
+        ];
+        let placement =
+            CmdPaletteActionPlacement::try_new(profile_id, vec![menu_id(2)], false).unwrap();
+        let profile_placement = CmdPaletteActionProfilePlacement::try_new(
+            ProfileName::try_new("work").unwrap(),
+            options,
+            placement,
+        )
+        .unwrap();
+
+        assert_eq!(profile_placement.profile_id(), profile_id);
+        assert_eq!(profile_placement.profile_name().as_str(), "work");
+        assert_eq!(profile_placement.menu_options().len(), 2);
+
+        let unavailable =
+            CmdPaletteActionPlacement::try_new(profile_id, vec![menu_id(3)], false).unwrap();
+        assert_eq!(
+            CmdPaletteActionProfilePlacement::try_new(
+                ProfileName::try_new("work").unwrap(),
+                vec![CmdPaletteMenuPlacementOption::new(
+                    menu_id(1),
+                    label("Main"),
+                    true,
+                )],
+                unavailable,
+            ),
+            Err(CmdPaletteActionProfilePlacementError::UnavailableMenu {
+                menu_id: menu_id(3),
+            })
+        );
     }
 
     #[test]

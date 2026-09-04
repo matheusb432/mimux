@@ -10,6 +10,8 @@ mod support;
 
 #[path = "browser/command_palette_journey.rs"]
 mod command_palette_journey;
+#[path = "browser/file_sort_journey.rs"]
+mod file_sort_journey;
 #[path = "browser/files_journey.rs"]
 mod files_journey;
 #[path = "browser/keybar_journey.rs"]
@@ -20,6 +22,10 @@ mod profile_journey;
 mod project_management_journey;
 #[path = "browser/pwa_journey.rs"]
 mod pwa_journey;
+#[path = "browser/settings_detail_routes_journey.rs"]
+mod settings_detail_routes_journey;
+#[path = "browser/shared_actions_journey.rs"]
+mod shared_actions_journey;
 #[path = "browser/system_settings_journey.rs"]
 mod system_settings_journey;
 #[path = "browser/terminal_input_journey.rs"]

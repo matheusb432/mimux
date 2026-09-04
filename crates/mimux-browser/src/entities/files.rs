@@ -1,6 +1,5 @@
-//! Reusable exact-file loading and preview presentation.
+//! Reusable exact-file loading state and operations.
 
-mod file_viewer;
-mod read_file;
-
-pub(crate) use file_viewer::{FileViewerShelf, file_name};
+pub(crate) mod read_file;
+pub(crate) mod sort_order;
+pub(crate) mod sort_order_storage;

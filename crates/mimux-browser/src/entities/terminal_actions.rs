@@ -1,19 +1,16 @@
 //! Shared terminal-action presentation and interaction contracts.
 
-pub(crate) mod action_chooser;
-pub(crate) mod action_form;
-pub(crate) mod item_fields;
-pub(crate) mod keycap_content;
+pub(crate) mod item_configuration;
 
 use leptos::prelude::*;
 use leptos_i18n::td_string;
 use mimux_i18n::Locale;
 use mimux_models::{
     CmdPaletteAction, CmdPaletteActionDefinition, CmdPaletteItemLabel, CmdPaletteKeypressModifier,
-    CmdPaletteMenuId, TerminalActionTarget, TerminalBuiltInAction,
+    CmdPaletteMenuId, TerminalActionTarget, TerminalBuiltInAction, rgb_color::RgbColor,
 };
 
-use super::project_icon_catalog::PROJECT_ICON_OPTIONS;
+use super::project_icon_catalog::project_icon_option;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum TerminalActionSelection {
@@ -70,6 +67,7 @@ pub(crate) struct TerminalActionPresentation {
     pub(crate) configured_label: Option<String>,
     pub(crate) detail: String,
     pub(crate) icon: icondata::Icon,
+    pub(crate) color: Option<RgbColor>,
     pub(crate) keybar_content: TerminalActionKeybarContent,
 }
 
@@ -99,6 +97,7 @@ pub(crate) fn terminal_action_presentation(
             configured_label: action.label().map(ToString::to_string),
             detail: custom_action_detail(locale, action.definition()),
             icon: terminal_action_icon(action.icon().as_ref()),
+            color: action.color_override(),
             keybar_content: if action.label().is_some() {
                 TerminalActionKeybarContent::IconAndLabel
             } else {
@@ -119,6 +118,7 @@ pub(crate) fn built_in_presentation(
         label,
         detail: built_in_detail(locale, action),
         icon: built_in_icon(action),
+        color: None,
         keybar_content: built_in_keybar_label(action).map_or(
             TerminalActionKeybarContent::IconAndLabel,
             TerminalActionKeybarContent::CompactLabel,
@@ -230,10 +230,7 @@ fn built_in_keybar_label(action: TerminalBuiltInAction) -> Option<&'static str> 
 }
 
 pub(crate) fn terminal_action_icon(icon_id: &str) -> icondata::Icon {
-    PROJECT_ICON_OPTIONS
-        .iter()
-        .find(|option| option.id == icon_id)
-        .map_or(icondata::LuCircleHelp, |option| option.data)
+    project_icon_option(icon_id).map_or(icondata::LuCircleHelp, |option| option.data)
 }
 
 pub(crate) fn custom_action_display_label(
@@ -242,9 +239,7 @@ pub(crate) fn custom_action_display_label(
 ) -> String {
     label.map_or_else(
         || {
-            PROJECT_ICON_OPTIONS
-                .iter()
-                .find(|option| option.id == icon_id)
+            project_icon_option(icon_id)
                 .map_or(icon_id, |option| option.label)
                 .to_owned()
         },

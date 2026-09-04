@@ -144,9 +144,16 @@ fn set_form_field(form: &FormHandle<TextInputStoryForm>, field_name: &str, value
 #[variant]
 fn submission_validation() -> AnyView {
     let (form, _, _) = use_form(TextInputStoryForm::default_values());
-    let project_name = RwSignal::new(String::new());
-    let working_directory = RwSignal::new(String::new());
-    let project_status = RwSignal::new(String::new());
+    let project_name_values = form.values();
+    let project_name =
+        Signal::derive(move || project_name_values.with(|values| values.project_name.clone()));
+    let working_directory_values = form.values();
+    let working_directory = Signal::derive(move || {
+        working_directory_values.with(|values| values.working_directory.clone())
+    });
+    let project_status_values = form.values();
+    let project_status =
+        Signal::derive(move || project_status_values.with(|values| values.project_status.clone()));
     let submission_attempted = RwSignal::new(false);
     let submission_succeeded = RwSignal::new(false);
 
@@ -259,7 +266,6 @@ fn submission_validation() -> AnyView {
                                 required=true
                                 on_change=Callback::new(move |value: String| {
                                     submission_succeeded.set(false);
-                                    project_status.set(value.clone());
                                     set_form_field(
                                         &form_for_project_status,
                                         PROJECT_STATUS_FIELD,
@@ -302,6 +308,7 @@ fn search() -> AnyView {
                         id="text-input-story-search"
                         name="project_query"
                         value=query
+                        on_input=Callback::new(move |value| query.set(value))
                         input_type=TextInputType::Search
                         placeholder="Try mimux"
                         aria_label="Search projects"

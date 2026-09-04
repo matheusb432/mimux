@@ -1,15 +1,16 @@
 mod bottom_shelf;
 mod button;
 mod checkbox;
-mod checkbox_dropdown;
 mod color_input;
 mod command_palette_editor;
 mod dpad;
 mod folder_picker;
+mod icon_button;
 mod joystick;
 mod keybar_editor;
 mod radial_menu;
 mod select;
+mod selection_dropdown;
 mod shared_action_form;
 mod smooth_scroll;
 mod tab_rail;

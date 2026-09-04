@@ -28,7 +28,7 @@ fn report_create_project_result(
     submitted_project_id: RwSignal<Option<ProjectId>>,
     toasts: ToastContext,
     locale: Locale,
-    app_navigation: AppNavigation,
+    app_navigation: &AppNavigation,
 ) {
     match result {
         Ok(()) => {
@@ -40,7 +40,7 @@ fn report_create_project_result(
                 project_create.created,
                 project_id = project_id.as_ref()
             ));
-            app_navigation.settings.project(project_id);
+            app_navigation.settings.projects();
         }
         Err(error) => {
             submitted_project_id.set(None);
@@ -67,10 +67,11 @@ pub(crate) fn ProjectCreateView() -> impl IntoView {
             submitted_project_id,
             toasts,
             i18n.get_locale_untracked(),
-            app_navigation,
+            &app_navigation,
         );
     });
     let pending = create_project.pending();
+    let dirty = RwSignal::new(false);
 
     view! {
         <Screen>
@@ -86,6 +87,7 @@ pub(crate) fn ProjectCreateView() -> impl IntoView {
                     mode=ProjectFormMode::Create
                     project=None
                     pending=pending.into()
+                    dirty
                     submit_label=t_string!(i18n, project_create.create)
                     on_submit=Callback::new(move |values: ValidatedProjectForm| {
                         submitted_project_id.set(Some(values.project_id.clone()));

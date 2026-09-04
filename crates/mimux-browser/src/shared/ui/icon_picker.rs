@@ -3,6 +3,7 @@ use std::num::NonZeroUsize;
 use leptos::prelude::*;
 use leptos_i18n::{t_string, td_string};
 use mimux_i18n::{Locale, use_i18n};
+use mimux_models::rgb_color::RgbColor;
 
 use super::{
     badge::{Badge, BadgeTone},
@@ -59,6 +60,7 @@ pub fn IconPicker(
     options: Vec<IconPickerOption>,
     #[prop(into)] selected_id: Signal<String>,
     on_change: Callback<String>,
+    #[prop(optional, into)] selected_color: Signal<Option<RgbColor>>,
     #[prop(into)] search_test_id: String,
     option_test_id: Callback<String, String>,
 ) -> impl IntoView {
@@ -96,7 +98,14 @@ pub fn IconPicker(
     view! {
         <IconPickerHeader options selected_id />
         <IconPickerFilters query category match_count=filtered_option_count search_test_id />
-        <IconPickerChoices filtered_options pagination_data selected_id on_change option_test_id />
+        <IconPickerChoices
+            filtered_options
+            pagination_data
+            selected_id
+            selected_color
+            on_change
+            option_test_id
+        />
     }
 }
 
@@ -151,6 +160,7 @@ fn IconPickerFilters(
             <span class="sr-only">{move || t_string!(i18n, icon_picker.search)}</span>
             <TextInput
                 value=query
+                on_input=Callback::new(move |value| query.set(value))
                 test_id=search_test_id
                 input_type=TextInputType::Search
                 surface=TextInputSurface::Raised
@@ -211,6 +221,7 @@ fn IconPickerChoices(
     filtered_options: Signal<Vec<IconPickerOption>>,
     pagination_data: PaginationData,
     selected_id: Signal<String>,
+    selected_color: Signal<Option<RgbColor>>,
     on_change: Callback<String>,
     option_test_id: StoredValue<Callback<String, String>>,
 ) -> impl IntoView {
@@ -245,7 +256,14 @@ fn IconPickerChoices(
                                     on_change.run(changed_option_id.clone());
                                 })
                             >
-                                <LucideIcon icon=option.icon size=20 />
+                                {move || {
+                                    let color = if selected_id.with(|id| id == option.id) {
+                                        selected_color.get()
+                                    } else {
+                                        None
+                                    };
+                                    view! { <LucideIcon icon=option.icon color size=20 /> }
+                                }}
                                 <span class="sr-only">{option.label}</span>
                             </SelectableTile>
                         }

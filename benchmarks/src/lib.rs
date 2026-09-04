@@ -2,6 +2,13 @@
 
 use clap::{ValueEnum, builder::PossibleValue};
 
+#[doc(hidden)]
+pub mod custom_report;
+#[doc(hidden)]
+pub mod linux_process;
+#[doc(hidden)]
+pub mod statistics;
+
 pub const PACKAGE_NAME: &str = "mimux-benchmarks";
 
 const TERMINAL_BRIDGE_FAST_CASES: &[BenchmarkCase] = &[BenchmarkCase::BridgePtyOutput4k];

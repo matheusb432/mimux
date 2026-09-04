@@ -79,7 +79,11 @@ async fn detected_file_opens_in_the_shared_file_viewer_shelf() -> Result<()> {
         expect(page.locator(handles::TERMINAL_RECENT_FILES_MENU))
             .to_be_visible()
             .await?;
-        get_button(page, "Read agent-note.txt").click(None).await?;
+        let recent_file = get_button(page, "Read agent-note.txt");
+        expect(recent_file.locator("[data-file-icon=\"text\"]"))
+            .to_be_visible()
+            .await?;
+        recent_file.click(None).await?;
 
         expect(page.locator(handles::BOTTOM_SHELF))
             .to_have_attribute("data-state", "open")

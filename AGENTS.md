@@ -4,7 +4,7 @@ Mimux is a Linux phone terminal and file viewer built as a Rust workspace with a
 
 Use Cargo for Rust dependencies and `just` as the repository command interface.
 
-## Binding gate
+## Verification
 
 Finish changes with:
 
@@ -15,6 +15,10 @@ just test
 ```
 
 Raw Cargo commands are useful for focused feedback, but they do not replace the repository gate. Use `just --list` and the module-specific listings to discover the current command surface.
+
+## Rules
+
+- Never edit the [README](./README.md)
 
 ## Task guides
 

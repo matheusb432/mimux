@@ -9,8 +9,8 @@ use std::{
 use mimux_application::ports::{
     FileUploadStore, FileUploadStoreError, FileUploadStoreErrorKind,
     file_system::{
-        FileDirectoryEntry, FileMetadata, FileSystem, FileSystemError, FileSystemErrorKind,
-        OpenedPath,
+        BoundedFileDirectoryEntries, FileDirectoryEntry, FileMetadata, FileSystem, FileSystemError,
+        FileSystemErrorKind, OpenedPath,
     },
 };
 use rustix::{
@@ -100,6 +100,13 @@ impl OpenedPath for LocalOpenedPath {
     }
 
     fn read_dir(&self) -> Result<Vec<FileDirectoryEntry>, FileSystemError> {
+        Ok(self.read_dir_bounded(usize::MAX)?.entries)
+    }
+
+    fn read_dir_bounded(
+        &self,
+        entries_max: usize,
+    ) -> Result<BoundedFileDirectoryEntries, FileSystemError> {
         let descriptor = fs::openat(
             &self.file,
             ".",
@@ -113,8 +120,18 @@ impl OpenedPath for LocalOpenedPath {
             let entry = entry.map_err(open_error)?;
             let name_bytes = entry.file_name().to_bytes();
             self.push_directory_entry(&mut entries, name_bytes, entry.file_type());
+            if entries.len() > entries_max {
+                entries.truncate(entries_max);
+                return Ok(BoundedFileDirectoryEntries {
+                    entries,
+                    has_more: true,
+                });
+            }
         }
-        Ok(entries)
+        Ok(BoundedFileDirectoryEntries {
+            entries,
+            has_more: false,
+        })
     }
 
     fn read(&mut self) -> Result<Vec<u8>, FileSystemError> {

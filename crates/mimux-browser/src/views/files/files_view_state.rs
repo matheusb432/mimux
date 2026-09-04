@@ -1,5 +1,34 @@
+use codee::string::FromToStringCodec;
 use leptos::prelude::*;
-use mimux_models::{Profile, ProfileFileFilter, ProfileId, ProfileName};
+use leptos_use::storage::use_local_storage;
+use mimux_models::{FileSearchQuery, Profile, ProfileFileFilter, ProfileId, ProfileName};
+
+use super::api::list_directory::DirectoryTarget;
+
+const SEARCH_MODE_STORAGE_KEY: &str = "mimux.files.search-mode";
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) enum FileSearchMode {
+    #[default]
+    Folder,
+    Recursive,
+}
+
+impl FileSearchMode {
+    const fn storage_value(self) -> &'static str {
+        match self {
+            Self::Folder => "folder",
+            Self::Recursive => "recursive",
+        }
+    }
+
+    fn from_storage(value: &str) -> Self {
+        match value {
+            "recursive" => Self::Recursive,
+            _ => Self::Folder,
+        }
+    }
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct ActiveProfileFileFilter {
@@ -42,8 +71,12 @@ impl ObservedProfileFileFilter {
 
 #[derive(Clone, Copy)]
 pub(super) struct FilesViewState {
-    current_directory: RwSignal<Option<String>>,
+    current_directory: RwSignal<Option<DirectoryTarget>>,
     query: RwSignal<String>,
+    search_open: RwSignal<bool>,
+    search_mode: Signal<FileSearchMode>,
+    set_search_mode: WriteSignal<String>,
+    recursive_search_pending: RwSignal<bool>,
     viewing: RwSignal<Option<String>>,
     observed_profile_filter: RwSignal<ObservedProfileFileFilter>,
     listing_generation: RwSignal<u64>,
@@ -51,16 +84,24 @@ pub(super) struct FilesViewState {
 
 impl FilesViewState {
     pub(super) fn new() -> Self {
+        let (stored_search_mode, set_search_mode, _) =
+            use_local_storage::<String, FromToStringCodec>(SEARCH_MODE_STORAGE_KEY);
         Self {
             current_directory: RwSignal::new(None),
             query: RwSignal::new(String::new()),
+            search_open: RwSignal::new(false),
+            search_mode: Signal::derive(move || {
+                FileSearchMode::from_storage(&stored_search_mode.get())
+            }),
+            set_search_mode,
+            recursive_search_pending: RwSignal::new(false),
             viewing: RwSignal::new(None),
             observed_profile_filter: RwSignal::new(ObservedProfileFileFilter::Unobserved),
             listing_generation: RwSignal::new(0),
         }
     }
 
-    pub(super) fn current_directory(self) -> RwSignal<Option<String>> {
+    pub(super) fn current_directory(self) -> RwSignal<Option<DirectoryTarget>> {
         self.current_directory
     }
 
@@ -72,8 +113,52 @@ impl FilesViewState {
         self.query
     }
 
+    pub(super) fn normalized_query(self) -> Option<FileSearchQuery> {
+        FileSearchQuery::try_new(self.query.get()).ok()
+    }
+
+    pub(super) fn normalized_query_untracked(self) -> Option<FileSearchQuery> {
+        FileSearchQuery::try_new(self.query.get_untracked()).ok()
+    }
+
+    pub(super) fn search_open(self) -> RwSignal<bool> {
+        self.search_open
+    }
+
+    pub(super) fn search_mode(self) -> FileSearchMode {
+        self.search_mode.get()
+    }
+
+    pub(super) fn set_search_mode(self, mode: FileSearchMode) {
+        if let Some(query) = self.normalized_query_untracked() {
+            self.query.set(query.into_inner());
+        }
+        self.set_search_mode.set(mode.storage_value().to_owned());
+    }
+
+    pub(super) fn recursive_search_pending(self) -> RwSignal<bool> {
+        self.recursive_search_pending
+    }
+
     pub(super) fn viewing(self) -> RwSignal<Option<String>> {
         self.viewing
+    }
+
+    pub(super) fn navigate(self, target: Option<DirectoryTarget>) {
+        self.viewing.set(None);
+        self.current_directory.set(target);
+        self.clear_search();
+    }
+
+    pub(super) fn open_file(self, path: String) {
+        self.search_open.set(false);
+        self.viewing.set(Some(path));
+    }
+
+    pub(super) fn clear_search(self) {
+        self.query.set(String::new());
+        self.search_open.set(false);
+        self.recursive_search_pending.set(false);
     }
 
     pub(super) fn observe_profile_filter(self, current: Option<ActiveProfileFileFilter>) -> bool {
@@ -127,5 +212,22 @@ mod tests {
         assert!(observed.observe(Some(filter("personal", ProfileFileFilter::AllFiles,))));
         assert!(observed.observe(None));
         assert!(!observed.observe(None));
+    }
+
+    #[test]
+    fn invalid_or_unavailable_search_mode_falls_back_to_folder() {
+        assert_eq!(
+            FileSearchMode::from_storage("recursive"),
+            FileSearchMode::Recursive
+        );
+        assert_eq!(
+            FileSearchMode::from_storage("folder"),
+            FileSearchMode::Folder
+        );
+        assert_eq!(FileSearchMode::from_storage(""), FileSearchMode::Folder);
+        assert_eq!(
+            FileSearchMode::from_storage("future-mode"),
+            FileSearchMode::Folder
+        );
     }
 }

@@ -1,10 +1,13 @@
 # Mimux
 
-Mimux is a phone terminal and file viewer hosted on Linux, macOS, or Windows 11. The server stays bound to loopback, serves its embedded browser client, and can be exposed privately to a phone through an optional Tailscale Serve mapping.
+Mimux is a phone terminal and file viewer hosted on a local PC. The server serves its embedded browser client, and can be exposed privately to a phone through an optional Tailscale Serve mapping.
 
 ## Install
 
-Mimux requires Rust/Cargo. It uses a systemd user service on Linux, a LaunchAgent on macOS, and a current-user scheduled task on Windows 11. None of those paths requires administrator privileges for routine setup or lifecycle commands. `tmux` remains optional for persistent terminal sessions; new installations use direct shells by default. The eventual crates.io installation command is:
+Mimux requires Rust/Cargo. It uses a systemd user service on Linux, a LaunchAgent on macOS, and a current-user scheduled task on Windows 11.
+
+<!-- TODO: update once published on crates io -->
+The eventual crates.io installation command is:
 
 ```sh
 cargo install mimux --locked
@@ -24,10 +27,18 @@ mimux up
 mimux status
 ```
 
+<!-- TODO: review and rewrite -->
 `mimux setup` validates the installed server version, writes the TOML configuration, and registers a stopped user service. It validates `tmux` only when an existing database selects the persistent tmux lifecycle. The server creates and migrates the application database on startup. Setup does not start Mimux, enable autostart, install Tailscale, or change Tailscale configuration.
+
+## Terminal Shell
+
+New installations use direct shells on the terminal viewer, but `tmux` can be enabled to have direct integration with it, like creating a new session creating and attaching to it.
+
+Other multiplexers can also be used, but not with official app support. As of right now, only `tmux` has this support.
 
 ## Configuration
 
+<!-- TODO: separate setup by platform OS -->
 The configuration file uses the platform user-configuration directory. Common defaults are `~/.config/mimux/config.toml` on Linux, `~/Library/Application Support/mimux/config.toml` on macOS, and `%APPDATA%\mimux\config.toml` on Windows:
 
 ```toml
@@ -42,7 +53,7 @@ Set `MIMUX_CONFIG` to use another file. The server port resolves in this order:
 3. `server.port` in the TOML file
 4. `7681`
 
-Run `mimux setup` again after changing the installed version or service configuration. Setup is repeatable; fix any reported validation or registration failure and rerun it.
+Run `mimux setup` again after changing the installed version or service configuration.
 
 ## Service lifecycle
 
@@ -60,7 +71,9 @@ mimux autostart enable
 mimux autostart disable
 ```
 
-The same autostart control is available under Settings > System. That screen also selects direct-shell or persistent tmux lifecycle for project terminals. Existing databases keep their current shell lifecycle during migration.
+The same autostart control is available under `Settings > System` in the app.
+
+## Upgrading
 
 Upgrade an installed release with:
 
@@ -71,17 +84,17 @@ mimux setup
 mimux up
 ```
 
-Mimux relies on Cargo for binary replacement and SQLx for transactional migrations. It does not maintain a second binary store, self-update, or implement application-level database rollback.
-
 See [Platform installation and lifecycle](docs/platform-installation.md) for native registration, data and log locations, and macOS/Windows smoke-test checklists.
 
 ## Phone access through Tailscale
 
-Tailscale is optional and remains user-managed. After installing and authenticating your devices in the same tailnet, enable only the Mimux HTTPS mapping:
+Tailscale is **optional** as an access option, any self-hosted alternative works as long as your phone can reach the published web app with mimux served in it.
+
+After installing and authenticating your devices in the same tailnet, enable the Mimux HTTPS mapping:
 
 ```sh
 mimux tailscale enable
 mimux tailscale status
 ```
 
-Open the printed HTTPS URL on the phone. See [Private Mimux access with Tailscale](docs/tailscale-access.md) for tailnet prerequisites, safety boundaries, and troubleshooting.
+Open the printed HTTPS URL on the phone. See [Private Mimux access with Tailscale](docs/tailscale-access.md) for more info.

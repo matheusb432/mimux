@@ -5,7 +5,7 @@ use mimux_models::{
 };
 use thiserror::Error;
 
-use super::decode_viewable_extensions;
+use super::{decode_file_ignore_mode, decode_viewable_extensions};
 
 #[derive(Debug)]
 pub struct GetProject {
@@ -37,6 +37,7 @@ pub async fn execute(
             appearance_icon AS "appearance_icon!",
             appearance_color_override,
             viewable_extensions AS "viewable_extensions!",
+            file_ignore_mode AS "file_ignore_mode!",
             disabled_at IS NOT NULL AS "disabled!: bool"
         FROM project
         WHERE project_id = ?1
@@ -70,6 +71,7 @@ pub async fn execute(
     };
 
     let viewable_extensions = decode_viewable_extensions(&row.viewable_extensions)?;
+    let file_ignore_mode = decode_file_ignore_mode(&row.file_ignore_mode)?;
     Ok(Project::new_with_appearance(
         ProjectId::try_new(row.project_id).context("validating stored project ID")?,
         ProjectName::try_new(row.display_name).context("validating stored project display name")?,
@@ -84,5 +86,6 @@ pub async fn execute(
             ProjectStatus::Enabled
         },
     )
-    .with_viewable_extensions(viewable_extensions))
+    .with_viewable_extensions(viewable_extensions)
+    .with_file_ignore_mode(file_ignore_mode))
 }

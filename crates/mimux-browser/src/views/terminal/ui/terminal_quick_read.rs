@@ -13,11 +13,14 @@ use super::{
     },
 };
 use crate::{
-    entities::files::{FileViewerShelf, file_name},
     shared::ui::{
         disclosure::{Disclosure, use_disclosure_with_initial},
+        file_system_browser::{
+            FileSystemEntryRow, FileSystemEntryRowPresentation, FileSystemRowKind,
+        },
         lucide_icon::LucideIcon,
     },
+    views::files::ui::file_viewer::{FileViewerShelf, file_name},
 };
 
 const RECENT_FILES_MENU_ID: &str = "terminal-recent-files-menu";
@@ -152,22 +155,13 @@ fn RecentFileButton(path: String, on_select: Callback<String>) -> impl IntoView 
     let aria_label = StoredValue::new(aria_label);
     let path = StoredValue::new(path);
     view! {
-        <button
-            type="button"
-            class="flex min-h-touch-target w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-text cursor-pointer hover:bg-surface focus:outline-none focus-visible:bg-surface2 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
-            aria-label=aria_label.get_value()
-            title=path.get_value()
-            on:click=move |_| on_select.run(path.get_value())
-        >
-            <span class="grid h-8 w-8 flex-none place-items-center rounded-lg bg-accent/10 text-accent">
-                <LucideIcon icon=icondata::LuFileText size=17 />
-            </span>
-            <span class="min-w-0 flex-1">
-                <span class="block truncate text-sm font-semibold">{name.get_value()}</span>
-                <span class="mt-0.5 block truncate font-mono text-micro text-faint">
-                    {path.get_value()}
-                </span>
-            </span>
-        </button>
+        <FileSystemEntryRow
+            label=name.get_value()
+            detail=path.get_value()
+            kind=FileSystemRowKind::File
+            presentation=FileSystemEntryRowPresentation::CompactMenu
+            aria_label=aria_label.get_value()
+            on_click=Callback::new(move |()| on_select.run(path.get_value()))
+        />
     }
 }

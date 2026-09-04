@@ -16,6 +16,7 @@ enum ProjectMetadataField {
     Directory,
     MuxSessionName,
     ViewableExtensions,
+    FileIgnoreMode,
 }
 
 impl ProjectMetadataField {
@@ -25,6 +26,7 @@ impl ProjectMetadataField {
             Self::Directory => "directory",
             Self::MuxSessionName => "mux_session_name",
             Self::ViewableExtensions => "viewable_extensions",
+            Self::FileIgnoreMode => "file_ignore_mode",
         }
     }
 }
@@ -51,6 +53,9 @@ impl UpdateProject {
         if project.viewable_extensions() != &metadata.viewable_extensions {
             fields.push(ProjectMetadataField::ViewableExtensions);
         }
+        if project.file_ignore_mode() != metadata.file_ignore_mode {
+            fields.push(ProjectMetadataField::FileIgnoreMode);
+        }
         (!fields.is_empty()).then(|| Self {
             project_id: project.id().clone(),
             metadata,
@@ -73,6 +78,10 @@ impl UpdateProject {
                     .iter()
                     .map(ToString::to_string)
                     .collect(),
+                file_ignore_mode: mimux_wire::v1::ProjectFileIgnoreMode::from(
+                    self.metadata.file_ignore_mode,
+                )
+                .into(),
             }),
             update_mask: Some(FieldMask {
                 paths: self
@@ -151,6 +160,7 @@ mod tests {
             directory: ProjectPath::try_new("/srv/mimux").unwrap(),
             mux_session_name: ProjectMuxSessionName::try_new("mimux").unwrap(),
             viewable_extensions: ViewableFileExtensions::default(),
+            file_ignore_mode: project().file_ignore_mode(),
         };
 
         let request = UpdateProject::between(&project(), metadata)

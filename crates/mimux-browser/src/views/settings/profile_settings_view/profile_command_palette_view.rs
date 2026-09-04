@@ -38,20 +38,20 @@ use crate::{
             update_action::{UpdateCommandPaletteAction, use_update_command_palette_action},
         },
         profiles::api::query::use_get_profile,
-        terminal_actions::{action_form::TerminalActionForm, custom_action_display_label},
+        terminal_actions::custom_action_display_label,
     },
     shared::{
         grpc::report_request_error,
         toast::toast_context::ToastContext,
         ui::{
-            app_bar::AppBar,
+            app_bar::{RoutedAppBarConfig, RoutedAppBarController},
             button::{Button, ButtonSize},
-            icon_button::{IconButton, IconButtonTone},
+            icon_button::IconButton,
             lucide_icon::LucideIcon,
-            screen::Screen,
             status_state::{StatusState, StatusStateVariant},
         },
     },
+    views::terminal::ui::action_form::TerminalActionForm,
 };
 
 #[derive(Clone, Copy)]
@@ -187,6 +187,7 @@ impl CommandPaletteEditorState {
 #[component]
 pub(crate) fn ProfileCommandPaletteView() -> impl IntoView {
     let i18n = use_i18n();
+    let app_navigation = use_app_navigation();
     let params = use_params_map();
     let profile_id = params.with(|params| {
         params
@@ -194,16 +195,26 @@ pub(crate) fn ProfileCommandPaletteView() -> impl IntoView {
             .and_then(|value| value.parse::<i64>().ok())
             .and_then(|value| ProfileId::try_new(value).ok())
     });
+    let back_profile_id = profile_id;
+    RoutedAppBarController::expect().configure(RoutedAppBarConfig::new(
+        t_string!(i18n, command_palette.title),
+        t_string!(i18n, command_palette.back_to_profile),
+        Callback::new(move |()| {
+            if let Some(profile_id) = back_profile_id {
+                app_navigation.settings.profile(profile_id);
+            } else {
+                app_navigation.settings.profiles();
+            }
+        }),
+    ));
 
     match profile_id {
         Some(profile_id) => view! { <ProfileCommandPalette profile_id /> }.into_any(),
         None => view! {
-            <Screen>
-                <StatusState
-                    message=t_string!(i18n, command_palette.not_found)
-                    variant=StatusStateVariant::Error
-                />
-            </Screen>
+            <StatusState
+                message=t_string!(i18n, command_palette.not_found)
+                variant=StatusStateVariant::Error
+            />
         }
         .into_any(),
     }
@@ -216,29 +227,25 @@ fn ProfileCommandPalette(profile_id: ProfileId) -> impl IntoView {
     view! {
         <Transition fallback=move || {
             view! {
-                <Screen>
-                    <StatusState
-                        message=t_string!(i18n, command_palette.loading)
-                        variant=StatusStateVariant::Loading
-                    />
-                </Screen>
+                <StatusState
+                    message=t_string!(i18n, command_palette.loading)
+                    variant=StatusStateVariant::Loading
+                />
             }
         }>
             {move || match profile_resource.get() {
                 None => ().into_any(),
                 Some(Err(error)) => {
                     view! {
-                        <Screen>
-                            <StatusState
-                                message=report_request_error(
-                                    "loading command palette profile failed",
-                                    i18n.get_locale(),
-                                    &error,
-                                    list_profiles_error_message,
-                                )
-                                variant=StatusStateVariant::Error
-                            />
-                        </Screen>
+                        <StatusState
+                            message=report_request_error(
+                                "loading command palette profile failed",
+                                i18n.get_locale(),
+                                &error,
+                                list_profiles_error_message,
+                            )
+                            variant=StatusStateVariant::Error
+                        />
                     }
                         .into_any()
                 }
@@ -501,167 +508,163 @@ fn ProfileCommandPaletteEditor(profile_id: ProfileId, profile_name: ProfileName)
     });
     let retry_profile_id = profile_id;
     let profile_context_name = profile_name.as_str().to_owned();
+    let title = Signal::derive(move || match screen.get() {
+        CommandPaletteScreen::Menu => t_string!(i18n, command_palette.title).to_owned(),
+        CommandPaletteScreen::CreateAction { .. } => {
+            t_string!(i18n, command_palette.new_action).to_owned()
+        }
+        CommandPaletteScreen::EditAction(_) => {
+            t_string!(i18n, command_palette.edit_shared_action).to_owned()
+        }
+        CommandPaletteScreen::CreateMenu { .. } => {
+            t_string!(i18n, command_palette.new_submenu).to_owned()
+        }
+    });
+    let back_label = Signal::derive(move || {
+        if screen.get() != CommandPaletteScreen::Menu || state.menu_path.with(|path| path.len() > 1)
+        {
+            t_string!(i18n, common.back).to_owned()
+        } else {
+            t_string!(i18n, command_palette.back_to_profile).to_owned()
+        }
+    });
+    let app_bar_action = ViewFn::from(move || {
+        if screen.get() == CommandPaletteScreen::Menu {
+            view! {
+                <IconButton
+                    aria_label=t_string!(i18n, command_palette.save_palette)
+                    test_id=test_ids::COMMAND_PALETTE_SAVE.value()
+                    disabled=save_disabled
+                    aria_busy=replace_command_palette.pending()
+                    on_click=save
+                >
+                    <LucideIcon icon=icondata::LuSave size=18 />
+                </IconButton>
+            }
+            .into_any()
+        } else {
+            ().into_any()
+        }
+    });
+    RoutedAppBarController::expect()
+        .configure(RoutedAppBarConfig::new(title, back_label, back).with_action(app_bar_action));
 
     view! {
-        <Screen>
-            {move || {
-                let current_screen = screen.get();
-                let title = match &current_screen {
-                    CommandPaletteScreen::Menu => t_string!(i18n, command_palette.title).to_owned(),
-                    CommandPaletteScreen::CreateAction { .. } => {
-                        t_string!(i18n, command_palette.new_action).to_owned()
-                    }
-                    CommandPaletteScreen::EditAction(_) => {
-                        t_string!(i18n, command_palette.edit_shared_action).to_owned()
-                    }
-                    CommandPaletteScreen::CreateMenu { .. } => {
-                        t_string!(i18n, command_palette.new_submenu).to_owned()
-                    }
-                };
-                let back_label = if current_screen != CommandPaletteScreen::Menu
-                    || state.menu_path.with(|path| path.len() > 1)
-                {
-                    t_string!(i18n, common.back).to_owned()
-                } else {
-                    t_string!(i18n, command_palette.back_to_profile).to_owned()
-                };
-                let header_action = (current_screen == CommandPaletteScreen::Menu)
-                    .then(|| {
-                        view! {
-                            <IconButton
-                                tone=IconButtonTone::Accent
-                                aria_label=t_string!(i18n, command_palette.save_palette)
-                                test_id=test_ids::COMMAND_PALETTE_SAVE.value()
-                                disabled=save_disabled
-                                aria_busy=replace_command_palette.pending()
-                                on_click=save
-                            >
-                                <LucideIcon icon=icondata::LuSave size=18 />
-                            </IconButton>
+        <Transition fallback=move || {
+            view! {
+                <div class="flex min-h-0 flex-1 items-center justify-center">
+                    <StatusState
+                        message=t_string!(i18n, command_palette.loading)
+                        variant=StatusStateVariant::Loading
+                    />
+                </div>
+            }
+        }>
+            {move || match command_palette_resource.get() {
+                None => ().into_any(),
+                Some(Err(error)) => {
+                    let detail = report_request_error(
+                        "loading a profile command palette failed",
+                        i18n.get_locale(),
+                        &error,
+                        get_profile_command_palette_error_message,
+                    );
+                    let action: Children = Box::new({
+                        let profile_id = retry_profile_id;
+                        move || {
+                            view! {
+                                <Button
+                                    size=ButtonSize::Compact
+                                    on_click=Callback::new(move |()| {
+                                        invalidate_profile_command_palette_query(profile_id);
+                                    })
+                                >
+                                    {t_string!(i18n, common.retry)}
+                                </Button>
+                            }
+                                .into_any()
                         }
                     });
-                view! {
-                    <AppBar title on_back=back back_label>
-                        {header_action}
-                    </AppBar>
+                    view! {
+                        <div class="flex min-h-0 flex-1 items-center justify-center">
+                            <StatusState
+                                message=t_string!(i18n, command_palette.load_failed)
+                                detail=Some(detail)
+                                action=Some(action)
+                                variant=StatusStateVariant::Error
+                            />
+                        </div>
+                    }
+                        .into_any()
+                }
+                Some(Ok(_)) => {
+                    match screen.get() {
+                        CommandPaletteScreen::Menu => {
+                            view! {
+                                <CommandPaletteMenuEditor
+                                    state
+                                    actions
+                                    actions_resource
+                                    on_create_action=create_action_for_menu
+                                    on_create_menu=create_submenu_for_menu
+                                    on_edit_action=edit_action
+                                />
+                            }
+                                .into_any()
+                        }
+                        CommandPaletteScreen::CreateAction { .. } => {
+                            view! {
+                                <TerminalActionForm
+                                    pending=create_action.pending().into()
+                                    on_cancel=form_cancel
+                                    on_submit=submit_action
+                                />
+                            }
+                                .into_any()
+                        }
+                        CommandPaletteScreen::EditAction(action) => {
+                            view! {
+                                <TerminalActionForm
+                                    initial=action.configuration().clone()
+                                    pending=update_action.pending().into()
+                                    on_cancel=form_cancel
+                                    on_submit=submit_action
+                                />
+                            }
+                                .into_any()
+                        }
+                        CommandPaletteScreen::CreateMenu { .. } => {
+                            view! {
+                                <CommandPaletteMenuForm
+                                    state
+                                    actions
+                                    actions_resource
+                                    on_cancel=form_cancel
+                                    on_submit=submit_submenu
+                                />
+                            }
+                                .into_any()
+                        }
+                    }
                 }
             }}
-            <Transition fallback=move || {
-                view! {
-                    <div class="flex min-h-0 flex-1 items-center justify-center">
-                        <StatusState
-                            message=t_string!(i18n, command_palette.loading)
-                            variant=StatusStateVariant::Loading
-                        />
-                    </div>
-                }
-            }>
-                {move || match command_palette_resource.get() {
-                    None => ().into_any(),
-                    Some(Err(error)) => {
-                        let detail = report_request_error(
-                            "loading a profile command palette failed",
+        </Transition>
+        <p
+            class="min-h-11 shrink-0 border-t border-line bg-surface px-3 py-2 text-xs leading-relaxed text-dim"
+            aria-live="polite"
+        >
+            {move || {
+                state
+                    .status
+                    .get()
+                    .unwrap_or_else(|| {
+                        td_string!(
                             i18n.get_locale(),
-                            &error,
-                            get_profile_command_palette_error_message,
-                        );
-                        let action: Children = Box::new({
-                            let profile_id = retry_profile_id;
-                            move || {
-                                view! {
-                                    <Button
-                                        size=ButtonSize::Compact
-                                        on_click=Callback::new(move |()| {
-                                            invalidate_profile_command_palette_query(profile_id);
-                                        })
-                                    >
-                                        {t_string!(i18n, common.retry)}
-                                    </Button>
-                                }
-                                    .into_any()
-                            }
-                        });
-                        view! {
-                            <div class="flex min-h-0 flex-1 items-center justify-center">
-                                <StatusState
-                                    message=t_string!(i18n, command_palette.load_failed)
-                                    detail=Some(detail)
-                                    action=Some(action)
-                                    variant=StatusStateVariant::Error
-                                />
-                            </div>
-                        }
-                            .into_any()
-                    }
-                    Some(Ok(_)) => {
-                        match screen.get() {
-                            CommandPaletteScreen::Menu => {
-                                view! {
-                                    <CommandPaletteMenuEditor
-                                        state
-                                        actions
-                                        actions_resource
-                                        on_create_action=create_action_for_menu
-                                        on_create_menu=create_submenu_for_menu
-                                        on_edit_action=edit_action
-                                    />
-                                }
-                                    .into_any()
-                            }
-                            CommandPaletteScreen::CreateAction { .. } => {
-                                view! {
-                                    <TerminalActionForm
-                                        pending=create_action.pending().into()
-                                        on_cancel=form_cancel
-                                        on_submit=submit_action
-                                    />
-                                }
-                                    .into_any()
-                            }
-                            CommandPaletteScreen::EditAction(action) => {
-                                view! {
-                                    <TerminalActionForm
-                                        initial=action.configuration().clone()
-                                        pending=update_action.pending().into()
-                                        on_cancel=form_cancel
-                                        on_submit=submit_action
-                                    />
-                                }
-                                    .into_any()
-                            }
-                            CommandPaletteScreen::CreateMenu { .. } => {
-                                view! {
-                                    <CommandPaletteMenuForm
-                                        state
-                                        actions
-                                        actions_resource
-                                        on_cancel=form_cancel
-                                        on_submit=submit_submenu
-                                    />
-                                }
-                                    .into_any()
-                            }
-                        }
-                    }
-                }}
-            </Transition>
-            <p
-                class="min-h-11 shrink-0 border-t border-line bg-surface px-3 py-2 text-xs leading-relaxed text-dim"
-                aria-live="polite"
-            >
-                {move || {
-                    state
-                        .status
-                        .get()
-                        .unwrap_or_else(|| {
-                            td_string!(
-                                i18n.get_locale(),
-                            command_palette.profile_context,
-                            profile_name = profile_context_name.as_str()
-                            )
-                        })
-                }}
-            </p>
-        </Screen>
+                        command_palette.profile_context,
+                        profile_name = profile_context_name.as_str()
+                        )
+                    })
+            }}
+        </p>
     }
 }

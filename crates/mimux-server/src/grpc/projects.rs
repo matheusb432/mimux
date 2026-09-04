@@ -15,13 +15,16 @@ use mimux_models::{
     ProjectColor, ProjectIcon, ProjectId, ProjectMuxSessionName, ProjectName, ProjectPath,
     SessionName, ViewableFileExtensions,
 };
-use mimux_wire::v1::{
-    CreateProjectRequest, CreateProjectResponse, CreateProjectTerminalSessionsRequest,
-    CreateProjectTerminalSessionsResponse, DeleteProjectRequest, DeleteProjectResponse,
-    DisableProjectRequest, DisableProjectResponse, EnableProjectRequest, EnableProjectResponse,
-    ErrorDetail, ErrorReason, GetProjectRequest, GetProjectResponse, ListProjectsRequest,
-    ListProjectsResponse, SetProjectAppearanceRequest, SetProjectAppearanceResponse,
-    UpdateProjectRequest, UpdateProjectResponse, project_service_server::ProjectService,
+use mimux_wire::{
+    decode_project_file_ignore_mode,
+    v1::{
+        CreateProjectRequest, CreateProjectResponse, CreateProjectTerminalSessionsRequest,
+        CreateProjectTerminalSessionsResponse, DeleteProjectRequest, DeleteProjectResponse,
+        DisableProjectRequest, DisableProjectResponse, EnableProjectRequest, EnableProjectResponse,
+        ErrorDetail, ErrorReason, GetProjectRequest, GetProjectResponse, ListProjectsRequest,
+        ListProjectsResponse, SetProjectAppearanceRequest, SetProjectAppearanceResponse,
+        UpdateProjectRequest, UpdateProjectResponse, project_service_server::ProjectService,
+    },
 };
 use tonic::{Code, Request, Response, Status};
 
@@ -89,6 +92,8 @@ impl ProjectService for ProjectApi {
                 .transpose()
                 .map_err(|_| invalid_argument("color"))?,
             viewable_extensions: decode_viewable_extensions(request.viewable_extensions)?,
+            file_ignore_mode: decode_project_file_ignore_mode(request.file_ignore_mode)
+                .map_err(|_| invalid_argument("file_ignore_mode"))?,
         };
         let mut connection = acquire_database_connection(&self.state.database).await?;
         create_project::execute(command, &mut connection)
@@ -224,6 +229,7 @@ fn decode_update_project(
     let mut mux_session_name = None;
     let mut color = ProjectColorChange::Unchanged;
     let mut viewable_extensions = None;
+    let mut file_ignore_mode = None;
     for path in paths {
         match path.as_str() {
             "display_name" => {
@@ -258,6 +264,12 @@ fn decode_update_project(
                     changes.viewable_extensions.clone(),
                 )?);
             }
+            "file_ignore_mode" => {
+                file_ignore_mode = Some(
+                    decode_project_file_ignore_mode(changes.file_ignore_mode)
+                        .map_err(|_| invalid_argument("file_ignore_mode"))?,
+                );
+            }
             _ => return Err(invalid_argument("update_mask")),
         }
     }
@@ -269,6 +281,7 @@ fn decode_update_project(
         mux_session_name,
         color,
         viewable_extensions,
+        file_ignore_mode,
     })
 }
 

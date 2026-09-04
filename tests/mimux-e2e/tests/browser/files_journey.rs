@@ -8,7 +8,9 @@ use mimux_e2e::{
 };
 use playwright_rs::{
     expect,
-    protocol::{EmulateMediaOptions, FilePayload, Locator, Page, ReducedMotion},
+    protocol::{
+        EmulateMediaOptions, FilePayload, Locator, Page, ReducedMotion, SelectOption, Viewport,
+    },
 };
 use serde_json::json;
 
@@ -38,14 +40,25 @@ const HTML_FIXTURE: &str = r#"<!doctype html>
 // selection created by real pointer input over the source preview.
 const SELECTED_TEXT_SCRIPT: &str =
     "(element) => element.ownerDocument.getSelection()?.toString() ?? ''";
+const DESKTOP_VIEWPORT: Viewport = Viewport {
+    width: 1280,
+    height: 800,
+};
 
 fn home_fixture() -> Result<tempfile::TempDir> {
     let home = tempfile::tempdir()?;
     std::fs::create_dir(home.path().join("cache"))?;
     std::fs::create_dir(home.path().join("browse"))?;
     std::fs::create_dir(home.path().join("docs"))?;
+    std::fs::create_dir(home.path().join("docs/.git"))?;
+    std::fs::create_dir(home.path().join("docs/target"))?;
     std::fs::write(home.path().join("browse/inner.txt"), "inner file body\n")?;
     std::fs::write(home.path().join("docs/project.txt"), "project file body\n")?;
+    std::fs::write(home.path().join("docs/ignored.txt"), "ignored file body\n")?;
+    std::fs::write(
+        home.path().join("docs/.gitignore"),
+        "target/\nignored.txt\n",
+    )?;
     std::fs::write(home.path().join("notes.md"), "# searchable notes\n")?;
     std::fs::write(home.path().join("preview.html"), HTML_FIXTURE)?;
     Ok(home)
@@ -57,6 +70,81 @@ async fn open_direct_directory(page: &Page, path: &std::path::Path) -> Result<()
     search.fill(&path.to_string_lossy(), None).await?;
     search.press("Enter", None).await?;
     Ok(())
+}
+
+async fn file_icons_render_at_viewport(
+    spec_name: &str,
+    viewport: Viewport,
+    is_mobile: bool,
+) -> Result<()> {
+    let Some(spec) = Spec::start_with(spec_name, move |options| {
+        options
+            .viewport(viewport)
+            .is_mobile(is_mobile)
+            .has_touch(is_mobile)
+    })
+    .await?
+    else {
+        return Ok(());
+    };
+
+    let outcome = async {
+        let home = home_fixture()?;
+        std::fs::write(home.path().join("unknown.mux"), "unknown file type\n")?;
+        let mut options = ServerOptions::tracked_profile(
+            "icons",
+            vec![TrackedProjectSeed::new(
+                home.path().join("docs"),
+                "ICO",
+                "docs",
+                "file_icons",
+            )],
+            ProfileFileFilterSeed::AllFiles,
+        )?;
+        options.cwd = Some(home.path().to_path_buf());
+        let server = app::start(options).await?;
+        let page = &spec.session.page;
+        let errors = console::capture_errors(page).await?;
+
+        page.goto(&server.origin(), None).await?;
+        errors.assert_silent()?;
+        page.locator(handles::FILES_TAB_BUTTON).click(None).await?;
+        open_direct_directory(page, home.path()).await?;
+
+        for (entry, icon) in [
+            ("notes.md", "markdown"),
+            ("docs", "folder_docs"),
+            ("browse", "_folder"),
+            ("unknown.mux", "_file"),
+        ] {
+            expect(
+                page.locator(handles::file_row(entry))
+                    .locator(format!("[data-file-icon=\"{icon}\"]")),
+            )
+            .to_be_visible()
+            .await?;
+        }
+        expect(
+            page.locator(handles::file_row(".."))
+                .locator("[data-file-icon]"),
+        )
+        .to_have_count(0)
+        .await?;
+        errors.assert_silent()
+    }
+    .await;
+
+    spec.finish(outcome).await
+}
+
+#[tokio::test]
+async fn file_icons_render_on_phone() -> Result<()> {
+    file_icons_render_at_viewport("file_icons_phone", PHONE_VIEWPORT, true).await
+}
+
+#[tokio::test]
+async fn file_icons_render_on_desktop() -> Result<()> {
+    file_icons_render_at_viewport("file_icons_desktop", DESKTOP_VIEWPORT, false).await
 }
 
 async fn layout_x(locator: &Locator, label: &str) -> Result<f64> {
@@ -251,6 +339,15 @@ async fn verify_project_root_navigation(page: &Page) -> Result<()> {
         .to_have_count(0)
         .await?;
     let project_file = page.locator(handles::file_row("project.txt"));
+    expect(page.locator(handles::file_row(".git")))
+        .to_have_count(0)
+        .await?;
+    expect(page.locator(handles::file_row("target")))
+        .to_have_count(0)
+        .await?;
+    expect(page.locator(handles::file_row("ignored.txt")))
+        .to_have_count(0)
+        .await?;
     verify_project_file_shelf(page, &breadcrumbs, &project_file).await?;
     page.locator(handles::current_file_breadcrumb())
         .click(None)
@@ -298,7 +395,14 @@ async fn verify_file_shelf_interactions(
         .to_have_text("preview activated")
         .await?;
 
-    page.locator(handles::FILES_SOURCE_MODE).click(None).await?;
+    let preview_mode = page.locator(handles::FILES_PREVIEW_MODE);
+    expect(preview_mode.clone())
+        .to_have_value("rendered")
+        .await?;
+    preview_mode
+        .select_option(SelectOption::Label("Source".to_owned()), None)
+        .await?;
+    expect(preview_mode).to_have_value("source").await?;
     let source = page.locator(handles::FILES_SOURCE_PREVIEW);
     expect(source.clone())
         .to_contain_text("<h1>Rendered fixture</h1>")
@@ -311,12 +415,12 @@ async fn verify_file_shelf_interactions(
         .await?
         .context("HTML source preview has no layout box")?;
     page.mouse()
-        .dblclick(source_layout.x + 24.0, source_layout.y + 14.0, None)
+        .dblclick(source_layout.x + 48.0, source_layout.y + 14.0, None)
         .await?;
     let selected_text: String = source.evaluate(SELECTED_TEXT_SCRIPT, None::<()>).await?;
     ensure!(
-        selected_text.contains("doctype"),
-        "double-clicking the HTML source selected {selected_text:?} instead of source text"
+        matches!(selected_text.trim(), "doctype" | "html"),
+        "double-clicking the HTML source selected {selected_text:?} instead of a source token"
     );
     dismiss_file_shelf_with_drag(page).await?;
     expect(preview.clone()).to_be_focused().await?;
@@ -329,6 +433,9 @@ async fn verify_file_shelf_interactions(
     .await?;
     notes.click(None).await?;
     expect(dialog(page)).to_be_visible().await?;
+    expect(page.locator(handles::FILES_PREVIEW_MODE))
+        .to_have_count(0)
+        .await?;
     page.keyboard().press("End", None).await?;
     expect(dialog(page)).to_be_hidden().await?;
     expect(notes.clone()).to_be_focused().await?;
@@ -375,6 +482,18 @@ async fn saved_filter_keeps_direct_browsing_and_preview_available() -> Result<()
             .to_be_visible()
             .await?;
 
+        page.locator(handles::file_row("docs")).click(None).await?;
+        expect(page.locator(handles::file_row(".git")))
+            .to_be_visible()
+            .await?;
+        expect(page.locator(handles::file_row("target")))
+            .to_be_visible()
+            .await?;
+        expect(page.locator(handles::file_row("ignored.txt")))
+            .to_be_visible()
+            .await?;
+        open_direct_directory(page, home.path()).await?;
+
         directory.click(None).await?;
         let inner = page.locator(handles::file_row("inner.txt"));
         expect(inner.clone()).to_be_visible().await?;
@@ -417,6 +536,150 @@ async fn saved_filter_keeps_direct_browsing_and_preview_available() -> Result<()
 
         verify_file_shelf_interactions(page, &notes, &preview).await?;
         Ok(())
+    }
+    .await;
+
+    spec.finish(outcome).await
+}
+
+async fn verify_file_search_header(page: &Page) -> Result<(Locator, Locator)> {
+    let search_button = page.locator(handles::FILES_SEARCH_BUTTON);
+    search_button.click(None).await?;
+    let search = page.locator(handles::FILES_SEARCH_INPUT);
+    expect(search.clone()).to_be_focused().await?;
+    expect(search.clone())
+        .to_have_attribute("maxlength", "256")
+        .await?;
+    expect(get_button(page, "Upload file"))
+        .to_be_hidden()
+        .await?;
+    expect(get_button(page, "Files options"))
+        .to_be_hidden()
+        .await?;
+    search.fill("draft query", None).await?;
+    filter_has_text(&page.locator("p"), "No matches.")
+        .click(None)
+        .await?;
+    expect(search.clone()).to_be_hidden().await?;
+    expect(search.clone()).to_have_value("draft query").await?;
+    search_button.click(None).await?;
+    expect(search.clone()).to_be_focused().await?;
+    expect(search.clone()).to_have_value("draft query").await?;
+    Ok((search_button, search))
+}
+
+async fn verify_file_search_modes(page: &Page, origin: &str) -> Result<()> {
+    page.goto(origin, None).await?;
+    page.locator(handles::FILES_TAB_BUTTON).click(None).await?;
+    let (search_button, search) = verify_file_search_header(page).await?;
+
+    let mode = page.locator(handles::FILES_SEARCH_MODE);
+    expect(mode.clone())
+        .to_have_attribute("aria-pressed", "false")
+        .await?;
+    search.fill("  my    query a  ", None).await?;
+    expect(page.locator(handles::file_row("My Query A.rs")))
+        .to_have_count(0)
+        .await?;
+    expect(filter_has_text(&page.locator("p"), "No matches."))
+        .to_be_visible()
+        .await?;
+
+    mode.click(None).await?;
+    expect(mode.clone())
+        .to_have_attribute("aria-pressed", "true")
+        .await?;
+    let recursive_result = page.locator(handles::file_row("My Query A.rs"));
+    expect(recursive_result.clone()).to_be_visible().await?;
+    expect(recursive_result.clone())
+        .to_contain_text("crates/tool/src")
+        .await?;
+    expect(
+        recursive_result
+            .clone()
+            .locator(handles::FILES_SEARCH_MATCH),
+    )
+    .not()
+    .to_have_count(0)
+    .await?;
+
+    recursive_result.click(None).await?;
+    expect(dialog(page)).to_be_visible().await?;
+    expect(search.clone()).to_be_hidden().await?;
+    expect(search_button.clone())
+        .to_have_attribute("aria-pressed", "true")
+        .await?;
+    expect(search_button.clone())
+        .to_have_attribute("aria-label", "Edit active file search")
+        .await?;
+    page.keyboard().press("Escape", None).await?;
+    expect(dialog(page)).to_be_hidden().await?;
+
+    search_button.click(None).await?;
+    expect(search.clone()).to_have_value("my query a").await?;
+    search.fill("crates", None).await?;
+    mode.click(None).await?;
+    expect(mode.clone())
+        .to_have_attribute("aria-pressed", "false")
+        .await?;
+    let crates = page.locator(handles::file_row("crates"));
+    expect(crates.clone()).to_be_visible().await?;
+    crates.click(None).await?;
+    expect(search.clone()).to_be_hidden().await?;
+    expect(search.clone()).to_have_value("").await?;
+    expect(search_button.clone())
+        .to_have_attribute("aria-pressed", "false")
+        .await?;
+    expect(page.locator(handles::file_row("tool")))
+        .to_be_visible()
+        .await?;
+
+    search_button.click(None).await?;
+    mode.click(None).await?;
+    expect(mode.clone())
+        .to_have_attribute("aria-pressed", "true")
+        .await?;
+    page.reload(None).await?;
+    page.locator(handles::FILES_TAB_BUTTON).click(None).await?;
+    expect(page.locator(handles::FILES_TITLE))
+        .to_be_visible()
+        .await?;
+    page.locator(handles::FILES_SEARCH_BUTTON)
+        .click(None)
+        .await?;
+    expect(page.locator(handles::FILES_SEARCH_MODE))
+        .to_have_attribute("aria-pressed", "true")
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn file_search_switches_between_folder_and_recursive_without_losing_context() -> Result<()> {
+    let Some(spec) = Spec::start("file_search_modes").await? else {
+        return Ok(());
+    };
+
+    let outcome = async {
+        let home = home_fixture()?;
+        let source = home.path().join("crates/tool/src");
+        std::fs::create_dir_all(&source)?;
+        std::fs::write(source.join("My Query A.rs"), "recursive result\n")?;
+        let server = app::start(ServerOptions {
+            cwd: Some(home.path().to_path_buf()),
+            home: Some(home.path().to_path_buf()),
+            profile: Some(ProfileSeed {
+                profile_name: "files".into(),
+                project_ids: Vec::new(),
+                file_filter: ProfileFileFilterSeed::AllFiles,
+            }),
+            ..ServerOptions::default()
+        })
+        .await?;
+        let page = &spec.session.page;
+        let errors = console::capture_errors(page).await?;
+
+        verify_file_search_modes(page, &server.origin()).await?;
+        errors.assert_silent()
     }
     .await;
 

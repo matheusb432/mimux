@@ -6,16 +6,21 @@ use leptos::prelude::*;
 #[component]
 pub fn FieldLabel(
     #[prop(into)] for_id: String,
-    #[prop(into)] label: String,
-    #[prop(optional, into)] hint: Option<String>,
+    #[prop(into)] label: Signal<String>,
+    #[prop(optional, into)] hint: Option<Signal<String>>,
 ) -> impl IntoView {
     view! {
         <label
             for=for_id
             class="flex min-w-0 flex-1 flex-col gap-0.5 text-sm font-semibold text-text"
         >
-            {label}
-            {hint.map(|h| view! { <span class="text-xs font-normal text-faint">{h}</span> })}
+            {move || label.get()}
+            {hint
+                .map(|hint| {
+                    view! {
+                        <span class="text-xs font-normal text-faint">{move || hint.get()}</span>
+                    }
+                })}
         </label>
     }
 }

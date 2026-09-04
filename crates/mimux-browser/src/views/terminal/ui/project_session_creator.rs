@@ -17,7 +17,7 @@ use crate::shared::{
     ui::{
         button::{Button, ButtonSize, ButtonVariant},
         checkbox::Checkbox,
-        checkbox_dropdown::CheckboxDropdown,
+        selection_dropdown::SelectionDropdown,
     },
 };
 
@@ -214,7 +214,7 @@ fn ProjectSessionCreatorPanel(project: Project) -> impl IntoView {
                     {move || t_string!(i18n, project_session_creator.description)}
                 </p>
             </div>
-            <CheckboxDropdown
+            <SelectionDropdown
                 label=t_string!(i18n, project_session_creator.sessions)
                 selection_summary
                 open_initial=true
@@ -230,7 +230,7 @@ fn ProjectSessionCreatorPanel(project: Project) -> impl IntoView {
                         exists=second_exists
                     />
                 </div>
-            </CheckboxDropdown>
+            </SelectionDropdown>
             <div class="mt-3 flex justify-end gap-2">
                 <Button
                     size=ButtonSize::Compact

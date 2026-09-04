@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use axum::{
-    http::{HeaderMap, StatusCode, Uri, header},
+    http::{HeaderMap, HeaderValue, StatusCode, Uri, header},
     response::{IntoResponse, Response},
 };
 use rust_embed::RustEmbed;
@@ -37,8 +37,8 @@ pub(crate) async fn static_handler(headers: HeaderMap, uri: Uri) -> Response {
         .get(header::ACCEPT_ENCODING)
         .is_some_and(|value| encoding::accepts(value, "zstd"));
 
-    if accepts_zstd && let Some(compressed) = Asset::compressed(path) {
-        return (
+    let mut response = if accepts_zstd && let Some(compressed) = Asset::compressed(path) {
+        (
             [
                 (header::CONTENT_TYPE, mime.as_ref()),
                 (header::CONTENT_ENCODING, compressed.content_encoding()),
@@ -46,17 +46,28 @@ pub(crate) async fn static_handler(headers: HeaderMap, uri: Uri) -> Response {
             ],
             compressed.data.compressed().to_vec(),
         )
-            .into_response();
+            .into_response()
+    } else {
+        (
+            [
+                (header::CONTENT_TYPE, mime.as_ref()),
+                (header::VARY, "Accept-Encoding"),
+            ],
+            file.data.into_owned(),
+        )
+            .into_response()
+    };
+    if let Some(cache_control) = asset_cache_control(path) {
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, cache_control);
     }
+    response
+}
 
-    (
-        [
-            (header::CONTENT_TYPE, mime.as_ref()),
-            (header::VARY, "Accept-Encoding"),
-        ],
-        file.data.into_owned(),
-    )
-        .into_response()
+fn asset_cache_control(path: &str) -> Option<HeaderValue> {
+    path.starts_with("file-icons/")
+        .then(|| HeaderValue::from_static("public, max-age=31536000, immutable"))
 }
 
 fn is_client_navigation(headers: &HeaderMap, path: &str) -> bool {
@@ -85,6 +96,18 @@ mod navigation_tests {
         let headers = HeaderMap::from_iter([(header::ACCEPT, "application/json".parse().unwrap())]);
 
         assert!(!is_client_navigation(&headers, "missing"));
+    }
+
+    #[test]
+    fn versioned_file_icon_assets_are_immutable() {
+        assert_eq!(
+            asset_cache_control("file-icons/catppuccin-v1.26.0/catalog.tsv")
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "public, max-age=31536000, immutable"
+        );
+        assert!(asset_cache_control("index.html").is_none());
     }
 }
 

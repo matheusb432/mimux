@@ -7,10 +7,7 @@ use mimux_ui_contracts::test_ids;
 use crate::{
     app::application_navigation::use_app_navigation,
     entities::{
-        profiles::{
-            add_project_dialog::AddProjectDialogContent,
-            api::query::{ActiveProfileResource, use_get_active_profile},
-        },
+        profiles::api::query::{ActiveProfileResource, use_get_active_profile},
         projects::api::query::use_list_projects,
     },
     shared::{
@@ -22,6 +19,7 @@ use crate::{
             tab_rail::TabRailAction,
         },
     },
+    views::profile_projects::AddProjectDialogContent,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

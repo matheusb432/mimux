@@ -5,7 +5,10 @@ use mimux_e2e::{
     app::{self, ServerOptions, TrackedProjectSeed},
     handles,
 };
-use playwright_rs::{expect, protocol::Page};
+use playwright_rs::{
+    expect,
+    protocol::{AriaRole, GetByRoleOptions, Page},
+};
 
 use crate::support::{
     Spec, attribute_values, dialog, filter_has_text, get_button, get_button_within,
@@ -106,25 +109,25 @@ async fn set_atlas_appearance(page: &Page) -> Result<()> {
     .to_be_visible()
     .await?;
 
-    get_button(page, "Edit ATL icon and color")
+    page.get_by_label("Open ATL settings", true)
         .click(None)
         .await?;
-    let appearance = dialog(page);
-    appearance
-        .locator(handles::PROJECT_ICON_SEARCH)
+    get_button(page, "Appearance").click(None).await?;
+    page.locator(handles::PROJECT_ICON_SEARCH)
         .fill("gamepad", None)
         .await?;
-    appearance
-        .get_by_test_id(&handles::project_icon_option("gamepad-2"))
+    page.get_by_test_id(&handles::project_icon_option("gamepad-2"))
         .click(None)
         .await?;
-    appearance
-        .locator(handles::PROJECT_CUSTOM_COLOR_INPUT)
+    page.locator(handles::PROJECT_CUSTOM_COLOR_INPUT)
         .fill("#123abc", None)
         .await?;
-    get_button_within(&appearance, "Save").click(None).await?;
+    get_button(page, "Save appearance").click(None).await?;
     expect(page.get_by_text("Updated appearance for \"ATL\"", false))
         .to_be_visible()
+        .await?;
+    page.locator(handles::APP_BAR_NAVIGATION)
+        .click(None)
         .await?;
     Ok(())
 }
@@ -161,6 +164,54 @@ async fn assert_project_consumers(page: &Page, appearance_mark: &str) -> Result<
     expect(page.locator(handles::file_row("sample-project")))
         .to_be_visible()
         .await?;
+    Ok(())
+}
+
+async fn switch_back_to_work_from_terminal(page: &Page) -> Result<()> {
+    let profile_switcher = page.locator(handles::TERMINAL_PROFILE_SWITCHER);
+    expect(profile_switcher.clone()).to_be_visible().await?;
+    expect(profile_switcher.clone())
+        .to_have_attribute("aria-label", "Switch active profile, current: personal")
+        .await?;
+    expect(profile_switcher.clone()).to_have_text("").await?;
+    expect(profile_switcher.locator("svg"))
+        .to_have_count(1)
+        .await?;
+    profile_switcher.click(None).await?;
+
+    let profiles = page.get_by_role(
+        AriaRole::Radiogroup,
+        Some(GetByRoleOptions::default().name("Profiles").exact(true)),
+    );
+    expect(profiles.clone()).to_be_visible().await?;
+    expect(profiles.get_by_text("2 projects", true))
+        .to_be_visible()
+        .await?;
+    expect(profiles.get_by_text("0 projects", true))
+        .to_be_visible()
+        .await?;
+
+    let personal = profiles.get_by_role(
+        AriaRole::Radio,
+        Some(GetByRoleOptions::default().name("personal").exact(true)),
+    );
+    let work = profiles.get_by_role(
+        AriaRole::Radio,
+        Some(GetByRoleOptions::default().name("work").exact(true)),
+    );
+    expect(personal).to_be_checked().await?;
+    expect(work.clone()).to_be_unchecked().await?;
+    filter_has_text(&profiles.locator("label"), "work")
+        .click(None)
+        .await?;
+
+    expect(profiles).to_have_count(0).await?;
+    let profile_switcher = page.locator(handles::TERMINAL_PROFILE_SWITCHER);
+    expect(profile_switcher.clone()).to_be_visible().await?;
+    expect(profile_switcher.clone())
+        .to_have_attribute("aria-label", "Switch active profile, current: work")
+        .await?;
+    expect(profile_switcher).to_be_focused().await?;
     Ok(())
 }
 
@@ -221,7 +272,7 @@ async fn profile_overview_uses_brazilian_portuguese() -> Result<()> {
     spec.finish(outcome).await
 }
 
-/// A user can configure one profile and see its ordered project presentation across the app.
+/// A user can configure profiles, switch from Terminal, and see the active profile across the app.
 #[tokio::test]
 async fn configured_profile_reaches_terminal_and_files() -> Result<()> {
     let Some(spec) = Spec::start("profile_journey").await? else {
@@ -248,6 +299,64 @@ async fn configured_profile_reaches_terminal_and_files() -> Result<()> {
         set_atlas_appearance(page).await?;
         let saved_mark = handles::project_appearance_mark("gamepad-2", "#123abc");
         assert_project_consumers(page, &saved_mark).await?;
+
+        page.locator(handles::TERMINAL_TAB_BUTTON)
+            .click(None)
+            .await?;
+        expect(page.locator(handles::TERMINAL_PROFILE_SWITCHER))
+            .to_have_count(0)
+            .await?;
+
+        get_button(page, "Settings").click(None).await?;
+        page.locator(handles::PROFILES_SETTINGS_ROW)
+            .click(None)
+            .await?;
+        add_profile(page, "personal").await?;
+        page.get_by_test_id(&handles::profile_row("personal"))
+            .click(None)
+            .await?;
+        get_button(page, "Set personal active").click(None).await?;
+        expect(get_button(page, "Set personal active"))
+            .to_have_attribute("aria-pressed", "true")
+            .await?;
+
+        page.locator(handles::TERMINAL_TAB_BUTTON)
+            .click(None)
+            .await?;
+        expect(page.locator(handles::SESSION_BUTTON))
+            .to_have_count(0)
+            .await?;
+        switch_back_to_work_from_terminal(page).await?;
+        expect(page.locator(handles::SESSION_BUTTON))
+            .to_have_count(2)
+            .await?;
+
+        page.locator(handles::FILES_TAB_BUTTON).click(None).await?;
+        expect(page.locator(handles::file_row("atlas")))
+            .to_be_visible()
+            .await?;
+        expect(page.locator(handles::file_row("sample-project")))
+            .to_be_visible()
+            .await?;
+
+        page.locator(handles::TERMINAL_TAB_BUTTON)
+            .click(None)
+            .await?;
+        let profile_switcher = page.locator(handles::TERMINAL_PROFILE_SWITCHER);
+        expect(profile_switcher.clone())
+            .to_have_attribute("aria-label", "Switch active profile, current: work")
+            .await?;
+        profile_switcher.click(None).await?;
+        let profiles = page.get_by_role(
+            AriaRole::Radiogroup,
+            Some(GetByRoleOptions::default().name("Profiles").exact(true)),
+        );
+        expect(profiles.get_by_role(
+            AriaRole::Radio,
+            Some(GetByRoleOptions::default().name("work").exact(true)),
+        ))
+        .to_be_checked()
+        .await?;
         Ok(())
     }
     .await;

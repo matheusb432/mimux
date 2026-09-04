@@ -31,27 +31,37 @@ pub enum TextInputSurface {
     Raised,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextInputSize {
+    #[default]
+    Standard,
+    Compact,
+}
+
 /// Renders a controlled single-line text field with shared styling and accessibility behavior.
 ///
-/// `value` is the source of truth. Use `leading` for a decorative icon and `node_ref` when a
-/// consumer must focus the underlying input. Supplying a field-specific `error` reserves a stable
-/// validation line; pass a stable `id` so the rendered message describes only this input.
-/// `required` exposes the caller's validation contract through the native input.
+/// `value` is the source of truth and `on_input` owns updates. Use `leading` for a decorative icon
+/// and `node_ref` when a consumer must focus the underlying input. Supplying a field-specific
+/// `error` reserves a stable validation line; pass a stable `id` so the rendered message describes
+/// only this input. `required` and `max_length` expose caller validation through native input
+/// behavior.
 #[component]
 pub fn TextInput(
-    value: RwSignal<String>,
+    #[prop(into)] value: Signal<String>,
+    on_input: Callback<String>,
     #[prop(into)] placeholder: String,
     #[prop(into)] aria_label: String,
     #[prop(optional, into)] id: Option<String>,
     #[prop(optional, into)] name: Option<String>,
     #[prop(optional)] input_type: TextInputType,
     #[prop(optional)] surface: TextInputSurface,
+    #[prop(optional)] size: TextInputSize,
     #[prop(optional, into)] disabled: Signal<bool>,
     #[prop(optional, into)] error: Option<Signal<Option<String>>>,
     #[prop(optional)] required: bool,
+    #[prop(optional)] max_length: usize,
     #[prop(optional)] autofocus: bool,
     #[prop(optional)] node_ref: NodeRef<html::Input>,
-    #[prop(optional)] on_input: Option<Callback<String>>,
     #[prop(optional)] on_keydown: Option<Callback<KeyboardEvent>>,
     #[prop(optional)] leading: Option<Children>,
     #[prop(optional, into)] test_id: Option<String>,
@@ -78,7 +88,13 @@ pub fn TextInput(
                     node_ref=node_ref
                     data-testid=test_id
                     type=input_type.as_html_type()
-                    class="peer block min-h-touch-target w-full cursor-text appearance-none border border-line px-3 py-2 text-input text-text outline-none placeholder:text-faint focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/25 disabled:cursor-default disabled:opacity-60"
+                    class=format!(
+                        "peer block w-full cursor-text appearance-none border border-line text-text outline-none placeholder:text-faint focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/25 disabled:cursor-default disabled:opacity-60 {}",
+                        match size {
+                            TextInputSize::Standard => "min-h-touch-target px-3 py-2 text-input",
+                            TextInputSize::Compact => "h-8 px-2 py-1 text-xs",
+                        },
+                    )
                     class=("rounded-lg", inset)
                     class=("bg-bg", inset)
                     class=("rounded-xl", raised)
@@ -91,15 +107,12 @@ pub fn TextInput(
                     }
                     placeholder=placeholder
                     autofocus=autofocus
+                    maxlength=(max_length > 0).then_some(max_length)
                     prop:required=required
                     prop:disabled=move || disabled.get()
                     prop:value=move || value.get()
                     on:input=move |event| {
-                        let next_value = event_target_value(&event);
-                        value.set(next_value.clone());
-                        if let Some(callback) = on_input.as_ref() {
-                            callback.run(next_value);
-                        }
+                        on_input.run(event_target_value(&event));
                     }
                     on:keydown=move |event| {
                         if let Some(callback) = on_keydown.as_ref() {

@@ -1,25 +1,33 @@
 use leptos::prelude::*;
-use leptos_i18n::t_string;
+use leptos_i18n::{Locale as _, t_string};
 use mimux_client::MimuxClient;
-use mimux_i18n::use_i18n;
-use mimux_models::TerminalShellLifecycle;
+use mimux_i18n::{
+    APPLICATION_LANGUAGE_OPTIONS, ApplicationLanguageContext, ApplicationLanguageSelection,
+    use_i18n,
+};
+use mimux_models::{FileIconTheme, TerminalShellLifecycle};
 use mimux_ui_contracts::test_ids;
 
 use crate::{
     app::application_navigation::use_app_navigation,
     entities::system_settings::{
-        SystemSettingsSnapshot, get_system_settings, set_autostart, set_terminal_shell_lifecycle,
+        SystemSettingsContext, set_autostart, set_file_icon_theme, set_terminal_shell_lifecycle,
     },
     shared::{
-        error::log_error,
-        grpc::RequestError,
+        error::{log_error, log_warning},
+        theme::{
+            application_theme_context::ThemeContext,
+            application_theme_palette::{BUILTINS, resolve_theme_id},
+        },
         toast::toast_context::ToastContext,
         ui::{
             app_bar::AppBar,
             card::Card,
             eyebrow::Eyebrow,
             field_label::FieldLabel,
+            list_item_text::ListItemText,
             note::Note,
+            radio_indicator::RadioIndicator,
             screen::Screen,
             screen_body::{ScreenBody, ScreenBodyPresentation},
             select::{Select, SelectOption},
@@ -28,41 +36,155 @@ use crate::{
     },
 };
 
-#[derive(Clone, Copy)]
-struct SystemSettingsState {
-    snapshot: RwSignal<Option<SystemSettingsSnapshot>>,
-    load_failed: RwSignal<bool>,
-    resource: LocalResource<Result<SystemSettingsSnapshot, RequestError>>,
-}
+const BROWSER_LANGUAGE_VALUE: &str = "browser";
 
-fn load_system_settings(grpc_client: &MimuxClient) -> SystemSettingsState {
-    let snapshot = RwSignal::new(None);
-    let load_failed = RwSignal::new(false);
-    let grpc_client = grpc_client.clone();
-    let resource = LocalResource::new(move || {
-        let grpc_client = grpc_client.clone();
-        async move { get_system_settings(&grpc_client).await }
-    });
-    Effect::new(move |_| match resource.get() {
-        Some(Ok(settings)) => {
-            snapshot.set(Some(settings));
-            load_failed.set(false);
-        }
-        Some(Err(error)) => {
-            log_error("loading global system settings", error);
-            load_failed.set(true);
-        }
-        None => {}
-    });
-    SystemSettingsState {
-        snapshot,
-        load_failed,
-        resource,
+mod file_sort_setting;
+
+#[component]
+fn ApplicationThemeSetting() -> impl IntoView {
+    let i18n = use_i18n();
+    let theme = expect_context::<ThemeContext>();
+    let active = move || resolve_theme_id(&theme.name.get());
+    let rows = BUILTINS
+        .iter()
+        .map(|option| {
+            let (id, label) = (option.id, option.label);
+            let selected = Signal::derive(move || active() == id);
+            view! {
+                <SettingsRow
+                    role="radio"
+                    aria_checked=selected
+                    on_click=Callback::new(move |()| theme.set_name.set(id.to_owned()))
+                >
+                    // Resolve the preview against its own theme rather than the active theme.
+                    <span data-theme=id class="w-4 h-4 rounded-full bg-accent"></span>
+                    <ListItemText>
+                        <span>{label}</span>
+                    </ListItemText>
+                    <RadioIndicator active=selected />
+                </SettingsRow>
+            }
+        })
+        .collect_view();
+
+    view! {
+        <Eyebrow>{move || t_string!(i18n, system_settings.appearance_theme)}</Eyebrow>
+        <Card
+            role="radiogroup"
+            aria_label=Signal::derive(move || {
+                t_string!(i18n, system_settings.application_theme).to_owned()
+            })
+        >
+            {rows}
+        </Card>
     }
 }
 
 #[component]
-fn AutostartSetting(state: SystemSettingsState) -> impl IntoView {
+fn ApplicationLanguageSetting() -> impl IntoView {
+    let i18n = use_i18n();
+    let language = expect_context::<ApplicationLanguageContext>();
+    let toasts = expect_context::<ToastContext>();
+    let options = Memo::new(move |_| {
+        let mut options = vec![SelectOption::new(
+            BROWSER_LANGUAGE_VALUE,
+            t_string!(i18n, system_settings.language_browser),
+            false,
+        )];
+        options.extend(APPLICATION_LANGUAGE_OPTIONS.iter().map(|option| {
+            SelectOption::new(option.locale().as_str(), option.native_name(), false)
+        }));
+        options
+    });
+    let selected_value = Signal::derive(move || {
+        match language.selection() {
+            ApplicationLanguageSelection::Browser => BROWSER_LANGUAGE_VALUE,
+            ApplicationLanguageSelection::Explicit(locale) => locale.as_str(),
+        }
+        .to_owned()
+    });
+
+    view! {
+        <Card>
+            <SettingsRow>
+                <div class="flex w-full min-w-0 flex-col gap-2">
+                    <FieldLabel
+                        for_id="application-language"
+                        label=Signal::derive(move || {
+                            t_string!(i18n, system_settings.language_label).to_owned()
+                        })
+                    />
+                    <Select
+                        id="application-language"
+                        test_id=test_ids::APPLICATION_LANGUAGE.value()
+                        options=options.into()
+                        selected_value
+                        aria_label=Signal::derive(move || {
+                            t_string!(i18n, system_settings.language_select).to_owned()
+                        })
+                        on_change=Callback::new(move |value: String| {
+                            let next_selection = if value == BROWSER_LANGUAGE_VALUE {
+                                Some(ApplicationLanguageSelection::Browser)
+                            } else {
+                                APPLICATION_LANGUAGE_OPTIONS
+                                    .iter()
+                                    .find(|option| option.locale().as_str() == value)
+                                    .map(|option| {
+                                        ApplicationLanguageSelection::Explicit(option.locale())
+                                    })
+                            };
+                            let Some(next_selection) = next_selection else {
+                                return;
+                            };
+                            if let Err(error) = language.select(next_selection) {
+                                log_warning("persisting application language", error);
+                                let warning = t_string!(
+                                    i18n,
+                                    system_settings.language_persistence_failed
+                                );
+                                toasts.warning(warning);
+                            }
+                        })
+                    />
+                </div>
+            </SettingsRow>
+        </Card>
+        <Show when=move || language.selection() == ApplicationLanguageSelection::Browser>
+            <Note>
+                {move || {
+                    let locale = i18n.get_locale();
+                    let language_name = APPLICATION_LANGUAGE_OPTIONS
+                        .iter()
+                        .find(|option| option.locale() == locale)
+                        .map_or_else(
+                            || locale.as_str().to_owned(),
+                            |option| option.native_name().to_owned(),
+                        );
+                    t_string!(
+                        i18n,
+                        system_settings.language_current,
+                        language_name = language_name.as_str()
+                    )
+                        .to_owned()
+                }}
+            </Note>
+        </Show>
+        <Show when=move || language.persistence_unavailable()>
+            <p
+                class="mx-1 my-2.5 text-xs font-medium text-warning"
+                role="status"
+                aria-live="polite"
+            >
+                {move || {
+                    t_string!(i18n, system_settings.language_persistence_failed).to_owned()
+                }}
+            </p>
+        </Show>
+    }
+}
+
+#[component]
+fn AutostartSetting(state: SystemSettingsContext) -> impl IntoView {
     let i18n = use_i18n();
     let grpc_client = expect_context::<MimuxClient>();
     let toasts = expect_context::<ToastContext>();
@@ -125,13 +247,17 @@ fn AutostartSetting(state: SystemSettingsState) -> impl IntoView {
     let disabled = Signal::derive(move || state.snapshot.get().is_none() || save.pending().get());
 
     view! {
-        <Eyebrow>{t_string!(i18n, system_settings.startup)}</Eyebrow>
+        <Eyebrow>{move || t_string!(i18n, system_settings.startup)}</Eyebrow>
         <Card>
             <SettingsRow>
                 <FieldLabel
                     for_id="autostart"
-                    label=t_string!(i18n, system_settings.autostart_label)
-                    hint=t_string!(i18n, system_settings.autostart_hint)
+                    label=Signal::derive(move || {
+                        t_string!(i18n, system_settings.autostart_label).to_owned()
+                    })
+                    hint=Signal::derive(move || {
+                        t_string!(i18n, system_settings.autostart_hint).to_owned()
+                    })
                 />
                 <div class="w-36 flex-none">
                     <Select
@@ -155,12 +281,105 @@ fn AutostartSetting(state: SystemSettingsState) -> impl IntoView {
                 </div>
             </SettingsRow>
         </Card>
-        <Note>{t_string!(i18n, system_settings.autostart_note)}</Note>
+        <Note>{move || t_string!(i18n, system_settings.autostart_note)}</Note>
     }
 }
 
 #[component]
-fn TerminalShellLifecycleSetting(state: SystemSettingsState) -> impl IntoView {
+fn FileIconThemeSetting(state: SystemSettingsContext) -> impl IntoView {
+    let i18n = use_i18n();
+    let grpc_client = expect_context::<MimuxClient>();
+    let toasts = expect_context::<ToastContext>();
+    let save = Action::new_local(move |theme: &FileIconTheme| {
+        let grpc_client = grpc_client.clone();
+        let theme = *theme;
+        async move { set_file_icon_theme(&grpc_client, theme).await }
+    });
+    Effect::new(move |_| {
+        let Some(result) = save.value().get() else {
+            return;
+        };
+        match result {
+            Ok(snapshot) => {
+                state.snapshot.set(Some(snapshot));
+                toasts.success(t_string!(i18n, system_settings.file_icon_theme_saved));
+            }
+            Err(error) => {
+                log_error("saving file icon theme", error);
+                toasts.error(t_string!(i18n, system_settings.file_icon_theme_save_failed));
+                state.resource.refetch();
+            }
+        }
+    });
+    let options = Memo::new(move |_| {
+        vec![
+            SelectOption::new(
+                FileIconTheme::CatppuccinLatte.as_str(),
+                t_string!(i18n, system_settings.file_icon_theme_catppuccin_latte),
+                false,
+            ),
+            SelectOption::new(
+                FileIconTheme::CatppuccinMacchiato.as_str(),
+                t_string!(i18n, system_settings.file_icon_theme_catppuccin_macchiato),
+                false,
+            ),
+            SelectOption::new(
+                FileIconTheme::Material.as_str(),
+                t_string!(i18n, system_settings.file_icon_theme_material),
+                false,
+            ),
+        ]
+    });
+    let selected_value = Signal::derive(move || {
+        state
+            .snapshot
+            .get()
+            .map_or(FileIconTheme::default(), |settings| {
+                settings.file_icon_theme
+            })
+            .as_str()
+            .to_owned()
+    });
+    let disabled = Signal::derive(move || state.snapshot.get().is_none() || save.pending().get());
+
+    view! {
+        <Eyebrow>{move || t_string!(i18n, system_settings.file_viewer)}</Eyebrow>
+        <Card>
+            <SettingsRow>
+                <FieldLabel
+                    for_id="file-icon-theme"
+                    label=Signal::derive(move || {
+                        t_string!(i18n, system_settings.file_icon_theme_label).to_owned()
+                    })
+                    hint=Signal::derive(move || {
+                        t_string!(i18n, system_settings.file_icon_theme_hint).to_owned()
+                    })
+                />
+                <div class="w-52 flex-none">
+                    <Select
+                        id="file-icon-theme"
+                        test_id=test_ids::FILE_ICON_THEME.value()
+                        options=options.into()
+                        selected_value
+                        disabled
+                        aria_label=Signal::derive(move || {
+                            t_string!(i18n, system_settings.file_icon_theme_select).to_owned()
+                        })
+                        on_change=Callback::new(move |value: String| {
+                            let Ok(theme) = FileIconTheme::try_from(value.as_str()) else {
+                                return;
+                            };
+                            save.dispatch_local(theme);
+                        })
+                    />
+                </div>
+            </SettingsRow>
+        </Card>
+    }
+}
+
+#[component]
+fn TerminalShellLifecycleSetting(state: SystemSettingsContext) -> impl IntoView {
     let i18n = use_i18n();
     let grpc_client = expect_context::<MimuxClient>();
     let toasts = expect_context::<ToastContext>();
@@ -212,13 +431,17 @@ fn TerminalShellLifecycleSetting(state: SystemSettingsState) -> impl IntoView {
     let disabled = Signal::derive(move || state.snapshot.get().is_none() || save.pending().get());
 
     view! {
-        <Eyebrow>{t_string!(i18n, system_settings.shell_lifecycle)}</Eyebrow>
+        <Eyebrow>{move || t_string!(i18n, system_settings.shell_lifecycle)}</Eyebrow>
         <Card>
             <SettingsRow>
                 <FieldLabel
                     for_id="terminal-shell-lifecycle"
-                    label=t_string!(i18n, system_settings.shell_lifecycle_label)
-                    hint=t_string!(i18n, system_settings.shell_lifecycle_hint)
+                    label=Signal::derive(move || {
+                        t_string!(i18n, system_settings.shell_lifecycle_label).to_owned()
+                    })
+                    hint=Signal::derive(move || {
+                        t_string!(i18n, system_settings.shell_lifecycle_hint).to_owned()
+                    })
                 />
                 <div class="w-44 flex-none">
                     <Select
@@ -245,7 +468,7 @@ fn TerminalShellLifecycleSetting(state: SystemSettingsState) -> impl IntoView {
 }
 
 #[component]
-fn SystemSettingsNote(state: SystemSettingsState) -> impl IntoView {
+fn SystemSettingsNote(state: SystemSettingsContext) -> impl IntoView {
     let i18n = use_i18n();
     move || {
         if state.load_failed.get() {
@@ -271,18 +494,21 @@ fn SystemSettingsNote(state: SystemSettingsState) -> impl IntoView {
 pub(crate) fn SystemSettingsView() -> impl IntoView {
     let i18n = use_i18n();
     let app_navigation = use_app_navigation();
-    let grpc_client = expect_context::<MimuxClient>();
-    let state = load_system_settings(&grpc_client);
+    let state = expect_context::<SystemSettingsContext>();
 
     view! {
         <Screen>
             <AppBar
-                title=t_string!(i18n, system_settings.title)
-                back_label=t_string!(i18n, common.settings)
+                title=Signal::derive(move || t_string!(i18n, system_settings.title).to_owned())
+                back_label=Signal::derive(move || t_string!(i18n, common.settings).to_owned())
                 on_back=Callback::new(move |()| app_navigation.settings.application())
             />
             <ScreenBody presentation=ScreenBodyPresentation::Settings>
+                <ApplicationThemeSetting />
+                <ApplicationLanguageSetting />
                 <AutostartSetting state />
+                <FileIconThemeSetting state />
+                <file_sort_setting::FileSortSetting />
                 <TerminalShellLifecycleSetting state />
                 <SystemSettingsNote state />
             </ScreenBody>

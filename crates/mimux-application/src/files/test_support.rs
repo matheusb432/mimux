@@ -49,6 +49,7 @@ impl TestDatabase {
                 color TEXT,
                 appearance_icon TEXT NOT NULL DEFAULT 'folder-git-2',
                 appearance_color_override TEXT,
+                file_ignore_mode TEXT NOT NULL DEFAULT 'gitignore',
                 disabled_at TEXT
             ) STRICT",
             "CREATE TABLE profile_project (
@@ -137,14 +138,15 @@ impl TestDatabase {
         for project in projects {
             sqlx::query(
                 "INSERT INTO project (
-                    project_id, display_name, directory, mux_session_name, color
+                    project_id, display_name, directory, mux_session_name, color, file_ignore_mode
                  )
-                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                  ON CONFLICT (project_id) DO UPDATE SET
                     display_name = excluded.display_name,
                     directory = excluded.directory,
                     mux_session_name = excluded.mux_session_name,
                     color = excluded.color,
+                    file_ignore_mode = excluded.file_ignore_mode,
                     disabled_at = NULL",
             )
             .bind(project.id().as_ref())
@@ -152,6 +154,7 @@ impl TestDatabase {
             .bind(project.path().to_string())
             .bind(project.mux_session_name().as_ref())
             .bind(project.configured_color().map(|color| color.to_string()))
+            .bind(project.file_ignore_mode().as_str())
             .execute(&self.pool)
             .await
             .unwrap();

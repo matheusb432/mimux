@@ -2,6 +2,7 @@ pub mod get_profile_file_scope;
 pub mod get_upload_file_constraints;
 pub mod list_directory;
 pub mod read_file;
+pub mod search_files;
 pub mod upload_file;
 
 #[cfg(test)]

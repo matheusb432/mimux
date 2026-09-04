@@ -55,7 +55,7 @@ pub async fn execute(
     Ok(graph)
 }
 
-async fn load_profile_cmd_palette(
+pub(super) async fn load_profile_cmd_palette(
     transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     profile_id: ProfileId,
 ) -> anyhow::Result<Option<CmdPaletteMenuGraph>> {

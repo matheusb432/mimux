@@ -5,10 +5,7 @@ use leptos_i18n::t_string;
 use mimux_i18n::{list_profiles_error_message, use_i18n};
 
 use crate::{
-    entities::{
-        files::FileViewerShelf,
-        profiles::api::query::{invalidate_profile_queries, use_get_active_profile},
-    },
+    entities::profiles::api::query::{invalidate_profile_queries, use_get_active_profile},
     shared::{
         grpc::report_request_error,
         ui::{
@@ -22,6 +19,7 @@ use crate::{
         files_view_state::{FilesViewState, active_profile_file_filter},
         ui::{
             file_browser::FileBrowser,
+            file_viewer::FileViewerShelf,
             files_app_bar::{FilesAppBar, ProfileFetchState},
         },
     },
@@ -95,13 +93,6 @@ pub(crate) fn FilesView() -> impl IntoView {
 }
 
 fn reset_file_navigation(files_state: FilesViewState) {
-    let current_directory = files_state.current_directory();
-    let viewing = files_state.viewing();
-    if current_directory.get_untracked().is_some() {
-        current_directory.set(None);
-    }
-    if viewing.get_untracked().is_some() {
-        viewing.set(None);
-    }
+    files_state.navigate(None);
     files_state.invalidate_listings();
 }

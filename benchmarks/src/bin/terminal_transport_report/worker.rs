@@ -3,6 +3,7 @@ use std::{env, path::PathBuf, time::Instant};
 use anyhow::{Context as _, Result, bail, ensure};
 use bytes::Bytes;
 use futures_util::{SinkExt as _, StreamExt as _};
+use mimux_benchmarks::custom_report::duration_ns;
 use mimux_models::SessionName;
 use mimux_server::stream::benchmark_support::{BenchmarkProtocol, terminal_echo_router};
 use mimux_wire::terminal::{
@@ -394,10 +395,6 @@ fn required_environment(key: &str) -> Result<String> {
 fn signal(path: &PathBuf, value: &str) -> Result<()> {
     std::fs::write(path, value)
         .with_context(|| format!("writing benchmark signal {}", path.display()))
-}
-
-fn duration_ns(duration: std::time::Duration) -> u64 {
-    u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX)
 }
 
 fn process_cpu_time_ns() -> Result<u64> {

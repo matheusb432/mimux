@@ -6,7 +6,6 @@ use mimux_ui_contracts::test_ids;
 
 use super::CommandPaletteEditorState;
 use crate::{
-    entities::terminal_actions::action_chooser::{CreateSharedActionOption, TerminalActionChoices},
     shared::{
         grpc::RequestError,
         ui::{
@@ -22,6 +21,7 @@ use crate::{
             settings_row::SettingsRow,
         },
     },
+    views::terminal::ui::action_chooser::{CreateSharedActionOption, TerminalActionChoices},
 };
 
 fn unavailable_action_targets(state: CommandPaletteEditorState) -> Vec<TerminalActionTarget> {

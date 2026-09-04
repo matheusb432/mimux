@@ -96,6 +96,7 @@ async fn create_shared_keybar_action(page: &Page) -> Result<()> {
         ))
         .click(None)
         .await?;
+    get_button(page, "Pink").click(None).await?;
     page.locator(handles::TERMINAL_ACTION_CREATE)
         .click(None)
         .await?;
@@ -107,6 +108,9 @@ async fn edit_shared_keybar_action_to_icon_only(page: &Page) -> Result<()> {
     get_button(page, "Edit Git status").click(None).await?;
     expect(page.locator(handles::APP_BAR_TITLE))
         .to_have_text("Edit shared action")
+        .await?;
+    expect(page.locator(handles::TERMINAL_ACTION_COLOR))
+        .to_have_value("#ef72a8")
         .await?;
     page.locator(handles::TERMINAL_ACTION_LABEL)
         .fill("", None)

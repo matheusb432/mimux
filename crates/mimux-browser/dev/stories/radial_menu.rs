@@ -4,13 +4,13 @@ use leptos::prelude::*;
 use crate::{
     button::{Button, ButtonSize, ButtonVariant},
     checkbox::Checkbox,
-    checkbox_dropdown::CheckboxDropdown,
     lucide_icon::LucideIcon,
     preview::ComponentPreview,
     radial_menu::{
         RadialMenu, RadialMenuAction, RadialMenuGraph, RadialMenuItem, RadialMenuItems,
         RadialMenuLabels, RadialMenuWheel, use_radial_menu::use_radial_menu,
     },
+    selection_dropdown::SelectionDropdown,
     tab_rail::{
         TabRail, TabRailAction, TabRailActionTone, TabRailDismissButton, TabRailItem,
         TabRailItemTrigger, TabRailLabel,
@@ -385,7 +385,7 @@ fn multi_session_feature() -> AnyView {
                                 "The first selected session opens after creation."
                             </p>
                         </div>
-                        <CheckboxDropdown
+                        <SelectionDropdown
                             label="Project sessions"
                             selection_summary=creation_selection_summary
                             open_initial=true
@@ -440,7 +440,7 @@ fn multi_session_feature() -> AnyView {
                                     </span>
                                 </Checkbox>
                             </div>
-                        </CheckboxDropdown>
+                        </SelectionDropdown>
                         <div class="mt-3 flex justify-end gap-2">
                             <Button
                                 size=ButtonSize::Compact

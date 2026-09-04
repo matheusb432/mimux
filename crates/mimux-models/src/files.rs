@@ -4,12 +4,200 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use fuzzy_matcher::{FuzzyMatcher as _, skim::SkimMatcherV2};
 use thiserror::Error;
 
+/// Maximum number of Unicode characters accepted in a file-search query.
+pub const FILE_SEARCH_QUERY_CHARACTERS_MAX: usize = 256;
 const UPLOAD_FILE_NAME_BYTES_MAX: usize = 255;
 
 /// Maximum number of recent files retained for one terminal session.
 pub const RECENT_FILES_MAX: usize = 30;
+
+/// A non-empty file-search query with canonical internal whitespace.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct FileSearchQuery(String);
+
+impl FileSearchQuery {
+    pub fn try_new(query: impl AsRef<str>) -> Result<Self, FileSearchQueryError> {
+        let query = query
+            .as_ref()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if query.is_empty() {
+            return Err(FileSearchQueryError::Empty);
+        }
+        if query.chars().count() > FILE_SEARCH_QUERY_CHARACTERS_MAX {
+            return Err(FileSearchQueryError::TooLong {
+                maximum: FILE_SEARCH_QUERY_CHARACTERS_MAX,
+            });
+        }
+
+        Ok(Self(query))
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    #[must_use]
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
+pub enum FileSearchQueryError {
+    #[error("file-search query must not be empty")]
+    Empty,
+    #[error("file-search query may contain at most {maximum} characters")]
+    TooLong { maximum: usize },
+}
+
+/// Identifies which displayed part of a file-search result produced the match.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FileSearchMatchKind {
+    ExactName,
+    Name,
+    Path,
+}
+
+impl FileSearchMatchKind {
+    #[must_use]
+    pub const fn precedence(self) -> u8 {
+        match self {
+            Self::ExactName => 2,
+            Self::Name => 1,
+            Self::Path => 0,
+        }
+    }
+}
+
+/// Score and character offsets produced by the canonical file-search matcher.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FileSearchMatch {
+    kind: FileSearchMatchKind,
+    score: i64,
+    name_indices: Vec<usize>,
+    location_indices: Vec<usize>,
+}
+
+impl FileSearchMatch {
+    #[must_use]
+    pub const fn kind(&self) -> FileSearchMatchKind {
+        self.kind
+    }
+
+    #[must_use]
+    pub const fn score(&self) -> i64 {
+        self.score
+    }
+
+    #[must_use]
+    pub fn name_indices(&self) -> &[usize] {
+        &self.name_indices
+    }
+
+    #[must_use]
+    pub fn location_indices(&self) -> &[usize] {
+        &self.location_indices
+    }
+}
+
+/// Performs deterministic, case-insensitive fuzzy matching for file paths.
+pub struct FileSearchMatcher {
+    matcher: SkimMatcherV2,
+}
+
+impl Default for FileSearchMatcher {
+    fn default() -> Self {
+        Self {
+            matcher: SkimMatcherV2::default().ignore_case(),
+        }
+    }
+}
+
+impl FileSearchMatcher {
+    /// Matches a basename first, then its root-relative path.
+    #[must_use]
+    pub fn match_path(
+        &self,
+        query: &FileSearchQuery,
+        name: &str,
+        relative_path: &str,
+    ) -> Option<FileSearchMatch> {
+        if name.to_lowercase() == query.as_str().to_lowercase() {
+            return Some(FileSearchMatch {
+                kind: FileSearchMatchKind::ExactName,
+                score: 0,
+                name_indices: (0..name.chars().count()).collect(),
+                location_indices: Vec::new(),
+            });
+        }
+
+        let normalized_name = normalized_match_candidate(name);
+        if let Some((score, indices)) = self.matcher.fuzzy_indices(&normalized_name, query.as_str())
+        {
+            return Some(FileSearchMatch {
+                kind: FileSearchMatchKind::Name,
+                score,
+                name_indices: visible_match_indices(&normalized_name, indices),
+                location_indices: Vec::new(),
+            });
+        }
+
+        let normalized_path = normalized_match_candidate(relative_path);
+        let (score, indices) = self
+            .matcher
+            .fuzzy_indices(&normalized_path, query.as_str())?;
+        let name_start = if relative_path.ends_with(name) {
+            relative_path
+                .chars()
+                .count()
+                .saturating_sub(name.chars().count())
+        } else {
+            relative_path.chars().count()
+        };
+        let visible_indices = visible_match_indices(&normalized_path, indices);
+        let (location_indices, name_indices): (Vec<_>, Vec<_>) = visible_indices
+            .into_iter()
+            .partition(|index| *index < name_start);
+
+        Some(FileSearchMatch {
+            kind: FileSearchMatchKind::Path,
+            score,
+            name_indices: name_indices
+                .into_iter()
+                .map(|index| index - name_start)
+                .collect(),
+            location_indices,
+        })
+    }
+}
+
+fn normalized_match_candidate(candidate: &str) -> String {
+    candidate
+        .chars()
+        .map(|character| match character {
+            '/' | '\\' | '_' | '-' | '.' => ' ',
+            _ => character,
+        })
+        .collect()
+}
+
+fn visible_match_indices(candidate: &str, indices: Vec<usize>) -> Vec<usize> {
+    let characters = candidate.chars().collect::<Vec<_>>();
+    indices
+        .into_iter()
+        .filter(|index| {
+            characters
+                .get(*index)
+                .is_some_and(|character| !character.is_whitespace())
+        })
+        .collect()
+}
 
 /// Identifies one validated absolute file path discovered in terminal output.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -401,5 +589,56 @@ mod tests {
 
         assert_eq!(bytes.as_slice(), b"opaque bytes");
         assert_eq!(bytes.size_bytes_u64(), 12);
+    }
+
+    #[test]
+    fn file_search_query_normalizes_whitespace_and_rejects_blank_input() {
+        let query = FileSearchQuery::try_new("  my\t  query\n a  ").unwrap();
+
+        assert_eq!(query.as_str(), "my query a");
+        assert_eq!(
+            FileSearchQuery::try_new(" \n\t "),
+            Err(FileSearchQueryError::Empty),
+        );
+    }
+
+    #[test]
+    fn file_search_is_case_insensitive_and_prefers_exact_basenames() {
+        let query = FileSearchQuery::try_new("MY FILE").unwrap();
+        let engine = FileSearchMatcher::default();
+
+        let search_match = engine
+            .match_path(&query, "My File", "notes/My File")
+            .unwrap();
+
+        assert_eq!(search_match.kind(), FileSearchMatchKind::ExactName);
+        assert_eq!(search_match.name_indices(), &[0, 1, 2, 3, 4, 5, 6]);
+        assert!(search_match.location_indices().is_empty());
+    }
+
+    #[test]
+    fn file_search_reports_highlights_for_name_and_relative_location() {
+        let query = FileSearchQuery::try_new("src main").unwrap();
+        let engine = FileSearchMatcher::default();
+
+        let search_match = engine
+            .match_path(&query, "main.rs", "src/bin/main.rs")
+            .unwrap();
+
+        assert_eq!(search_match.kind(), FileSearchMatchKind::Path);
+        assert_eq!(search_match.location_indices(), &[0, 1, 2]);
+        assert_eq!(search_match.name_indices(), &[0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn file_search_indices_are_unicode_character_offsets() {
+        let query = FileSearchQuery::try_new("rv").unwrap();
+        let engine = FileSearchMatcher::default();
+
+        let search_match = engine
+            .match_path(&query, "relatório-você.md", "relatório-você.md")
+            .unwrap();
+
+        assert_eq!(search_match.name_indices(), &[0, 10]);
     }
 }

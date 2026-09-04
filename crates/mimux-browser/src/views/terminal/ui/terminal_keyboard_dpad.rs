@@ -60,11 +60,7 @@ pub fn TerminalKeyboardDpad() -> impl IntoView {
                     repeat_interval_ms=TERMINAL_KEY_REPEAT_INTERVAL_MS
                     disabled
                     on_direction_start=Callback::new(move |()| {
-                        let available = terminal_sessions_ctx.has_active_capabilities_untracked();
-                        if available {
-                            floating_control_interaction.start_interaction();
-                        }
-                        available
+                        terminal_sessions_ctx.has_active_capabilities_untracked()
                     })
                     on_direction=Callback::new(move |direction| {
                         send_input(
@@ -72,9 +68,7 @@ pub fn TerminalKeyboardDpad() -> impl IntoView {
                             TerminalInput::Key(terminal_arrow_key(direction)),
                         );
                     })
-                    on_direction_end=Callback::new(move |()| {
-                        floating_control_interaction.finish_interaction();
-                    })
+                    on_direction_end=Callback::new(|()| {})
                 />
             </TerminalFloatingControlSurface>
         </FloatingControl>

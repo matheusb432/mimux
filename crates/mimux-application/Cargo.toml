@@ -7,9 +7,6 @@ license.workspace = true
 repository.workspace = true
 publish = ["crates-io"]
 
-[features]
-benchmark-support = []
-
 [dependencies]
 anyhow = { workspace = true }
 cqrsy = { workspace = true }

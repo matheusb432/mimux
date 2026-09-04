@@ -329,6 +329,7 @@ async fn create_text_action(client: &MimuxClient, label: &str, submit: bool) -> 
             configuration: Some(CommandPaletteActionConfiguration {
                 label: Some(label.to_owned()),
                 icon: "terminal".to_owned(),
+                color_override: None,
                 definition: Some(CommandPaletteActionDefinition {
                     value: Some(command_palette_action_definition::Value::Text(
                         PALETTE_COMMAND.to_owned(),

@@ -3,7 +3,7 @@ use leptos::prelude::*;
 /// Renders a bottom navigation tab.
 #[component]
 pub fn TabBarButton(
-    #[prop(into)] label: String,
+    #[prop(into)] label: Signal<String>,
     icon: icondata::Icon,
     active: Signal<bool>,
     on_click: Callback<()>,
@@ -18,7 +18,7 @@ pub fn TabBarButton(
             on:click=move |_| on_click.run(())
         >
             <super::lucide_icon::LucideIcon icon=icon size=20 />
-            <span>{label}</span>
+            <span>{move || label.get()}</span>
         </button>
     }
 }

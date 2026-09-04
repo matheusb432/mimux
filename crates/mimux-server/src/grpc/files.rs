@@ -8,16 +8,21 @@ use mimux_application::files::{
         ListDirectory, ListDirectoryError,
     },
     read_file::{self, ReadFile},
+    search_files::{self, SearchFiles, SearchFilesError, SearchFilesScope},
     upload_file::{self, UploadFile},
 };
-use mimux_models::{UploadDirectoryPath, UploadFileBytes, UploadFileName, UploadFileNameError};
+use mimux_models::{
+    FileSearchQuery, ProjectId, UploadDirectoryPath, UploadFileBytes, UploadFileName,
+    UploadFileNameError,
+};
 use mimux_wire::v1::{
     self, AllFilesScope, ErrorDetail, ErrorReason, FileEntry, FileEntryKind,
     GetProfileFileScopeRequest, GetProfileFileScopeResponse, GetUploadFileConstraintsRequest,
     GetUploadFileConstraintsResponse, ListDirectoryRequest, ListDirectoryResponse,
-    ProjectDirectoryScope, ReadFileRequest, ReadFileResponse, UploadFileRequest,
-    UploadFileResponse, file_service_server::FileService, list_directory_request,
-    profile_file_scope,
+    ProjectDirectoryScope, ReadFileRequest, ReadFileResponse, SearchFilesIncompleteReason,
+    SearchFilesRequest, SearchFilesResponse, UploadFileRequest, UploadFileResponse,
+    file_service_server::FileService, list_directory_request, profile_file_scope,
+    search_files_request,
 };
 use tonic::{Code, Request, Response, Status};
 
@@ -91,13 +96,32 @@ impl FileService for FileApi {
                     },
                 )?)
             }
+            Some(list_directory_request::Target::Project(project)) => ListDirectory::Project {
+                project_id: ProjectId::try_new(project.project_id)
+                    .map_err(|_| invalid_argument("project_id"))?,
+                path: AbsoluteDirectoryPath::try_new(project.path).map_err(|error| {
+                    status(
+                        Code::InvalidArgument,
+                        "file path must be absolute",
+                        ErrorDetail {
+                            path: Some(error.path),
+                            ..error_detail(ErrorReason::PathMustBeAbsolute)
+                        },
+                    )
+                })?,
+            },
             None => return Err(invalid_argument("target")),
         };
         let file_system = self.state.file_system;
+        let project_file_visibility = self.state.project_file_visibility.clone();
+        let database = self.state.database.clone();
         let directory = self
             .state
             .file_operations
-            .run(move || async move { list_directory::execute(query, &file_system) })
+            .run(move || async move {
+                list_directory::execute(query, &file_system, &project_file_visibility, &database)
+                    .await
+            })
             .await
             .map_err(file_operation_status)?
             .map_err(list_directory_status)?;
@@ -124,6 +148,60 @@ impl FileService for FileApi {
         Ok(Response::new(ReadFileResponse {
             content_type: file.content_type,
             data: file.bytes,
+        }))
+    }
+
+    async fn search_files(
+        &self,
+        request: Request<SearchFilesRequest>,
+    ) -> Result<Response<SearchFilesResponse>, Status> {
+        let request = request.into_inner();
+        let query =
+            FileSearchQuery::try_new(request.query).map_err(|_| invalid_argument("query"))?;
+        let scope = match request.target {
+            Some(search_files_request::Target::Home(_)) => SearchFilesScope::Home,
+            Some(search_files_request::Target::AbsolutePath(path)) => {
+                SearchFilesScope::AbsolutePath(decode_absolute_directory_path(path)?)
+            }
+            Some(search_files_request::Target::Project(project)) => SearchFilesScope::Project {
+                project_id: ProjectId::try_new(project.project_id)
+                    .map_err(|_| invalid_argument("project_id"))?,
+                path: decode_absolute_directory_path(project.path)?,
+            },
+            Some(search_files_request::Target::ProfileId(profile_id)) => {
+                SearchFilesScope::Profile(decode_profile_id(profile_id)?)
+            }
+            None => return Err(invalid_argument("target")),
+        };
+        let file_system = self.state.file_system;
+        let project_file_visibility = self.state.project_file_visibility.clone();
+        let database = self.state.database.clone();
+        let result = self
+            .state
+            .file_operations
+            .run(move || async move {
+                search_files::execute(
+                    SearchFiles { scope, query },
+                    &file_system,
+                    &project_file_visibility,
+                    &database,
+                )
+                .await
+            })
+            .await
+            .map_err(file_operation_status)?
+            .map_err(search_files_status)?;
+        Ok(Response::new(SearchFilesResponse {
+            entries: result
+                .entries
+                .into_iter()
+                .map(encode_search_file_entry)
+                .collect(),
+            incomplete_reasons: result
+                .incomplete_reasons
+                .into_iter()
+                .map(encode_search_incomplete_reason)
+                .collect(),
         }))
     }
 
@@ -186,6 +264,19 @@ impl FileService for FileApi {
     }
 }
 
+fn decode_absolute_directory_path(path: String) -> Result<AbsoluteDirectoryPath, Status> {
+    AbsoluteDirectoryPath::try_new(path).map_err(|error| {
+        status(
+            Code::InvalidArgument,
+            "file path must be absolute",
+            ErrorDetail {
+                path: Some(error.path),
+                ..error_detail(ErrorReason::PathMustBeAbsolute)
+            },
+        )
+    })
+}
+
 fn encode_profile_file_scope(scope: ProfileFileScope) -> v1::ProfileFileScope {
     let value = match scope {
         ProfileFileScope::AllFiles => profile_file_scope::Value::AllFiles(AllFilesScope {}),
@@ -231,6 +322,43 @@ fn encode_entry(entry: DirectoryEntry) -> FileEntry {
     }
 }
 
+fn encode_search_file_entry(entry: search_files::SearchFileEntry) -> v1::SearchFileEntry {
+    v1::SearchFileEntry {
+        path: entry.path.to_string_lossy().into_owned(),
+        root_path: entry.root_path.to_string_lossy().into_owned(),
+        relative_path: entry.relative_path,
+        project_id: entry.project_id.map(ProjectId::into_inner),
+        name: entry.name,
+        kind: i32::from(match entry.kind {
+            search_files::SearchFileEntryKind::Directory => FileEntryKind::Directory,
+            search_files::SearchFileEntryKind::File => FileEntryKind::File,
+            search_files::SearchFileEntryKind::SymlinkDirectory => FileEntryKind::SymlinkDirectory,
+            search_files::SearchFileEntryKind::SymlinkFile => FileEntryKind::SymlinkFile,
+            search_files::SearchFileEntryKind::Other => FileEntryKind::Other,
+        }),
+    }
+}
+
+const fn encode_search_incomplete_reason(reason: search_files::SearchFilesIncompleteReason) -> i32 {
+    match reason {
+        search_files::SearchFilesIncompleteReason::DepthLimit => {
+            SearchFilesIncompleteReason::DepthLimit as i32
+        }
+        search_files::SearchFilesIncompleteReason::EntryLimit => {
+            SearchFilesIncompleteReason::EntryLimit as i32
+        }
+        search_files::SearchFilesIncompleteReason::ResultLimit => {
+            SearchFilesIncompleteReason::ResultLimit as i32
+        }
+        search_files::SearchFilesIncompleteReason::TimeLimit => {
+            SearchFilesIncompleteReason::TimeLimit as i32
+        }
+        search_files::SearchFilesIncompleteReason::LocationUnavailable => {
+            SearchFilesIncompleteReason::LocationUnavailable as i32
+        }
+    }
+}
+
 fn list_directory_status(error: ListDirectoryError) -> Status {
     match error {
         ListDirectoryError::NotDirectory { path } => status(
@@ -261,12 +389,79 @@ fn list_directory_status(error: ListDirectoryError) -> Status {
                 ..error_detail(ErrorReason::AccessDenied)
             },
         ),
+        ListDirectoryError::ProjectNotFound { project_id } => status(
+            Code::NotFound,
+            "project was not found",
+            ErrorDetail {
+                project_id: Some(project_id.into_inner()),
+                ..error_detail(ErrorReason::ProjectNotFound)
+            },
+        ),
         error @ (ListDirectoryError::NoHomeDirectory | ListDirectoryError::Unexpected { .. }) => {
             logged_status(
                 "file listing failed",
                 &error,
                 Code::Internal,
                 "file listing failed",
+                error_detail(ErrorReason::Unexpected),
+            )
+        }
+    }
+}
+
+fn search_files_status(error: SearchFilesError) -> Status {
+    match error {
+        SearchFilesError::NotDirectory { path } => status(
+            Code::FailedPrecondition,
+            "file-search path is not a directory",
+            ErrorDetail {
+                path: Some(path),
+                ..error_detail(ErrorReason::NotDirectory)
+            },
+        ),
+        SearchFilesError::NotFound { path, message } => logged_status(
+            "file search failed",
+            &message,
+            Code::NotFound,
+            "file-search path was not found",
+            ErrorDetail {
+                path: Some(path),
+                ..error_detail(ErrorReason::NotFound)
+            },
+        ),
+        SearchFilesError::PermissionDenied { path, message } => logged_status(
+            "file search failed",
+            &message,
+            Code::PermissionDenied,
+            "file-search path access was denied",
+            ErrorDetail {
+                path: Some(path),
+                ..error_detail(ErrorReason::AccessDenied)
+            },
+        ),
+        SearchFilesError::ProjectNotFound { project_id } => status(
+            Code::NotFound,
+            "project was not found",
+            ErrorDetail {
+                project_id: Some(project_id.into_inner()),
+                ..error_detail(ErrorReason::ProjectNotFound)
+            },
+        ),
+        SearchFilesError::ProfileNotFound { profile_id } => profile_not_found(profile_id),
+        SearchFilesError::OutsideProjectRoot { path, .. } => status(
+            Code::InvalidArgument,
+            "file-search path is outside the project root",
+            ErrorDetail {
+                path: Some(path),
+                ..error_detail(ErrorReason::InvalidArgument)
+            },
+        ),
+        error @ (SearchFilesError::NoHomeDirectory | SearchFilesError::Unexpected { .. }) => {
+            logged_status(
+                "file search failed",
+                &error,
+                Code::Internal,
+                "file search failed",
                 error_detail(ErrorReason::Unexpected),
             )
         }

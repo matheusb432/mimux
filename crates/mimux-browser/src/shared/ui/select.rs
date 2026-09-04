@@ -114,7 +114,9 @@ pub fn Select(
                 >
                     <For
                         each=move || options.get().into_iter().enumerate()
-                        key=|(index, option)| (*index, option.value.clone())
+                        key=|(index, option)| {
+                            (*index, option.value.clone(), option.label.clone(), option.disabled)
+                        }
                         children=move |(_, option)| {
                             view! {
                                 <option value=option.value prop:disabled=option.disabled>

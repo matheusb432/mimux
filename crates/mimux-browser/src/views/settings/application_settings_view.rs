@@ -5,23 +5,14 @@ use mimux_ui_contracts::test_ids;
 
 use crate::{
     app::application_navigation::use_app_navigation,
-    shared::{
-        theme::{
-            application_theme_context::ThemeContext,
-            application_theme_palette::{BUILTINS, resolve_theme_id},
-        },
-        ui::{
-            app_bar::AppBar,
-            card::Card,
-            eyebrow::Eyebrow,
-            link_row::LinkRow,
-            list_item_text::ListItemText,
-            note::Note,
-            radio_indicator::RadioIndicator,
-            screen::Screen,
-            screen_body::{ScreenBody, ScreenBodyPresentation},
-            settings_row::SettingsRow,
-        },
+    shared::ui::{
+        app_bar::AppBar,
+        card::Card,
+        eyebrow::Eyebrow,
+        link_row::LinkRow,
+        note::Note,
+        screen::Screen,
+        screen_body::{ScreenBody, ScreenBodyPresentation},
     },
 };
 
@@ -29,31 +20,6 @@ use crate::{
 pub(crate) fn ApplicationSettingsView() -> impl IntoView {
     let i18n = use_i18n();
     let app_navigation = use_app_navigation();
-    let theme = expect_context::<ThemeContext>();
-
-    let active = move || resolve_theme_id(&theme.name.get());
-
-    let rows = BUILTINS
-        .iter()
-        .map(|o| {
-            let (id, label) = (o.id, o.label);
-            let selected = Signal::derive(move || active() == id);
-            view! {
-                <SettingsRow
-                    role="radio"
-                    aria_checked=selected
-                    on_click=Callback::new(move |()| theme.set_name.set(id.to_string()))
-                >
-                    // Resolve the preview against its own theme rather than the active theme.
-                    <span data-theme=id class="w-4 h-4 rounded-full bg-accent"></span>
-                    <ListItemText>
-                        <span>{label}</span>
-                    </ListItemText>
-                    <RadioIndicator active=selected />
-                </SettingsRow>
-            }
-        })
-        .collect_view();
 
     view! {
         <Screen>
@@ -62,14 +28,6 @@ pub(crate) fn ApplicationSettingsView() -> impl IntoView {
                 on_back=Callback::new(move |()| app_navigation.settings.back())
             />
             <ScreenBody presentation=ScreenBodyPresentation::Settings>
-                <Eyebrow>{t_string!(i18n, application_settings.appearance_theme)}</Eyebrow>
-                <Card
-                    role="radiogroup"
-                    aria_label=t_string!(i18n, application_settings.application_theme)
-                >
-                    {rows}
-                </Card>
-
                 <Eyebrow>{t_string!(i18n, application_settings.system_eyebrow)}</Eyebrow>
                 <Card>
                     <LinkRow

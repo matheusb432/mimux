@@ -56,16 +56,27 @@ pub mod test_ids {
     define_test_id!(SETTINGS_ROW, "settings-row");
     define_test_id!(SYSTEM_SETTINGS_ROW, "system-settings-row");
     define_test_id!(TERMINAL_SETTINGS_ROW, "terminal-settings-row");
+    define_test_id!(TERMINAL_SHARED_ACTIONS_ROW, "terminal-shared-actions-row");
     define_test_id!(PROFILES_SETTINGS_ROW, "profiles-settings-row");
     define_test_id!(PROJECTS_SETTINGS_ROW, "projects-settings-row");
     define_test_id!(PROJECT_FOLDER_PICKER, "project-folder-picker");
     define_test_id!(PROJECT_CUSTOM_COLOR_INPUT, "project-custom-color-input");
+    define_test_id!(PROJECT_CREATE_TRIGGER, "project-create-trigger");
+    define_test_id!(PROJECT_SEARCH_BUTTON, "project-search-button");
+    define_test_id!(PROJECT_SEARCH_INPUT, "project-search-input");
+    define_test_id!(PROJECT_SEARCH_CLOSE, "project-search-close");
+    define_test_id!(PROJECT_SAVE, "project-save");
+    define_test_id!(PROJECT_ACTIVE, "project-active");
     define_test_id!(FILES_ROW, "files-row");
     define_test_id!(FILES_BREADCRUMB, "files-breadcrumb");
     define_test_id!(FILES_SEARCH_BUTTON, "files-search-button");
     define_test_id!(FILES_SEARCH_INPUT, "files-search-input");
     define_test_id!(FILES_TITLE, "files-title");
     define_test_id!(FILES_SEARCH_CLOSE, "files-search-close");
+    define_test_id!(FILES_SEARCH_MATCH, "files-search-match");
+    define_test_id!(FILES_SEARCH_MODE, "files-search-mode");
+    define_test_id!(FILES_SEARCH_NOTICE, "files-search-notice");
+    define_test_id!(FILES_LOADING_PING, "files-loading-ping");
     define_test_id!(FILES_UPLOAD_BUTTON, "files-upload-button");
     define_test_id!(FILES_UPLOAD_INPUT, "files-upload-input");
     define_test_id!(FILES_UPLOAD_FOLDER, "files-upload-folder");
@@ -73,8 +84,7 @@ pub mod test_ids {
     define_test_id!(FILES_UPLOAD_ERROR, "files-upload-error");
     define_test_id!(FILES_SOURCE_PREVIEW, "files-source-preview");
     define_test_id!(FILES_HTML_FRAME, "files-html-frame");
-    define_test_id!(FILES_RENDERED_MODE, "files-rendered-mode");
-    define_test_id!(FILES_SOURCE_MODE, "files-source-mode");
+    define_test_id!(FILES_PREVIEW_MODE, "files-preview-mode");
     define_test_id!(EYEBROW, "eyebrow");
     define_test_id!(TERMINAL_KEYBAR, "terminal-keybar");
     define_test_id!(TERMINAL_KEYBOARD_JOYSTICK, "terminal-keyboard-joystick");
@@ -83,7 +93,10 @@ pub mod test_ids {
     define_test_id!(TERMINAL_RECENT_FILES_MENU, "terminal-recent-files-menu");
     define_test_id!(TERMINAL_KEYBOARD_DPAD, "terminal-keyboard-dpad");
     define_test_id!(TERMINAL_DIRECTIONAL_CONTROL, "terminal-directional-control");
+    define_test_id!(APPLICATION_LANGUAGE, "application-language");
     define_test_id!(TERMINAL_SHELL_LIFECYCLE, "terminal-shell-lifecycle");
+    define_test_id!(FILE_ICON_THEME, "file-icon-theme");
+    define_test_id!(FILE_SORT_ORDER, "file-sort-order");
     define_test_id!(AUTOSTART, "autostart");
     define_test_id!(TERMINAL_HOST, "terminal-host");
     define_test_id!(TERMINAL_COMMAND_PALETTE, "terminal-command-palette");
@@ -97,6 +110,7 @@ pub mod test_ids {
     define_test_id!(PROJECT_SESSION_SELECTOR, "project-session-selector");
     define_test_id!(PROJECT_SESSION_CREATOR, "project-session-creator");
     define_test_id!(TERMINAL_PICKER_NAVIGATION, "terminal-picker-navigation");
+    define_test_id!(TERMINAL_PROFILE_SWITCHER, "terminal-profile-switcher");
     define_test_id!(PROFILE_CREATE_TRIGGER, "profile-create-trigger");
     define_test_id!(PROFILE_NAME_INPUT, "profile-name-input");
     define_test_id!(PROFILE_CREATE_SUBMIT, "profile-create-submit");
@@ -112,6 +126,7 @@ pub mod test_ids {
     );
     define_test_id!(TERMINAL_ACTION_LABEL, "terminal-action-label");
     define_test_id!(TERMINAL_ACTION_ICON_SEARCH, "terminal-action-icon-search");
+    define_test_id!(TERMINAL_ACTION_COLOR, "terminal-action-color");
     define_test_id!(
         TERMINAL_ACTION_TYPE_SHORTCUT,
         "terminal-action-type-shortcut"
@@ -125,6 +140,16 @@ pub mod test_ids {
     );
     define_test_id!(TERMINAL_ACTION_CREATE, "terminal-action-create");
     define_test_id!(TERMINAL_ACTION_UPDATE, "terminal-action-update");
+    define_test_id!(
+        TERMINAL_ACTION_CATALOG_CREATE,
+        "terminal-action-catalog-create"
+    );
+    define_test_id!(TERMINAL_ACTION_PLACEMENTS, "terminal-action-placements");
+    define_test_id!(
+        TERMINAL_ACTION_PLACEMENTS_SAVE,
+        "terminal-action-placements-save"
+    );
+    define_test_id!(TERMINAL_ACTION_DELETE, "terminal-action-delete");
     define_test_id!(COMMAND_PALETTE_ADD_ENTRY, "command-palette-add-entry");
     define_test_id!(COMMAND_PALETTE_SAVE, "command-palette-save");
     define_test_id!(
@@ -222,6 +247,42 @@ pub mod test_ids {
         repeated_entity("terminal-action-icon-option", icon_id)
     }
 
+    /// Returns the test ID for one shared action in the dedicated catalog.
+    #[must_use]
+    pub fn terminal_action_catalog_row(action_id: i64) -> String {
+        repeated_entity("terminal-action-catalog-row", &action_id.to_string())
+    }
+
+    /// Returns the test ID for one profile in the shared-action placement draft.
+    #[must_use]
+    pub fn terminal_action_placement_profile(profile_id: i64) -> String {
+        repeated_entity("terminal-action-placement-profile", &profile_id.to_string())
+    }
+
+    /// Returns the test ID for a palette-menu destination in a placement draft.
+    #[must_use]
+    pub fn terminal_action_placement_menu(profile_id: i64, menu_id: i64) -> String {
+        repeated_entity(
+            "terminal-action-placement-menu",
+            &format!("{profile_id}:{menu_id}"),
+        )
+    }
+
+    /// Returns the test ID for the palette-root destination in a placement draft.
+    #[must_use]
+    pub fn terminal_action_placement_palette_root(profile_id: i64) -> String {
+        repeated_entity(
+            "terminal-action-placement-palette-root",
+            &profile_id.to_string(),
+        )
+    }
+
+    /// Returns the test ID for a profile keybar destination in a placement draft.
+    #[must_use]
+    pub fn terminal_action_placement_keybar(profile_id: i64) -> String {
+        repeated_entity("terminal-action-placement-keybar", &profile_id.to_string())
+    }
+
     /// Returns the test ID for a command-palette submenu icon option.
     #[must_use]
     pub fn command_palette_submenu_icon_option(icon_id: &str) -> String {
@@ -287,6 +348,18 @@ mod tests {
         assert_eq!(
             test_ids::command_palette_submenu_icon_option("folder-tree"),
             "command-palette-submenu-icon-option:folder-tree"
+        );
+        assert_eq!(
+            test_ids::terminal_action_catalog_row(17),
+            "terminal-action-catalog-row:17"
+        );
+        assert_eq!(
+            test_ids::terminal_action_placement_menu(2, 9),
+            "terminal-action-placement-menu:2:9"
+        );
+        assert_eq!(
+            test_ids::terminal_action_placement_palette_root(2),
+            "terminal-action-placement-palette-root:2"
         );
     }
 }

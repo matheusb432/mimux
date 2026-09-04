@@ -9,24 +9,27 @@ use std::{
 
 use mimux_wire::v1::{
     AddProfileProjectsRequest, CheckTerminalSessionRequest, CommandPaletteActionConfiguration,
-    CommandPaletteActionDefinition, CreateCommandPaletteActionRequest, CreateProfileRequest,
-    CreateProjectRequest, CreateProjectTerminalSessionsRequest, DeleteCommandPaletteActionRequest,
+    CommandPaletteActionDefinition, CommandPaletteActionPlacement,
+    CreateCommandPaletteActionRequest, CreateProfileRequest, CreateProjectRequest,
+    CreateProjectTerminalSessionsRequest, DeleteCommandPaletteActionRequest,
     DeleteProfileProjectRequest, DeleteProfileRequest, DeleteProjectRequest, DisableProjectRequest,
     EnableProjectRequest, ErrorDetail, ErrorReason, GetActiveProfileRequest,
-    GetProfileCommandPaletteRequest, GetProfileFileScopeRequest, GetProfileKeybarRequest,
-    GetProfileRequest, GetProjectRequest, GetUploadFileConstraintsRequest,
-    ListCommandPaletteActionsRequest, ListDirectoryRequest, ListProfilesRequest,
-    ListProjectsRequest, ListTerminalSessionsRequest, MoveProfileProjectRequest, ProfileChanges,
-    ProfileFileFilter, ProfilePreconditions, ProfileProjectIds, ProjectChanges,
-    ProjectMoveDirection, ProjectStatus, ReadFileRequest, ReplaceProfileCommandPaletteRequest,
-    ReplaceProfileKeybarRequest, SetActiveProfileRequest, SetProfileFileFilterRequest,
-    SetProjectAppearanceRequest, TerminalActionTarget, TerminalBuiltInAction,
-    UpdateCommandPaletteActionRequest, UpdateProfileRequest, UpdateProjectRequest,
-    UploadFileRequest, command_palette_action_definition,
-    command_palette_service_client::CommandPaletteServiceClient,
+    GetCommandPaletteActionPlacementsRequest, GetProfileCommandPaletteRequest,
+    GetProfileFileScopeRequest, GetProfileKeybarRequest, GetProfileRequest, GetProjectRequest,
+    GetUploadFileConstraintsRequest, ListCommandPaletteActionsRequest, ListDirectoryRequest,
+    ListProfilesRequest, ListProjectsRequest, ListTerminalSessionsRequest,
+    MoveProfileProjectRequest, ProfileChanges, ProfileFileFilter, ProfilePreconditions,
+    ProfileProjectIds, ProjectChanges, ProjectDirectory, ProjectMoveDirection, ProjectStatus,
+    ReadFileRequest, ReplaceCommandPaletteActionPlacementsRequest,
+    ReplaceProfileCommandPaletteRequest, ReplaceProfileKeybarRequest, SearchFilesRequest,
+    SetActiveProfileRequest, SetProfileFileFilterRequest, SetProjectAppearanceRequest,
+    TerminalActionTarget, TerminalBuiltInAction, UpdateCommandPaletteActionRequest,
+    UpdateProfileRequest, UpdateProjectRequest, UploadFileRequest,
+    command_palette_action_definition, command_palette_service_client::CommandPaletteServiceClient,
     file_service_client::FileServiceClient, list_directory_request,
     profile_service_client::ProfileServiceClient, project_service_client::ProjectServiceClient,
-    terminal_action_target, terminal_session_service_client::TerminalSessionServiceClient,
+    search_files_request, terminal_action_target,
+    terminal_session_service_client::TerminalSessionServiceClient,
 };
 use prost::Message as _;
 use prost_types::FieldMask;
@@ -70,12 +73,79 @@ fn text_configuration(
     CommandPaletteActionConfiguration {
         label: label.map(str::to_owned),
         icon: "text-cursor-input".to_owned(),
+        color_override: None,
         definition: Some(CommandPaletteActionDefinition {
             value: Some(command_palette_action_definition::Value::Text(
                 text.to_owned(),
             )),
             submit,
         }),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn action_colors_persist_across_restart_and_can_be_changed_or_cleared() {
+    let home = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let server = support::spawn_on_free_port(|port| {
+        spawn_hermetic_server(port, home.path(), workspace.path())
+    });
+    let mut client = CommandPaletteServiceClient::new(connect(server.port()).await);
+    let mut configuration = text_configuration(Some("Colored action"), "pwd", false);
+    configuration.color_override = Some(" #A0DD72 ".to_owned());
+    let action_id = client
+        .create_command_palette_action(CreateCommandPaletteActionRequest {
+            configuration: Some(configuration.clone()),
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .command_palette_action_id;
+    drop(client);
+    drop(server);
+
+    let server = support::spawn_on_free_port(|port| {
+        spawn_hermetic_server(port, home.path(), workspace.path())
+    });
+    let mut client = CommandPaletteServiceClient::new(connect(server.port()).await);
+    for expected in [Some("#a0dd72"), Some("#39a89f"), None] {
+        if expected != Some("#a0dd72") {
+            configuration.color_override = expected.map(str::to_owned);
+            client
+                .update_command_palette_action(UpdateCommandPaletteActionRequest {
+                    command_palette_action_id: action_id,
+                    configuration: Some(configuration.clone()),
+                })
+                .await
+                .unwrap();
+        }
+        let actions = client
+            .list_command_palette_actions(ListCommandPaletteActionsRequest {})
+            .await
+            .unwrap()
+            .into_inner()
+            .actions;
+        let saved = actions
+            .into_iter()
+            .find(|action| action.command_palette_action_id == action_id)
+            .unwrap()
+            .configuration
+            .unwrap();
+        assert_eq!(saved.color_override.as_deref(), expected);
+        assert_eq!(saved.icon, configuration.icon);
+        assert_eq!(saved.definition, configuration.definition);
+    }
+
+    for color in ["orange", "#abcd", "#gg0000", ""] {
+        configuration.color_override = Some(color.to_owned());
+        let status = client
+            .update_command_palette_action(UpdateCommandPaletteActionRequest {
+                command_palette_action_id: action_id,
+                configuration: Some(configuration.clone()),
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(status.code(), Code::InvalidArgument);
     }
 }
 
@@ -89,6 +159,16 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
     let workspace = tempfile::tempdir().unwrap();
     let upload_directory = home.path().join("uploads");
     std::fs::create_dir(&upload_directory).unwrap();
+    let project_one_directory = home.path().join("one");
+    std::fs::create_dir(&project_one_directory).unwrap();
+    std::fs::create_dir(project_one_directory.join(".git")).unwrap();
+    std::fs::create_dir(project_one_directory.join("target")).unwrap();
+    std::fs::create_dir(project_one_directory.join("source")).unwrap();
+    std::fs::write(project_one_directory.join(".gitignore"), "target/\n*.log\n").unwrap();
+    std::fs::write(project_one_directory.join("source/.gitignore"), "*.tmp\n").unwrap();
+    std::fs::write(project_one_directory.join("source/hidden.tmp"), "ignored\n").unwrap();
+    std::fs::write(project_one_directory.join("debug.log"), "ignored\n").unwrap();
+    std::fs::write(project_one_directory.join("visible.rs"), "visible\n").unwrap();
     let server = support::spawn_on_free_port(|port| {
         spawn_hermetic_server(port, home.path(), workspace.path())
     });
@@ -177,6 +257,7 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
                 mux_session_name: mux_session_name.to_owned(),
                 color: color.map(str::to_owned),
                 viewable_extensions,
+                file_ignore_mode: mimux_wire::v1::ProjectFileIgnoreMode::GitIgnore.into(),
             })
             .await
             .unwrap();
@@ -191,6 +272,86 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
         .project
         .unwrap();
     assert!(project_without_quick_reads.viewable_extensions.is_empty());
+    let filtered_listing = files
+        .list_directory(ListDirectoryRequest {
+            target: Some(list_directory_request::Target::Project(
+                mimux_wire::v1::ProjectDirectory {
+                    project_id: "ONE".to_owned(),
+                    path: project_one_directory.to_string_lossy().into_owned(),
+                },
+            )),
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .directory
+        .unwrap();
+    let filtered_names = filtered_listing
+        .entries
+        .iter()
+        .map(|entry| entry.name.as_str())
+        .collect::<Vec<_>>();
+    assert!(!filtered_names.contains(&".git"));
+    assert!(!filtered_names.contains(&"target"));
+    assert!(!filtered_names.contains(&"debug.log"));
+    assert!(filtered_names.contains(&"visible.rs"));
+    let recursive = files
+        .search_files(SearchFilesRequest {
+            query: "VIS RS".to_owned(),
+            target: Some(search_files_request::Target::Project(ProjectDirectory {
+                project_id: "ONE".to_owned(),
+                path: project_one_directory.to_string_lossy().into_owned(),
+            })),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(recursive.entries.len(), 1);
+    assert_eq!(recursive.entries[0].name, "visible.rs");
+    assert_eq!(recursive.entries[0].project_id.as_deref(), Some("ONE"));
+    assert!(recursive.incomplete_reasons.is_empty());
+    for ignored_query in ["target", "hidden"] {
+        let ignored = files
+            .search_files(SearchFilesRequest {
+                query: ignored_query.to_owned(),
+                target: Some(search_files_request::Target::Project(ProjectDirectory {
+                    project_id: "ONE".to_owned(),
+                    path: project_one_directory.to_string_lossy().into_owned(),
+                })),
+            })
+            .await
+            .unwrap()
+            .into_inner();
+        assert!(ignored.entries.is_empty());
+        assert!(ignored.incomplete_reasons.is_empty());
+    }
+    let blank_search = files
+        .search_files(SearchFilesRequest {
+            query: "   ".to_owned(),
+            target: Some(search_files_request::Target::Home(
+                mimux_wire::v1::HomeDirectory {},
+            )),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(blank_search.code(), Code::InvalidArgument);
+    let absolute_listing = files
+        .list_directory(ListDirectoryRequest {
+            target: Some(list_directory_request::Target::AbsolutePath(
+                project_one_directory.to_string_lossy().into_owned(),
+            )),
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .directory
+        .unwrap();
+    assert!(
+        absolute_listing
+            .entries
+            .iter()
+            .any(|entry| entry.name == "debug.log")
+    );
     let duplicate = projects
         .create_project(CreateProjectRequest {
             project_id: "ONE".to_owned(),
@@ -199,6 +360,7 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
             mux_session_name: "duplicate".to_owned(),
             color: None,
             viewable_extensions: vec!["md".to_owned()],
+            file_ignore_mode: mimux_wire::v1::ProjectFileIgnoreMode::GitIgnore.into(),
         })
         .await
         .unwrap_err();
@@ -216,12 +378,14 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
                 mux_session_name: String::new(),
                 color: Some("#abcdef".to_owned()),
                 viewable_extensions: vec!["md".to_owned(), "rs".to_owned()],
+                file_ignore_mode: mimux_wire::v1::ProjectFileIgnoreMode::ShowAll.into(),
             }),
             update_mask: Some(FieldMask {
                 paths: vec![
                     "display_name".to_owned(),
                     "color".to_owned(),
                     "viewable_extensions".to_owned(),
+                    "file_ignore_mode".to_owned(),
                 ],
             }),
         })
@@ -239,6 +403,36 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
     assert_eq!(project.display_name, "one project");
     assert_eq!(project.color.as_deref(), Some("#abcdef"));
     assert_eq!(project.viewable_extensions, ["md", "rs"]);
+    assert_eq!(
+        project.file_ignore_mode,
+        mimux_wire::v1::ProjectFileIgnoreMode::ShowAll as i32
+    );
+    let unfiltered_project_listing = files
+        .list_directory(ListDirectoryRequest {
+            target: Some(list_directory_request::Target::Project(
+                mimux_wire::v1::ProjectDirectory {
+                    project_id: "ONE".to_owned(),
+                    path: project_one_directory.to_string_lossy().into_owned(),
+                },
+            )),
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .directory
+        .unwrap();
+    assert!(
+        unfiltered_project_listing
+            .entries
+            .iter()
+            .any(|entry| entry.name == ".git")
+    );
+    assert!(
+        unfiltered_project_listing
+            .entries
+            .iter()
+            .any(|entry| entry.name == "debug.log")
+    );
     let empty_mask = projects
         .update_project(UpdateProjectRequest {
             project_id: "ONE".to_owned(),
@@ -542,6 +736,52 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
         })
         .await
         .unwrap();
+    let placement_context = command_palette
+        .get_command_palette_action_placements(GetCommandPaletteActionPlacementsRequest {
+            command_palette_action_id: action_id,
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .profiles;
+    assert_eq!(placement_context.len(), 1);
+    assert!(placement_context[0].placement.as_ref().unwrap().keybar);
+    assert!(
+        placement_context[0]
+            .placement
+            .as_ref()
+            .unwrap()
+            .command_palette_menu_ids
+            .is_empty()
+    );
+    command_palette
+        .replace_command_palette_action_placements(ReplaceCommandPaletteActionPlacementsRequest {
+            command_palette_action_id: action_id,
+            placements: vec![CommandPaletteActionPlacement {
+                profile_id,
+                command_palette_menu_ids: vec![profile_palette.root_command_palette_menu_id],
+                keybar: true,
+            }],
+        })
+        .await
+        .unwrap();
+    let placed = command_palette
+        .get_command_palette_action_placements(GetCommandPaletteActionPlacementsRequest {
+            command_palette_action_id: action_id,
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .profiles
+        .pop()
+        .unwrap()
+        .placement
+        .unwrap();
+    assert_eq!(
+        placed.command_palette_menu_ids,
+        [profile_palette.root_command_palette_menu_id]
+    );
+    assert!(placed.keybar);
     let in_use = command_palette
         .delete_command_palette_action(DeleteCommandPaletteActionRequest {
             command_palette_action_id: action_id,
@@ -554,12 +794,12 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
         ErrorReason::CommandPaletteActionInUse
     );
     command_palette
-        .replace_profile_keybar(ReplaceProfileKeybarRequest {
-            profile_id,
-            actions: vec![TerminalActionTarget {
-                value: Some(terminal_action_target::Value::BuiltInAction(
-                    TerminalBuiltInAction::PasteClipboard.into(),
-                )),
+        .replace_command_palette_action_placements(ReplaceCommandPaletteActionPlacementsRequest {
+            command_palette_action_id: action_id,
+            placements: vec![CommandPaletteActionPlacement {
+                profile_id,
+                command_palette_menu_ids: Vec::new(),
+                keybar: false,
             }],
         })
         .await
@@ -653,6 +893,63 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn list_directory_hides_directories_with_only_git_ignored_descendants() {
+    let home = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let self_ignored = project.path().join("self-ignored");
+    let proxy_ignored_leaf = project.path().join("proxy-ignored").join("leaf");
+    let source = project.path().join("source");
+    std::fs::create_dir(project.path().join(".git")).unwrap();
+    std::fs::create_dir(&self_ignored).unwrap();
+    std::fs::create_dir_all(&proxy_ignored_leaf).unwrap();
+    std::fs::create_dir(&source).unwrap();
+    std::fs::write(self_ignored.join(".gitignore"), "*\n").unwrap();
+    std::fs::write(self_ignored.join("entry.bin"), "ignored\n").unwrap();
+    std::fs::write(proxy_ignored_leaf.join(".gitignore"), "*\n").unwrap();
+    std::fs::write(proxy_ignored_leaf.join("entry.bin"), "ignored\n").unwrap();
+    std::fs::write(source.join("main.rs"), "visible\n").unwrap();
+    let server = support::spawn_on_free_port(|port| {
+        spawn_hermetic_server(port, home.path(), workspace.path())
+    });
+    let channel = connect(server.port()).await;
+    ProjectServiceClient::new(channel.clone())
+        .create_project(CreateProjectRequest {
+            project_id: "IGN".to_owned(),
+            display_name: "ignore fixture".to_owned(),
+            directory: project.path().to_string_lossy().into_owned(),
+            mux_session_name: "ignore_fixture".to_owned(),
+            color: None,
+            viewable_extensions: Vec::new(),
+            file_ignore_mode: mimux_wire::v1::ProjectFileIgnoreMode::GitIgnore.into(),
+        })
+        .await
+        .unwrap();
+
+    let listing = FileServiceClient::new(channel)
+        .list_directory(ListDirectoryRequest {
+            target: Some(list_directory_request::Target::Project(ProjectDirectory {
+                project_id: "IGN".to_owned(),
+                path: project.path().to_string_lossy().into_owned(),
+            })),
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .directory
+        .unwrap();
+
+    assert_eq!(
+        listing
+            .entries
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect::<Vec<_>>(),
+        ["source"]
+    );
+}
+
 async fn create_persisted_projects(home: &Path, workspace: &Path) {
     let server = support::spawn_on_free_port(|port| spawn_hermetic_server(port, home, workspace));
     let mut projects = ProjectServiceClient::new(connect(server.port()).await);
@@ -674,6 +971,7 @@ async fn create_persisted_projects(home: &Path, workspace: &Path) {
                 mux_session_name: mux_session_name.to_owned(),
                 color: color.map(str::to_owned),
                 viewable_extensions: vec!["md".to_owned()],
+                file_ignore_mode: mimux_wire::v1::ProjectFileIgnoreMode::GitIgnore.into(),
             })
             .await
             .unwrap();

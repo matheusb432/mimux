@@ -3,8 +3,8 @@ use std::{error::Error, path::PathBuf, sync::Arc, time::Duration};
 use mimux_wire::v1::{
     AddProfileProjectsRequest, CloseProfileTerminalTabsRequest, CreateProfileRequest,
     CreateProjectRequest, DisableAutostartRequest, EnableAutostartRequest, ErrorDetail,
-    ErrorReason, GetSystemSettingsRequest, GetUploadFileConstraintsRequest,
-    GetUploadFileConstraintsResponse, OpenProfileTerminalTabRequest,
+    ErrorReason, FileIconTheme, GetSystemSettingsRequest, GetUploadFileConstraintsRequest,
+    GetUploadFileConstraintsResponse, OpenProfileTerminalTabRequest, SetFileIconThemeRequest,
     WatchProfileTerminalTabsRequest, WatchProfileTerminalTabsResponse,
     file_service_client::FileServiceClient, profile_service_client::ProfileServiceClient,
     profile_terminal_tab_service_client::ProfileTerminalTabServiceClient,
@@ -15,7 +15,7 @@ use prost::Message as _;
 use prost_types::FileDescriptorProto;
 use tokio::{sync::oneshot, task::JoinHandle};
 use tokio_stream::StreamExt as _;
-use tonic::{Request, transport::Channel};
+use tonic::{Code, Request, transport::Channel};
 use tonic_health::{
     ServingStatus,
     pb::{HealthCheckRequest, health_client::HealthClient},
@@ -163,6 +163,43 @@ async fn autostart_mutations_are_idempotent_and_visible_through_system_settings(
 }
 
 #[tokio::test]
+async fn file_icon_theme_mutation_is_validated_and_visible_through_system_settings() -> TestResult {
+    let server = TestServer::start().await?;
+    let mut settings = SystemSettingsServiceClient::new(server.channel.clone());
+
+    let initial = settings
+        .get_system_settings(GetSystemSettingsRequest {})
+        .await?
+        .into_inner()
+        .settings
+        .ok_or("system settings response was empty")?;
+    assert_eq!(
+        initial.file_icon_theme,
+        i32::from(FileIconTheme::CatppuccinLatte)
+    );
+
+    let saved = settings
+        .set_file_icon_theme(SetFileIconThemeRequest {
+            file_icon_theme: i32::from(FileIconTheme::Material),
+        })
+        .await?
+        .into_inner()
+        .settings
+        .ok_or("system settings response was empty")?;
+    assert_eq!(saved.file_icon_theme, i32::from(FileIconTheme::Material));
+
+    let error = settings
+        .set_file_icon_theme(SetFileIconThemeRequest {
+            file_icon_theme: i32::from(FileIconTheme::Unspecified),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), Code::InvalidArgument);
+
+    server.stop().await
+}
+
+#[tokio::test]
 async fn profile_terminal_tabs_stream_initial_and_mutated_snapshots() -> TestResult {
     let server = TestServer::start().await?;
     ProjectServiceClient::new(server.channel.clone())
@@ -173,6 +210,7 @@ async fn profile_terminal_tabs_stream_initial_and_mutated_snapshots() -> TestRes
             mux_session_name: "mimux".to_owned(),
             color: None,
             viewable_extensions: vec!["md".to_owned()],
+            file_ignore_mode: mimux_wire::v1::ProjectFileIgnoreMode::GitIgnore.into(),
         })
         .await?;
     let profile_id = ProfileServiceClient::new(server.channel.clone())
@@ -403,6 +441,7 @@ async fn assert_reflection_describes_application_services(channel: Channel) -> T
         [
             Some("GetProfileFileScope"),
             Some("ListDirectory"),
+            Some("SearchFiles"),
             Some("ReadFile"),
             Some("GetUploadFileConstraints"),
             Some("UploadFile"),

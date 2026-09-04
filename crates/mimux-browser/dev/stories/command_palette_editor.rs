@@ -14,13 +14,13 @@ use crate::{
         DialogActions, DialogActionsPresentation, DialogCloseButton, DialogRoot, DialogSheet,
         DialogSheetPresentation, DialogTrigger, DialogTriggerPresentation, use_dialog_control,
     },
-    icon_button::{IconButton, IconButtonTone},
+    icon_button::IconButton,
     icon_tile::{IconTile, IconTileSize},
     key_combination_picker::KeyCombination,
     list_item_text::ListItemText,
     lucide_icon::LucideIcon,
     preview::ComponentPreview,
-    project_icon_catalog::PROJECT_ICON_OPTIONS,
+    project_icon_catalog::project_icon_option,
     reorderable_list_item::{
         ReorderableListItem, ReorderableListItemContent, ReorderableListItemControls,
         ReorderableListPlacement,
@@ -146,10 +146,7 @@ fn shared_action_entry(action: &PreviewSharedAction, entry_id: u32) -> PreviewMe
 }
 
 fn preview_icon_data(icon_id: &str) -> icondata::Icon {
-    PROJECT_ICON_OPTIONS
-        .iter()
-        .find(|option| option.id == icon_id)
-        .map_or(icondata::LuCircleHelp, |option| option.data)
+    project_icon_option(icon_id).map_or(icondata::LuCircleHelp, |option| option.data)
 }
 
 fn initial_main_entries() -> Vec<PreviewMenuEntry> {
@@ -280,12 +277,7 @@ fn CommandPaletteEditorPreview() -> impl IntoView {
                         </p>
                     </div>
                     <Show when=move || !creating_action.get()>
-                        <IconButton
-                            tone=IconButtonTone::Accent
-                            aria_label="Save palette"
-                            disabled=can_save
-                            on_click=save
-                        >
+                        <IconButton aria_label="Save palette" disabled=can_save on_click=save>
                             <LucideIcon icon=icondata::LuSave size=18 />
                         </IconButton>
                     </Show>

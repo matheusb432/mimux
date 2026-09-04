@@ -33,6 +33,10 @@ pub async fn execute(
         .context("starting command palette action create transaction")?;
     let storage = action_storage(command.configuration.definition());
     let cmd_palette_action_kind = storage.kind.as_str();
+    let color_override = command
+        .configuration
+        .color_override()
+        .map(|color| color.to_string());
     let display_name = command.configuration.label().map(AsRef::as_ref);
     let insert = sqlx::query_scalar!(
         r#"
@@ -43,9 +47,10 @@ pub async fn execute(
             keypress_key,
             keypress_modifier,
             terminal_text,
-            terminal_text_submit
+            terminal_text_submit,
+            color_override
         )
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
         RETURNING cmd_palette_action_id AS "cmd_palette_action_id!: i64"
         "#,
         cmd_palette_action_kind,
@@ -55,6 +60,7 @@ pub async fn execute(
         storage.keypress_modifier,
         storage.terminal_text,
         storage.terminal_text_submit,
+        color_override,
     )
     .fetch_one(&mut *transaction)
     .await;

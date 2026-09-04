@@ -7,7 +7,10 @@ use mimux_application::{
     ports::{AutostartManager, AutostartManagerError, MuxClient, MuxClientError},
     terminal::quick_read::TerminalQuickReadSessions,
 };
-use mimux_infra::{fs::LocalFileSystem, pty::ChildSpec};
+use mimux_infra::{
+    fs::{GitIgnoreFileVisibility, LocalFileSystem},
+    pty::ChildSpec,
+};
 use mimux_models::{ProfileId, TerminalShellLifecycle};
 use tokio::sync::broadcast;
 
@@ -110,6 +113,7 @@ impl StreamState {
 #[derive(Clone)]
 pub struct AppState {
     pub(crate) file_system: LocalFileSystem,
+    pub(crate) project_file_visibility: GitIgnoreFileVisibility<LocalFileSystem>,
     pub(crate) file_operations: FileOperationAdmission,
     pub(crate) database: sqlx::SqlitePool,
     pub(crate) autostart: ConfiguredAutostartManager,
@@ -131,8 +135,10 @@ impl AppState {
         terminal: DynTerminal,
         active_terminal_shell_lifecycle: TerminalShellLifecycle,
     ) -> Self {
+        let file_system = LocalFileSystem;
         Self {
-            file_system: LocalFileSystem,
+            project_file_visibility: GitIgnoreFileVisibility::new(file_system),
+            file_system,
             file_operations: FileOperationAdmission::default(),
             database,
             autostart,

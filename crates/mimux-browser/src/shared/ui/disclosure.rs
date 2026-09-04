@@ -37,6 +37,15 @@ impl Disclosure {
         self.open.set(false);
     }
 
+    /// Closes the disclosure and restores focus to its trigger.
+    pub fn close_and_focus_trigger(self) {
+        self.close();
+
+        if let Some(trigger) = self.trigger.get() {
+            let _ = trigger.focus();
+        }
+    }
+
     /// Closes an open disclosure on Escape and restores focus to its trigger.
     pub fn close_on_escape(self, event: &web_sys::KeyboardEvent) {
         if event.key() != "Escape" || !self.open.get_untracked() {
@@ -45,11 +54,7 @@ impl Disclosure {
 
         event.prevent_default();
         event.stop_propagation();
-        self.close();
-
-        if let Some(trigger) = self.trigger.get() {
-            let _ = trigger.focus();
-        }
+        self.close_and_focus_trigger();
     }
 }
 

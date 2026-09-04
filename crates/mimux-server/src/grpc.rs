@@ -239,6 +239,7 @@ pub(super) fn invalid_argument(field: &'static str) -> Status {
         "file_filter" => "profile file filter is invalid",
         "icon" => "project icon is invalid",
         "color_override" => "project color override is invalid",
+        "file_ignore_mode" => "project file ignore mode is invalid",
         "session_name" => "terminal session name is invalid",
         "session_names" => "terminal session names are invalid",
         "terminal_shell_lifecycle" => "terminal shell lifecycle is invalid",

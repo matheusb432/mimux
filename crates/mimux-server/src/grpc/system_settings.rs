@@ -1,16 +1,17 @@
 use mimux_application::system_settings::{
     get_system_settings::{self, GetSystemSettingsError},
     set_autostart::{self, SetAutostartError},
+    set_file_icon_theme::{self, SetFileIconThemeError},
     set_terminal_shell_lifecycle::{self, SetTerminalShellLifecycleError},
 };
 use mimux_models::SystemSettings;
 use mimux_wire::{
-    decode_terminal_shell_lifecycle,
+    decode_file_icon_theme, decode_terminal_shell_lifecycle,
     v1::{
         DisableAutostartRequest, DisableAutostartResponse, EnableAutostartRequest,
         EnableAutostartResponse, ErrorReason, GetSystemSettingsRequest, GetSystemSettingsResponse,
-        SetTerminalShellLifecycleRequest, SetTerminalShellLifecycleResponse,
-        system_settings_service_server::SystemSettingsService,
+        SetFileIconThemeRequest, SetFileIconThemeResponse, SetTerminalShellLifecycleRequest,
+        SetTerminalShellLifecycleResponse, system_settings_service_server::SystemSettingsService,
     },
 };
 use tonic::{Code, Request, Response, Status};
@@ -41,6 +42,9 @@ impl SystemSettingsApi {
                 ),
             ),
             autostart_enabled: settings.autostart_enabled(),
+            file_icon_theme: i32::from(mimux_wire::v1::FileIconTheme::from(
+                settings.file_icon_theme(),
+            )),
         }
     }
 
@@ -93,6 +97,24 @@ impl SystemSettingsService for SystemSettingsApi {
         }))
     }
 
+    async fn set_file_icon_theme(
+        &self,
+        request: Request<SetFileIconThemeRequest>,
+    ) -> Result<Response<SetFileIconThemeResponse>, Status> {
+        let file_icon_theme = decode_file_icon_theme(request.into_inner().file_icon_theme)
+            .map_err(|_| invalid_argument("file_icon_theme"))?;
+        let mut connection = acquire_database_connection(&self.state.database).await?;
+        let settings = set_file_icon_theme::execute(
+            set_file_icon_theme::SetFileIconTheme { file_icon_theme },
+            &mut connection,
+        )
+        .await
+        .map_err(|error| set_file_icon_theme_status(&error))?;
+        Ok(Response::new(SetFileIconThemeResponse {
+            settings: Some(self.response_settings(settings)),
+        }))
+    }
+
     async fn enable_autostart(
         &self,
         _request: Request<EnableAutostartRequest>,
@@ -116,6 +138,10 @@ fn get_system_settings_status(error: &GetSystemSettingsError) -> Status {
 
 fn set_terminal_shell_lifecycle_status(error: &SetTerminalShellLifecycleError) -> Status {
     unexpected_settings_status("saving terminal shell lifecycle failed", error)
+}
+
+fn set_file_icon_theme_status(error: &SetFileIconThemeError) -> Status {
+    unexpected_settings_status("saving file icon theme failed", error)
 }
 
 fn set_autostart_status(error: &SetAutostartError) -> Status {

@@ -3,9 +3,13 @@ use std::time::Duration;
 use leptos::prelude::*;
 use leptos_fetch::{QueryClient, QueryOptions, QueryScopeLocal};
 use mimux_client::{MimuxClient, request};
-use mimux_models::{CmdPaletteAction, CmdPaletteMenuGraph, ProfileId, ProfileKeybarConfiguration};
+use mimux_models::{
+    CmdPaletteAction, CmdPaletteActionId, CmdPaletteActionProfilePlacement, CmdPaletteMenuGraph,
+    ProfileId, ProfileKeybarConfiguration,
+};
 use mimux_wire::v1::{
-    GetProfileCommandPaletteRequest, GetProfileKeybarRequest, ListCommandPaletteActionsRequest,
+    GetCommandPaletteActionPlacementsRequest, GetProfileCommandPaletteRequest,
+    GetProfileKeybarRequest, ListCommandPaletteActionsRequest,
 };
 
 use crate::{
@@ -33,9 +37,24 @@ pub(super) fn profile_keybar_query()
     QueryScopeLocal::new(get_profile_keybar).with_options(command_palette_query_options())
 }
 
+pub(super) fn action_placements_query()
+-> QueryScopeLocal<CmdPaletteActionId, Result<Vec<CmdPaletteActionProfilePlacement>, RequestError>>
+{
+    QueryScopeLocal::new(get_command_palette_action_placements)
+        .with_options(command_palette_query_options())
+}
+
 pub(crate) fn use_list_command_palette_actions()
 -> LocalResource<Result<Vec<CmdPaletteAction>, RequestError>> {
     expect_context::<QueryClient>().local_resource(command_palette_actions_query(), || ())
+}
+
+pub(crate) fn use_get_command_palette_action_placements(
+    action_id: CmdPaletteActionId,
+) -> LocalResource<Result<Vec<CmdPaletteActionProfilePlacement>, RequestError>> {
+    let action_id = StoredValue::new(action_id);
+    expect_context::<QueryClient>()
+        .local_resource(action_placements_query(), move || action_id.get_value())
 }
 
 pub(crate) fn use_get_profile_command_palette(
@@ -91,6 +110,10 @@ pub(crate) fn invalidate_command_palette_action_queries() {
     expect_context::<QueryClient>().invalidate_query_scope(command_palette_actions_query());
 }
 
+pub(crate) fn invalidate_command_palette_action_placement_query(action_id: CmdPaletteActionId) {
+    expect_context::<QueryClient>().invalidate_query(action_placements_query(), action_id);
+}
+
 pub(crate) fn invalidate_profile_command_palette_query(profile_id: ProfileId) {
     expect_context::<QueryClient>().invalidate_query(profile_command_palette_query(), profile_id);
 }
@@ -110,6 +133,23 @@ async fn list_command_palette_actions() -> Result<Vec<CmdPaletteAction>, Request
         .actions
         .into_iter()
         .map(CmdPaletteAction::try_from)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| RequestError::InvalidResponse)
+}
+
+async fn get_command_palette_action_placements(
+    action_id: CmdPaletteActionId,
+) -> Result<Vec<CmdPaletteActionProfilePlacement>, RequestError> {
+    expect_context::<MimuxClient>()
+        .command_palette()
+        .get_command_palette_action_placements(request(GetCommandPaletteActionPlacementsRequest {
+            command_palette_action_id: *action_id.as_ref(),
+        }))
+        .await?
+        .into_inner()
+        .profiles
+        .into_iter()
+        .map(TryInto::try_into)
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| RequestError::InvalidResponse)
 }

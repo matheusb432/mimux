@@ -1,7 +1,7 @@
 use anyhow::Context as _;
 use mimux_models::{
-    ProjectColor, ProjectId, ProjectMuxSessionName, ProjectName, ProjectPath,
-    ViewableFileExtensions,
+    ProjectColor, ProjectFileIgnoreMode, ProjectId, ProjectMuxSessionName, ProjectName,
+    ProjectPath, ViewableFileExtensions,
 };
 use sqlx::error::ErrorKind;
 use thiserror::Error;
@@ -24,6 +24,7 @@ pub struct UpdateProject {
     pub mux_session_name: Option<ProjectMuxSessionName>,
     pub color: ProjectColorChange,
     pub viewable_extensions: Option<ViewableFileExtensions>,
+    pub file_ignore_mode: Option<ProjectFileIgnoreMode>,
 }
 
 impl UpdateProject {
@@ -34,6 +35,7 @@ impl UpdateProject {
             || self.mux_session_name.is_some()
             || !matches!(self.color, ProjectColorChange::Unchanged)
             || self.viewable_extensions.is_some()
+            || self.file_ignore_mode.is_some()
     }
 }
 
@@ -73,6 +75,7 @@ pub async fn execute(
         .map(encode_viewable_extensions)
         .transpose()
         .context("preparing project viewable file extensions")?;
+    let file_ignore_mode = command.file_ignore_mode.map(ProjectFileIgnoreMode::as_str);
     let mut transaction = database::begin_write(connection)
         .await
         .context("starting project update transaction")?;
@@ -97,7 +100,8 @@ pub async fn execute(
             directory = CASE WHEN ?4 THEN ?5 ELSE directory END,
             mux_session_name = CASE WHEN ?6 THEN ?7 ELSE mux_session_name END,
             color = CASE WHEN ?8 THEN ?9 ELSE color END,
-            viewable_extensions = CASE WHEN ?10 THEN ?11 ELSE viewable_extensions END
+            viewable_extensions = CASE WHEN ?10 THEN ?11 ELSE viewable_extensions END,
+            file_ignore_mode = CASE WHEN ?12 THEN ?13 ELSE file_ignore_mode END
         WHERE project_id = ?1
         "#,
         command.project_id.as_ref(),
@@ -111,6 +115,8 @@ pub async fn execute(
         color,
         viewable_extensions.is_some(),
         viewable_extensions,
+        file_ignore_mode.is_some(),
+        file_ignore_mode,
     )
     .execute(&mut *transaction)
     .await;

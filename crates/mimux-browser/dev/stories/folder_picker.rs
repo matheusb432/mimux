@@ -92,6 +92,7 @@ fn fills_text_input() -> AnyView {
                             id="folder-picker-story-path"
                             name="working_directory"
                             value=selected_directory
+                            on_input=Callback::new(move |value| selected_directory.set(value))
                             surface=TextInputSurface::Raised
                             placeholder="Choose or enter a folder"
                             aria_label="Working directory"

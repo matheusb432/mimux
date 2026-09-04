@@ -41,7 +41,7 @@ pub enum ButtonType {
 }
 
 impl ButtonType {
-    const fn as_html_type(self) -> &'static str {
+    pub(super) const fn as_html_type(self) -> &'static str {
         match self {
             Self::Button => "button",
             Self::Submit => "submit",

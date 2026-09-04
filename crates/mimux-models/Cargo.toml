@@ -8,6 +8,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+fuzzy-matcher = "0.3.7"
 nutype = { workspace = true }
 thiserror = { workspace = true }
 

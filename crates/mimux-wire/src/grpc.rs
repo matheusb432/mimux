@@ -1,13 +1,14 @@
 use mimux_models::{
     CmdPaletteAction, CmdPaletteActionConfiguration, CmdPaletteActionDefinition,
-    CmdPaletteActionId, CmdPaletteActionText, CmdPaletteIcon, CmdPaletteItemLabel,
-    CmdPaletteKeypress, CmdPaletteKeypressKey, CmdPaletteKeypressModifier, CmdPaletteMenu,
-    CmdPaletteMenuGraph, CmdPaletteMenuId, CmdPaletteMenuTarget, CmdPaletteTextAction, Profile,
-    ProfileFileFilter, ProfileId, ProfileKeybarConfiguration, ProfileName, ProfileTerminalTab,
-    ProfileTerminalTabs, Project, ProjectAppearance, ProjectColor, ProjectIcon, ProjectId,
-    ProjectMoveDirection, ProjectMuxSessionName, ProjectName, ProjectPath, ProjectStatus,
-    SessionName, TerminalActionTarget, TerminalBuiltInAction, TerminalShellLifecycle,
-    ViewableFileExtensions,
+    CmdPaletteActionId, CmdPaletteActionPlacement, CmdPaletteActionProfilePlacement,
+    CmdPaletteActionText, CmdPaletteIcon, CmdPaletteItemLabel, CmdPaletteKeypress,
+    CmdPaletteKeypressKey, CmdPaletteKeypressModifier, CmdPaletteMenu, CmdPaletteMenuGraph,
+    CmdPaletteMenuId, CmdPaletteMenuPlacementOption, CmdPaletteMenuTarget, CmdPaletteTextAction,
+    FileIconTheme, Profile, ProfileFileFilter, ProfileId, ProfileKeybarConfiguration, ProfileName,
+    ProfileTerminalTab, ProfileTerminalTabs, Project, ProjectAppearance, ProjectColor,
+    ProjectFileIgnoreMode, ProjectIcon, ProjectId, ProjectMoveDirection, ProjectMuxSessionName,
+    ProjectName, ProjectPath, ProjectStatus, SessionName, TerminalActionTarget,
+    TerminalBuiltInAction, TerminalShellLifecycle, ViewableFileExtensions, rgb_color::RgbColor,
 };
 use thiserror::Error;
 
@@ -39,6 +40,9 @@ impl From<&Project> for v1::Project {
                 .iter()
                 .map(ToString::to_string)
                 .collect(),
+            file_ignore_mode: i32::from(v1::ProjectFileIgnoreMode::from(
+                project.file_ignore_mode(),
+            )),
         }
     }
 }
@@ -49,6 +53,7 @@ impl TryFrom<v1::Project> for Project {
     fn try_from(project: v1::Project) -> Result<Self, Self::Error> {
         let viewable_extensions = ViewableFileExtensions::try_new(project.viewable_extensions)
             .map_err(|_| DecodeModelError::InvalidField("project.viewable_extensions"))?;
+        let file_ignore_mode = decode_project_file_ignore_mode(project.file_ignore_mode)?;
         Ok(Self::new_with_appearance(
             ProjectId::try_new(project.id)
                 .map_err(|_| DecodeModelError::InvalidField("project.id"))?,
@@ -70,7 +75,8 @@ impl TryFrom<v1::Project> for Project {
             )?,
             decode_project_status(project.status)?,
         )
-        .with_viewable_extensions(viewable_extensions))
+        .with_viewable_extensions(viewable_extensions)
+        .with_file_ignore_mode(file_ignore_mode))
     }
 }
 
@@ -80,6 +86,29 @@ impl From<ProjectStatus> for v1::ProjectStatus {
             ProjectStatus::Enabled => Self::Enabled,
             ProjectStatus::Disabled => Self::Disabled,
         }
+    }
+}
+
+impl From<ProjectFileIgnoreMode> for v1::ProjectFileIgnoreMode {
+    fn from(mode: ProjectFileIgnoreMode) -> Self {
+        match mode {
+            ProjectFileIgnoreMode::ShowAll => Self::ShowAll,
+            ProjectFileIgnoreMode::GitIgnore => Self::GitIgnore,
+        }
+    }
+}
+
+pub fn decode_project_file_ignore_mode(
+    value: i32,
+) -> Result<ProjectFileIgnoreMode, DecodeModelError> {
+    match v1::ProjectFileIgnoreMode::try_from(value)
+        .map_err(|_| DecodeModelError::UnknownEnum("project.file_ignore_mode"))?
+    {
+        v1::ProjectFileIgnoreMode::Unspecified => {
+            Err(DecodeModelError::UnknownEnum("project.file_ignore_mode"))
+        }
+        v1::ProjectFileIgnoreMode::ShowAll => Ok(ProjectFileIgnoreMode::ShowAll),
+        v1::ProjectFileIgnoreMode::GitIgnore => Ok(ProjectFileIgnoreMode::GitIgnore),
     }
 }
 
@@ -103,6 +132,27 @@ pub fn decode_terminal_shell_lifecycle(
         }
         v1::TerminalShellLifecycle::Tmux => Ok(TerminalShellLifecycle::Tmux),
         v1::TerminalShellLifecycle::Shell => Ok(TerminalShellLifecycle::Shell),
+    }
+}
+
+impl From<FileIconTheme> for v1::FileIconTheme {
+    fn from(theme: FileIconTheme) -> Self {
+        match theme {
+            FileIconTheme::CatppuccinLatte => Self::CatppuccinLatte,
+            FileIconTheme::CatppuccinMacchiato => Self::CatppuccinMacchiato,
+            FileIconTheme::Material => Self::Material,
+        }
+    }
+}
+
+pub fn decode_file_icon_theme(value: i32) -> Result<FileIconTheme, DecodeModelError> {
+    match v1::FileIconTheme::try_from(value)
+        .map_err(|_| DecodeModelError::UnknownEnum("file_icon_theme"))?
+    {
+        v1::FileIconTheme::Unspecified => Err(DecodeModelError::UnknownEnum("file_icon_theme")),
+        v1::FileIconTheme::CatppuccinLatte => Ok(FileIconTheme::CatppuccinLatte),
+        v1::FileIconTheme::CatppuccinMacchiato => Ok(FileIconTheme::CatppuccinMacchiato),
+        v1::FileIconTheme::Material => Ok(FileIconTheme::Material),
     }
 }
 
@@ -387,6 +437,9 @@ impl From<&CmdPaletteActionConfiguration> for v1::CommandPaletteActionConfigurat
         Self {
             label: configuration.label().map(ToString::to_string),
             icon: configuration.icon().to_string(),
+            color_override: configuration
+                .color_override()
+                .map(|color| color.to_string()),
             definition: Some(configuration.definition().into()),
         }
     }
@@ -396,6 +449,11 @@ impl TryFrom<v1::CommandPaletteActionConfiguration> for CmdPaletteActionConfigur
     type Error = DecodeModelError;
 
     fn try_from(configuration: v1::CommandPaletteActionConfiguration) -> Result<Self, Self::Error> {
+        let color_override = configuration
+            .color_override
+            .map(RgbColor::try_new)
+            .transpose()
+            .map_err(|_| DecodeModelError::InvalidField("command_palette_action.color_override"))?;
         Ok(Self::new(
             configuration
                 .label
@@ -410,7 +468,8 @@ impl TryFrom<v1::CommandPaletteActionConfiguration> for CmdPaletteActionConfigur
                     "command_palette_action.definition",
                 ))?
                 .try_into()?,
-        ))
+        )
+        .with_color_override(color_override))
     }
 }
 
@@ -439,6 +498,104 @@ impl TryFrom<v1::CommandPaletteAction> for CmdPaletteAction {
                 ))?
                 .try_into()?,
         ))
+    }
+}
+
+impl From<&CmdPaletteMenuPlacementOption> for v1::CommandPaletteMenuPlacementOption {
+    fn from(option: &CmdPaletteMenuPlacementOption) -> Self {
+        Self {
+            command_palette_menu_id: *option.menu_id().as_ref(),
+            label: option.label().to_string(),
+            root: option.root(),
+        }
+    }
+}
+
+impl TryFrom<v1::CommandPaletteMenuPlacementOption> for CmdPaletteMenuPlacementOption {
+    type Error = DecodeModelError;
+
+    fn try_from(option: v1::CommandPaletteMenuPlacementOption) -> Result<Self, Self::Error> {
+        Ok(Self::new(
+            CmdPaletteMenuId::try_new(option.command_palette_menu_id).map_err(|_| {
+                DecodeModelError::InvalidField(
+                    "command_palette_menu_placement_option.command_palette_menu_id",
+                )
+            })?,
+            CmdPaletteItemLabel::try_new(option.label).map_err(|_| {
+                DecodeModelError::InvalidField("command_palette_menu_placement_option.label")
+            })?,
+            option.root,
+        ))
+    }
+}
+
+impl From<&CmdPaletteActionPlacement> for v1::CommandPaletteActionPlacement {
+    fn from(placement: &CmdPaletteActionPlacement) -> Self {
+        Self {
+            profile_id: *placement.profile_id().as_ref(),
+            command_palette_menu_ids: placement
+                .command_palette_menu_ids()
+                .iter()
+                .map(|menu_id| *menu_id.as_ref())
+                .collect(),
+            keybar: placement.keybar(),
+        }
+    }
+}
+
+fn decode_action_placement_menu_id(menu_id: i64) -> Result<CmdPaletteMenuId, DecodeModelError> {
+    CmdPaletteMenuId::try_new(menu_id).map_err(|_| {
+        DecodeModelError::InvalidField("command_palette_action_placement.command_palette_menu_ids")
+    })
+}
+
+impl TryFrom<v1::CommandPaletteActionPlacement> for CmdPaletteActionPlacement {
+    type Error = DecodeModelError;
+
+    fn try_from(placement: v1::CommandPaletteActionPlacement) -> Result<Self, Self::Error> {
+        let profile_id = ProfileId::try_new(placement.profile_id).map_err(|_| {
+            DecodeModelError::InvalidField("command_palette_action_placement.profile_id")
+        })?;
+        let menu_ids = placement
+            .command_palette_menu_ids
+            .into_iter()
+            .map(decode_action_placement_menu_id)
+            .collect::<Result<Vec<_>, _>>()?;
+        Self::try_new(profile_id, menu_ids, placement.keybar)
+            .map_err(|_| DecodeModelError::InvalidField("command_palette_action_placement"))
+    }
+}
+
+impl From<&CmdPaletteActionProfilePlacement> for v1::CommandPaletteActionProfilePlacement {
+    fn from(profile: &CmdPaletteActionProfilePlacement) -> Self {
+        Self {
+            profile_name: profile.profile_name().to_string(),
+            command_palette_menus: profile.menu_options().iter().map(Into::into).collect(),
+            placement: Some(profile.placement().into()),
+        }
+    }
+}
+
+impl TryFrom<v1::CommandPaletteActionProfilePlacement> for CmdPaletteActionProfilePlacement {
+    type Error = DecodeModelError;
+
+    fn try_from(profile: v1::CommandPaletteActionProfilePlacement) -> Result<Self, Self::Error> {
+        let profile_name = ProfileName::try_new(profile.profile_name).map_err(|_| {
+            DecodeModelError::InvalidField("command_palette_action_profile_placement.profile_name")
+        })?;
+        let menu_options = profile
+            .command_palette_menus
+            .into_iter()
+            .map(TryInto::try_into)
+            .collect::<Result<Vec<_>, _>>()?;
+        let placement = profile
+            .placement
+            .ok_or(DecodeModelError::MissingField(
+                "command_palette_action_profile_placement.placement",
+            ))?
+            .try_into()?;
+        Self::try_new(profile_name, menu_options, placement)
+            .map_err(|_| DecodeModelError::InvalidField("command_palette_action_profile_placement"))
     }
 }
 
@@ -713,7 +870,8 @@ mod tests {
                 ProjectColor::try_new("#39a89f").unwrap(),
             ),
             ProjectStatus::Enabled,
-        );
+        )
+        .with_file_ignore_mode(ProjectFileIgnoreMode::ShowAll);
 
         let decoded = Project::try_from(v1::Project::from(&project)).unwrap();
 
@@ -770,12 +928,25 @@ mod tests {
     }
 
     #[test]
+    fn file_icon_theme_round_trips_and_rejects_unspecified() {
+        for theme in FileIconTheme::ALL {
+            let encoded = i32::from(v1::FileIconTheme::from(theme));
+            assert_eq!(decode_file_icon_theme(encoded).unwrap(), theme);
+        }
+        assert_eq!(
+            decode_file_icon_theme(v1::FileIconTheme::Unspecified.into()),
+            Err(DecodeModelError::UnknownEnum("file_icon_theme"))
+        );
+    }
+
+    #[test]
     fn command_palette_action_rejects_a_missing_definition() {
         let action = v1::CommandPaletteAction {
             command_palette_action_id: 1,
             configuration: Some(v1::CommandPaletteActionConfiguration {
                 label: Some("Search".to_owned()),
                 icon: "search".to_owned(),
+                color_override: None,
                 definition: None,
             }),
         };
@@ -817,6 +988,54 @@ mod tests {
         assert_eq!(
             CmdPaletteActionConfiguration::try_from(encoded).unwrap(),
             configuration
+        );
+    }
+
+    #[test]
+    fn command_palette_action_profile_placement_round_trip_keeps_all_destinations() {
+        let profile_id = ProfileId::try_new(4).unwrap();
+        let root_menu_id = CmdPaletteMenuId::try_new(8).unwrap();
+        let submenu_id = CmdPaletteMenuId::try_new(9).unwrap();
+        let placement =
+            CmdPaletteActionPlacement::try_new(profile_id, vec![root_menu_id, submenu_id], true)
+                .unwrap();
+        let profile = CmdPaletteActionProfilePlacement::try_new(
+            ProfileName::try_new("work").unwrap(),
+            vec![
+                CmdPaletteMenuPlacementOption::new(
+                    root_menu_id,
+                    CmdPaletteItemLabel::try_new("Main").unwrap(),
+                    true,
+                ),
+                CmdPaletteMenuPlacementOption::new(
+                    submenu_id,
+                    CmdPaletteItemLabel::try_new("Tools").unwrap(),
+                    false,
+                ),
+            ],
+            placement,
+        )
+        .unwrap();
+
+        let wire = v1::CommandPaletteActionProfilePlacement::from(&profile);
+        let decoded = CmdPaletteActionProfilePlacement::try_from(wire).unwrap();
+
+        assert_eq!(decoded, profile);
+    }
+
+    #[test]
+    fn command_palette_action_placement_rejects_duplicate_menu_destinations() {
+        let wire = v1::CommandPaletteActionPlacement {
+            profile_id: 4,
+            command_palette_menu_ids: vec![8, 8],
+            keybar: false,
+        };
+
+        assert_eq!(
+            CmdPaletteActionPlacement::try_from(wire),
+            Err(DecodeModelError::InvalidField(
+                "command_palette_action_placement"
+            ))
         );
     }
 

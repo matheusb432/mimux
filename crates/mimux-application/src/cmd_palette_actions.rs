@@ -5,14 +5,16 @@ use mimux_models::{
     CmdPaletteAction, CmdPaletteActionConfiguration, CmdPaletteActionDefinition,
     CmdPaletteActionId, CmdPaletteActionKind, CmdPaletteActionText, CmdPaletteIcon,
     CmdPaletteItemLabel, CmdPaletteKeypress, CmdPaletteKeypressKey, CmdPaletteKeypressModifier,
-    CmdPaletteTextAction, TerminalActionTarget, TerminalBuiltInAction,
+    CmdPaletteTextAction, TerminalActionTarget, TerminalBuiltInAction, rgb_color::RgbColor,
 };
 
 pub mod create_cmd_palette_action;
 pub mod delete_cmd_palette_action;
+pub mod get_cmd_palette_action_placements;
 pub mod get_cmd_palette_actions;
 pub mod get_profile_cmd_palette;
 pub mod get_profile_keybar;
+pub mod replace_cmd_palette_action_placements;
 pub mod replace_profile_cmd_palette;
 pub mod replace_profile_keybar;
 pub mod update_cmd_palette_action;
@@ -94,6 +96,7 @@ fn decode_cmd_palette_action(
     cmd_palette_action_kind: &str,
     display_name: Option<String>,
     icon_id: String,
+    color_override: Option<String>,
     stored_definition: CmdPaletteActionStoredDefinition,
 ) -> anyhow::Result<CmdPaletteAction> {
     let id = CmdPaletteActionId::try_new(cmd_palette_action_id)
@@ -104,6 +107,10 @@ fn decode_cmd_palette_action(
         .context("validating stored command palette action label")?;
     let icon = CmdPaletteIcon::try_new(icon_id)
         .context("validating stored command palette action icon")?;
+    let color_override = color_override
+        .map(RgbColor::try_new)
+        .transpose()
+        .context("validating stored command palette action color")?;
     let kind = CmdPaletteActionKind::from_str(cmd_palette_action_kind)
         .context("validating stored command palette action kind")?;
     let definition = match (
@@ -139,7 +146,8 @@ fn decode_cmd_palette_action(
 
     Ok(CmdPaletteAction::new(
         id,
-        CmdPaletteActionConfiguration::new(label, icon, definition),
+        CmdPaletteActionConfiguration::new(label, icon, definition)
+            .with_color_override(color_override),
     ))
 }
 

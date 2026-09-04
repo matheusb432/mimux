@@ -22,10 +22,7 @@ use super::{
 use crate::{
     app::application_navigation::use_app_navigation,
     entities::{
-        profiles::{
-            api::query::use_get_active_profile,
-            project_appearance::{ProjectAppearanceMark, ProjectAppearanceMarkPresentation},
-        },
+        profiles::api::query::use_get_active_profile,
         projects::{api::query::use_list_projects, enabled_projects},
     },
     shared::{
@@ -40,6 +37,7 @@ use crate::{
             tab_rail_multi_option::TabRailMultiOption,
         },
     },
+    views::project_appearance::{ProjectAppearanceMark, ProjectAppearanceMarkPresentation},
 };
 
 /// Renders one tab per profile project and groups its available terminal sessions.

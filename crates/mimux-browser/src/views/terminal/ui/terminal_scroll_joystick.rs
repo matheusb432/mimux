@@ -36,9 +36,6 @@ pub fn TerminalScrollJoystick() -> impl IntoView {
             .map_active_capabilities_untracked(|capabilities| (capabilities.begin_wheel_gesture)());
         let scrolling_available = wheel_gesture.is_some();
         active_wheel_gesture.set(SendWrapper::new(wheel_gesture));
-        if scrolling_available {
-            floating_control_interaction.start_interaction();
-        }
         scrolling_available
     });
     let on_drive = Callback::new(move |direction| {
@@ -53,14 +50,13 @@ pub fn TerminalScrollJoystick() -> impl IntoView {
     });
     let on_drive_end = Callback::new(move |()| {
         active_wheel_gesture.set(SendWrapper::new(None));
-        floating_control_interaction.finish_interaction();
     });
 
     view! {
         <TerminalFloatingControlSurface interaction=floating_control_interaction disabled>
             <Joystick
                 attr:data-testid=test_ids::TERMINAL_SCROLL_JOYSTICK.value()
-                attr:style="opacity: 1"
+                style:opacity=move || if disabled.get() { "0.4" } else { "0.45" }
                 axes=JoystickAxes::Vertical
                 aria_label=t_string!(i18n, terminal_controls.scroll_joystick).to_owned()
                 disabled

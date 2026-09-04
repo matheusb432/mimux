@@ -3,9 +3,13 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use anyhow::Context as _;
+use mimux_models::{ProjectFileIgnoreMode, ProjectId, ProjectPath};
+
 use super::absolute_path;
 use crate::ports::{
     FileDirectoryEntry, FileMetadata, FileSystem, FileSystemError, FileSystemErrorKind,
+    ProjectFileVisibility,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -35,6 +39,10 @@ pub struct AbsoluteDirectoryPathError {
 pub enum ListDirectory {
     Home,
     AbsolutePath(AbsoluteDirectoryPath),
+    Project {
+        project_id: ProjectId,
+        path: AbsoluteDirectoryPath,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -73,13 +81,15 @@ pub enum ListDirectoryError {
     Unexpected { path: String, message: String },
     #[error("not a directory")]
     NotDirectory { path: String },
+    #[error("project not found: {project_id}")]
+    ProjectNotFound { project_id: ProjectId },
 }
 
 impl ListDirectoryError {
     #[must_use]
     pub fn path(&self) -> &str {
         match self {
-            Self::NoHomeDirectory => "",
+            Self::NoHomeDirectory | Self::ProjectNotFound { .. } => "",
             Self::NotFound { path, .. }
             | Self::PermissionDenied { path, .. }
             | Self::Unexpected { path, .. }
@@ -106,16 +116,13 @@ impl ListDirectoryError {
 }
 
 #[cqrsy::query]
-pub fn execute(
+pub async fn execute(
     query: ListDirectory,
     file_system: &dyn FileSystem,
+    project_file_visibility: &dyn ProjectFileVisibility,
+    database: &sqlx::SqlitePool,
 ) -> Result<DirectoryListing, ListDirectoryError> {
-    let requested = match query {
-        ListDirectory::Home => file_system
-            .home_dir()
-            .ok_or(ListDirectoryError::NoHomeDirectory)?,
-        ListDirectory::AbsolutePath(path) => path.0,
-    };
+    let (requested, project) = requested_directory(query, file_system, database).await?;
     let raw = requested.to_string_lossy().into_owned();
     let opened = file_system
         .open(&requested)
@@ -125,9 +132,19 @@ pub fn execute(
         return Err(ListDirectoryError::NotDirectory { path: raw });
     }
 
-    let mut entries = opened
+    let mut raw_entries = opened
         .read_dir()
-        .map_err(|error| ListDirectoryError::from_file_system(raw, error))?
+        .map_err(|error| ListDirectoryError::from_file_system(raw, error))?;
+    if let Some(project) = project {
+        raw_entries = project_file_visibility.visible_entries(
+            &project.project_id,
+            project.configured_root.as_path(),
+            &canonical,
+            project.mode,
+            raw_entries,
+        );
+    }
+    let mut entries = raw_entries
         .into_iter()
         .map(directory_entry)
         .collect::<Vec<_>>();
@@ -138,6 +155,70 @@ pub fn execute(
         path: canonical,
         entries,
     })
+}
+
+struct ProjectDirectorySettings {
+    project_id: ProjectId,
+    configured_root: ProjectPath,
+    mode: ProjectFileIgnoreMode,
+}
+
+async fn requested_directory(
+    query: ListDirectory,
+    file_system: &dyn FileSystem,
+    database: &sqlx::SqlitePool,
+) -> Result<(PathBuf, Option<ProjectDirectorySettings>), ListDirectoryError> {
+    match query {
+        ListDirectory::Home => Ok((
+            file_system
+                .home_dir()
+                .ok_or(ListDirectoryError::NoHomeDirectory)?,
+            None,
+        )),
+        ListDirectory::AbsolutePath(path) => Ok((path.0, None)),
+        ListDirectory::Project { project_id, path } => {
+            let row = sqlx::query!(
+                r#"
+                SELECT
+                    directory AS "directory!",
+                    file_ignore_mode AS "file_ignore_mode!"
+                FROM project
+                WHERE project_id = ?1
+                "#,
+                project_id.as_ref(),
+            )
+            .fetch_optional(database)
+            .await
+            .context("reading project file settings")
+            .map_err(|error| ListDirectoryError::Unexpected {
+                path: path.0.to_string_lossy().into_owned(),
+                message: error.to_string(),
+            })?
+            .ok_or_else(|| ListDirectoryError::ProjectNotFound {
+                project_id: project_id.clone(),
+            })?;
+            let configured_root = ProjectPath::try_new(row.directory).map_err(|error| {
+                ListDirectoryError::Unexpected {
+                    path: path.0.to_string_lossy().into_owned(),
+                    message: error.to_string(),
+                }
+            })?;
+            let mode = ProjectFileIgnoreMode::try_from(row.file_ignore_mode.as_str()).map_err(
+                |error| ListDirectoryError::Unexpected {
+                    path: path.0.to_string_lossy().into_owned(),
+                    message: error.to_string(),
+                },
+            )?;
+            Ok((
+                path.0,
+                Some(ProjectDirectorySettings {
+                    project_id,
+                    configured_root,
+                    mode,
+                }),
+            ))
+        }
+    }
 }
 
 fn directory_entry(entry: FileDirectoryEntry) -> DirectoryEntry {
@@ -194,11 +275,42 @@ mod tests {
     use std::os::unix::fs::symlink;
     use std::time::{Duration, UNIX_EPOCH};
 
-    use super::*;
-    use crate::files::{list_directory, test_support::TempFileSystem};
+    use mimux_models::{Project, ProjectMuxSessionName, ProjectName, ProjectStatus};
 
-    #[test]
-    fn lists_home_and_sorts_directories_before_files() {
+    use super::*;
+    use crate::{
+        files::{
+            list_directory,
+            test_support::{TempFileSystem, TestDatabase},
+        },
+        ports::ProjectFileVisibility,
+    };
+
+    struct PassThroughVisibility;
+
+    impl ProjectFileVisibility for PassThroughVisibility {
+        fn visible_entries(
+            &self,
+            _project_id: &ProjectId,
+            _configured_root: &Path,
+            _directory: &Path,
+            _mode: ProjectFileIgnoreMode,
+            entries: Vec<FileDirectoryEntry>,
+        ) -> Vec<FileDirectoryEntry> {
+            entries
+        }
+    }
+
+    async fn list(
+        query: ListDirectory,
+        file_system: &dyn FileSystem,
+    ) -> Result<DirectoryListing, ListDirectoryError> {
+        let database = TestDatabase::new().await;
+        list_directory::execute(query, file_system, &PassThroughVisibility, database.pool()).await
+    }
+
+    #[tokio::test]
+    async fn lists_home_and_sorts_directories_before_files() {
         let home = tempfile::tempdir().unwrap();
         std::fs::create_dir(home.path().join("zeta")).unwrap();
         std::fs::create_dir(home.path().join("alpha")).unwrap();
@@ -206,7 +318,7 @@ mod tests {
         std::fs::write(home.path().join("beta.md"), "# beta\n").unwrap();
         let file_system = TempFileSystem::new(home.path());
 
-        let listing = list_directory::execute(ListDirectory::Home, &file_system).unwrap();
+        let listing = list(ListDirectory::Home, &file_system).await.unwrap();
 
         assert_eq!(listing.path, home.path().canonicalize().unwrap());
         assert_eq!(
@@ -228,8 +340,8 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn canonicalizes_an_absolute_symlink_path() {
+    #[tokio::test]
+    async fn canonicalizes_an_absolute_symlink_path() {
         let home = tempfile::tempdir().unwrap();
         let directory = home.path().join("directory");
         std::fs::create_dir(&directory).unwrap();
@@ -237,12 +349,13 @@ mod tests {
         symlink(&directory, &link).unwrap();
         let file_system = TempFileSystem::new(home.path());
 
-        let listing = list_directory::execute(
+        let listing = list(
             ListDirectory::AbsolutePath(
                 AbsoluteDirectoryPath::try_new(link.to_string_lossy()).unwrap(),
             ),
             &file_system,
         )
+        .await
         .unwrap();
 
         assert_eq!(listing.path, directory.canonicalize().unwrap());
@@ -253,6 +366,67 @@ mod tests {
                 .unwrap()
                 .parent()
                 .map(PathBuf::from)
+        );
+    }
+
+    struct IgnoreNamedEntry;
+
+    impl ProjectFileVisibility for IgnoreNamedEntry {
+        fn visible_entries(
+            &self,
+            project_id: &ProjectId,
+            configured_root: &Path,
+            directory: &Path,
+            mode: ProjectFileIgnoreMode,
+            entries: Vec<FileDirectoryEntry>,
+        ) -> Vec<FileDirectoryEntry> {
+            assert_eq!(project_id.as_ref(), "MUX");
+            assert_eq!(configured_root, directory);
+            assert_eq!(mode, ProjectFileIgnoreMode::GitIgnore);
+            entries
+                .into_iter()
+                .filter(|entry| entry.name != "ignored")
+                .collect()
+        }
+    }
+
+    #[tokio::test]
+    async fn project_listing_uses_its_persisted_file_visibility_setting() {
+        let project_root = tempfile::tempdir().unwrap();
+        std::fs::write(project_root.path().join("ignored"), "fixture\n").unwrap();
+        std::fs::write(project_root.path().join("visible"), "fixture\n").unwrap();
+        let file_system = TempFileSystem::new(project_root.path());
+        let database = TestDatabase::new().await;
+        let project = Project::new(
+            ProjectId::try_new("MUX").unwrap(),
+            ProjectName::try_new("Mimux").unwrap(),
+            ProjectMuxSessionName::try_new("mimux").unwrap(),
+            ProjectPath::try_new(project_root.path()).unwrap(),
+            None,
+            ProjectStatus::Enabled,
+        );
+        database.store_projects(&[project]).await;
+
+        let listing = list_directory::execute(
+            ListDirectory::Project {
+                project_id: ProjectId::try_new("MUX").unwrap(),
+                path: AbsoluteDirectoryPath::try_new(project_root.path().to_string_lossy())
+                    .unwrap(),
+            },
+            &file_system,
+            &IgnoreNamedEntry,
+            database.pool(),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            listing
+                .entries
+                .into_iter()
+                .map(|entry| entry.name)
+                .collect::<Vec<_>>(),
+            ["visible"]
         );
     }
 

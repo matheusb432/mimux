@@ -17,7 +17,7 @@ pub fn Card(
     children: Children,
     #[prop(optional)] presentation: CardPresentation,
     #[prop(optional, into)] role: Option<String>,
-    #[prop(optional, into)] aria_label: Option<String>,
+    #[prop(optional, into)] aria_label: Option<Signal<String>>,
 ) -> impl IntoView {
     let settings = presentation == CardPresentation::Settings;
     let test_id = settings.then_some(test_ids::SETTINGS_CARD.value());
@@ -28,7 +28,7 @@ pub fn Card(
             class="overflow-hidden rounded-lg border border-line bg-surface"
             class=("mb-1.5", settings)
             role=role
-            aria-label=aria_label
+            aria-label=move || aria_label.map(|label| label.get())
         >
             {children()}
         </div>

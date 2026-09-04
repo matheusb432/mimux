@@ -1,6 +1,6 @@
 //! Pure file-search query classification, normalization, and ranking.
 
-use fuzzy_matcher::{FuzzyMatcher, skim::SkimMatcherV2};
+use mimux_models::{FileSearchMatch, FileSearchMatcher, FileSearchQuery};
 
 use super::list_directory::FileEntry;
 
@@ -13,30 +13,62 @@ pub(in crate::views::files) fn normalized_absolute_submission(query: &str) -> Op
     query.starts_with('/').then(|| query.to_string())
 }
 
-pub(in crate::views::files) fn ranked_entry_indices(
+pub(in crate::views::files) struct RankedFileEntry {
+    pub(in crate::views::files) index: usize,
+    pub(in crate::views::files) matched: Option<FileSearchMatch>,
+}
+
+pub(in crate::views::files) fn ranked_entries(
     query: &str,
     entries: &[FileEntry],
-) -> Vec<usize> {
-    if query.is_empty() {
-        return (0..entries.len()).collect();
-    }
+) -> Vec<RankedFileEntry> {
+    let Ok(query) = FileSearchQuery::try_new(query) else {
+        return (0..entries.len())
+            .map(|index| RankedFileEntry {
+                index,
+                matched: None,
+            })
+            .collect();
+    };
 
-    let fuzzy_matcher = SkimMatcherV2::default();
-    let mut scored_entries: Vec<(usize, i64)> = entries
+    let matcher = FileSearchMatcher::default();
+    let mut scored_entries = entries
         .iter()
         .enumerate()
         .filter_map(|(index, entry)| {
-            fuzzy_matcher
-                .fuzzy_match(&entry.name, query)
-                .map(|score| (index, score))
+            matcher
+                .match_path(&query, &entry.name, &entry.name)
+                .map(|matched| RankedFileEntry {
+                    index,
+                    matched: Some(matched),
+                })
         })
-        .collect();
-    scored_entries.sort_by(|(left_index, left_score), (right_index, right_score)| {
-        right_score
-            .cmp(left_score)
-            .then_with(|| left_index.cmp(right_index))
+        .collect::<Vec<_>>();
+    scored_entries.sort_by(|left, right| match (&left.matched, &right.matched) {
+        (Some(left_match), Some(right_match)) => right_match
+            .kind()
+            .precedence()
+            .cmp(&left_match.kind().precedence())
+            .then_with(|| right_match.score().cmp(&left_match.score()))
+            .then_with(|| left.index.cmp(&right.index)),
+        _ => left.index.cmp(&right.index),
     });
-    scored_entries.into_iter().map(|(index, _)| index).collect()
+    scored_entries
+}
+
+pub(in crate::views::files) fn match_path(
+    query: &str,
+    name: &str,
+    relative_path: &str,
+) -> Option<FileSearchMatch> {
+    let query = FileSearchQuery::try_new(query).ok()?;
+    FileSearchMatcher::default().match_path(&query, name, relative_path)
+}
+
+pub(in crate::views::files) fn normalized_query(query: &str) -> Option<String> {
+    FileSearchQuery::try_new(query)
+        .ok()
+        .map(FileSearchQuery::into_inner)
 }
 
 #[cfg(test)]
@@ -59,17 +91,32 @@ mod tests {
             entry("alpha", FileEntryKind::Directory),
         ];
 
-        assert_eq!(ranked_entry_indices("", &entries), vec![0, 1]);
+        assert_eq!(
+            ranked_entries("", &entries)
+                .into_iter()
+                .map(|entry| entry.index)
+                .collect::<Vec<_>>(),
+            vec![0, 1],
+        );
     }
 
     #[test]
-    fn fuzzy_query_ranks_matches_and_excludes_non_matches() {
+    fn fuzzy_query_is_case_insensitive_and_reports_match_offsets() {
         let entries = [
             entry("notes.md", FileEntryKind::File),
             entry("cache", FileEntryKind::Directory),
         ];
 
-        assert_eq!(ranked_entry_indices("nmd", &entries), vec![0]);
+        let ranked = ranked_entries("NMD", &entries);
+
+        assert_eq!(
+            ranked.iter().map(|entry| entry.index).collect::<Vec<_>>(),
+            vec![0]
+        );
+        assert_eq!(
+            ranked[0].matched.as_ref().unwrap().name_indices(),
+            &[0, 6, 7]
+        );
     }
 
     #[test]
@@ -79,7 +126,13 @@ mod tests {
             entry("alpha", FileEntryKind::Directory),
         ];
 
-        assert_eq!(ranked_entry_indices("a", &entries), vec![0, 1]);
+        assert_eq!(
+            ranked_entries("a", &entries)
+                .into_iter()
+                .map(|entry| entry.index)
+                .collect::<Vec<_>>(),
+            vec![0, 1],
+        );
     }
 
     #[test]
@@ -101,5 +154,13 @@ mod tests {
         assert_eq!(normalized_absolute_submission(""), None);
         assert_eq!(normalized_absolute_submission("  "), None);
         assert_eq!(normalized_absolute_submission("tmp/file"), None);
+    }
+
+    #[test]
+    fn canonical_query_collapses_all_whitespace_runs() {
+        assert_eq!(
+            normalized_query("  my\t query   a "),
+            Some("my query a".to_owned())
+        );
     }
 }

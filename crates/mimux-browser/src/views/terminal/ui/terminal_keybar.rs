@@ -22,11 +22,11 @@ use crate::{
         profiles::api::query::use_get_active_profile,
         terminal_actions::{
             TerminalActionHandlers, TerminalActionPresentation, TerminalActionSelection,
-            keycap_content::TerminalActionKeycapContent, terminal_action_key,
-            terminal_action_presentation,
+            terminal_action_key, terminal_action_presentation,
         },
     },
     shared::ui::keycap::{KeyTray, Keycap, KeycapVariant},
+    views::terminal::ui::keycap_content::TerminalActionKeycapContent,
 };
 
 fn repeats_while_held(target: TerminalActionTarget) -> bool {

@@ -29,11 +29,7 @@ use crate::{
         },
         profiles::api::query::use_get_profile,
         terminal_actions::{
-            TerminalActionPresentation, TerminalActionSelection,
-            action_chooser::{CreateSharedActionOption, TerminalActionChoices},
-            action_form::TerminalActionForm,
-            custom_action_display_label,
-            keycap_content::TerminalActionKeycapContent,
+            TerminalActionPresentation, TerminalActionSelection, custom_action_display_label,
             terminal_action_icon, terminal_action_key, terminal_action_presentation,
         },
     },
@@ -41,7 +37,7 @@ use crate::{
         grpc::{RequestError, report_request_error},
         toast::toast_context::ToastContext,
         ui::{
-            app_bar::AppBar,
+            app_bar::{RoutedAppBarConfig, RoutedAppBarController},
             badge::{Badge, BadgeTone},
             button::{Button, ButtonSize},
             card::{Card, CardPresentation},
@@ -51,6 +47,7 @@ use crate::{
                 DialogSheet, DialogSheetPresentation, DialogTrigger, DialogTriggerPresentation,
                 use_dialog_control,
             },
+            icon_button::IconButton,
             icon_tile::{IconTile, IconTileSize},
             keycap::{KeyTray, Keycap, KeycapVariant},
             list_item_text::ListItemText,
@@ -59,9 +56,13 @@ use crate::{
                 ReorderableListItem, ReorderableListItemContent, ReorderableListItemControls,
                 ReorderableListPlacement,
             },
-            screen::Screen,
             status_state::{StatusState, StatusStateVariant},
         },
+    },
+    views::terminal::ui::{
+        action_chooser::{CreateSharedActionOption, TerminalActionChoices},
+        action_form::TerminalActionForm,
+        keycap_content::TerminalActionKeycapContent,
     },
 };
 
@@ -138,6 +139,7 @@ impl KeybarEditorState {
 #[component]
 pub(crate) fn ProfileKeybarView() -> impl IntoView {
     let i18n = use_i18n();
+    let app_navigation = use_app_navigation();
     let params = use_params_map();
     let profile_id = params.with(|params| {
         params
@@ -145,16 +147,26 @@ pub(crate) fn ProfileKeybarView() -> impl IntoView {
             .and_then(|value| value.parse::<i64>().ok())
             .and_then(|value| ProfileId::try_new(value).ok())
     });
+    let back_profile_id = profile_id;
+    RoutedAppBarController::expect().configure(RoutedAppBarConfig::new(
+        t_string!(i18n, keybar.title),
+        t_string!(i18n, keybar.back_to_profile),
+        Callback::new(move |()| {
+            if let Some(profile_id) = back_profile_id {
+                app_navigation.settings.profile(profile_id);
+            } else {
+                app_navigation.settings.profiles();
+            }
+        }),
+    ));
 
     match profile_id {
         Some(profile_id) => view! { <ProfileKeybarRoute profile_id /> }.into_any(),
         None => view! {
-            <Screen>
-                <StatusState
-                    message=t_string!(i18n, keybar.not_found)
-                    variant=StatusStateVariant::Error
-                />
-            </Screen>
+            <StatusState
+                message=t_string!(i18n, keybar.not_found)
+                variant=StatusStateVariant::Error
+            />
         }
         .into_any(),
     }
@@ -167,29 +179,25 @@ fn ProfileKeybarRoute(profile_id: ProfileId) -> impl IntoView {
     view! {
         <Transition fallback=move || {
             view! {
-                <Screen>
-                    <StatusState
-                        message=t_string!(i18n, keybar.loading)
-                        variant=StatusStateVariant::Loading
-                    />
-                </Screen>
+                <StatusState
+                    message=t_string!(i18n, keybar.loading)
+                    variant=StatusStateVariant::Loading
+                />
             }
         }>
             {move || match profile_resource.get() {
                 None => ().into_any(),
                 Some(Err(error)) => {
                     view! {
-                        <Screen>
-                            <StatusState
-                                message=report_request_error(
-                                    "loading keybar profile failed",
-                                    i18n.get_locale(),
-                                    &error,
-                                    list_profiles_error_message,
-                                )
-                                variant=StatusStateVariant::Error
-                            />
-                        </Screen>
+                        <StatusState
+                            message=report_request_error(
+                                "loading keybar profile failed",
+                                i18n.get_locale(),
+                                &error,
+                                list_profiles_error_message,
+                            )
+                            variant=StatusStateVariant::Error
+                        />
                     }
                         .into_any()
                 }
@@ -379,149 +387,145 @@ fn ProfileKeybarEditor(profile_id: ProfileId, profile_name: ProfileName) -> impl
     });
     let retry_profile_id = profile_id;
     let profile_context_name = profile_name.as_str().to_owned();
+    let title = Signal::derive(move || match screen.get() {
+        KeybarEditorScreen::Actions => t_string!(i18n, keybar.title).to_owned(),
+        KeybarEditorScreen::CreateAction => t_string!(i18n, command_palette.new_action).to_owned(),
+        KeybarEditorScreen::EditAction(_) => {
+            t_string!(i18n, command_palette.edit_shared_action).to_owned()
+        }
+    });
+    let back_label = Signal::derive(move || {
+        if screen.get() == KeybarEditorScreen::Actions {
+            t_string!(i18n, keybar.back_to_profile).to_owned()
+        } else {
+            t_string!(i18n, common.back).to_owned()
+        }
+    });
+    let app_bar_action = ViewFn::from(move || {
+        if screen.get() == KeybarEditorScreen::Actions {
+            view! {
+                <IconButton
+                    aria_label=t_string!(i18n, keybar.save_keybar)
+                    test_id=test_ids::PROFILE_KEYBAR_SAVE.value()
+                    disabled=save_disabled
+                    aria_busy=replace_keybar.pending()
+                    on_click=save
+                >
+                    <LucideIcon icon=icondata::LuSave size=18 />
+                </IconButton>
+            }
+            .into_any()
+        } else {
+            ().into_any()
+        }
+    });
+    RoutedAppBarController::expect()
+        .configure(RoutedAppBarConfig::new(title, back_label, back).with_action(app_bar_action));
 
     view! {
-        <Screen>
-            {move || {
-                let current_screen = screen.get();
-                let title = match &current_screen {
-                    KeybarEditorScreen::Actions => t_string!(i18n, keybar.title).to_owned(),
-                    KeybarEditorScreen::CreateAction => {
-                        t_string!(i18n, command_palette.new_action).to_owned()
-                    }
-                    KeybarEditorScreen::EditAction(_) => {
-                        t_string!(i18n, command_palette.edit_shared_action).to_owned()
-                    }
-                };
-                let back_label = if current_screen == KeybarEditorScreen::Actions {
-                    t_string!(i18n, keybar.back_to_profile).to_owned()
-                } else {
-                    t_string!(i18n, common.back).to_owned()
-                };
-                let header_action = (current_screen == KeybarEditorScreen::Actions)
-                    .then(|| {
-                        view! {
-                            <Button
-                                size=ButtonSize::Compact
-                                test_id=test_ids::PROFILE_KEYBAR_SAVE.value()
-                                disabled=save_disabled
-                                loading=replace_keybar.pending()
-                                on_click=save
-                            >
-                                {t_string!(i18n, keybar.save_keybar)}
-                            </Button>
+        <Transition fallback=move || {
+            view! {
+                <div class="flex min-h-0 flex-1 items-center justify-center">
+                    <StatusState
+                        message=t_string!(i18n, keybar.loading)
+                        variant=StatusStateVariant::Loading
+                    />
+                </div>
+            }
+        }>
+            {move || match keybar_resource.get() {
+                None => ().into_any(),
+                Some(Err(error)) => {
+                    let detail = report_request_error(
+                        "loading a profile keybar failed",
+                        i18n.get_locale(),
+                        &error,
+                        get_profile_keybar_error_message,
+                    );
+                    let action: Children = Box::new({
+                        let profile_id = retry_profile_id;
+                        move || {
+                            view! {
+                                <Button
+                                    size=ButtonSize::Compact
+                                    on_click=Callback::new(move |()| {
+                                        invalidate_profile_keybar_query(profile_id);
+                                    })
+                                >
+                                    {t_string!(i18n, common.retry)}
+                                </Button>
+                            }
+                                .into_any()
                         }
                     });
-                view! {
-                    <AppBar title on_back=back back_label>
-                        {header_action}
-                    </AppBar>
+                    view! {
+                        <div class="flex min-h-0 flex-1 items-center justify-center">
+                            <StatusState
+                                message=t_string!(i18n, keybar.load_failed)
+                                detail=Some(detail)
+                                action=Some(action)
+                                variant=StatusStateVariant::Error
+                            />
+                        </div>
+                    }
+                        .into_any()
+                }
+                Some(Ok(_)) => {
+                    match screen.get() {
+                        KeybarEditorScreen::Actions => {
+                            view! {
+                                <KeybarEditorBody
+                                    state
+                                    actions
+                                    actions_resource
+                                    on_create_action=begin_create
+                                    on_edit_action=edit_action
+                                />
+                            }
+                                .into_any()
+                        }
+                        KeybarEditorScreen::CreateAction => {
+                            view! {
+                                <TerminalActionForm
+                                    pending=create_action.pending().into()
+                                    on_cancel=cancel_create
+                                    on_submit=submit_action
+                                />
+                            }
+                                .into_any()
+                        }
+                        KeybarEditorScreen::EditAction(action) => {
+                            view! {
+                                <TerminalActionForm
+                                    initial=action.configuration().clone()
+                                    pending=update_action.pending().into()
+                                    on_cancel=cancel_create
+                                    on_submit=submit_action
+                                />
+                            }
+                                .into_any()
+                        }
+                    }
                 }
             }}
-            <Transition fallback=move || {
-                view! {
-                    <div class="flex min-h-0 flex-1 items-center justify-center">
-                        <StatusState
-                            message=t_string!(i18n, keybar.loading)
-                            variant=StatusStateVariant::Loading
-                        />
-                    </div>
-                }
-            }>
-                {move || match keybar_resource.get() {
-                    None => ().into_any(),
-                    Some(Err(error)) => {
-                        let detail = report_request_error(
-                            "loading a profile keybar failed",
+        </Transition>
+        <p
+            class="min-h-11 shrink-0 border-t border-line bg-surface px-3 py-2 text-xs leading-relaxed text-dim"
+            aria-live="polite"
+        >
+            {move || {
+                state
+                    .status
+                    .get()
+                    .unwrap_or_else(|| {
+                        td_string!(
                             i18n.get_locale(),
-                            &error,
-                            get_profile_keybar_error_message,
-                        );
-                        let action: Children = Box::new({
-                            let profile_id = retry_profile_id;
-                            move || {
-                                view! {
-                                    <Button
-                                        size=ButtonSize::Compact
-                                        on_click=Callback::new(move |()| {
-                                            invalidate_profile_keybar_query(profile_id);
-                                        })
-                                    >
-                                        {t_string!(i18n, common.retry)}
-                                    </Button>
-                                }
-                                    .into_any()
-                            }
-                        });
-                        view! {
-                            <div class="flex min-h-0 flex-1 items-center justify-center">
-                                <StatusState
-                                    message=t_string!(i18n, keybar.load_failed)
-                                    detail=Some(detail)
-                                    action=Some(action)
-                                    variant=StatusStateVariant::Error
-                                />
-                            </div>
-                        }
-                            .into_any()
-                    }
-                    Some(Ok(_)) => {
-                        match screen.get() {
-                            KeybarEditorScreen::Actions => {
-                                view! {
-                                    <KeybarEditorBody
-                                        state
-                                        actions
-                                        actions_resource
-                                        on_create_action=begin_create
-                                        on_edit_action=edit_action
-                                    />
-                                }
-                                    .into_any()
-                            }
-                            KeybarEditorScreen::CreateAction => {
-                                view! {
-                                    <TerminalActionForm
-                                        pending=create_action.pending().into()
-                                        on_cancel=cancel_create
-                                        on_submit=submit_action
-                                    />
-                                }
-                                    .into_any()
-                            }
-                            KeybarEditorScreen::EditAction(action) => {
-                                view! {
-                                    <TerminalActionForm
-                                        initial=action.configuration().clone()
-                                        pending=update_action.pending().into()
-                                        on_cancel=cancel_create
-                                        on_submit=submit_action
-                                    />
-                                }
-                                    .into_any()
-                            }
-                        }
-                    }
-                }}
-            </Transition>
-            <p
-                class="min-h-11 shrink-0 border-t border-line bg-surface px-3 py-2 text-xs leading-relaxed text-dim"
-                aria-live="polite"
-            >
-                {move || {
-                    state
-                        .status
-                        .get()
-                        .unwrap_or_else(|| {
-                            td_string!(
-                                i18n.get_locale(),
-                    keybar.profile_context,
-                    profile_name = profile_context_name.as_str()
-                            )
-                        })
-                }}
-            </p>
-        </Screen>
+                keybar.profile_context,
+                profile_name = profile_context_name.as_str()
+                        )
+                    })
+            }}
+        </p>
     }
 }
 
@@ -789,7 +793,13 @@ fn KeybarActionRow(
             <ReorderableListItemContent on_click=edit aria_label=edit_label>
                 <IconTile size=IconTileSize::Compact>
                     {move || {
-                        view! { <LucideIcon icon=presentation.get().icon size=18 /> }
+                        view! {
+                            <LucideIcon
+                                icon=presentation.get().icon
+                                color=presentation.get().color
+                                size=18
+                            />
+                        }
                     }}
                 </IconTile>
                 <ListItemText>
@@ -845,6 +855,7 @@ fn missing_action_presentation(
         label,
         detail: td_string!(locale, keybar.edit_failed).to_owned(),
         icon: terminal_action_icon("missing"),
+        color: None,
         keybar_content:
             crate::entities::terminal_actions::TerminalActionKeybarContent::IconAndLabel,
     }

@@ -1,3 +1,4 @@
+use mimux_benchmarks::custom_report::{ReportCompatibility, SourceIdentity};
 use serde::{Deserialize, Serialize};
 
 pub const REPORT_SCHEMA_VERSION: u32 = 3;
@@ -116,25 +117,6 @@ impl WorkloadManifest {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct Compatibility {
-    pub target_triple: String,
-    pub target_arch: String,
-    pub target_os: String,
-    pub kernel_release: String,
-    pub cpu_model: String,
-    pub rustc: String,
-    pub cargo: String,
-    pub build_profile: String,
-    pub workload: WorkloadManifest,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct SourceIdentity {
-    pub revision: String,
-    pub worktree_dirty: bool,
-}
-
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct AcceptanceBudgets {
     pub interactive_p95_extra_ns: u64,
@@ -183,7 +165,7 @@ pub struct BenchmarkReport {
     pub schema_version: u32,
     pub generated_unix_seconds: u64,
     pub source: SourceIdentity,
-    pub compatibility: Compatibility,
+    pub compatibility: ReportCompatibility<WorkloadManifest>,
     pub budgets: AcceptanceBudgets,
     pub baseline_reference: Option<BaselineReference>,
     pub samples: Vec<CollectedSample>,

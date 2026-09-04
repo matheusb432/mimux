@@ -14,8 +14,6 @@ mod button;
 mod card;
 #[path = "../src/shared/ui/checkbox.rs"]
 mod checkbox;
-#[path = "../src/shared/ui/checkbox_dropdown.rs"]
-mod checkbox_dropdown;
 #[path = "../src/shared/ui/chevron.rs"]
 mod chevron;
 #[path = "../src/shared/ui/color_input.rs"]
@@ -41,6 +39,8 @@ mod eyebrow;
 mod field_error;
 #[path = "../src/shared/ui/field_label.rs"]
 mod field_label;
+#[path = "../src/shared/ui/file_icon.rs"]
+mod file_icon;
 #[allow(
     dead_code,
     reason = "the preview uses absolute navigation while the app also uses virtual collections"
@@ -53,8 +53,12 @@ mod file_system_browser;
 )]
 #[path = "../src/shared/ui/folder_picker.rs"]
 mod folder_picker;
+#[path = "../src/shared/ui/highlighted_text.rs"]
+mod highlighted_text;
 #[path = "../src/shared/ui/icon_button.rs"]
 mod icon_button;
+#[path = "../src/shared/ui/icon_dropdown.rs"]
+mod icon_dropdown;
 #[path = "../src/shared/ui/icon_picker.rs"]
 mod icon_picker;
 #[path = "../src/shared/ui/icon_tile.rs"]
@@ -80,12 +84,16 @@ mod preview;
 mod project_icon_catalog;
 #[path = "../src/shared/ui/radial_menu.rs"]
 mod radial_menu;
+#[path = "../src/shared/ui/radio.rs"]
+mod radio;
 #[path = "../src/shared/ui/reorderable_list_item.rs"]
 mod reorderable_list_item;
 #[path = "../src/shared/ui/select.rs"]
 mod select;
 #[path = "../src/shared/ui/selectable_tile.rs"]
 mod selectable_tile;
+#[path = "../src/shared/ui/selection_dropdown.rs"]
+mod selection_dropdown;
 #[path = "../src/shared/ui/settings_row.rs"]
 mod settings_row;
 #[path = "../src/shared/ui/status_state.rs"]

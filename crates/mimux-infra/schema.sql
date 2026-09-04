@@ -53,7 +53,15 @@ CREATE TABLE "cmd_palette_action" (
                 terminal_text_submit = 0
                 OR cmd_palette_action_kind = 'text'
             )
-        ),
+        ), color_override TEXT
+CHECK (
+    color_override IS NULL
+    OR (
+        length(color_override) = 7
+        AND substr(color_override, 1, 1) = '#'
+        AND substr(color_override, 2) NOT GLOB '*[^0-9a-f]*'
+    )
+),
     CHECK (
         (cmd_palette_action_kind = 'keypress'
             AND keypress_key IS NOT NULL
@@ -284,7 +292,8 @@ CHECK (
     json_valid(viewable_extensions)
     AND json_type(viewable_extensions) = 'array'
     AND json_array_length(viewable_extensions) <= 32
-)) STRICT;
+), file_ignore_mode TEXT NOT NULL DEFAULT 'gitignore'
+CHECK (file_ignore_mode IN ('show_all', 'gitignore'))) STRICT;
 
 CREATE TABLE "system_settings" (
     system_settings_id       INTEGER PRIMARY KEY CHECK (system_settings_id = 1),
@@ -292,7 +301,14 @@ CREATE TABLE "system_settings" (
         CHECK (terminal_shell_lifecycle IN ('tmux', 'shell')),
     autostart_enabled        INTEGER NOT NULL DEFAULT 0
         CHECK (autostart_enabled IN (0, 1))
-) STRICT;
+, file_icon_theme TEXT NOT NULL DEFAULT 'catppuccin_latte'
+CHECK (
+    file_icon_theme IN (
+        'catppuccin_latte',
+        'catppuccin_macchiato',
+        'material'
+    )
+)) STRICT;
 
 CREATE INDEX cmd_palette_action_display_name_nocase
 ON cmd_palette_action (display_name COLLATE NOCASE, cmd_palette_action_id);

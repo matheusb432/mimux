@@ -50,6 +50,7 @@ clap = { version = "4", features = ["derive"] }
 criterion = "0.8.2"
 cqrsy = "0.11.0"
 directories = "6.0.0"
+ignore = "0.4.33"
 libc = "0.2"
 leptos = { version = "0.8", features = ["csr"] }
 leptos-fetch = "=0.4.10"

@@ -114,6 +114,7 @@ async fn add_projects(database: &TestDatabase, profile_name: &str, project_ids: 
                 mux_session_name: mimux_models::ProjectMuxSessionName::try_new(normalized).unwrap(),
                 color: None,
                 viewable_extensions: mimux_models::ViewableFileExtensions::default(),
+                file_ignore_mode: mimux_models::ProjectFileIgnoreMode::GitIgnore,
             },
             &mut connection,
         )

@@ -3,7 +3,8 @@
 pub(crate) mod api;
 
 use mimux_models::{
-    Project, ProjectMuxSessionName, ProjectName, ProjectPath, ViewableFileExtensions,
+    Project, ProjectFileIgnoreMode, ProjectMuxSessionName, ProjectName, ProjectPath,
+    ViewableFileExtensions,
 };
 
 /// Validated metadata shared by project creation and updates.
@@ -13,6 +14,7 @@ pub(crate) struct ProjectMetadata {
     pub(crate) directory: ProjectPath,
     pub(crate) mux_session_name: ProjectMuxSessionName,
     pub(crate) viewable_extensions: ViewableFileExtensions,
+    pub(crate) file_ignore_mode: ProjectFileIgnoreMode,
 }
 
 impl From<&Project> for ProjectMetadata {
@@ -22,6 +24,7 @@ impl From<&Project> for ProjectMetadata {
             directory: project.path().clone(),
             mux_session_name: project.mux_session_name().clone(),
             viewable_extensions: project.viewable_extensions().clone(),
+            file_ignore_mode: project.file_ignore_mode(),
         }
     }
 }

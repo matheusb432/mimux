@@ -1,0 +1,64 @@
+use leptos::prelude::*;
+
+use super::{
+    disclosure::use_disclosure_with_initial, icon_button::IconButton, lucide_icon::LucideIcon,
+};
+
+/// Renders an icon-only app-bar trigger around one group of selection controls.
+#[component]
+pub fn IconDropdown(
+    children: ChildrenFn,
+    icon: icondata::Icon,
+    #[prop(into)] aria_label: Signal<String>,
+    #[prop(optional)] open_initial: bool,
+    #[prop(optional, into)] disabled: Signal<bool>,
+    #[prop(optional, into)] pending: Signal<bool>,
+    #[prop(optional)] dismiss_on_change: bool,
+    #[prop(optional, into)] trigger_test_id: MaybeProp<String>,
+) -> impl IntoView {
+    let disclosure = use_disclosure_with_initial(open_initial);
+    let focus_trigger_when_available = RwSignal::new(false);
+    let unavailable = move || disabled.get() || pending.get();
+
+    Effect::new(move |_| {
+        if unavailable() {
+            disclosure.close();
+        } else if focus_trigger_when_available.get() {
+            focus_trigger_when_available.set(false);
+            disclosure.close_and_focus_trigger();
+        }
+    });
+
+    view! {
+        <div
+            node_ref=disclosure.container_ref()
+            class="min-w-0"
+            on:change=move |_| {
+                if dismiss_on_change {
+                    disclosure.close();
+                    focus_trigger_when_available.set(true);
+                }
+            }
+            on:keydown=move |event| disclosure.close_on_escape(&event)
+        >
+            <IconButton
+                node_ref=disclosure.trigger_ref()
+                test_id=trigger_test_id
+                aria_label_signal=aria_label
+                aria_expanded=Signal::derive(move || disclosure.is_open())
+                aria_busy=pending
+                disabled=Signal::derive(unavailable)
+                on_click=Callback::new(move |()| disclosure.toggle())
+            >
+                <span aria-hidden="true">
+                    <LucideIcon icon size=20 />
+                </span>
+            </IconButton>
+            <Show when=move || disclosure.is_open() && !unavailable()>
+                <div class="absolute inset-x-3 top-full z-(--z-popover) mt-1.5 max-h-72 overflow-auto rounded-xl border border-line bg-surface shadow-popover">
+                    {children()}
+                </div>
+            </Show>
+        </div>
+    }
+}

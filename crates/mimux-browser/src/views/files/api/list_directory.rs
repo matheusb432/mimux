@@ -3,6 +3,7 @@ use std::time::Duration;
 use leptos::prelude::*;
 use leptos_fetch::{QueryClient, QueryOptions, QueryScopeLocal};
 use mimux_client::{MimuxClient, request};
+use mimux_models::ProjectId;
 use mimux_wire::v1::{self, HomeDirectory, ListDirectoryRequest, list_directory_request};
 
 use crate::shared::grpc::RequestError;
@@ -11,6 +12,7 @@ use crate::shared::grpc::RequestError;
 pub(in crate::views::files) enum DirectoryTarget {
     Home,
     AbsolutePath(String),
+    Project { project_id: ProjectId, path: String },
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -87,6 +89,12 @@ async fn list_directory_with_client(
     let target = match target {
         DirectoryTarget::Home => list_directory_request::Target::Home(HomeDirectory {}),
         DirectoryTarget::AbsolutePath(path) => list_directory_request::Target::AbsolutePath(path),
+        DirectoryTarget::Project { project_id, path } => {
+            list_directory_request::Target::Project(v1::ProjectDirectory {
+                project_id: project_id.to_string(),
+                path,
+            })
+        }
     };
     let directory = grpc_client
         .files()

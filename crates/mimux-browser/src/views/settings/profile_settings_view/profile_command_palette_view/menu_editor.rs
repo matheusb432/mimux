@@ -3,6 +3,7 @@ use leptos_i18n::{t_string, td_string};
 use mimux_i18n::{Locale, use_i18n};
 use mimux_models::{
     CMD_PALETTE_MENU_ENTRIES_MAX, CmdPaletteAction, CmdPaletteMenuTarget, TerminalActionTarget,
+    rgb_color::RgbColor,
 };
 use mimux_ui_contracts::test_ids;
 
@@ -312,7 +313,13 @@ fn CommandPaletteMenuEntryRow(
             <ReorderableListItemContent on_click=activate aria_label=activation_label>
                 <IconTile size=IconTileSize::Compact>
                     {move || {
-                        view! { <LucideIcon icon=presentation.get().icon size=18 /> }
+                        view! {
+                            <LucideIcon
+                                icon=presentation.get().icon
+                                color=presentation.get().color
+                                size=18
+                            />
+                        }
                     }}
                 </IconTile>
                 <ListItemText>
@@ -341,6 +348,7 @@ struct EntryPresentation {
     configured_label: Option<String>,
     detail: String,
     icon: icondata::Icon,
+    color: Option<RgbColor>,
 }
 
 fn entry_presentation(
@@ -367,6 +375,7 @@ fn entry_presentation(
                                 count = menu.entries().len()
                             ),
                             icon: terminal_action_icon(menu.icon().as_ref()),
+                            color: None,
                         }
                     },
                 )
@@ -381,6 +390,7 @@ fn entry_presentation(
                         configured_label: presentation.configured_label,
                         detail: presentation.detail,
                         icon: presentation.icon,
+                        color: presentation.color,
                     }
                 },
             )
@@ -395,6 +405,7 @@ fn missing_action_presentation(locale: Locale, identity: &str) -> EntryPresentat
         label,
         detail: td_string!(locale, command_palette.edit_failed).to_owned(),
         icon: icondata::LuCircleHelp,
+        color: None,
     }
 }
 

@@ -188,6 +188,7 @@ async fn project_session_rename_and_disable_close_affected_tabs() {
             mux_session_name: Some(ProjectMuxSessionName::try_new("renamed").unwrap()),
             color: update_project::ProjectColorChange::Unchanged,
             viewable_extensions: None,
+            file_ignore_mode: None,
         },
         &mut connection,
     )

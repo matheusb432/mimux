@@ -25,6 +25,7 @@ pub async fn execute(
             cmd_palette_action_kind AS "cmd_palette_action_kind!",
             display_name AS "display_name?",
             icon_id AS "icon_id!",
+            color_override,
             keypress_key,
             keypress_modifier,
             terminal_text,
@@ -44,6 +45,7 @@ pub async fn execute(
                 &row.cmd_palette_action_kind,
                 row.display_name,
                 row.icon_id,
+                row.color_override,
                 CmdPaletteActionStoredDefinition {
                     keypress_key: row.keypress_key,
                     keypress_modifier: row.keypress_modifier,

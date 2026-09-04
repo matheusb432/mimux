@@ -1,0 +1,7 @@
+Material Icon Theme
+Release: v5.38.1
+Commit: 448ab3977ef83b817c2c722ce7cd5034d195b39f
+VSIX SHA-256: fa7515831a2d68b1f78bd02de40f96260bfe74efb03a238c2bde70265e04b696
+Source: https://github.com/material-extensions/vscode-material-icon-theme
+Vendored content: locally curated filename, extension, and folder-name associations plus reachable default SVGs
+License: MIT; see LICENSE in this directory

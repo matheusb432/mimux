@@ -34,6 +34,10 @@ async fn create_project(
                 .iter()
                 .map(ToString::to_string)
                 .collect(),
+            file_ignore_mode: mimux_wire::v1::ProjectFileIgnoreMode::from(
+                input.metadata.file_ignore_mode,
+            )
+            .into(),
         }))
         .await?;
     Ok(())

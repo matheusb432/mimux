@@ -4,9 +4,11 @@ use leptos::prelude::*;
 
 use super::{
     chevron::Chevron,
-    icon_tile::{IconTile, IconTileTone},
+    file_icon::{FileIcon, FileIconKind},
+    highlighted_text::HighlightedText,
+    icon_tile::{IconTile, IconTileSize, IconTileTone},
     list_item_text::{ListItemText, ListItemTextPresentation},
-    list_row::ListRow,
+    list_row::{ListRow, ListRowPresentation},
     lucide_icon::LucideIcon,
 };
 
@@ -119,6 +121,16 @@ pub enum FileSystemRowKind {
     ParentDirectory,
 }
 
+/// Selects the density of a [`FileSystemEntryRow`].
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum FileSystemEntryRowPresentation {
+    /// Uses the standard full-page list rhythm.
+    #[default]
+    Standard,
+    /// Uses the compact rhythm of a popover menu.
+    CompactMenu,
+}
+
 /// Renders a filesystem entry using the canonical Files-view row layout.
 #[component]
 pub fn FileSystemEntryRow(
@@ -126,28 +138,88 @@ pub fn FileSystemEntryRow(
     #[prop(optional, into)] detail: Option<String>,
     kind: FileSystemRowKind,
     on_click: Callback<()>,
+    #[prop(optional)] presentation: FileSystemEntryRowPresentation,
     #[prop(optional, into)] disabled: Signal<bool>,
     #[prop(optional, into)] aria_label: Option<String>,
     #[prop(optional, into)] test_id: Option<String>,
+    #[prop(optional)] label_match_indices: Vec<usize>,
+    #[prop(optional)] detail_match_indices: Vec<usize>,
+    #[prop(optional, into)] match_test_id: Option<String>,
 ) -> impl IntoView {
     let data_file_name = label.clone();
     let test_id = test_id.unwrap_or_else(|| "file-system-row".to_owned());
     let aria_label = aria_label.unwrap_or_else(|| label.clone());
-    let icon = match kind {
-        FileSystemRowKind::Directory => icondata::LuFolder,
-        FileSystemRowKind::File => icondata::LuFile,
-        FileSystemRowKind::ParentDirectory => icondata::LuFolderUp,
-    };
+    let icon_label = label.clone();
+    let match_test_id = match_test_id.unwrap_or_default();
     let navigates = kind != FileSystemRowKind::File;
+    let (
+        list_row_presentation,
+        icon_tile_size,
+        text_presentation,
+        file_icon_size,
+        navigation_icon_size,
+    ) = match presentation {
+        FileSystemEntryRowPresentation::Standard => (
+            ListRowPresentation::Standard,
+            IconTileSize::Standard,
+            ListItemTextPresentation::Truncated,
+            24,
+            22,
+        ),
+        FileSystemEntryRowPresentation::CompactMenu => (
+            ListRowPresentation::CompactMenu,
+            IconTileSize::Compact,
+            ListItemTextPresentation::CompactMenu,
+            20,
+            18,
+        ),
+    };
+    let icon = match kind {
+        FileSystemRowKind::Directory => {
+            view! { <FileIcon label=icon_label kind=FileIconKind::Folder size=file_icon_size /> }
+                .into_any()
+        }
+        FileSystemRowKind::File => {
+            view! { <FileIcon label=icon_label kind=FileIconKind::File size=file_icon_size /> }
+                .into_any()
+        }
+        FileSystemRowKind::ParentDirectory => {
+            view! { <LucideIcon icon=icondata::LuFolderUp size=navigation_icon_size /> }.into_any()
+        }
+    };
 
     view! {
-        <ListRow test_id data_file_name disabled aria_label on_click>
-            <IconTile tone=IconTileTone::Neutral>
-                <LucideIcon icon size=22 />
+        <ListRow
+            presentation=list_row_presentation
+            test_id
+            data_file_name
+            disabled
+            aria_label
+            on_click
+        >
+            <IconTile size=icon_tile_size tone=IconTileTone::Neutral>
+                {icon}
             </IconTile>
-            <ListItemText presentation=ListItemTextPresentation::Truncated>
-                <span>{label}</span>
-                {detail.map(|detail| view! { <span>{detail}</span> })}
+            <ListItemText presentation=text_presentation>
+                <span>
+                    <HighlightedText
+                        text=label
+                        indices=label_match_indices
+                        match_test_id=match_test_id.clone()
+                    />
+                </span>
+                {detail
+                    .map(|detail| {
+                        view! {
+                            <span>
+                                <HighlightedText
+                                    text=detail
+                                    indices=detail_match_indices.clone()
+                                    match_test_id=match_test_id.clone()
+                                />
+                            </span>
+                        }
+                    })}
             </ListItemText>
             {navigates.then(|| view! { <Chevron /> })}
         </ListRow>

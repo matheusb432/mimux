@@ -5,7 +5,8 @@ mod model;
 mod orchestrator;
 mod worker;
 
-use anyhow::{Result, bail};
+use anyhow::Result;
+use mimux_benchmarks::custom_report::parse_update_flag;
 
 #[global_allocator]
 static GLOBAL_ALLOCATOR: allocator::CountingAllocator = allocator::CountingAllocator;
@@ -24,11 +25,6 @@ fn run() -> Result<()> {
         return Ok(());
     }
 
-    let arguments = std::env::args().skip(1).collect::<Vec<_>>();
-    let update = match arguments.as_slice() {
-        [] => false,
-        [argument] if argument == "--update" => true,
-        _ => bail!("usage: just bench-transport [--update]"),
-    };
+    let update = parse_update_flag("just bench-transport [--update]")?;
     orchestrator::run(update)
 }

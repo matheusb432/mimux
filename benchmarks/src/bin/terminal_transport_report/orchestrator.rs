@@ -1,19 +1,25 @@
 use std::{
-    collections::BTreeSet,
     fs,
     io::Read as _,
-    path::{Path, PathBuf},
+    path::Path,
     process::{Child, Command, ExitStatus, Stdio},
     thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context as _, Result, bail, ensure};
+use mimux_benchmarks::{
+    custom_report::{
+        ReportCompatibility, generated_unix_seconds, read_json, source_identity, workspace_root,
+        write_json_atomic,
+    },
+    linux_process::ProcessTree,
+    statistics::median_u64,
+};
 
 use super::model::{
-    AcceptanceBudgets, BaselineReference, BenchmarkReport, CollectedSample, Compatibility, Finding,
-    ProtocolMode, REPORT_SCHEMA_VERSION, RUN_COUNT, SourceIdentity, WorkerSample, WorkloadKind,
-    WorkloadManifest,
+    AcceptanceBudgets, BaselineReference, BenchmarkReport, CollectedSample, Finding, ProtocolMode,
+    REPORT_SCHEMA_VERSION, RUN_COUNT, WorkerSample, WorkloadKind, WorkloadManifest,
 };
 
 const ARTIFACT_DIRECTORY: &str = ".artifacts/benchmarks";
@@ -28,7 +34,7 @@ pub fn run(update: bool) -> Result<()> {
         "transport resource reports require Linux /proc"
     );
     let root = workspace_root()?;
-    let compatibility = compatibility()?;
+    let compatibility = ReportCompatibility::release(WorkloadManifest::fixed())?;
     let baseline_path = root.join(BASELINE_REPORT);
     let existing_baseline = load_baseline(&baseline_path, update, &compatibility)?;
 
@@ -46,17 +52,14 @@ pub fn run(update: bool) -> Result<()> {
     let all_budgets_passed = findings.iter().all(|finding| finding.passed);
     let report = BenchmarkReport {
         schema_version: REPORT_SCHEMA_VERSION,
-        generated_unix_seconds: SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .context("system clock predates the Unix epoch")?
-            .as_secs(),
+        generated_unix_seconds: generated_unix_seconds()?,
         source: source_identity(&root)?,
         compatibility,
         budgets,
         baseline_reference: existing_baseline
             .as_ref()
             .map(|baseline| BaselineReference {
-                revision: baseline.source.revision.clone(),
+                revision: baseline.source.revision().to_owned(),
                 compatible: true,
             }),
         samples,
@@ -71,30 +74,23 @@ pub fn run(update: bool) -> Result<()> {
         },
     };
 
-    write_report_atomic(&root.join(CURRENT_REPORT), &report)?;
+    write_json_atomic(
+        &root.join(CURRENT_REPORT),
+        &report,
+        "transport benchmark report",
+    )?;
     print_report(&report, existing_baseline.as_ref());
     if update {
-        write_report_atomic(&baseline_path, &report)?;
+        write_json_atomic(&baseline_path, &report, "transport benchmark report")?;
         println!("updated compatible local baseline at {BASELINE_REPORT}");
     }
     Ok(())
 }
 
-fn workspace_root() -> Result<PathBuf> {
-    let current = std::env::current_dir().context("resolving benchmark working directory")?;
-    current
-        .ancestors()
-        .find(|candidate| {
-            candidate.join("Cargo.toml").is_file() && candidate.join("benchmarks").is_dir()
-        })
-        .map(Path::to_path_buf)
-        .context("transport benchmark must run inside the Mimux workspace")
-}
-
 fn load_baseline(
     path: &Path,
     update: bool,
-    compatibility: &Compatibility,
+    compatibility: &ReportCompatibility<WorkloadManifest>,
 ) -> Result<Option<BenchmarkReport>> {
     if !path.is_file() {
         ensure!(
@@ -103,9 +99,7 @@ fn load_baseline(
         );
         return Ok(None);
     }
-    let encoded = fs::read(path).context("reading the local transport benchmark baseline")?;
-    let baseline = serde_json::from_slice::<BenchmarkReport>(&encoded)
-        .context("decoding the local transport benchmark baseline")?;
+    let baseline = read_json::<BenchmarkReport>(path, "local transport benchmark baseline")?;
     ensure!(
         baseline.schema_version == REPORT_SCHEMA_VERSION,
         "transport benchmark baseline schema {} is incompatible with schema {REPORT_SCHEMA_VERSION}",
@@ -282,102 +276,24 @@ fn remove_signal_if_present(path: &Path) -> Result<()> {
 }
 
 struct ResourceWindow {
-    root_pid: u32,
+    process_tree: ProcessTree,
     peak_rss_bytes: u64,
-    page_size: u64,
 }
 
 impl ResourceWindow {
     fn start(root_pid: u32) -> Result<Self> {
-        let page_size = system_configuration(libc::_SC_PAGESIZE, "page size")?;
         let mut window = Self {
-            root_pid,
+            process_tree: ProcessTree::new(root_pid)?,
             peak_rss_bytes: 0,
-            page_size,
         };
-        let processes = process_tree(root_pid)?;
-        window.record(&processes);
+        window.sample()?;
         Ok(window)
     }
 
     fn sample(&mut self) -> Result<()> {
-        self.record(&process_tree(self.root_pid)?);
+        self.peak_rss_bytes = self.peak_rss_bytes.max(self.process_tree.rss_bytes()?);
         Ok(())
     }
-
-    fn record(&mut self, processes: &[ProcessSample]) {
-        let rss_pages = processes
-            .iter()
-            .map(|process| process.rss_pages)
-            .sum::<u64>();
-        self.peak_rss_bytes = self
-            .peak_rss_bytes
-            .max(rss_pages.saturating_mul(self.page_size));
-    }
-}
-
-#[derive(Clone, Copy)]
-struct ProcessSample {
-    pid: u32,
-    parent_pid: u32,
-    rss_pages: u64,
-}
-
-fn process_tree(root_pid: u32) -> Result<Vec<ProcessSample>> {
-    let mut processes = Vec::new();
-    for entry in fs::read_dir("/proc").context("reading /proc for benchmark resources")? {
-        let Ok(entry) = entry else { continue };
-        let Some(pid) = entry
-            .file_name()
-            .to_str()
-            .and_then(|value| value.parse::<u32>().ok())
-        else {
-            continue;
-        };
-        let Ok(stat) = fs::read_to_string(entry.path().join("stat")) else {
-            continue;
-        };
-        if let Some(sample) = parse_process_stat(pid, &stat) {
-            processes.push(sample);
-        }
-    }
-
-    let mut included = BTreeSet::from([root_pid]);
-    while include_process_children(&processes, &mut included) {}
-    Ok(processes
-        .into_iter()
-        .filter(|process| included.contains(&process.pid))
-        .collect())
-}
-
-fn include_process_children(processes: &[ProcessSample], included: &mut BTreeSet<u32>) -> bool {
-    let before = included.len();
-    for process in processes {
-        if included.contains(&process.parent_pid) {
-            included.insert(process.pid);
-        }
-    }
-    included.len() != before
-}
-
-fn parse_process_stat(pid: u32, stat: &str) -> Option<ProcessSample> {
-    let command_end = stat.rfind(')')?;
-    let fields = stat
-        .get(command_end + 2..)?
-        .split_whitespace()
-        .collect::<Vec<_>>();
-    Some(ProcessSample {
-        pid,
-        parent_pid: fields.get(1)?.parse().ok()?,
-        rss_pages: fields.get(21)?.parse::<u64>().ok()?,
-    })
-}
-
-fn system_configuration(name: libc::c_int, label: &str) -> Result<u64> {
-    // SAFETY: sysconf is read-only and these names return scalar process configuration values.
-    let value = unsafe { libc::sysconf(name) };
-    ensure!(value > 0, "could not read Linux {label}");
-    u64::try_from(value).with_context(|| format!("Linux {label} does not fit u64"))
 }
 
 fn build_findings(
@@ -583,16 +499,6 @@ fn metric_f64(value: u64) -> f64 {
     value as f64
 }
 
-fn median_u64(values: impl Iterator<Item = u64>) -> Result<u64> {
-    let mut values = values.collect::<Vec<_>>();
-    ensure!(
-        !values.is_empty(),
-        "cannot summarize an empty integer series"
-    );
-    values.sort_unstable();
-    Ok(values[values.len() / 2])
-}
-
 fn median_f64(values: impl Iterator<Item = f64>) -> Result<f64> {
     let mut values = values.collect::<Vec<_>>();
     ensure!(
@@ -615,73 +521,8 @@ fn ratio(numerator: f64, denominator: f64) -> f64 {
     }
 }
 
-fn compatibility() -> Result<Compatibility> {
-    let rustc = command_output("rustc", &["-Vv"])?;
-    let target_triple = rustc
-        .lines()
-        .find_map(|line| line.strip_prefix("host: "))
-        .context("rustc -Vv did not report its host target")?
-        .to_owned();
-    let cpu_model = fs::read_to_string("/proc/cpuinfo")
-        .context("reading Linux CPU identity")?
-        .lines()
-        .find_map(|line| line.strip_prefix("model name\t: "))
-        .unwrap_or("unknown CPU")
-        .to_owned();
-    Ok(Compatibility {
-        target_triple,
-        target_arch: std::env::consts::ARCH.to_owned(),
-        target_os: std::env::consts::OS.to_owned(),
-        kernel_release: command_output("uname", &["-r"])?,
-        cpu_model,
-        rustc,
-        cargo: command_output("cargo", &["-Vv"])?,
-        build_profile: "release".to_owned(),
-        workload: WorkloadManifest::fixed(),
-    })
-}
-
-fn source_identity(root: &Path) -> Result<SourceIdentity> {
-    let revision = command_output_in(root, "git", &["rev-parse", "HEAD"])?;
-    let status = command_output_in(root, "git", &["status", "--porcelain=v1"])?;
-    Ok(SourceIdentity {
-        revision,
-        worktree_dirty: !status.is_empty(),
-    })
-}
-
-fn command_output(program: &str, arguments: &[&str]) -> Result<String> {
-    command_output_in(Path::new("."), program, arguments)
-}
-
-fn command_output_in(directory: &Path, program: &str, arguments: &[&str]) -> Result<String> {
-    let output = Command::new(program)
-        .args(arguments)
-        .current_dir(directory)
-        .output()
-        .with_context(|| format!("running {program}"))?;
-    ensure!(
-        output.status.success(),
-        "{program} failed: {}",
-        String::from_utf8_lossy(&output.stderr).trim()
-    );
-    String::from_utf8(output.stdout)
-        .context("command output was not UTF-8")
-        .map(|value| value.trim().to_owned())
-}
-
-fn write_report_atomic(path: &Path, report: &BenchmarkReport) -> Result<()> {
-    let encoded =
-        serde_json::to_vec_pretty(report).context("encoding transport benchmark report")?;
-    let temporary = path.with_extension(format!("json.tmp-{}", std::process::id()));
-    fs::write(&temporary, encoded)
-        .with_context(|| format!("writing temporary report {}", temporary.display()))?;
-    fs::rename(&temporary, path)
-        .with_context(|| format!("atomically replacing report {}", path.display()))
-}
-
 fn print_report(report: &BenchmarkReport, baseline: Option<&BenchmarkReport>) {
-    println!("transport comparison source={}", report.source.revision);
+    println!("transport comparison source={}", report.source.revision());
     for finding in &report.findings {
         println!(
             "finding metric={} workload={:?} raw={:.3} protobuf={:.3} observed={:.3} limit={} passed={}",
@@ -697,7 +538,9 @@ fn print_report(report: &BenchmarkReport, baseline: Option<&BenchmarkReport>) {
     if let Some(baseline) = baseline {
         println!(
             "compatible baseline source={} current_budget_passed={} baseline_budget_passed={}",
-            baseline.source.revision, report.all_budgets_passed, baseline.all_budgets_passed
+            baseline.source.revision(),
+            report.all_budgets_passed,
+            baseline.all_budgets_passed
         );
     }
     println!("decision={}", report.decision);

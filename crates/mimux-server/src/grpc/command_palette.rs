@@ -1,22 +1,27 @@
 use mimux_application::cmd_palette_actions::{
     create_cmd_palette_action::{self, CreateCmdPaletteActionError},
     delete_cmd_palette_action::{self, DeleteCmdPaletteActionError},
+    get_cmd_palette_action_placements::{self, GetCmdPaletteActionPlacementsError},
     get_cmd_palette_actions::{self, GetCmdPaletteActionsError},
     get_profile_cmd_palette::{self, GetProfileCmdPaletteError},
     get_profile_keybar::{self, GetProfileKeybarError},
+    replace_cmd_palette_action_placements::{self, ReplaceCmdPaletteActionPlacementsError},
     replace_profile_cmd_palette::{self, ReplaceProfileCmdPaletteError},
     replace_profile_keybar::{self, ReplaceProfileKeybarError},
     update_cmd_palette_action::{self, UpdateCmdPaletteActionError},
 };
-use mimux_models::{CmdPaletteActionConfiguration, CmdPaletteActionId};
+use mimux_models::{CmdPaletteActionConfiguration, CmdPaletteActionId, ProfileId};
 use mimux_wire::{
     decode_command_palette_graph, decode_profile_keybar_configuration,
     v1::{
         CreateCommandPaletteActionRequest, CreateCommandPaletteActionResponse,
         DeleteCommandPaletteActionRequest, DeleteCommandPaletteActionResponse, ErrorDetail,
-        ErrorReason, GetProfileCommandPaletteRequest, GetProfileCommandPaletteResponse,
-        GetProfileKeybarRequest, GetProfileKeybarResponse, ListCommandPaletteActionsRequest,
-        ListCommandPaletteActionsResponse, ReplaceProfileCommandPaletteRequest,
+        ErrorReason, GetCommandPaletteActionPlacementsRequest,
+        GetCommandPaletteActionPlacementsResponse, GetProfileCommandPaletteRequest,
+        GetProfileCommandPaletteResponse, GetProfileKeybarRequest, GetProfileKeybarResponse,
+        ListCommandPaletteActionsRequest, ListCommandPaletteActionsResponse,
+        ReplaceCommandPaletteActionPlacementsRequest,
+        ReplaceCommandPaletteActionPlacementsResponse, ReplaceProfileCommandPaletteRequest,
         ReplaceProfileCommandPaletteResponse, ReplaceProfileKeybarRequest,
         ReplaceProfileKeybarResponse, UpdateCommandPaletteActionRequest,
         UpdateCommandPaletteActionResponse, command_palette_service_server::CommandPaletteService,
@@ -113,6 +118,52 @@ impl CommandPaletteService for CommandPaletteApi {
         .await
         .map_err(delete_action_status)?;
         Ok(Response::new(DeleteCommandPaletteActionResponse {}))
+    }
+
+    async fn get_command_palette_action_placements(
+        &self,
+        request: Request<GetCommandPaletteActionPlacementsRequest>,
+    ) -> Result<Response<GetCommandPaletteActionPlacementsResponse>, Status> {
+        let action_id = decode_action_id(request.into_inner().command_palette_action_id)?;
+        let mut connection = acquire_database_connection(&self.state.database).await?;
+        let profiles = get_cmd_palette_action_placements::execute(
+            get_cmd_palette_action_placements::GetCmdPaletteActionPlacements {
+                cmd_palette_action_id: action_id,
+            },
+            &mut connection,
+        )
+        .await
+        .map_err(get_action_placements_status)?;
+        Ok(Response::new(GetCommandPaletteActionPlacementsResponse {
+            profiles: profiles.iter().map(Into::into).collect(),
+        }))
+    }
+
+    async fn replace_command_palette_action_placements(
+        &self,
+        request: Request<ReplaceCommandPaletteActionPlacementsRequest>,
+    ) -> Result<Response<ReplaceCommandPaletteActionPlacementsResponse>, Status> {
+        let request = request.into_inner();
+        let action_id = decode_action_id(request.command_palette_action_id)?;
+        let placements = request
+            .placements
+            .into_iter()
+            .map(TryInto::try_into)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| invalid_placement_configuration(None))?;
+        let mut connection = acquire_database_connection(&self.state.database).await?;
+        replace_cmd_palette_action_placements::execute(
+            replace_cmd_palette_action_placements::ReplaceCmdPaletteActionPlacements {
+                cmd_palette_action_id: action_id,
+                placements,
+            },
+            &mut connection,
+        )
+        .await
+        .map_err(replace_action_placements_status)?;
+        Ok(Response::new(
+            ReplaceCommandPaletteActionPlacementsResponse {},
+        ))
     }
 
     async fn get_profile_command_palette(
@@ -299,6 +350,51 @@ fn delete_action_status(error: DeleteCmdPaletteActionError) -> Status {
             error_detail(ErrorReason::Unexpected),
         ),
     }
+}
+
+fn get_action_placements_status(error: GetCmdPaletteActionPlacementsError) -> Status {
+    match error {
+        GetCmdPaletteActionPlacementsError::NotFound(action_id) => action_not_found(action_id),
+        GetCmdPaletteActionPlacementsError::Unexpected(error) => logged_status(
+            "loading command palette action placements failed",
+            &error,
+            Code::Internal,
+            "command palette action placements could not be loaded",
+            error_detail(ErrorReason::Unexpected),
+        ),
+    }
+}
+
+fn replace_action_placements_status(error: ReplaceCmdPaletteActionPlacementsError) -> Status {
+    match error {
+        ReplaceCmdPaletteActionPlacementsError::ActionNotFound(action_id) => {
+            action_not_found(action_id)
+        }
+        ReplaceCmdPaletteActionPlacementsError::ProfileNotFound(profile_id) => {
+            profile_not_found(profile_id)
+        }
+        ReplaceCmdPaletteActionPlacementsError::InvalidConfiguration { profile_id, .. } => {
+            invalid_placement_configuration(Some(profile_id))
+        }
+        ReplaceCmdPaletteActionPlacementsError::Unexpected(error) => logged_status(
+            "replacing command palette action placements failed",
+            &error,
+            Code::Internal,
+            "command palette action placements could not be saved",
+            error_detail(ErrorReason::Unexpected),
+        ),
+    }
+}
+
+fn invalid_placement_configuration(profile_id: Option<ProfileId>) -> Status {
+    status(
+        Code::FailedPrecondition,
+        "command palette action placements are invalid",
+        ErrorDetail {
+            profile_id: profile_id.map(|profile_id| *profile_id.as_ref()),
+            ..error_detail(ErrorReason::CommandPaletteInvalidConfiguration)
+        },
+    )
 }
 
 fn get_profile_command_palette_status(error: GetProfileCmdPaletteError) -> Status {

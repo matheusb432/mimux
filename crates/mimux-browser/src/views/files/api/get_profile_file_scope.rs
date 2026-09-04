@@ -31,12 +31,15 @@ impl ProfileFileScope {
         }
     }
 
-    pub(in crate::views::files) fn root_for_path(&self, path: &str) -> Option<ProfileFileRoot> {
+    pub(in crate::views::files) fn root_for_project_path(
+        &self,
+        project_id: &ProjectId,
+        path: &str,
+    ) -> Option<ProfileFileRoot> {
         let path = Path::new(path);
         self.project_directories()?
             .iter()
-            .filter(|root| path.starts_with(Path::new(&root.path)))
-            .max_by_key(|root| Path::new(&root.path).components().count())
+            .find(|root| &root.project_id == project_id && path.starts_with(Path::new(&root.path)))
             .cloned()
     }
 }
@@ -111,7 +114,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn selects_the_most_specific_project_root_by_path_components() {
+    fn keeps_only_the_requested_project_context_while_inside_its_root() {
         let outer = ProfileFileRoot {
             project_id: ProjectId::try_new("OUT").unwrap(),
             path: "/srv/work".to_string(),
@@ -121,10 +124,17 @@ mod tests {
             path: "/srv/work/nested".to_string(),
         };
         let scope = ProfileFileScope::ProjectDirectories {
-            roots: vec![outer, nested.clone()],
+            roots: vec![outer.clone(), nested],
         };
 
-        assert_eq!(scope.root_for_path("/srv/work/nested/src"), Some(nested));
-        assert_eq!(scope.root_for_path("/srv/worktree"), None);
+        assert_eq!(
+            scope
+                .root_for_project_path(&ProjectId::try_new("OUT").unwrap(), "/srv/work/nested/src"),
+            Some(outer)
+        );
+        assert_eq!(
+            scope.root_for_project_path(&ProjectId::try_new("NEST").unwrap(), "/srv/worktree"),
+            None
+        );
     }
 }

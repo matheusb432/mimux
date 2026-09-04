@@ -26,7 +26,7 @@ use crate::{
     list_item_text::ListItemText,
     lucide_icon::LucideIcon,
     preview::ComponentPreview,
-    project_icon_catalog::PROJECT_ICON_OPTIONS,
+    project_icon_catalog::project_icon_option,
     reorderable_list_item::{
         ReorderableListItem, ReorderableListItemContent, ReorderableListItemControls,
         ReorderableListPlacement,
@@ -311,10 +311,7 @@ fn action_presentation(
 }
 
 fn preview_icon_data(icon_id: &str) -> icondata::Icon {
-    PROJECT_ICON_OPTIONS
-        .iter()
-        .find(|option| option.id == icon_id)
-        .map_or(icondata::LuCircleHelp, |option| option.data)
+    project_icon_option(icon_id).map_or(icondata::LuCircleHelp, |option| option.data)
 }
 
 const fn preview_action_available(target: PreviewTerminalActionTarget) -> bool {

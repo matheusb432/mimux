@@ -3,5 +3,5 @@
 mod api;
 pub(crate) mod files_view;
 pub(crate) mod files_view_state;
-mod ui;
+pub(crate) mod ui;
 mod upload_validation;

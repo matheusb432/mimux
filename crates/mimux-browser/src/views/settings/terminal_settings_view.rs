@@ -16,6 +16,7 @@ use crate::{
         eyebrow::Eyebrow,
         field_label::FieldLabel,
         icon_button::IconButton,
+        link_row::LinkRow,
         list_item_text::ListItemText,
         lucide_icon::LucideIcon,
         note::Note,
@@ -113,6 +114,17 @@ pub(crate) fn TerminalSettingsView() -> impl IntoView {
                 on_back=Callback::new(move |()| app_navigation.settings.application())
             />
             <ScreenBody presentation=ScreenBodyPresentation::Settings>
+                <Eyebrow>{t_string!(i18n, terminal_settings.actions)}</Eyebrow>
+                <Card>
+                    <LinkRow
+                        label=t_string!(i18n, terminal_settings.shared_actions)
+                        hint=t_string!(i18n, terminal_settings.shared_actions_hint)
+                        test_id=test_ids::TERMINAL_SHARED_ACTIONS_ROW.value()
+                        on_click=Callback::new(move |()| {
+                            app_navigation.settings.terminal_actions();
+                        })
+                    />
+                </Card>
                 <Eyebrow>{t_string!(i18n, terminal_settings.theme)}</Eyebrow>
                 <Card role="radiogroup" aria_label=t_string!(i18n, terminal_settings.theme_group)>
                     <For each=move || TerminalTheme::ALL.to_vec() key=|theme| theme.id() let:theme>

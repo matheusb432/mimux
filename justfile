@@ -167,6 +167,12 @@ bench benchmark="all" case="" update="--baseline local" quick="":
 bench-transport *args:
     @cargo run --quiet --release -p mimux-benchmarks --bin terminal_transport_report -- {{ args }}
 
+# Measure project Git-ignore filtering through the release server's gRPC boundary.
+[group('performance')]
+bench-files *args:
+    @cargo build --quiet --locked --release -p mimux-server
+    @cargo run --quiet --locked --release -p mimux-benchmarks --bin file_ignore_report -- {{ args }}
+
 # Measure the vendored xterm renderer in a pinned Playwright browser.
 [group('performance')]
 bench-browser *args:

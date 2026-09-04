@@ -1,4 +1,9 @@
+pub(crate) mod action_chooser;
+pub(crate) mod action_form;
 pub(in crate::views::terminal) mod add_project_action;
+pub(crate) mod item_fields;
+pub(crate) mod keycap_content;
+pub(in crate::views::terminal) mod profile_switcher;
 pub(in crate::views::terminal) mod project_session_creator;
 pub(in crate::views::terminal) mod terminal_action_execution;
 pub(in crate::views::terminal) mod terminal_command_palette;

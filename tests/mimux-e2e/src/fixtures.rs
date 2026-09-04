@@ -1,6 +1,6 @@
 //! Local stand-ins for the tools used by `mimux-server`.
 //!
-//! The multiplexer fixture is an executable placed first on the child's `PATH`.
+//! Executable fixtures are placed first on the child server's `PATH`.
 
 use std::{io::Write, path::Path};
 
@@ -14,18 +14,77 @@ pub struct MultiplexerFixture {
     pub directory: tempfile::TempDir,
 }
 
-impl MultiplexerFixture {
-    /// Builds a `PATH` with the fixture directory ahead of the inherited one.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the resulting paths cannot be joined.
-    pub fn path_with_fixture_first(&self) -> Result<std::ffi::OsString> {
-        let inherited = std::env::var_os("PATH").unwrap_or_default();
-        let mut entries = vec![self.directory.path().to_path_buf()];
-        entries.extend(std::env::split_paths(&inherited));
-        std::env::join_paths(entries).context("joining fixture and inherited PATH entries")
+/// An isolated user-service registration and a fake `systemctl` executable.
+pub(crate) struct AutostartFixture {
+    _root: tempfile::TempDir,
+    config_home: std::path::PathBuf,
+    executable_directory: std::path::PathBuf,
+}
+
+impl AutostartFixture {
+    pub(crate) fn config_home(&self) -> &Path {
+        &self.config_home
     }
+
+    pub(crate) fn executable_directory(&self) -> &Path {
+        &self.executable_directory
+    }
+}
+
+/// Creates the native-service boundary used by browser specs.
+///
+/// The pre-existing unit makes the real autostart adapter exercise its replace
+/// path. The fake executable accepts only the expected user-systemd operations.
+pub(crate) fn autostart() -> Result<AutostartFixture> {
+    let root = tempfile::tempdir().context("creating the autostart fixture directory")?;
+    let config_home = root.path().join("config");
+    let service_directory = config_home.join("systemd/user");
+    let executable_directory = root.path().join("bin");
+    std::fs::create_dir_all(&service_directory)
+        .context("creating the autostart fixture service directory")?;
+    std::fs::create_dir_all(&executable_directory)
+        .context("creating the autostart fixture executable directory")?;
+    std::fs::write(
+        service_directory.join("mimux.service"),
+        "[Unit]\nDescription=Mimux E2E placeholder\n",
+    )
+    .context("writing the autostart fixture service")?;
+
+    let systemctl = r#"#!/bin/sh
+[ "$1" = "--user" ] || exit 64
+case "$2" in
+status)
+  [ "$#" -eq 3 ] && [ "$3" = "mimux" ] || exit 64
+  exit 3
+  ;;
+disable|enable)
+  [ "$#" -eq 3 ] || exit 64
+  [ "$3" = "$XDG_CONFIG_HOME/systemd/user/mimux.service" ] || exit 64
+  ;;
+daemon-reload)
+  [ "$#" -eq 2 ] || exit 64
+  ;;
+*)
+  exit 64
+  ;;
+esac
+"#;
+    write_executable(&executable_directory.join("systemctl"), systemctl)?;
+    Ok(AutostartFixture {
+        _root: root,
+        config_home,
+        executable_directory,
+    })
+}
+
+pub(crate) fn path_with_fixtures_first(directories: &[&Path]) -> Result<std::ffi::OsString> {
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let mut entries = directories
+        .iter()
+        .map(|directory| (*directory).to_path_buf())
+        .collect::<Vec<_>>();
+    entries.extend(std::env::split_paths(&inherited));
+    std::env::join_paths(entries).context("joining fixture and inherited PATH entries")
 }
 
 /// A stateful `tmux` that reports `live`, creates detached sessions, answers exact presence

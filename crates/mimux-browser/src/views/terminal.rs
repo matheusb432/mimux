@@ -10,4 +10,4 @@ mod terminal_session_renderer_host;
 mod terminal_session_state;
 pub(crate) mod terminal_state;
 pub(crate) mod terminal_view;
-mod ui;
+pub(crate) mod ui;

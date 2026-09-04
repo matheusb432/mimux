@@ -6,7 +6,7 @@ use leptos_router::{
 };
 use mimux_client::MimuxClient;
 use mimux_i18n::{Locale, terminal_rejection_message, use_i18n};
-use mimux_models::{ProfileId, ProjectId, SessionName};
+use mimux_models::{CmdPaletteActionId, ProfileId, ProjectId, SessionName};
 use mimux_wire::terminal::TerminalRejection;
 use wasm_bindgen::JsValue;
 
@@ -51,6 +51,10 @@ pub(crate) struct SettingsNavigation {
     projects: Callback<()>,
     system: Callback<()>,
     terminal: Callback<()>,
+    terminal_action: Callback<CmdPaletteActionId>,
+    terminal_action_create: Callback<()>,
+    terminal_action_placements: Callback<CmdPaletteActionId>,
+    terminal_actions: Callback<()>,
 }
 
 impl SettingsNavigation {
@@ -96,6 +100,22 @@ impl SettingsNavigation {
 
     pub(crate) fn terminal(self) {
         self.terminal.run(());
+    }
+
+    pub(crate) fn terminal_action(self, action_id: CmdPaletteActionId) {
+        self.terminal_action.run(action_id);
+    }
+
+    pub(crate) fn terminal_action_create(self) {
+        self.terminal_action_create.run(());
+    }
+
+    pub(crate) fn terminal_action_placements(self, action_id: CmdPaletteActionId) {
+        self.terminal_action_placements.run(action_id);
+    }
+
+    pub(crate) fn terminal_actions(self) {
+        self.terminal_actions.run(());
     }
 }
 
@@ -349,8 +369,50 @@ where
         ),
         projects: settings_route_navigation(navigate.clone(), &location, AppRoute::ProjectSettings),
         system: settings_route_navigation(navigate.clone(), &location, AppRoute::SystemSettings),
-        terminal: settings_route_navigation(navigate, &location, AppRoute::TerminalSettings),
+        terminal: settings_route_navigation(
+            navigate.clone(),
+            &location,
+            AppRoute::TerminalSettings,
+        ),
+        terminal_action: terminal_action_settings_navigation(
+            navigate.clone(),
+            &location,
+            AppRoute::terminal_action_url,
+        ),
+        terminal_action_create: settings_route_navigation(
+            navigate.clone(),
+            &location,
+            AppRoute::TerminalActionCreate,
+        ),
+        terminal_action_placements: terminal_action_settings_navigation(
+            navigate.clone(),
+            &location,
+            AppRoute::terminal_action_placements_url,
+        ),
+        terminal_actions: settings_route_navigation(navigate, &location, AppRoute::TerminalActions),
     }
+}
+
+fn terminal_action_settings_navigation<N>(
+    navigate: N,
+    location: &Location,
+    destination: fn(CmdPaletteActionId) -> String,
+) -> Callback<CmdPaletteActionId>
+where
+    N: Fn(&str, NavigateOptions) + Clone + Send + Sync + 'static,
+{
+    let location = location.clone();
+    Callback::new(move |action_id| {
+        navigate(
+            &destination(action_id),
+            NavigateOptions {
+                state: State::new(Some(JsValue::from_str(settings_return_path(
+                    &location.state.get_untracked(),
+                )))),
+                ..NavigateOptions::default()
+            },
+        );
+    })
 }
 
 fn settings_route_navigation<N>(navigate: N, location: &Location, route: AppRoute) -> Callback<()>

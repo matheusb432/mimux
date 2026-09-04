@@ -7,6 +7,8 @@ use std::{
 use nutype::nutype;
 use thiserror::Error;
 
+use crate::rgb_color::{RgbColor, RgbColorError};
+
 /// Maximum number of file extensions that one project may make available for quick reads.
 pub const VIEWABLE_FILE_EXTENSIONS_MAX: usize = 32;
 
@@ -269,6 +271,43 @@ pub enum ProjectStatus {
     Disabled,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum ProjectFileIgnoreMode {
+    ShowAll,
+    #[default]
+    GitIgnore,
+}
+
+impl ProjectFileIgnoreMode {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ShowAll => "show_all",
+            Self::GitIgnore => "gitignore",
+        }
+    }
+}
+
+impl TryFrom<&str> for ProjectFileIgnoreMode {
+    type Error = ProjectFileIgnoreModeError;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        match value {
+            "show_all" => Ok(Self::ShowAll),
+            "gitignore" => Ok(Self::GitIgnore),
+            _ => Err(ProjectFileIgnoreModeError {
+                value: value.to_owned(),
+            }),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Error, Eq, PartialEq)]
+#[error("invalid project file ignore mode: {value}")]
+pub struct ProjectFileIgnoreModeError {
+    value: String,
+}
+
 impl ProjectStatus {
     #[must_use]
     pub const fn is_enabled(self) -> bool {
@@ -344,42 +383,17 @@ impl From<ProjectPath> for PathBuf {
     }
 }
 
-/// Stores an RGB project appearance color.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub struct ProjectColor([u8; 3]);
+pub struct ProjectColor(RgbColor);
 
 impl ProjectColor {
     #[must_use]
     pub const fn from_rgb(red: u8, green: u8, blue: u8) -> Self {
-        Self([red, green, blue])
+        Self(RgbColor::from_rgb(red, green, blue))
     }
 
-    pub fn try_new(value: impl Into<String>) -> Result<Self, ProjectColorError> {
-        let value = value.into();
-        let normalized = value.trim();
-        let [
-            b'#',
-            red_high,
-            red_low,
-            green_high,
-            green_low,
-            blue_high,
-            blue_low,
-        ] = normalized.as_bytes()
-        else {
-            return Err(ProjectColorError { value });
-        };
-        let Some(red) = rgb_component(*red_high, *red_low) else {
-            return Err(ProjectColorError { value });
-        };
-        let Some(green) = rgb_component(*green_high, *green_low) else {
-            return Err(ProjectColorError { value });
-        };
-        let Some(blue) = rgb_component(*blue_high, *blue_low) else {
-            return Err(ProjectColorError { value });
-        };
-
-        Ok(Self::from_rgb(red, green, blue))
+    pub fn try_new(value: impl Into<String>) -> Result<Self, RgbColorError> {
+        RgbColor::try_new(value).map(Self)
     }
 
     #[must_use]
@@ -396,16 +410,12 @@ impl Default for ProjectColor {
 
 impl Display for ProjectColor {
     fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
-        write!(
-            formatter,
-            "#{:02x}{:02x}{:02x}",
-            self.0[0], self.0[1], self.0[2]
-        )
+        self.0.fmt(formatter)
     }
 }
 
 impl TryFrom<String> for ProjectColor {
-    type Error = ProjectColorError;
+    type Error = RgbColorError;
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
         Self::try_new(value)
@@ -418,6 +428,18 @@ impl From<ProjectColor> for String {
     }
 }
 
+impl From<ProjectColor> for RgbColor {
+    fn from(value: ProjectColor) -> Self {
+        value.0
+    }
+}
+
+impl From<RgbColor> for ProjectColor {
+    fn from(value: RgbColor) -> Self {
+        Self(value)
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Project {
     id: ProjectId,
@@ -427,6 +449,7 @@ pub struct Project {
     configured_color: Option<ProjectColor>,
     appearance: ProjectAppearance,
     viewable_extensions: ViewableFileExtensions,
+    file_ignore_mode: ProjectFileIgnoreMode,
     status: ProjectStatus,
 }
 
@@ -478,6 +501,7 @@ impl Project {
             configured_color,
             appearance,
             viewable_extensions: ViewableFileExtensions::default(),
+            file_ignore_mode: ProjectFileIgnoreMode::default(),
             status,
         }
     }
@@ -485,6 +509,12 @@ impl Project {
     #[must_use]
     pub fn with_viewable_extensions(mut self, viewable_extensions: ViewableFileExtensions) -> Self {
         self.viewable_extensions = viewable_extensions;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_file_ignore_mode(mut self, file_ignore_mode: ProjectFileIgnoreMode) -> Self {
+        self.file_ignore_mode = file_ignore_mode;
         self
     }
 
@@ -529,6 +559,11 @@ impl Project {
     }
 
     #[must_use]
+    pub const fn file_ignore_mode(&self) -> ProjectFileIgnoreMode {
+        self.file_ignore_mode
+    }
+
+    #[must_use]
     pub const fn status(&self) -> ProjectStatus {
         self.status
     }
@@ -543,12 +578,6 @@ impl Project {
 #[error("project path must be absolute: {}", path.display())]
 pub struct ProjectPathError {
     path: PathBuf,
-}
-
-#[derive(Debug, Error)]
-#[error("project color must use #rrggbb RGB notation: {value}")]
-pub struct ProjectColorError {
-    value: String,
 }
 
 #[derive(Debug, Error)]
@@ -577,27 +606,14 @@ fn is_project_mux_session_name(value: &str) -> bool {
         })
 }
 
-fn rgb_component(high: u8, low: u8) -> Option<u8> {
-    Some(hex_digit(high)? * 16 + hex_digit(low)?)
-}
-
-fn hex_digit(value: u8) -> Option<u8> {
-    match value {
-        b'0'..=b'9' => Some(value - b'0'),
-        b'a'..=b'f' => Some(value - b'a' + 10),
-        b'A'..=b'F' => Some(value - b'A' + 10),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
 
     use super::{
-        Project, ProjectAppearance, ProjectColor, ProjectIcon, ProjectIconError, ProjectId,
-        ProjectMuxSessionName, ProjectName, ProjectPath, ProjectStatus,
-        VIEWABLE_FILE_EXTENSIONS_MAX, ViewableFileExtension, ViewableFileExtensions,
+        Project, ProjectAppearance, ProjectColor, ProjectFileIgnoreMode, ProjectIcon,
+        ProjectIconError, ProjectId, ProjectMuxSessionName, ProjectName, ProjectPath,
+        ProjectStatus, VIEWABLE_FILE_EXTENSIONS_MAX, ViewableFileExtension, ViewableFileExtensions,
         ViewableFileExtensionsError,
     };
 
@@ -632,7 +648,23 @@ mod tests {
         assert_eq!(project.appearance().color().to_string(), "#ef5e54");
         assert_eq!(project.appearance().color_override(), None);
         assert_eq!(project.viewable_extensions().as_slice()[0].as_str(), "md");
+        assert_eq!(project.file_ignore_mode(), ProjectFileIgnoreMode::GitIgnore);
         assert_eq!(project.status(), ProjectStatus::Enabled);
+    }
+
+    #[test]
+    fn project_file_ignore_modes_have_stable_storage_values() {
+        assert_eq!(ProjectFileIgnoreMode::GitIgnore.as_str(), "gitignore");
+        assert_eq!(ProjectFileIgnoreMode::ShowAll.as_str(), "show_all");
+        assert_eq!(
+            ProjectFileIgnoreMode::try_from("gitignore"),
+            Ok(ProjectFileIgnoreMode::GitIgnore)
+        );
+        assert_eq!(
+            ProjectFileIgnoreMode::try_from("show_all"),
+            Ok(ProjectFileIgnoreMode::ShowAll)
+        );
+        assert!(ProjectFileIgnoreMode::try_from("unknown").is_err());
     }
 
     #[test]

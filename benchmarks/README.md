@@ -11,7 +11,7 @@ Create or replace the machine-local Criterion baseline, then compare against it:
 ```bash
 just bench terminal-quick-read --update
 just bench terminal-quick-read
-just bench terminal-quick-read tmux-popup/wrapped-path --quick
+just bench terminal-quick-read ansi-path/single-chunk --quick
 ```
 
 The optional target defaults to `all`. The optional case is forwarded as an exact Criterion filter,
@@ -22,17 +22,10 @@ The native cases measure these production boundaries:
 
 | Target | Cases | Boundary |
 | -- | -- | -- |
-| `terminal-quick-read` | `path-free/4k`, `ansi-path/single-chunk`, `tmux-popup/wrapped-path`, `tmux-popup/32-chunks` | `TerminalQuickReadIngestor::ingest(&[u8])` over prebuilt terminal bytes |
+| `terminal-quick-read` | `path-free/4k`, `ansi-path/single-chunk` | `TerminalQuickReadIngestor::ingest(&[u8])` over prebuilt terminal bytes |
 | `terminal-bridge` | `pty-output/4k`, `pty-output/32x4k` | `mimux-server` PTY bytes becoming bounded peer frames |
 | `terminal-transport` | `reconnect-cycle`, `heartbeat-cycle` | `mimux-transport::ConnCore` connection lifecycle |
 | `terminal-wire` | raw and Protobuf data at 1 B, 64 B, 8 KiB, and 64 KiB; lifecycle controls | terminal envelope serialization and decoding without WebSocket, PTY, or renderer work |
-
-The tmux popup workload is a bounded slice of an attached tmux 3.4 client capture. The client used
-`TERM=xterm-256color` at 42 columns by 12 rows; the popup was 36 columns by 8 rows and printed the
-same application source path as the main-pane correctness fixture. The slice contains only the
-cursor-addressed wrapped path and its first following control boundary. The 32-chunk workload
-replays that capture 31 times through evenly partitioned, deliberately unaligned chunks. Fixture
-construction and candidate-count checks run before Criterion starts timing.
 
 ## Paired transport report
 

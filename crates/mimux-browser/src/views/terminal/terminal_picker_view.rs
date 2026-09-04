@@ -10,16 +10,14 @@ use super::{
     terminal_state::{TerminalSessions, TerminalSessionsContext, terminal_status_label},
     ui::{
         add_project_action::{AddProjectAction, AddProjectActionPresentation},
+        profile_switcher::ProfileSwitcher,
         terminal_status::TerminalSessionStatusGlyph,
     },
 };
 use crate::{
     app::application_navigation::use_app_navigation,
     entities::{
-        profiles::{
-            api::query::{invalidate_profile_queries, use_get_active_profile},
-            project_appearance::ProjectAppearanceMark,
-        },
+        profiles::api::query::{invalidate_profile_queries, use_get_active_profile},
         projects::{
             api::query::{invalidate_project_queries, use_list_projects},
             enabled_projects,
@@ -42,6 +40,7 @@ use crate::{
             status_state::{StatusState, StatusStateVariant},
         },
     },
+    views::project_appearance::ProjectAppearanceMark,
 };
 
 /// Lists profile sessions and open direct-session tabs.
@@ -86,6 +85,7 @@ pub(crate) fn TerminalPickerView() -> impl IntoView {
             <AppBar title=t_string!(i18n, terminal.title)>
                 <div class="ml-auto flex items-center gap-1">
                     <AddProjectAction presentation=AddProjectActionPresentation::Header />
+                    <ProfileSwitcher />
                     <HeaderIconButton
                         aria_label=t_string!(i18n, common.settings)
                         on_click=Callback::new(move |()| app_navigation.terminal.settings())

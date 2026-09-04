@@ -1,5 +1,5 @@
 use anyhow::Context as _;
-use mimux_models::{SystemSettings, TerminalShellLifecycle};
+use mimux_models::{FileIconTheme, SystemSettings, TerminalShellLifecycle};
 use thiserror::Error;
 
 #[derive(Debug)]
@@ -34,19 +34,24 @@ pub async fn execute(
     if result.rows_affected() != 1 {
         return Err(anyhow::anyhow!("global system settings row is missing").into());
     }
-    let autostart_enabled = sqlx::query_scalar!(
+    let row = sqlx::query!(
         r#"
-        SELECT autostart_enabled AS "autostart_enabled: bool"
+        SELECT
+            autostart_enabled AS "autostart_enabled: bool",
+            file_icon_theme AS "file_icon_theme!"
         FROM system_settings
         WHERE system_settings_id = 1
         "#,
     )
     .fetch_optional(connection)
     .await
-    .context("reading autostart after saving terminal shell lifecycle")?
+    .context("reading system settings after saving terminal shell lifecycle")?
     .context("global system settings row is missing")?;
+    let file_icon_theme = FileIconTheme::try_from(row.file_icon_theme.as_str())
+        .context("validating stored file icon theme")?;
     Ok(SystemSettings::new(
         terminal_shell_lifecycle,
-        autostart_enabled,
+        row.autostart_enabled,
+        file_icon_theme,
     ))
 }
