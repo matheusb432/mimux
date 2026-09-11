@@ -1,5 +1,6 @@
 //! Terminal value objects.
 
+pub mod dimensions;
 mod session_name;
 
 pub use session_name::{SessionName, SessionNameError};

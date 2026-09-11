@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" class="h-full [--software-keyboard-inset-height:0px] [--visual-viewport-height:100dvh]">
+<html lang="en" class="h-full [--software-keyboard-inset-height:0px]">
   <head>
     <meta charset="utf-8" />
     <meta
@@ -35,12 +35,12 @@
       href="../../../target/css/holt-book/holt-book.css"
     />
     <link data-trunk rel="css" href="../src/app/styles/maple-mono.css" />
-    <link data-trunk rel="css" href="../src/app/styles/generated.css" />
+    <link data-trunk rel="css" href="../../../target/css/mimux/generated.css" />
     <link data-trunk rel="css" href="preview.css" />
     <link rel="stylesheet" href="/xterm/xterm.css" />
     <script src="/xterm/xterm.js"></script>
     <script src="/xterm/addon-fit.js"></script>
-    <link data-trunk rel="rust" href="../Cargo.toml" />
+    <link data-trunk rel="rust" href="../Cargo.toml" data-wasm-opt-params="--enable-bulk-memory-opt --enable-nontrapping-float-to-int" />
   </head>
   <body></body>
 </html>

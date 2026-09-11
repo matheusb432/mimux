@@ -12,7 +12,9 @@ use mimux_transport::{
     Millis,
     client::{ConnCore, ConnEffect, ConnInput, ConnState, ConnectionDeadline},
 };
-use mimux_wire::terminal::{TerminalClientFrame, TerminalData, encode_terminal_client_frame};
+use mimux_wire::terminal::{
+    TerminalClientFrame, TerminalData, TerminalReconnectPolicy, encode_terminal_client_frame,
+};
 use wasm_bindgen::{JsCast, JsValue, prelude::Closure};
 use web_sys::{BinaryType, Event, EventTarget, MessageEvent, PageTransitionEvent, WebSocket};
 
@@ -33,15 +35,19 @@ pub type TerminalFrameHandler = Box<dyn Fn(&TerminalConnectionHandle, &MessageEv
 pub type TerminalOpenHandler = Box<dyn Fn(&TerminalConnectionHandle)>;
 /// Reconciles browser renderer state after page resume layout settles.
 pub type TerminalResumeHandler = Box<dyn Fn(&TerminalConnectionHandle)>;
+/// Reports whether this connection's terminal can resume in the current view.
+pub type TerminalResumeEligibility = Box<dyn Fn() -> bool>;
 /// Observes connection-state changes.
 pub type ConnectionStateHandler = Box<dyn Fn(ConnState)>;
 
 /// Terminal-specific behavior supplied to the connection driver.
 struct TerminalConnectionHandlers {
     url: TerminalWebsocketUrl,
+    reconnect_policy_initial: TerminalReconnectPolicy,
     on_frame: TerminalFrameHandler,
     on_open: TerminalOpenHandler,
     on_resume: TerminalResumeHandler,
+    resume_eligibility: TerminalResumeEligibility,
     on_state: ConnectionStateHandler,
 }
 
@@ -50,6 +56,7 @@ struct TerminalConnectionInner {
     web_socket: RefCell<Option<WebSocket>>,
     timer: Cell<Option<i32>>,
     renderer_resume_timer: Cell<Option<i32>>,
+    browser_resume_pending: Cell<bool>,
     /// Set during shutdown so late browser events cannot reconnect.
     suspended: Cell<bool>,
     handlers: TerminalConnectionHandlers,
@@ -68,6 +75,14 @@ pub struct TerminalConnectionHandle {
 }
 
 impl TerminalConnectionHandle {
+    pub fn reconcile_renderer(&self) {
+        schedule_renderer_resume(&self.connection);
+    }
+
+    pub fn send_encoded_frame(&self, encoded: &[u8]) {
+        send_encoded_frame(&self.connection, encoded);
+    }
+
     /// Sends a validated client frame on the current socket.
     pub fn send_frame(&self, frame: &TerminalClientFrame) {
         send_frame(&self.connection, frame);
@@ -125,18 +140,26 @@ pub struct TerminalConnection {
 /// Configuration for [`TerminalConnection::start`].
 pub struct TerminalConnectionConfig {
     pub url: TerminalWebsocketUrl,
+    pub reconnect_policy_initial: TerminalReconnectPolicy,
     pub on_frame: TerminalFrameHandler,
     pub on_open: TerminalOpenHandler,
     pub on_resume: TerminalResumeHandler,
+    pub resume_eligibility: TerminalResumeEligibility,
     pub on_state: ConnectionStateHandler,
 }
 
-fn start_connection_attempt(core: &mut ConnCore, input: ConnInput) {
+fn start_connection_attempt(
+    core: &mut ConnCore,
+    input: ConnInput,
+    policy: TerminalReconnectPolicy,
+) {
     debug_assert!(matches!(input, ConnInput::Connect(_) | ConnInput::Retry(_)));
     core.handle_input(input);
     // A terminal's server hello owns reconnect policy. Until it arrives, reconnecting could
     // silently replace a connection-owned direct shell whose handshake was lost in transit.
-    core.handle_input(ConnInput::AutomaticReconnectChanged(false));
+    core.handle_input(ConnInput::AutomaticReconnectChanged(
+        policy == TerminalReconnectPolicy::Automatic,
+    ));
 }
 
 impl TerminalConnection {
@@ -145,25 +168,34 @@ impl TerminalConnection {
     pub fn start(config: TerminalConnectionConfig) -> Self {
         let TerminalConnectionConfig {
             url,
+            reconnect_policy_initial,
             on_frame,
             on_open,
             on_resume,
+            resume_eligibility,
             on_state,
         } = config;
 
         let mut core = ConnCore::new(now_ms(), jitter_seed());
-        start_connection_attempt(&mut core, ConnInput::Connect(now_ms()));
+        start_connection_attempt(
+            &mut core,
+            ConnInput::Connect(now_ms()),
+            reconnect_policy_initial,
+        );
         let connection = Rc::new(TerminalConnectionInner {
             core: RefCell::new(core),
             web_socket: RefCell::new(None),
             timer: Cell::new(None),
             renderer_resume_timer: Cell::new(None),
+            browser_resume_pending: Cell::new(false),
             suspended: Cell::new(false),
             handlers: TerminalConnectionHandlers {
                 url,
+                reconnect_policy_initial,
                 on_frame,
                 on_open,
                 on_resume,
+                resume_eligibility,
                 on_state,
             },
             open_callback: RefCell::new(None),
@@ -207,8 +239,14 @@ impl TerminalConnection {
         start_connection_attempt(
             &mut self.connection.core.borrow_mut(),
             ConnInput::Retry(now_ms()),
+            self.connection.handlers.reconnect_policy_initial,
         );
         apply_pending_effects(&self.connection);
+    }
+
+    /// Resumes a connection deferred while its terminal was not active.
+    pub fn resume_if_pending(&self) {
+        resume_browser_connection_if_eligible(&self.connection);
     }
 
     /// Removes listeners and timers, closes the socket, and releases callbacks.
@@ -361,6 +399,10 @@ fn send_binary(connection: &Rc<TerminalConnectionInner>, bytes: &[u8]) {
 
 fn send_frame(connection: &Rc<TerminalConnectionInner>, frame: &TerminalClientFrame) {
     let encoded = encode_terminal_client_frame(frame);
+    send_encoded_frame(connection, &encoded);
+}
+
+fn send_encoded_frame(connection: &Rc<TerminalConnectionInner>, encoded: &[u8]) {
     let close = {
         let web_socket = connection.web_socket.borrow();
         let Some(web_socket) = web_socket.as_ref() else {
@@ -371,7 +413,7 @@ fn send_frame(connection: &Rc<TerminalConnectionInner>, frame: &TerminalClientFr
         }
         if !frame_fits_send_buffer(web_socket.buffered_amount(), encoded.len()) {
             Some((1013, "terminal send buffer is saturated"))
-        } else if web_socket.send_with_u8_array(&encoded).is_err() {
+        } else if web_socket.send_with_u8_array(encoded).is_err() {
             Some((1011, "terminal frame send failed"))
         } else {
             None
@@ -537,9 +579,10 @@ fn install_visibility_listeners(connection: &Rc<TerminalConnectionInner>) {
             .and_then(|window| window.document())
             .is_some_and(|document| !document.hidden());
         if !visible {
+            connection.browser_resume_pending.set(true);
             return;
         }
-        handle_browser_resume(&connection);
+        resume_browser_connection_if_eligible(&connection);
     });
     let weak_connection: Weak<TerminalConnectionInner> = Rc::downgrade(connection);
     let on_page_show = PageTransitionClosure::new(move |event: PageTransitionEvent| {
@@ -549,7 +592,8 @@ fn install_visibility_listeners(connection: &Rc<TerminalConnectionInner>) {
         let Some(connection) = weak_connection.upgrade() else {
             return;
         };
-        handle_browser_resume(&connection);
+        connection.browser_resume_pending.set(true);
+        resume_browser_connection_if_eligible(&connection);
     });
     if let Some(document) = web_sys::window().and_then(|window| window.document()) {
         let _ = document.add_event_listener_with_callback(
@@ -565,10 +609,14 @@ fn install_visibility_listeners(connection: &Rc<TerminalConnectionInner>) {
     *connection.on_page_show.borrow_mut() = Some(on_page_show);
 }
 
-fn handle_browser_resume(connection: &Rc<TerminalConnectionInner>) {
-    if connection.suspended.get() {
+fn resume_browser_connection_if_eligible(connection: &Rc<TerminalConnectionInner>) {
+    if connection.suspended.get()
+        || !connection.browser_resume_pending.get()
+        || !(connection.handlers.resume_eligibility)()
+    {
         return;
     }
+    connection.browser_resume_pending.set(false);
     connection
         .core
         .borrow_mut()
@@ -632,7 +680,7 @@ mod tests {
     fn connection_attempts_do_not_assume_reconnect_before_the_server_hello() {
         for input in [ConnInput::Connect(0), ConnInput::Retry(0)] {
             let mut core = ConnCore::new(0, 1);
-            start_connection_attempt(&mut core, input);
+            start_connection_attempt(&mut core, input, TerminalReconnectPolicy::Explicit);
 
             core.handle_input(ConnInput::SocketClosed(1));
 

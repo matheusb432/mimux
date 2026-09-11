@@ -11,7 +11,10 @@ use std::{
 use mimux_application::ports::{
     TerminalIo, TerminalWorkingDirectory, TerminalWorkingDirectoryError,
 };
+use mimux_models::terminal::dimensions::TerminalDimensions;
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
+
+use crate::child_process_log::{ChildExit, ChildProcessLog, ChildProcessVerbosity};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ChildSpec {
@@ -30,15 +33,6 @@ fn configure_term(cmd: &mut CommandBuilder) {
     cmd.env("TERM", "xterm-256color");
 }
 
-fn default_size() -> PtySize {
-    PtySize {
-        rows: 30,
-        cols: 120,
-        pixel_width: 0,
-        pixel_height: 0,
-    }
-}
-
 /// Owns a PTY child and reaps it on drop.
 pub struct PtyProcess {
     master: Box<dyn MasterPty + Send>,
@@ -47,6 +41,7 @@ pub struct PtyProcess {
     child: Option<Box<dyn portable_pty::Child + Send + Sync>>,
     write_handle: Option<JoinHandle<()>>,
     child_label: String,
+    log: ChildProcessLog,
 }
 
 impl PtyProcess {
@@ -56,8 +51,12 @@ impl PtyProcess {
     ///
     /// Returns an error when the PTY cannot be opened, the child cannot be spawned, or its I/O
     /// handles cannot be obtained.
-    pub fn spawn(spec: &ChildSpec, cwd: &Path) -> anyhow::Result<Self> {
-        Self::spawn_with_terminal_mode(spec, cwd, false)
+    pub fn spawn(
+        spec: &ChildSpec,
+        cwd: &Path,
+        dimensions: TerminalDimensions,
+    ) -> anyhow::Result<Self> {
+        Self::spawn_with_terminal_mode(spec, cwd, dimensions, false)
     }
 
     /// Spawns a child with terminal line discipline disabled.
@@ -65,8 +64,12 @@ impl PtyProcess {
     /// # Errors
     ///
     /// Returns an error when raw terminal mode cannot be configured or the PTY child cannot start.
-    pub fn spawn_raw(spec: &ChildSpec, cwd: &Path) -> anyhow::Result<Self> {
-        Self::spawn_with_terminal_mode(spec, cwd, true)
+    pub fn spawn_raw(
+        spec: &ChildSpec,
+        cwd: &Path,
+        dimensions: TerminalDimensions,
+    ) -> anyhow::Result<Self> {
+        Self::spawn_with_terminal_mode(spec, cwd, dimensions, true)
     }
 
     /// Spawns the current user's login shell in an existing directory.
@@ -74,16 +77,25 @@ impl PtyProcess {
     /// # Errors
     ///
     /// Returns an error when the directory is unavailable or the PTY child cannot start.
-    pub fn spawn_default_shell(cwd: &Path, child_label: String) -> anyhow::Result<Self> {
+    pub fn spawn_default_shell(
+        cwd: &Path,
+        child_label: String,
+        dimensions: TerminalDimensions,
+    ) -> anyhow::Result<Self> {
         anyhow::ensure!(cwd.is_dir(), "shell working directory is unavailable");
         let mut cmd = CommandBuilder::new_default_prog();
         cmd.cwd(cwd);
         clear_nested_multiplexer(&mut cmd);
         configure_term(&mut cmd);
-        Self::spawn_builder(cmd, child_label, false)
+        Self::spawn_builder(cmd, child_label, dimensions, false)
     }
 
-    fn spawn_with_terminal_mode(spec: &ChildSpec, cwd: &Path, raw: bool) -> anyhow::Result<Self> {
+    fn spawn_with_terminal_mode(
+        spec: &ChildSpec,
+        cwd: &Path,
+        dimensions: TerminalDimensions,
+        raw: bool,
+    ) -> anyhow::Result<Self> {
         let mut cmd = CommandBuilder::new(&spec.program);
         for a in &spec.args {
             cmd.arg(a);
@@ -91,15 +103,30 @@ impl PtyProcess {
         cmd.cwd(cwd);
         clear_nested_multiplexer(&mut cmd);
         configure_term(&mut cmd);
-        Self::spawn_builder(cmd, spec.program.clone(), raw)
+        Self::spawn_builder(cmd, spec.program.clone(), dimensions, raw)
     }
 
-    fn spawn_builder(cmd: CommandBuilder, child_label: String, raw: bool) -> anyhow::Result<Self> {
-        let pair = native_pty_system().openpty(default_size())?;
+    fn spawn_builder(
+        cmd: CommandBuilder,
+        child_label: String,
+        dimensions: TerminalDimensions,
+        raw: bool,
+    ) -> anyhow::Result<Self> {
+        let pair = native_pty_system().openpty(PtySize {
+            rows: dimensions.rows(),
+            cols: dimensions.columns(),
+            pixel_width: 0,
+            pixel_height: 0,
+        })?;
         if raw {
             configure_raw_terminal(pair.master.as_ref())?;
         }
-        let child = pair.slave.spawn_command(cmd)?;
+        let log = child_process_log(&cmd);
+        let child = pair
+            .slave
+            .spawn_command(cmd)
+            .inspect_err(|error| log.spawn_failed(&std::io::Error::other(error.to_string())))?;
+        log.spawned(child.process_id());
         drop(pair.slave); // so the pty signals EOF when the child exits
 
         let reader = pair.master.try_clone_reader()?;
@@ -115,6 +142,7 @@ impl PtyProcess {
             child: Some(child),
             write_handle: Some(write_handle),
             child_label,
+            log,
         })
     }
 
@@ -125,13 +153,13 @@ impl PtyProcess {
         Some(TerminalIo::new(reader, input))
     }
 
-    pub fn resize(&self, cols: u16, rows: u16) {
-        let _ = self.master.resize(PtySize {
+    pub fn resize(&self, cols: u16, rows: u16) -> anyhow::Result<()> {
+        self.master.resize(PtySize {
             rows,
             cols,
             pixel_width: 0,
             pixel_height: 0,
-        });
+        })
     }
 
     /// Shuts down the child before resources waiting for PTY EOF are joined.
@@ -146,12 +174,19 @@ impl PtyProcess {
     }
 
     fn terminate(&mut self) {
-        self.terminate_with_diagnostic(&mut |message| eprintln!("{message}"));
+        let child_label = self.child_label.clone();
+        self.terminate_with_diagnostic(&mut |signal| {
+            tracing::warn!(
+                child = %child_label,
+                signal,
+                "terminal child exited from an unexpected signal"
+            );
+        });
     }
 
-    fn terminate_with_diagnostic(&mut self, emit: &mut impl FnMut(String)) {
+    fn terminate_with_diagnostic(&mut self, emit_unexpected_signal: &mut impl FnMut(String)) {
         if let Some(mut child) = self.child.take() {
-            terminate_child(&mut child, &self.child_label, emit);
+            terminate_child(&mut child, &self.log, emit_unexpected_signal);
         }
         self.finish_input_writer();
     }
@@ -174,43 +209,79 @@ fn write_input(mut writer: Box<dyn Write + Send>, input: &Receiver<Vec<u8>>) {
     }
 }
 
+fn child_process_log(cmd: &CommandBuilder) -> ChildProcessLog {
+    match cmd.get_argv().split_first() {
+        Some((program, arguments)) => {
+            ChildProcessLog::new(program, arguments, ChildProcessVerbosity::Info)
+        }
+        None => ChildProcessLog::new(
+            cmd.get_shell(),
+            std::iter::empty::<&str>(),
+            ChildProcessVerbosity::Info,
+        ),
+    }
+}
+
+fn child_exit(status: &portable_pty::ExitStatus) -> ChildExit {
+    ChildExit {
+        exit_code: i32::try_from(status.exit_code()).ok(),
+        signal: status.signal().map(str::to_owned),
+        success: status.success(),
+    }
+}
+
 #[cfg(unix)]
 fn terminate_child(
     child: &mut Box<dyn portable_pty::Child + Send + Sync>,
-    child_label: &str,
-    emit: &mut impl FnMut(String),
+    log: &ChildProcessLog,
+    emit_unexpected_signal: &mut impl FnMut(String),
 ) {
+    let pid = child.process_id();
     if let Ok(Some(status)) = child.try_wait() {
-        unexpected_signal_message(child_label, &status)
+        log.exited(pid, &child_exit(&status));
+        unexpected_signal(&status)
             .into_iter()
-            .for_each(emit);
+            .for_each(emit_unexpected_signal);
         return;
     }
 
     // SIGTERM gives interactive terminal children a bounded graceful exit opportunity.
-    signal_child(child.as_ref(), libc::SIGTERM);
+    signal_child(child.as_ref(), log, libc::SIGTERM, "SIGTERM");
     let grace = std::time::Duration::from_secs(2);
     let tick = std::time::Duration::from_millis(50);
-    if !exited_within(child, grace, tick) {
+    let status = exited_within(child, grace, tick).or_else(|| {
         // The portable-pty killer uses SIGHUP, which this child may also ignore.
-        signal_child(child.as_ref(), libc::SIGKILL);
-        let _ = child.wait();
+        signal_child(child.as_ref(), log, libc::SIGKILL, "SIGKILL");
+        child.wait().ok()
+    });
+    if let Some(status) = status {
+        log.exited(pid, &child_exit(&status));
     }
 }
 
 #[cfg(windows)]
 fn terminate_child(
     child: &mut Box<dyn portable_pty::Child + Send + Sync>,
-    _child_label: &str,
-    _emit: &mut impl FnMut(String),
+    log: &ChildProcessLog,
+    _emit_unexpected_signal: &mut impl FnMut(String),
 ) {
+    let pid = child.process_id();
+    log.signaled(pid, "TerminateProcess");
     let _ = child.kill();
-    let _ = child.wait();
+    if let Ok(status) = child.wait() {
+        log.exited(pid, &child_exit(&status));
+    }
 }
 
 #[cfg(unix)]
-fn signal_child(child: &(dyn portable_pty::Child + Send + Sync), signal: i32) {
+fn signal_child(
+    child: &(dyn portable_pty::Child + Send + Sync),
+    log: &ChildProcessLog,
+    signal: i32,
+    signal_name: &'static str,
+) {
     if let Some(pid) = child.process_id() {
+        log.signaled(Some(pid), signal_name);
         unsafe {
             libc::kill(pid.cast_signed(), signal);
         }
@@ -242,10 +313,8 @@ fn configure_raw_terminal(_master: &dyn MasterPty) -> anyhow::Result<()> {
 }
 
 #[cfg(unix)]
-fn unexpected_signal_message(label: &str, status: &portable_pty::ExitStatus) -> Option<String> {
-    status
-        .signal()
-        .map(|signal| format!("mimux-server: {label} exited from signal {signal}"))
+fn unexpected_signal(status: &portable_pty::ExitStatus) -> Option<String> {
+    status.signal().map(str::to_owned)
 }
 
 impl mimux_application::ports::TerminalSession for PtyProcess {
@@ -257,8 +326,8 @@ impl mimux_application::ports::TerminalSession for PtyProcess {
             child_pid: self.child_pid(),
         })
     }
-    fn resize(&self, cols: u16, rows: u16) {
-        PtyProcess::resize(self, cols, rows);
+    fn resize(&self, cols: u16, rows: u16) -> anyhow::Result<()> {
+        PtyProcess::resize(self, cols, rows)
     }
     fn shutdown(self: Box<Self>) {
         PtyProcess::shutdown(*self);
@@ -316,16 +385,16 @@ fn exited_within(
     child: &mut Box<dyn portable_pty::Child + Send + Sync>,
     deadline: std::time::Duration,
     tick: std::time::Duration,
-) -> bool {
+) -> Option<portable_pty::ExitStatus> {
     let end = std::time::Instant::now() + deadline;
     while std::time::Instant::now() < end {
         match child.try_wait() {
-            Ok(Some(_)) => return true,
+            Ok(Some(status)) => return Some(status),
             Ok(None) => std::thread::sleep(tick),
-            Err(_) => return false,
+            Err(_) => return None,
         }
     }
-    false
+    None
 }
 
 impl Drop for PtyProcess {
@@ -340,19 +409,16 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn unexpected_signal_message_names_child_and_signal() {
+    fn unexpected_signal_names_the_signal() {
         let status = portable_pty::ExitStatus::with_signal("SIGSEGV");
-        assert_eq!(
-            unexpected_signal_message("terminal child", &status).as_deref(),
-            Some("mimux-server: terminal child exited from signal SIGSEGV")
-        );
+        assert_eq!(unexpected_signal(&status).as_deref(), Some("SIGSEGV"));
     }
 
     #[cfg(unix)]
     #[test]
     fn ordinary_exit_has_no_signal_diagnostic() {
         let status = portable_pty::ExitStatus::with_exit_code(0);
-        assert_eq!(unexpected_signal_message("terminal child", &status), None);
+        assert_eq!(unexpected_signal(&status), None);
     }
 
     #[test]
@@ -392,7 +458,8 @@ mod tests {
             program: "sleep".into(),
             args: vec!["30".into()],
         };
-        let pty = PtyProcess::spawn(&spec, directory.path()).unwrap();
+        let pty =
+            PtyProcess::spawn(&spec, directory.path(), TerminalDimensions::default()).unwrap();
         let working_directory = pty.working_directory();
 
         assert_eq!(
@@ -403,6 +470,37 @@ mod tests {
         PtyProcess::shutdown(pty);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn terminal_program_observes_requested_size_from_startup() {
+        use std::{io::BufRead as _, time::Duration};
+
+        let spec = ChildSpec {
+            program: "stty".into(),
+            args: vec!["size".into()],
+        };
+        let mut process = PtyProcess::spawn(
+            &spec,
+            std::path::Path::new("/"),
+            TerminalDimensions::try_new(37, 19).unwrap(),
+        )
+        .unwrap();
+        let (reader, input) = process.take_io().unwrap().into_parts();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            let mut line = String::new();
+            let result = std::io::BufReader::new(reader)
+                .read_line(&mut line)
+                .map(|_| line);
+            let _ = sender.send(result);
+        });
+        let result = receiver.recv_timeout(Duration::from_secs(3));
+        drop(input);
+        process.shutdown();
+        reader.join().unwrap();
+        assert_eq!(result.unwrap().unwrap().trim(), "19 37");
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn shutdown_reaps_the_child_no_zombie() {
@@ -410,7 +508,12 @@ mod tests {
             program: "sleep".into(),
             args: vec!["30".into()],
         };
-        let mut pty = PtyProcess::spawn(&spec, std::path::Path::new("/")).unwrap();
+        let mut pty = PtyProcess::spawn(
+            &spec,
+            std::path::Path::new("/"),
+            TerminalDimensions::default(),
+        )
+        .unwrap();
         let pid = pty.child_pid().unwrap();
         drop(pty.take_io());
         PtyProcess::shutdown(pty);
@@ -427,7 +530,12 @@ mod tests {
             program: "sh".into(),
             args: vec!["-c".into(), "trap '' TERM; sleep 30".into()],
         };
-        let mut pty = PtyProcess::spawn(&spec, std::path::Path::new("/")).unwrap();
+        let mut pty = PtyProcess::spawn(
+            &spec,
+            std::path::Path::new("/"),
+            TerminalDimensions::default(),
+        )
+        .unwrap();
         let pid = pty.child_pid().unwrap();
         drop(pty.take_io());
         // Wait for the child to install the signal trap.
@@ -448,7 +556,12 @@ mod tests {
     #[test]
     fn natural_signal_is_diagnosed_but_owned_shutdown_signals_are_quiet() {
         fn messages_for(spec: &ChildSpec) -> Vec<String> {
-            let mut pty = PtyProcess::spawn(spec, std::path::Path::new("/")).unwrap();
+            let mut pty = PtyProcess::spawn(
+                spec,
+                std::path::Path::new("/"),
+                TerminalDimensions::default(),
+            )
+            .unwrap();
             drop(pty.take_io());
             let mut messages = Vec::new();
             pty.terminate_with_diagnostic(&mut |message| messages.push(message));
@@ -459,17 +572,18 @@ mod tests {
             program: "sh".into(),
             args: vec!["-c".into(), "kill -TERM $$".into()],
         };
-        let mut naturally_signaled =
-            PtyProcess::spawn(&natural_spec, std::path::Path::new("/")).unwrap();
+        let mut naturally_signaled = PtyProcess::spawn(
+            &natural_spec,
+            std::path::Path::new("/"),
+            TerminalDimensions::default(),
+        )
+        .unwrap();
         drop(naturally_signaled.take_io());
         let natural_pid = naturally_signaled.child_pid().unwrap();
         wait_for_zombie(natural_pid);
         let mut natural = Vec::new();
         naturally_signaled.terminate_with_diagnostic(&mut |message| natural.push(message));
-        assert_eq!(
-            natural,
-            ["mimux-server: sh exited from signal Terminated".to_string()]
-        );
+        assert_eq!(natural, ["Terminated".to_string()]);
 
         let owned_term = messages_for(&ChildSpec {
             program: "sleep".into(),
@@ -481,7 +595,12 @@ mod tests {
             program: "sh".into(),
             args: vec!["-c".into(), "trap '' TERM; printf ready; sleep 30".into()],
         };
-        let mut term_ignoring = PtyProcess::spawn(&kill_spec, std::path::Path::new("/")).unwrap();
+        let mut term_ignoring = PtyProcess::spawn(
+            &kill_spec,
+            std::path::Path::new("/"),
+            TerminalDimensions::default(),
+        )
+        .unwrap();
         let (mut reader, input) = term_ignoring.take_io().unwrap().into_parts();
         drop(input);
         let mut ready = [0; 5];

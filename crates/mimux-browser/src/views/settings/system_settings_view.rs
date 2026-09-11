@@ -10,9 +10,6 @@ use mimux_ui_contracts::test_ids;
 
 use crate::{
     app::application_navigation::use_app_navigation,
-    entities::system_settings::{
-        SystemSettingsContext, set_autostart, set_file_icon_theme, set_terminal_shell_lifecycle,
-    },
     shared::{
         error::{log_error, log_warning},
         theme::{
@@ -32,6 +29,13 @@ use crate::{
             screen_body::{ScreenBody, ScreenBodyPresentation},
             select::{Select, SelectOption},
             settings_row::SettingsRow,
+            toggle::Toggle,
+        },
+    },
+    views::settings::{
+        push_device::{self, PushDeviceError, PushDeviceState},
+        system_settings::{
+            SystemSettingsContext, set_autostart, set_file_icon_theme, set_terminal_shell_lifecycle,
         },
     },
 };
@@ -39,6 +43,7 @@ use crate::{
 const BROWSER_LANGUAGE_VALUE: &str = "browser";
 
 mod file_sort_setting;
+mod layout_diagnostics;
 
 #[component]
 fn ApplicationThemeSetting() -> impl IntoView {
@@ -57,7 +62,7 @@ fn ApplicationThemeSetting() -> impl IntoView {
                     on_click=Callback::new(move |()| theme.set_name.set(id.to_owned()))
                 >
                     // Resolve the preview against its own theme rather than the active theme.
-                    <span data-theme=id class="w-4 h-4 rounded-full bg-accent"></span>
+                    <span data-theme=id class="settings-theme-swatch"></span>
                     <ListItemText>
                         <span>{label}</span>
                     </ListItemText>
@@ -491,6 +496,101 @@ fn SystemSettingsNote(state: SystemSettingsContext) -> impl IntoView {
 }
 
 #[component]
+fn PushDeviceSetting() -> impl IntoView {
+    let i18n = use_i18n();
+    let grpc_client = expect_context::<MimuxClient>();
+    let toasts = expect_context::<ToastContext>();
+    let state = LocalResource::new(push_device::current_state);
+    let change = Action::new_local(move |enabled: &bool| {
+        let grpc_client = grpc_client.clone();
+        let enabled = *enabled;
+        async move {
+            if enabled {
+                push_device::enable(&grpc_client).await
+            } else {
+                push_device::disable(&grpc_client).await
+            }
+            .map(|()| enabled)
+        }
+    });
+    Effect::new(move |_| {
+        let Some(result) = change.value().get() else {
+            return;
+        };
+        match result {
+            Ok(enabled) => {
+                let message = if enabled {
+                    t_string!(i18n, system_settings.push_device_enabled_saved)
+                } else {
+                    t_string!(i18n, system_settings.push_device_disabled_saved)
+                };
+                toasts.success(message);
+            }
+            Err(PushDeviceError::PermissionDenied) => {
+                toasts.warning(t_string!(i18n, system_settings.push_device_denied));
+            }
+            Err(PushDeviceError::Unsupported) => {
+                toasts.warning(t_string!(i18n, system_settings.push_device_unsupported));
+            }
+            Err(error) => {
+                log_error("changing device push notifications", error);
+                toasts.error(t_string!(i18n, system_settings.push_device_save_failed));
+            }
+        }
+        state.refetch();
+    });
+    let subscribed = Signal::derive(move || state.get() == Some(PushDeviceState::Subscribed));
+    let unavailable_message = Signal::derive(move || match state.get() {
+        Some(PushDeviceState::Unsupported) => {
+            Some(t_string!(i18n, system_settings.push_device_unsupported).to_owned())
+        }
+        Some(PushDeviceState::PermissionDenied) => {
+            Some(t_string!(i18n, system_settings.push_device_denied).to_owned())
+        }
+        _ => None,
+    });
+    let disabled = Signal::derive(move || {
+        !matches!(
+            state.get(),
+            Some(PushDeviceState::Subscribed | PushDeviceState::Unsubscribed)
+        ) || change.pending().get()
+    });
+
+    view! {
+        <Eyebrow>{move || t_string!(i18n, system_settings.notifications)}</Eyebrow>
+        <Card>
+            <SettingsRow>
+                <div class="flex w-full min-w-0 items-center gap-3">
+                    <FieldLabel
+                        for_id="push-device"
+                        label=Signal::derive(move || {
+                            t_string!(i18n, system_settings.push_device_label).to_owned()
+                        })
+                        hint=Signal::derive(move || {
+                            t_string!(i18n, system_settings.push_device_hint).to_owned()
+                        })
+                    />
+                    <Toggle
+                        checked=subscribed
+                        disabled=disabled
+                        aria_busy=change.pending()
+                        aria_label=t_string!(i18n, system_settings.push_device_toggle)
+                        test_id=test_ids::PUSH_DEVICE_TOGGLE.value()
+                        on_change=Callback::new(move |enabled| {
+                            change.dispatch_local(enabled);
+                        })
+                    />
+                </div>
+            </SettingsRow>
+        </Card>
+        <Show when=move || unavailable_message.get().is_some()>
+            <Note>{move || unavailable_message.get().unwrap_or_default()}</Note>
+        </Show>
+        <Note>{move || t_string!(i18n, system_settings.push_device_note)}</Note>
+    }
+}
+
+#[component]
 pub(crate) fn SystemSettingsView() -> impl IntoView {
     let i18n = use_i18n();
     let app_navigation = use_app_navigation();
@@ -507,10 +607,12 @@ pub(crate) fn SystemSettingsView() -> impl IntoView {
                 <ApplicationThemeSetting />
                 <ApplicationLanguageSetting />
                 <AutostartSetting state />
+                <PushDeviceSetting />
                 <FileIconThemeSetting state />
                 <file_sort_setting::FileSortSetting />
                 <TerminalShellLifecycleSetting state />
                 <SystemSettingsNote state />
+                <layout_diagnostics::LayoutDiagnostics />
             </ScreenBody>
         </Screen>
     }

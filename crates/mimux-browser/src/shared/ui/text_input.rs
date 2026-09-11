@@ -13,7 +13,8 @@ pub enum TextInputType {
 }
 
 impl TextInputType {
-    fn as_html_type(self) -> &'static str {
+    #[inline]
+    const fn as_html_type(self) -> &'static str {
         match self {
             Self::Text => "text",
             Self::Search => "search",
@@ -54,11 +55,14 @@ pub fn TextInput(
     #[prop(optional, into)] id: Option<String>,
     #[prop(optional, into)] name: Option<String>,
     #[prop(optional)] input_type: TextInputType,
+    #[prop(optional, into)] input_mode: Option<String>,
+    #[prop(optional, into)] autocomplete: Option<String>,
     #[prop(optional)] surface: TextInputSurface,
     #[prop(optional)] size: TextInputSize,
     #[prop(optional, into)] disabled: Signal<bool>,
     #[prop(optional, into)] error: Option<Signal<Option<String>>>,
     #[prop(optional)] required: bool,
+    #[prop(optional)] read_only: bool,
     #[prop(optional)] max_length: usize,
     #[prop(optional)] autofocus: bool,
     #[prop(optional)] node_ref: NodeRef<html::Input>,
@@ -88,17 +92,13 @@ pub fn TextInput(
                     node_ref=node_ref
                     data-testid=test_id
                     type=input_type.as_html_type()
-                    class=format!(
-                        "peer block w-full cursor-text appearance-none border border-line text-text outline-none placeholder:text-faint focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/25 disabled:cursor-default disabled:opacity-60 {}",
-                        match size {
-                            TextInputSize::Standard => "min-h-touch-target px-3 py-2 text-input",
-                            TextInputSize::Compact => "h-8 px-2 py-1 text-xs",
-                        },
-                    )
-                    class=("rounded-lg", inset)
-                    class=("bg-bg", inset)
-                    class=("rounded-xl", raised)
-                    class=("bg-surface", raised)
+                    inputmode=input_mode
+                    autocomplete=autocomplete
+                    class="peer ui-text-input"
+                    class:ui-text-input-standard=size == TextInputSize::Standard
+                    class:ui-text-input-compact=size == TextInputSize::Compact
+                    class:ui-text-input-inset=inset
+                    class:ui-text-input-raised=raised
                     class:pl-10=has_leading
                     aria-label=aria_label
                     aria-invalid=move || has_error.get().then_some("true")
@@ -109,6 +109,7 @@ pub fn TextInput(
                     autofocus=autofocus
                     maxlength=(max_length > 0).then_some(max_length)
                     prop:required=required
+                    readonly=read_only
                     prop:disabled=move || disabled.get()
                     prop:value=move || value.get()
                     on:input=move |event| {
@@ -121,19 +122,14 @@ pub fn TextInput(
                     }
                 />
                 <span
-                    class="pointer-events-none absolute inset-0 border border-danger opacity-0 duration-150 motion-safe:transition-opacity motion-reduce:transition-none peer-focus-visible:ring-2 peer-focus-visible:ring-danger/25"
-                    class=("rounded-lg", inset)
-                    class=("rounded-xl", raised)
-                    class:opacity-100=move || has_error.get()
+                    class="ui-text-input-error-overlay"
+                    class:rounded-lg=inset
+                    class:rounded-xl=raised
                     aria-hidden="true"
                 ></span>
                 {leading
                     .map(|children| {
-                        view! {
-                            <span class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-faint">
-                                {children()}
-                            </span>
-                        }
+                        view! { <span class="ui-text-input-leading">{children()}</span> }
                     })}
             </div>
             {error.map(|message| view! { <FieldError id=error_id message /> })}

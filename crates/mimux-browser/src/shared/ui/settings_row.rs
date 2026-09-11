@@ -42,17 +42,11 @@ pub fn SettingsRow(
             aria_busy
             test_id
             {..}
-            class="flex min-h-touch-target w-full items-center gap-3 border-0 border-b border-line bg-transparent px-3 text-left text-text last:border-b-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
-            class=("py-2.5", standard)
-            class:py-2=compact_menu
-            class:cursor-pointer=interactive
-            class=("hover:bg-surface2", interactive)
-            class=("disabled:cursor-not-allowed", interactive)
-            class=("disabled:opacity-50", interactive)
-            class=("disabled:hover:bg-transparent", interactive)
-            class:ring-2=move || selected.get()
-            class:ring-inset=move || selected.get()
-            class:ring-accent=move || selected.get()
+            class="ui-settings-row"
+            class:ui-settings-row-standard=standard
+            class:ui-settings-row-compact=compact_menu
+            class:ui-settings-row-interactive=interactive
+            class:ui-settings-row-selected=move || selected.get()
         >
             {children()}
         </SettingsRowElement>

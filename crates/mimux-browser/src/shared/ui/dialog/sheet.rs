@@ -1,7 +1,7 @@
-use biji_ui::{cn, components::drawer};
+use biji_ui::components::drawer;
 use leptos::{portal::Portal, prelude::*};
 
-use super::root::{DIALOG_HIDE_CLASS, DIALOG_SCRIM_CLASS, DIALOG_SHOW_CLASS};
+use super::root::{DIALOG_HIDE_CLASS, DIALOG_SCRIM_CLASS, DIALOG_SHOW_CLASS, DialogCloseButton};
 
 /// Selects the viewport placement used by [`DialogSheet`].
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -12,26 +12,32 @@ pub enum DialogSheetPresentation {
     KeyboardDocked,
 }
 
+impl DialogSheetPresentation {
+    #[inline]
+    const fn surface_class(self) -> &'static str {
+        match self {
+            Self::Floating => "ui-dialog-sheet-surface ui-dialog-sheet-surface-floating",
+            Self::KeyboardDocked => {
+                "ui-dialog-sheet-surface ui-dialog-sheet-surface-keyboard-docked"
+            }
+        }
+    }
+}
+
 /// Renders a titled sheet with either floating or keyboard-docked placement.
 #[component]
 pub fn DialogSheet(
     #[prop(into)] title: String,
     #[prop(into)] description: String,
     presentation: DialogSheetPresentation,
+    #[prop(into)] close_label: String,
     children: ChildrenFn,
 ) -> impl IntoView {
+    let close_label = StoredValue::new(close_label);
     let title = StoredValue::new(title);
     let description = StoredValue::new(description);
     let floating = presentation == DialogSheetPresentation::Floating;
     let keyboard_docked = presentation == DialogSheetPresentation::KeyboardDocked;
-    let surface_class = match presentation {
-        DialogSheetPresentation::Floating => {
-            "relative mx-auto max-h-full max-w-md rounded-3xl border bg-bg"
-        }
-        DialogSheetPresentation::KeyboardDocked => {
-            "max-h-dialog-sheet-height-max rounded-t-2xl border-t bg-surface px-3 pb-visible-safe-area-bottom-gutter pt-3"
-        }
-    };
     view! {
         <Portal>
             {
@@ -39,29 +45,19 @@ pub fn DialogSheet(
                 view! {
                     <DialogSheetOverlay {..} class:bottom-software-keyboard-inset=keyboard_docked />
                     <div
-                        class="pointer-events-none fixed inset-x-0 z-(--z-dialog-surface) flex items-end"
-                        class:top-safe-area-top-gutter=floating
-                        class:bottom-safe-area-bottom-gutter=floating
-                        class:px-3=floating
-                        class:top-0=keyboard_docked
-                        class:bottom-software-keyboard-inset=keyboard_docked
+                        class="ui-dialog-sheet-viewport"
+                        class:ui-dialog-sheet-viewport-floating=floating
+                        class:ui-dialog-sheet-viewport-keyboard-docked=keyboard_docked
                     >
-                        <DialogSheetSurface class=surface_class>
+                        <DialogSheetSurface class=presentation.surface_class()>
                             <div
-                                class:border-b=floating
-                                class:border-line=floating
-                                class:px-4=floating
-                                class:pb-3=floating
-                                class:pt-4=floating
-                                class:pr-28=floating
+                                class:ui-dialog-sheet-header-floating=floating
                                 class:contents=keyboard_docked
                             >
                                 <drawer::Title
                                     class=""
                                     {..}
-                                    class:text-lg=floating
-                                    class:font-bold=floating
-                                    class:tracking-tight=floating
+                                    class:ui-dialog-sheet-title-floating=floating
                                     class:sr-only=keyboard_docked
                                 >
                                     {title.get_value()}
@@ -69,14 +65,14 @@ pub fn DialogSheet(
                                 <drawer::Description
                                     class=""
                                     {..}
-                                    class:mt-1=floating
-                                    class:text-xs=floating
-                                    class:leading-relaxed=floating
-                                    class:text-faint=floating
+                                    class:ui-dialog-sheet-description-floating=floating
                                     class:sr-only=keyboard_docked
                                 >
                                     {description.get_value()}
                                 </drawer::Description>
+                            </div>
+                            <div class="absolute right-4 top-3">
+                                <DialogCloseButton label=close_label.get_value() />
                             </div>
                             {children()}
                         </DialogSheetSurface>
@@ -103,14 +99,7 @@ fn DialogSheetSurface(#[prop(into)] class: String, children: ChildrenFn) -> impl
     let children = children.clone();
 
     view! {
-        <drawer::Content
-            class=cn!(
-                "flex w-full origin-bottom flex-col overflow-hidden border-line text-text shadow-dialog-sheet motion-safe:animate-entry-scale",
-                class
-            )
-            show_class=DIALOG_SHOW_CLASS
-            hide_class=DIALOG_HIDE_CLASS
-        >
+        <drawer::Content class=class show_class=DIALOG_SHOW_CLASS hide_class=DIALOG_HIDE_CLASS>
             {children()}
         </drawer::Content>
     }

@@ -11,6 +11,35 @@ use crate::support::{Spec, filter_has_text, get_button};
 
 const APPLICATION_THEME: &str = "[role=\"radiogroup\"][aria-label=\"Application theme\"]";
 
+#[tokio::test]
+async fn layout_report_is_available_for_sharing() -> Result<()> {
+    let Some(spec) = Spec::start("system_settings_layout_report").await? else {
+        return Ok(());
+    };
+    let outcome = async {
+        let server = app::start(ServerOptions::default()).await?;
+        let page = &spec.session.page;
+        server.authorize(page).await?;
+        page.goto(&server.url("/settings/system"), None).await?;
+        get_button(page, "Copy layout report").click(None).await?;
+        let report = page.get_by_label("Layout report", true);
+        expect(report.clone()).to_be_visible().await?;
+        for field in [
+            "Mimux layout report v1",
+            "fixedInsetHeight:",
+            "100dvh:",
+            "100lvh:",
+            "safeArea:",
+            "#app: top=",
+        ] {
+            expect(report.clone()).to_contain_text(field).await?;
+        }
+        Ok(())
+    }
+    .await;
+    spec.finish(outcome).await
+}
+
 /// Language follows the browser until the user persists an explicit device-local choice.
 #[tokio::test]
 async fn application_language_switches_immediately_and_persists_explicit_choice() -> Result<()> {
@@ -26,6 +55,8 @@ async fn application_language_switches_immediately_and_persists_explicit_choice(
         let server = app::start(ServerOptions::default()).await?;
         let page = &spec.session.page;
         let errors = console::capture_errors(page).await?;
+
+        server.authorize(page).await?;
 
         page.goto(&server.url("/"), None).await?;
         expect(page.locator("html"))
@@ -72,6 +103,8 @@ async fn application_language_switches_immediately_and_persists_explicit_choice(
         .to_have_text("Disabled")
             .await?;
 
+        server.authorize(page).await?;
+
         page.goto(&server.url("/"), None).await?;
         expect(page.locator("html"))
             .to_have_attribute("lang", "en")
@@ -100,6 +133,8 @@ async fn application_language_switches_immediately_and_persists_explicit_choice(
         expect(page.get_by_text("Atual: Português (Brasil)", true))
             .to_be_visible()
             .await?;
+
+        server.authorize(page).await?;
 
         page.goto(&server.url("/"), None).await?;
         expect(page.locator("html"))
@@ -131,6 +166,8 @@ async fn application_theme_is_configured_in_system_settings() -> Result<()> {
         let page = &spec.session.page;
         let errors = console::capture_errors(page).await?;
 
+        server.authorize(page).await?;
+
         page.goto(&server.url("/"), None).await?;
         get_button(page, "Settings").click(None).await?;
         let application_theme = page.locator(APPLICATION_THEME);
@@ -148,6 +185,8 @@ async fn application_theme_is_configured_in_system_settings() -> Result<()> {
         expect(page.locator("html"))
             .to_have_attribute("data-theme", "paper")
             .await?;
+
+        server.authorize(page).await?;
 
         page.goto(&server.url("/"), None).await?;
         expect(page.locator("html"))
@@ -183,6 +222,8 @@ async fn system_settings_persist_and_explain_runtime_semantics() -> Result<()> {
         let server = app::start(ServerOptions::default()).await?;
         let page = &spec.session.page;
         let errors = console::capture_errors(page).await?;
+
+        server.authorize(page).await?;
 
         page.goto(&server.url("/"), None).await?;
         get_button(page, "Settings").click(None).await?;

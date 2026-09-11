@@ -8,7 +8,6 @@ use mimux_i18n::{Locale, read_file_error_message, use_i18n};
 use mimux_ui_contracts::test_ids;
 
 use crate::{
-    entities::files::read_file::{self, FileContent, ReadFileResource},
     shared::{
         error::log_error,
         file::ObjectUrl,
@@ -18,6 +17,10 @@ use crate::{
             select::SelectOption,
             status_state::{StatusState, StatusStateVariant},
         },
+    },
+    views::files::{
+        read_file,
+        read_file::{FileContent, ReadFileResource},
     },
 };
 
@@ -29,7 +32,8 @@ enum PreviewMode {
 }
 
 impl PreviewMode {
-    const fn value(self) -> &'static str {
+    #[inline]
+    const fn as_str(self) -> &'static str {
         match self {
             Self::Rendered => "rendered",
             Self::Source => "source",
@@ -61,7 +65,7 @@ fn FileViewer(path: String, mode: RwSignal<PreviewMode>) -> impl IntoView {
     };
     view! {
         <div
-            class="flex h-full min-h-0 flex-col"
+            class="files-viewer"
             class:pb-safe-area-bottom=move || !html || mode.get() == PreviewMode::Source
         >
             {body}
@@ -112,18 +116,18 @@ fn PreviewModeSelect(mode: RwSignal<PreviewMode>) -> impl IntoView {
     let options = Signal::derive(move || {
         vec![
             SelectOption::new(
-                PreviewMode::Rendered.value(),
+                PreviewMode::Rendered.as_str(),
                 t_string!(i18n, files.rendered),
                 false,
             ),
             SelectOption::new(
-                PreviewMode::Source.value(),
+                PreviewMode::Source.as_str(),
                 t_string!(i18n, files.source),
                 false,
             ),
         ]
     });
-    let selected_value = Signal::derive(move || mode.get().value().to_owned());
+    let selected_value = Signal::derive(move || mode.get().as_str().to_owned());
     let selected_label = Signal::derive(move || match mode.get() {
         PreviewMode::Rendered => t_string!(i18n, files.rendered).to_owned(),
         PreviewMode::Source => t_string!(i18n, files.source).to_owned(),
@@ -165,7 +169,7 @@ fn ImageBlob(content: Rc<FileContent>, name: String) -> impl IntoView {
             let src = object_url.as_str().to_owned();
             on_cleanup(move || drop(object_url));
             view! {
-                <div class="min-h-0 flex-1 overflow-auto px-3 py-2.5">
+                <div class="files-image-preview">
                     <img class="mx-auto h-auto max-w-full" src=src alt=name />
                 </div>
             }
@@ -216,7 +220,7 @@ fn HtmlBlob(content: Rc<FileContent>, title: String) -> impl IntoView {
             view! {
                 <iframe
                     data-testid=test_ids::FILES_HTML_FRAME.value()
-                    class="block min-h-0 w-full flex-1 border-0 bg-document"
+                    class="files-html-preview"
                     src=src
                     referrerpolicy="no-referrer"
                     title=td_string!(
@@ -248,7 +252,7 @@ fn TextPreview(content: ReadFileResource) -> impl IntoView {
                         view! {
                             <pre
                                 data-testid=test_ids::FILES_SOURCE_PREVIEW.value()
-                                class="min-h-0 flex-1 overflow-auto whitespace-pre px-4 pt-2 pb-3.5 font-mono text-xs leading-normal"
+                                class="files-source-preview"
                             >
                                 {text}
                             </pre>

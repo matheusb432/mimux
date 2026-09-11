@@ -44,6 +44,8 @@ async fn detected_file_opens_in_the_shared_file_viewer_shelf() -> Result<()> {
         let page = &spec.session.page;
         let errors = console::capture_errors(page).await?;
 
+        server.authorize(page).await?;
+
         page.goto(&server.url("/?term=quick_read"), None).await?;
         expect_page(page)
             .to_have_url(&server.url("/terminal?term=quick_read"))

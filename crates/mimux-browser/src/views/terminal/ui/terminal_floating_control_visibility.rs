@@ -134,7 +134,7 @@ pub(in crate::views::terminal) fn TerminalFloatingControlSurface(
 ) -> impl IntoView {
     view! {
         <div
-            class="w-fit motion-safe:transition-opacity motion-safe:duration-300 motion-safe:ease-floating-control-exit motion-safe:data-[revealed=true]:ease-floating-control-enter motion-safe:hover:ease-floating-control-enter motion-safe:has-[:focus-visible]:ease-floating-control-enter motion-reduce:transition-none"
+            class="terminal-floating-control-surface"
             data-revealed=move || { (!disabled.get() && interaction.is_revealed()).to_string() }
             class:opacity-40=move || disabled.get()
             class:opacity-45=move || !disabled.get() && !interaction.is_revealed()

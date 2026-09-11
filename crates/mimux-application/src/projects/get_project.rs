@@ -1,7 +1,8 @@
 use anyhow::Context as _;
 use mimux_models::{
     Project, ProjectAppearance, ProjectColor, ProjectIcon, ProjectId, ProjectMuxSessionName,
-    ProjectName, ProjectPath, ProjectStatus,
+    ProjectName, ProjectPath, ProjectPushNotifications, ProjectStatus,
+    project::upload_directory::{ProjectUploadDirectory, ProjectUploadDirectoryKind},
 };
 use thiserror::Error;
 
@@ -38,6 +39,9 @@ pub async fn execute(
             appearance_color_override,
             viewable_extensions AS "viewable_extensions!",
             file_ignore_mode AS "file_ignore_mode!",
+            upload_directory_kind AS "upload_directory_kind!",
+            upload_directory AS "upload_directory!",
+            push_notifications_enabled AS "push_notifications_enabled: bool",
             disabled_at IS NOT NULL AS "disabled!: bool"
         FROM project
         WHERE project_id = ?1
@@ -87,5 +91,16 @@ pub async fn execute(
         },
     )
     .with_viewable_extensions(viewable_extensions)
-    .with_file_ignore_mode(file_ignore_mode))
+    .with_file_ignore_mode(file_ignore_mode)
+    .with_upload_directory(
+        ProjectUploadDirectory::try_new(
+            ProjectUploadDirectoryKind::try_from(row.upload_directory_kind.as_str())
+                .context("validating stored upload directory kind")?,
+            row.upload_directory,
+        )
+        .context("validating stored project upload directory")?,
+    )
+    .with_push_notifications(ProjectPushNotifications::from(
+        row.push_notifications_enabled,
+    )))
 }

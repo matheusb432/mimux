@@ -55,6 +55,7 @@ pub mod test_ids {
     define_test_id!(SETTINGS_CARD, "settings-card");
     define_test_id!(SETTINGS_ROW, "settings-row");
     define_test_id!(SYSTEM_SETTINGS_ROW, "system-settings-row");
+    define_test_id!(PUSH_DEVICE_TOGGLE, "push-device-toggle");
     define_test_id!(TERMINAL_SETTINGS_ROW, "terminal-settings-row");
     define_test_id!(TERMINAL_SHARED_ACTIONS_ROW, "terminal-shared-actions-row");
     define_test_id!(PROFILES_SETTINGS_ROW, "profiles-settings-row");
@@ -104,10 +105,11 @@ pub mod test_ids {
     define_test_id!(TERMINAL_CANCEL_SELECTION, "terminal-cancel-selection");
     define_test_id!(DIALOG_TRIGGER, "dialog-trigger");
     define_test_id!(DIALOG_CONFIRMATION_TRIGGER, "dialog-confirmation-trigger");
-    define_test_id!(DIALOG_CONFIRMATION_CANCEL, "dialog-confirmation-cancel");
     define_test_id!(TERMINAL_TABS, "terminal-tabs");
     define_test_id!(TERMINAL_TAB_ITEM, "terminal-tab-item");
-    define_test_id!(PROJECT_SESSION_SELECTOR, "project-session-selector");
+    define_test_id!(TERMINAL_SESSION_SEGMENT, "terminal-session-segment");
+    define_test_id!(TERMINAL_NOTICE_BADGE, "terminal-notice-badge");
+    define_test_id!(MISSING_SESSION_CLOSE_TAB, "missing-session-close-tab");
     define_test_id!(PROJECT_SESSION_CREATOR, "project-session-creator");
     define_test_id!(TERMINAL_PICKER_NAVIGATION, "terminal-picker-navigation");
     define_test_id!(TERMINAL_PROFILE_SWITCHER, "terminal-profile-switcher");

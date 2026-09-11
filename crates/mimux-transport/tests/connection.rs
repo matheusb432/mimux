@@ -273,6 +273,25 @@ fn visibility_resume_reconciles_renderer_and_reopens_a_connected_connection() {
 }
 
 #[test]
+fn visibility_resume_replaces_a_stalled_connecting_socket() {
+    let mut client = ConnCore::new(0, 0);
+    client.handle_input(ConnInput::Connect(0));
+    let _ = drain_client(&mut client);
+    client.handle_input(ConnInput::SocketOpen(1));
+    client.handle_input(ConnInput::HandshakeAccepted(1));
+    let _ = drain_client(&mut client);
+    client.handle_input(ConnInput::VisibilityResumed(2));
+    let _ = drain_client(&mut client);
+
+    client.handle_input(ConnInput::VisibilityResumed(3));
+    let effects = drain_client(&mut client);
+
+    assert_eq!(client.state(), ConnState::Connecting);
+    assert!(effects.contains(&ConnEffect::ReconcileRendererAfterResume));
+    assert!(effects.contains(&ConnEffect::OpenSocket));
+}
+
+#[test]
 fn visibility_resume_does_not_restart_a_failed_connection() {
     let mut client = ConnCore::new(0, 0);
     client.handle_input(ConnInput::Rejected);

@@ -1,0 +1,17 @@
+@layer components {
+  .connection-notice { @apply mx-auto flex w-full max-w-5xl shrink-0 flex-wrap items-center justify-center gap-3 border-b border-line bg-surface px-4 py-3 text-sm text-text; }
+  .connection-section { @apply flex flex-col gap-3 p-4; }
+  .connection-heading { @apply text-base font-semibold text-text; }
+  .connection-description { @apply text-sm leading-relaxed text-dim; }
+  .connection-address { @apply break-all rounded-lg bg-bg2 p-3 font-mono text-xs text-text select-text; }
+  .connection-pairing-digits { @apply text-center font-mono text-3xl tracking-widest text-text select-text; }
+  .connection-actions { @apply flex flex-wrap items-center gap-2; }
+  .connection-error { @apply text-sm text-danger; }
+  .connection-qr { @apply mx-auto w-full max-w-72 rounded-xl bg-white p-3; }
+  .connection-qr svg { @apply h-auto w-full; }
+  .connection-device { @apply flex flex-wrap items-center justify-between gap-3 border-t border-line py-3; }
+  .connection-pair-header { @apply flex flex-wrap items-center justify-between gap-4; }
+  .connection-setting-row { @apply flex items-center justify-between gap-4 border-b border-line p-4; }
+  .connection-setting-row > div { @apply min-w-0 flex-1; }
+  .connection-install-steps { @apply list-decimal space-y-3 pl-5 text-sm leading-relaxed text-dim; }
+}

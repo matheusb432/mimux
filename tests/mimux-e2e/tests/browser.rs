@@ -36,3 +36,11 @@ mod terminal_journey;
 mod terminal_quick_read_journey;
 #[path = "browser/terminal_to_files_journey.rs"]
 mod terminal_to_files_journey;
+#[path = "browser/viewport_layout.rs"]
+mod viewport_layout;
+
+#[path = "browser/quick_upload_journey.rs"]
+mod quick_upload_journey;
+
+#[path = "browser/connections_journey.rs"]
+mod connections_journey;

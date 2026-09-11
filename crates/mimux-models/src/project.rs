@@ -1,3 +1,7 @@
+pub mod changes;
+pub mod update_warnings;
+pub mod upload_directory;
+
 use std::{
     collections::HashSet,
     fmt::{self, Display, Formatter},
@@ -6,6 +10,7 @@ use std::{
 
 use nutype::nutype;
 use thiserror::Error;
+use upload_directory::ProjectUploadDirectory;
 
 use crate::rgb_color::{RgbColor, RgbColorError};
 
@@ -308,6 +313,55 @@ pub struct ProjectFileIgnoreModeError {
     value: String,
 }
 
+/// Selects whether a project's sessions may push attention notifications to subscribed devices.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum ProjectPushNotifications {
+    /// Pushes whenever a device has enabled push notifications.
+    #[default]
+    FollowsDevice,
+    Enabled,
+    Disabled,
+}
+
+impl ProjectPushNotifications {
+    #[must_use]
+    pub const fn is_enabled(self) -> bool {
+        !matches!(self, Self::Disabled)
+    }
+
+    /// Returns the setting after an enabled or disabled choice, keeping this value when it already
+    /// agrees.
+    #[must_use]
+    pub const fn with_enabled(self, enabled: bool) -> Self {
+        match (self, enabled) {
+            (Self::FollowsDevice | Self::Enabled, true) | (Self::Disabled, false) => self,
+            (_, true) => Self::Enabled,
+            (_, false) => Self::Disabled,
+        }
+    }
+}
+
+/// Decodes the stored flag: `NULL` follows the device, `1` enables, and `0` disables.
+impl From<Option<bool>> for ProjectPushNotifications {
+    fn from(stored: Option<bool>) -> Self {
+        match stored {
+            None => Self::FollowsDevice,
+            Some(true) => Self::Enabled,
+            Some(false) => Self::Disabled,
+        }
+    }
+}
+
+impl From<ProjectPushNotifications> for Option<bool> {
+    fn from(setting: ProjectPushNotifications) -> Self {
+        match setting {
+            ProjectPushNotifications::FollowsDevice => None,
+            ProjectPushNotifications::Enabled => Some(true),
+            ProjectPushNotifications::Disabled => Some(false),
+        }
+    }
+}
+
 impl ProjectStatus {
     #[must_use]
     pub const fn is_enabled(self) -> bool {
@@ -450,6 +504,8 @@ pub struct Project {
     appearance: ProjectAppearance,
     viewable_extensions: ViewableFileExtensions,
     file_ignore_mode: ProjectFileIgnoreMode,
+    upload_directory: ProjectUploadDirectory,
+    push_notifications: ProjectPushNotifications,
     status: ProjectStatus,
 }
 
@@ -502,6 +558,8 @@ impl Project {
             appearance,
             viewable_extensions: ViewableFileExtensions::default(),
             file_ignore_mode: ProjectFileIgnoreMode::default(),
+            upload_directory: ProjectUploadDirectory::default(),
+            push_notifications: ProjectPushNotifications::default(),
             status,
         }
     }
@@ -516,6 +574,31 @@ impl Project {
     pub const fn with_file_ignore_mode(mut self, file_ignore_mode: ProjectFileIgnoreMode) -> Self {
         self.file_ignore_mode = file_ignore_mode;
         self
+    }
+
+    #[must_use]
+    pub fn with_upload_directory(mut self, upload_directory: ProjectUploadDirectory) -> Self {
+        self.upload_directory = upload_directory;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_push_notifications(
+        mut self,
+        push_notifications: ProjectPushNotifications,
+    ) -> Self {
+        self.push_notifications = push_notifications;
+        self
+    }
+
+    #[must_use]
+    pub const fn upload_directory(&self) -> &ProjectUploadDirectory {
+        &self.upload_directory
+    }
+
+    #[must_use]
+    pub const fn push_notifications(&self) -> ProjectPushNotifications {
+        self.push_notifications
     }
 
     #[must_use]
@@ -613,8 +696,8 @@ mod tests {
     use super::{
         Project, ProjectAppearance, ProjectColor, ProjectFileIgnoreMode, ProjectIcon,
         ProjectIconError, ProjectId, ProjectMuxSessionName, ProjectName, ProjectPath,
-        ProjectStatus, VIEWABLE_FILE_EXTENSIONS_MAX, ViewableFileExtension, ViewableFileExtensions,
-        ViewableFileExtensionsError,
+        ProjectPushNotifications, ProjectStatus, VIEWABLE_FILE_EXTENSIONS_MAX,
+        ViewableFileExtension, ViewableFileExtensions, ViewableFileExtensionsError,
     };
 
     fn session_name(value: &str) -> crate::SessionName {
@@ -650,6 +733,37 @@ mod tests {
         assert_eq!(project.viewable_extensions().as_slice()[0].as_str(), "md");
         assert_eq!(project.file_ignore_mode(), ProjectFileIgnoreMode::GitIgnore);
         assert_eq!(project.status(), ProjectStatus::Enabled);
+    }
+
+    #[test]
+    fn push_notifications_follow_the_device_unless_disabled() {
+        assert!(ProjectPushNotifications::FollowsDevice.is_enabled());
+        assert!(ProjectPushNotifications::Enabled.is_enabled());
+        assert!(!ProjectPushNotifications::Disabled.is_enabled());
+        assert_eq!(
+            ProjectPushNotifications::from(None),
+            ProjectPushNotifications::FollowsDevice
+        );
+        assert_eq!(
+            Option::<bool>::from(ProjectPushNotifications::Disabled),
+            Some(false)
+        );
+        assert_eq!(
+            ProjectPushNotifications::FollowsDevice.with_enabled(true),
+            ProjectPushNotifications::FollowsDevice
+        );
+        assert_eq!(
+            ProjectPushNotifications::FollowsDevice.with_enabled(false),
+            ProjectPushNotifications::Disabled
+        );
+        assert_eq!(
+            ProjectPushNotifications::Disabled.with_enabled(true),
+            ProjectPushNotifications::Enabled
+        );
+        assert_eq!(
+            ProjectPushNotifications::Enabled.with_enabled(false),
+            ProjectPushNotifications::Disabled
+        );
     }
 
     #[test]

@@ -28,7 +28,7 @@ pub fn TabRailMultiOption(
     let disabled = Signal::derive(move || options.with(|options| options.len() < 2));
 
     view! {
-        <div class="relative flex min-w-0 flex-1 items-center pl-0.5 text-caption font-semibold text-accent focus-within:ring-2 focus-within:ring-inset focus-within:ring-accent">
+        <div class="ui-tab-rail-multi-option">
             <span class="flex min-w-0 flex-1 items-center gap-0.5" aria-hidden="true">
                 {children()}
                 <span class="min-w-0 flex-1 truncate text-left">

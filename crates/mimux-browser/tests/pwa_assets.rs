@@ -81,7 +81,7 @@ fn index_html_declares_the_installable_pwa_contract() {
 #[test]
 fn xterm_dom_bundle_is_source_owned_and_available_offline() {
     let index = read("index.html");
-    for script in ["xterm/xterm.js", "xterm/addon-fit.js"] {
+    for script in ["/xterm/xterm.js", "/xterm/addon-fit.js"] {
         assert!(
             index.contains(&format!("<script src=\"{script}\"></script>")),
             "index.html must load {script}"
@@ -285,6 +285,31 @@ fn a_replacement_service_worker_reloads_running_clients() {
     assert!(
         worker.contains("client.navigate(client.url)"),
         "the worker must navigate stale clients onto the new application shell"
+    );
+}
+
+#[test]
+fn the_service_worker_shows_declarative_push_payloads_and_opens_their_target() {
+    let worker = read("pwa/sw.js");
+    assert!(
+        worker.contains("addEventListener('push'"),
+        "the worker must show pushes on browsers without declarative support"
+    );
+    assert!(
+        worker.contains("payload.notification"),
+        "the worker must read the same declarative JSON the server sends"
+    );
+    assert!(
+        worker.contains("showNotification(notification.title"),
+        "the worker must show the notification title from the payload"
+    );
+    assert!(
+        worker.contains("addEventListener('notificationclick'"),
+        "the worker must open the notification target on click"
+    );
+    assert!(
+        worker.contains("self.clients.openWindow(target.href)"),
+        "the worker must open a window when no client is running"
     );
 }
 

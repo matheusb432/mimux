@@ -1,6 +1,6 @@
 # Private Mimux access with Tailscale
 
-Mimux listens only on the host loopback interface. Tailscale Serve can publish that local listener as a private HTTPS address for phones and other devices in the same tailnet.
+Mimux keeps its primary listener on loopback. Tailscale Serve can publish that listener as a private HTTPS address for devices in the same tailnet. Optional [LAN access](connections.md) uses a separate listener. Both routes require browser pairing.
 
 Mimux does not install, authenticate, or administer Tailscale. It never enables Tailscale Funnel. The `mimux` CLI manages only the node-level HTTPS root handler that targets the configured Mimux port.
 
@@ -15,7 +15,7 @@ Mimux does not install, authenticate, or administer Tailscale. It never enables 
 
 3. Enable [MagicDNS](https://tailscale.com/docs/features/magicdns) and [HTTPS certificates](https://tailscale.com/docs/how-to/set-up-https-certificates) for the tailnet.
 4. Ensure the host user can change Tailscale Serve configuration. Tailscale operator access and tailnet policy remain the user's responsibility.
-5. Install Mimux, run `mimux setup`, and start the user service with `mimux up`.
+5. Install Mimux and run `mimux connect` to prepare the local service and open Connections.
 
 The viewing device does not need the Mimux CLI. It needs only Tailscale and a browser.
 
@@ -36,7 +36,7 @@ mimux tailscale status
 mimux status
 ```
 
-The root Serve mapping carries the embedded HTTP client, file APIs, and terminal WebSocket. A browser opened at the HTTPS URL automatically uses secure WebSocket transport for `/ws`.
+The root Serve mapping carries the embedded browser client, RPCs, and terminal WebSocket. Run `mimux pair --via tailscale` or choose Pair through Tailscale in Connections, scan the five-minute QR code, and confirm on the phone. Paired browsers use secure WebSocket transport for `/ws`. LAN and HTTPS origins pair separately.
 
 Disable only the Mimux mapping explicitly:
 
@@ -97,4 +97,4 @@ tailscale status
 tailscale serve status
 ```
 
-Mimux does not change Tailscale installation, login, auth keys, tailnet ACLs, grants, DNS settings, certificates, or operator permissions. It also does not expose Mimux through a LAN bind, an IP-based URL, mDNS, or a public endpoint.
+Mimux does not change Tailscale installation, login, auth keys, tailnet ACLs, grants, DNS settings, certificates, or operator permissions. LAN access is separately opt-in through Connections or `mimux lan enable`. Tailscale management never enables LAN or a public endpoint.

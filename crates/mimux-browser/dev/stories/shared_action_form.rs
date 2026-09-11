@@ -85,7 +85,7 @@ pub(super) fn PreviewSharedActionForm(
                             modifiers: "Modifier".to_owned(),
                             control: "Ctrl".to_owned(),
                             alt: "Alt".to_owned(),
-                            cancel: "Cancel".to_owned(),
+                            close: "Close".to_owned(),
                             apply: "Apply".to_owned(),
                         }
                         test_id=key_combination_id.get_value()

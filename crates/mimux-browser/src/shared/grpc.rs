@@ -1,7 +1,7 @@
 use leptos_i18n::td_string;
 use mimux_client::RpcError;
 use mimux_i18n::Locale;
-use mimux_wire::v1::{ErrorDetail, ErrorReason};
+use mimux_wire::pb::{ErrorDetail, ErrorReason};
 use thiserror::Error;
 use tonic::{Code, Status};
 
@@ -30,6 +30,13 @@ impl RequestError {
 
     pub(crate) fn has_api_reason(&self, reason: ErrorReason) -> bool {
         matches!(self, Self::Api { detail } if detail.reason == i32::from(reason))
+    }
+
+    pub(crate) fn api_detail(&self) -> Option<&ErrorDetail> {
+        match self {
+            Self::Api { detail } => Some(detail),
+            _ => None,
+        }
     }
 }
 
@@ -74,7 +81,7 @@ pub(crate) fn report_request_error(
 #[cfg(test)]
 mod tests {
     use mimux_i18n::{Locale, list_projects_error_message, update_project_error_message};
-    use mimux_wire::v1::ErrorReason;
+    use mimux_wire::pb::ErrorReason;
 
     use super::*;
 

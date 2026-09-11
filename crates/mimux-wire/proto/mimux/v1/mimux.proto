@@ -4,6 +4,44 @@ package mimux.v1;
 
 import "google/protobuf/field_mask.proto";
 
+message TerminalActivityServerFrame {
+  oneof payload {
+    TerminalSessionActivities sessions = 1;
+    bool unavailable = 2;
+    bool unsupported = 3;
+    bool heartbeat = 4;
+  }
+}
+
+message TerminalActivityClientFrame {
+  oneof payload {
+    bool heartbeat_ack = 1;
+    bool refresh = 2;
+    TerminalActivitySubscriptions subscriptions = 3;
+  }
+}
+
+message TerminalActivitySubscriptions {
+  repeated string session_names = 1;
+  optional string viewed_session_name = 2;
+}
+
+message TerminalSessionActivities {
+  repeated TerminalSessionActivity sessions = 1;
+}
+
+message TerminalSessionActivity {
+  reserved 2;
+  reserved "activity";
+  string session_name = 1;
+  TerminalAttentionVersion attention = 3;
+}
+
+message TerminalAttentionVersion {
+  uint64 generation = 1;
+  uint64 revision = 2;
+}
+
 service FileService {
   rpc GetProfileFileScope(GetProfileFileScopeRequest) returns (GetProfileFileScopeResponse);
   rpc ListDirectory(ListDirectoryRequest) returns (ListDirectoryResponse);
@@ -11,6 +49,7 @@ service FileService {
   rpc ReadFile(ReadFileRequest) returns (ReadFileResponse);
   rpc GetUploadFileConstraints(GetUploadFileConstraintsRequest) returns (GetUploadFileConstraintsResponse);
   rpc UploadFile(UploadFileRequest) returns (UploadFileResponse);
+  rpc UploadProjectFile(UploadProjectFileRequest) returns (UploadProjectFileResponse);
 }
 
 service CommandPaletteService {
@@ -63,6 +102,12 @@ service TerminalSessionService {
   rpc ListTerminalSessions(ListTerminalSessionsRequest) returns (ListTerminalSessionsResponse);
 }
 
+service PushNotificationService {
+  rpc GetPushNotificationServerKey(GetPushNotificationServerKeyRequest) returns (GetPushNotificationServerKeyResponse);
+  rpc RegisterPushSubscription(RegisterPushSubscriptionRequest) returns (RegisterPushSubscriptionResponse);
+  rpc UnregisterPushSubscription(UnregisterPushSubscriptionRequest) returns (UnregisterPushSubscriptionResponse);
+}
+
 service SystemSettingsService {
   rpc GetSystemSettings(GetSystemSettingsRequest) returns (GetSystemSettingsResponse);
   rpc SetTerminalShellLifecycle(SetTerminalShellLifecycleRequest) returns (SetTerminalShellLifecycleResponse);
@@ -102,7 +147,12 @@ message ListDirectoryRequest {
     HomeDirectory home = 1;
     string absolute_path = 2;
     ProjectDirectory project = 3;
+    ProjectDirectory project_uploads = 6;
   }
+  // Zero selects 200 entries; the maximum is 500.
+  uint32 page_size = 4;
+  // Opaque continuation for the same directory and project visibility settings.
+  optional string page_token = 5;
 }
 
 message HomeDirectory {}
@@ -122,6 +172,8 @@ message DirectoryListing {
   reserved 3;
   reserved "filter_root";
   repeated FileEntry entries = 4;
+  // Absent when the listing is complete. Pages read the current filesystem.
+  optional string next_page_token = 5;
 }
 
 message FileEntry {
@@ -148,6 +200,8 @@ message SearchFilesRequest {
     ProjectDirectory project = 4;
     int64 profile_id = 5;
   }
+  // Match immediate children only, retaining traversal and result limits.
+  bool folder_only = 6;
 }
 
 message SearchFilesResponse {
@@ -193,6 +247,17 @@ message UploadFileRequest {
   string directory_path = 1;
   string file_name = 2;
   bytes data = 3;
+}
+
+message UploadProjectFileRequest {
+  string project_id = 1;
+  string directory_path = 2;
+  string file_name = 3;
+  bytes data = 4;
+}
+
+message UploadProjectFileResponse {
+  string path = 1;
 }
 
 message UploadFileResponse {
@@ -382,6 +447,7 @@ enum TerminalBuiltInAction {
   TERMINAL_BUILT_IN_ACTION_RIGHT = 17;
   TERMINAL_BUILT_IN_ACTION_HOME = 18;
   TERMINAL_BUILT_IN_ACTION_END = 19;
+  TERMINAL_BUILT_IN_ACTION_QUICK_UPLOAD = 20;
 }
 
 message CommandPaletteMenuGraph {
@@ -584,23 +650,53 @@ message CreateProjectRequest {
   optional string color = 5;
   repeated string viewable_extensions = 6;
   ProjectFileIgnoreMode file_ignore_mode = 7;
+  ProjectUploadDirectory upload_directory = 8;
+  // Omitted follows the device push setting.
+  optional ProjectPushNotifications push_notifications = 9;
 }
 
 message CreateProjectResponse {}
 
 message UpdateProjectRequest {
+  reserved 3;
+  reserved "update_mask";
   string project_id = 1;
   ProjectChanges changes = 2;
-  google.protobuf.FieldMask update_mask = 3;
+  repeated ProjectUpdateWarning acknowledged_warnings = 4;
 }
 
+enum ProjectUpdateWarning {
+  PROJECT_UPDATE_WARNING_UNSPECIFIED = 0;
+  PROJECT_UPDATE_WARNING_MUX_SESSION_RENAMED = 1;
+  PROJECT_UPDATE_WARNING_DIRECTORY_RENAMED = 2;
+}
+
+message ClearField {}
+
+// Omitted leaves the field unchanged; set replaces it; clear removes it.
+message StringPatchField {
+  oneof operation {
+    string set = 1;
+    ClearField clear = 2;
+  }
+}
+
+message ProjectViewableExtensions {
+  repeated string extensions = 1;
+}
+
+// Every omitted field keeps its stored value; a present field replaces it.
 message ProjectChanges {
-  string display_name = 1;
-  string directory = 2;
-  string mux_session_name = 3;
-  optional string color = 4;
-  repeated string viewable_extensions = 5;
-  ProjectFileIgnoreMode file_ignore_mode = 6;
+  reserved 4, 5, 8;
+  reserved "push_notifications_enabled";
+  optional string display_name = 1;
+  optional string directory = 2;
+  optional string mux_session_name = 3;
+  optional ProjectFileIgnoreMode file_ignore_mode = 6;
+  ProjectUploadDirectory upload_directory = 7;
+  StringPatchField color = 9;
+  ProjectViewableExtensions viewable_extensions = 10;
+  optional ProjectPushNotifications push_notifications = 11;
 }
 
 message UpdateProjectResponse {}
@@ -641,7 +737,39 @@ message Project {
   ProjectAppearance appearance = 7;
   repeated string viewable_extensions = 8;
   ProjectFileIgnoreMode file_ignore_mode = 9;
+  ProjectUploadDirectory upload_directory = 10;
+  reserved 11;
+  reserved "push_notifications_enabled";
+  ProjectPushNotifications push_notifications = 12;
 }
+
+message ProjectUploadDirectory {
+  oneof source {
+    string relative_path = 1;
+    string absolute_path = 2;
+  }
+}
+
+message GetPushNotificationServerKeyRequest {}
+
+message GetPushNotificationServerKeyResponse {
+  bytes vapid_public_key = 1;
+}
+
+message RegisterPushSubscriptionRequest {
+  string endpoint = 1;
+  string app_origin = 2;
+  bytes p256dh = 3;
+  bytes auth = 4;
+}
+
+message RegisterPushSubscriptionResponse {}
+
+message UnregisterPushSubscriptionRequest {
+  string endpoint = 1;
+}
+
+message UnregisterPushSubscriptionResponse {}
 
 enum ProjectStatus {
   PROJECT_STATUS_UNSPECIFIED = 0;
@@ -653,6 +781,14 @@ enum ProjectFileIgnoreMode {
   PROJECT_FILE_IGNORE_MODE_UNSPECIFIED = 0;
   PROJECT_FILE_IGNORE_MODE_SHOW_ALL = 1;
   PROJECT_FILE_IGNORE_MODE_GIT_IGNORE = 2;
+}
+
+enum ProjectPushNotifications {
+  PROJECT_PUSH_NOTIFICATIONS_UNSPECIFIED = 0;
+  // Pushes whenever a device has enabled push notifications.
+  PROJECT_PUSH_NOTIFICATIONS_FOLLOWS_DEVICE = 1;
+  PROJECT_PUSH_NOTIFICATIONS_ENABLED = 2;
+  PROJECT_PUSH_NOTIFICATIONS_DISABLED = 3;
 }
 
 message CreateProjectTerminalSessionsRequest {
@@ -740,6 +876,7 @@ message ErrorDetail {
   optional int64 profile_id = 11;
   repeated string created_session_names = 12;
   optional string session_name = 13;
+  repeated ProjectUpdateWarning project_update_warnings = 14;
 }
 
 enum ErrorReason {
@@ -779,6 +916,10 @@ enum ErrorReason {
   reserved "ERROR_REASON_PROFILE_TERMINAL_SESSION_NOT_OPEN";
   ERROR_REASON_PROFILE_TERMINAL_CAPACITY_REACHED = 33;
   ERROR_REASON_AUTOSTART_UNAVAILABLE = 34;
+  ERROR_REASON_DIRECTORY_ENTRY_LIMIT = 35;
+  ERROR_REASON_UPLOAD_DESTINATION_CHANGED = 36;
+  ERROR_REASON_PROJECT_UPDATE_WARNINGS_UNACKNOWLEDGED = 37;
+  ERROR_REASON_PUSH_SUBSCRIPTIONS_EXHAUSTED = 38;
 }
 
 message TerminalClientFrame {
@@ -824,6 +965,7 @@ message TerminalServerFrame {
 
 message TerminalServerHello {
   TerminalReconnectPolicy reconnect_policy = 1;
+  bool fresh_screen = 2;
 }
 
 enum TerminalReconnectPolicy {
@@ -864,3 +1006,102 @@ message TerminalDimensions {
   uint32 columns = 1;
   uint32 rows = 2;
 }
+
+service ConnectionService {
+  rpc GetTailscaleAccess(GetTailscaleAccessRequest) returns (GetTailscaleAccessResponse);
+  rpc EnableTailscaleAccess(EnableTailscaleAccessRequest) returns (EnableTailscaleAccessResponse);
+  rpc DisableTailscaleAccess(DisableTailscaleAccessRequest) returns (DisableTailscaleAccessResponse);
+  rpc GetConnectionStatus(GetConnectionStatusRequest) returns (GetConnectionStatusResponse);
+  rpc EnableLanAccess(EnableLanAccessRequest) returns (EnableLanAccessResponse);
+  rpc DisableLanAccess(DisableLanAccessRequest) returns (DisableLanAccessResponse);
+  rpc GetConnectionAuthentication(GetConnectionAuthenticationRequest) returns (GetConnectionAuthenticationResponse);
+  rpc IssuePairingCredential(IssuePairingCredentialRequest) returns (IssuePairingCredentialResponse);
+  rpc WatchPairing(WatchPairingRequest) returns (stream WatchPairingResponse);
+  rpc PairDevice(PairDeviceRequest) returns (PairDeviceResponse);
+  rpc ListPairedDevices(ListPairedDevicesRequest) returns (ListPairedDevicesResponse);
+  rpc RevokePairedDevice(RevokePairedDeviceRequest) returns (RevokePairedDeviceResponse);
+}
+
+message GetConnectionAuthenticationRequest {}
+message GetConnectionAuthenticationResponse {
+  bool authenticated = 1;
+  optional string device_id = 2;
+}
+message IssuePairingCredentialRequest {
+  string origin = 1;
+}
+message IssuePairingCredentialResponse {
+  string url = 1;
+  int64 expires_at_unix_seconds = 2;
+}
+message PairDeviceRequest {
+  string credential = 1;
+  string label = 2;
+}
+message WatchPairingRequest {
+  string credential = 1;
+}
+message WatchPairingResponse {
+  oneof state {
+    int64 expires_at_unix_seconds = 1;
+    PairingCompletion paired = 2;
+    bool expired = 3;
+    bool unavailable = 4;
+  }
+}
+message PairingCompletion {
+  string device_id = 1;
+  string label = 2;
+}
+message PairDeviceResponse {
+  string device_id = 1;
+}
+message ListPairedDevicesRequest {}
+message ListPairedDevicesResponse {
+  repeated PairedDevice devices = 1;
+}
+message PairedDevice {
+  string device_id = 1;
+  string label = 2;
+  string origin = 3;
+  int64 created_at_unix_seconds = 4;
+}
+message RevokePairedDeviceRequest {
+  string device_id = 1;
+}
+message RevokePairedDeviceResponse {}
+
+message GetConnectionStatusRequest {}
+message GetConnectionStatusResponse {
+  string local_origin = 1;
+  LanAccess lan = 2;
+}
+message LanAccess {
+  bool enabled = 1;
+  bool configured_enabled = 2;
+  uint32 port = 3;
+  reserved 4, 5, 7;
+  reserved "hostname", "hostname_origin", "discovery_note";
+  repeated string ip_origins = 6;
+  optional string error = 8;
+}
+message EnableLanAccessRequest {
+  optional uint32 port = 1;
+}
+message EnableLanAccessResponse {}
+message DisableLanAccessRequest {}
+message DisableLanAccessResponse {}
+
+message GetTailscaleAccessRequest {}
+message GetTailscaleAccessResponse {
+  oneof state {
+    string https_origin = 1;
+    bool available = 2;
+    string conflict = 3;
+    string unavailable = 4;
+  }
+}
+message EnableTailscaleAccessRequest {}
+message EnableTailscaleAccessResponse {}
+message DisableTailscaleAccessRequest {}
+message DisableTailscaleAccessResponse {}

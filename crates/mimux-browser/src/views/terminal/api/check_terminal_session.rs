@@ -1,6 +1,6 @@
 use mimux_client::{MimuxClient, request};
 use mimux_models::SessionName;
-use mimux_wire::v1::CheckTerminalSessionRequest;
+use mimux_wire::pb::CheckTerminalSessionRequest;
 
 use crate::shared::grpc::RequestError;
 

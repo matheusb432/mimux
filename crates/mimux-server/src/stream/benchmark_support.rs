@@ -63,7 +63,10 @@ async fn terminal_echo_handler(
 }
 
 async fn run_echo(mut socket: WebSocket, state: BenchmarkState) {
-    let Ok(session) = open_echo_session(&state.stream) else {
+    let Ok(session) = open_echo_session(
+        &state.stream,
+        mimux_wire::terminal::TerminalDimensions::default(),
+    ) else {
         let _ = socket.send(Message::Close(None)).await;
         return;
     };
@@ -86,11 +89,17 @@ async fn run_echo(mut socket: WebSocket, state: BenchmarkState) {
                     .await;
                 return;
             };
-            session.resize(dimensions.columns(), dimensions.rows());
+            if session
+                .resize(dimensions.columns(), dimensions.rows())
+                .is_err()
+            {
+                return;
+            }
             if socket
                 .send(Message::binary(encode_terminal_server_frame(
                     &TerminalServerFrame::Hello {
                         reconnect_policy: TerminalReconnectPolicy::Explicit,
+                        stream_state: mimux_wire::terminal::TerminalStreamState::Fresh,
                     },
                 )))
                 .await
@@ -102,5 +111,13 @@ async fn run_echo(mut socket: WebSocket, state: BenchmarkState) {
         }
     };
 
-    bridge_with_protocol(socket, session, "benchmark-echo".to_owned(), protocol, None).await;
+    bridge_with_protocol(
+        socket,
+        session,
+        "benchmark-echo".to_owned(),
+        protocol,
+        None,
+        crate::connections::ConnectionCancellation::default(),
+    )
+    .await;
 }

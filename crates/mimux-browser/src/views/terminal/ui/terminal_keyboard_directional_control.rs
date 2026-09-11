@@ -6,7 +6,7 @@ use super::{
     terminal_keyboard_dpad::TerminalKeyboardDpad,
     terminal_keyboard_joystick::TerminalKeyboardJoystick,
 };
-use crate::entities::terminal_settings::{
+use crate::views::terminal::terminal_settings::{
     terminal_settings_model::{TerminalDirectionalControl, TerminalSettings},
     terminal_settings_storage::TerminalSettingsContext,
 };

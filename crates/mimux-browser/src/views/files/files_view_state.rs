@@ -3,7 +3,7 @@ use leptos::prelude::*;
 use leptos_use::storage::use_local_storage;
 use mimux_models::{FileSearchQuery, Profile, ProfileFileFilter, ProfileId, ProfileName};
 
-use super::api::list_directory::DirectoryTarget;
+use super::{api::list_directory::DirectoryTarget, directory_pages::DirectoryPageCache};
 
 const SEARCH_MODE_STORAGE_KEY: &str = "mimux.files.search-mode";
 
@@ -71,15 +71,16 @@ impl ObservedProfileFileFilter {
 
 #[derive(Clone, Copy)]
 pub(super) struct FilesViewState {
-    current_directory: RwSignal<Option<DirectoryTarget>>,
     query: RwSignal<String>,
     search_open: RwSignal<bool>,
     search_mode: Signal<FileSearchMode>,
     set_search_mode: WriteSignal<String>,
-    recursive_search_pending: RwSignal<bool>,
+    server_search_pending: RwSignal<bool>,
+    server_search_fetching: RwSignal<bool>,
     viewing: RwSignal<Option<String>>,
     observed_profile_filter: RwSignal<ObservedProfileFileFilter>,
     listing_generation: RwSignal<u64>,
+    directory_pages: RwSignal<DirectoryPageCache>,
 }
 
 impl FilesViewState {
@@ -87,26 +88,27 @@ impl FilesViewState {
         let (stored_search_mode, set_search_mode, _) =
             use_local_storage::<String, FromToStringCodec>(SEARCH_MODE_STORAGE_KEY);
         Self {
-            current_directory: RwSignal::new(None),
             query: RwSignal::new(String::new()),
             search_open: RwSignal::new(false),
             search_mode: Signal::derive(move || {
                 FileSearchMode::from_storage(&stored_search_mode.get())
             }),
             set_search_mode,
-            recursive_search_pending: RwSignal::new(false),
+            server_search_pending: RwSignal::new(false),
+            server_search_fetching: RwSignal::new(false),
             viewing: RwSignal::new(None),
             observed_profile_filter: RwSignal::new(ObservedProfileFileFilter::Unobserved),
             listing_generation: RwSignal::new(0),
+            directory_pages: RwSignal::new(DirectoryPageCache::default()),
         }
-    }
-
-    pub(super) fn current_directory(self) -> RwSignal<Option<DirectoryTarget>> {
-        self.current_directory
     }
 
     pub(super) fn listing_generation(self) -> RwSignal<u64> {
         self.listing_generation
+    }
+
+    pub(super) fn directory_pages(self) -> RwSignal<DirectoryPageCache> {
+        self.directory_pages
     }
 
     pub(super) fn query(self) -> RwSignal<String> {
@@ -136,18 +138,29 @@ impl FilesViewState {
         self.set_search_mode.set(mode.storage_value().to_owned());
     }
 
-    pub(super) fn recursive_search_pending(self) -> RwSignal<bool> {
-        self.recursive_search_pending
+    pub(super) fn server_search_pending(self) -> RwSignal<bool> {
+        self.server_search_pending
+    }
+
+    pub(super) fn server_search_fetching(self) -> RwSignal<bool> {
+        self.server_search_fetching
     }
 
     pub(super) fn viewing(self) -> RwSignal<Option<String>> {
         self.viewing
     }
 
-    pub(super) fn navigate(self, target: Option<DirectoryTarget>) {
-        self.viewing.set(None);
-        self.current_directory.set(target);
-        self.clear_search();
+    pub(super) fn directory_target(self, target: DirectoryTarget) -> DirectoryTarget {
+        match target {
+            DirectoryTarget::AbsolutePath(ref path)
+                if self
+                    .directory_pages
+                    .with_untracked(|cache| cache.home_path() == Some(path.as_str())) =>
+            {
+                DirectoryTarget::Home
+            }
+            target => target,
+        }
     }
 
     pub(super) fn open_file(self, path: String) {
@@ -158,7 +171,8 @@ impl FilesViewState {
     pub(super) fn clear_search(self) {
         self.query.set(String::new());
         self.search_open.set(false);
-        self.recursive_search_pending.set(false);
+        self.server_search_pending.set(false);
+        self.server_search_fetching.set(false);
     }
 
     pub(super) fn observe_profile_filter(self, current: Option<ActiveProfileFileFilter>) -> bool {
@@ -169,6 +183,7 @@ impl FilesViewState {
     }
 
     pub(super) fn invalidate_listings(self) {
+        self.directory_pages.set(DirectoryPageCache::default());
         self.listing_generation.update(|generation| {
             *generation = generation.wrapping_add(1);
         });
@@ -176,7 +191,11 @@ impl FilesViewState {
 }
 
 pub(crate) fn provide_files_state() {
-    provide_context(FilesViewState::new());
+    let state = FilesViewState::new();
+    provide_context(state);
+    provide_context(crate::views::files::FileUploadCompleted(Callback::new(
+        move |()| state.invalidate_listings(),
+    )));
 }
 
 pub(super) fn active_profile_file_filter(

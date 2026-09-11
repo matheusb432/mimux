@@ -23,6 +23,7 @@ pub async fn run() -> anyhow::Result<()> {
     let cli = Cli::parse();
     match cli.cmd {
         None => run_serve(cli.serve).await,
+        Some(Cmd::Connections(arguments)) => crate::connections::command::run(arguments).await,
         Some(Cmd::Up(arguments)) => crate::ops::run_up(&arguments, cli.serve.mux),
         Some(Cmd::Down) => crate::ops::run_down(),
         Some(Cmd::Status { json }) => {
@@ -58,36 +59,80 @@ fn resolved_home() -> anyhow::Result<PathBuf> {
         .context("resolving the current user's home directory")
 }
 
-fn xdg_data_home_for_platform(
-    xdg_data_home: Option<String>,
-    target_is_linux: bool,
-) -> Option<String> {
-    target_is_linux.then_some(xdg_data_home).flatten()
+fn xdg_home_for_platform(xdg_home: Option<String>, target_is_linux: bool) -> Option<String> {
+    target_is_linux.then_some(xdg_home).flatten()
+}
+
+fn platform_state_root() -> Option<PathBuf> {
+    let base_directories = directories::BaseDirs::new()?;
+    Some(
+        base_directories
+            .state_dir()
+            .unwrap_or(base_directories.data_local_dir())
+            .to_path_buf(),
+    )
 }
 
 async fn run_serve(arguments: ServeArgs) -> anyhow::Result<()> {
-    // Loopback is the security boundary; Tailscale provides remote access.
-    if !is_loopback(arguments.interface) {
-        eprintln!(
-            "mimux-server: refusing to bind non-loopback interface {} (Phase 0 has no tunnel)",
-            arguments.interface
-        );
-        std::process::exit(2);
-    }
-
-    let port = crate::ops::resolve_port(arguments.port, |key| std::env::var(key).ok());
-    let self_executable = std::env::current_exe()?.to_string_lossy().into_owned();
     let working_directory = std::env::current_dir()?;
-
     let debug_build = cfg!(debug_assertions);
-    let data_root = crate::paths::resolve_data_root(
+    let log_directory = crate::paths::resolve_log_directory(
         arguments.hermetic,
-        xdg_data_home_for_platform(
-            std::env::var("XDG_DATA_HOME").ok(),
+        xdg_home_for_platform(
+            std::env::var("XDG_STATE_HOME").ok(),
             cfg!(target_os = "linux"),
         ),
         debug_build,
         &working_directory,
+        platform_state_root(),
+    );
+    let observability = crate::observability::initialize(&log_directory)?;
+    tracing::info!(
+        event = "starting",
+        log_directory = %log_directory.as_path().display(),
+        "mimux-server lifecycle"
+    );
+
+    if !is_loopback(arguments.interface) {
+        tracing::error!(
+            interface = %arguments.interface,
+            "refusing to bind a non-loopback interface (Phase 0 has no tunnel)"
+        );
+        drop(observability);
+        std::process::exit(2);
+    }
+
+    let result = serve(arguments, &working_directory, debug_build).await;
+    match &result {
+        Ok(()) => tracing::info!(event = "stopped", "mimux-server lifecycle"),
+        Err(error) => {
+            tracing::error!(
+                event = "failed",
+                error = format!("{error:#}"),
+                "mimux-server lifecycle"
+            );
+        }
+    }
+    drop(observability);
+    result
+}
+
+async fn serve(
+    arguments: ServeArgs,
+    working_directory: &std::path::Path,
+    debug_build: bool,
+) -> anyhow::Result<()> {
+    let port = crate::ops::resolve_port(arguments.port, |key| std::env::var(key).ok());
+    let self_executable = std::env::current_exe()?.to_string_lossy().into_owned();
+
+    let data_root = crate::paths::resolve_data_root(
+        arguments.hermetic,
+        xdg_home_for_platform(
+            std::env::var("XDG_DATA_HOME").ok(),
+            cfg!(target_os = "linux"),
+        ),
+        debug_build,
+        working_directory,
         mimux_infra::db::real_data_root(),
     );
     let database_path = mimux_infra::db::database_path_in(data_root.as_path());
@@ -129,28 +174,25 @@ async fn run_serve(arguments: ServeArgs) -> anyhow::Result<()> {
 
     let picker = build_picker_child(&self_executable, multiplexer_kind);
     let autostart = compose_autostart_manager(arguments.hermetic, &self_executable, port);
+    let push = mimux_infra::web_push::WebPushGateway::new()?;
     let state = AppState::new(
         pool,
         autostart,
-        StreamState::new(picker, working_directory.clone()),
+        push,
+        StreamState::new(picker, working_directory.to_path_buf()),
         mux,
         terminal,
         active_lifecycle,
     );
-    let grpc_api = crate::grpc::GrpcApi::build(state.clone()).await?;
-    let (grpc_router, grpc_health) = grpc_api.into_parts();
-    let application = crate::http::router(state).merge(grpc_router);
-
     let address = SocketAddr::new(arguments.interface, port);
     let listener = tokio::net::TcpListener::bind(address)
         .await
-        .map_err(|error| {
-            eprintln!("mimux-server: failed to bind {address}: {error}");
-            error
-        })?;
+        .with_context(|| format!("binding {address}"))?;
     let bound_address = listener
         .local_addr()
         .context("reading the mimux-server listener address")?;
+    let (application, grpc_health, lan) =
+        compose_connections(&state, &database_path, bound_address).await?;
     println!("mimux-server up: http://{bound_address} (session picker)");
     if arguments.hermetic {
         eprintln!(
@@ -159,14 +201,94 @@ async fn run_serve(arguments: ServeArgs) -> anyhow::Result<()> {
             bound_address.port()
         );
     }
-    crate::grpc::serve(
+    tracing::info!(
+        event = "ready",
+        address = %bound_address,
+        data_root = %data_root.as_path().display(),
+        hermetic = arguments.hermetic,
+        "mimux-server lifecycle"
+    );
+    let result = serve_application(state, listener, (*application).clone(), grpc_health).await;
+    lan.shutdown().await;
+    result
+}
+
+async fn compose_connections(
+    state: &AppState,
+    database_path: &std::path::Path,
+    bound_address: SocketAddr,
+) -> anyhow::Result<(
+    std::sync::Arc<axum::Router>,
+    crate::grpc::GrpcHealth,
+    std::sync::Arc<crate::connections::lan::LanRuntime>,
+)> {
+    let credential_directory = database_path
+        .parent()
+        .context("resolving the connection state directory")?;
+    let credential = mimux_infra::connections::host_credential(credential_directory)?;
+    let origin =
+        mimux_models::connections::ConnectionOrigin::parse(&format!("http://{bound_address}"))?;
+    let cli_executable =
+        std::env::current_exe()?.with_file_name(if cfg!(windows) { "mimux.exe" } else { "mimux" });
+    let tailscale = mimux_infra::connections::tailscale::TailscaleCli::new(
+        cli_executable,
+        bound_address.port(),
+    );
+    let security = crate::connections::ConnectionSecurity::new(
+        &credential,
+        state.database.clone(),
+        origin,
+        tailscale,
+    );
+    let lan = crate::connections::lan::LanRuntime::new(state.database.clone()).await?;
+    let grpc_api = crate::grpc::GrpcApi::build(state.clone())
+        .await?
+        .with_connections(security.clone(), lan.clone())
+        .await;
+    let (grpc_router, grpc_health) = grpc_api.into_parts();
+    let application = crate::http::router(state.clone()).merge(grpc_router).layer(
+        axum::middleware::from_fn_with_state(security, crate::connections::protect),
+    );
+    let application = std::sync::Arc::new(application);
+    lan.initialize(&application).await?;
+    Ok((application, grpc_health, lan))
+}
+
+async fn serve_application(
+    state: AppState,
+    listener: tokio::net::TcpListener,
+    application: axum::Router,
+    grpc_health: crate::grpc::GrpcHealth,
+) -> anyhow::Result<()> {
+    let activity_cancellation = tokio_util::sync::CancellationToken::new();
+    let activity_worker = match (state.terminal_activity, state.mux) {
+        (Some(monitor), ConfiguredMuxClient::Tmux(client)) => {
+            let push = crate::terminal_activity::AttentionPushDispatch {
+                database: state.database,
+                gateway: state.push,
+                project_changes: state.profile_terminal_tab_changes.subscribe(),
+            };
+            Some(tokio::spawn(monitor.run(
+                client,
+                push,
+                activity_cancellation.clone(),
+            )))
+        }
+        _ => None,
+    };
+    let result = crate::grpc::serve(
         listener,
         application,
         grpc_health,
         shutdown_signal(),
         Duration::from_secs(2),
     )
-    .await
+    .await;
+    activity_cancellation.cancel();
+    if let Some(worker) = activity_worker {
+        worker.await.context("joining terminal activity monitor")?;
+    }
+    result
 }
 
 fn compose_autostart_manager(
@@ -195,7 +317,7 @@ async fn shutdown_signal() {
                 }
             }
             Err(error) => {
-                eprintln!("mimux-server: failed to install SIGTERM handler: {error}");
+                tracing::warn!(%error, "failed to install the SIGTERM handler");
                 let _ = tokio::signal::ctrl_c().await;
             }
         }
@@ -211,17 +333,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn linux_selects_xdg_data_home() {
+    fn linux_selects_xdg_home() {
         assert_eq!(
-            xdg_data_home_for_platform(Some("/xdg/data".to_owned()), true),
+            xdg_home_for_platform(Some("/xdg/data".to_owned()), true),
             Some("/xdg/data".to_owned())
         );
     }
 
     #[test]
-    fn non_linux_ignores_xdg_data_home() {
+    fn non_linux_ignores_xdg_home() {
         assert_eq!(
-            xdg_data_home_for_platform(Some("/xdg/data".to_owned()), false),
+            xdg_home_for_platform(Some("/xdg/data".to_owned()), false),
             None
         );
     }

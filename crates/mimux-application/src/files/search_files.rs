@@ -11,10 +11,9 @@ use mimux_models::{
     ProjectFileIgnoreMode, ProjectId, ProjectPath,
 };
 
-use super::list_directory::AbsoluteDirectoryPath;
+use super::{FileEntryKind, list_directory::AbsoluteDirectoryPath};
 use crate::ports::{
-    FileDirectoryEntry, FileMetadata, FileSystem, FileSystemError, FileSystemErrorKind,
-    ProjectFileVisibility,
+    FileDirectoryEntry, FileSystem, FileSystemError, FileSystemErrorKind, ProjectFileVisibility,
 };
 
 pub const SEARCH_FILES_DEPTH_MAX: usize = 8;
@@ -22,10 +21,17 @@ pub const SEARCH_FILES_ENTRIES_INSPECTED_MAX: usize = 20_000;
 pub const SEARCH_FILES_RESULTS_MAX: usize = 200;
 pub const SEARCH_FILES_ELAPSED_MAX: Duration = Duration::from_secs(2);
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SearchFilesDepth {
+    Folder,
+    Recursive,
+}
+
 #[derive(Debug)]
 pub struct SearchFiles {
     pub scope: SearchFilesScope,
     pub query: FileSearchQuery,
+    pub depth: SearchFilesDepth,
 }
 
 #[derive(Debug)]
@@ -39,15 +45,6 @@ pub enum SearchFilesScope {
     Profile(ProfileId),
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SearchFileEntryKind {
-    Directory,
-    File,
-    SymlinkDirectory,
-    SymlinkFile,
-    Other,
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SearchFileEntry {
     pub path: PathBuf,
@@ -55,7 +52,7 @@ pub struct SearchFileEntry {
     pub relative_path: String,
     pub project_id: Option<ProjectId>,
     pub name: String,
-    pub kind: SearchFileEntryKind,
+    pub kind: FileEntryKind,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -151,6 +148,13 @@ async fn execute_with_limits(
     database: &sqlx::SqlitePool,
     limits: SearchFilesLimits,
 ) -> Result<SearchFilesResult, SearchFilesError> {
+    let limits = SearchFilesLimits {
+        depth_max: match query.depth {
+            SearchFilesDepth::Folder => 0,
+            SearchFilesDepth::Recursive => limits.depth_max,
+        },
+        ..limits
+    };
     let root_specs = resolve_root_specs(query.scope, file_system, database).await?;
     let mut incomplete_reasons = BTreeSet::new();
     let roots = prepare_roots(root_specs, file_system, &mut incomplete_reasons)?;
@@ -571,8 +575,8 @@ fn inspect_entry(
         .unwrap_or(&path)
         .to_string_lossy()
         .into_owned();
-    let kind = search_entry_kind(entry.is_symlink, entry.metadata.as_ref());
-    if !entry.is_symlink && kind == SearchFileEntryKind::Directory {
+    let kind = FileEntryKind::from_metadata(entry.is_symlink, entry.metadata.as_ref());
+    if depth_max != 0 && kind == FileEntryKind::Directory {
         if entry_depth < depth_max {
             directories.push_back(QueuedDirectory {
                 root: directory.root.clone(),
@@ -604,18 +608,6 @@ fn inspect_entry(
         root_order: directory.root.order,
         normalized_path: relative_path.to_lowercase(),
     });
-}
-
-fn search_entry_kind(is_symlink: bool, metadata: Option<&FileMetadata>) -> SearchFileEntryKind {
-    let is_directory = metadata.is_some_and(|metadata| metadata.is_dir);
-    let is_file = metadata.is_some_and(|metadata| metadata.is_file);
-    match (is_symlink, is_directory, is_file) {
-        (false, true, _) => SearchFileEntryKind::Directory,
-        (false, _, true) => SearchFileEntryKind::File,
-        (true, true, _) => SearchFileEntryKind::SymlinkDirectory,
-        (true, _, true) => SearchFileEntryKind::SymlinkFile,
-        _ => SearchFileEntryKind::Other,
-    }
 }
 
 fn compare_ranked_entries(left: &RankedEntry, right: &RankedEntry) -> Ordering {
@@ -667,6 +659,7 @@ mod tests {
         let database = TestDatabase::new().await;
         execute_with_limits(
             SearchFiles {
+                depth: SearchFilesDepth::Recursive,
                 scope: SearchFilesScope::Home,
                 query: FileSearchQuery::try_new(query).unwrap(),
             },
@@ -677,6 +670,33 @@ mod tests {
         )
         .await
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn folder_search_finds_unloaded_names_without_searching_children() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir(home.path().join("child")).unwrap();
+        for index in 0..250 {
+            std::fs::write(home.path().join(format!("entry-{index:03}")), "").unwrap();
+        }
+        std::fs::write(home.path().join("needle.txt"), "").unwrap();
+        std::fs::write(home.path().join("child/needle.txt"), "").unwrap();
+        let database = TestDatabase::new().await;
+        let result = search_files::execute(
+            SearchFiles {
+                scope: SearchFilesScope::Home,
+                query: FileSearchQuery::try_new("needle").unwrap(),
+                depth: SearchFilesDepth::Folder,
+            },
+            &TempFileSystem::new(home.path()),
+            &PassThroughVisibility,
+            database.pool(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.entries.len(), 1);
+        assert_eq!(result.entries[0].relative_path, "needle.txt");
+        assert!(result.incomplete_reasons.is_empty());
     }
 
     #[tokio::test]
@@ -714,10 +734,7 @@ mod tests {
 
         assert_eq!(result.entries.len(), 1);
         assert_eq!(result.entries[0].name, "linked-secret");
-        assert_eq!(
-            result.entries[0].kind,
-            SearchFileEntryKind::SymlinkDirectory,
-        );
+        assert_eq!(result.entries[0].kind, FileEntryKind::SymlinkDirectory);
     }
 
     #[tokio::test]
@@ -803,6 +820,7 @@ mod tests {
 
         let result = search_files::execute(
             SearchFiles {
+                depth: SearchFilesDepth::Recursive,
                 scope: SearchFilesScope::Profile(profile_id),
                 query: FileSearchQuery::try_new("needle").unwrap(),
             },

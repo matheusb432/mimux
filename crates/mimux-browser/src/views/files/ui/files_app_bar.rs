@@ -1,35 +1,39 @@
 //! Files app-bar profile state and interaction controls.
-
 use leptos::{prelude::*, task::spawn_local};
 use leptos_i18n::t_string;
+use leptos_use::{UseTimeoutFnReturn, use_timeout_fn};
 use mimux_i18n::use_i18n;
 use mimux_models::{FILE_SEARCH_QUERY_CHARACTERS_MAX, ProjectId};
 use mimux_ui_contracts::test_ids;
 
 use crate::{
-    entities::profiles::api::query::use_get_active_profile,
     shared::ui::{
         app_bar::AppBar,
         header_icon_button::HeaderIconButton,
         icon_tile::IconTile,
+        loading_ping::LoadingPing,
         lucide_icon::LucideIcon,
         search_input::{
             SearchInput, SearchInputController, SearchInputTrigger, use_search_input_with_open,
         },
         text_input::TextInputSize,
     },
-    views::files::{
-        api::{
-            file_search,
-            get_profile_file_scope::{ProfileFileScope, use_active_profile_file_scope},
-            get_upload_file_constraints,
-            list_directory::{self, DirectoryListing, DirectoryTarget},
+    views::{
+        files::{
+            api::{
+                file_search,
+                get_profile_file_scope::{
+                    ProfileFileScope, use_active_profile_file_scope, use_profile_scope_fetching,
+                },
+                list_directory,
+                list_directory::DirectoryTarget,
+            },
+            files_route::{FilesRoute, FilesRouteContext},
+            files_view_state::{FileSearchMode, FilesViewState, active_profile_file_filter},
+            read_file,
+            ui::{files_options_menu::FilesOptionsMenu, project_root_mark::ProjectRootMark},
         },
-        files_view_state::{FileSearchMode, FilesViewState, active_profile_file_filter},
-        ui::{
-            files_options_menu::FilesOptionsMenu, project_root_mark::ProjectRootMark,
-            upload_file_action::UploadFileAction,
-        },
+        profiles::api::query::use_get_active_profile,
     },
 };
 
@@ -51,13 +55,6 @@ impl ProfileFetchState {
     const fn is_ready(self) -> bool {
         matches!(self, Self::Ready)
     }
-}
-
-fn directory_name(path: &str) -> String {
-    path.rsplit('/')
-        .find(|segment| !segment.is_empty())
-        .unwrap_or("/")
-        .to_string()
 }
 
 #[component]
@@ -95,60 +92,59 @@ fn FilesAppBarContent(
 ) -> impl IntoView {
     let i18n = use_i18n();
     let files_state = expect_context::<FilesViewState>();
-    let current_directory = files_state.current_directory();
+    let navigation = expect_context::<FilesRouteContext>();
+    let current_directory = navigation.current_directory();
     let listing_generation = files_state.listing_generation();
     let active_profile_resource = use_get_active_profile();
     let profile_file_scope =
         use_active_profile_file_scope(active_profile_resource, listing_generation);
+    let profile_scope_fetching =
+        use_profile_scope_fetching(active_profile_resource, listing_generation);
+    let file_fetching = read_file::use_file_fetching(move || files_state.viewing().get());
     let listing = list_directory::use_list_directory(move || list_directory::ListDirectory {
-        target: current_directory.get().unwrap_or(DirectoryTarget::Home),
+        target: files_state
+            .directory_target(current_directory.get().unwrap_or(DirectoryTarget::Home)),
         generation: listing_generation.get(),
     });
-    let directory = Memo::new(move |_| {
-        if !profile_fetch_state.get().is_ready() {
+    let listing_fetching =
+        list_directory::use_directory_fetching(move || list_directory::ListDirectory {
+            target: files_state
+                .directory_target(current_directory.get().unwrap_or(DirectoryTarget::Home)),
+            generation: listing_generation.get(),
+        });
+    let directory = Memo::new(move |_| match navigation.current.get() {
+        Some(FilesRoute::Root) | None => None,
+        Some(FilesRoute::Directory(directory)) => Some(FilesAppBarDirectory {
+            path: directory.path().to_owned(),
+            title: directory.title().to_owned(),
+            project_id: directory.project().map(|(id, _)| id.clone()),
+        }),
+    });
+    let upload_directory = Signal::derive(move || {
+        if let Some(directory) = directory.get() {
+            return Some(directory.path);
+        }
+        if matches!(
+            profile_file_scope.get(),
+            Some(Some(Ok(ProfileFileScope::ProjectDirectories { .. })))
+        ) {
             return None;
         }
-
-        match (profile_file_scope.get(), listing.get()) {
-            (Some(Some(Ok(ProfileFileScope::ProjectDirectories { .. }))), _)
-                if current_directory.get().is_none() =>
-            {
-                None
-            }
-            (Some(scope), Some((generation, Ok(DirectoryListing { path, .. }))))
-                if generation == listing_generation.get() =>
-            {
-                let target = current_directory.get().unwrap_or(DirectoryTarget::Home);
-                let filter_root = match target {
-                    DirectoryTarget::Project { project_id, .. } => scope
-                        .as_ref()
-                        .and_then(|result| result.as_ref().ok())
-                        .and_then(|scope| scope.root_for_project_path(&project_id, &path)),
-                    DirectoryTarget::Home | DirectoryTarget::AbsolutePath(_) => None,
-                };
-                let title = filter_root.as_ref().map_or_else(
-                    || directory_name(&path),
-                    |filter_root| directory_name(&filter_root.path),
-                );
-                let project_id = filter_root.map(|filter_root| filter_root.project_id);
-                Some(FilesAppBarDirectory {
-                    path,
-                    title,
-                    project_id,
-                })
-            }
-            _ => None,
-        }
+        listing.get().and_then(|(request, result)| {
+            (request.generation == listing_generation.get()
+                && request.target == DirectoryTarget::Home)
+                .then(|| result.ok().map(|listing| listing.path.clone()))
+                .flatten()
+        })
     });
-    let upload_constraints = get_upload_file_constraints::use_upload_file_constraints();
     let controls_disabled = Signal::derive(move || !profile_fetch_state.get().is_ready());
     let search_active = Signal::derive(move || {
         files_state.normalized_query().is_some()
             || file_search::normalized_absolute_submission(&files_state.query().get()).is_some()
     });
-    let loading = Signal::derive(move || {
+    let loading = Memo::new(move |_| {
         if profile_fetch_state.get() == ProfileFetchState::Loading
-            || files_state.recursive_search_pending().get()
+            || files_state.server_search_fetching().get()
         {
             return true;
         }
@@ -157,10 +153,42 @@ fn FilesAppBarContent(
         }
         let profile_scope_pending = profile_file_scope.get().is_none();
         let listing_pending = match listing.get() {
-            Some((generation, _)) => generation != listing_generation.get(),
+            Some((request, _)) => {
+                request.generation != listing_generation.get()
+                    || request.target
+                        != files_state.directory_target(
+                            current_directory.get().unwrap_or(DirectoryTarget::Home),
+                        )
+            }
             None => true,
         };
-        profile_scope_pending || listing_pending
+        profile_scope_pending
+            || listing_pending
+            || listing_fetching.get()
+            || profile_scope_fetching.get()
+            || file_fetching.get()
+            || files_state.directory_pages().with(|cache| {
+                cache.is_loading(&list_directory::ListDirectory {
+                    target: files_state
+                        .directory_target(current_directory.get().unwrap_or(DirectoryTarget::Home)),
+                    generation: listing_generation.get(),
+                })
+            })
+    });
+    let loading_delayed = RwSignal::new(false);
+    let UseTimeoutFnReturn { start, stop, .. } =
+        use_timeout_fn(move |()| loading_delayed.set(true), 300.0);
+    Effect::new(move |_| {
+        let pending = loading.get();
+        current_directory.get();
+        listing_generation.get();
+        files_state.query().get();
+        files_state.viewing().get();
+        stop();
+        loading_delayed.set(false);
+        if pending {
+            start(());
+        }
     });
 
     view! {
@@ -185,11 +213,7 @@ fn FilesAppBarContent(
                             },
                             |project_id| { view! { <ProjectRootMark project_id /> }.into_any() },
                         )
-                }}
-                <h1
-                    data-testid=test_ids::FILES_TITLE.value()
-                    class="min-w-0 flex-1 truncate text-xl font-bold tracking-tight"
-                >
+                }} <h1 data-testid=test_ids::FILES_TITLE.value() class="files-app-bar-title-text">
                     {move || {
                         directory
                             .get()
@@ -200,17 +224,11 @@ fn FilesAppBarContent(
                     }}
                 </h1>
             </div>
-            {
-                let directory = Signal::derive(move || {
-                    directory.get().map(|directory| directory.path)
-                });
-                let absent = Signal::derive(move || directory.get().is_none());
-                view! {
-                    <FilesAppBarAction absent>
-                        <UploadFileAction directory constraints=upload_constraints />
-                    </FilesAppBarAction>
-                }
-            }
+            <Show when=move || upload_directory.get().is_some()>
+                <FilesAppBarAction>
+                    <super::files_upload_menu::FilesUploadMenu current_directory=upload_directory />
+                </FilesAppBarAction>
+            </Show>
             <FilesAppBarAction>
                 <Show when=move || profile_fetch_state.get().is_ready()>
                     <FilesOptionsMenu disabled=controls_disabled />
@@ -227,8 +245,10 @@ fn FilesAppBarContent(
                 />
             </FilesAppBarAction>
         </div>
-        <Show when=move || loading.get()>
-            <FilesLoadingPing />
+        <Show when=move || loading.get() && loading_delayed.get()>
+            <span data-testid=test_ids::FILES_LOADING_PING.value() class="files-app-bar-loading">
+                <LoadingPing />
+            </span>
         </Show>
     }
 }
@@ -239,34 +259,15 @@ fn FilesAppBarAction(
     #[prop(optional, into)] absent: Signal<bool>,
 ) -> impl IntoView {
     view! {
-        <div
-            class="h-11 flex-none"
-            class:w-0=move || absent.get()
-            class:w-11=move || !absent.get()
-            class:pointer-events-none=move || absent.get()
-            attr:aria-hidden=move || absent.get().then_some("true")
-        >
+        <div class="files-app-bar-action" attr:aria-hidden=move || absent.get().then_some("true")>
             {children()}
         </div>
     }
 }
 
 #[component]
-fn FilesLoadingPing() -> impl IntoView {
-    view! {
-        <span
-            data-testid=test_ids::FILES_LOADING_PING.value()
-            class="pointer-events-none absolute -bottom-3 left-1/2 z-(--z-content-overlay) flex size-2.5 -translate-x-1/2"
-            aria-hidden="true"
-        >
-            <span class="absolute inline-flex size-full rounded-full bg-accent opacity-60 motion-safe:animate-ping motion-reduce:animate-none"></span>
-            <span class="relative inline-flex size-2.5 rounded-full bg-accent"></span>
-        </span>
-    }
-}
-
-#[component]
 fn FilesSearchForm(search: SearchInputController) -> impl IntoView {
+    let navigation = expect_context::<FilesRouteContext>();
     let i18n = use_i18n();
     let files_state = expect_context::<FilesViewState>();
     let listing_generation = files_state.listing_generation();
@@ -279,10 +280,15 @@ fn FilesSearchForm(search: SearchInputController) -> impl IntoView {
         let profile_at_submission = active_profile_query.get_untracked().and_then(Result::ok);
         let profile_filter_at_submission =
             active_profile_file_filter(profile_at_submission.as_ref().and_then(Option::as_ref));
-        let lookup = list_directory::list_directory(path.clone());
+        let lookup = list_directory::list_directory(list_directory::ListDirectory {
+            target: files_state.directory_target(DirectoryTarget::AbsolutePath(path.clone())),
+            generation,
+        });
         spawn_local(async move {
             let result = lookup.await;
-            if listing_generation.get_untracked() != generation {
+            if submitting.try_get_untracked().is_none()
+                || listing_generation.get_untracked() != generation
+            {
                 let _ = submitting.try_set(false);
                 return;
             }
@@ -300,8 +306,8 @@ fn FilesSearchForm(search: SearchInputController) -> impl IntoView {
 
             let _ = submitting.try_set(false);
             match result {
-                Ok(DirectoryListing { path, .. }) => {
-                    files_state.navigate(Some(DirectoryTarget::AbsolutePath(path)));
+                Ok(listing) => {
+                    navigation.open_directory(listing.path.clone(), None);
                 }
                 Err(_) => {
                     files_state.open_file(path);
@@ -337,7 +343,7 @@ fn FilesSearchForm(search: SearchInputController) -> impl IntoView {
             trailing=Box::new(move || {
                 if file_search::is_absolute_query(&query.get()) {
                     view! {
-                        <span class="max-w-20 flex-none text-center text-micro leading-tight text-faint">
+                        <span class="files-search-path-hint">
                             {move || t_string!(i18n, files.enter_to_open_path)}
                         </span>
                     }

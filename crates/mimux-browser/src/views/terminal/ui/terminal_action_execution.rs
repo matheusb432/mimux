@@ -21,12 +21,14 @@ use super::{
 };
 use crate::{
     app::application_navigation::{AppNavigation, use_app_navigation},
-    entities::{
-        projects::{api::query::use_list_projects, enabled_projects},
-        terminal_actions::{TerminalActionHandlers, TerminalActionSelection},
-        terminal_settings::terminal_settings_storage::TerminalSettingsContext,
-    },
     shared::toast::toast_context::ToastContext,
+    views::{
+        projects::{api::query::use_list_projects, enabled_projects},
+        terminal::{
+            terminal_actions::{TerminalActionHandlers, TerminalActionSelection},
+            terminal_settings::terminal_settings_storage::TerminalSettingsContext,
+        },
+    },
 };
 
 #[derive(Clone, Copy)]
@@ -36,6 +38,7 @@ struct TerminalActionExecution {
     projects: LocalResource<Result<Vec<Project>, crate::shared::grpc::RequestError>>,
     project_session_creator: ProjectSessionCreatorContext,
     terminal_settings: TerminalSettingsContext,
+    quick_upload: super::terminal_quick_upload::QuickUploadContext,
     app_navigation: AppNavigation,
     paste_interaction: StoredValue<TerminalPasteInteraction>,
     selection_interaction: StoredValue<TerminalSelectionInteraction>,
@@ -51,6 +54,7 @@ impl TerminalActionExecution {
             projects: use_list_projects(),
             project_session_creator: expect_context::<ProjectSessionCreatorContext>(),
             terminal_settings: expect_context::<TerminalSettingsContext>(),
+            quick_upload: expect_context::<super::terminal_quick_upload::QuickUploadContext>(),
             app_navigation: use_app_navigation(),
             paste_interaction: StoredValue::new(TerminalPasteInteraction::new(
                 terminal_sessions,
@@ -79,6 +83,7 @@ impl TerminalActionExecution {
 
     fn built_in_is_available(self, action: TerminalBuiltInAction) -> bool {
         match action {
+            TerminalBuiltInAction::QuickUpload => self.quick_upload.0.is_available(),
             TerminalBuiltInAction::OpenTerminalPicker
             | TerminalBuiltInAction::OpenSettings
             | TerminalBuiltInAction::CycleTheme => true,
@@ -135,6 +140,7 @@ impl TerminalActionExecution {
 
     fn activate_built_in(self, action: TerminalBuiltInAction) -> bool {
         match action {
+            TerminalBuiltInAction::QuickUpload => self.quick_upload.0.open(),
             TerminalBuiltInAction::Escape => {
                 send_input(self.terminal_sessions, TerminalInput::Key(TerminalKey::Esc))
             }

@@ -1,6 +1,6 @@
 use std::{error::Error, path::PathBuf, sync::Arc, time::Duration};
 
-use mimux_wire::v1::{
+use mimux_wire::pb::{
     AddProfileProjectsRequest, CloseProfileTerminalTabsRequest, CreateProfileRequest,
     CreateProjectRequest, DisableAutostartRequest, EnableAutostartRequest, ErrorDetail,
     ErrorReason, FileIconTheme, GetSystemSettingsRequest, GetUploadFileConstraintsRequest,
@@ -35,6 +35,8 @@ const FILE_SERVICE_NAME: &str = "mimux.v1.FileService";
 const SERVICE_NAMES: &[&str] = &[
     FILE_SERVICE_NAME,
     "mimux.v1.CommandPaletteService",
+    "mimux.v1.ConnectionService",
+    "mimux.v1.PushNotificationService",
     "mimux.v1.ProfileService",
     "mimux.v1.ProfileTerminalTabService",
     "mimux.v1.ProjectService",
@@ -67,6 +69,7 @@ impl TestServer {
         let state = AppState::new(
             pool,
             ConfiguredAutostartManager::None(mimux_infra::hermetic::NullAutostartManager),
+            mimux_infra::web_push::WebPushGateway::new()?,
             StreamState::new(
                 crate::build_picker_child("mimux-server", None),
                 PathBuf::from("/"),
@@ -78,7 +81,25 @@ impl TestServer {
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let address = listener.local_addr()?;
-        let grpc_api = GrpcApi::build(state).await?;
+        let credential =
+            mimux_infra::connections::host_credential(&data_home.path().join("mimux"))?;
+        let origin =
+            mimux_models::connections::ConnectionOrigin::parse(&format!("http://{address}"))?;
+        let tailscale = mimux_infra::connections::tailscale::TailscaleCli::new(
+            PathBuf::from("/unavailable/mimux"),
+            address.port(),
+        );
+        let security = crate::connections::ConnectionSecurity::new(
+            &credential,
+            state.database.clone(),
+            origin,
+            tailscale,
+        );
+        let lan = crate::connections::lan::LanRuntime::new(state.database.clone()).await?;
+        let grpc_api = GrpcApi::build(state)
+            .await?
+            .with_connections(security, lan)
+            .await;
         let (router, health) = grpc_api.into_parts();
         let (shutdown, shutdown_receiver) = oneshot::channel();
         let task = tokio::spawn(async move {
@@ -204,13 +225,15 @@ async fn profile_terminal_tabs_stream_initial_and_mutated_snapshots() -> TestRes
     let server = TestServer::start().await?;
     ProjectServiceClient::new(server.channel.clone())
         .create_project(CreateProjectRequest {
+            upload_directory: None,
             project_id: "MUX".to_owned(),
             display_name: "mimux".to_owned(),
             directory: "/srv/mimux".to_owned(),
             mux_session_name: "mimux".to_owned(),
             color: None,
             viewable_extensions: vec!["md".to_owned()],
-            file_ignore_mode: mimux_wire::v1::ProjectFileIgnoreMode::GitIgnore.into(),
+            file_ignore_mode: mimux_wire::pb::ProjectFileIgnoreMode::GitIgnore.into(),
+            push_notifications: None,
         })
         .await?;
     let profile_id = ProfileServiceClient::new(server.channel.clone())
@@ -291,7 +314,7 @@ async fn profile_terminal_tabs_stream_initial_and_mutated_snapshots() -> TestRes
 
 async fn next_tabs(
     updates: &mut tonic::Streaming<WatchProfileTerminalTabsResponse>,
-) -> TestResult<mimux_wire::v1::ProfileTerminalTabs> {
+) -> TestResult<mimux_wire::pb::ProfileTerminalTabs> {
     tokio::time::timeout(Duration::from_secs(1), updates.message())
         .await
         .map_err(|_| "profile terminal tab update timed out")??
@@ -445,6 +468,7 @@ async fn assert_reflection_describes_application_services(channel: Channel) -> T
             Some("ReadFile"),
             Some("GetUploadFileConstraints"),
             Some("UploadFile"),
+            Some("UploadProjectFile"),
         ]
     );
     Ok(())

@@ -1,0 +1,5 @@
+//! Profile settings, project selection, and API operations.
+
+pub(crate) mod api;
+pub(crate) mod profile_projects;
+pub(crate) mod profile_settings_view;

@@ -107,6 +107,8 @@ async fn add_projects(database: &TestDatabase, profile_name: &str, project_ids: 
         let normalized = project_id.as_ref().to_ascii_lowercase();
         let result = create_project::execute(
             create_project::CreateProject {
+                upload_directory:
+                    mimux_models::project::upload_directory::ProjectUploadDirectory::default(),
                 project_id,
                 display_name: mimux_models::ProjectName::try_new(normalized.clone()).unwrap(),
                 directory: mimux_models::ProjectPath::try_new(format!("/tmp/{normalized}"))
@@ -115,8 +117,10 @@ async fn add_projects(database: &TestDatabase, profile_name: &str, project_ids: 
                 color: None,
                 viewable_extensions: mimux_models::ViewableFileExtensions::default(),
                 file_ignore_mode: mimux_models::ProjectFileIgnoreMode::GitIgnore,
+                push_notifications: mimux_models::ProjectPushNotifications::default(),
             },
             &mut connection,
+            &mimux_application::projects::ProjectCatalogCache::default(),
         )
         .await;
         assert!(

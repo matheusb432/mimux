@@ -294,7 +294,7 @@ pub enum RecentFilesError {
     Duplicate { path: RecentFilePath },
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct UploadDirectoryPath(PathBuf);
 
 impl UploadDirectoryPath {
@@ -328,7 +328,10 @@ impl UploadDirectoryPathError {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct UploadFileName(String);
+pub struct UploadFileName {
+    file_name: String,
+    extension_start: usize,
+}
 
 impl UploadFileName {
     pub const EXTENSIONS_ALLOWED: &'static [&'static str] = &[
@@ -339,14 +342,31 @@ impl UploadFileName {
     pub fn try_new(file_name: impl Into<String>) -> Result<Self, UploadFileNameError> {
         let file_name = file_name.into();
         validate_upload_file_name(&file_name)?;
-        validate_upload_file_extension(&file_name)?;
+        let extension_start = validate_upload_file_extension(&file_name)?;
 
-        Ok(Self(file_name))
+        Ok(Self {
+            file_name,
+            extension_start,
+        })
+    }
+
+    #[must_use]
+    pub fn numbered(&self, number: u16) -> String {
+        if number == 0 {
+            return self.file_name.clone();
+        }
+        let (stem, extension) = self.file_name.split_at(self.extension_start);
+        let suffix = format!(" ({number}){extension}");
+        let mut end = stem.len().min(255 - suffix.len());
+        while !stem.is_char_boundary(end) {
+            end -= 1;
+        }
+        format!("{}{suffix}", &stem[..end])
     }
 
     #[must_use]
     pub fn as_str(&self) -> &str {
-        &self.0
+        &self.file_name
     }
 }
 
@@ -446,16 +466,16 @@ fn validate_upload_file_name(file_name: &str) -> Result<(), UploadFileNameError>
     Ok(())
 }
 
-fn validate_upload_file_extension(file_name: &str) -> Result<(), UploadFileNameError> {
+fn validate_upload_file_extension(file_name: &str) -> Result<usize, UploadFileNameError> {
     let extension = Path::new(file_name)
         .extension()
         .and_then(|extension| extension.to_str());
-    if extension.is_some_and(|extension| {
-        UploadFileName::EXTENSIONS_ALLOWED
+    if let Some(extension) = extension
+        && UploadFileName::EXTENSIONS_ALLOWED
             .iter()
             .any(|allowed| extension.eq_ignore_ascii_case(allowed))
-    }) {
-        return Ok(());
+    {
+        return Ok(file_name.len() - extension.len() - 1);
     }
 
     Err(UploadFileNameError::ExtensionNotAllowed {
@@ -565,6 +585,22 @@ mod tests {
             UploadFileName::try_new(format!("{}.rs", "a".repeat(253))),
             Err(UploadFileNameError::Invalid { .. })
         ));
+    }
+
+    #[test]
+    fn numbered_upload_names_preserve_extensions_and_fit_unicode_filename_limits() {
+        let name = UploadFileName::try_new(format!("{}.md", "é".repeat(126))).unwrap();
+        let numbered = name.numbered(999);
+        assert!(numbered.len() <= 255);
+        assert!(numbered.ends_with(" (999).md"));
+        assert!(UploadFileName::try_new(numbered).is_ok());
+        assert_eq!(name.numbered(0), name.as_str());
+        assert_eq!(
+            UploadFileName::try_new("archive.tar.gz")
+                .unwrap()
+                .numbered(1),
+            "archive.tar (1).gz"
+        );
     }
 
     #[test]

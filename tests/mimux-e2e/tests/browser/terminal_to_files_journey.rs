@@ -71,6 +71,8 @@ async fn copied_terminal_path_opens_in_files() -> Result<()> {
         grant_clipboard_permissions(&spec, &server).await?;
 
         let page = &spec.session.page;
+        let errors = mimux_e2e::console::capture_errors(page).await?;
+        server.authorize(page).await?;
         page.goto(&server.url("/?term=files_work"), None).await?;
         expect(page.locator(handles::TERMINAL_SCREEN))
             .to_be_visible()
@@ -114,6 +116,7 @@ async fn copied_terminal_path_opens_in_files() -> Result<()> {
         expect(page.locator(handles::FILES_SOURCE_PREVIEW))
             .to_contain_text(FIXTURE_BODY.trim())
             .await?;
+        errors.assert_silent()?;
         Ok(())
     }
     .await;

@@ -17,6 +17,7 @@ static PORT_ALLOCATOR: Mutex<()> = Mutex::new(());
 fn bin_with_data_home(data_home: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_mimux-server"));
     command.env("XDG_DATA_HOME", data_home);
+    command.env("XDG_STATE_HOME", data_home);
     command
 }
 

@@ -13,6 +13,14 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Prepare Mimux, start it when needed, and open Connections.
+    Connect(ConnectArgs),
+    /// Manage local network access without restarting terminals.
+    Lan(LanArgs),
+    /// Print a 15-minute pairing code, link, and QR for another device.
+    Pair(PairArgs),
+    /// List or revoke paired browsers.
+    Devices(DeviceArgs),
     /// Validate prerequisites and register the stopped user service.
     Setup,
     /// Start the registered Mimux user service.
@@ -62,6 +70,66 @@ pub enum TailscaleCommand {
     Status(StatusArgs),
     /// Disable only the Mimux root HTTPS handler.
     Disable,
+}
+
+#[derive(Debug, Args)]
+pub struct ConnectArgs {
+    /// Print pairing and computer management links without opening a browser.
+    #[arg(long)]
+    pub no_open: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct LanArgs {
+    #[command(subcommand)]
+    pub command: LanCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum LanCommand {
+    /// Enable unencrypted access from private IPv4 networks.
+    Enable {
+        /// LAN listener port. Reuses the saved port or selects one on first use.
+        #[arg(long, value_parser = parse_port)]
+        listen_port: Option<u16>,
+    },
+    /// Report LAN listener and IP addresses.
+    Status(StatusArgs),
+    /// Stop LAN access and detach its clients, preserving named shells.
+    Disable,
+}
+
+#[derive(Debug, Args)]
+pub struct PairArgs {
+    /// Choose the enabled connection to pair through.
+    #[arg(long, value_enum, default_value = "lan")]
+    pub via: PairRoute,
+    /// Select a reported address, such as an IP fallback.
+    #[arg(long)]
+    pub origin: Option<String>,
+    /// Emit the pairing URL and expiry as JSON.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+pub enum PairRoute {
+    Lan,
+    Tailscale,
+}
+
+#[derive(Debug, Args)]
+pub struct DeviceArgs {
+    #[command(subcommand)]
+    pub command: DeviceCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DeviceCommand {
+    /// List browsers authorized to use this computer.
+    List(StatusArgs),
+    /// Revoke one browser and close its active connections.
+    Revoke { device_id: String },
 }
 
 fn parse_port(value: &str) -> Result<u16, String> {

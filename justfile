@@ -173,6 +173,13 @@ bench-files *args:
     @cargo build --quiet --locked --release -p mimux-server
     @cargo run --quiet --locked --release -p mimux-benchmarks --bin file_ignore_report -- {{ args }}
 
+# Measure Files catalog requests and SQLite reads with the release application.
+[group('performance')]
+bench-projects *args:
+    @just build-client --release
+    @cargo build --quiet --locked --release -p mimux-benchmarks --bin project_catalog_server
+    @MIMUX_SERVER_EXE="{{ justfile_directory() }}/target/release/project_catalog_server" PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" MIMUX_BROWSER=chromium cargo run --quiet --locked --release -p mimux-e2e --bin project_catalog_report -- {{ args }}
+
 # Measure the vendored xterm renderer in a pinned Playwright browser.
 [group('performance')]
 bench-browser *args:

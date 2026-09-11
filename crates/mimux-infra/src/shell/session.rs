@@ -13,6 +13,7 @@ use anyhow::Context as _;
 use mimux_application::ports::{
     TerminalIo, TerminalSession, TerminalWorkingDirectory, TerminalWorkingDirectoryError,
 };
+use mimux_models::terminal::dimensions::TerminalDimensions;
 
 use crate::pty::PtyProcess;
 
@@ -113,8 +114,13 @@ pub(super) struct ManagedShell {
 }
 
 impl ManagedShell {
-    pub(super) fn spawn(directory: &Path, child_label: &str) -> anyhow::Result<Arc<Self>> {
-        let mut process = PtyProcess::spawn_default_shell(directory, child_label.to_owned())?;
+    pub(super) fn spawn(
+        directory: &Path,
+        child_label: &str,
+        dimensions: TerminalDimensions,
+    ) -> anyhow::Result<Arc<Self>> {
+        let mut process =
+            PtyProcess::spawn_default_shell(directory, child_label.to_owned(), dimensions)?;
         let io = process
             .take_io()
             .context("taking persistent shell byte streams")?;
@@ -157,10 +163,12 @@ impl ManagedShell {
         lock_recover(&self.output).detach(identity);
     }
 
-    fn resize(&self, columns: u16, rows: u16) {
-        if let Some(process) = lock_recover(&self.process).as_ref() {
-            process.resize(columns, rows);
-        }
+    pub(super) fn resize(&self, columns: u16, rows: u16) -> anyhow::Result<()> {
+        let process = lock_recover(&self.process);
+        process
+            .as_ref()
+            .context("shell has ended")?
+            .resize(columns, rows)
     }
 }
 
@@ -278,8 +286,8 @@ impl TerminalSession for ShellAttachment {
         )
     }
 
-    fn resize(&self, columns: u16, rows: u16) {
-        self.shell.resize(columns, rows);
+    fn resize(&self, columns: u16, rows: u16) -> anyhow::Result<()> {
+        self.shell.resize(columns, rows)
     }
 
     fn shutdown(self: Box<Self>) {}

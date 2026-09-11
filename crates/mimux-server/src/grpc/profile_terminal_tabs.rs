@@ -7,7 +7,7 @@ use mimux_application::profile_terminal_tabs::{
     open_profile_terminal_tab::{self, OpenProfileTerminalTabError},
 };
 use mimux_models::{ProfileId, ProfileTerminalTabs, SessionName};
-use mimux_wire::v1::{
+use mimux_wire::pb::{
     CloseProfileTerminalTabsRequest, CloseProfileTerminalTabsResponse, ErrorDetail, ErrorReason,
     OpenProfileTerminalTabRequest, OpenProfileTerminalTabResponse, WatchProfileTerminalTabsRequest,
     WatchProfileTerminalTabsResponse,

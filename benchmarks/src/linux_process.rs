@@ -100,8 +100,8 @@ impl ProcessTree {
             if !included.insert(pid) {
                 continue;
             }
-            let children_path = format!("/proc/{pid}/task/{pid}/children");
-            let children = match fs::read_to_string(&children_path) {
+            let tasks_path = format!("/proc/{pid}/task");
+            let tasks = match fs::read_dir(&tasks_path) {
                 Ok(value) => value,
                 Err(error)
                     if error.kind() == std::io::ErrorKind::NotFound && pid != self.root_pid =>
@@ -110,11 +110,22 @@ impl ProcessTree {
                 }
                 Err(error) => {
                     return Err(error)
-                        .with_context(|| format!("reading process children from {children_path}"));
+                        .with_context(|| format!("reading process threads from {tasks_path}"));
                 }
             };
-            for child in children.split_whitespace() {
-                pending.push(child.parse::<u32>().context("parsing child process ID")?);
+            for task in tasks {
+                let children = match fs::read_to_string(task?.path().join("children")) {
+                    Ok(children) => children,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(error) => return Err(error).context("reading thread children"),
+                };
+                pending.extend(
+                    children
+                        .split_whitespace()
+                        .map(str::parse::<u32>)
+                        .collect::<std::result::Result<Vec<_>, _>>()
+                        .context("parsing child process ID")?,
+                );
             }
         }
         Ok(included)
@@ -126,4 +137,29 @@ fn system_configuration(name: libc::c_int, label: &str) -> Result<u64> {
     let value = unsafe { libc::sysconf(name) };
     ensure!(value > 0, "could not read Linux {label}");
     u64::try_from(value).with_context(|| format!("Linux {label} does not fit u64"))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{process::Command, sync::mpsc, thread, time::Duration};
+
+    use super::ProcessTree;
+
+    #[test]
+    fn includes_children_spawned_by_worker_threads() {
+        let (spawned, process) = mpsc::sync_channel(1);
+        let (release, released) = mpsc::sync_channel(1);
+        let worker = thread::spawn(move || {
+            let mut child = Command::new("sleep").arg("10").spawn().unwrap();
+            spawned.send(child.id()).unwrap();
+            let _ = released.recv_timeout(Duration::from_secs(5));
+            let _ = child.kill();
+            child.wait().unwrap();
+        });
+        let child = process.recv_timeout(Duration::from_secs(5)).unwrap();
+        let pids = ProcessTree::new(std::process::id()).unwrap().pids();
+        release.send(()).unwrap();
+        worker.join().unwrap();
+        assert!(pids.unwrap().contains(&child));
+    }
 }

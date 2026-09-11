@@ -4,9 +4,10 @@ use leptos::prelude::*;
 use mimux_models::ProjectId;
 
 use crate::{
-    entities::projects::{api::query::use_list_projects, enabled_projects},
     shared::ui::{icon_tile::IconTile, lucide_icon::LucideIcon},
-    views::project_appearance::ProjectAppearanceMark,
+    views::projects::{
+        api::query::use_list_projects, enabled_projects, project_appearance::ProjectAppearanceMark,
+    },
 };
 
 #[component]

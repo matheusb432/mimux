@@ -9,8 +9,8 @@ use leptos::prelude::*;
 use leptos_i18n::Locale as _;
 use leptos_use::use_locales;
 use mimux_wire::{
+    pb::{ErrorDetail, ErrorReason},
     terminal::TerminalRejection,
-    v1::{ErrorDetail, ErrorReason},
 };
 
 const APPLICATION_LANGUAGE_STORAGE_KEY: &str = "mimux.language";
@@ -351,6 +351,9 @@ pub fn update_project_error_message(locale: Locale, error: &ErrorDetail) -> Stri
         ),
         ErrorReason::ProjectMetadataConflict => {
             td_string!(locale, errors.api.update_project.conflict).to_owned()
+        }
+        ErrorReason::ProjectUpdateWarningsUnacknowledged => {
+            td_string!(locale, errors.api.update_project.warnings_unacknowledged).to_owned()
         }
         _ => td_string!(locale, errors.api.update_project.unexpected).to_owned(),
     }
@@ -806,6 +809,9 @@ pub fn terminal_rejection_message(locale: Locale, error: &TerminalRejection) -> 
 #[must_use]
 pub fn list_files_error_message(locale: Locale, error: &ErrorDetail) -> String {
     match error_reason(error) {
+        ErrorReason::DirectoryEntryLimit => {
+            td_string!(locale, files.directory_entry_limit).to_owned()
+        }
         ErrorReason::PathMustBeAbsolute => with_path(
             error,
             |path| {
@@ -944,6 +950,9 @@ pub fn upload_file_error_message(locale: Locale, error: &ErrorDetail) -> String 
             ),
             None => td_string!(locale, errors.api.upload_file.unexpected).to_owned(),
         },
+        ErrorReason::UploadDestinationChanged => {
+            td_string!(locale, errors.api.upload_file.destination_changed).to_owned()
+        }
         ErrorReason::Busy => td_string!(locale, errors.api.upload_file.busy).to_owned(),
         _ => td_string!(locale, errors.api.upload_file.unexpected).to_owned(),
     }
@@ -965,8 +974,8 @@ fn with_path(
 mod tests {
     use leptos_i18n::{Locale as _, td_string};
     use mimux_wire::{
+        pb::{ErrorDetail, ErrorReason},
         terminal::TerminalRejection,
-        v1::{ErrorDetail, ErrorReason},
     };
 
     use super::{
@@ -1330,6 +1339,13 @@ mod tests {
         assert_eq!(
             update_project_error_message(Locale::pt_BR, &conflict),
             "Outro projeto já usa estes metadados.",
+        );
+        assert_eq!(
+            update_project_error_message(
+                Locale::en,
+                &detail(ErrorReason::ProjectUpdateWarningsUnacknowledged)
+            ),
+            "Confirm the session warnings before saving.",
         );
 
         assert_eq!(

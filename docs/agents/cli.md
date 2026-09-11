@@ -9,6 +9,7 @@ Read [Project architecture](architecture.md) before changing crate boundaries an
 The installed command owns setup, local lifecycle, health, and optional private access:
 
 ```text
+mimux connect
 mimux setup
 mimux up
 mimux down
@@ -18,6 +19,12 @@ mimux autostart disable
 mimux tailscale enable
 mimux tailscale status
 mimux tailscale disable
+mimux lan enable
+mimux lan status
+mimux lan disable
+mimux pair --via lan
+mimux devices list
+mimux devices revoke <device-id>
 ```
 
 `mimux setup` validates the sibling `mimux-server` version, validates `tmux` only when an existing database selects the persistent tmux lifecycle, writes the user TOML configuration, and registers the native user service with the persisted autostart preference. A missing or pre-settings database uses direct shell and disabled autostart. The server creates and migrates the database on startup. Cargo owns binary installation and replacement; do not add a downloader, copied runtime directory, self-updater, backup manager, or custom rollback state machine.
@@ -31,6 +38,8 @@ The CLI gathers local state without calling a Mimux application endpoint:
 - `mimux status` reads process and TCP listener state, then requires one `mimux-server` process to own every listener on the configured port. Linux retains its `/proc` ownership adapter; macOS and Windows use `listeners`.
 - Autostart commands serialize against `system_settings`, update the native user service, and commit the matching database value. If database persistence fails, they attempt to restore the previous native state.
 - Tailscale commands invoke `tailscale` and classify the typed JSON returned by `tailscale status --json` and `tailscale serve status --json`.
+
+Connection commands invoke the validated sibling `mimux-server connections` command. That executable reads the private host credential and consumes generated connection RPCs. `mimux connect` skips setup and service lifecycle calls when the configured server is healthy.
 
 The CLI must not call a Mimux gRPC or WebSocket endpoint. Keep network, process, filesystem, and environment reads in the imperative shell; keep version, prerequisite, health, ownership, and Serve-handler classification as local decisions over gathered values.
 

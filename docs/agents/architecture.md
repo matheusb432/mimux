@@ -64,11 +64,15 @@ Wire DTOs own serialization. Do not put domain decisions in wire types or expose
 
 ## Frontend architecture
 
-The client dependency direction is `app -> views -> entities -> shared`:
+The client dependency direction is `app -> views -> shared`:
 
 - `app` owns composition, routing, persistent navigation, global styles, and application-lifetime listeners.
-- `views` owns route screens, view state, and view-specific browser adapters.
-- `entities` owns reusable product state and operations.
+- `views` owns product features, including route screens, components, state, API operations, and browser adapters.
 - `shared` owns domain-free UI and browser infrastructure.
+
+Feature code stays together under `views/<feature>`, including settings screens and reusable operations.
+Features may consume another feature's reusable modules; those modules must not depend on consuming screens or their private state.
+`app` composes provider lifetimes and routing.
+See [Client work](client.md) for module ownership and interaction rules.
 
 Frontend transport keeps connection state independent of the browser framework. The client consumes models and wire contracts without depending on backend implementation crates.

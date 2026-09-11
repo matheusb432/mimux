@@ -4,15 +4,19 @@ use mimux_models::{
     CmdPaletteActionText, CmdPaletteIcon, CmdPaletteItemLabel, CmdPaletteKeypress,
     CmdPaletteKeypressKey, CmdPaletteKeypressModifier, CmdPaletteMenu, CmdPaletteMenuGraph,
     CmdPaletteMenuId, CmdPaletteMenuPlacementOption, CmdPaletteMenuTarget, CmdPaletteTextAction,
-    FileIconTheme, Profile, ProfileFileFilter, ProfileId, ProfileKeybarConfiguration, ProfileName,
-    ProfileTerminalTab, ProfileTerminalTabs, Project, ProjectAppearance, ProjectColor,
-    ProjectFileIgnoreMode, ProjectIcon, ProjectId, ProjectMoveDirection, ProjectMuxSessionName,
-    ProjectName, ProjectPath, ProjectStatus, SessionName, TerminalActionTarget,
-    TerminalBuiltInAction, TerminalShellLifecycle, ViewableFileExtensions, rgb_color::RgbColor,
+    FileIconTheme, PatchField, Profile, ProfileFileFilter, ProfileId, ProfileKeybarConfiguration,
+    ProfileName, ProfileTerminalTab, ProfileTerminalTabs, Project, ProjectAppearance,
+    ProjectChanges, ProjectColor, ProjectFileIgnoreMode, ProjectIcon, ProjectId,
+    ProjectMoveDirection, ProjectMuxSessionName, ProjectName, ProjectPath,
+    ProjectPushNotifications, ProjectStatus, ProjectUpdateWarning, ProjectUpdateWarnings,
+    SessionName, SetField, TerminalActionTarget, TerminalBuiltInAction, TerminalShellLifecycle,
+    ViewableFileExtensions,
+    project::upload_directory::{ProjectUploadDirectory, ProjectUploadDirectoryKind},
+    rgb_color::RgbColor,
 };
 use thiserror::Error;
 
-use crate::v1;
+use crate::pb;
 
 #[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
 pub enum DecodeModelError {
@@ -24,15 +28,56 @@ pub enum DecodeModelError {
     UnknownEnum(&'static str),
 }
 
-impl From<&Project> for v1::Project {
+impl DecodeModelError {
+    #[must_use]
+    pub const fn field(self) -> &'static str {
+        match self {
+            Self::MissingField(field) | Self::InvalidField(field) | Self::UnknownEnum(field) => {
+                field
+            }
+        }
+    }
+}
+
+impl From<&ProjectUploadDirectory> for pb::ProjectUploadDirectory {
+    fn from(directory: &ProjectUploadDirectory) -> Self {
+        use pb::project_upload_directory::Source;
+        let path = directory.as_str().to_owned();
+        Self {
+            source: Some(match directory.kind() {
+                ProjectUploadDirectoryKind::Relative => Source::RelativePath(path),
+                ProjectUploadDirectoryKind::Absolute => Source::AbsolutePath(path),
+            }),
+        }
+    }
+}
+
+impl TryFrom<pb::ProjectUploadDirectory> for ProjectUploadDirectory {
+    type Error = DecodeModelError;
+
+    fn try_from(directory: pb::ProjectUploadDirectory) -> Result<Self, Self::Error> {
+        use pb::project_upload_directory::Source;
+        let (kind, path) = match directory
+            .source
+            .ok_or(DecodeModelError::MissingField("upload_directory.source"))?
+        {
+            Source::RelativePath(path) => (ProjectUploadDirectoryKind::Relative, path),
+            Source::AbsolutePath(path) => (ProjectUploadDirectoryKind::Absolute, path),
+        };
+        Self::try_new(kind, path).map_err(|_| DecodeModelError::InvalidField("upload_directory"))
+    }
+}
+
+impl From<&Project> for pb::Project {
     fn from(project: &Project) -> Self {
         Self {
+            upload_directory: Some(project.upload_directory().into()),
             id: project.id().to_string(),
             display_name: project.display_name().to_string(),
             directory: project.path().to_string(),
             mux_session_name: project.mux_session_name().to_string(),
             color: project.configured_color().map(|color| color.to_string()),
-            status: i32::from(v1::ProjectStatus::from(project.status())),
+            status: i32::from(pb::ProjectStatus::from(project.status())),
             appearance: Some(project.appearance().into()),
             viewable_extensions: project
                 .viewable_extensions()
@@ -40,20 +85,27 @@ impl From<&Project> for v1::Project {
                 .iter()
                 .map(ToString::to_string)
                 .collect(),
-            file_ignore_mode: i32::from(v1::ProjectFileIgnoreMode::from(
+            file_ignore_mode: i32::from(pb::ProjectFileIgnoreMode::from(
                 project.file_ignore_mode(),
+            )),
+            push_notifications: i32::from(pb::ProjectPushNotifications::from(
+                project.push_notifications(),
             )),
         }
     }
 }
 
-impl TryFrom<v1::Project> for Project {
+impl TryFrom<pb::Project> for Project {
     type Error = DecodeModelError;
 
-    fn try_from(project: v1::Project) -> Result<Self, Self::Error> {
+    fn try_from(project: pb::Project) -> Result<Self, Self::Error> {
         let viewable_extensions = ViewableFileExtensions::try_new(project.viewable_extensions)
             .map_err(|_| DecodeModelError::InvalidField("project.viewable_extensions"))?;
         let file_ignore_mode = decode_project_file_ignore_mode(project.file_ignore_mode)?;
+        let upload_directory = project
+            .upload_directory
+            .ok_or(DecodeModelError::MissingField("project.upload_directory"))?
+            .try_into()?;
         Ok(Self::new_with_appearance(
             ProjectId::try_new(project.id)
                 .map_err(|_| DecodeModelError::InvalidField("project.id"))?,
@@ -76,11 +128,149 @@ impl TryFrom<v1::Project> for Project {
             decode_project_status(project.status)?,
         )
         .with_viewable_extensions(viewable_extensions)
-        .with_file_ignore_mode(file_ignore_mode))
+        .with_file_ignore_mode(file_ignore_mode)
+        .with_upload_directory(upload_directory)
+        .with_push_notifications(decode_project_push_notifications(
+            project.push_notifications,
+            "project.push_notifications",
+        )?))
     }
 }
 
-impl From<ProjectStatus> for v1::ProjectStatus {
+impl From<&ProjectChanges> for pb::ProjectChanges {
+    fn from(changes: &ProjectChanges) -> Self {
+        Self {
+            display_name: changes
+                .display_name
+                .as_ref()
+                .map(ToString::to_string)
+                .into_option(),
+            directory: changes
+                .directory
+                .as_ref()
+                .map(ToString::to_string)
+                .into_option(),
+            mux_session_name: changes
+                .mux_session_name
+                .as_ref()
+                .map(ToString::to_string)
+                .into_option(),
+            file_ignore_mode: changes
+                .file_ignore_mode
+                .map(|mode| i32::from(pb::ProjectFileIgnoreMode::from(mode)))
+                .into_option(),
+            upload_directory: changes
+                .upload_directory
+                .as_ref()
+                .map(Into::into)
+                .into_option(),
+            color: encode_string_patch(changes.color.as_ref().map(ToString::to_string)),
+            viewable_extensions: changes
+                .viewable_extensions
+                .as_ref()
+                .map(|extensions| pb::ProjectViewableExtensions {
+                    extensions: extensions
+                        .as_slice()
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect(),
+                })
+                .into_option(),
+            push_notifications: changes
+                .push_notifications
+                .map(|setting| i32::from(pb::ProjectPushNotifications::from(setting)))
+                .into_option(),
+        }
+    }
+}
+
+impl TryFrom<pb::ProjectChanges> for ProjectChanges {
+    type Error = DecodeModelError;
+
+    fn try_from(changes: pb::ProjectChanges) -> Result<Self, Self::Error> {
+        Ok(Self {
+            display_name: decode_set_field(changes.display_name, "display_name", |value| {
+                ProjectName::try_new(value).ok()
+            })?,
+            directory: decode_set_field(changes.directory, "directory", |value| {
+                ProjectPath::try_new(value).ok()
+            })?,
+            mux_session_name: decode_set_field(
+                changes.mux_session_name,
+                "mux_session_name",
+                |value| ProjectMuxSessionName::try_new(value).ok(),
+            )?,
+            color: decode_string_patch(changes.color, "color", |value| {
+                ProjectColor::try_new(value).ok()
+            })?,
+            viewable_extensions: decode_set_field(
+                changes.viewable_extensions,
+                "viewable_extensions",
+                |extensions| ViewableFileExtensions::try_new(extensions.extensions).ok(),
+            )?,
+            file_ignore_mode: changes
+                .file_ignore_mode
+                .map(decode_project_file_ignore_mode)
+                .transpose()?
+                .into(),
+            upload_directory: changes
+                .upload_directory
+                .map(ProjectUploadDirectory::try_from)
+                .transpose()?
+                .into(),
+            push_notifications: changes
+                .push_notifications
+                .map(|value| decode_project_push_notifications(value, "push_notifications"))
+                .transpose()?
+                .into(),
+        })
+    }
+}
+
+fn decode_set_field<Raw, Value>(
+    raw: Option<Raw>,
+    field: &'static str,
+    parse: impl FnOnce(Raw) -> Option<Value>,
+) -> Result<SetField<Value>, DecodeModelError> {
+    raw.map(|raw| parse(raw).ok_or(DecodeModelError::InvalidField(field)))
+        .transpose()
+        .map(SetField::from)
+}
+
+fn encode_string_patch(patch: PatchField<String>) -> Option<pb::StringPatchField> {
+    use pb::string_patch_field::Operation;
+    match patch {
+        PatchField::NoAction => None,
+        PatchField::Set(value) => Some(pb::StringPatchField {
+            operation: Some(Operation::Set(value)),
+        }),
+        PatchField::Clear => Some(pb::StringPatchField {
+            operation: Some(Operation::Clear(pb::ClearField {})),
+        }),
+    }
+}
+
+fn decode_string_patch<Value>(
+    patch: Option<pb::StringPatchField>,
+    field: &'static str,
+    parse: impl FnOnce(String) -> Option<Value>,
+) -> Result<PatchField<Value>, DecodeModelError> {
+    use pb::string_patch_field::Operation;
+    let Some(patch) = patch else {
+        return Ok(PatchField::NoAction);
+    };
+    match patch
+        .operation
+        .ok_or(DecodeModelError::MissingField(field))?
+    {
+        Operation::Set(value) => parse(value)
+            .map(PatchField::Set)
+            .ok_or(DecodeModelError::InvalidField(field)),
+        Operation::Clear(pb::ClearField {}) => Ok(PatchField::Clear),
+    }
+}
+
+impl From<ProjectStatus> for pb::ProjectStatus {
     fn from(status: ProjectStatus) -> Self {
         match status {
             ProjectStatus::Enabled => Self::Enabled,
@@ -89,7 +279,7 @@ impl From<ProjectStatus> for v1::ProjectStatus {
     }
 }
 
-impl From<ProjectFileIgnoreMode> for v1::ProjectFileIgnoreMode {
+impl From<ProjectFileIgnoreMode> for pb::ProjectFileIgnoreMode {
     fn from(mode: ProjectFileIgnoreMode) -> Self {
         match mode {
             ProjectFileIgnoreMode::ShowAll => Self::ShowAll,
@@ -101,18 +291,83 @@ impl From<ProjectFileIgnoreMode> for v1::ProjectFileIgnoreMode {
 pub fn decode_project_file_ignore_mode(
     value: i32,
 ) -> Result<ProjectFileIgnoreMode, DecodeModelError> {
-    match v1::ProjectFileIgnoreMode::try_from(value)
+    match pb::ProjectFileIgnoreMode::try_from(value)
         .map_err(|_| DecodeModelError::UnknownEnum("project.file_ignore_mode"))?
     {
-        v1::ProjectFileIgnoreMode::Unspecified => {
+        pb::ProjectFileIgnoreMode::Unspecified => {
             Err(DecodeModelError::UnknownEnum("project.file_ignore_mode"))
         }
-        v1::ProjectFileIgnoreMode::ShowAll => Ok(ProjectFileIgnoreMode::ShowAll),
-        v1::ProjectFileIgnoreMode::GitIgnore => Ok(ProjectFileIgnoreMode::GitIgnore),
+        pb::ProjectFileIgnoreMode::ShowAll => Ok(ProjectFileIgnoreMode::ShowAll),
+        pb::ProjectFileIgnoreMode::GitIgnore => Ok(ProjectFileIgnoreMode::GitIgnore),
     }
 }
 
-impl From<TerminalShellLifecycle> for v1::TerminalShellLifecycle {
+impl From<ProjectPushNotifications> for pb::ProjectPushNotifications {
+    fn from(setting: ProjectPushNotifications) -> Self {
+        match setting {
+            ProjectPushNotifications::FollowsDevice => Self::FollowsDevice,
+            ProjectPushNotifications::Enabled => Self::Enabled,
+            ProjectPushNotifications::Disabled => Self::Disabled,
+        }
+    }
+}
+
+pub fn decode_project_push_notifications(
+    value: i32,
+    field: &'static str,
+) -> Result<ProjectPushNotifications, DecodeModelError> {
+    match pb::ProjectPushNotifications::try_from(value)
+        .map_err(|_| DecodeModelError::UnknownEnum(field))?
+    {
+        pb::ProjectPushNotifications::Unspecified => Err(DecodeModelError::UnknownEnum(field)),
+        pb::ProjectPushNotifications::FollowsDevice => Ok(ProjectPushNotifications::FollowsDevice),
+        pb::ProjectPushNotifications::Enabled => Ok(ProjectPushNotifications::Enabled),
+        pb::ProjectPushNotifications::Disabled => Ok(ProjectPushNotifications::Disabled),
+    }
+}
+
+impl From<ProjectUpdateWarning> for pb::ProjectUpdateWarning {
+    fn from(warning: ProjectUpdateWarning) -> Self {
+        match warning {
+            ProjectUpdateWarning::MuxSessionRenamed => Self::MuxSessionRenamed,
+            ProjectUpdateWarning::DirectoryRenamed => Self::DirectoryRenamed,
+        }
+    }
+}
+
+#[must_use]
+pub fn encode_project_update_warnings(warnings: &ProjectUpdateWarnings) -> Vec<i32> {
+    warnings
+        .as_slice()
+        .iter()
+        .map(|warning| i32::from(pb::ProjectUpdateWarning::from(*warning)))
+        .collect()
+}
+
+pub fn decode_project_update_warnings(
+    values: &[i32],
+    field: &'static str,
+) -> Result<ProjectUpdateWarnings, DecodeModelError> {
+    values
+        .iter()
+        .map(|value| decode_project_update_warning(*value, field))
+        .collect()
+}
+
+fn decode_project_update_warning(
+    value: i32,
+    field: &'static str,
+) -> Result<ProjectUpdateWarning, DecodeModelError> {
+    match pb::ProjectUpdateWarning::try_from(value)
+        .map_err(|_| DecodeModelError::UnknownEnum(field))?
+    {
+        pb::ProjectUpdateWarning::Unspecified => Err(DecodeModelError::UnknownEnum(field)),
+        pb::ProjectUpdateWarning::MuxSessionRenamed => Ok(ProjectUpdateWarning::MuxSessionRenamed),
+        pb::ProjectUpdateWarning::DirectoryRenamed => Ok(ProjectUpdateWarning::DirectoryRenamed),
+    }
+}
+
+impl From<TerminalShellLifecycle> for pb::TerminalShellLifecycle {
     fn from(lifecycle: TerminalShellLifecycle) -> Self {
         match lifecycle {
             TerminalShellLifecycle::Tmux => Self::Tmux,
@@ -124,18 +379,18 @@ impl From<TerminalShellLifecycle> for v1::TerminalShellLifecycle {
 pub fn decode_terminal_shell_lifecycle(
     value: i32,
 ) -> Result<TerminalShellLifecycle, DecodeModelError> {
-    match v1::TerminalShellLifecycle::try_from(value)
+    match pb::TerminalShellLifecycle::try_from(value)
         .map_err(|_| DecodeModelError::UnknownEnum("terminal_shell_lifecycle"))?
     {
-        v1::TerminalShellLifecycle::Unspecified => {
+        pb::TerminalShellLifecycle::Unspecified => {
             Err(DecodeModelError::UnknownEnum("terminal_shell_lifecycle"))
         }
-        v1::TerminalShellLifecycle::Tmux => Ok(TerminalShellLifecycle::Tmux),
-        v1::TerminalShellLifecycle::Shell => Ok(TerminalShellLifecycle::Shell),
+        pb::TerminalShellLifecycle::Tmux => Ok(TerminalShellLifecycle::Tmux),
+        pb::TerminalShellLifecycle::Shell => Ok(TerminalShellLifecycle::Shell),
     }
 }
 
-impl From<FileIconTheme> for v1::FileIconTheme {
+impl From<FileIconTheme> for pb::FileIconTheme {
     fn from(theme: FileIconTheme) -> Self {
         match theme {
             FileIconTheme::CatppuccinLatte => Self::CatppuccinLatte,
@@ -146,27 +401,27 @@ impl From<FileIconTheme> for v1::FileIconTheme {
 }
 
 pub fn decode_file_icon_theme(value: i32) -> Result<FileIconTheme, DecodeModelError> {
-    match v1::FileIconTheme::try_from(value)
+    match pb::FileIconTheme::try_from(value)
         .map_err(|_| DecodeModelError::UnknownEnum("file_icon_theme"))?
     {
-        v1::FileIconTheme::Unspecified => Err(DecodeModelError::UnknownEnum("file_icon_theme")),
-        v1::FileIconTheme::CatppuccinLatte => Ok(FileIconTheme::CatppuccinLatte),
-        v1::FileIconTheme::CatppuccinMacchiato => Ok(FileIconTheme::CatppuccinMacchiato),
-        v1::FileIconTheme::Material => Ok(FileIconTheme::Material),
+        pb::FileIconTheme::Unspecified => Err(DecodeModelError::UnknownEnum("file_icon_theme")),
+        pb::FileIconTheme::CatppuccinLatte => Ok(FileIconTheme::CatppuccinLatte),
+        pb::FileIconTheme::CatppuccinMacchiato => Ok(FileIconTheme::CatppuccinMacchiato),
+        pb::FileIconTheme::Material => Ok(FileIconTheme::Material),
     }
 }
 
 fn decode_project_status(value: i32) -> Result<ProjectStatus, DecodeModelError> {
-    match v1::ProjectStatus::try_from(value)
+    match pb::ProjectStatus::try_from(value)
         .map_err(|_| DecodeModelError::UnknownEnum("project.status"))?
     {
-        v1::ProjectStatus::Unspecified => Err(DecodeModelError::UnknownEnum("project.status")),
-        v1::ProjectStatus::Enabled => Ok(ProjectStatus::Enabled),
-        v1::ProjectStatus::Disabled => Ok(ProjectStatus::Disabled),
+        pb::ProjectStatus::Unspecified => Err(DecodeModelError::UnknownEnum("project.status")),
+        pb::ProjectStatus::Enabled => Ok(ProjectStatus::Enabled),
+        pb::ProjectStatus::Disabled => Ok(ProjectStatus::Disabled),
     }
 }
 
-impl From<ProfileFileFilter> for v1::ProfileFileFilter {
+impl From<ProfileFileFilter> for pb::ProfileFileFilter {
     fn from(filter: ProfileFileFilter) -> Self {
         match filter {
             ProfileFileFilter::ProfileProjects => Self::ProfileProjects,
@@ -176,18 +431,18 @@ impl From<ProfileFileFilter> for v1::ProfileFileFilter {
 }
 
 pub fn decode_profile_file_filter(value: i32) -> Result<ProfileFileFilter, DecodeModelError> {
-    match v1::ProfileFileFilter::try_from(value)
+    match pb::ProfileFileFilter::try_from(value)
         .map_err(|_| DecodeModelError::UnknownEnum("profile_file_filter"))?
     {
-        v1::ProfileFileFilter::Unspecified => {
+        pb::ProfileFileFilter::Unspecified => {
             Err(DecodeModelError::UnknownEnum("profile_file_filter"))
         }
-        v1::ProfileFileFilter::ProfileProjects => Ok(ProfileFileFilter::ProfileProjects),
-        v1::ProfileFileFilter::AllFiles => Ok(ProfileFileFilter::AllFiles),
+        pb::ProfileFileFilter::ProfileProjects => Ok(ProfileFileFilter::ProfileProjects),
+        pb::ProfileFileFilter::AllFiles => Ok(ProfileFileFilter::AllFiles),
     }
 }
 
-impl From<ProjectMoveDirection> for v1::ProjectMoveDirection {
+impl From<ProjectMoveDirection> for pb::ProjectMoveDirection {
     fn from(direction: ProjectMoveDirection) -> Self {
         match direction {
             ProjectMoveDirection::Up => Self::Up,
@@ -197,18 +452,18 @@ impl From<ProjectMoveDirection> for v1::ProjectMoveDirection {
 }
 
 pub fn decode_project_move_direction(value: i32) -> Result<ProjectMoveDirection, DecodeModelError> {
-    match v1::ProjectMoveDirection::try_from(value)
+    match pb::ProjectMoveDirection::try_from(value)
         .map_err(|_| DecodeModelError::UnknownEnum("project_move_direction"))?
     {
-        v1::ProjectMoveDirection::Unspecified => {
+        pb::ProjectMoveDirection::Unspecified => {
             Err(DecodeModelError::UnknownEnum("project_move_direction"))
         }
-        v1::ProjectMoveDirection::Up => Ok(ProjectMoveDirection::Up),
-        v1::ProjectMoveDirection::Down => Ok(ProjectMoveDirection::Down),
+        pb::ProjectMoveDirection::Up => Ok(ProjectMoveDirection::Up),
+        pb::ProjectMoveDirection::Down => Ok(ProjectMoveDirection::Down),
     }
 }
 
-impl From<&ProjectAppearance> for v1::ProjectAppearance {
+impl From<&ProjectAppearance> for pb::ProjectAppearance {
     fn from(appearance: &ProjectAppearance) -> Self {
         Self {
             icon: appearance.icon().as_str().to_owned(),
@@ -218,10 +473,10 @@ impl From<&ProjectAppearance> for v1::ProjectAppearance {
     }
 }
 
-impl TryFrom<v1::ProjectAppearance> for ProjectAppearance {
+impl TryFrom<pb::ProjectAppearance> for ProjectAppearance {
     type Error = DecodeModelError;
 
-    fn try_from(appearance: v1::ProjectAppearance) -> Result<Self, Self::Error> {
+    fn try_from(appearance: pb::ProjectAppearance) -> Result<Self, Self::Error> {
         let icon = ProjectIcon::try_new(appearance.icon)
             .map_err(|_| DecodeModelError::InvalidField("project_appearance.icon"))?;
         let color = ProjectColor::try_new(appearance.color)
@@ -238,7 +493,7 @@ impl TryFrom<v1::ProjectAppearance> for ProjectAppearance {
     }
 }
 
-impl From<&Profile> for v1::Profile {
+impl From<&Profile> for pb::Profile {
     fn from(profile: &Profile) -> Self {
         Self {
             profile_id: *profile.id().as_ref(),
@@ -246,19 +501,19 @@ impl From<&Profile> for v1::Profile {
             projects: profile
                 .projects()
                 .iter()
-                .map(|project| v1::ProfileProject {
+                .map(|project| pb::ProfileProject {
                     project_id: project.id().to_string(),
                 })
                 .collect(),
-            file_filter: v1::ProfileFileFilter::from(profile.file_filter()).into(),
+            file_filter: pb::ProfileFileFilter::from(profile.file_filter()).into(),
         }
     }
 }
 
-impl TryFrom<v1::Profile> for Profile {
+impl TryFrom<pb::Profile> for Profile {
     type Error = DecodeModelError;
 
-    fn try_from(profile: v1::Profile) -> Result<Self, Self::Error> {
+    fn try_from(profile: pb::Profile) -> Result<Self, Self::Error> {
         let projects = profile
             .projects
             .into_iter()
@@ -279,7 +534,7 @@ impl TryFrom<v1::Profile> for Profile {
     }
 }
 
-impl From<&ProfileTerminalTab> for v1::ProfileTerminalTab {
+impl From<&ProfileTerminalTab> for pb::ProfileTerminalTab {
     fn from(tab: &ProfileTerminalTab) -> Self {
         Self {
             project_id: tab.project_id().to_string(),
@@ -288,10 +543,10 @@ impl From<&ProfileTerminalTab> for v1::ProfileTerminalTab {
     }
 }
 
-impl TryFrom<v1::ProfileTerminalTab> for ProfileTerminalTab {
+impl TryFrom<pb::ProfileTerminalTab> for ProfileTerminalTab {
     type Error = DecodeModelError;
 
-    fn try_from(tab: v1::ProfileTerminalTab) -> Result<Self, Self::Error> {
+    fn try_from(tab: pb::ProfileTerminalTab) -> Result<Self, Self::Error> {
         let project_id = ProjectId::try_new(tab.project_id)
             .map_err(|_| DecodeModelError::InvalidField("profile_terminal_tab.project_id"))?;
         let session_name = SessionName::try_new(tab.session_name)
@@ -300,23 +555,23 @@ impl TryFrom<v1::ProfileTerminalTab> for ProfileTerminalTab {
     }
 }
 
-impl From<&ProfileTerminalTabs> for v1::ProfileTerminalTabs {
+impl From<&ProfileTerminalTabs> for pb::ProfileTerminalTabs {
     fn from(tabs: &ProfileTerminalTabs) -> Self {
         Self {
             profile_id: *tabs.profile_id().as_ref(),
             tabs: tabs
                 .tabs()
                 .iter()
-                .map(v1::ProfileTerminalTab::from)
+                .map(pb::ProfileTerminalTab::from)
                 .collect(),
         }
     }
 }
 
-impl TryFrom<v1::ProfileTerminalTabs> for ProfileTerminalTabs {
+impl TryFrom<pb::ProfileTerminalTabs> for ProfileTerminalTabs {
     type Error = DecodeModelError;
 
-    fn try_from(tabs: v1::ProfileTerminalTabs) -> Result<Self, Self::Error> {
+    fn try_from(tabs: pb::ProfileTerminalTabs) -> Result<Self, Self::Error> {
         let profile_id = ProfileId::try_new(tabs.profile_id)
             .map_err(|_| DecodeModelError::InvalidField("profile_terminal_tabs.profile_id"))?;
         let tabs = tabs
@@ -329,18 +584,18 @@ impl TryFrom<v1::ProfileTerminalTabs> for ProfileTerminalTabs {
     }
 }
 
-impl From<&[Profile]> for v1::ListProfilesResponse {
+impl From<&[Profile]> for pb::ListProfilesResponse {
     fn from(profiles: &[Profile]) -> Self {
         Self {
-            profiles: profiles.iter().map(v1::Profile::from).collect(),
+            profiles: profiles.iter().map(pb::Profile::from).collect(),
         }
     }
 }
 
-impl TryFrom<v1::ListProfilesResponse> for Vec<Profile> {
+impl TryFrom<pb::ListProfilesResponse> for Vec<Profile> {
     type Error = DecodeModelError;
 
-    fn try_from(profiles: v1::ListProfilesResponse) -> Result<Self, Self::Error> {
+    fn try_from(profiles: pb::ListProfilesResponse) -> Result<Self, Self::Error> {
         profiles
             .profiles
             .into_iter()
@@ -349,7 +604,7 @@ impl TryFrom<v1::ListProfilesResponse> for Vec<Profile> {
     }
 }
 
-impl From<CmdPaletteKeypressModifier> for v1::CommandPaletteKeypressModifier {
+impl From<CmdPaletteKeypressModifier> for pb::CommandPaletteKeypressModifier {
     fn from(modifier: CmdPaletteKeypressModifier) -> Self {
         match modifier {
             CmdPaletteKeypressModifier::Control => Self::Control,
@@ -359,28 +614,28 @@ impl From<CmdPaletteKeypressModifier> for v1::CommandPaletteKeypressModifier {
 }
 
 fn decode_keypress_modifier(value: i32) -> Result<CmdPaletteKeypressModifier, DecodeModelError> {
-    match v1::CommandPaletteKeypressModifier::try_from(value)
+    match pb::CommandPaletteKeypressModifier::try_from(value)
         .map_err(|_| DecodeModelError::UnknownEnum("command_palette_keypress.modifier"))?
     {
-        v1::CommandPaletteKeypressModifier::Unspecified => Err(DecodeModelError::UnknownEnum(
+        pb::CommandPaletteKeypressModifier::Unspecified => Err(DecodeModelError::UnknownEnum(
             "command_palette_keypress.modifier",
         )),
-        v1::CommandPaletteKeypressModifier::Control => Ok(CmdPaletteKeypressModifier::Control),
-        v1::CommandPaletteKeypressModifier::Alt => Ok(CmdPaletteKeypressModifier::Alt),
+        pb::CommandPaletteKeypressModifier::Control => Ok(CmdPaletteKeypressModifier::Control),
+        pb::CommandPaletteKeypressModifier::Alt => Ok(CmdPaletteKeypressModifier::Alt),
     }
 }
 
 fn encode_keypress_modifier(modifier: CmdPaletteKeypressModifier) -> i32 {
-    i32::from(v1::CommandPaletteKeypressModifier::from(modifier))
+    i32::from(pb::CommandPaletteKeypressModifier::from(modifier))
 }
 
-impl From<&CmdPaletteActionDefinition> for v1::CommandPaletteActionDefinition {
+impl From<&CmdPaletteActionDefinition> for pb::CommandPaletteActionDefinition {
     fn from(definition: &CmdPaletteActionDefinition) -> Self {
-        use v1::command_palette_action_definition::Value;
+        use pb::command_palette_action_definition::Value;
 
         let (value, submit) = match definition {
             CmdPaletteActionDefinition::Keypress(keypress) => (
-                Value::Keypress(v1::CommandPaletteKeypress {
+                Value::Keypress(pb::CommandPaletteKeypress {
                     key: keypress.key().to_string(),
                     modifier: keypress.modifier().map(encode_keypress_modifier),
                 }),
@@ -397,11 +652,11 @@ impl From<&CmdPaletteActionDefinition> for v1::CommandPaletteActionDefinition {
     }
 }
 
-impl TryFrom<v1::CommandPaletteActionDefinition> for CmdPaletteActionDefinition {
+impl TryFrom<pb::CommandPaletteActionDefinition> for CmdPaletteActionDefinition {
     type Error = DecodeModelError;
 
-    fn try_from(definition: v1::CommandPaletteActionDefinition) -> Result<Self, Self::Error> {
-        use v1::command_palette_action_definition::Value;
+    fn try_from(definition: pb::CommandPaletteActionDefinition) -> Result<Self, Self::Error> {
+        use pb::command_palette_action_definition::Value;
 
         let value = definition.value.ok_or(DecodeModelError::MissingField(
             "command_palette_action_definition.value",
@@ -432,7 +687,7 @@ impl TryFrom<v1::CommandPaletteActionDefinition> for CmdPaletteActionDefinition 
     }
 }
 
-impl From<&CmdPaletteActionConfiguration> for v1::CommandPaletteActionConfiguration {
+impl From<&CmdPaletteActionConfiguration> for pb::CommandPaletteActionConfiguration {
     fn from(configuration: &CmdPaletteActionConfiguration) -> Self {
         Self {
             label: configuration.label().map(ToString::to_string),
@@ -445,10 +700,10 @@ impl From<&CmdPaletteActionConfiguration> for v1::CommandPaletteActionConfigurat
     }
 }
 
-impl TryFrom<v1::CommandPaletteActionConfiguration> for CmdPaletteActionConfiguration {
+impl TryFrom<pb::CommandPaletteActionConfiguration> for CmdPaletteActionConfiguration {
     type Error = DecodeModelError;
 
-    fn try_from(configuration: v1::CommandPaletteActionConfiguration) -> Result<Self, Self::Error> {
+    fn try_from(configuration: pb::CommandPaletteActionConfiguration) -> Result<Self, Self::Error> {
         let color_override = configuration
             .color_override
             .map(RgbColor::try_new)
@@ -473,7 +728,7 @@ impl TryFrom<v1::CommandPaletteActionConfiguration> for CmdPaletteActionConfigur
     }
 }
 
-impl From<&CmdPaletteAction> for v1::CommandPaletteAction {
+impl From<&CmdPaletteAction> for pb::CommandPaletteAction {
     fn from(action: &CmdPaletteAction) -> Self {
         Self {
             command_palette_action_id: *action.id().as_ref(),
@@ -482,10 +737,10 @@ impl From<&CmdPaletteAction> for v1::CommandPaletteAction {
     }
 }
 
-impl TryFrom<v1::CommandPaletteAction> for CmdPaletteAction {
+impl TryFrom<pb::CommandPaletteAction> for CmdPaletteAction {
     type Error = DecodeModelError;
 
-    fn try_from(action: v1::CommandPaletteAction) -> Result<Self, Self::Error> {
+    fn try_from(action: pb::CommandPaletteAction) -> Result<Self, Self::Error> {
         Ok(Self::new(
             decode_action_id(
                 action.command_palette_action_id,
@@ -501,7 +756,7 @@ impl TryFrom<v1::CommandPaletteAction> for CmdPaletteAction {
     }
 }
 
-impl From<&CmdPaletteMenuPlacementOption> for v1::CommandPaletteMenuPlacementOption {
+impl From<&CmdPaletteMenuPlacementOption> for pb::CommandPaletteMenuPlacementOption {
     fn from(option: &CmdPaletteMenuPlacementOption) -> Self {
         Self {
             command_palette_menu_id: *option.menu_id().as_ref(),
@@ -511,10 +766,10 @@ impl From<&CmdPaletteMenuPlacementOption> for v1::CommandPaletteMenuPlacementOpt
     }
 }
 
-impl TryFrom<v1::CommandPaletteMenuPlacementOption> for CmdPaletteMenuPlacementOption {
+impl TryFrom<pb::CommandPaletteMenuPlacementOption> for CmdPaletteMenuPlacementOption {
     type Error = DecodeModelError;
 
-    fn try_from(option: v1::CommandPaletteMenuPlacementOption) -> Result<Self, Self::Error> {
+    fn try_from(option: pb::CommandPaletteMenuPlacementOption) -> Result<Self, Self::Error> {
         Ok(Self::new(
             CmdPaletteMenuId::try_new(option.command_palette_menu_id).map_err(|_| {
                 DecodeModelError::InvalidField(
@@ -529,7 +784,7 @@ impl TryFrom<v1::CommandPaletteMenuPlacementOption> for CmdPaletteMenuPlacementO
     }
 }
 
-impl From<&CmdPaletteActionPlacement> for v1::CommandPaletteActionPlacement {
+impl From<&CmdPaletteActionPlacement> for pb::CommandPaletteActionPlacement {
     fn from(placement: &CmdPaletteActionPlacement) -> Self {
         Self {
             profile_id: *placement.profile_id().as_ref(),
@@ -549,10 +804,10 @@ fn decode_action_placement_menu_id(menu_id: i64) -> Result<CmdPaletteMenuId, Dec
     })
 }
 
-impl TryFrom<v1::CommandPaletteActionPlacement> for CmdPaletteActionPlacement {
+impl TryFrom<pb::CommandPaletteActionPlacement> for CmdPaletteActionPlacement {
     type Error = DecodeModelError;
 
-    fn try_from(placement: v1::CommandPaletteActionPlacement) -> Result<Self, Self::Error> {
+    fn try_from(placement: pb::CommandPaletteActionPlacement) -> Result<Self, Self::Error> {
         let profile_id = ProfileId::try_new(placement.profile_id).map_err(|_| {
             DecodeModelError::InvalidField("command_palette_action_placement.profile_id")
         })?;
@@ -566,7 +821,7 @@ impl TryFrom<v1::CommandPaletteActionPlacement> for CmdPaletteActionPlacement {
     }
 }
 
-impl From<&CmdPaletteActionProfilePlacement> for v1::CommandPaletteActionProfilePlacement {
+impl From<&CmdPaletteActionProfilePlacement> for pb::CommandPaletteActionProfilePlacement {
     fn from(profile: &CmdPaletteActionProfilePlacement) -> Self {
         Self {
             profile_name: profile.profile_name().to_string(),
@@ -576,10 +831,10 @@ impl From<&CmdPaletteActionProfilePlacement> for v1::CommandPaletteActionProfile
     }
 }
 
-impl TryFrom<v1::CommandPaletteActionProfilePlacement> for CmdPaletteActionProfilePlacement {
+impl TryFrom<pb::CommandPaletteActionProfilePlacement> for CmdPaletteActionProfilePlacement {
     type Error = DecodeModelError;
 
-    fn try_from(profile: v1::CommandPaletteActionProfilePlacement) -> Result<Self, Self::Error> {
+    fn try_from(profile: pb::CommandPaletteActionProfilePlacement) -> Result<Self, Self::Error> {
         let profile_name = ProfileName::try_new(profile.profile_name).map_err(|_| {
             DecodeModelError::InvalidField("command_palette_action_profile_placement.profile_name")
         })?;
@@ -606,7 +861,7 @@ fn decode_action_id(
     CmdPaletteActionId::try_new(value).map_err(|_| DecodeModelError::InvalidField(field))
 }
 
-impl From<TerminalBuiltInAction> for v1::TerminalBuiltInAction {
+impl From<TerminalBuiltInAction> for pb::TerminalBuiltInAction {
     fn from(action: TerminalBuiltInAction) -> Self {
         match action {
             TerminalBuiltInAction::Escape => Self::Escape,
@@ -627,6 +882,7 @@ impl From<TerminalBuiltInAction> for v1::TerminalBuiltInAction {
             TerminalBuiltInAction::BeginSelection => Self::BeginSelection,
             TerminalBuiltInAction::OpenSettings => Self::OpenSettings,
             TerminalBuiltInAction::CycleTheme => Self::CycleTheme,
+            TerminalBuiltInAction::QuickUpload => Self::QuickUpload,
         }
     }
 }
@@ -635,56 +891,57 @@ fn decode_built_in_action(
     value: i32,
     field: &'static str,
 ) -> Result<TerminalBuiltInAction, DecodeModelError> {
-    match v1::TerminalBuiltInAction::try_from(value)
+    match pb::TerminalBuiltInAction::try_from(value)
         .map_err(|_| DecodeModelError::UnknownEnum(field))?
     {
-        v1::TerminalBuiltInAction::Unspecified => Err(DecodeModelError::UnknownEnum(field)),
-        v1::TerminalBuiltInAction::Escape => Ok(TerminalBuiltInAction::Escape),
-        v1::TerminalBuiltInAction::Tab => Ok(TerminalBuiltInAction::Tab),
-        v1::TerminalBuiltInAction::Control => Ok(TerminalBuiltInAction::Control),
-        v1::TerminalBuiltInAction::Alt => Ok(TerminalBuiltInAction::Alt),
-        v1::TerminalBuiltInAction::Interrupt => Ok(TerminalBuiltInAction::Interrupt),
-        v1::TerminalBuiltInAction::Backspace => Ok(TerminalBuiltInAction::Backspace),
-        v1::TerminalBuiltInAction::Left => Ok(TerminalBuiltInAction::Left),
-        v1::TerminalBuiltInAction::Up => Ok(TerminalBuiltInAction::Up),
-        v1::TerminalBuiltInAction::Down => Ok(TerminalBuiltInAction::Down),
-        v1::TerminalBuiltInAction::Right => Ok(TerminalBuiltInAction::Right),
-        v1::TerminalBuiltInAction::Home => Ok(TerminalBuiltInAction::Home),
-        v1::TerminalBuiltInAction::End => Ok(TerminalBuiltInAction::End),
-        v1::TerminalBuiltInAction::OpenTerminalPicker => {
+        pb::TerminalBuiltInAction::Unspecified => Err(DecodeModelError::UnknownEnum(field)),
+        pb::TerminalBuiltInAction::Escape => Ok(TerminalBuiltInAction::Escape),
+        pb::TerminalBuiltInAction::Tab => Ok(TerminalBuiltInAction::Tab),
+        pb::TerminalBuiltInAction::Control => Ok(TerminalBuiltInAction::Control),
+        pb::TerminalBuiltInAction::Alt => Ok(TerminalBuiltInAction::Alt),
+        pb::TerminalBuiltInAction::Interrupt => Ok(TerminalBuiltInAction::Interrupt),
+        pb::TerminalBuiltInAction::Backspace => Ok(TerminalBuiltInAction::Backspace),
+        pb::TerminalBuiltInAction::Left => Ok(TerminalBuiltInAction::Left),
+        pb::TerminalBuiltInAction::Up => Ok(TerminalBuiltInAction::Up),
+        pb::TerminalBuiltInAction::Down => Ok(TerminalBuiltInAction::Down),
+        pb::TerminalBuiltInAction::Right => Ok(TerminalBuiltInAction::Right),
+        pb::TerminalBuiltInAction::Home => Ok(TerminalBuiltInAction::Home),
+        pb::TerminalBuiltInAction::End => Ok(TerminalBuiltInAction::End),
+        pb::TerminalBuiltInAction::OpenTerminalPicker => {
             Ok(TerminalBuiltInAction::OpenTerminalPicker)
         }
-        v1::TerminalBuiltInAction::CreateProjectSession => {
+        pb::TerminalBuiltInAction::CreateProjectSession => {
             Ok(TerminalBuiltInAction::CreateProjectSession)
         }
-        v1::TerminalBuiltInAction::PasteClipboard => Ok(TerminalBuiltInAction::PasteClipboard),
-        v1::TerminalBuiltInAction::BeginSelection => Ok(TerminalBuiltInAction::BeginSelection),
-        v1::TerminalBuiltInAction::OpenSettings => Ok(TerminalBuiltInAction::OpenSettings),
-        v1::TerminalBuiltInAction::CycleTheme => Ok(TerminalBuiltInAction::CycleTheme),
+        pb::TerminalBuiltInAction::PasteClipboard => Ok(TerminalBuiltInAction::PasteClipboard),
+        pb::TerminalBuiltInAction::BeginSelection => Ok(TerminalBuiltInAction::BeginSelection),
+        pb::TerminalBuiltInAction::OpenSettings => Ok(TerminalBuiltInAction::OpenSettings),
+        pb::TerminalBuiltInAction::CycleTheme => Ok(TerminalBuiltInAction::CycleTheme),
+        pb::TerminalBuiltInAction::QuickUpload => Ok(TerminalBuiltInAction::QuickUpload),
     }
 }
 
-impl From<&TerminalActionTarget> for v1::TerminalActionTarget {
+impl From<&TerminalActionTarget> for pb::TerminalActionTarget {
     fn from(target: &TerminalActionTarget) -> Self {
-        use v1::terminal_action_target::Value;
+        use pb::terminal_action_target::Value;
 
         let value = match target {
             TerminalActionTarget::Custom(action_id) => {
                 Value::CommandPaletteActionId(*action_id.as_ref())
             }
             TerminalActionTarget::BuiltIn(action) => {
-                Value::BuiltInAction(i32::from(v1::TerminalBuiltInAction::from(*action)))
+                Value::BuiltInAction(i32::from(pb::TerminalBuiltInAction::from(*action)))
             }
         };
         Self { value: Some(value) }
     }
 }
 
-impl TryFrom<v1::TerminalActionTarget> for TerminalActionTarget {
+impl TryFrom<pb::TerminalActionTarget> for TerminalActionTarget {
     type Error = DecodeModelError;
 
-    fn try_from(target: v1::TerminalActionTarget) -> Result<Self, Self::Error> {
-        use v1::terminal_action_target::Value;
+    fn try_from(target: pb::TerminalActionTarget) -> Result<Self, Self::Error> {
+        use pb::terminal_action_target::Value;
 
         match target.value.ok_or(DecodeModelError::MissingField(
             "terminal_action_target.value",
@@ -703,7 +960,7 @@ impl TryFrom<v1::TerminalActionTarget> for TerminalActionTarget {
 
 #[allow(clippy::missing_errors_doc)]
 pub fn decode_profile_keybar_configuration(
-    actions: Vec<v1::TerminalActionTarget>,
+    actions: Vec<pb::TerminalActionTarget>,
 ) -> Result<ProfileKeybarConfiguration, DecodeModelError> {
     let placements = actions
         .into_iter()
@@ -713,16 +970,16 @@ pub fn decode_profile_keybar_configuration(
         .map_err(|_| DecodeModelError::InvalidField("profile_keybar.actions"))
 }
 
-impl From<&CmdPaletteMenuTarget> for v1::CommandPaletteMenuTarget {
+impl From<&CmdPaletteMenuTarget> for pb::CommandPaletteMenuTarget {
     fn from(target: &CmdPaletteMenuTarget) -> Self {
-        use v1::command_palette_menu_target::Value;
+        use pb::command_palette_menu_target::Value;
 
         let value = match target {
             CmdPaletteMenuTarget::Action(TerminalActionTarget::Custom(action_id)) => {
                 Value::CommandPaletteActionId(*action_id.as_ref())
             }
             CmdPaletteMenuTarget::Action(TerminalActionTarget::BuiltIn(action)) => {
-                Value::BuiltInAction(i32::from(v1::TerminalBuiltInAction::from(*action)))
+                Value::BuiltInAction(i32::from(pb::TerminalBuiltInAction::from(*action)))
             }
             CmdPaletteMenuTarget::Menu(menu_id) => Value::CommandPaletteMenuId(*menu_id.as_ref()),
         };
@@ -730,11 +987,11 @@ impl From<&CmdPaletteMenuTarget> for v1::CommandPaletteMenuTarget {
     }
 }
 
-impl TryFrom<v1::CommandPaletteMenuTarget> for CmdPaletteMenuTarget {
+impl TryFrom<pb::CommandPaletteMenuTarget> for CmdPaletteMenuTarget {
     type Error = DecodeModelError;
 
-    fn try_from(target: v1::CommandPaletteMenuTarget) -> Result<Self, Self::Error> {
-        use v1::command_palette_menu_target::Value;
+    fn try_from(target: pb::CommandPaletteMenuTarget) -> Result<Self, Self::Error> {
+        use pb::command_palette_menu_target::Value;
 
         match target.value.ok_or(DecodeModelError::MissingField(
             "command_palette_menu.entries.value",
@@ -759,7 +1016,7 @@ impl TryFrom<v1::CommandPaletteMenuTarget> for CmdPaletteMenuTarget {
     }
 }
 
-impl From<&CmdPaletteMenu> for v1::CommandPaletteMenu {
+impl From<&CmdPaletteMenu> for pb::CommandPaletteMenu {
     fn from(menu: &CmdPaletteMenu) -> Self {
         Self {
             command_palette_menu_id: *menu.id().as_ref(),
@@ -770,16 +1027,16 @@ impl From<&CmdPaletteMenu> for v1::CommandPaletteMenu {
     }
 }
 
-impl v1::CommandPaletteMenu {
-    fn entry_from(target: &CmdPaletteMenuTarget) -> v1::CommandPaletteMenuTarget {
+impl pb::CommandPaletteMenu {
+    fn entry_from(target: &CmdPaletteMenuTarget) -> pb::CommandPaletteMenuTarget {
         target.into()
     }
 }
 
-impl TryFrom<v1::CommandPaletteMenu> for CmdPaletteMenu {
+impl TryFrom<pb::CommandPaletteMenu> for CmdPaletteMenu {
     type Error = DecodeModelError;
 
-    fn try_from(menu: v1::CommandPaletteMenu) -> Result<Self, Self::Error> {
+    fn try_from(menu: pb::CommandPaletteMenu) -> Result<Self, Self::Error> {
         Ok(Self::new(
             CmdPaletteMenuId::try_new(menu.command_palette_menu_id).map_err(|_| {
                 DecodeModelError::InvalidField("command_palette_menu.command_palette_menu_id")
@@ -799,7 +1056,7 @@ impl TryFrom<v1::CommandPaletteMenu> for CmdPaletteMenu {
 #[allow(clippy::missing_errors_doc)]
 pub fn decode_command_palette_graph(
     root_menu_id: i64,
-    menus: Vec<v1::CommandPaletteMenu>,
+    menus: Vec<pb::CommandPaletteMenu>,
 ) -> Result<CmdPaletteMenuGraph, DecodeModelError> {
     let root_menu_id = CmdPaletteMenuId::try_new(root_menu_id).map_err(|_| {
         DecodeModelError::InvalidField("profile_command_palette.root_command_palette_menu_id")
@@ -812,43 +1069,43 @@ pub fn decode_command_palette_graph(
         .map_err(|_| DecodeModelError::InvalidField("profile_command_palette.menus"))
 }
 
-impl From<&CmdPaletteMenuGraph> for v1::CommandPaletteMenuGraph {
+impl From<&CmdPaletteMenuGraph> for pb::CommandPaletteMenuGraph {
     fn from(graph: &CmdPaletteMenuGraph) -> Self {
         Self {
             root_command_palette_menu_id: *graph.root_menu_id().as_ref(),
             menus: graph
                 .menus()
                 .iter()
-                .map(v1::CommandPaletteMenu::from)
+                .map(pb::CommandPaletteMenu::from)
                 .collect(),
         }
     }
 }
 
-impl TryFrom<v1::CommandPaletteMenuGraph> for CmdPaletteMenuGraph {
+impl TryFrom<pb::CommandPaletteMenuGraph> for CmdPaletteMenuGraph {
     type Error = DecodeModelError;
 
-    fn try_from(graph: v1::CommandPaletteMenuGraph) -> Result<Self, Self::Error> {
+    fn try_from(graph: pb::CommandPaletteMenuGraph) -> Result<Self, Self::Error> {
         decode_command_palette_graph(graph.root_command_palette_menu_id, graph.menus)
     }
 }
 
-impl From<&ProfileKeybarConfiguration> for v1::ProfileKeybarConfiguration {
+impl From<&ProfileKeybarConfiguration> for pb::ProfileKeybarConfiguration {
     fn from(configuration: &ProfileKeybarConfiguration) -> Self {
         Self {
             actions: configuration
                 .placements()
                 .iter()
-                .map(v1::TerminalActionTarget::from)
+                .map(pb::TerminalActionTarget::from)
                 .collect(),
         }
     }
 }
 
-impl TryFrom<v1::ProfileKeybarConfiguration> for ProfileKeybarConfiguration {
+impl TryFrom<pb::ProfileKeybarConfiguration> for ProfileKeybarConfiguration {
     type Error = DecodeModelError;
 
-    fn try_from(configuration: v1::ProfileKeybarConfiguration) -> Result<Self, Self::Error> {
+    fn try_from(configuration: pb::ProfileKeybarConfiguration) -> Result<Self, Self::Error> {
         decode_profile_keybar_configuration(configuration.actions)
     }
 }
@@ -871,20 +1128,21 @@ mod tests {
             ),
             ProjectStatus::Enabled,
         )
-        .with_file_ignore_mode(ProjectFileIgnoreMode::ShowAll);
+        .with_file_ignore_mode(ProjectFileIgnoreMode::ShowAll)
+        .with_push_notifications(ProjectPushNotifications::Enabled);
 
-        let decoded = Project::try_from(v1::Project::from(&project)).unwrap();
+        let decoded = Project::try_from(pb::Project::from(&project)).unwrap();
 
         assert_eq!(decoded, project);
     }
 
     #[test]
     fn profile_response_rejects_an_unspecified_file_filter() {
-        let profile = v1::Profile {
+        let profile = pb::Profile {
             profile_id: 1,
             name: "work".to_owned(),
             projects: Vec::new(),
-            file_filter: v1::ProfileFileFilter::Unspecified.into(),
+            file_filter: pb::ProfileFileFilter::Unspecified.into(),
         };
 
         assert_eq!(
@@ -910,7 +1168,7 @@ mod tests {
         )
         .unwrap();
 
-        let decoded = ProfileTerminalTabs::try_from(v1::ProfileTerminalTabs::from(&tabs)).unwrap();
+        let decoded = ProfileTerminalTabs::try_from(pb::ProfileTerminalTabs::from(&tabs)).unwrap();
 
         assert_eq!(decoded, tabs);
     }
@@ -918,11 +1176,11 @@ mod tests {
     #[test]
     fn terminal_shell_lifecycle_round_trips_and_rejects_unspecified() {
         for lifecycle in [TerminalShellLifecycle::Tmux, TerminalShellLifecycle::Shell] {
-            let encoded = i32::from(v1::TerminalShellLifecycle::from(lifecycle));
+            let encoded = i32::from(pb::TerminalShellLifecycle::from(lifecycle));
             assert_eq!(decode_terminal_shell_lifecycle(encoded).unwrap(), lifecycle);
         }
         assert_eq!(
-            decode_terminal_shell_lifecycle(v1::TerminalShellLifecycle::Unspecified.into()),
+            decode_terminal_shell_lifecycle(pb::TerminalShellLifecycle::Unspecified.into()),
             Err(DecodeModelError::UnknownEnum("terminal_shell_lifecycle"))
         );
     }
@@ -930,20 +1188,20 @@ mod tests {
     #[test]
     fn file_icon_theme_round_trips_and_rejects_unspecified() {
         for theme in FileIconTheme::ALL {
-            let encoded = i32::from(v1::FileIconTheme::from(theme));
+            let encoded = i32::from(pb::FileIconTheme::from(theme));
             assert_eq!(decode_file_icon_theme(encoded).unwrap(), theme);
         }
         assert_eq!(
-            decode_file_icon_theme(v1::FileIconTheme::Unspecified.into()),
+            decode_file_icon_theme(pb::FileIconTheme::Unspecified.into()),
             Err(DecodeModelError::UnknownEnum("file_icon_theme"))
         );
     }
 
     #[test]
     fn command_palette_action_rejects_a_missing_definition() {
-        let action = v1::CommandPaletteAction {
+        let action = pb::CommandPaletteAction {
             command_palette_action_id: 1,
-            configuration: Some(v1::CommandPaletteActionConfiguration {
+            configuration: Some(pb::CommandPaletteActionConfiguration {
                 label: Some("Search".to_owned()),
                 icon: "search".to_owned(),
                 color_override: None,
@@ -966,7 +1224,7 @@ mod tests {
             true,
         ));
 
-        let encoded = v1::CommandPaletteActionDefinition::from(&definition);
+        let encoded = pb::CommandPaletteActionDefinition::from(&definition);
         let decoded = CmdPaletteActionDefinition::try_from(encoded).unwrap();
 
         assert_eq!(decoded, definition);
@@ -983,7 +1241,7 @@ mod tests {
             )),
         );
 
-        let encoded = v1::CommandPaletteActionConfiguration::from(&configuration);
+        let encoded = pb::CommandPaletteActionConfiguration::from(&configuration);
         assert_eq!(encoded.label, None);
         assert_eq!(
             CmdPaletteActionConfiguration::try_from(encoded).unwrap(),
@@ -1017,7 +1275,7 @@ mod tests {
         )
         .unwrap();
 
-        let wire = v1::CommandPaletteActionProfilePlacement::from(&profile);
+        let wire = pb::CommandPaletteActionProfilePlacement::from(&profile);
         let decoded = CmdPaletteActionProfilePlacement::try_from(wire).unwrap();
 
         assert_eq!(decoded, profile);
@@ -1025,7 +1283,7 @@ mod tests {
 
     #[test]
     fn command_palette_action_placement_rejects_duplicate_menu_destinations() {
-        let wire = v1::CommandPaletteActionPlacement {
+        let wire = pb::CommandPaletteActionPlacement {
             profile_id: 4,
             command_palette_menu_ids: vec![8, 8],
             keybar: false,
@@ -1040,12 +1298,62 @@ mod tests {
     }
 
     #[test]
+    fn project_changes_round_trip_preserves_every_selected_operation() {
+        let changes = ProjectChanges {
+            display_name: SetField::Set(ProjectName::try_new("Mimux").unwrap()),
+            directory: SetField::Set(ProjectPath::try_new("/srv/mimux").unwrap()),
+            mux_session_name: SetField::Set(ProjectMuxSessionName::try_new("mimux").unwrap()),
+            color: PatchField::Set(ProjectColor::try_new("#abcdef").unwrap()),
+            viewable_extensions: SetField::Set(
+                ViewableFileExtensions::try_new(["md", "rs"]).unwrap(),
+            ),
+            file_ignore_mode: SetField::Set(ProjectFileIgnoreMode::ShowAll),
+            upload_directory: SetField::Set(ProjectUploadDirectory::default()),
+            push_notifications: SetField::Set(ProjectPushNotifications::Disabled),
+        };
+        let cleared_color = ProjectChanges {
+            color: PatchField::Clear,
+            ..ProjectChanges::default()
+        };
+
+        for expected in [changes, cleared_color, ProjectChanges::default()] {
+            let decoded = ProjectChanges::try_from(pb::ProjectChanges::from(&expected)).unwrap();
+            assert_eq!(decoded, expected);
+        }
+    }
+
+    #[test]
+    fn project_changes_reject_invalid_values_and_empty_patch_operations() {
+        assert_eq!(
+            ProjectChanges::try_from(pb::ProjectChanges {
+                display_name: Some(String::new()),
+                ..pb::ProjectChanges::default()
+            }),
+            Err(DecodeModelError::InvalidField("display_name"))
+        );
+        assert_eq!(
+            ProjectChanges::try_from(pb::ProjectChanges {
+                color: Some(pb::StringPatchField { operation: None }),
+                ..pb::ProjectChanges::default()
+            }),
+            Err(DecodeModelError::MissingField("color"))
+        );
+        assert_eq!(
+            ProjectChanges::try_from(pb::ProjectChanges {
+                push_notifications: Some(pb::ProjectPushNotifications::Unspecified.into()),
+                ..pb::ProjectChanges::default()
+            }),
+            Err(DecodeModelError::UnknownEnum("push_notifications"))
+        );
+    }
+
+    #[test]
     fn command_palette_keypress_rejects_submit() {
-        let definition = v1::CommandPaletteActionDefinition {
-            value: Some(v1::command_palette_action_definition::Value::Keypress(
-                v1::CommandPaletteKeypress {
+        let definition = pb::CommandPaletteActionDefinition {
+            value: Some(pb::command_palette_action_definition::Value::Keypress(
+                pb::CommandPaletteKeypress {
                     key: "g".to_owned(),
-                    modifier: Some(v1::CommandPaletteKeypressModifier::Control.into()),
+                    modifier: Some(pb::CommandPaletteKeypressModifier::Control.into()),
                 },
             )),
             submit: true,

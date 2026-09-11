@@ -1,0 +1,56 @@
+@layer components {
+  .terminal-tab-status { @apply pointer-events-none absolute inset-x-1 inset-y-1.5 rounded-md border; }
+  .terminal-tab-status[data-health="ready"], .terminal-tab-status[data-health="connected"], .terminal-tab-status[data-health="attention"], .terminal-tab-status[data-health="failed"] { @apply hidden; }
+  .terminal-tab-status[data-health="connecting"] { @apply border-dashed border-faint motion-safe:animate-pulse; }
+  .terminal-tab-status[data-health="reconnecting"], .terminal-tab-status[data-health="degraded"] { @apply border-dashed border-warning; }
+  .terminal-tab-attention { @apply h-1.5 w-1.5 flex-none rounded-full bg-accent; }
+  .terminal-session-segments { @apply pointer-events-none absolute inset-x-1 bottom-0 flex h-0.5 items-end gap-0.5; }
+  .terminal-session-segment { @apply flex-1 rounded-full h-px bg-line; }
+  .terminal-session-segment[data-health="attention"] { @apply h-0.5 bg-text; }
+  .terminal-session-segment[data-health="connecting"] { @apply bg-faint motion-safe:animate-pulse; }
+  .terminal-session-segment[data-health="reconnecting"], .terminal-session-segment[data-health="degraded"] { @apply h-0.5 bg-warning; }
+  .terminal-session-segment[data-health="failed"] { @apply h-0.5 bg-terminal-failure; }
+  .terminal-session-segment[data-selected="true"] { @apply h-0.5 bg-accent animate-none; }
+  .terminal-notice-badge { @apply absolute -right-2.5 -top-1.5 min-w-4 rounded-full px-1 text-center text-micro font-bold normal-case tracking-normal leading-4 text-bg; }
+
+  .terminal-renderer-host { @apply order-2 flex-1 min-h-0 overflow-hidden touch-none; }
+  .terminal-connection-recovery { @apply flex min-h-touch-target items-center gap-2 border-t border-line bg-surface px-3 py-2; }
+  .terminal-connection-error { @apply min-w-0 flex-1 text-xs font-semibold text-danger; }
+  .terminal-connection-progress { @apply flex min-h-touch-target items-center justify-center gap-2 border-t border-line bg-surface px-3 py-2 text-xs font-semibold text-dim; }
+  .terminal-floating-control-surface {
+    @apply w-fit motion-safe:transition-opacity motion-safe:duration-300
+      motion-safe:ease-floating-control-exit
+      motion-safe:data-[revealed=true]:ease-floating-control-enter
+      motion-safe:hover:ease-floating-control-enter
+      motion-safe:has-[:focus-visible]:ease-floating-control-enter motion-reduce:transition-none;
+  }
+  .terminal-recent-files-trigger {
+    @apply relative grid h-touch-target w-touch-target place-items-center rounded-xl border border-line
+      bg-surface text-text shadow-popover cursor-pointer motion-safe:transition-transform
+      motion-safe:active:scale-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent;
+  }
+  .terminal-recent-files-count {
+    @apply pointer-events-none absolute -right-0.5 -top-0.5 grid h-5 min-w-5 select-none place-items-center
+      rounded-full border-2 border-bg bg-accent px-1 text-micro font-bold leading-none text-bg;
+  }
+  .terminal-recent-files-menu {
+    @apply absolute right-full top-0 z-(--z-popover) mr-2 w-72 max-w-[calc(100vw-5rem)] origin-right
+      overflow-hidden rounded-2xl border border-line bg-bg shadow-dialog motion-safe:animate-entry-scale;
+  }
+  .terminal-recent-files-menu-header { @apply border-b border-line bg-surface px-3 py-2; }
+  .terminal-recent-files-list { @apply max-h-[min(60dvh,24rem)] overflow-y-auto p-1.5; }
+  .terminal-status-glyph { @apply inline-flex shrink-0 items-center gap-1; }
+  .terminal-palette-preview { @apply flex w-23 flex-none items-center gap-1 overflow-hidden rounded-md px-2 py-1 ring-1 ring-text/20; }
+  .terminal-palette-swatch { @apply inline-block h-3 w-1.5 rounded-xs; }
+  .terminal-action-form { @apply flex min-h-0 flex-1 flex-col; }
+  .terminal-action-form-fields { @apply min-h-0 flex-1 overflow-y-auto px-3 py-3; }
+  .terminal-action-form-note { @apply rounded-xl border border-line bg-surface px-3 py-2 text-xs leading-relaxed text-dim; }
+  .terminal-action-form-preserved-definition { @apply rounded-xl border border-line bg-surface px-3 py-3; }
+  .terminal-action-form-actions { @apply grid shrink-0 grid-cols-2 gap-2 border-t border-line bg-surface px-3 py-3; }
+  .terminal-action-section-title { @apply text-xs font-bold uppercase tracking-overline text-faint; }
+  .terminal-action-empty { @apply rounded-lg border border-line bg-surface px-3 py-4 text-center text-xs text-faint; }
+  .terminal-action-placement-panel { @apply border-t border-line bg-surface2 px-3 py-3; }
+  .terminal-action-placement-error { @apply flex items-center justify-between gap-3 rounded-xl border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger; }
+  .terminal-project-session-creator { @apply absolute inset-x-3 top-16 z-(--z-popover) rounded-2xl border border-line bg-bg p-3 shadow-dialog; }
+  .terminal-action-keycap-content { @apply flex max-w-24 min-w-0 items-center gap-1.5 px-1; }
+}

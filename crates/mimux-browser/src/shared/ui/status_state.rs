@@ -31,7 +31,7 @@ pub fn StatusState(
     };
 
     view! {
-        <div class="px-3 py-10 text-center text-sm" role=role aria-live=aria_live>
+        <div class="ui-status-state" role=role aria-live=aria_live>
             <p class:text-danger=error class:text-faint=!error>
                 {message}
             </p>

@@ -117,6 +117,7 @@ async fn run() -> Result<()> {
 
 async fn run_in_session(page: &Page) -> Result<()> {
     let server = app::start(app::ServerOptions::default()).await?;
+    server.authorize(page).await?;
     page.goto(&server.url("/"), None).await?;
     let terminal_type: String = page
         .evaluate("() => typeof window.Terminal", None::<&()>)

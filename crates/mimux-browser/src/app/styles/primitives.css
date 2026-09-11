@@ -1,0 +1,58 @@
+@layer components {
+  .ui-badge { @apply flex-none rounded-full border px-2 py-0.5 text-micro font-bold; }
+  .ui-badge[data-tone="neutral"] { @apply border-line bg-bg text-faint; }
+  .ui-badge[data-tone="accent"] { @apply border-accent/30 bg-accent/15 text-accent; }
+  .ui-badge[data-tone="muted"] { @apply border-transparent bg-surface2 text-dim; }
+  .ui-notice-panel { @apply border border-dashed border-line px-3 text-center; }
+  .ui-notice-panel[data-presentation="inline"] { @apply rounded-lg py-7 text-sm text-faint; }
+  .ui-notice-panel[data-presentation="overlay"] { @apply absolute inset-0 z-(--z-content-overlay) flex flex-col items-center justify-center rounded-xl bg-surface; }
+  .ui-button {
+    @apply inline-flex min-h-touch-target items-center justify-center gap-2 border font-semibold cursor-pointer motion-safe:transition-transform motion-safe:active:scale-95 focus:outline-none focus-visible:ring-2 disabled:cursor-default disabled:opacity-40;
+  }
+  .ui-button[data-size="standard"] { @apply rounded-xl px-4 py-2 text-sm; }
+  .ui-button[data-size="compact"] { @apply rounded-lg px-3 py-1.5 text-xs; }
+  .ui-button[data-variant="primary"] {
+    @apply border-accent bg-accent text-bg2 hover:bg-accent/90 disabled:hover:bg-accent focus-visible:ring-accent;
+  }
+  .ui-button[data-variant="secondary"] {
+    @apply border-line bg-bg text-text hover:bg-surface2 disabled:hover:bg-bg focus-visible:ring-accent;
+  }
+  .ui-button[data-variant="danger"] {
+    @apply border-danger bg-danger text-bg2 hover:bg-danger/90 disabled:hover:bg-danger focus-visible:ring-danger;
+  }
+  .ui-button[data-variant="ghost"] {
+    @apply border-transparent bg-transparent text-dim hover:bg-surface hover:text-text disabled:hover:bg-transparent disabled:hover:text-dim focus-visible:ring-accent;
+  }
+  .ui-button[data-variant="accent-subtle"] {
+    @apply border-accent/30 bg-accent/10 text-accent hover:bg-accent/20 disabled:hover:bg-accent/10 focus-visible:ring-accent;
+  }
+  .ui-button-spinner {
+    @apply h-4 w-4 shrink-0 rounded-full border-2 border-current border-r-transparent motion-safe:animate-spin motion-reduce:animate-none;
+  }
+
+  .ui-icon-button { @apply isolate grid h-touch-target w-touch-target flex-none touch-manipulation place-items-center rounded-full border-0 bg-transparent p-0 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-offset-surface data-[subdued]:enabled:opacity-80 disabled:cursor-default disabled:opacity-35; }
+  .ui-icon-button-standard-accent { @apply border border-faint/40 text-text group-enabled/icon-button:group-hover/icon-button:border-faint/70; }
+  .ui-icon-button-standard-danger { @apply border border-faint/40 text-danger group-enabled/icon-button:group-hover/icon-button:border-faint/70; }
+  .ui-icon-button-primary-accent { @apply border-2 border-accent text-accent group-enabled/icon-button:group-hover/icon-button:border-accent2; }
+  .ui-icon-button-primary-danger { @apply border-2 border-danger text-danger; }
+  .ui-icon-button-feedback-accent { @apply group-enabled/icon-button:group-active/icon-button:text-accent group-aria-pressed/icon-button:text-accent group-aria-expanded/icon-button:text-accent group-data-[feedback]/icon-button:text-accent; }
+  .ui-icon-button-feedback-danger { @apply group-enabled/icon-button:group-active/icon-button:text-danger group-aria-pressed/icon-button:text-danger group-aria-expanded/icon-button:text-danger group-data-[feedback]/icon-button:text-danger; }
+  .ui-icon-button-surface { @apply motion-safe:group-data-[feedback]/icon-button:animate-icon-button-release pointer-events-none relative grid size-full place-items-center rounded-full bg-icon-button motion-safe:transition-transform motion-safe:duration-icon-button-release motion-safe:ease-icon-button-release motion-safe:group-enabled/icon-button:group-active/icon-button:animate-none motion-safe:group-enabled/icon-button:group-active/icon-button:scale-90 motion-safe:group-enabled/icon-button:group-active/icon-button:duration-icon-button-press motion-safe:group-enabled/icon-button:group-active/icon-button:ease-out; }
+  .ui-icon-button-wash { @apply motion-safe:group-data-[feedback]/icon-button:animate-icon-button-wash absolute inset-1 rounded-full opacity-0 motion-safe:transition-opacity motion-safe:duration-icon-button-wash group-enabled/icon-button:group-active/icon-button:opacity-100 group-aria-pressed/icon-button:opacity-100 group-aria-expanded/icon-button:opacity-100 group-enabled/icon-button:group-active/icon-button:duration-0; }
+  .ui-icon-button-spinner { @apply size-5 rounded-full border-2 border-current border-t-transparent motion-safe:animate-spin; }
+
+  .ui-card { @apply overflow-hidden rounded-lg border border-line bg-surface; }
+  .ui-highlight { @apply rounded-sm bg-accent/20 font-semibold text-inherit; }
+  .ui-loading-ping { @apply pointer-events-none relative inline-flex size-2.5; }
+  .ui-loading-ping-pulse { @apply absolute inline-flex size-full rounded-full bg-accent opacity-60 motion-safe:animate-ping motion-reduce:animate-none; }
+  .ui-loading-ping-dot { @apply relative inline-flex size-full rounded-full bg-accent; }
+  .ui-field-error { @apply mt-1 h-4 px-3 text-caption font-medium text-danger opacity-0 duration-150 motion-safe:transition-opacity motion-reduce:transition-none; }
+  .ui-field-label { @apply flex min-w-0 flex-1 flex-col gap-0.5 text-sm font-semibold text-text; }
+  .ui-field-hint { @apply text-xs font-normal text-faint; }
+  .ui-note { @apply mx-1 my-2.5 text-xs text-faint; }
+  .ui-overline { @apply text-xs font-bold uppercase tracking-overline text-faint; }
+  .ui-status-state { @apply px-3 py-10 text-center text-sm; }
+  .application-tab-bar { @apply z-(--z-navigation) mx-auto flex w-full max-w-5xl shrink-0 border-t border-line bg-surface pb-visible-safe-area-bottom lg:border-x; }
+  .ui-toast-layer { @apply fixed top-0 left-0 right-0 z-(--z-toast) flex flex-col gap-2 pt-toast-safe-area-top px-3 pointer-events-none; }
+  .ui-toast { @apply pointer-events-auto w-full cursor-pointer rounded-xl border border-l-4 border-line bg-surface2 px-3 py-2.5 text-left text-text shadow-toast motion-safe:animate-toast-in focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent; }
+}

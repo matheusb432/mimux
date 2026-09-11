@@ -1,16 +1,15 @@
 //! Terminal renderer contract and xterm.js adapter selection.
 
 use super::super::super::terminal_model::{
-    terminal_backspace_repeat::TerminalRendererKeyEvent, terminal_input::TerminalInput,
-    terminal_pointer_input::MouseTracking,
+    terminal_input::TerminalInput, terminal_pointer_input::MouseTracking,
 };
-use crate::entities::terminal_settings::{
+use crate::views::terminal::terminal_settings::{
     terminal_settings_model::TerminalFontSize, terminal_theme_palette::AnsiPalette,
 };
 
 /// Default number of retained scrollback lines.
 pub const DEFAULT_SCROLLBACK: u32 = 5000;
-const SMOOTH_SCROLL_DURATION_MILLISECONDS: u16 = 120;
+const SMOOTH_SCROLL_DURATION_MILLISECONDS: u16 = 0;
 const TERMINAL_FONT_FAMILY: &str = "Maple Mono";
 
 /// Terminal chrome colors and 16-color ANSI palette.
@@ -86,6 +85,8 @@ pub fn create_terminal_renderer(
 
 /// A mounted terminal surface for PTY output and user input.
 pub trait TerminalRenderer {
+    /// Discards the previous stream, preserving the negotiated dimensions and input binding.
+    fn start_fresh_stream(&self);
     /// Attach to a DOM element and start rendering.
     fn mount(&self, node: &web_sys::Element);
     /// Move browser focus back to the terminal's input surface.
@@ -100,14 +101,12 @@ pub trait TerminalRenderer {
     ///
     /// Call this at most once per renderer because xterm accumulates listeners.
     fn on_input(&self, input_handler: Box<dyn Fn(TerminalInput) + 'static>);
-    /// Registers typed key lifecycle events independently from encoded terminal input.
-    ///
-    /// Call this at most once per renderer because xterm accumulates listeners.
-    fn on_key_event(&self, key_event_handler: Box<dyn Fn(TerminalRendererKeyEvent) + 'static>);
-    /// Fits the container and returns `(columns, rows)`.
-    fn fit(&self) -> (u16, u16);
-    /// Repairs renderer layout and paint state after the browser resumes.
-    fn reconcile_after_resume(&self) -> (u16, u16);
+    /// Registers the callback for applied dimension changes, once per renderer.
+    fn on_resize(&self, handler: std::rc::Rc<dyn Fn(u16, u16)>);
+    /// Coalesces layout requests until queued output has been parsed, then fits and repaints.
+    fn fit(&self);
+    /// Keeps the negotiated size stable while a replacement stream is opening.
+    fn cancel_pending_fit(&self);
     /// Scrolls local history by signed line count.
     fn scroll_lines(&self, lines: i32);
     /// Whether the foreground program has enabled mouse tracking.
@@ -129,7 +128,7 @@ pub trait TerminalRenderer {
 #[cfg(test)]
 mod tests {
     use super::{TerminalRendererConfig, TerminalRendererTheme};
-    use crate::entities::terminal_settings::terminal_settings_model::TerminalFontSize;
+    use crate::views::terminal::terminal_settings::terminal_settings_model::TerminalFontSize;
 
     fn probe_theme() -> TerminalRendererTheme {
         TerminalRendererTheme {
@@ -158,15 +157,15 @@ mod tests {
     }
 
     #[test]
-    fn default_smooth_scroll_duration_is_120_milliseconds() {
+    fn scrolling_is_immediate_when_animation_frames_are_throttled() {
         let configuration = TerminalRendererConfig::new(probe_theme(), TerminalFontSize::DEFAULT);
 
-        assert_eq!(configuration.smooth_scroll_duration_milliseconds, 120);
+        assert_eq!(configuration.smooth_scroll_duration_milliseconds, 0);
     }
 
     #[test]
     fn from_palette_sets_ansi_and_mirrors_background_to_cursor_accent() {
-        use crate::entities::terminal_settings::{
+        use crate::views::terminal::terminal_settings::{
             terminal_settings_model::TerminalTheme, terminal_theme_palette::colors_for,
         };
         let palette = colors_for(TerminalTheme::AyuMirage);

@@ -13,7 +13,7 @@ use mimux_application::cmd_palette_actions::{
 use mimux_models::{CmdPaletteActionConfiguration, CmdPaletteActionId, ProfileId};
 use mimux_wire::{
     decode_command_palette_graph, decode_profile_keybar_configuration,
-    v1::{
+    pb::{
         CreateCommandPaletteActionRequest, CreateCommandPaletteActionResponse,
         DeleteCommandPaletteActionRequest, DeleteCommandPaletteActionResponse, ErrorDetail,
         ErrorReason, GetCommandPaletteActionPlacementsRequest,
@@ -253,7 +253,7 @@ impl CommandPaletteService for CommandPaletteApi {
 }
 
 fn decode_configuration(
-    configuration: Option<mimux_wire::v1::CommandPaletteActionConfiguration>,
+    configuration: Option<mimux_wire::pb::CommandPaletteActionConfiguration>,
 ) -> Result<CmdPaletteActionConfiguration, Status> {
     configuration
         .ok_or_else(|| invalid_definition("configuration is required"))?

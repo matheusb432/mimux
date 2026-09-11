@@ -1,7 +1,7 @@
 use std::{collections::BTreeSet, fs, path::Path};
 
 use anyhow::{Context as _, Result, ensure};
-use mimux_wire::v1::ListDirectoryResponse;
+use mimux_wire::pb::ListDirectoryResponse;
 use serde::{Deserialize, Serialize};
 use tempfile::TempDir;
 

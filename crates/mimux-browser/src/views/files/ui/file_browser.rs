@@ -1,4 +1,5 @@
 //! Files directory listing, navigation, and presentation.
+use std::sync::Arc;
 
 use gloo_timers::future::TimeoutFuture;
 use leptos::prelude::*;
@@ -9,16 +10,14 @@ use mimux_ui_contracts::test_ids;
 
 use crate::{
     app::application_navigation::use_app_navigation,
-    entities::profiles::api::query::{active_profile_id, use_get_active_profile},
     shared::{
-        error::log_error,
         grpc::report_request_error,
-        toast::toast_context::ToastContext,
         ui::{
             button::{Button, ButtonSize, ButtonVariant},
             chevron::Chevron,
             eyebrow::Eyebrow,
             file_icon::{FileIcon, FileIconKind},
+            file_size::format_file_size,
             file_system_browser::{
                 DirectoryBreadcrumb, DirectoryBreadcrumbs, DirectoryDestination,
                 FileSystemEntryRow, FileSystemRowKind, absolute_directory_breadcrumbs,
@@ -33,124 +32,137 @@ use crate::{
             status_state::{StatusState, StatusStateVariant},
         },
     },
-    views::files::{
-        api::{
-            file_search,
-            get_profile_file_scope::{
-                ProfileFileRoot, ProfileFileScope, use_active_profile_file_scope,
+    views::{
+        files::{
+            api::{
+                file_search,
+                get_profile_file_scope::{
+                    ProfileFileRoot, ProfileFileScope, use_active_profile_file_scope,
+                },
+                list_directory,
+                list_directory::{DirectoryListing, DirectoryTarget, FileEntry, FileEntryKind},
+                search_files,
+                search_files::{
+                    SearchFileEntry, SearchFilesIncompleteReason, SearchFilesQuery,
+                    SearchFilesResult, SearchFilesTarget,
+                },
             },
-            list_directory::{self, DirectoryListing, DirectoryTarget, FileEntry, FileEntryKind},
-            search_files::{
-                self, SearchFileEntry, SearchFilesIncompleteReason, SearchFilesQuery,
-                SearchFilesResult, SearchFilesTarget,
-            },
+            directory_pages::{DirectoryPages, PageLoadState, use_directory_pages},
+            files_route::{FilesRoute, FilesRouteContext},
+            files_view_state::{FileSearchMode, FilesViewState},
+            ui::project_root_mark::ProjectRootMark,
         },
-        files_view_state::{FileSearchMode, FilesViewState},
-        ui::{file_size::format_file_size, project_root_mark::ProjectRootMark},
+        profiles::api::query::{active_profile_id, use_get_active_profile},
     },
 };
 
-const RECURSIVE_SEARCH_DEBOUNCE_MS: u32 = 300;
+const FILE_SEARCH_DEBOUNCE_MS: u32 = 300;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-struct CompletedRecursiveSearch {
-    query: String,
+struct CompletedFileSearch {
+    request: SearchFilesQuery,
     result: SearchFilesResult,
+}
+
+#[derive(Clone, Copy)]
+struct ServerSearch {
+    request: Memo<Option<SearchFilesQuery>>,
+    completed: RwSignal<Option<CompletedFileSearch>>,
+    failure: RwSignal<Option<(SearchFilesQuery, crate::shared::grpc::RequestError)>>,
+    retry: Callback<()>,
 }
 
 #[component]
 pub(in crate::views::files) fn FileBrowser() -> impl IntoView {
     let files_state = expect_context::<FilesViewState>();
-    let current_directory = files_state.current_directory();
+    let current_directory = expect_context::<FilesRouteContext>().current_directory();
     let listing_generation = files_state.listing_generation();
     let active_profile_resource = use_get_active_profile();
     let profile_file_scope =
         use_active_profile_file_scope(active_profile_resource, listing_generation);
-    let listing = list_directory::use_list_directory(move || list_directory::ListDirectory {
-        target: current_directory.get().unwrap_or(DirectoryTarget::Home),
+    let directory_request = Memo::new(move |_| list_directory::ListDirectory {
+        target: files_state
+            .directory_target(current_directory.get().unwrap_or(DirectoryTarget::Home)),
         generation: listing_generation.get(),
     });
-    let recursive_results = use_recursive_search(files_state, active_profile_resource);
-    let recursive_pending = files_state.recursive_search_pending();
+    let listing = list_directory::use_list_directory(move || directory_request.get());
+    let (pages, load_more) = use_directory_pages(directory_request, listing);
+    let folder_incomplete = Memo::new(move |_| {
+        let profile_roots = current_directory.get().is_none()
+            && matches!(
+                profile_file_scope.get(),
+                Some(Some(Ok(ProfileFileScope::ProjectDirectories { .. })))
+            );
+        !profile_roots
+            && pages.with(|pages| {
+                pages
+                    .as_ref()
+                    .and_then(|pages| pages.listing(&directory_request.get()))
+                    .is_none_or(|listing| listing.next_page_token.is_some())
+            })
+    });
+    let search = use_server_search(files_state, active_profile_resource, folder_incomplete);
+    let pending = files_state.server_search_pending();
     let i18n = use_i18n();
+    let on_scroll = Callback::new(move |event: leptos::ev::Event| {
+        if search.request.get_untracked().is_some() {
+            return;
+        }
+        let scroll = event_target::<web_sys::HtmlElement>(&event);
+        let near_bottom =
+            scroll.scroll_height() - scroll.scroll_top() - scroll.client_height() <= 96;
+        let ready = pages.with_untracked(|pages| {
+            pages.as_ref().is_some_and(|pages| {
+                matches!(pages.load_state(), PageLoadState::Ready)
+                    && pages
+                        .listing(&directory_request.get_untracked())
+                        .is_some_and(|listing| listing.next_page_token.is_some())
+            })
+        });
+        if near_bottom && ready {
+            load_more.run(());
+        }
+    });
 
     view! {
-        <ScreenBody presentation=ScreenBodyPresentation::Files>
-            <Transition fallback=move || ()>
+        <ScreenBody presentation=ScreenBodyPresentation::Files on_scroll>
+            <Transition fallback=move || {
+                view! { <FileListLoading /> }
+            }>
                 {move || {
-                    let recursive_active = recursive_search_is_active(files_state);
-                    if recursive_active && let Some(completed) = recursive_results.get() {
-                        return view! {
-                            <RecursiveSearchRows completed disabled=recursive_pending.get() />
-                        }
-                            .into_any();
-                    }
-                    let disabled = recursive_active && recursive_pending.get();
-                    let content = match (profile_file_scope.get(), listing.get()) {
-                        (Some(Some(Err(error))), _) => {
-                            view! {
+                    if let Some(request) = search.request.get() {
+                        if let Some((failed_request, error)) = search.failure.get()
+                            && failed_request == request
+                        {
+                            return view! {
                                 <FileBrowserRequestError
                                     error
-                                    context="loading a profile file scope failed"
+                                    context="searching files failed"
                                     action_label=t_string!(i18n, common.retry).to_owned()
-                                    on_action=Callback::new(move |()| profile_file_scope.refetch())
+                                    on_action=search.retry
                                 />
                             }
-                                .into_any()
+                                .into_any();
                         }
-                        (
-                            _,
-                            Some((generation, Err(error))),
-                        ) if generation == listing_generation.get() => {
-                            view! {
-                                <FileBrowserRequestError
-                                    error
-                                    context="loading a file directory failed"
-                                    action_label=t_string!(i18n, files.go_home).to_owned()
-                                    on_action=Callback::new(move |()| files_state.navigate(None))
-                                />
-                            }
-                                .into_any()
+                        if let Some(completed) = search.completed.get()
+                            && completed.request.target == request.target
+                            && completed.request.generation == request.generation
+                            && completed.request.folder_only == request.folder_only
+                            && (completed.request == request || pending.get())
+                        {
+                            return view! { <ServerSearchRows completed disabled=pending.get() /> }
+                                .into_any();
                         }
-                        (
-                            Some(Some(Ok(ProfileFileScope::ProjectDirectories { roots }))),
-                            _,
-                        ) if current_directory.get().is_none() => {
-                            view! { <ProfileFilterRows roots disabled /> }.into_any()
-                        }
-                        (
-                            Some(scope),
-                            Some((generation, Ok(DirectoryListing { path, parent, entries }))),
-                        ) if generation == listing_generation.get() => {
-                            let target = current_directory.get().unwrap_or(DirectoryTarget::Home);
-                            let filter_root = match target {
-                                DirectoryTarget::Project { project_id, .. } => {
-                                    scope
-                                        .as_ref()
-                                        .and_then(|result| result.as_ref().ok())
-                                        .and_then(|scope| {
-                                            scope.root_for_project_path(&project_id, &path)
-                                        })
-                                }
-                                DirectoryTarget::Home | DirectoryTarget::AbsolutePath(_) => None,
-                            };
-                            view! {
-                                <DirectoryRows
-                                    path=path
-                                    parent=parent
-                                    filter_root=filter_root
-                                    entries=entries
-                                    disabled
-                                />
-                            }
-                                .into_any()
-                        }
-                        _ => ().into_any(),
-                    };
+                        return view! { <FileListLoading /> }.into_any();
+                    }
                     view! {
-                        <div class:opacity-45=disabled inert=disabled>
-                            {content}
-                        </div>
+                        <FileBrowserDirectory
+                            directory_request
+                            listing
+                            pages
+                            profile_file_scope
+                            load_more
+                        />
                     }
                         .into_any()
                 }}
@@ -159,79 +171,207 @@ pub(in crate::views::files) fn FileBrowser() -> impl IntoView {
     }
 }
 
-fn use_recursive_search(
-    files_state: FilesViewState,
-    active_profile_resource: crate::entities::profiles::api::query::ActiveProfileResource,
-) -> RwSignal<Option<CompletedRecursiveSearch>> {
-    let recursive_request =
-        Memo::new(move |_| recursive_search_query(files_state, active_profile_resource));
-    let recursive_results = RwSignal::<Option<CompletedRecursiveSearch>>::new(None);
-    let recursive_search = LocalResource::new(move || {
-        let request = recursive_request.get();
-        async move {
-            let request = request?;
-            TimeoutFuture::new(RECURSIVE_SEARCH_DEBOUNCE_MS).await;
-            if recursive_request.get_untracked().as_ref() != Some(&request) {
-                return None;
-            }
-            let result = search_files::search_files(request.clone()).await;
-            Some((request, result))
-        }
-    });
-    let recursive_pending = files_state.recursive_search_pending();
-    Effect::new(move |_| {
-        recursive_pending.set(recursive_request.get().is_some());
-    });
+#[component]
+fn FileBrowserDirectory(
+    directory_request: Memo<list_directory::ListDirectory>,
+    listing: list_directory::DirectoryListingResource,
+    pages: Signal<Option<Arc<DirectoryPages>>>,
+    profile_file_scope: crate::views::files::api::get_profile_file_scope::ProfileFileScopeResource,
+    load_more: Callback<()>,
+) -> impl IntoView {
     let i18n = use_i18n();
-    let toasts = expect_context::<ToastContext>();
-    Effect::new(move |_| {
-        let Some(Some((request, result))) = recursive_search.get() else {
-            return;
-        };
-        if recursive_request.get_untracked().as_ref() != Some(&request) {
-            return;
-        }
-        recursive_pending.set(false);
-        match result {
-            Ok(result) => recursive_results.set(Some(CompletedRecursiveSearch {
-                query: request.query.as_str().to_owned(),
-                result,
-            })),
-            Err(error) => {
-                log_error("recursive file search failed", error);
-                toasts.error(t_string!(i18n, files.search_failed).to_owned());
-            }
-        }
+    let navigation = expect_context::<FilesRouteContext>();
+    let current_directory = navigation.current_directory();
+    let directory = Memo::new(move |_| {
+        pages.with(|pages| {
+            pages
+                .as_ref()
+                .and_then(|pages| pages.listing(&directory_request.get()))
+                .cloned()
+        })
     });
-
-    recursive_results
+    move || match (profile_file_scope.get(), listing.get()) {
+        (Some(Some(Err(error))), _) => view! {
+            <FileBrowserRequestError
+                error
+                context="loading a profile file scope failed"
+                action_label=t_string!(i18n, common.retry).to_owned()
+                on_action=Callback::new(move |()| profile_file_scope.refetch())
+            />
+        }
+        .into_any(),
+        (Some(Some(Ok(ProfileFileScope::ProjectDirectories { roots }))), _)
+            if current_directory.get().is_none() =>
+        {
+            view! { <ProfileFilterRows roots disabled=false /> }.into_any()
+        }
+        (_, Some((request, Err(error)))) if request == directory_request.get() => view! {
+            <FileBrowserRequestError
+                error
+                context="loading a file directory failed"
+                action_label=t_string!(i18n, common.retry).to_owned()
+                on_action=Callback::new(move |()| listing.refetch())
+            />
+        }
+        .into_any(),
+        (Some(_), _) => {
+            let Some(directory) = directory.get() else {
+                return view! { <FileListLoading /> }.into_any();
+            };
+            let DirectoryListing {
+                path,
+                parent,
+                entries,
+                next_page_token,
+            } = directory;
+            let filter_root = match navigation.current.get() {
+                Some(FilesRoute::Directory(directory)) => directory.project_root(),
+                Some(FilesRoute::Root) | None => None,
+            };
+            view! {
+                <DirectoryRows path parent filter_root entries disabled=false />
+                <DirectoryPageStatus pages has_more=next_page_token.is_some() retry=load_more />
+            }
+            .into_any()
+        }
+        _ => view! { <FileListLoading /> }.into_any(),
+    }
 }
 
-fn recursive_search_query(
+#[component]
+fn FileListLoading() -> impl IntoView {
+    let i18n = use_i18n();
+    view! {
+        <p class="sr-only" role="status">
+            {t_string!(i18n, files.loading)}
+        </p>
+    }
+}
+
+#[component]
+fn DirectoryPageStatus(
+    pages: Signal<Option<Arc<DirectoryPages>>>,
+    has_more: bool,
+    retry: Callback<()>,
+) -> impl IntoView {
+    let i18n = use_i18n();
+    move || match pages.with(|pages| pages.as_ref().map(|pages| pages.load_state().clone())) {
+        Some(PageLoadState::Loading) => view! { <FileListLoading /> }.into_any(),
+        Some(PageLoadState::Failed(_)) => view! {
+            <div class="flex flex-col items-center gap-2 py-4" role="status">
+                <p class="text-caption text-dim">{t_string!(i18n, files.page_failed)}</p>
+                <Button variant=ButtonVariant::AccentSubtle size=ButtonSize::Compact on_click=retry>
+                    {t_string!(i18n, common.retry)}
+                </Button>
+            </div>
+        }
+        .into_any(),
+        Some(PageLoadState::Ready) if has_more => view! {
+            <p class="files-more-entries" role="status">
+                {t_string!(i18n, files.more_entries)}
+            </p>
+        }
+        .into_any(),
+        Some(PageLoadState::Ready) | None => ().into_any(),
+    }
+}
+
+fn use_server_search(
     files_state: FilesViewState,
-    active_profile_resource: crate::entities::profiles::api::query::ActiveProfileResource,
+    active_profile_resource: crate::views::profiles::api::query::ActiveProfileResource,
+    folder_incomplete: Memo<bool>,
+) -> ServerSearch {
+    let current_directory = expect_context::<FilesRouteContext>().current_directory();
+    let request = Memo::new(move |_| {
+        server_search_query(
+            files_state,
+            active_profile_resource,
+            current_directory.get(),
+            folder_incomplete.get(),
+        )
+    });
+    let completed = RwSignal::<Option<CompletedFileSearch>>::new(None);
+    let failure = RwSignal::new(None);
+    let retry_generation = RwSignal::new(0_u64);
+    let fetching = files_state.server_search_fetching();
+    on_cleanup(move || fetching.set(false));
+    let resource = LocalResource::new(move || {
+        let query = request.get();
+        retry_generation.track();
+        async move {
+            let query = query?;
+            TimeoutFuture::new(FILE_SEARCH_DEBOUNCE_MS).await;
+            if request.try_get_untracked().flatten().as_ref() != Some(&query) {
+                return None;
+            }
+            fetching.set(true);
+            let result = search_files::search_files(query.clone()).await;
+            Some((query, result))
+        }
+    });
+    let pending = files_state.server_search_pending();
+    Effect::new(move |_| {
+        retry_generation.track();
+        pending.set(request.get().is_some());
+        fetching.set(false);
+        failure.set(None);
+    });
+    Effect::new(move |_| {
+        let Some(Some((query, result))) = resource.get() else {
+            return;
+        };
+        if request.get_untracked().as_ref() != Some(&query) {
+            return;
+        }
+        pending.set(false);
+        fetching.set(false);
+        match result {
+            Ok(result) => completed.set(Some(CompletedFileSearch {
+                request: query,
+                result,
+            })),
+            Err(error) => failure.set(Some((query, error))),
+        }
+    });
+    ServerSearch {
+        request,
+        completed,
+        failure,
+        retry: Callback::new(move |()| {
+            retry_generation.update(|value| *value = value.wrapping_add(1));
+        }),
+    }
+}
+
+fn server_search_query(
+    files_state: FilesViewState,
+    active_profile_resource: crate::views::profiles::api::query::ActiveProfileResource,
+    current_directory: Option<DirectoryTarget>,
+    folder_incomplete: bool,
 ) -> Option<SearchFilesQuery> {
-    if files_state.search_mode() != FileSearchMode::Recursive
+    let folder_only = files_state.search_mode() == FileSearchMode::Folder;
+    if (folder_only && !folder_incomplete)
         || file_search::is_absolute_query(&files_state.query().get())
     {
         return None;
     }
     let query = files_state.normalized_query()?;
-    let target = files_state.current_directory().get().map_or_else(
-        || active_profile_id(active_profile_resource).map(SearchFilesTarget::Profile),
+    let target = current_directory.map_or_else(
+        || {
+            if folder_only {
+                Some(SearchFilesTarget::Directory(DirectoryTarget::Home))
+            } else {
+                active_profile_id(active_profile_resource).map(SearchFilesTarget::Profile)
+            }
+        },
         |target| Some(SearchFilesTarget::Directory(target)),
     )?;
     Some(SearchFilesQuery {
         target,
         query,
+        folder_only,
         generation: files_state.listing_generation().get(),
     })
-}
-
-fn recursive_search_is_active(files_state: FilesViewState) -> bool {
-    files_state.search_mode() == FileSearchMode::Recursive
-        && !file_search::is_absolute_query(&files_state.query().get())
-        && files_state.normalized_query().is_some()
 }
 
 #[component]
@@ -267,6 +407,7 @@ struct RankedProfileRoot {
 fn ProfileFilterRows(roots: Vec<ProfileFileRoot>, disabled: bool) -> impl IntoView {
     let i18n = use_i18n();
     let files_state = expect_context::<FilesViewState>();
+    let navigation = expect_context::<FilesRouteContext>();
     if roots.is_empty() {
         let active_profile_query = use_get_active_profile();
         let app_navigation = use_app_navigation();
@@ -355,7 +496,10 @@ fn ProfileFilterRows(roots: Vec<ProfileFileRoot>, disabled: bool) -> impl IntoVi
                     let filter_root = ranked.root;
                     let path = filter_root.path.clone();
                     let project_id = filter_root.project_id;
-                    let project_id_for_navigation = project_id.clone();
+                    let project_root = ProfileFileRoot {
+                        project_id: project_id.clone(),
+                        path: path.clone(),
+                    };
                     let label = ranked.label;
                     let detail = filter_root.path.clone();
                     let file_name = label.clone();
@@ -375,13 +519,7 @@ fn ProfileFilterRows(roots: Vec<ProfileFileRoot>, disabled: bool) -> impl IntoVi
                             data_file_name=file_name
                             disabled
                             on_click=Callback::new(move |()| {
-                                files_state
-                                    .navigate(
-                                        Some(DirectoryTarget::Project {
-                                            project_id: project_id_for_navigation.clone(),
-                                            path: path.clone(),
-                                        }),
-                                    );
+                                navigation.open_directory(path.clone(), Some(project_root.clone()));
                             })
                         >
                             <ProjectRootMark project_id />
@@ -446,10 +584,10 @@ fn ranked_profile_roots(roots: Vec<ProfileFileRoot>, query: &str) -> Vec<RankedP
 }
 
 #[component]
-fn RecursiveSearchRows(completed: CompletedRecursiveSearch, disabled: bool) -> impl IntoView {
+fn ServerSearchRows(completed: CompletedFileSearch, disabled: bool) -> impl IntoView {
     let entries = completed.result.entries;
     let reasons = completed.result.incomplete_reasons;
-    let query = completed.query;
+    let query = completed.request.query.into_inner();
 
     view! {
         <SearchIncompleteNotice reasons />
@@ -459,14 +597,15 @@ fn RecursiveSearchRows(completed: CompletedRecursiveSearch, disabled: bool) -> i
             key=|entry| (entry.root_path.clone(), entry.path.clone())
             let:entry
         >
-            <RecursiveSearchRow entry query=query.clone() disabled />
+            <ServerSearchRow entry query=query.clone() disabled />
         </For>
     }
 }
 
 #[component]
-fn RecursiveSearchRow(entry: SearchFileEntry, query: String, disabled: bool) -> impl IntoView {
+fn ServerSearchRow(entry: SearchFileEntry, query: String, disabled: bool) -> impl IntoView {
     let files_state = expect_context::<FilesViewState>();
+    let navigation = expect_context::<FilesRouteContext>();
     let location = entry.relative_location();
     let matched = file_search::match_path(&query, &entry.name, &entry.relative_path);
     let name_indices = matched
@@ -488,7 +627,10 @@ fn RecursiveSearchRow(entry: SearchFileEntry, query: String, disabled: bool) -> 
     let icon_name = name.clone();
     let path = entry.path.clone();
     let project_id = entry.project_id.clone();
-    let target_project_id = entry.project_id.clone();
+    let project_root = entry.project_id.clone().map(|project_id| ProfileFileRoot {
+        project_id,
+        path: entry.root_path.clone(),
+    });
     let aria_label = format!("{name}, {location}");
 
     view! {
@@ -499,16 +641,7 @@ fn RecursiveSearchRow(entry: SearchFileEntry, query: String, disabled: bool) -> 
             disabled=disabled || !openable
             on_click=Callback::new(move |()| {
                 if dir_like {
-                    let target = target_project_id
-                        .clone()
-                        .map_or_else(
-                            || DirectoryTarget::AbsolutePath(path.clone()),
-                            |project_id| DirectoryTarget::Project {
-                                project_id,
-                                path: path.clone(),
-                            },
-                        );
-                    files_state.navigate(Some(target));
+                    navigation.open_directory(path.clone(), project_root.clone());
                 } else if openable {
                     files_state.open_file(path.clone());
                 }
@@ -575,7 +708,7 @@ fn SearchIncompleteNotice(reasons: Vec<SearchFilesIncompleteReason>) -> impl Int
         view! {
             <div
                 data-testid=test_ids::FILES_SEARCH_NOTICE.value()
-                class="my-2 rounded-lg border border-line bg-surface/70 px-2.5 py-2 text-caption text-dim"
+                class="files-search-incomplete-notice"
                 role="status"
             >
                 {messages.into_iter().map(|message| view! { <p>{message}</p> }).collect_view()}
@@ -587,7 +720,7 @@ fn SearchIncompleteNotice(reasons: Vec<SearchFilesIncompleteReason>) -> impl Int
 #[component]
 fn QuietNoMatches() -> impl IntoView {
     let i18n = use_i18n();
-    view! { <p class="py-6 text-center text-sm text-faint">{t_string!(i18n, files.no_matches)}</p> }
+    view! { <p class="files-no-matches">{t_string!(i18n, files.no_matches)}</p> }
 }
 
 #[component]
@@ -604,7 +737,7 @@ fn DirectoryRows(
     let dir = path.clone();
     let entries_for_rows = entries.clone();
     let sort_order =
-        expect_context::<crate::entities::files::sort_order_storage::FileSortOrderContext>();
+        expect_context::<crate::views::files::sort_order_storage::FileSortOrderContext>();
     let project_root_for_parent = filter_root.clone();
     let project_root_for_entries = filter_root.clone();
     let unix_time_seconds_current = unix_time_seconds();
@@ -625,7 +758,6 @@ fn DirectoryRows(
     });
 
     view! {
-        <FilesBreadcrumbs path=&path filter_root=filter_root.as_ref() />
         {parent_destination
             .map(|destination| {
                 view! {
@@ -639,12 +771,18 @@ fn DirectoryRows(
         {entries
             .is_empty()
             .then(|| {
-                view! {
-                    <StatusState
-                        message=t_string!(i18n, files.empty_directory)
-                        variant=StatusStateVariant::Empty
-                    />
-                }
+                let message = if expect_context::<FilesRouteContext>()
+                    .current
+                    .get()
+                    .is_some_and(|route| {
+                        matches!(route, FilesRoute::Directory(directory) if directory.is_uploads())
+                    })
+                {
+                    t_string!(i18n, files.no_uploads).to_owned()
+                } else {
+                    t_string!(i18n, files.empty_directory).to_owned()
+                };
+                view! { <StatusState message variant=StatusStateVariant::Empty /> }
             })}
         <Show when=move || {
             !entries.is_empty() && file_search::normalized_query(&query.get()).is_some()
@@ -678,7 +816,7 @@ fn ParentDirectoryRow(
     disabled: bool,
 ) -> impl IntoView {
     let i18n = use_i18n();
-    let files_state = expect_context::<FilesViewState>();
+    let navigation = expect_context::<FilesRouteContext>();
 
     view! {
         <FileSystemEntryRow
@@ -689,29 +827,30 @@ fn ParentDirectoryRow(
             aria_label=t_string!(i18n, files.back_to_parent)
             disabled
             on_click=Callback::new(move |()| {
-                open_files_directory(&destination, files_state, project_root.as_ref());
+                open_files_directory(&destination, navigation, project_root.as_ref());
             })
         />
     }
 }
 
 #[component]
-pub(in crate::views::files) fn FilesBreadcrumbs<'directory>(
-    path: &'directory str,
-    filter_root: Option<&'directory ProfileFileRoot>,
-) -> impl IntoView + use<> {
-    let files_state = expect_context::<FilesViewState>();
-    let segments = breadcrumb_entries(path, filter_root);
-    let project_root = filter_root.cloned();
-
-    view! {
-        <DirectoryBreadcrumbs
-            entries=segments
-            test_id=test_ids::FILES_BREADCRUMB.value()
-            on_navigate=Callback::new(move |destination| {
-                open_files_directory(&destination, files_state, project_root.as_ref());
+pub(in crate::views::files) fn FilesBreadcrumbs() -> impl IntoView {
+    let navigation = expect_context::<FilesRouteContext>();
+    move || match navigation.current.get() {
+        Some(FilesRoute::Root) | None => None,
+        Some(FilesRoute::Directory(directory)) => {
+            let project_root = directory.project_root();
+            let segments = breadcrumb_entries(directory.path(), project_root.as_ref());
+            Some(view! {
+                <DirectoryBreadcrumbs
+                    entries=segments
+                    test_id=test_ids::FILES_BREADCRUMB.value()
+                    on_navigate=Callback::new(move |destination| {
+                        open_files_directory(&destination, navigation, project_root.as_ref());
+                    })
+                />
             })
-        />
+        }
     }
 }
 
@@ -728,6 +867,7 @@ fn EntryRow(
     let i18n = use_i18n();
     let locale = i18n.get_locale_untracked();
     let files_state = expect_context::<FilesViewState>();
+    let navigation = expect_context::<FilesRouteContext>();
     let full = join_directory_path(&dir, &entry.name);
     let dir_like = entry.kind.is_dir_like();
     let openable = matches!(
@@ -774,8 +914,7 @@ fn EntryRow(
             match_test_id=test_ids::FILES_SEARCH_MATCH.value()
             on_click=Callback::new(move |()| {
                 if dir_like {
-                    files_state
-                        .navigate(Some(directory_target(full.clone(), project_root.as_ref())));
+                    navigation.open_directory(full.clone(), project_root.clone());
                 } else if openable {
                     files_state.open_file(full.clone());
                 }
@@ -807,24 +946,14 @@ fn parent_directory_destination(
 
 fn open_files_directory(
     destination: &DirectoryDestination,
-    files_state: FilesViewState,
+    navigation: FilesRouteContext,
     project_root: Option<&ProfileFileRoot>,
 ) {
     match destination {
-        DirectoryDestination::Collection => files_state.navigate(None),
+        DirectoryDestination::Collection => navigation.navigate.run(FilesRoute::Root),
         DirectoryDestination::Directory(path) => {
-            files_state.navigate(Some(directory_target(path.clone(), project_root)));
+            navigation.open_directory(path.clone(), project_root.cloned());
         }
-    }
-}
-
-fn directory_target(path: String, project_root: Option<&ProfileFileRoot>) -> DirectoryTarget {
-    match project_root {
-        Some(project_root) => DirectoryTarget::Project {
-            project_id: project_root.project_id.clone(),
-            path,
-        },
-        None => DirectoryTarget::AbsolutePath(path),
     }
 }
 

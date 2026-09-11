@@ -65,6 +65,7 @@ pub struct ServeArgs {
 /// Selects a detached-server operation.
 #[derive(Subcommand, Debug)]
 pub enum Cmd {
+    Connections(crate::connections::command::ConnectionArgs),
     /// Starts the server on loopback and records its PID after it accepts connections.
     Up(UpArgs),
     /// Stops the server recorded in `.run/serve.pid`.

@@ -16,8 +16,8 @@ use crate::{
     card::{Card, CardPresentation},
     chevron::Chevron,
     dialog::{
-        DialogActions, DialogActionsPresentation, DialogCloseButton, DialogRoot, DialogSheet,
-        DialogSheetPresentation, DialogTrigger, DialogTriggerPresentation, use_dialog_control,
+        DialogActions, DialogActionsPresentation, DialogRoot, DialogSheet, DialogSheetPresentation,
+        DialogTrigger, DialogTriggerPresentation, use_dialog_control,
     },
     icon_button::IconButton,
     icon_tile::{IconTile, IconTileSize},
@@ -621,6 +621,7 @@ fn PreviewActionChooser(state: PreviewKeybarEditorState) -> impl IntoView {
 
     view! {
         <DialogSheet
+            close_label="Close"
             title="Add action"
             description="Choose any shared or built-in terminal action for this profile keybar."
             presentation=DialogSheetPresentation::Floating
@@ -685,8 +686,9 @@ fn PreviewActionChooser(state: PreviewKeybarEditorState) -> impl IntoView {
                 </Card>
             </div>
             <DialogActions presentation=DialogActionsPresentation::Sheet>
-                <DialogCloseButton>"Cancel"</DialogCloseButton>
-                <Button on_click=create>"Create shared action"</Button>
+                <IconButton aria_label="Create shared action" on_click=create>
+                    <LucideIcon icon=icondata::LuPlus size=24 />
+                </IconButton>
             </DialogActions>
         </DialogSheet>
     }

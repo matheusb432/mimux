@@ -5,13 +5,6 @@ use mimux_models::{CmdPaletteAction, TerminalActionTarget, TerminalBuiltInAction
 use mimux_ui_contracts::test_ids;
 
 use crate::{
-    entities::{
-        cmd_pallete::api::query::invalidate_command_palette_action_queries,
-        terminal_actions::{
-            built_in_presentation, custom_action_detail, custom_action_display_label,
-            terminal_action_icon,
-        },
-    },
     shared::{
         grpc::{RequestError, report_request_error},
         ui::{
@@ -23,6 +16,13 @@ use crate::{
             lucide_icon::LucideIcon,
             settings_row::SettingsRow,
             status_state::{StatusState, StatusStateVariant},
+        },
+    },
+    views::terminal::{
+        cmd_pallete::api::query::invalidate_command_palette_action_queries,
+        terminal_actions::{
+            built_in_presentation, custom_action_detail, custom_action_display_label,
+            terminal_action_icon,
         },
     },
 };
@@ -59,7 +59,7 @@ pub(crate) fn TerminalActionChoices(
     let i18n = use_i18n();
 
     view! {
-        <p class="mb-2 mt-4 text-xs font-bold uppercase tracking-overline text-faint">
+        <p class="mb-2 mt-4 terminal-action-section-title">
             {move || t_string!(i18n, command_palette.shared_actions)}
         </p>
         {move || match actions_resource.get() {
@@ -105,7 +105,7 @@ pub(crate) fn TerminalActionChoices(
             }
             Some(Ok(loaded_actions)) if loaded_actions.is_empty() => {
                 view! {
-                    <p class="rounded-lg border border-line bg-surface px-3 py-4 text-center text-xs text-faint">
+                    <p class="terminal-action-empty">
                         {t_string!(i18n, command_palette.no_shared_actions)}
                     </p>
                 }
@@ -134,7 +134,7 @@ pub(crate) fn TerminalActionChoices(
             }
         }}
 
-        <p class="mb-2 mt-4 text-xs font-bold uppercase tracking-overline text-faint">
+        <p class="mb-2 mt-4 terminal-action-section-title">
             {move || t_string!(i18n, command_palette.built_in_actions)}
         </p>
         <Card>

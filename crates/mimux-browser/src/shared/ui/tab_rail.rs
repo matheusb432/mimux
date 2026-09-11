@@ -1,9 +1,14 @@
 #[cfg(target_arch = "wasm32")]
 use leptos::leptos_dom::helpers::request_animation_frame;
 use leptos::{html, prelude::*};
+#[cfg(target_arch = "wasm32")]
+use leptos_use::{UseEventListenerOptions, use_event_listener_with_options};
+
+#[cfg(target_arch = "wasm32")]
+const TAB_RAIL_WHEEL_LINE_HEIGHT_PIXELS: f64 = 16.0;
 
 /// Shared interaction styling for controls rendered in a [`TabRail`].
-pub const TAB_RAIL_CONTROL_CLASS: &str = "border-0 bg-transparent cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent";
+pub const TAB_RAIL_CONTROL_CLASS: &str = "ui-tab-rail-control";
 
 /// Selects where a [`TabRail`] participates in the surrounding layout.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -13,6 +18,16 @@ pub enum TabRailPresentation {
     TopLevel,
     /// Fits inside another surface without safe-area padding.
     Embedded,
+}
+
+impl TabRailPresentation {
+    #[inline]
+    const fn as_class(self) -> &'static str {
+        match self {
+            Self::TopLevel => "ui-tab-rail-top-level",
+            Self::Embedded => "ui-tab-rail-embedded",
+        }
+    }
 }
 
 /// Selects the semantic color of a [`TabRailAction`].
@@ -25,56 +40,123 @@ pub enum TabRailActionTone {
     Accent,
 }
 
+impl TabRailActionTone {
+    #[inline]
+    const fn as_class(self) -> &'static str {
+        match self {
+            Self::Neutral => "ui-tab-rail-action-neutral",
+            Self::Accent => "ui-tab-rail-action-accent",
+        }
+    }
+}
+
 /// Renders a compact, horizontally scrollable tab rail.
+///
+/// `start_el` scrolls with the tabs in every display mode.
 #[component]
 pub fn TabRail(
     children: Children,
-    #[prop(optional, into)] fixed_start_el: ViewFnOnce,
+    #[prop(optional, into)] start_el: ViewFnOnce,
     #[prop(optional)] presentation: TabRailPresentation,
     #[prop(optional, into)] aria_label: Option<String>,
     #[prop(optional, into)] test_id: Option<String>,
 ) -> impl IntoView {
-    let top_level = presentation == TabRailPresentation::TopLevel;
     let embedded = presentation == TabRailPresentation::Embedded;
-    let fixed_start_el = fixed_start_el.run();
-    let scrolling_content = if embedded {
+    let scrolling = NodeRef::<html::Div>::new();
+    #[cfg(target_arch = "wasm32")]
+    install_tab_rail_wheel_scroll(scrolling);
+    let start_el = view! { <div class="flex flex-none items-stretch">{start_el.run()}</div> };
+    let scrolling_content = view! {
+        <div node_ref=scrolling class="ui-tab-rail-scrolling">
+            {start_el}
+            {children()}
+        </div>
+    };
+    let class = format!("ui-tab-rail {}", presentation.as_class());
+
+    if embedded {
         view! {
-            <div
-                data-testid=test_id
-                role="group"
-                aria-label=aria_label
-                class="flex min-w-0 flex-1 items-stretch overflow-x-auto touch-pan-x"
-            >
-                {children()}
+            <div data-testid=test_id role="group" aria-label=aria_label class=class>
+                {scrolling_content}
             </div>
         }
         .into_any()
     } else {
         view! {
-            <nav
-                data-testid=test_id
-                aria-label=aria_label
-                class="flex min-w-0 flex-1 items-stretch overflow-x-auto touch-pan-x"
-            >
-                {children()}
+            <nav data-testid=test_id aria-label=aria_label class=class>
+                {scrolling_content}
             </nav>
         }
         .into_any()
-    };
-
-    view! {
-        <div
-            class="flex flex-none items-stretch border-b border-line px-1 select-none"
-            class:h-terminal-tab-rail=top_level
-            class:bg-bg2=top_level
-            class:pt-safe-area-top=top_level
-            class:h-touch-target=embedded
-            class:bg-transparent=embedded
-        >
-            <div class="flex flex-none items-stretch">{fixed_start_el}</div>
-            {scrolling_content}
-        </div>
     }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn install_tab_rail_wheel_scroll(scrolling: NodeRef<html::Div>) {
+    let _remove_wheel_listener = use_event_listener_with_options(
+        scrolling,
+        leptos::ev::wheel,
+        move |event| {
+            let Some(scrolling) = scrolling.get_untracked() else {
+                return;
+            };
+            let scroll_left_pixels = f64::from(scrolling.scroll_left());
+            let scroll_left_pixels_max = f64::from(
+                scrolling
+                    .scroll_width()
+                    .saturating_sub(scrolling.client_width()),
+            );
+            let scroll_delta_pixels = tab_rail_wheel_delta_pixels(
+                event.delta_x(),
+                event.delta_y(),
+                event.delta_mode(),
+                f64::from(scrolling.client_width()),
+            );
+            if !tab_rail_consumes_wheel_scroll(
+                scroll_left_pixels,
+                scroll_left_pixels_max,
+                scroll_delta_pixels,
+            ) {
+                return;
+            }
+
+            event.prevent_default();
+            let options = web_sys::ScrollToOptions::new();
+            options.set_left(scroll_delta_pixels);
+            options.set_behavior(web_sys::ScrollBehavior::Auto);
+            scrolling.scroll_by_with_scroll_to_options(&options);
+        },
+        UseEventListenerOptions::default().passive(false),
+    );
+}
+
+#[cfg(target_arch = "wasm32")]
+fn tab_rail_wheel_delta_pixels(
+    delta_x: f64,
+    delta_y: f64,
+    delta_mode: u32,
+    viewport_width_pixels: f64,
+) -> f64 {
+    let dominant_delta = if delta_x.abs() > delta_y.abs() {
+        delta_x
+    } else {
+        delta_y
+    };
+    match delta_mode {
+        web_sys::WheelEvent::DOM_DELTA_LINE => dominant_delta * TAB_RAIL_WHEEL_LINE_HEIGHT_PIXELS,
+        web_sys::WheelEvent::DOM_DELTA_PAGE => dominant_delta * viewport_width_pixels,
+        _ => dominant_delta,
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn tab_rail_consumes_wheel_scroll(
+    scroll_left_pixels: f64,
+    scroll_left_pixels_max: f64,
+    scroll_delta_pixels: f64,
+) -> bool {
+    (scroll_delta_pixels < 0.0 && scroll_left_pixels > 0.0)
+        || (scroll_delta_pixels > 0.0 && scroll_left_pixels < scroll_left_pixels_max)
 }
 
 /// Renders a leading or trailing icon action inside a [`TabRail`].
@@ -87,10 +169,9 @@ pub fn TabRailAction(
     #[prop(optional, into)] test_id: Option<String>,
     #[prop(optional, into)] disabled: Signal<bool>,
 ) -> impl IntoView {
-    let neutral = tone == TabRailActionTone::Neutral;
-    let accent = tone == TabRailActionTone::Accent;
     let class = format!(
-        "{TAB_RAIL_CONTROL_CLASS} grid h-touch-target w-touch-target flex-none touch-manipulation place-items-center disabled:cursor-default disabled:opacity-35"
+        "{TAB_RAIL_CONTROL_CLASS} ui-tab-rail-action {}",
+        tone.as_class()
     );
 
     view! {
@@ -100,12 +181,6 @@ pub fn TabRailAction(
             aria-label=aria_label
             prop:disabled=move || disabled.get()
             class=class
-            class:text-dim=neutral
-            class=("hover:text-text", neutral)
-            class=("disabled:hover:text-dim", neutral)
-            class:text-accent=accent
-            class=("hover:text-accent2", accent)
-            class=("disabled:hover:text-accent", accent)
             on:click=move |_| on_click.run(())
         >
             {children()}
@@ -114,11 +189,16 @@ pub fn TabRailAction(
 }
 
 /// Owns the responsive footprint, active indicator, and rail visibility of one compact tab.
+///
+/// `fit_content` lets the tab grow to its content instead of sharing the rail width, for
+/// tabs whose content cannot truncate.
 #[component]
 pub fn TabRailItem(
     children: Children,
     #[prop(into)] active: Signal<bool>,
     #[prop(into)] available: Signal<bool>,
+    #[prop(optional, into)] fit_content: Signal<bool>,
+    #[prop(optional)] custom_indicator: bool,
     #[prop(optional, into)] test_id: Option<String>,
     #[prop(optional, into)] data_name: Option<String>,
 ) -> impl IntoView {
@@ -131,14 +211,15 @@ pub fn TabRailItem(
             node_ref=item
             data-testid=test_id
             data-tab-name=data_name
-            class="relative flex min-w-25 max-w-49 flex-1 items-stretch"
+            class="ui-tab-rail-item"
             class:opacity-60=move || !available.get()
+            class:min-w-fit=move || fit_content.get()
         >
             {children()}
             <span
                 aria-hidden="true"
-                class="absolute inset-x-0 bottom-0 h-0.5 bg-accent"
-                class:hidden=move || !active.get()
+                class="ui-tab-rail-active-indicator"
+                class:hidden=move || custom_indicator || !active.get()
             ></span>
         </div>
     }
@@ -223,9 +304,7 @@ pub fn TabRailItemTrigger(
     #[prop(into)] active: Signal<bool>,
     #[prop(into)] available: Signal<bool>,
 ) -> impl IntoView {
-    let class = format!(
-        "{TAB_RAIL_CONTROL_CLASS} flex min-w-0 flex-1 items-center gap-1.5 px-2 text-caption font-semibold"
-    );
+    let class = format!("{TAB_RAIL_CONTROL_CLASS} ui-tab-rail-item-trigger");
 
     view! {
         <button
@@ -247,7 +326,7 @@ pub fn TabRailItemTrigger(
 /// Keeps a compact tab label ellipsized inside its available rail width.
 #[component]
 pub fn TabRailLabel(children: Children) -> impl IntoView {
-    view! { <span class="min-w-0 flex-1 truncate text-left">{children()}</span> }
+    view! { <span class="ui-tab-rail-label">{children()}</span> }
 }
 
 /// Renders the dismiss action at the inline end of a compact tab.
@@ -257,9 +336,7 @@ pub fn TabRailDismissButton(
     on_click: Callback<()>,
     #[prop(into)] aria_label: String,
 ) -> impl IntoView {
-    let class = format!(
-        "{TAB_RAIL_CONTROL_CLASS} grid h-touch-target w-7 flex-none place-items-center text-faint leading-none hover:text-text"
-    );
+    let class = format!("{TAB_RAIL_CONTROL_CLASS} ui-tab-rail-dismiss");
 
     view! {
         <button type="button" aria-label=aria_label class=class on:click=move |_| on_click.run(())>

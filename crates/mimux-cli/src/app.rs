@@ -25,6 +25,29 @@ pub fn run(cli: Cli) -> Outcome {
 
 async fn run_inner(cli: Cli) -> Result<Outcome, Error> {
     match cli.command {
+        Command::Connect(arguments) => {
+            let mut configuration = UserConfig::load()?;
+            let port = configured_port(cli.port, &configuration)?;
+            crate::connections::open(port, &mut configuration, arguments.no_open).await
+        }
+        Command::Lan(arguments) => {
+            let configuration = UserConfig::load()?;
+            crate::connections::lan(
+                configured_port(cli.port, &configuration)?,
+                arguments.command,
+            )
+        }
+        Command::Pair(arguments) => {
+            let configuration = UserConfig::load()?;
+            crate::connections::pair(configured_port(cli.port, &configuration)?, arguments)
+        }
+        Command::Devices(arguments) => {
+            let configuration = UserConfig::load()?;
+            crate::connections::devices(
+                configured_port(cli.port, &configuration)?,
+                arguments.command,
+            )
+        }
         Command::Setup => {
             let mut configuration = UserConfig::load()?;
             let port = configured_port(cli.port, &configuration)?;

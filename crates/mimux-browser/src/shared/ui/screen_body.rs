@@ -14,21 +14,31 @@ pub enum ScreenBodyPresentation {
     Picker,
 }
 
+impl ScreenBodyPresentation {
+    #[inline]
+    const fn padding_class(self) -> &'static str {
+        match self {
+            Self::Standard | Self::Settings => "pt-1.5",
+            Self::Files | Self::Picker => "",
+        }
+    }
+}
+
 /// Renders screen content with a semantic overflow and gutter policy.
 #[component]
 pub fn ScreenBody(
     children: Children,
     #[prop(optional)] presentation: ScreenBodyPresentation,
+    #[prop(optional)] on_scroll: Option<Callback<leptos::ev::Event>>,
 ) -> impl IntoView {
-    let vertical_padding = matches!(
-        presentation,
-        ScreenBodyPresentation::Standard | ScreenBodyPresentation::Settings
-    );
-
     view! {
         <div
-            class="flex min-h-0 flex-1 flex-col overflow-auto px-3 pb-4 [&>*]:shrink-0"
-            class=("pt-1.5", vertical_padding)
+            on:scroll=move |event| {
+                if let Some(on_scroll) = on_scroll {
+                    on_scroll.run(event);
+                }
+            }
+            class=format!("ui-screen-body [&>*]:shrink-0 {}", presentation.padding_class())
         >
             {children()}
         </div>

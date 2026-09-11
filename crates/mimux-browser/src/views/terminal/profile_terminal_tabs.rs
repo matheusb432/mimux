@@ -8,18 +8,18 @@ use leptos::{prelude::*, task::spawn_local};
 use leptos_router::{NavigateOptions, hooks::use_navigate};
 use mimux_client::{MimuxClient, request, stream_request};
 use mimux_models::{ProfileId, ProfileTerminalTabs, ProjectId, SessionName};
-use mimux_wire::v1::{
+use mimux_wire::pb::{
     CloseProfileTerminalTabsRequest, ErrorReason, OpenProfileTerminalTabRequest,
     WatchProfileTerminalTabsRequest, WatchProfileTerminalTabsResponse,
 };
 
 use super::terminal_state::TerminalSessionsContext;
 use crate::{
-    entities::profiles::api::query::use_get_active_profile,
     shared::{
         error::{log_error, log_warning},
         grpc::RequestError,
     },
+    views::profiles::api::query::use_get_active_profile,
 };
 
 const STREAM_RECONNECT_DELAY_INITIAL_MS: u32 = 250;

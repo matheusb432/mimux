@@ -16,6 +16,7 @@ default = []
 component-preview = ["dep:holt-book"]
 
 [dependencies]
+qrcode = { workspace = true }
 anyhow = { workspace = true }
 bytes = { workspace = true }
 holt-book = { version = "0.2.1", optional = true }
@@ -46,7 +47,7 @@ prost-types = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
 tonic = { workspace = true }
-url = "2.5.8"
+url = { workspace = true }
 biji-ui = { version = "0.5.0", features = ["alert_dialog", "drawer"] }
 leptos_icons = "0.7.1"
 icondata = { version = "0.7.0", default-features = false, features = ["lucide"] }
@@ -59,9 +60,11 @@ features = [
   "UrlSearchParams", "Element", "DomRect", "Performance",
   "WebSocket", "MessageEvent", "BinaryType", "Event", "PageTransitionEvent",
   "FontFaceSet",
-  "Navigator", "Response",
-  "KeyboardEvent", "MouseEvent", "PointerEvent", "HtmlTextAreaElement",
-  "VisualViewport", "MediaQueryList", "ScrollBehavior", "ScrollToOptions",
+  "Navigator", "Response", "Screen", "Clipboard",
+  "InputEvent", "KeyboardEvent", "MouseEvent", "PointerEvent", "HtmlTextAreaElement",
+  "VisualViewport", "MediaQueryList", "ScrollBehavior", "ScrollToOptions", "WheelEvent",
+  "ServiceWorkerContainer", "ServiceWorkerRegistration", "PushManager", "PushSubscription",
+  "PushSubscriptionOptionsInit", "PushEncryptionKeyName", "Notification", "NotificationPermission",
 ]
 
 [dev-dependencies]

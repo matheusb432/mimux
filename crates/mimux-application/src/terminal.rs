@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 
 pub mod check_terminal_session;
+pub mod inspect_terminal_activity;
 pub mod list_terminal_sessions;
 pub mod open_terminal;
 pub mod quick_read;

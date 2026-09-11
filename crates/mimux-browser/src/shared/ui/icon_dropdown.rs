@@ -1,22 +1,46 @@
 use leptos::prelude::*;
 
 use super::{
-    disclosure::use_disclosure_with_initial, icon_button::IconButton, lucide_icon::LucideIcon,
+    disclosure::{Disclosure, use_disclosure_with_initial},
+    icon_button::IconButton,
+    lucide_icon::LucideIcon,
 };
+
+/// Selects the available width of an icon dropdown panel.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum IconDropdownPresentation {
+    /// Uses the containing header's width for selection controls.
+    #[default]
+    FullWidth,
+    /// Keeps action menus compact on wider screens.
+    Menu,
+}
+
+impl IconDropdownPresentation {
+    #[inline]
+    const fn as_class(self) -> &'static str {
+        match self {
+            Self::FullWidth => "",
+            Self::Menu => "sm:left-auto sm:w-96",
+        }
+    }
+}
 
 /// Renders an icon-only app-bar trigger around one group of selection controls.
 #[component]
 pub fn IconDropdown(
     children: ChildrenFn,
     icon: icondata::Icon,
+    #[prop(optional)] presentation: IconDropdownPresentation,
     #[prop(into)] aria_label: Signal<String>,
     #[prop(optional)] open_initial: bool,
+    #[prop(optional)] disclosure: Option<Disclosure>,
     #[prop(optional, into)] disabled: Signal<bool>,
     #[prop(optional, into)] pending: Signal<bool>,
     #[prop(optional)] dismiss_on_change: bool,
     #[prop(optional, into)] trigger_test_id: MaybeProp<String>,
 ) -> impl IntoView {
-    let disclosure = use_disclosure_with_initial(open_initial);
+    let disclosure = disclosure.unwrap_or_else(|| use_disclosure_with_initial(open_initial));
     let focus_trigger_when_available = RwSignal::new(false);
     let unavailable = move || disabled.get() || pending.get();
 
@@ -55,9 +79,10 @@ pub fn IconDropdown(
                 </span>
             </IconButton>
             <Show when=move || disclosure.is_open() && !unavailable()>
-                <div class="absolute inset-x-3 top-full z-(--z-popover) mt-1.5 max-h-72 overflow-auto rounded-xl border border-line bg-surface shadow-popover">
-                    {children()}
-                </div>
+                <div class=format!(
+                    "ui-icon-dropdown-menu {}",
+                    presentation.as_class(),
+                )>{children()}</div>
             </Show>
         </div>
     }

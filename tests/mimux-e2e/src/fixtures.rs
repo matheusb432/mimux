@@ -70,6 +70,10 @@ daemon-reload)
 esac
 "#;
     write_executable(&executable_directory.join("systemctl"), systemctl)?;
+    write_executable(
+        &executable_directory.join("tailscale"),
+        "#!/bin/sh\nprintf 'Tailscale is unavailable in this fixture\\n' >&2\nexit 1\n",
+    )?;
     Ok(AutostartFixture {
         _root: root,
         config_home,
@@ -94,36 +98,52 @@ pub(crate) fn path_with_fixtures_first(directories: &[&Path]) -> Result<std::ffi
 ///
 /// Returns an error when the fixture cannot be written or made executable.
 pub fn tmux(live: &[&str]) -> Result<MultiplexerFixture> {
-    let script = "#!/bin/sh
-[ \"$1\" = \"-N\" ] && shift
-sessions=$(dirname \"$0\")/sessions
-case \"$1\" in
+    let script = r#"#!/bin/sh
+[ "$1" = "-N" ] && shift
+[ "$1" = "-u" ] && shift
+root=$(dirname "$0")
+sessions=$root/sessions
+case "$1" in
+-C)
+  shift
+  [ "$1" = "attach-session" ] && [ "$2" = "-r" ] && [ "$3" = "-f" ] && [ "$5" = "-t" ] || exit 64
+  target=${6#=}
+  grep -Fqx "$target" "$sessions" || exit 1
+  touch "$root/output-$target"
+  read -r command
+  printf 'mimux-output-observer-ready\n%%end 1 1 0\n'
+  exec tail -n 0 -f "$root/output-$target"
+  ;;
 list-sessions)
   while IFS= read -r name; do
-    [ -n \"$name\" ] && printf '%s:0\\n' \"$name\"
-  done < \"$sessions\"
+    [ -n "$name" ] && printf '%s:0\n' "$name"
+  done < "$sessions"
+  ;;
+list-panes)
+  [ -f "$root/activity-failed" ] && exit 2
+  cat "$sessions"
   ;;
 has-session)
   target=${3#=}
-  grep -Fqx \"$target\" \"$sessions\"
+  grep -Fqx "$target" "$sessions"
   ;;
 new-session)
-  [ -n \"${MIMUX_TEST_TMUX_USER_SCOPE:-}\" ] || exit 65
-  [ \"$2\" = \"-d\" ] && [ \"$3\" = \"-s\" ] && [ \"$5\" = \"-c\" ] || exit 64
-  [ -d \"$6\" ] || exit 1
-  grep -Fqx \"$4\" \"$sessions\" && exit 1
-  printf '%s\\n' \"$4\" >> \"$sessions\"
+  [ -n "${MIMUX_TEST_TMUX_USER_SCOPE:-}" ] || exit 65
+  [ "$2" = "-d" ] && [ "$3" = "-s" ] && [ "$5" = "-c" ] || exit 64
+  [ -d "$6" ] || exit 1
+  grep -Fqx "$4" "$sessions" && exit 1
+  printf '%s\n' "$4" >> "$sessions"
   ;;
 attach-session)
   target=${3#=}
-  grep -Fqx \"$target\" \"$sessions\" || exit 1
+  grep -Fqx "$target" "$sessions" || exit 1
   exec cat
   ;;
 *)
   exit 64
   ;;
 esac
-";
+"#;
     let systemd_run = "#!/bin/sh
 while [ \"$#\" -gt 0 ]; do
   if [ \"$1\" = \"--\" ]; then

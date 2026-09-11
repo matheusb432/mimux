@@ -1,14 +1,14 @@
-use std::{path::Path, time::Duration};
+use std::time::Duration;
 
 use leptos::prelude::*;
 use leptos_fetch::{QueryClient, QueryOptions, QueryScopeLocal};
 use mimux_client::{MimuxClient, request};
 use mimux_models::{ProfileId, ProjectId};
-use mimux_wire::v1::{self, GetProfileFileScopeRequest, profile_file_scope};
+use mimux_wire::pb::{self, GetProfileFileScopeRequest, profile_file_scope};
 
 use crate::{
-    entities::profiles::api::query::{ActiveProfileResource, active_profile_id},
     shared::grpc::RequestError,
+    views::profiles::api::query::{ActiveProfileResource, active_profile_id},
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -21,27 +21,6 @@ pub(in crate::views::files) struct ProfileFileRoot {
 pub(in crate::views::files) enum ProfileFileScope {
     AllFiles,
     ProjectDirectories { roots: Vec<ProfileFileRoot> },
-}
-
-impl ProfileFileScope {
-    pub(in crate::views::files) fn project_directories(&self) -> Option<&[ProfileFileRoot]> {
-        match self {
-            Self::AllFiles => None,
-            Self::ProjectDirectories { roots } => Some(roots),
-        }
-    }
-
-    pub(in crate::views::files) fn root_for_project_path(
-        &self,
-        project_id: &ProjectId,
-        path: &str,
-    ) -> Option<ProfileFileRoot> {
-        let path = Path::new(path);
-        self.project_directories()?
-            .iter()
-            .find(|root| &root.project_id == project_id && path.starts_with(Path::new(&root.path)))
-            .cloned()
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -57,7 +36,7 @@ fn profile_file_scope_query()
 -> QueryScopeLocal<ProfileFileScopeQuery, Result<ProfileFileScope, RequestError>> {
     QueryScopeLocal::new(get_profile_file_scope).with_options(
         QueryOptions::new()
-            .with_stale_time(Duration::from_secs(30))
+            .with_stale_time(Duration::from_mins(5))
             .with_gc_time(Duration::from_mins(5)),
     )
 }
@@ -89,7 +68,22 @@ async fn get_profile_file_scope(
     decode_scope(scope).ok_or(RequestError::InvalidResponse)
 }
 
-fn decode_scope(scope: v1::ProfileFileScope) -> Option<ProfileFileScope> {
+pub(in crate::views::files) fn use_profile_scope_fetching(
+    active_profile_resource: ActiveProfileResource,
+    generation: RwSignal<u64>,
+) -> Signal<bool> {
+    expect_context::<QueryClient>().subscribe_is_fetching_local(
+        profile_file_scope_query(),
+        move || {
+            active_profile_id(active_profile_resource).map(|profile_id| ProfileFileScopeQuery {
+                profile_id,
+                generation: generation.get(),
+            })
+        },
+    )
+}
+
+fn decode_scope(scope: pb::ProfileFileScope) -> Option<ProfileFileScope> {
     match scope.value? {
         profile_file_scope::Value::AllFiles(_) => Some(ProfileFileScope::AllFiles),
         profile_file_scope::Value::ProjectDirectories(project_directories) => {
@@ -106,35 +100,5 @@ fn decode_scope(scope: v1::ProfileFileScope) -> Option<ProfileFileScope> {
                     .collect::<Option<Vec<_>>>()?,
             })
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn keeps_only_the_requested_project_context_while_inside_its_root() {
-        let outer = ProfileFileRoot {
-            project_id: ProjectId::try_new("OUT").unwrap(),
-            path: "/srv/work".to_string(),
-        };
-        let nested = ProfileFileRoot {
-            project_id: ProjectId::try_new("NEST").unwrap(),
-            path: "/srv/work/nested".to_string(),
-        };
-        let scope = ProfileFileScope::ProjectDirectories {
-            roots: vec![outer.clone(), nested],
-        };
-
-        assert_eq!(
-            scope
-                .root_for_project_path(&ProjectId::try_new("OUT").unwrap(), "/srv/work/nested/src"),
-            Some(outer)
-        );
-        assert_eq!(
-            scope.root_for_project_path(&ProjectId::try_new("NEST").unwrap(), "/srv/worktree"),
-            None
-        );
     }
 }

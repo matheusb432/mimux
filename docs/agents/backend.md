@@ -10,6 +10,12 @@ Endpoint adapters may validate transport shape and translate application values 
 
 Keep application operations local to their feature. Add a shared helper or port only when a second production caller, a genuine external boundary, or substantial named complexity earns it.
 
+## Diagnostics
+
+The server process root installs the only `tracing` subscriber. It writes JSONL records to `mimux-server.jsonl` under the log directory selected by `paths::resolve_log_directory`: `~/.local/state/mimux/logs` for an installed release server, `$XDG_STATE_HOME/mimux/logs` when that variable is set, and `.run/dev-state/logs` for hermetic and debug runs. The same records reach stderr, so the systemd journal keeps a copy. `MIMUX_LOG` accepts a `tracing` env-filter directive such as `debug` or `mimux_infra=debug` and defaults to `info`.
+
+Emit diagnostics as structured `tracing` events with named fields. Log every external child process at the adapter boundary: the spawned command, its pid, each signal Mimux sends, and its exit status. The periodic tmux pane scan logs at debug level and its failures at warn.
+
 ## Database lifecycle
 
 The migration catalog lives in `crates/mimux-migrator/migrations` and uses gapless four-digit versions such as `0001_initial_schema.sql`. `mimux-migrator` is a library consumed by infrastructure, not an installed process. Refresh `crates/mimux-infra/schema.sql` with `just infra schema`; `just check` rejects snapshot or migration-version drift.

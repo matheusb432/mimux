@@ -2,12 +2,12 @@ use leptos::prelude::*;
 use mimux_models::rgb_color::RgbColor;
 
 use crate::{
-    entities::project_icon_catalog::PROJECT_ICON_OPTIONS,
     shared::ui::{
         field_label::FieldLabel,
         icon_picker::{IconPicker, IconPickerOption},
         text_input::{TextInput, TextInputSurface},
     },
+    views::projects::project_icon_catalog::PROJECT_ICON_OPTIONS,
 };
 
 #[component]

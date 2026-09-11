@@ -1,6 +1,6 @@
 use mimux_client::{MimuxClient, request};
 use mimux_models::{FileSearchQuery, ProfileId, ProjectId};
-use mimux_wire::v1::{self, HomeDirectory, SearchFilesRequest, search_files_request};
+use mimux_wire::pb::{self, HomeDirectory, SearchFilesRequest, search_files_request};
 
 use super::list_directory::DirectoryTarget;
 use crate::shared::grpc::RequestError;
@@ -16,6 +16,7 @@ pub(in crate::views::files) struct SearchFilesQuery {
     pub(in crate::views::files) target: SearchFilesTarget,
     pub(in crate::views::files) query: FileSearchQuery,
     pub(in crate::views::files) generation: u64,
+    pub(in crate::views::files) folder_only: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -81,6 +82,7 @@ pub(in crate::views::files) async fn search_files(
         .files()
         .search_files(request(SearchFilesRequest {
             query: query.query.into_inner(),
+            folder_only: query.folder_only,
             target: Some(target),
         }))
         .await?
@@ -96,11 +98,11 @@ fn encode_target(target: SearchFilesTarget) -> search_files_request::Target {
         SearchFilesTarget::Directory(DirectoryTarget::Home) => {
             search_files_request::Target::Home(HomeDirectory {})
         }
-        SearchFilesTarget::Directory(DirectoryTarget::AbsolutePath(path)) => {
-            search_files_request::Target::AbsolutePath(path)
-        }
+        SearchFilesTarget::Directory(
+            DirectoryTarget::AbsolutePath(path) | DirectoryTarget::ProjectUploads { path, .. },
+        ) => search_files_request::Target::AbsolutePath(path),
         SearchFilesTarget::Directory(DirectoryTarget::Project { project_id, path }) => {
-            search_files_request::Target::Project(v1::ProjectDirectory {
+            search_files_request::Target::Project(pb::ProjectDirectory {
                 project_id: project_id.into_inner(),
                 path,
             })
@@ -108,7 +110,7 @@ fn encode_target(target: SearchFilesTarget) -> search_files_request::Target {
     }
 }
 
-fn decode_result(response: v1::SearchFilesResponse) -> Result<SearchFilesResult, RequestError> {
+fn decode_result(response: pb::SearchFilesResponse) -> Result<SearchFilesResult, RequestError> {
     let entries = response
         .entries
         .into_iter()
@@ -127,14 +129,14 @@ fn decode_result(response: v1::SearchFilesResponse) -> Result<SearchFilesResult,
     })
 }
 
-fn decode_entry(entry: v1::SearchFileEntry) -> Option<SearchFileEntry> {
-    let kind = match v1::FileEntryKind::try_from(entry.kind).ok()? {
-        v1::FileEntryKind::Unspecified => return None,
-        v1::FileEntryKind::Directory => SearchFileEntryKind::Directory,
-        v1::FileEntryKind::File => SearchFileEntryKind::File,
-        v1::FileEntryKind::SymlinkDirectory => SearchFileEntryKind::SymlinkDirectory,
-        v1::FileEntryKind::SymlinkFile => SearchFileEntryKind::SymlinkFile,
-        v1::FileEntryKind::Other => SearchFileEntryKind::Other,
+fn decode_entry(entry: pb::SearchFileEntry) -> Option<SearchFileEntry> {
+    let kind = match pb::FileEntryKind::try_from(entry.kind).ok()? {
+        pb::FileEntryKind::Unspecified => return None,
+        pb::FileEntryKind::Directory => SearchFileEntryKind::Directory,
+        pb::FileEntryKind::File => SearchFileEntryKind::File,
+        pb::FileEntryKind::SymlinkDirectory => SearchFileEntryKind::SymlinkDirectory,
+        pb::FileEntryKind::SymlinkFile => SearchFileEntryKind::SymlinkFile,
+        pb::FileEntryKind::Other => SearchFileEntryKind::Other,
     };
     let project_id = entry.project_id.map(ProjectId::try_new).transpose().ok()?;
     Some(SearchFileEntry {
@@ -148,19 +150,19 @@ fn decode_entry(entry: v1::SearchFileEntry) -> Option<SearchFileEntry> {
 }
 
 fn decode_incomplete_reason(value: i32) -> Option<SearchFilesIncompleteReason> {
-    match v1::SearchFilesIncompleteReason::try_from(value).ok()? {
-        v1::SearchFilesIncompleteReason::Unspecified => None,
-        v1::SearchFilesIncompleteReason::DepthLimit => {
+    match pb::SearchFilesIncompleteReason::try_from(value).ok()? {
+        pb::SearchFilesIncompleteReason::Unspecified => None,
+        pb::SearchFilesIncompleteReason::DepthLimit => {
             Some(SearchFilesIncompleteReason::DepthLimit)
         }
-        v1::SearchFilesIncompleteReason::EntryLimit => {
+        pb::SearchFilesIncompleteReason::EntryLimit => {
             Some(SearchFilesIncompleteReason::EntryLimit)
         }
-        v1::SearchFilesIncompleteReason::ResultLimit => {
+        pb::SearchFilesIncompleteReason::ResultLimit => {
             Some(SearchFilesIncompleteReason::ResultLimit)
         }
-        v1::SearchFilesIncompleteReason::TimeLimit => Some(SearchFilesIncompleteReason::TimeLimit),
-        v1::SearchFilesIncompleteReason::LocationUnavailable => {
+        pb::SearchFilesIncompleteReason::TimeLimit => Some(SearchFilesIncompleteReason::TimeLimit),
+        pb::SearchFilesIncompleteReason::LocationUnavailable => {
             Some(SearchFilesIncompleteReason::LocationUnavailable)
         }
     }

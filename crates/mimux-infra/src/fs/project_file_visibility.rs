@@ -636,10 +636,7 @@ fn matches_path(matchers: &[Arc<Gitignore>], path: &Path, is_directory: bool) ->
 }
 
 fn warn_unusable(path: &Path, error: &(impl std::fmt::Display + ?Sized)) {
-    eprintln!(
-        "mimux: skipping unusable ignore file {}: {error}",
-        path.display()
-    );
+    tracing::warn!(path = %path.display(), %error, "skipping an unusable ignore file");
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

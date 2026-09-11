@@ -13,14 +13,11 @@ pub fn Radio(
 ) -> impl IntoView {
     view! {
         <label
-            class="flex min-h-touch-target w-full items-center gap-3 rounded-lg border px-3 py-2.5 text-left"
-            class:border-accent=move || checked.get()
-            class=("bg-accent/10", move || checked.get())
-            class:border-line=move || !checked.get()
-            class:bg-surface=move || !checked.get()
+            class="ui-radio-row"
+            class:ui-radio-row-checked=move || checked.get()
+            class:ui-radio-row-unchecked=move || !checked.get()
             class:cursor-pointer=move || !disabled.get()
-            class:cursor-not-allowed=move || disabled.get()
-            class:opacity-50=move || disabled.get()
+            class:ui-radio-row-disabled=move || disabled.get()
         >
             <input
                 type="radio"
@@ -36,16 +33,8 @@ pub fn Radio(
                     }
                 }
             />
-            <span
-                class="grid h-5 w-5 flex-none place-items-center rounded-full border-2 peer-focus-visible:ring-2 peer-focus-visible:ring-accent peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-surface"
-                class:border-accent=move || checked.get()
-                class:border-faint=move || !checked.get()
-                aria-hidden="true"
-            >
-                <span
-                    class="h-2.5 w-2.5 rounded-full bg-accent"
-                    class:invisible=move || !checked.get()
-                ></span>
+            <span class="ui-radio-control" aria-hidden="true">
+                <span class="ui-radio-dot" class:invisible=move || !checked.get()></span>
             </span>
             {children()}
         </label>

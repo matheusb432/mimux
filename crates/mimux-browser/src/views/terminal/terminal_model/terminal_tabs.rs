@@ -28,6 +28,21 @@ impl VisibleTerminalTab {
     }
 }
 
+pub(in crate::views::terminal) fn cycle_tab_session(
+    tab: &VisibleTerminalTab,
+    active: Option<&SessionName>,
+) -> SessionName {
+    active
+        .and_then(|active| tab.session_names.iter().position(|name| name == active))
+        .and_then(|index| {
+            tab.session_names
+                .get(index + 1)
+                .or(tab.session_names.first())
+        })
+        .unwrap_or(&tab.activation_name)
+        .clone()
+}
+
 /// Builds one tab per profile project followed by ungrouped open sessions.
 pub(in crate::views::terminal) fn visible_tabs(
     profile_projects: Option<&[ProfileProject]>,
@@ -188,6 +203,24 @@ mod tests {
             Some(ProjectColor::default()),
             mimux_models::ProjectStatus::Enabled,
         )
+    }
+
+    #[test]
+    fn cycling_keeps_missing_open_slots_and_wraps_to_the_canonical_session() {
+        let tabs = visible_tabs(
+            Some(&profile_projects(&["MUX"])),
+            None,
+            None,
+            &[tracked_project("MUX", "mux")],
+            &names(&["mux"]),
+            &names(&["mux-1", "mux-2"]),
+        );
+        let tab = &tabs[0];
+        assert_eq!(cycle_tab_session(tab, None), name("mux-1"));
+        assert_eq!(cycle_tab_session(tab, Some(&name("mux"))), name("mux-1"));
+        assert_eq!(cycle_tab_session(tab, Some(&name("mux-1"))), name("mux-2"));
+        assert_eq!(cycle_tab_session(tab, Some(&name("mux-2"))), name("mux"));
+        assert_eq!(cycle_tab_session(tab, Some(&name("other"))), name("mux-1"));
     }
 
     #[test]

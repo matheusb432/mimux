@@ -11,6 +11,7 @@ publish.workspace = true
 fuzzy-matcher = "0.3.7"
 nutype = { workspace = true }
 thiserror = { workspace = true }
+url = { workspace = true }
 
 [lints]
 workspace = true

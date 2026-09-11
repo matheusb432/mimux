@@ -1,0 +1,374 @@
+use std::collections::HashMap;
+
+use thiserror::Error;
+
+use crate::{
+    ProjectMuxSessionName, ProjectName, SessionName, terminal_activity::TerminalAttentionReason,
+};
+
+pub const PUSH_SUBSCRIPTIONS_MAX: usize = 16;
+pub const PUSH_SUBSCRIPTION_ENDPOINT_BYTES_MAX: usize = 2048;
+pub const PUSH_APP_ORIGIN_BYTES_MAX: usize = 256;
+pub const PUSH_VAPID_PRIVATE_KEY_BYTES: usize = 32;
+pub const PUSH_P256_PUBLIC_KEY_BYTES: usize = 65;
+pub const PUSH_AUTH_SECRET_BYTES: usize = 16;
+
+const TERMINAL_SESSION_ROUTE: &str = "/terminal?term=";
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PushVapidKeyPair {
+    private_key: [u8; PUSH_VAPID_PRIVATE_KEY_BYTES],
+    public_key: [u8; PUSH_P256_PUBLIC_KEY_BYTES],
+}
+
+impl PushVapidKeyPair {
+    pub fn try_new(private_key: &[u8], public_key: &[u8]) -> Result<Self, PushKeyError> {
+        let private_key = private_key
+            .try_into()
+            .map_err(|_| PushKeyError::PrivateKeyLength)?;
+        Ok(Self {
+            private_key,
+            public_key: uncompressed_p256_point(public_key)?,
+        })
+    }
+
+    #[must_use]
+    pub const fn private_key(&self) -> &[u8; PUSH_VAPID_PRIVATE_KEY_BYTES] {
+        &self.private_key
+    }
+
+    #[must_use]
+    pub const fn public_key(&self) -> &[u8; PUSH_P256_PUBLIC_KEY_BYTES] {
+        &self.public_key
+    }
+}
+
+#[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
+pub enum PushKeyError {
+    #[error("push private key must be {PUSH_VAPID_PRIVATE_KEY_BYTES} bytes")]
+    PrivateKeyLength,
+    #[error(
+        "push public key must be an uncompressed {PUSH_P256_PUBLIC_KEY_BYTES}-byte P-256 point"
+    )]
+    PublicKeyShape,
+    #[error("push auth secret must be {PUSH_AUTH_SECRET_BYTES} bytes")]
+    AuthSecretLength,
+}
+
+fn uncompressed_p256_point(bytes: &[u8]) -> Result<[u8; PUSH_P256_PUBLIC_KEY_BYTES], PushKeyError> {
+    let point: [u8; PUSH_P256_PUBLIC_KEY_BYTES] =
+        bytes.try_into().map_err(|_| PushKeyError::PublicKeyShape)?;
+    if point[0] != 0x04 {
+        return Err(PushKeyError::PublicKeyShape);
+    }
+    Ok(point)
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct PushSubscriptionEndpoint(String);
+
+impl PushSubscriptionEndpoint {
+    pub fn try_new(raw: impl Into<String>) -> Result<Self, PushSubscriptionEndpointError> {
+        let raw = raw.into();
+        if raw.is_empty() || raw.len() > PUSH_SUBSCRIPTION_ENDPOINT_BYTES_MAX {
+            return Err(PushSubscriptionEndpointError::Length);
+        }
+        if !(raw.starts_with("https://") || raw.starts_with("http://")) {
+            return Err(PushSubscriptionEndpointError::Scheme);
+        }
+        if raw.chars().any(char::is_whitespace) {
+            return Err(PushSubscriptionEndpointError::Scheme);
+        }
+        Ok(Self(raw))
+    }
+}
+
+impl AsRef<str> for PushSubscriptionEndpoint {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
+pub enum PushSubscriptionEndpointError {
+    #[error("push endpoint must be 1 to {PUSH_SUBSCRIPTION_ENDPOINT_BYTES_MAX} bytes")]
+    Length,
+    #[error("push endpoint must be an http or https URL without whitespace")]
+    Scheme,
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct PushAppOrigin(String);
+
+impl PushAppOrigin {
+    pub fn try_new(raw: impl Into<String>) -> Result<Self, PushAppOriginError> {
+        let raw = raw.into();
+        if raw.is_empty() || raw.len() > PUSH_APP_ORIGIN_BYTES_MAX {
+            return Err(PushAppOriginError::Length);
+        }
+        let host = raw
+            .strip_prefix("https://")
+            .or_else(|| raw.strip_prefix("http://"))
+            .ok_or(PushAppOriginError::Shape)?;
+        if host.is_empty()
+            || host.contains(['/', '?', '#'])
+            || host.chars().any(char::is_whitespace)
+        {
+            return Err(PushAppOriginError::Shape);
+        }
+        Ok(Self(raw))
+    }
+}
+
+impl AsRef<str> for PushAppOrigin {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
+pub enum PushAppOriginError {
+    #[error("push app origin must be 1 to {PUSH_APP_ORIGIN_BYTES_MAX} bytes")]
+    Length,
+    #[error("push app origin must be an http or https origin without a path")]
+    Shape,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PushSubscription {
+    endpoint: PushSubscriptionEndpoint,
+    app_origin: PushAppOrigin,
+    p256dh: [u8; PUSH_P256_PUBLIC_KEY_BYTES],
+    auth: [u8; PUSH_AUTH_SECRET_BYTES],
+}
+
+impl PushSubscription {
+    pub fn try_new(
+        endpoint: PushSubscriptionEndpoint,
+        app_origin: PushAppOrigin,
+        p256dh: &[u8],
+        auth: &[u8],
+    ) -> Result<Self, PushKeyError> {
+        Ok(Self {
+            endpoint,
+            app_origin,
+            p256dh: uncompressed_p256_point(p256dh)?,
+            auth: auth
+                .try_into()
+                .map_err(|_| PushKeyError::AuthSecretLength)?,
+        })
+    }
+
+    #[must_use]
+    pub const fn endpoint(&self) -> &PushSubscriptionEndpoint {
+        &self.endpoint
+    }
+
+    #[must_use]
+    pub const fn app_origin(&self) -> &PushAppOrigin {
+        &self.app_origin
+    }
+
+    #[must_use]
+    pub const fn p256dh(&self) -> &[u8; PUSH_P256_PUBLIC_KEY_BYTES] {
+        &self.p256dh
+    }
+
+    #[must_use]
+    pub const fn auth(&self) -> &[u8; PUSH_AUTH_SECRET_BYTES] {
+        &self.auth
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PushNotification {
+    title: String,
+    body: String,
+    navigate_path: String,
+    tag: String,
+}
+
+impl PushNotification {
+    #[must_use]
+    pub fn for_attention(
+        project: &PushTarget,
+        session: &SessionName,
+        reason: TerminalAttentionReason,
+    ) -> Self {
+        let canonical = SessionName::from(project.mux_session_name.clone());
+        let body = if *session == canonical {
+            reason.label().to_owned()
+        } else {
+            format!("{} in {session}", reason.label())
+        };
+        Self {
+            title: project.display_name.to_string(),
+            body,
+            navigate_path: format!("{TERMINAL_SESSION_ROUTE}{session}"),
+            tag: session.to_string(),
+        }
+    }
+
+    #[must_use]
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    #[must_use]
+    pub fn body(&self) -> &str {
+        &self.body
+    }
+
+    #[must_use]
+    pub fn navigate_path(&self) -> &str {
+        &self.navigate_path
+    }
+
+    #[must_use]
+    pub fn tag(&self) -> &str {
+        &self.tag
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PushTarget {
+    display_name: ProjectName,
+    mux_session_name: ProjectMuxSessionName,
+}
+
+impl PushTarget {
+    #[must_use]
+    pub const fn new(display_name: ProjectName, mux_session_name: ProjectMuxSessionName) -> Self {
+        Self {
+            display_name,
+            mux_session_name,
+        }
+    }
+
+    #[must_use]
+    pub const fn display_name(&self) -> &ProjectName {
+        &self.display_name
+    }
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct PushTargets(HashMap<SessionName, PushTarget>);
+
+impl PushTargets {
+    #[must_use]
+    pub fn new(projects: impl IntoIterator<Item = PushTarget>) -> Self {
+        Self(
+            projects
+                .into_iter()
+                .flat_map(|project| {
+                    project
+                        .mux_session_name
+                        .allowed_session_names()
+                        .into_iter()
+                        .map(move |name| (name, project.clone()))
+                })
+                .collect(),
+        )
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn session_names(&self) -> impl Iterator<Item = &SessionName> {
+        self.0.keys()
+    }
+
+    #[must_use]
+    pub fn project_for_session(&self, session: &SessionName) -> Option<&PushTarget> {
+        self.0.get(session)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn target(display_name: &str, session: &str) -> PushTarget {
+        PushTarget::new(
+            ProjectName::try_new(display_name).unwrap(),
+            ProjectMuxSessionName::try_new(session).unwrap(),
+        )
+    }
+
+    #[test]
+    fn targets_cover_the_canonical_session_and_both_project_slots() {
+        let targets = PushTargets::new([target("Mimux", "mimux")]);
+        let mut names = targets
+            .session_names()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>();
+        names.sort();
+        assert_eq!(names, ["mimux", "mimux-1", "mimux-2"]);
+        assert!(
+            targets
+                .project_for_session(&SessionName::try_new("other").unwrap())
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn attention_notification_names_the_session_only_outside_the_canonical_one() {
+        let project = target("Mimux", "mimux");
+        let canonical = PushNotification::for_attention(
+            &project,
+            &SessionName::try_new("mimux").unwrap(),
+            TerminalAttentionReason::Bell,
+        );
+        assert_eq!(canonical.title(), "Mimux");
+        assert_eq!(canonical.body(), "Bell");
+        assert_eq!(canonical.navigate_path(), "/terminal?term=mimux");
+        assert_eq!(canonical.tag(), "mimux");
+
+        let slot = PushNotification::for_attention(
+            &project,
+            &SessionName::try_new("mimux-1").unwrap(),
+            TerminalAttentionReason::CommandFinished,
+        );
+        assert_eq!(slot.body(), "Command finished in mimux-1");
+        assert_eq!(slot.tag(), "mimux-1");
+    }
+
+    #[test]
+    fn keys_and_subscriptions_reject_malformed_material() {
+        let public = std::iter::once(4u8)
+            .chain(std::iter::repeat_n(7u8, 64))
+            .collect::<Vec<_>>();
+        assert!(PushVapidKeyPair::try_new(&[1; 32], &public).is_ok());
+        assert_eq!(
+            PushVapidKeyPair::try_new(&[1; 31], &public),
+            Err(PushKeyError::PrivateKeyLength)
+        );
+        assert_eq!(
+            PushVapidKeyPair::try_new(&[1; 32], &[2; 65]),
+            Err(PushKeyError::PublicKeyShape)
+        );
+        let endpoint = PushSubscriptionEndpoint::try_new("https://push.example/abc").unwrap();
+        let origin = PushAppOrigin::try_new("https://mimux.example").unwrap();
+        assert!(
+            PushSubscription::try_new(endpoint.clone(), origin.clone(), &public, &[3; 16]).is_ok()
+        );
+        assert_eq!(
+            PushSubscription::try_new(endpoint, origin, &public, &[3; 15]),
+            Err(PushKeyError::AuthSecretLength)
+        );
+        assert_eq!(
+            PushAppOrigin::try_new("https://mimux.example/"),
+            Err(PushAppOriginError::Shape)
+        );
+        assert_eq!(
+            PushSubscriptionEndpoint::try_new("ftp://push.example"),
+            Err(PushSubscriptionEndpointError::Scheme)
+        );
+        assert_eq!(
+            PushSubscriptionEndpoint::try_new(String::new()),
+            Err(PushSubscriptionEndpointError::Length)
+        );
+    }
+}

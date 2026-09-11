@@ -6,10 +6,10 @@ use mimux_i18n::use_i18n;
 use mimux_ui_contracts::test_ids;
 
 use crate::{
-    entities::{
+    shared::ui::radial_menu::{RadialMenu, RadialMenuLabels, use_radial_menu::RadialMenuState},
+    views::terminal::{
         cmd_pallete::use_cmd_palette_actions_menu, terminal_actions::TerminalActionHandlers,
     },
-    shared::ui::radial_menu::{RadialMenu, RadialMenuLabels, use_radial_menu::RadialMenuState},
 };
 
 const TERMINAL_COMMAND_PALETTE_ACTIONS_ID: &str = "terminal-command-palette-actions";

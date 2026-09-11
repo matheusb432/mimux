@@ -1,6 +1,23 @@
 use std::path::{Path, PathBuf};
 
+use mimux_models::{
+    ProjectPath, UploadFileName, project::upload_directory::ProjectUploadDirectory,
+};
+
 pub trait FileUploadStore: Send + Sync + 'static {
+    fn prepare_project_directory(
+        &self,
+        project: &ProjectPath,
+        destination: &ProjectUploadDirectory,
+    ) -> Result<PathBuf, FileUploadStoreError>;
+
+    fn write_file_unique_atomic(
+        &self,
+        directory: &Path,
+        file_name: &UploadFileName,
+        bytes: &[u8],
+    ) -> Result<PathBuf, FileUploadStoreError>;
+
     fn write_file_new_atomic(
         &self,
         directory: &Path,

@@ -7,7 +7,7 @@ use mimux_application::system_settings::{
 use mimux_models::SystemSettings;
 use mimux_wire::{
     decode_file_icon_theme, decode_terminal_shell_lifecycle,
-    v1::{
+    pb::{
         DisableAutostartRequest, DisableAutostartResponse, EnableAutostartRequest,
         EnableAutostartResponse, ErrorReason, GetSystemSettingsRequest, GetSystemSettingsResponse,
         SetFileIconThemeRequest, SetFileIconThemeResponse, SetTerminalShellLifecycleRequest,
@@ -31,18 +31,18 @@ impl SystemSettingsApi {
         Self { state }
     }
 
-    fn response_settings(&self, settings: SystemSettings) -> mimux_wire::v1::SystemSettings {
-        mimux_wire::v1::SystemSettings {
+    fn response_settings(&self, settings: SystemSettings) -> mimux_wire::pb::SystemSettings {
+        mimux_wire::pb::SystemSettings {
             configured_terminal_shell_lifecycle: i32::from(
-                mimux_wire::v1::TerminalShellLifecycle::from(settings.terminal_shell_lifecycle()),
+                mimux_wire::pb::TerminalShellLifecycle::from(settings.terminal_shell_lifecycle()),
             ),
             active_terminal_shell_lifecycle: i32::from(
-                mimux_wire::v1::TerminalShellLifecycle::from(
+                mimux_wire::pb::TerminalShellLifecycle::from(
                     self.state.active_terminal_shell_lifecycle,
                 ),
             ),
             autostart_enabled: settings.autostart_enabled(),
-            file_icon_theme: i32::from(mimux_wire::v1::FileIconTheme::from(
+            file_icon_theme: i32::from(mimux_wire::pb::FileIconTheme::from(
                 settings.file_icon_theme(),
             )),
         }

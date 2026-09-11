@@ -10,14 +10,9 @@ use std::{
 };
 
 use futures_util::{SinkExt, StreamExt};
-use mimux_models::{RecentFiles, SessionName};
+use mimux_models::{RecentFilePath, RecentFiles, SessionName};
 use mimux_wire::{
-    terminal::{
-        TerminalClientFrame, TerminalData, TerminalDimensions, TerminalReconnectPolicy,
-        TerminalRejection, TerminalServerFrame, TerminalTarget, decode_terminal_server_frame,
-        encode_terminal_client_frame,
-    },
-    v1::{
+    pb::{
         CheckTerminalSessionRequest, CreateProjectRequest, CreateProjectTerminalSessionsRequest,
         ErrorDetail, ErrorReason, GetSystemSettingsRequest, GetUploadFileConstraintsRequest,
         ListTerminalSessionsRequest, SetTerminalShellLifecycleRequest, TerminalShellLifecycle,
@@ -25,13 +20,18 @@ use mimux_wire::{
         system_settings_service_client::SystemSettingsServiceClient,
         terminal_session_service_client::TerminalSessionServiceClient,
     },
+    terminal::{
+        TerminalClientFrame, TerminalData, TerminalDimensions, TerminalReconnectPolicy,
+        TerminalRejection, TerminalServerFrame, TerminalTarget, decode_terminal_server_frame,
+        encode_terminal_client_frame,
+    },
 };
 use prost::Message as _;
+use support::Channel;
 use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream,
     tungstenite::{Message, protocol::frame::coding::CloseCode},
 };
-use tonic::transport::{Channel, Endpoint};
 
 mod support;
 
@@ -63,7 +63,9 @@ mod common {
             .env("LOOM_DATA_DIR", cwd.join("loom-data"))
             .env("PATH", std::env::join_paths(path).unwrap())
             .env("XDG_DATA_HOME", cwd.join("xdg-data"))
+            .env("XDG_STATE_HOME", cwd.join("xdg-state"))
             .current_dir(cwd)
+            .stdout(std::process::Stdio::piped())
             .spawn()
             .unwrap()
     }
@@ -135,7 +137,9 @@ mod common {
             .env("PATH", std::env::join_paths(path).unwrap())
             .env("LOOM_DATA_DIR", cwd.join("loom-data"))
             .env("XDG_DATA_HOME", cwd.join("xdg-data"))
+            .env("XDG_STATE_HOME", cwd.join("xdg-state"))
             .current_dir(cwd)
+            .stdout(std::process::Stdio::piped())
             .spawn()
             .unwrap()
     }
@@ -153,7 +157,9 @@ mod common {
             .env("SHELL", "/bin/sh")
             .env("LOOM_DATA_DIR", cwd.join("loom-data"))
             .env("XDG_DATA_HOME", cwd.join("xdg-data"))
+            .env("XDG_STATE_HOME", cwd.join("xdg-state"))
             .current_dir(cwd)
+            .stdout(std::process::Stdio::piped())
             .spawn()
             .unwrap()
     }
@@ -183,7 +189,7 @@ fn session_name(value: &str) -> SessionName {
 }
 
 async fn connect_terminal(port: u16) -> TestWebSocket {
-    tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/ws"))
+    tokio_tungstenite::connect_async(support::websocket_request(port, "/ws"))
         .await
         .unwrap()
         .0
@@ -259,9 +265,10 @@ async fn connect_named_terminal(port: u16, name: &str) -> TestWebSocket {
     } else {
         TerminalReconnectPolicy::Automatic
     };
-    assert_eq!(
-        next_server_frame(&mut ws).await,
-        TerminalServerFrame::Hello { reconnect_policy }
+    let hello = next_server_frame(&mut ws).await;
+    assert!(
+        matches!(hello, TerminalServerFrame::Hello { reconnect_policy: actual, .. } if actual == reconnect_policy),
+        "unexpected terminal hello: {hello:?}"
     );
     ws
 }
@@ -287,6 +294,7 @@ async fn picker_target_completes_the_in_band_handshake() {
         next_server_frame(&mut ws).await,
         TerminalServerFrame::Hello {
             reconnect_policy: TerminalReconnectPolicy::Explicit,
+            stream_state: mimux_wire::terminal::TerminalStreamState::Fresh,
         }
     );
     let _ = ws.close(None).await;
@@ -299,8 +307,7 @@ async fn one_listener_serves_terminal_websocket_and_native_grpc() {
         common::spawn_server(port, tmp.path(), common::stub_tmux_empty())
     });
 
-    let endpoint = Endpoint::from_shared(format!("http://127.0.0.1:{}", server.port())).unwrap();
-    let channel = endpoint.connect().await.unwrap();
+    let channel = support::connect(server.port()).await;
     let response = FileServiceClient::new(channel)
         .get_upload_file_constraints(GetUploadFileConstraintsRequest {})
         .await
@@ -531,7 +538,7 @@ where
 }
 
 fn assert_terminal_lifecycle(
-    settings: mimux_wire::v1::SystemSettings,
+    settings: mimux_wire::pb::SystemSettings,
     configured: TerminalShellLifecycle,
     active: TerminalShellLifecycle,
 ) {
@@ -566,6 +573,7 @@ async fn assert_missing_direct_shell_target_is_not_treated_as_mux_session(
 ) {
     ProjectServiceClient::new(channel.clone())
         .create_project(CreateProjectRequest {
+            upload_directory: None,
             project_id: "MISS".to_owned(),
             display_name: "Missing".to_owned(),
             directory: data_root
@@ -575,7 +583,8 @@ async fn assert_missing_direct_shell_target_is_not_treated_as_mux_session(
             mux_session_name: "missing".to_owned(),
             color: None,
             viewable_extensions: vec!["md".to_owned()],
-            file_ignore_mode: mimux_wire::v1::ProjectFileIgnoreMode::GitIgnore.into(),
+            file_ignore_mode: mimux_wire::pb::ProjectFileIgnoreMode::GitIgnore.into(),
+            push_notifications: None,
         })
         .await
         .unwrap();
@@ -616,20 +625,18 @@ async fn spawn_direct_shell_server(
     let server = support::spawn_on_free_port(|port| {
         common::spawn_server_from_settings(port, cwd, executable_directory)
     });
-    let channel = Endpoint::from_shared(format!("http://127.0.0.1:{}", server.port()))
-        .unwrap()
-        .connect()
-        .await
-        .unwrap();
+    let channel = support::connect(server.port()).await;
     ProjectServiceClient::new(channel.clone())
         .create_project(CreateProjectRequest {
+            upload_directory: None,
             project_id: "WORK".to_owned(),
             display_name: "Work".to_owned(),
             directory: project_directory.to_string_lossy().into_owned(),
             mux_session_name: "work".to_owned(),
             color: None,
             viewable_extensions: vec!["md".to_owned()],
-            file_ignore_mode: mimux_wire::v1::ProjectFileIgnoreMode::GitIgnore.into(),
+            file_ignore_mode: mimux_wire::pb::ProjectFileIgnoreMode::GitIgnore.into(),
+            push_notifications: None,
         })
         .await
         .unwrap();
@@ -678,11 +685,7 @@ async fn spawn_direct_shell_server(
 
     let process =
         server.restart(|port| common::spawn_server_from_settings(port, cwd, executable_directory));
-    let channel = Endpoint::from_shared(format!("http://127.0.0.1:{}", process.port()))
-        .unwrap()
-        .connect()
-        .await
-        .unwrap();
+    let channel = support::connect(process.port()).await;
     let active = SystemSettingsServiceClient::new(channel.clone())
         .get_system_settings(GetSystemSettingsRequest {})
         .await
@@ -708,6 +711,7 @@ async fn assert_direct_shell_reconnect_preserves_state(
         next_server_frame(&mut ws).await,
         TerminalServerFrame::Hello {
             reconnect_policy: TerminalReconnectPolicy::Automatic,
+            stream_state: mimux_wire::terminal::TerminalStreamState::Continued,
         }
     );
     assert_direct_shell_directory(&mut ws, project_directory).await;
@@ -741,6 +745,7 @@ async fn assert_direct_shell_reconnect_preserves_state(
         next_server_frame(&mut reconnected).await,
         TerminalServerFrame::Hello {
             reconnect_policy: TerminalReconnectPolicy::Automatic,
+            stream_state: mimux_wire::terminal::TerminalStreamState::Continued,
         }
     );
     send_terminal_input(
@@ -790,6 +795,113 @@ async fn global_shell_lifecycle_preserves_named_sessions_across_websocket_reconn
 }
 
 #[tokio::test]
+async fn lan_switches_preserve_direct_shell_process_and_state() {
+    use mimux_wire::pb::{
+        DisableLanAccessRequest, EnableLanAccessRequest, GetConnectionStatusRequest,
+        connection_service_client::ConnectionServiceClient,
+    };
+    let cwd = tempfile::tempdir().unwrap();
+    let project = cwd.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    let (tmux_stub, _) = common::stub_tmux_marks_calls();
+    let server = spawn_direct_shell_server(cwd.path(), &project, tmux_stub.path()).await;
+    let mut socket = connect_named_terminal(server.port(), "work").await;
+    send_terminal_input(&mut socket, b"export MIMUX_LAN_MARKER=preserved; sleep 120 & printf 'MIMUX_LAN_STATE=%s,%s,%s\\n' \"$$\" \"$!\" \"$PWD\"\n".to_vec()).await;
+    let initial = collect_terminal_output(
+        &mut socket,
+        Duration::from_secs(3),
+        Duration::from_millis(300),
+        TimeoutAction::Continue,
+        |output| direct_shell_state(output, &project).is_some(),
+    )
+    .await;
+    let marker = direct_shell_state(&initial, &project).unwrap();
+    let mut controls = ConnectionServiceClient::new(server.channel.clone());
+    controls
+        .enable_lan_access(EnableLanAccessRequest { port: None })
+        .await
+        .unwrap();
+    let port = u16::try_from(
+        controls
+            .get_connection_status(GetConnectionStatusRequest {})
+            .await
+            .unwrap()
+            .into_inner()
+            .lan
+            .unwrap()
+            .port,
+    )
+    .unwrap();
+    socket.close(None).await.unwrap();
+    let mut lan = connect_named_terminal(port, "work").await;
+    send_terminal_input(
+        &mut lan,
+        b"kill -0 \"$!\" && printf 'MIMUX_LAN_CHECK=%s,%s,%s,%s\\n' \"$$\" \"$!\" \"$PWD\" \"$MIMUX_LAN_MARKER\"\n"
+            .to_vec(),
+    )
+    .await;
+    let expected = format!("MIMUX_LAN_CHECK={marker},preserved");
+    let checked = collect_terminal_output(
+        &mut lan,
+        Duration::from_secs(3),
+        Duration::from_millis(300),
+        TimeoutAction::Continue,
+        |output| String::from_utf8_lossy(output).contains(&expected),
+    )
+    .await;
+    assert!(String::from_utf8_lossy(&checked).contains(&expected));
+    controls
+        .disable_lan_access(DisableLanAccessRequest {})
+        .await
+        .unwrap();
+    let mut reconnected = connect_named_terminal(server.port(), "work").await;
+    send_terminal_input(
+        &mut reconnected,
+        b"kill -0 \"$!\" && printf 'MIMUX_LAN_CHECK=%s,%s,%s,%s\\n' \"$$\" \"$!\" \"$PWD\" \"$MIMUX_LAN_MARKER\"\n"
+            .to_vec(),
+    )
+    .await;
+    let checked = collect_terminal_output(
+        &mut reconnected,
+        Duration::from_secs(3),
+        Duration::from_millis(300),
+        TimeoutAction::Continue,
+        |output| String::from_utf8_lossy(output).contains(&expected),
+    )
+    .await;
+    assert!(String::from_utf8_lossy(&checked).contains(&expected));
+}
+
+#[tokio::test]
+async fn direct_shell_quick_read_detects_output_after_directory_changes_without_tmux() {
+    let cwd = tempfile::tempdir().unwrap();
+    let project = cwd.path().join("project");
+    let nested = project.join("nested");
+    std::fs::create_dir_all(&nested).unwrap();
+    let (tmux_stub, _) = common::stub_tmux_marks_calls();
+    let server = spawn_direct_shell_server(cwd.path(), &project, tmux_stub.path()).await;
+    let mut ws = connect_named_terminal(server.port(), "work").await;
+    assert!(next_recent_files(&mut ws).await.is_empty());
+
+    for (directory, command) in [
+        (&project, "printf 'note.md\\n'\n"),
+        (&nested, "cd nested\nprintf 'note.md\\n'\n"),
+    ] {
+        let file = directory.join("note.md");
+        std::fs::write(&file, "quick read\n").unwrap();
+        send_terminal_input(&mut ws, command.as_bytes().to_vec()).await;
+        let files = next_recent_files(&mut ws).await;
+        assert_eq!(files.iter().next().unwrap().as_path(), file);
+    }
+
+    ws.close(None).await.unwrap();
+    assert!(
+        !tmux_stub.path().join("called").exists(),
+        "quick read invoked tmux for a direct shell"
+    );
+}
+
+#[tokio::test]
 async fn direct_shell_session_creation_starts_each_selected_project_shell() {
     let cwd = tempfile::tempdir().unwrap();
     let project_directory = cwd.path().join("managed-project");
@@ -829,7 +941,15 @@ async fn tmux_named_session_bridges_the_real_server_boundary() {
         common::spawn_server_with_mux(port, cwd.path(), "tmux", mux.path())
     });
 
-    let mut ws = connect_named_terminal(server.port(), "itest").await;
+    let mut ws = connect_terminal(server.port()).await;
+    send_named_hello(&mut ws, "itest").await;
+    assert_eq!(
+        next_server_frame(&mut ws).await,
+        TerminalServerFrame::Hello {
+            reconnect_policy: TerminalReconnectPolicy::Automatic,
+            stream_state: mimux_wire::terminal::TerminalStreamState::Fresh,
+        }
+    );
 
     send_terminal_input(&mut ws, b"hello\n".to_vec()).await;
     let output = collect_until_terminal_ready(&mut ws, "TMUX_EXISTING_READY").await;
@@ -871,13 +991,13 @@ async fn invalid_session_name_closes_with_a_protocol_error() {
         common::spawn_server_with_mux(port, cwd.path(), "tmux", mux.path())
     });
     let mut ws = connect_terminal(server.port()).await;
-    let invalid = mimux_wire::v1::TerminalClientFrame {
-        payload: Some(mimux_wire::v1::terminal_client_frame::Payload::Hello(
-            mimux_wire::v1::TerminalClientHello {
-                target: Some(mimux_wire::v1::terminal_client_hello::Target::SessionName(
+    let invalid = mimux_wire::pb::TerminalClientFrame {
+        payload: Some(mimux_wire::pb::terminal_client_frame::Payload::Hello(
+            mimux_wire::pb::TerminalClientHello {
+                target: Some(mimux_wire::pb::terminal_client_hello::Target::SessionName(
                     "bad name".to_owned(),
                 )),
-                dimensions: Some(mimux_wire::v1::TerminalDimensions {
+                dimensions: Some(mimux_wire::pb::TerminalDimensions {
                     columns: 120,
                     rows: 40,
                 }),
@@ -1030,6 +1150,88 @@ async fn named_terminal_detects_files_and_replays_session_history_after_reconnec
     let mut reconnected = connect_named_terminal(server.port(), "itest").await;
     assert_eq!(next_recent_files(&mut reconnected).await, detected);
     let _ = reconnected.close(None).await;
+}
+
+#[tokio::test]
+async fn quick_read_coalesces_redraws_and_refreshes_the_working_directory() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let tmux = tmp.path().join("tmux");
+    std::fs::write(
+        &tmux,
+        r#"#!/bin/sh
+case "$*" in
+  'has-session -t =itest') exit 0 ;;
+  '-N attach-session -t =itest') stty -echo; exec cat ;;
+  'display-message -p -t =itest: #{pane_current_path}')
+    printf 'lookup\n' >> directory-queries
+    cat pane-directory ;;
+  *) exit 64 ;;
+esac
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&tmux, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let queries = tmp.path().join("directory-queries");
+    std::fs::write(&queries, "").unwrap();
+    let server = support::spawn_on_free_port(|port| {
+        common::spawn_server(port, tmp.path(), tmux.to_str().unwrap())
+    });
+    let mut ws = connect_named_terminal(server.port(), "itest").await;
+    assert!(next_recent_files(&mut ws).await.is_empty());
+
+    for (index, directory) in ["first", "second"].into_iter().enumerate() {
+        let directory = tmp.path().join(directory);
+        std::fs::create_dir(&directory).unwrap();
+        let first = directory.join("first.md");
+        let second = directory.join("second.md");
+        std::fs::write(&first, "first\n").unwrap();
+        std::fs::write(&second, "second\n").unwrap();
+        std::fs::write(
+            tmp.path().join("pane-directory"),
+            format!("{}\n", directory.display()),
+        )
+        .unwrap();
+        send_terminal_input(
+            &mut ws,
+            "missing.log first.md second.md first.md\n"
+                .repeat(60)
+                .into_bytes(),
+        )
+        .await;
+
+        let files = next_recent_files(&mut ws).await;
+        assert_eq!(
+            files
+                .iter()
+                .take(2)
+                .map(RecentFilePath::as_path)
+                .collect::<Vec<_>>(),
+            [first.as_path(), second.as_path()]
+        );
+        assert_eq!(
+            std::fs::read_to_string(&queries).unwrap().lines().count(),
+            index + 1,
+            "each redraw burst must share one fresh directory lookup"
+        );
+    }
+    let started = tokio::time::Instant::now();
+    let mut redraws = tokio::time::interval(Duration::from_millis(25));
+    while started.elapsed() < Duration::from_secs(3) {
+        tokio::select! {
+            _ = redraws.tick() => {
+                send_terminal_input(&mut ws, b"missing.log first.md second.md first.md\n".to_vec()).await;
+            }
+            _ = next_server_frame(&mut ws) => {}
+        }
+    }
+    let calls = std::fs::read_to_string(&queries).unwrap().lines().count() - 2;
+    assert!(
+        (2..=3).contains(&calls),
+        "continuous redraws caused {calls} lookups in three seconds"
+    );
+    ws.close(None).await.unwrap();
 }
 
 #[tokio::test]
@@ -1240,8 +1442,8 @@ async fn concurrent_echo_rounds_return_children_to_baseline() {
 
 /// Runs a bounded echo-terminal round trip and returns diagnostics to the saturation test.
 async fn echo_roundtrip(port: u16, bound: Duration) -> Result<(), String> {
-    let url = format!("ws://127.0.0.1:{port}/ws");
-    let (mut ws, _) = tokio::time::timeout(bound, tokio_tungstenite::connect_async(&url))
+    let request = support::websocket_request(port, "/ws");
+    let (mut ws, _) = tokio::time::timeout(bound, tokio_tungstenite::connect_async(request))
         .await
         .map_err(|_| "connect timed out".to_string())?
         .map_err(|e| format!("connect failed: {e}"))?;
@@ -1264,6 +1466,7 @@ async fn echo_roundtrip(port: u16, bound: Duration) -> Result<(), String> {
     if handshake
         != (TerminalServerFrame::Hello {
             reconnect_policy: TerminalReconnectPolicy::Explicit,
+            stream_state: mimux_wire::terminal::TerminalStreamState::Fresh,
         })
     {
         return Err(format!("unexpected handshake response: {handshake:?}"));
@@ -1422,11 +1625,7 @@ async fn terminal_session_health_distinguishes_live_missing_and_unavailable() {
     let server = support::spawn_on_free_port(|port| {
         common::spawn_server_with_mux(port, tmp.path(), "tmux", mux.path())
     });
-    let channel = Endpoint::from_shared(format!("http://127.0.0.1:{}", server.port()))
-        .unwrap()
-        .connect()
-        .await
-        .unwrap();
+    let channel = support::connect(server.port()).await;
     let mut client = TerminalSessionServiceClient::new(channel);
 
     let live = client
@@ -1458,4 +1657,15 @@ async fn terminal_session_health_distinguishes_live_missing_and_unavailable() {
         ErrorDetail::decode(unavailable.details()).unwrap().reason(),
         ErrorReason::TerminalUnavailable,
     );
+}
+
+fn direct_shell_state(output: &[u8], project: &std::path::Path) -> Option<String> {
+    String::from_utf8_lossy(output).lines().find_map(|line| {
+        let (_, value) = line.split_once("MIMUX_LAN_STATE=")?;
+        let value = value.trim();
+        let mut fields = value.split(',');
+        fields.next()?.parse::<u32>().ok()?;
+        fields.next()?.parse::<u32>().ok()?;
+        (fields.next()? == project.to_str()? && fields.next().is_none()).then(|| value.to_owned())
+    })
 }

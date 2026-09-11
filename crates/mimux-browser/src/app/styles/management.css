@@ -1,0 +1,23 @@
+@layer components {
+  .project-danger-zone { @apply rounded-lg border border-danger/40 bg-danger/5 p-3; }
+  .project-delete-section { @apply border-t border-danger/25 pt-4; }
+  .project-form-panel { @apply flex flex-col gap-4 rounded-lg border border-line bg-surface p-4; }
+  .project-update-warnings { @apply mt-3 flex flex-col gap-2 text-xs leading-relaxed text-text; }
+  .project-update-warning { @apply rounded-lg border border-warning/40 bg-warning/10 px-3 py-2.5; }
+  .project-appearance-summary { @apply flex min-w-0 flex-none items-center gap-2 rounded-xl border border-line bg-surface px-2.5 py-2; }
+  .project-overview-search-content { @apply flex h-full min-w-0 origin-left items-center motion-safe:transition-[opacity,scale] motion-safe:duration-200 motion-safe:ease-out; }
+  .profile-editor-state { @apply flex min-h-0 flex-1 items-center justify-center; }
+  .profile-editor-status { @apply min-h-11 shrink-0 border-t border-line bg-surface px-3 py-2 text-xs leading-relaxed text-dim; }
+  .profile-editor-scroll { @apply min-h-0 flex-1 overflow-y-auto; }
+  .profile-editor-preview-section { @apply shrink-0 border-b border-line bg-bg; }
+  .profile-editor-section-label { @apply text-xs font-bold uppercase tracking-overline text-faint; }
+  .profile-editor-title { @apply truncate text-base font-bold tracking-tight; }
+  .profile-editor-column { @apply flex min-h-0 flex-1 flex-col; }
+  .profile-editor-notice { @apply rounded-xl border border-line bg-surface px-3 py-2 text-xs leading-relaxed text-dim; }
+  .profile-editor-form-actions { @apply grid shrink-0 grid-cols-2 border-t border-line bg-surface px-3 py-3; }
+  .profile-project-picker-filter { @apply sticky top-0 z-10 border-b border-line bg-surface p-2.5; }
+  .settings-theme-swatch { @apply h-4 w-4 rounded-full bg-accent; }
+  .settings-sort-tooltip-trigger { @apply grid h-touch-target w-touch-target shrink-0 cursor-pointer place-items-center rounded-full text-dim hover:bg-surface2 active:bg-surface2 focus-visible:outline-2 focus-visible:outline-accent; }
+  .settings-sort-tooltip { @apply absolute right-0 top-full z-10 max-w-full rounded-lg border border-line bg-surface2 px-3 py-2 text-xs text-text shadow-dialog; }
+  .settings-sort-editor { @apply max-h-[55dvh] overflow-y-auto; }
+}

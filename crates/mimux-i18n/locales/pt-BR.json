@@ -47,6 +47,12 @@
   },
   "system_settings": {
     "title": "Sistema",
+    "layout_report_copy": "Copiar relatório de layout",
+    "layout_report_hint": "Captura as medidas da área visível e das áreas seguras deste dispositivo para diagnosticar problemas de layout.",
+    "layout_report_label": "Relatório de layout",
+    "layout_report_copied": "Relatório de layout copiado.",
+    "layout_report_copy_failed": "Não foi possível copiar. Selecione e copie o relatório abaixo.",
+    "layout_report_failed": "Não foi possível ler as medidas de layout deste navegador.",
     "appearance_theme": "aparência · tema",
     "application_theme": "Tema do aplicativo",
     "language_label": "Idioma",
@@ -64,6 +70,16 @@
     "autostart_enabled_saved": "Inicialização automática do Mimux ativada.",
     "autostart_save_failed": "O Mimux não conseguiu alterar a inicialização automática.",
     "autostart_note": "Desativada por padrão. Esta configuração atualiza o serviço do usuário do Mimux nesta máquina.",
+    "notifications": "notificações",
+    "push_device_label": "Notificações push neste dispositivo",
+    "push_device_hint": "Avisa quando uma sessão de um projeto ativado precisa de atenção enquanto ninguém a está vendo.",
+    "push_device_toggle": "Notificações push neste dispositivo",
+    "push_device_unsupported": "Instale o Mimux na Tela de Início pelo Safari ou Chrome para receber notificações push.",
+    "push_device_denied": "As notificações estão bloqueadas para o Mimux neste navegador. Permita-as nas configurações do navegador e tente de novo.",
+    "push_device_enabled_saved": "Este dispositivo receberá notificações push.",
+    "push_device_disabled_saved": "Este dispositivo não receberá mais notificações push.",
+    "push_device_save_failed": "O Mimux não conseguiu alterar as notificações push neste dispositivo.",
+    "push_device_note": "Escolha quais projetos notificam nas configurações de cada projeto.",
     "file_viewer": "visualizador de arquivos",
     "file_sort_label": "Ordem de arquivos",
     "file_sort_description": "Salva neste navegador para todos os perfis. A busca mantém a ordem de relevância.",
@@ -127,6 +143,7 @@
     "created": "Projeto \"{{ project_id }}\" criado"
   },
   "project_form": {
+    "suggested_values": "Valores sugeridos foram inferidos do diretório selecionado.",
     "project_id": "ID do projeto",
     "project_id_hint": "2–4 letras; armazenado em maiúsculas",
     "project_id_placeholder": "MUX",
@@ -139,8 +156,8 @@
     "mux_session_name_placeholder": "mimux",
     "hide_git_ignored_files": "Ocultar arquivos ignorados pelo Git",
     "hide_git_ignored_files_hint": "Aplica as regras do .gitignore da raiz e dos diretórios internos na tela Arquivos.",
-    "update_warning_title": "As sessões tmux existentes permanecem inalteradas.",
-    "update_warning": "Salvar alterações do projeto não renomeia, move nem remove sessões já existentes.",
+    "push_notifications": "Notificações push",
+    "push_notifications_hint": "Envia uma notificação aos dispositivos inscritos quando uma sessão deste projeto precisa de atenção e ninguém a está vendo.",
     "validation": {
       "project_id": "Use de 2 a 4 letras no ID do projeto",
       "display_name": "Informe um nome de exibição diferente de Projeto",
@@ -148,6 +165,10 @@
       "mux_session_name": "Comece com letra minúscula ou número e use apenas letras minúsculas, números, hífens ou sublinhados"
     },
     "folder_picker": {
+      "search": "Buscar pastas",
+      "search_placeholder": "Filtre pastas ou insira um caminho absoluto",
+      "close_search": "Fechar busca de pastas",
+      "no_matches": "Nenhuma pasta corresponde à sua busca.",
       "trigger": "Procurar pastas",
       "title": "Escolher diretório do projeto",
       "description": "Abra um diretório e escolha-o como local deste projeto.",
@@ -155,7 +176,12 @@
       "parent": "Voltar à pasta superior",
       "empty": "Esta pasta não possui diretórios filhos.",
       "loading": "Carregando pastas…"
-    }
+    },
+    "upload_directory": "Pasta de upload",
+    "upload_relative": "Relativa ao projeto",
+    "upload_absolute": "Caminho absoluto",
+    "upload_path": "Caminho da pasta de upload",
+    "upload_directory_invalid": "Use um caminho do tipo selecionado, sem segmentos de ponto ou ponto duplo."
   },
   "project_detail": {
     "not_found": "Projeto não encontrado",
@@ -168,6 +194,9 @@
     "unsaved": "Não salvo",
     "updated": "Projeto \"{{ project_id }}\" atualizado",
     "no_changes": "Não há alterações no projeto para salvar.",
+    "confirm_update_title": "Salvar alterações do projeto?",
+    "confirm_update_description": "As sessões tmux existentes não são renomeadas, movidas nem removidas.",
+    "confirm_update": "Confirmar alterações",
     "active": "Ativo",
     "state": "disponibilidade",
     "enabled": "Ativado",
@@ -188,6 +217,12 @@
     "delete_title": "Excluir \"{{ project_id }}\"?",
     "delete_description": "Isto remove permanentemente o projeto e suas associações com perfis. As sessões tmux existentes não são removidas.",
     "deleted": "Projeto \"{{ project_id }}\" excluído"
+  },
+  "project_update_warnings": {
+    "mux_session_renamed_title": "A sessão \"{{ current }}\" não será renomeada.",
+    "mux_session_renamed": "A sessão tmux \"{{ current }}\" continua em execução e suas abas de terminal abertas são fechadas. Novos terminais deste projeto usam \"{{ updated }}\".",
+    "directory_renamed_title": "As sessões existentes mantêm seu diretório.",
+    "directory_renamed": "As sessões tmux em execução permanecem em \"{{ current }}\". Novos terminais deste projeto iniciam em \"{{ updated }}\"."
   },
   "terminal_settings": {
     "title": "Terminal",
@@ -519,12 +554,16 @@
     "sessions": "Sessões do terminal",
     "open_tab": "Abrir aba do terminal {{ name }}, {{ status }}",
     "close_tab": "Fechar aba do terminal",
-    "choose_project_session": "Escolher uma sessão de {{ project }}",
+    "cycle_session": "Ative novamente para a próxima sessão",
     "session_option": "{{ name }} - sessão {{ position }} de {{ count }}",
     "renderer_failed": "Não foi possível iniciar o renderizador do terminal.",
     "open_recent_files": "Abrir arquivos recentes ({{ count }})",
     "recent_files": "Arquivos recentes",
     "read_recent_file": "Ler {{ file_name }}"
+  },
+  "terminal_activity": {
+    "notice_count": "{{ count }} sessões precisam de atenção",
+    "attention": "Precisa de atenção"
   },
   "terminal_status": {
     "connecting": "Conectando",
@@ -574,7 +613,8 @@
     "cycle_theme": "Alternar tema",
     "terminal_key": "Tecla do terminal",
     "sticky_modifier": "Modificador persistente do terminal",
-    "built_in_action": "Ação integrada"
+    "built_in_action": "Ação integrada",
+    "quick_upload": "Upload rápido"
   },
   "project_session_creator": {
     "title": "Criar sessões do projeto",
@@ -639,6 +679,9 @@
     "search_mode_folder_action": "Pesquisar somente nesta pasta",
     "search_mode_recursive_action": "Pesquisar recursivamente",
     "no_matches": "Nenhum resultado.",
+    "directory_entry_limit": "Esta pasta é grande demais para listar. Busque um arquivo ou pasta.",
+    "more_entries": "Role para baixo para carregar mais itens.",
+    "page_failed": "Não foi possível carregar mais itens. Os itens já carregados continuam disponíveis.",
     "search_failed": "A pesquisa de arquivos falhou. Tente novamente.",
     "search_partial_depth": "Algumas pastas mais profundas não foram pesquisadas.",
     "search_partial_entries": "O limite de entradas foi atingido; os resultados são parciais.",
@@ -671,7 +714,18 @@
     "rendered": "Renderizado",
     "source": "Código-fonte",
     "rendered_preview": "Visualização renderizada de {{ title }}",
-    "binary_no_preview": "Arquivo binário"
+    "binary_no_preview": "Arquivo binário",
+    "uploads": "Uploads",
+    "no_uploads": "Nenhum upload ainda",
+    "upload_complete": "Upload concluído",
+    "uploaded_path": "Caminho do arquivo enviado",
+    "copy_path": "Copiar caminho",
+    "path_copied": "Caminho copiado",
+    "path_copy_failed": "Não foi possível copiar o caminho",
+    "upload_to_uploads": "Enviar para a pasta de uploads",
+    "upload_to_current": "Enviar para a pasta atual",
+    "open_uploads": "Abrir pasta de uploads",
+    "upload_project_unavailable": "Abra um projeto para usar sua pasta de uploads."
   },
   "files_options": {
     "options": "Opções de arquivos",
@@ -700,7 +754,8 @@
       "update_project": {
         "not_found": "O projeto \"{{ project_id }}\" não existe mais.",
         "conflict": "Outro projeto já usa estes metadados.",
-        "unexpected": "Não foi possível atualizar o projeto. Tente novamente."
+        "unexpected": "Não foi possível atualizar o projeto. Tente novamente.",
+        "warnings_unacknowledged": "Confirme os avisos de sessão antes de salvar."
       },
       "delete_project": {
         "not_found": "O projeto \"{{ project_id }}\" não existe mais.",
@@ -832,7 +887,8 @@
         "already_exists": "Já existe um arquivo em {{ path }}.",
         "too_large": "O envio ultrapassa o limite de {{ max_size }} bytes.",
         "busy": "O serviço de arquivos está ocupado. Tente novamente.",
-        "unexpected": "Não foi possível enviar o arquivo. Tente novamente."
+        "unexpected": "Não foi possível enviar o arquivo. Tente novamente.",
+        "destination_changed": "A pasta de upload mudou. Selecione o arquivo novamente."
       }
     },
     "client": {

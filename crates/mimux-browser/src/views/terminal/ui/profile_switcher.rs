@@ -5,14 +5,14 @@ use mimux_models::{Profile, ProfileId};
 use mimux_ui_contracts::test_ids;
 
 use crate::{
-    entities::profiles::api::{
-        query::{ProfilesResource, active_profile_id, use_get_active_profile, use_list_profiles},
-        set_active_profile::use_set_active_profile,
-    },
     shared::{
         grpc::report_request_error,
         toast::toast_context::ToastContext,
         ui::{icon_dropdown::IconDropdown, list_item_text::ListItemText, radio::Radio},
+    },
+    views::profiles::api::{
+        query::{ProfilesResource, active_profile_id, use_get_active_profile, use_list_profiles},
+        set_active_profile::use_set_active_profile,
     },
 };
 

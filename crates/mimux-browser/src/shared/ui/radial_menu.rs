@@ -307,6 +307,20 @@ enum RadialMenuActionPosition {
     TopLeft,
 }
 
+impl RadialMenuActionPosition {
+    #[inline]
+    const fn as_class(self) -> &'static str {
+        match self {
+            Self::Top => "ui-radial-menu-position-top",
+            Self::TopRight => "ui-radial-menu-position-top-right",
+            Self::BottomRight => "ui-radial-menu-position-bottom-right",
+            Self::Bottom => "ui-radial-menu-position-bottom",
+            Self::BottomLeft => "ui-radial-menu-position-bottom-left",
+            Self::TopLeft => "ui-radial-menu-position-top-left",
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RadialMenuRevealDelay {
     Immediate,
@@ -315,6 +329,20 @@ enum RadialMenuRevealDelay {
     Third,
     Fourth,
     Fifth,
+}
+
+impl RadialMenuRevealDelay {
+    #[inline]
+    const fn as_class(self) -> &'static str {
+        match self {
+            Self::Immediate => "",
+            Self::First => "ui-radial-menu-delay-first",
+            Self::Second => "ui-radial-menu-delay-second",
+            Self::Third => "ui-radial-menu-delay-third",
+            Self::Fourth => "ui-radial-menu-delay-fourth",
+            Self::Fifth => "ui-radial-menu-delay-fifth",
+        }
+    }
 }
 
 const RADIAL_MENU_ACTION_POSITIONS: [RadialMenuActionPosition; RADIAL_MENU_ITEMS_MAX] = [
@@ -381,8 +409,7 @@ pub fn RadialMenu(
 
     view! {
         <div
-            class="pointer-events-none relative h-touch-target w-touch-target text-text select-none"
-            style="--radial-menu-size: min(20rem, calc(100vw - 1rem))"
+            class="ui-radial-menu"
             on:keydown=move |event| {
                 if event.key() == "Escape" && state.is_open_untracked() {
                     event.prevent_default();
@@ -396,14 +423,11 @@ pub fn RadialMenu(
                     .get()
                     .then(|| {
                         view! {
-                            <div
-                                class="absolute bottom-0 right-0 box-border flex flex-col items-center p-2"
-                                style="height: var(--radial-menu-size); width: var(--radial-menu-size)"
-                            >
+                            <div class="ui-radial-menu-orbit-container">
                                 <div class="relative aspect-square w-full">
                                     <div
                                         aria-hidden="true"
-                                        class="absolute inset-[16%] origin-center rounded-full border border-line bg-surface/20 motion-safe:transition-[opacity,scale] duration-radial-menu ease-radial-menu-spring motion-reduce:transition-none"
+                                        class="ui-radial-menu-orbit"
                                         class:opacity-100=move || open.get()
                                         class:scale-100=move || open.get()
                                         class:opacity-0=move || !open.get()
@@ -426,7 +450,7 @@ pub fn RadialMenu(
                     })
             }}
             <div
-                class="absolute bottom-0 right-0 z-(--z-content-overlay) origin-bottom-right will-change-transform motion-safe:transition-transform duration-radial-menu ease-radial-menu-spring motion-reduce:transition-none"
+                class="ui-radial-menu-trigger-container"
                 style:transform=move || radial_menu_trigger_transform(open.get())
             >
                 <RadialMenuTrigger
@@ -548,12 +572,6 @@ fn RadialMenuActions(
                 each=move || radial_menu_action_items(items_state)
                 key=|(wheel_key, item, _)| (wheel_key.clone(), item.key.clone())
                 children=move |(_, item, layout)| {
-                    let top = layout.position == RadialMenuActionPosition::Top;
-                    let top_right = layout.position == RadialMenuActionPosition::TopRight;
-                    let bottom_right = layout.position == RadialMenuActionPosition::BottomRight;
-                    let bottom = layout.position == RadialMenuActionPosition::Bottom;
-                    let bottom_left = layout.position == RadialMenuActionPosition::BottomLeft;
-                    let top_left = layout.position == RadialMenuActionPosition::TopLeft;
                     let available_action = match &item.target {
                         RadialMenuItemTarget::Action(action) => Some(action.clone()),
                         RadialMenuItemTarget::Menu(_) => None,
@@ -569,17 +587,7 @@ fn RadialMenuActions(
                         }
                     });
                     view! {
-                        <div
-                            class="absolute"
-                            class=("left-1/2", top || bottom)
-                            class=("top-[2%]", top)
-                            class=("bottom-[1%]", bottom)
-                            class=("right-[5%]", top_right || bottom_right)
-                            class=("top-[24%]", top_right || top_left)
-                            class=("bottom-[20%]", bottom_right || bottom_left)
-                            class=("left-[5%]", top_left || bottom_left)
-                            class=("-translate-x-1/2", top || bottom)
-                        >
+                        <div class=format!("absolute {}", layout.position.as_class())>
                             <RadialMenuReveal open delay=layout.delay>
                                 <RadialMenuActionButton
                                     label=item.label
@@ -642,15 +650,15 @@ fn RadialMenuActionButton(
             type="button"
             aria-label=label
             prop:disabled=move || !open.get() || !available.get()
-            class="group inline-flex h-14 w-14 touch-manipulation items-center justify-center rounded-full border-0 bg-transparent p-0 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-bg disabled:cursor-default motion-safe:transition-transform motion-safe:hover:scale-105 motion-safe:active:scale-90"
+            class="group ui-radial-menu-action-button"
             on:click=move |_| on_select.run(())
         >
-            <span class="relative inline-flex h-full w-full items-center justify-center rounded-[inherit] border border-line bg-surface text-dim shadow-popover backdrop-bl-md group-hover:bg-surface2 group-focus-visible:text-text group-disabled:opacity-50 group-disabled:hover:bg-surface">
+            <span class="ui-radial-menu-action-surface">
                 <LucideIcon icon color size=21 />
                 {opens_menu
                     .then(|| {
                         view! {
-                            <span class="absolute -right-0.5 -top-0.5 inline-flex h-5 w-5 items-center justify-center rounded-full border border-line bg-bg text-accent">
+                            <span class="ui-radial-menu-action-badge">
                                 <LucideIcon icon=icondata::LuChevronRight size=12 />
                             </span>
                         }
@@ -668,19 +676,14 @@ fn RadialMenuReveal(
 ) -> impl IntoView {
     view! {
         <div
-            class="motion-safe:transition-[opacity,scale] duration-radial-menu ease-radial-menu-spring motion-reduce:transition-none"
+            class=format!("ui-radial-menu-reveal {}", delay.as_class())
             class:pointer-events-auto=move || open.get()
             class:opacity-100=move || open.get()
             class:scale-100=move || open.get()
             class:pointer-events-none=move || !open.get()
             class:opacity-0=move || !open.get()
             class:scale-50=move || !open.get()
-            class=("motion-safe:animate-radial-menu-orbit-in", move || open.get())
-            class=("motion-safe:[animation-delay:45ms]", delay == RadialMenuRevealDelay::First)
-            class=("motion-safe:[animation-delay:90ms]", delay == RadialMenuRevealDelay::Second)
-            class=("motion-safe:[animation-delay:135ms]", delay == RadialMenuRevealDelay::Third)
-            class=("motion-safe:[animation-delay:180ms]", delay == RadialMenuRevealDelay::Fourth)
-            class=("motion-safe:[animation-delay:225ms]", delay == RadialMenuRevealDelay::Fifth)
+            class:ui-radial-menu-reveal-open=move || open.get()
         >
             {children()}
         </div>
@@ -722,11 +725,11 @@ fn RadialMenuTrigger(
             aria-controls=controls
             aria-expanded=move || open.get().to_string()
             prop:disabled=move || !open.get() && !actions_available.get()
-            class="pointer-events-auto relative inline-flex h-24 w-24 touch-manipulation items-center justify-center rounded-full border border-accent bg-bg p-0 text-accent shadow-popover cursor-pointer hover:bg-surface2 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-bg disabled:cursor-default disabled:opacity-50 motion-safe:active:scale-95"
+            class="ui-radial-menu-trigger"
             on:click=move |_| on_toggle.run(())
         >
             <span
-                class="will-change-transform motion-safe:transition-transform duration-radial-menu ease-radial-menu-spring motion-reduce:transition-none"
+                class="ui-radial-menu-trigger-icon"
                 style:transform=move || radial_menu_trigger_icon_transform(open.get(), nested.get())
             >
                 {move || {
@@ -741,7 +744,7 @@ fn RadialMenuTrigger(
                 }}
             </span>
             <span
-                class="absolute bottom-5 max-w-20 truncate text-micro font-bold leading-none motion-safe:transition-opacity duration-radial-menu ease-radial-menu-spring motion-reduce:transition-none"
+                class="ui-radial-menu-trigger-label"
                 class:opacity-100=move || open.get()
                 class:opacity-0=move || !open.get()
             >

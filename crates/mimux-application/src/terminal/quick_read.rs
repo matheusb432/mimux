@@ -13,10 +13,33 @@ mod detector;
 pub mod record_terminal_quick_read;
 
 const TERMINAL_QUICK_READ_SESSION_CAPACITY: usize = 128;
+const TERMINAL_QUICK_READ_BATCH_CAPACITY: usize = 32;
 
 /// A path-shaped token extracted from terminal output.
-#[derive(Debug)]
+#[derive(Debug, Eq, PartialEq)]
 pub struct TerminalQuickReadCandidate(String);
+
+/// Retains the newest distinct candidates in last-occurrence order, up to the batch capacity.
+#[derive(Debug, Default)]
+pub struct TerminalQuickReadBatch {
+    candidates: Vec<TerminalQuickReadCandidate>,
+}
+
+impl TerminalQuickReadBatch {
+    pub fn push(&mut self, candidate: TerminalQuickReadCandidate) {
+        if let Some(index) = self.candidates.iter().position(|entry| *entry == candidate) {
+            self.candidates.remove(index);
+        } else if self.candidates.len() == TERMINAL_QUICK_READ_BATCH_CAPACITY {
+            self.candidates.remove(0);
+        }
+        self.candidates.push(candidate);
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.candidates.is_empty()
+    }
+}
 
 /// Incrementally extracts quick-read candidates from raw terminal output.
 pub struct TerminalQuickReadIngestor {
@@ -147,7 +170,15 @@ impl TerminalQuickReadSessions {
             .retain(|session_name, _| live.contains(session_name));
     }
 
-    fn record(&self, session_name: &SessionName, path: RecentFilePath) -> bool {
+    fn record(
+        &self,
+        session_name: &SessionName,
+        paths: impl IntoIterator<Item = RecentFilePath>,
+    ) -> bool {
+        let mut paths = paths.into_iter().peekable();
+        if paths.peek().is_none() {
+            return false;
+        }
         let mut state = lock_recover(&self.state);
         state.clock = state.clock.saturating_add(1);
         let touched_at = state.clock;
@@ -155,9 +186,14 @@ impl TerminalQuickReadSessions {
             return false;
         };
         session.touched_at = touched_at;
-        if !session.files.record(path) {
+        let mut files = session.files.clone();
+        for path in paths {
+            files.record(path);
+        }
+        if files == session.files {
             return false;
         }
+        session.files = files;
         session.updates.send_replace(session.files.clone());
         true
     }
@@ -192,6 +228,28 @@ mod tests {
     }
 
     #[test]
+    fn batches_keep_the_newest_distinct_candidates_in_last_occurrence_order() {
+        let mut batch = TerminalQuickReadBatch::default();
+        for index in 0..=TERMINAL_QUICK_READ_BATCH_CAPACITY {
+            batch.push(TerminalQuickReadCandidate(format!("{index}.md")));
+        }
+        batch.push(TerminalQuickReadCandidate("1.md".to_owned()));
+
+        let mut expected = (2..=TERMINAL_QUICK_READ_BATCH_CAPACITY)
+            .map(|index| format!("{index}.md"))
+            .collect::<Vec<_>>();
+        expected.push("1.md".to_owned());
+        assert_eq!(
+            batch
+                .candidates
+                .into_iter()
+                .map(|candidate| candidate.0)
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
+
+    #[test]
     fn sessions_are_isolated_and_replay_the_current_snapshot() {
         let sessions = TerminalQuickReadSessions::default();
         let first = session_name("first");
@@ -199,7 +257,7 @@ mod tests {
         let first_updates = sessions.subscribe(&first);
         let second_updates = sessions.subscribe(&second);
 
-        assert!(sessions.record(&first, recent_file(1)));
+        assert!(sessions.record(&first, [recent_file(1)]));
 
         assert_eq!(first_updates.snapshot().len(), 1);
         assert!(second_updates.snapshot().is_empty());
@@ -215,7 +273,7 @@ mod tests {
         let session = session_name("work");
         let updates = sessions.subscribe(&session);
         for index in 0..=RECENT_FILES_MAX {
-            assert!(sessions.record(&session, recent_file(index)));
+            assert!(sessions.record(&session, [recent_file(index)]));
         }
 
         let snapshot = updates.snapshot();
@@ -226,12 +284,12 @@ mod tests {
         );
         assert!(!snapshot.iter().any(|path| path.to_string() == "/tmp/0.md"));
 
-        assert!(sessions.record(&session, recent_file(5)));
+        assert!(sessions.record(&session, [recent_file(5)]));
         assert_eq!(
             updates.snapshot().iter().next().unwrap().to_string(),
             "/tmp/5.md"
         );
-        assert!(!sessions.record(&session, recent_file(5)));
+        assert!(!sessions.record(&session, [recent_file(5)]));
     }
 
     #[test]
@@ -239,7 +297,7 @@ mod tests {
         let sessions = TerminalQuickReadSessions::default();
         let session = session_name("work");
         let updates = sessions.subscribe(&session);
-        sessions.record(&session, recent_file(1));
+        sessions.record(&session, [recent_file(1)]);
 
         sessions.remove(&session);
 
@@ -254,8 +312,8 @@ mod tests {
         let stale = session_name("stale");
         let live_updates = sessions.subscribe(&live);
         let stale_updates = sessions.subscribe(&stale);
-        sessions.record(&live, recent_file(1));
-        sessions.record(&stale, recent_file(2));
+        sessions.record(&live, [recent_file(1)]);
+        sessions.record(&stale, [recent_file(2)]);
 
         sessions.retain_live(std::slice::from_ref(&live));
 
@@ -263,6 +321,18 @@ mod tests {
         assert_eq!(live_updates.snapshot().len(), 1);
         assert!(stale_updates.receiver.has_changed().is_err());
         assert!(sessions.subscribe(&stale).snapshot().is_empty());
+    }
+
+    #[test]
+    fn replaying_a_batch_does_not_publish_intermediate_history_changes() {
+        let sessions = TerminalQuickReadSessions::default();
+        let session = session_name("work");
+        let mut updates = sessions.subscribe(&session);
+        assert!(sessions.record(&session, [recent_file(1), recent_file(2)]));
+        updates.receiver.borrow_and_update();
+
+        assert!(!sessions.record(&session, [recent_file(1), recent_file(2)]));
+        assert!(!updates.receiver.has_changed().unwrap());
     }
 
     #[test]

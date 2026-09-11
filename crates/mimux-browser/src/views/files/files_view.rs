@@ -5,7 +5,6 @@ use leptos_i18n::t_string;
 use mimux_i18n::{list_profiles_error_message, use_i18n};
 
 use crate::{
-    entities::profiles::api::query::{invalidate_profile_queries, use_get_active_profile},
     shared::{
         grpc::report_request_error,
         ui::{
@@ -15,22 +14,31 @@ use crate::{
             status_state::{StatusState, StatusStateVariant},
         },
     },
-    views::files::{
-        files_view_state::{FilesViewState, active_profile_file_filter},
-        ui::{
-            file_browser::FileBrowser,
-            file_viewer::FileViewerShelf,
-            files_app_bar::{FilesAppBar, ProfileFetchState},
+    views::{
+        files::{
+            files_route::{FilesRoute, FilesRouteContext},
+            files_view_state::{FilesViewState, active_profile_file_filter},
+            ui::{
+                file_browser::{FileBrowser, FilesBreadcrumbs},
+                file_viewer::FileViewerShelf,
+                files_app_bar::{FilesAppBar, ProfileFetchState},
+            },
         },
+        profiles::api::query::{invalidate_profile_queries, use_get_active_profile},
     },
 };
 
 #[component]
-pub(crate) fn FilesView() -> impl IntoView {
+pub(crate) fn FilesView(navigation: FilesRouteContext) -> impl IntoView {
+    provide_context(navigation);
     let i18n = use_i18n();
     let files_state = expect_context::<FilesViewState>();
     let viewing = files_state.viewing();
-    viewing.set(None);
+    Effect::new(move |_| {
+        navigation.current.track();
+        viewing.set(None);
+        files_state.clear_search();
+    });
     let active_profile_query = use_get_active_profile();
     let profile_fetch_state = RwSignal::new(ProfileFetchState::Loading);
 
@@ -46,14 +54,17 @@ pub(crate) fn FilesView() -> impl IntoView {
         };
         let profile_filter = active_profile_file_filter(active_profile.as_ref());
         if files_state.observe_profile_filter(profile_filter) {
-            reset_file_navigation(files_state);
+            navigation.navigate.run(FilesRoute::Root);
+            files_state.invalidate_listings();
         }
     });
-    on_cleanup(move || files_state.invalidate_listings());
 
     view! {
         <Screen>
             <FilesAppBar profile_fetch_state />
+            <div class="px-3">
+                <FilesBreadcrumbs />
+            </div>
             {move || match active_profile_query.get() {
                 None => ().into_any(),
                 Some(Err(error)) => {
@@ -90,9 +101,4 @@ pub(crate) fn FilesView() -> impl IntoView {
             <FileViewerShelf viewing />
         </Screen>
     }
-}
-
-fn reset_file_navigation(files_state: FilesViewState) {
-    files_state.navigate(None);
-    files_state.invalidate_listings();
 }

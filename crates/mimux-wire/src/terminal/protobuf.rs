@@ -1,9 +1,10 @@
 use bytes::{Buf, Bytes};
+pub use mimux_models::terminal::dimensions::{TerminalDimensions, TerminalDimensionsError};
 use mimux_models::{RecentFilePath, RecentFiles, SessionName};
 use prost::Message as _;
 use thiserror::Error;
 
-use crate::v1;
+use crate::pb;
 
 pub const TERMINAL_DATA_BYTES_MAX: usize = 64 * 1024;
 
@@ -12,52 +13,6 @@ pub enum TerminalTarget {
     Named(SessionName),
     Picker,
 }
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct TerminalDimensions {
-    columns: u16,
-    rows: u16,
-}
-
-impl Default for TerminalDimensions {
-    /// Uses the conventional terminal size until a visible renderer can be measured.
-    fn default() -> Self {
-        Self {
-            columns: 80,
-            rows: 24,
-        }
-    }
-}
-
-impl TerminalDimensions {
-    /// Constructs non-zero dimensions representable by the PTY adapter.
-    pub fn try_new(columns: u32, rows: u32) -> Result<Self, TerminalDimensionsError> {
-        Ok(Self {
-            columns: u16::try_from(columns)
-                .ok()
-                .filter(|columns| *columns > 0)
-                .ok_or(TerminalDimensionsError)?,
-            rows: u16::try_from(rows)
-                .ok()
-                .filter(|rows| *rows > 0)
-                .ok_or(TerminalDimensionsError)?,
-        })
-    }
-
-    #[must_use]
-    pub const fn columns(self) -> u16 {
-        self.columns
-    }
-
-    #[must_use]
-    pub const fn rows(self) -> u16 {
-        self.rows
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
-#[error("terminal dimensions must be non-zero 16-bit values")]
-pub struct TerminalDimensionsError;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TerminalData(Bytes);
@@ -134,10 +89,17 @@ pub enum TerminalReconnectPolicy {
     Explicit,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TerminalStreamState {
+    Fresh,
+    Continued,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TerminalServerFrame {
     Hello {
         reconnect_policy: TerminalReconnectPolicy,
+        stream_state: TerminalStreamState,
     },
     Output(TerminalData),
     RecentFiles(RecentFiles),
@@ -182,23 +144,23 @@ pub fn encode_terminal_client_frame(frame: &TerminalClientFrame) -> Vec<u8> {
 pub fn decode_terminal_client_frame(
     encoded: impl Buf,
 ) -> Result<TerminalClientFrame, DecodeTerminalFrameError> {
-    let frame = v1::TerminalClientFrame::decode(encoded)?;
+    let frame = pb::TerminalClientFrame::decode(encoded)?;
     let payload = frame
         .payload
         .ok_or(DecodeTerminalFrameError::MissingPayload)?;
     match payload {
-        v1::terminal_client_frame::Payload::Hello(hello) => decode_client_hello(hello),
-        v1::terminal_client_frame::Payload::Input(input) => Ok(TerminalClientFrame::Input(
+        pb::terminal_client_frame::Payload::Hello(hello) => decode_client_hello(hello),
+        pb::terminal_client_frame::Payload::Input(input) => Ok(TerminalClientFrame::Input(
             TerminalData::try_new(input.data)?,
         )),
-        v1::terminal_client_frame::Payload::Resize(resize) => {
+        pb::terminal_client_frame::Payload::Resize(resize) => {
             Ok(TerminalClientFrame::Resize(decode_dimensions(
                 resize
                     .dimensions
                     .ok_or(DecodeTerminalFrameError::MissingDimensions)?,
             )?))
         }
-        v1::terminal_client_frame::Payload::HeartbeatAck(_) => {
+        pb::terminal_client_frame::Payload::HeartbeatAck(_) => {
             Ok(TerminalClientFrame::HeartbeatAck)
         }
     }
@@ -212,18 +174,23 @@ pub fn encode_terminal_server_frame(frame: &TerminalServerFrame) -> Vec<u8> {
 pub fn decode_terminal_server_frame(
     encoded: impl Buf,
 ) -> Result<TerminalServerFrame, DecodeTerminalFrameError> {
-    let frame = v1::TerminalServerFrame::decode(encoded)?;
+    let frame = pb::TerminalServerFrame::decode(encoded)?;
     let payload = frame
         .payload
         .ok_or(DecodeTerminalFrameError::MissingPayload)?;
     match payload {
-        v1::terminal_server_frame::Payload::Hello(hello) => Ok(TerminalServerFrame::Hello {
+        pb::terminal_server_frame::Payload::Hello(hello) => Ok(TerminalServerFrame::Hello {
             reconnect_policy: decode_reconnect_policy(hello.reconnect_policy)?,
+            stream_state: if hello.fresh_screen {
+                TerminalStreamState::Fresh
+            } else {
+                TerminalStreamState::Continued
+            },
         }),
-        v1::terminal_server_frame::Payload::Output(output) => Ok(TerminalServerFrame::Output(
+        pb::terminal_server_frame::Payload::Output(output) => Ok(TerminalServerFrame::Output(
             TerminalData::try_new(output.data)?,
         )),
-        v1::terminal_server_frame::Payload::RecentFiles(recent_files) => {
+        pb::terminal_server_frame::Payload::RecentFiles(recent_files) => {
             let paths = recent_files
                 .paths
                 .into_iter()
@@ -237,116 +204,118 @@ pub fn decode_terminal_server_frame(
                     .map_err(|_| DecodeTerminalFrameError::InvalidRecentFiles)?,
             ))
         }
-        v1::terminal_server_frame::Payload::Heartbeat(_) => Ok(TerminalServerFrame::Heartbeat),
-        v1::terminal_server_frame::Payload::Rejected(rejected) => {
+        pb::terminal_server_frame::Payload::Heartbeat(_) => Ok(TerminalServerFrame::Heartbeat),
+        pb::terminal_server_frame::Payload::Rejected(rejected) => {
             Ok(TerminalServerFrame::Rejected {
                 error: decode_rejection(rejected)?,
             })
         }
-        v1::terminal_server_frame::Payload::Ended(_) => Ok(TerminalServerFrame::Ended),
+        pb::terminal_server_frame::Payload::Ended(_) => Ok(TerminalServerFrame::Ended),
     }
 }
 
-fn client_frame_to_proto(frame: &TerminalClientFrame) -> v1::TerminalClientFrame {
-    use v1::terminal_client_frame::Payload;
+fn client_frame_to_proto(frame: &TerminalClientFrame) -> pb::TerminalClientFrame {
+    use pb::terminal_client_frame::Payload;
 
     let payload = match frame {
         TerminalClientFrame::Hello { target, dimensions } => {
-            Payload::Hello(v1::TerminalClientHello {
+            Payload::Hello(pb::TerminalClientHello {
                 target: Some(match target {
                     TerminalTarget::Named(session_name) => {
-                        v1::terminal_client_hello::Target::SessionName(
+                        pb::terminal_client_hello::Target::SessionName(
                             session_name.as_ref().to_owned(),
                         )
                     }
                     TerminalTarget::Picker => {
-                        v1::terminal_client_hello::Target::Picker(v1::TerminalPickerTarget {})
+                        pb::terminal_client_hello::Target::Picker(pb::TerminalPickerTarget {})
                     }
                 }),
                 dimensions: Some(dimensions_to_proto(*dimensions)),
             })
         }
-        TerminalClientFrame::Input(data) => Payload::Input(v1::TerminalInput {
+        TerminalClientFrame::Input(data) => Payload::Input(pb::TerminalInput {
             data: data.0.clone(),
         }),
-        TerminalClientFrame::Resize(dimensions) => Payload::Resize(v1::TerminalResize {
+        TerminalClientFrame::Resize(dimensions) => Payload::Resize(pb::TerminalResize {
             dimensions: Some(dimensions_to_proto(*dimensions)),
         }),
-        TerminalClientFrame::HeartbeatAck => Payload::HeartbeatAck(v1::TerminalHeartbeatAck {}),
+        TerminalClientFrame::HeartbeatAck => Payload::HeartbeatAck(pb::TerminalHeartbeatAck {}),
     };
-    v1::TerminalClientFrame {
+    pb::TerminalClientFrame {
         payload: Some(payload),
     }
 }
 
-fn server_frame_to_proto(frame: &TerminalServerFrame) -> v1::TerminalServerFrame {
-    use v1::terminal_server_frame::Payload;
+fn server_frame_to_proto(frame: &TerminalServerFrame) -> pb::TerminalServerFrame {
+    use pb::terminal_server_frame::Payload;
 
     let payload = match frame {
-        TerminalServerFrame::Hello { reconnect_policy } => {
-            Payload::Hello(v1::TerminalServerHello {
-                reconnect_policy: encode_reconnect_policy(*reconnect_policy).into(),
-            })
-        }
-        TerminalServerFrame::Output(data) => Payload::Output(v1::TerminalOutput {
+        TerminalServerFrame::Hello {
+            reconnect_policy,
+            stream_state,
+        } => Payload::Hello(pb::TerminalServerHello {
+            reconnect_policy: encode_reconnect_policy(*reconnect_policy).into(),
+            fresh_screen: *stream_state == TerminalStreamState::Fresh,
+        }),
+        TerminalServerFrame::Output(data) => Payload::Output(pb::TerminalOutput {
             data: data.0.clone(),
         }),
         TerminalServerFrame::RecentFiles(recent_files) => {
-            Payload::RecentFiles(v1::TerminalRecentFiles {
+            Payload::RecentFiles(pb::TerminalRecentFiles {
                 paths: recent_files.iter().map(ToString::to_string).collect(),
             })
         }
-        TerminalServerFrame::Heartbeat => Payload::Heartbeat(v1::TerminalHeartbeat {}),
+        TerminalServerFrame::Heartbeat => Payload::Heartbeat(pb::TerminalHeartbeat {}),
         TerminalServerFrame::Rejected { error } => Payload::Rejected(rejection_to_proto(error)),
-        TerminalServerFrame::Ended => Payload::Ended(v1::TerminalEnded {}),
+        TerminalServerFrame::Ended => Payload::Ended(pb::TerminalEnded {}),
     };
-    v1::TerminalServerFrame {
+    pb::TerminalServerFrame {
         payload: Some(payload),
     }
 }
 
-fn encode_reconnect_policy(policy: TerminalReconnectPolicy) -> v1::TerminalReconnectPolicy {
+fn encode_reconnect_policy(policy: TerminalReconnectPolicy) -> pb::TerminalReconnectPolicy {
     match policy {
-        TerminalReconnectPolicy::Automatic => v1::TerminalReconnectPolicy::Automatic,
-        TerminalReconnectPolicy::Explicit => v1::TerminalReconnectPolicy::Explicit,
+        TerminalReconnectPolicy::Automatic => pb::TerminalReconnectPolicy::Automatic,
+        TerminalReconnectPolicy::Explicit => pb::TerminalReconnectPolicy::Explicit,
     }
 }
 
 fn decode_reconnect_policy(
     value: i32,
 ) -> Result<TerminalReconnectPolicy, DecodeTerminalFrameError> {
-    match v1::TerminalReconnectPolicy::try_from(value)
+    match pb::TerminalReconnectPolicy::try_from(value)
         .map_err(|_| DecodeTerminalFrameError::UnknownReconnectPolicy)?
     {
-        v1::TerminalReconnectPolicy::Unspecified => {
+        pb::TerminalReconnectPolicy::Unspecified => {
             Err(DecodeTerminalFrameError::UnknownReconnectPolicy)
         }
-        v1::TerminalReconnectPolicy::Automatic => Ok(TerminalReconnectPolicy::Automatic),
-        v1::TerminalReconnectPolicy::Explicit => Ok(TerminalReconnectPolicy::Explicit),
+        pb::TerminalReconnectPolicy::Automatic => Ok(TerminalReconnectPolicy::Automatic),
+        pb::TerminalReconnectPolicy::Explicit => Ok(TerminalReconnectPolicy::Explicit),
     }
 }
 
-fn dimensions_to_proto(dimensions: TerminalDimensions) -> v1::TerminalDimensions {
-    v1::TerminalDimensions {
-        columns: u32::from(dimensions.columns),
-        rows: u32::from(dimensions.rows),
+fn dimensions_to_proto(dimensions: TerminalDimensions) -> pb::TerminalDimensions {
+    pb::TerminalDimensions {
+        columns: u32::from(dimensions.columns()),
+        rows: u32::from(dimensions.rows()),
     }
 }
 
 fn decode_dimensions(
-    dimensions: v1::TerminalDimensions,
+    dimensions: pb::TerminalDimensions,
 ) -> Result<TerminalDimensions, TerminalDimensionsError> {
     TerminalDimensions::try_new(dimensions.columns, dimensions.rows)
 }
 
 fn decode_client_hello(
-    hello: v1::TerminalClientHello,
+    hello: pb::TerminalClientHello,
 ) -> Result<TerminalClientFrame, DecodeTerminalFrameError> {
     let target = match hello
         .target
         .ok_or(DecodeTerminalFrameError::MissingTarget)?
     {
-        v1::terminal_client_hello::Target::SessionName(raw) => {
+        pb::terminal_client_hello::Target::SessionName(raw) => {
             let session_name = SessionName::try_new(raw.clone())
                 .map_err(|_| DecodeTerminalFrameError::InvalidSessionName)?;
             if session_name.as_ref() != raw {
@@ -354,7 +323,7 @@ fn decode_client_hello(
             }
             TerminalTarget::Named(session_name)
         }
-        v1::terminal_client_hello::Target::Picker(_) => TerminalTarget::Picker,
+        pb::terminal_client_hello::Target::Picker(_) => TerminalTarget::Picker,
     };
     let dimensions = decode_dimensions(
         hello
@@ -364,33 +333,33 @@ fn decode_client_hello(
     Ok(TerminalClientFrame::Hello { target, dimensions })
 }
 
-fn rejection_to_proto(rejection: &TerminalRejection) -> v1::TerminalRejected {
-    use v1::terminal_rejected::Reason;
+fn rejection_to_proto(rejection: &TerminalRejection) -> pb::TerminalRejected {
+    use pb::terminal_rejected::Reason;
 
     let reason = match rejection {
         TerminalRejection::SessionNotFound { session_name } => {
-            Reason::SessionNotFound(v1::TerminalSessionNotFound {
+            Reason::SessionNotFound(pb::TerminalSessionNotFound {
                 session_name: session_name.as_ref().to_owned(),
             })
         }
         TerminalRejection::SessionInspectionFailed => {
-            Reason::SessionInspectionFailed(v1::TerminalSessionInspectionFailed {})
+            Reason::SessionInspectionFailed(pb::TerminalSessionInspectionFailed {})
         }
-        TerminalRejection::OpenFailed => Reason::OpenFailed(v1::TerminalOpenFailed {}),
+        TerminalRejection::OpenFailed => Reason::OpenFailed(pb::TerminalOpenFailed {}),
     };
-    v1::TerminalRejected {
+    pb::TerminalRejected {
         reason: Some(reason),
     }
 }
 
 fn decode_rejection(
-    rejected: v1::TerminalRejected,
+    rejected: pb::TerminalRejected,
 ) -> Result<TerminalRejection, DecodeTerminalFrameError> {
     match rejected
         .reason
         .ok_or(DecodeTerminalFrameError::MissingRejectionReason)?
     {
-        v1::terminal_rejected::Reason::SessionNotFound(not_found) => {
+        pb::terminal_rejected::Reason::SessionNotFound(not_found) => {
             let raw = not_found.session_name;
             let session_name = SessionName::try_new(raw.clone())
                 .map_err(|_| DecodeTerminalFrameError::InvalidSessionName)?;
@@ -399,10 +368,10 @@ fn decode_rejection(
             }
             Ok(TerminalRejection::SessionNotFound { session_name })
         }
-        v1::terminal_rejected::Reason::SessionInspectionFailed(_) => {
+        pb::terminal_rejected::Reason::SessionInspectionFailed(_) => {
             Ok(TerminalRejection::SessionInspectionFailed)
         }
-        v1::terminal_rejected::Reason::OpenFailed(_) => Ok(TerminalRejection::OpenFailed),
+        pb::terminal_rejected::Reason::OpenFailed(_) => Ok(TerminalRejection::OpenFailed),
     }
 }
 
@@ -488,6 +457,7 @@ mod tests {
         let server_frames = [
             TerminalServerFrame::Hello {
                 reconnect_policy: TerminalReconnectPolicy::Automatic,
+                stream_state: TerminalStreamState::Fresh,
             },
             TerminalServerFrame::Output(TerminalData::try_new(b"output".as_slice()).unwrap()),
             TerminalServerFrame::RecentFiles(
@@ -525,10 +495,10 @@ mod tests {
         assert!(decode_terminal_client_frame([0xff].as_slice()).is_err());
         assert!(decode_terminal_client_frame([].as_slice()).is_err());
 
-        let noncanonical = v1::TerminalClientFrame {
-            payload: Some(v1::terminal_client_frame::Payload::Hello(
-                v1::TerminalClientHello {
-                    target: Some(v1::terminal_client_hello::Target::SessionName(
+        let noncanonical = pb::TerminalClientFrame {
+            payload: Some(pb::terminal_client_frame::Payload::Hello(
+                pb::TerminalClientHello {
+                    target: Some(pb::terminal_client_hello::Target::SessionName(
                         "bad name".to_owned(),
                     )),
                     dimensions: Some(dimensions_to_proto(dimensions())),
@@ -541,10 +511,11 @@ mod tests {
             Err(DecodeTerminalFrameError::InvalidSessionName)
         ));
 
-        let unspecified_reconnect_policy = v1::TerminalServerFrame {
-            payload: Some(v1::terminal_server_frame::Payload::Hello(
-                v1::TerminalServerHello {
-                    reconnect_policy: v1::TerminalReconnectPolicy::Unspecified.into(),
+        let unspecified_reconnect_policy = pb::TerminalServerFrame {
+            payload: Some(pb::terminal_server_frame::Payload::Hello(
+                pb::TerminalServerHello {
+                    reconnect_policy: pb::TerminalReconnectPolicy::Unspecified.into(),
+                    fresh_screen: false,
                 },
             )),
         }

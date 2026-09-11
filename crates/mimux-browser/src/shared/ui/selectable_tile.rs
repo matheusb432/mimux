@@ -34,26 +34,11 @@ pub fn SelectableTile(
             aria_label
             title
             test_id
-            icon
-            text
             {..}
             class:group=icon
-            class:grid=icon
-            class:aspect-square=icon
-            class:min-h-touch-target=icon || text
-            class:place-items-center=icon
-            class=("motion-safe:transition-transform", icon)
-            class=("motion-safe:hover:-translate-y-0.5", icon)
-            class=("hover:bg-surface2", icon)
-            class:flex=color || text
-            class:min-h-12=color
-            class:flex-col=color
-            class:items-center=color || text
-            class:justify-center=color || text
-            class:gap-1=color
-            class:px-3=text
-            class:text-sm=text
-            class:font-semibold=text
+            class:ui-selectable-tile-icon=icon
+            class:ui-selectable-tile-color=color
+            class:ui-selectable-tile-text=text
         >
             {children()}
         </SelectableTileElement>
@@ -68,21 +53,11 @@ fn SelectableTileElement(
     aria_label: String,
     title: Option<String>,
     test_id: Option<String>,
-    icon: bool,
-    text: bool,
 ) -> impl IntoView {
-    let color = !icon && !text;
     view! {
         <button
             type="button"
-            class="rounded-xl border cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-            class:border-accent=move || selected.get()
-            class=("bg-accent/15", move || icon && selected.get())
-            class:text-accent=move || (icon || text) && selected.get()
-            class=("bg-accent/10", move || !icon && selected.get())
-            class:border-line=move || !selected.get()
-            class:bg-surface=move || !selected.get()
-            class:text-dim=move || color || !selected.get()
+            class="ui-selectable-tile"
             aria-label=aria_label
             aria-pressed=move || selected.get().to_string()
             title=title

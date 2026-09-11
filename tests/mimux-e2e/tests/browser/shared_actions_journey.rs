@@ -26,6 +26,7 @@ async fn create_profile(page: &Page, name: &str) -> Result<()> {
 }
 
 async fn create_profiles(page: &Page, server: &app::ServerProcess) -> Result<()> {
+    server.authorize(page).await?;
     page.goto(&server.origin(), None).await?;
     get_button(page, "Settings").click(None).await?;
     filter_has_text(&page.locator(handles::PROFILES_SETTINGS_ROW), "Profiles")
@@ -189,6 +190,12 @@ async fn shared_action_catalog_controls_definition_placements_and_deletion() -> 
         clear_profile_placement(page, 2, true, false).await?;
         page.locator(handles::TERMINAL_ACTION_PLACEMENTS_SAVE)
             .click(None)
+            .await?;
+        expect(page.locator(handles::TERMINAL_ACTION_PLACEMENTS_SAVE))
+            .to_have_attribute("aria-busy", "false")
+            .await?;
+        expect(page.locator(handles::TERMINAL_ACTION_PLACEMENTS_SAVE))
+            .to_be_disabled()
             .await?;
 
         page.locator(handles::APP_BAR_NAVIGATION)

@@ -9,7 +9,8 @@ use mimux_e2e::{
 use playwright_rs::{
     expect,
     protocol::{
-        EmulateMediaOptions, FilePayload, Locator, Page, ReducedMotion, SelectOption, Viewport,
+        ClickOptions, EmulateMediaOptions, FilePayload, Locator, Page, Position, ReducedMotion,
+        SelectOption, Viewport,
     },
 };
 use serde_json::json;
@@ -72,6 +73,199 @@ async fn open_direct_directory(page: &Page, path: &std::path::Path) -> Result<()
     Ok(())
 }
 
+#[tokio::test]
+async fn directory_routes_restore_project_breadcrumbs_and_browser_history() -> Result<()> {
+    let Some(spec) = Spec::start("directory_routes_restore_history").await? else {
+        return Ok(());
+    };
+    let outcome = async {
+        let home = home_fixture()?;
+        let project_name = "docs %20";
+        std::fs::rename(home.path().join("docs"), home.path().join(project_name))?;
+        let folder_name = "design #1 + 100%20";
+        let folder = home.path().join(project_name).join(folder_name);
+        std::fs::create_dir(&folder)?;
+        std::fs::write(folder.join("route.txt"), "routed directory")?;
+        let server = app::start(ServerOptions::tracked_profile(
+            "routes",
+            vec![TrackedProjectSeed::new(
+                home.path().join(project_name),
+                "DOC",
+                project_name,
+                "file_routes",
+            )],
+            ProfileFileFilterSeed::ProfileProjects,
+        )?)
+        .await?;
+        let page = &spec.session.page;
+        let errors = console::capture_errors(page).await?;
+        server.authorize(page).await?;
+        page.goto(&format!("{}/files", server.origin()), None)
+            .await?;
+        let title = page.locator(handles::FILES_TITLE);
+        expect(title.clone()).to_have_text("Files").await?;
+        page.locator(handles::file_row(project_name))
+            .click(None)
+            .await?;
+        expect(title.clone()).to_have_text(project_name).await?;
+        let project_url = page.url();
+        page.locator(handles::file_row(folder_name))
+            .click(None)
+            .await?;
+        let file = page.locator(handles::file_row("route.txt"));
+        expect(file.clone()).to_be_visible().await?;
+        let directory_url = page.url();
+        ensure!(
+            directory_url != project_url,
+            "opening a directory must change the route"
+        );
+        let breadcrumbs = page.locator(handles::FILES_BREADCRUMB);
+        expect(breadcrumbs.clone()).to_have_count(3).await?;
+        assert_eq!(
+            breadcrumbs.all_text_contents().await?,
+            ["files", project_name, folder_name]
+        );
+
+        page.go_back(None).await?;
+        expect(page.locator(handles::file_row(folder_name)))
+            .to_be_visible()
+            .await?;
+        expect(breadcrumbs.clone()).to_have_count(2).await?;
+        assert_eq!(page.url(), project_url);
+        page.go_forward(None).await?;
+        expect(file.clone()).to_be_visible().await?;
+        assert_eq!(page.url(), directory_url);
+        page.reload(None).await?;
+        expect(title.clone()).to_have_text(project_name).await?;
+        expect(file.clone()).to_be_visible().await?;
+        expect(breadcrumbs.clone()).to_have_count(3).await?;
+        assert_eq!(
+            breadcrumbs.all_text_contents().await?,
+            ["files", project_name, folder_name]
+        );
+
+        page.locator(handles::TERMINAL_TAB_BUTTON)
+            .click(None)
+            .await?;
+        page.locator(handles::FILES_TAB_BUTTON).click(None).await?;
+        expect(file).to_be_visible().await?;
+        assert_eq!(page.url(), directory_url);
+        page.locator(handles::FILES_BREADCRUMB)
+            .first()
+            .click(None)
+            .await?;
+        expect(title).to_have_text("Files").await?;
+        expect(page.locator(handles::file_row(project_name)))
+            .to_be_visible()
+            .await?;
+        ensure!(
+            page.url().ends_with("/files"),
+            "the collection breadcrumb must navigate to Files"
+        );
+        errors.assert_silent()
+    }
+    .await
+    .with_context(|| format!("directory route URL: {}", spec.session.page.url()));
+    spec.finish(outcome).await
+}
+
+async fn oversized_folder_workflow(name: &str, viewport: Viewport, mobile: bool) -> Result<()> {
+    let Some(spec) = Spec::start_with(name, move |options| {
+        options
+            .viewport(viewport)
+            .is_mobile(mobile)
+            .has_touch(mobile)
+    })
+    .await?
+    else {
+        return Ok(());
+    };
+    let outcome = async {
+        let home = tempfile::tempdir()?;
+        for index in 0..450 {
+            std::fs::write(
+                home.path().join(format!("entry-{index:03}.txt")),
+                "entry body",
+            )?;
+        }
+        std::fs::write(home.path().join("zzneedle.txt"), "needle body")?;
+        let server = app::start(ServerOptions {
+            home: Some(home.path().to_owned()),
+            ..ServerOptions::default()
+        })
+        .await?;
+        let page = &spec.session.page;
+        let errors = console::capture_errors(page).await?;
+        server.authorize(page).await?;
+        page.goto(&server.origin(), None).await?;
+        page.locator(handles::FILES_TAB_BUTTON).click(None).await?;
+        expect(page.locator(handles::file_row("entry-000.txt")))
+            .to_be_visible()
+            .await?;
+        expect(page.locator(handles::file_row("zzneedle.txt")))
+            .to_have_count(0)
+            .await?;
+
+        get_button(page, "Search files").click(None).await?;
+        let search = page.locator(handles::FILES_SEARCH_INPUT);
+        search.fill("zzneedle", None).await?;
+        let needle = page.locator(handles::file_row("zzneedle.txt"));
+        expect(needle.clone()).to_be_visible().await?;
+        expect(needle.locator(handles::FILES_SEARCH_MATCH))
+            .not()
+            .to_have_count(0)
+            .await?;
+        expect(search.clone()).to_have_value("zzneedle").await?;
+        search.fill("entry", None).await?;
+        expect(page.locator(handles::FILES_SEARCH_NOTICE))
+            .to_contain_text("Only the first 200 matches are shown.")
+            .await?;
+        search.fill("", None).await?;
+        get_button(page, "Close file search").click(None).await?;
+        expect(page.locator(handles::FILES_SEARCH_NOTICE))
+            .to_have_count(0)
+            .await?;
+        for (last_loaded, next) in [
+            ("entry-199.txt", "entry-200.txt"),
+            ("entry-399.txt", "entry-400.txt"),
+        ] {
+            page.locator(handles::file_row(last_loaded))
+                .scroll_into_view_if_needed()
+                .await?;
+            expect(page.locator(handles::file_row(next)))
+                .to_have_count(1)
+                .await?;
+        }
+        let needle = page.locator(handles::file_row("zzneedle.txt"));
+        needle.scroll_into_view_if_needed().await?;
+        expect(needle.clone()).to_be_visible().await?;
+        needle.click(None).await?;
+        expect(dialog(page)).to_be_visible().await?;
+        page.keyboard().press("Escape", None).await?;
+        expect(dialog(page)).to_be_hidden().await?;
+        page.locator(handles::TERMINAL_TAB_BUTTON)
+            .click(None)
+            .await?;
+        page.locator(handles::FILES_TAB_BUTTON).click(None).await?;
+        expect(page.locator(handles::file_row("zzneedle.txt")))
+            .to_have_count(1)
+            .await?;
+        errors.assert_silent()
+    }
+    .await;
+    spec.finish(outcome).await
+}
+
+#[tokio::test]
+async fn oversized_folder_search_and_infinite_scroll_on_phone() -> Result<()> {
+    oversized_folder_workflow("oversized_folder_phone", PHONE_VIEWPORT, true).await
+}
+
+#[tokio::test]
+async fn oversized_folder_search_and_infinite_scroll_on_desktop() -> Result<()> {
+    oversized_folder_workflow("oversized_folder_desktop", DESKTOP_VIEWPORT, false).await
+}
+
 async fn file_icons_render_at_viewport(
     spec_name: &str,
     viewport: Viewport,
@@ -105,6 +299,8 @@ async fn file_icons_render_at_viewport(
         let server = app::start(options).await?;
         let page = &spec.session.page;
         let errors = console::capture_errors(page).await?;
+
+        server.authorize(page).await?;
 
         page.goto(&server.origin(), None).await?;
         errors.assert_silent()?;
@@ -410,12 +606,12 @@ async fn verify_file_shelf_interactions(
     expect(source.clone())
         .to_contain_text("literal source marker")
         .await?;
-    let source_layout = source
-        .bounding_box()
-        .await?
-        .context("HTML source preview has no layout box")?;
-    page.mouse()
-        .dblclick(source_layout.x + 48.0, source_layout.y + 14.0, None)
+    source
+        .dblclick(Some(
+            ClickOptions::builder()
+                .position(Position { x: 48.0, y: 14.0 })
+                .build(),
+        ))
         .await?;
     let selected_text: String = source.evaluate(SELECTED_TEXT_SCRIPT, None::<()>).await?;
     ensure!(
@@ -464,6 +660,8 @@ async fn saved_filter_keeps_direct_browsing_and_preview_available() -> Result<()
         options.cwd = Some(home.path().to_path_buf());
         let server = app::start(options).await?;
         let page = &spec.session.page;
+
+        server.authorize(page).await?;
 
         page.goto(&server.origin(), None).await?;
         page.locator(handles::FILES_TAB_BUTTON).click(None).await?;
@@ -678,6 +876,7 @@ async fn file_search_switches_between_folder_and_recursive_without_losing_contex
         let page = &spec.session.page;
         let errors = console::capture_errors(page).await?;
 
+        server.authorize(page).await?;
         verify_file_search_modes(page, &server.origin()).await?;
         errors.assert_silent()
     }
@@ -710,6 +909,8 @@ async fn uploads_a_browser_file_after_destination_confirmation() -> Result<()> {
         let page = &spec.session.page;
         let errors = console::capture_errors(page).await?;
 
+        server.authorize(page).await?;
+
         page.goto(&server.origin(), None).await?;
         page.locator(handles::FILES_TAB_BUTTON).click(None).await?;
 
@@ -738,6 +939,15 @@ async fn uploads_a_browser_file_after_destination_confirmation() -> Result<()> {
             .await?;
 
         upload.click(None).await?;
+        expect(get_button(page, "Upload to uploads folder"))
+            .to_be_disabled()
+            .await?;
+        expect(get_button(page, "Open uploads folder"))
+            .to_be_disabled()
+            .await?;
+        get_button(page, "Upload to current folder")
+            .click(None)
+            .await?;
         page.locator(handles::FILES_UPLOAD_INPUT)
             .set_input_files_payload(
                 FilePayload::new(

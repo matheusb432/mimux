@@ -16,7 +16,9 @@ use crate::{
     views::terminal::{
         api::check_terminal_session::check_terminal_session,
         profile_terminal_tabs::{ProfileTerminalTabsContext, persist_open_terminal},
-        terminal_state::{TerminalSessionsContext, terminal_open_error_message},
+        terminal_state::{
+            TerminalOpenActivation, TerminalSessionsContext, terminal_open_error_message,
+        },
     },
 };
 
@@ -50,6 +52,7 @@ pub(crate) struct SettingsNavigation {
     project_create: Callback<()>,
     projects: Callback<()>,
     system: Callback<()>,
+    connections: Callback<()>,
     terminal: Callback<()>,
     terminal_action: Callback<CmdPaletteActionId>,
     terminal_action_create: Callback<()>,
@@ -58,6 +61,10 @@ pub(crate) struct SettingsNavigation {
 }
 
 impl SettingsNavigation {
+    pub(crate) fn connections(self) {
+        self.connections.run(());
+    }
+
     pub(crate) fn back(self) {
         self.back.run(());
     }
@@ -208,6 +215,10 @@ where
                 .error(terminal_open_error_message(self.locale, error));
             return;
         }
+        self.navigate_to_terminal(request);
+    }
+
+    fn navigate_to_terminal(&self, request: &TerminalNavigationRequest) {
         let replace = self.location.pathname.get_untracked() == AppRoute::TerminalSession.path();
         (self.navigate)(
             &AppRoute::terminal_url(&request.session_name),
@@ -227,7 +238,7 @@ where
     }
 
     fn report_persistence_error(&self, error: RequestError) {
-        if error.has_api_reason(mimux_wire::v1::ErrorReason::ProfileTerminalCapacityReached) {
+        if error.has_api_reason(mimux_wire::pb::ErrorReason::ProfileTerminalCapacityReached) {
             self.toasts.error(terminal_open_error_message(
                 self.locale,
                 crate::views::terminal::terminal_state::OpenTerminalError::LimitReached {
@@ -270,7 +281,7 @@ pub(crate) fn use_app_navigation() -> AppNavigation {
     let location = use_location();
 
     AppNavigation {
-        files: files_navigation(navigate.clone()),
+        files: files_navigation(navigate.clone(), &location),
         settings: settings_navigation(navigate.clone(), &location),
         terminal: expect_context::<TerminalNavigation>(),
     }
@@ -295,10 +306,11 @@ pub(crate) fn provide_terminal_navigation() {
     ));
 }
 
-fn files_navigation<N>(navigate: N) -> FilesNavigation
+fn files_navigation<N>(navigate: N, location: &Location) -> FilesNavigation
 where
     N: Fn(&str, NavigateOptions) + Clone + Send + Sync + 'static,
 {
+    let location = location.clone();
     FilesNavigation {
         settings: Callback::new({
             let navigate = navigate.clone();
@@ -306,7 +318,7 @@ where
                 navigate_to(
                     &navigate,
                     AppRoute::ApplicationSettings,
-                    Some(AppRoute::Files.path()),
+                    Some(&current_url(&location)),
                 );
             }
         }),
@@ -319,14 +331,14 @@ where
 {
     let location = (*location).clone();
     SettingsNavigation {
+        connections: settings_route_navigation(navigate.clone(), &location, AppRoute::Connections),
         back: Callback::new({
             let navigate = navigate.clone();
             let location = location.clone();
             move |()| {
-                navigate_to(
-                    &navigate,
-                    settings_return_route(&location.state.get_untracked()),
-                    None,
+                navigate(
+                    &settings_return_path(&location.state.get_untracked()),
+                    NavigateOptions::default(),
                 );
             }
         }),
@@ -354,7 +366,7 @@ where
                 navigate(
                     &AppRoute::project_url(&project_id),
                     NavigateOptions {
-                        state: State::new(Some(JsValue::from_str(settings_return_path(
+                        state: State::new(Some(JsValue::from_str(&settings_return_path(
                             &location.state.get_untracked(),
                         )))),
                         ..NavigateOptions::default()
@@ -406,7 +418,7 @@ where
         navigate(
             &destination(action_id),
             NavigateOptions {
-                state: State::new(Some(JsValue::from_str(settings_return_path(
+                state: State::new(Some(JsValue::from_str(&settings_return_path(
                     &location.state.get_untracked(),
                 )))),
                 ..NavigateOptions::default()
@@ -424,7 +436,7 @@ where
         navigate_to(
             &navigate,
             route,
-            Some(settings_return_path(&location.state.get_untracked())),
+            Some(&settings_return_path(&location.state.get_untracked())),
         );
     })
 }
@@ -442,7 +454,7 @@ where
         navigate(
             &destination(profile_id),
             NavigateOptions {
-                state: State::new(Some(JsValue::from_str(settings_return_path(
+                state: State::new(Some(JsValue::from_str(&settings_return_path(
                     &location.state.get_untracked(),
                 )))),
                 ..NavigateOptions::default()
@@ -485,6 +497,7 @@ where
         grpc_client: grpc_client.clone(),
         tabs,
     };
+    let healthcheck_completion = completion.clone();
     Effect::new(move |_| {
         let Some(Some((request, result))) = healthcheck_resource.get() else {
             return;
@@ -499,7 +512,7 @@ where
         if current_url(&healthcheck_location) != request.source_url {
             return;
         }
-        completion.clone().handle(request, result);
+        healthcheck_completion.clone().handle(request, result);
     });
     let picker_request = healthcheck_request;
     let settings_request = healthcheck_request;
@@ -526,41 +539,53 @@ where
         }),
         terminal: Callback::new({
             move |session_name: SessionName| {
-                request_terminal_healthcheck(
-                    terminal_sessions_ctx,
-                    healthcheck_request,
-                    &terminal_location,
+                let request = TerminalNavigationRequest {
+                    source_url: current_url(&terminal_location),
                     session_name,
-                    toasts,
-                    locale,
-                );
+                };
+                match terminal_sessions_ctx.activate_open_terminal(request.session_name.clone()) {
+                    TerminalOpenActivation::Activated => {
+                        healthcheck_request.set(None);
+                        completion.navigate_to_terminal(&request);
+                    }
+                    TerminalOpenActivation::Missing => {
+                        healthcheck_request.set(None);
+                        terminal_sessions_ctx.show_missing_session_dialog(request.session_name);
+                    }
+                    TerminalOpenActivation::NotOpen => {
+                        request_terminal_healthcheck(
+                            terminal_sessions_ctx,
+                            healthcheck_request,
+                            &terminal_location,
+                            request.session_name,
+                            toasts,
+                            locale,
+                        );
+                    }
+                }
             }
         }),
     }
 }
 
 fn current_url(location: &Location) -> String {
-    format!(
-        "{}{}",
-        location.pathname.get_untracked(),
-        location.search.get_untracked()
-    )
-}
-
-fn settings_return_path(state: &State) -> &'static str {
-    if state.to_js_value().as_string().as_deref() == Some(AppRoute::Files.path()) {
-        AppRoute::Files.path()
+    let path = location.pathname.get_untracked();
+    let query = location.search.get_untracked();
+    if query.is_empty() {
+        path
     } else {
-        AppRoute::TerminalPicker.path()
+        format!("{path}?{query}")
     }
 }
 
-fn settings_return_route(state: &State) -> AppRoute {
-    if settings_return_path(state) == AppRoute::Files.path() {
-        AppRoute::Files
-    } else {
-        AppRoute::TerminalPicker
-    }
+fn settings_return_path(state: &State) -> String {
+    state
+        .to_js_value()
+        .as_string()
+        .filter(|path| {
+            super::files_route_view::is_files_path(path.split('?').next().unwrap_or(path))
+        })
+        .unwrap_or_else(|| AppRoute::TerminalPicker.path().to_owned())
 }
 
 fn navigate_to(navigate: &impl Fn(&str, NavigateOptions), route: AppRoute, state: Option<&str>) {

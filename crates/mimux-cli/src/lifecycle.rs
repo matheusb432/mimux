@@ -257,6 +257,12 @@ impl Runtime {
     }
 }
 
+pub(crate) fn installed_server() -> Result<PathBuf, Error> {
+    let runtime = Runtime::locate()?;
+    runtime.validate()?;
+    Ok(runtime.server)
+}
+
 fn require_binary_version(path: &Path, name: &str) -> Result<(), Error> {
     let output = command_output(path, &["--version"])?;
     let expected = format!("{name} {}", env!("CARGO_PKG_VERSION"));

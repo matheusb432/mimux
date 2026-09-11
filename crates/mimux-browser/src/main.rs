@@ -1,7 +1,6 @@
 //! Mounts the Leptos CSR application served by `mimux-server`.
 
 mod app;
-mod entities;
 mod shared;
 mod views;
 

@@ -99,7 +99,10 @@ pub fn exec(root: &Path) -> Result<()> {
     let (_, expected_sha) = host_asset()?;
     let bin = ensure_cli(&cache, TAILWIND_VERSION, expected_sha, &fetch_with_curl)?;
     let input = root.join("crates/mimux-browser/src/app/styles/tailwind.css");
-    let output = root.join("crates/mimux-browser/src/app/styles/generated.css");
+    let output_directory = root.join("target/css/mimux");
+    std::fs::create_dir_all(&output_directory)
+        .with_context(|| format!("creating {}", output_directory.display()))?;
+    let output = output_directory.join("generated.css");
     let minify = should_minify(std::env::var("TRUNK_PROFILE").ok().as_deref());
     let args = tailwind_args(&input.to_string_lossy(), &output.to_string_lossy(), minify);
     let status = std::process::Command::new(&bin)

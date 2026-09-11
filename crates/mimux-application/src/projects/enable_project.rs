@@ -24,7 +24,9 @@ pub enum EnableProjectError {
 pub async fn execute(
     command: EnableProject,
     connection: &mut sqlx::SqliteConnection,
+    catalog: &super::ProjectCatalogCache,
 ) -> Result<(), EnableProjectError> {
+    let _catalog = catalog.invalidate().await;
     let mut transaction = database::begin_write(connection)
         .await
         .context("starting project enable transaction")?;

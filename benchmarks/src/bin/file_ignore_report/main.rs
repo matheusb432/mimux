@@ -24,14 +24,14 @@ use mimux_benchmarks::{
     },
     linux_process::ProcessTree,
 };
-use mimux_wire::v1::{
+use mimux_wire::pb::{
     CreateProjectRequest, ListDirectoryRequest, ListDirectoryResponse, ProjectDirectory,
     ProjectFileIgnoreMode, file_service_client::FileServiceClient, list_directory_request,
     project_service_client::ProjectServiceClient,
 };
 use report::{BASELINE_REPORT, BenchmarkReport, CURRENT_REPORT, LaunchSample, WorkloadSample};
 use tempfile::TempDir;
-use tonic::transport::{Channel, Endpoint};
+use tonic::transport::Endpoint;
 use workload::{BenchmarkFixture, CACHED_REQUEST_COUNT, RUN_COUNT, WorkloadManifest};
 
 const SERVER_START_TIMEOUT: Duration = Duration::from_secs(30);
@@ -93,7 +93,7 @@ struct ServerProcess {
     child: Child,
     port: u16,
     log_path: PathBuf,
-    _state_directory: TempDir,
+    state_directory: TempDir,
     _home_directory: TempDir,
 }
 
@@ -124,7 +124,7 @@ impl ServerProcess {
             child,
             port,
             log_path,
-            _state_directory: state_directory,
+            state_directory,
             _home_directory: home_directory,
         })
     }
@@ -135,7 +135,17 @@ impl ServerProcess {
         let deadline = Instant::now() + SERVER_START_TIMEOUT;
         loop {
             let error = match endpoint.clone().connect().await {
-                Ok(channel) => return Ok(channel),
+                Ok(channel) => {
+                    let credential = mimux_infra::connections::read_host_credential(
+                        &self
+                            .state_directory
+                            .path()
+                            .join(".run/dev-state/data/mimux"),
+                    )?;
+                    let authorization =
+                        BenchmarkAuthorization(format!("Bearer {}", credential.expose()).parse()?);
+                    return Ok(Channel::new(channel, authorization));
+                }
                 Err(error) => error,
             };
             self.ensure_running()?;
@@ -189,6 +199,7 @@ async fn collect_launch(
     let channel = server.connect().await?;
     ProjectServiceClient::new(channel.clone())
         .create_project(CreateProjectRequest {
+            upload_directory: None,
             project_id: "BNCH".to_owned(),
             display_name: "File ignore benchmark".to_owned(),
             directory: fixture_root.to_string_lossy().into_owned(),
@@ -196,6 +207,7 @@ async fn collect_launch(
             color: None,
             viewable_extensions: Vec::new(),
             file_ignore_mode: ProjectFileIgnoreMode::GitIgnore.into(),
+            push_notifications: None,
         })
         .await
         .context("creating the benchmark project")?;
@@ -205,6 +217,7 @@ async fn collect_launch(
             project_id: "BNCH".to_owned(),
             path: fixture_root.to_string_lossy().into_owned(),
         })),
+        ..Default::default()
     };
     let mut client = FileServiceClient::new(channel);
     let (cold, cold_response) = measure_listings(&mut client, &request, 1, server.pid()).await?;
@@ -360,3 +373,23 @@ fn server_executable() -> Result<PathBuf> {
     );
     Ok(executable)
 }
+
+#[derive(Clone)]
+struct BenchmarkAuthorization(tonic::metadata::MetadataValue<tonic::metadata::Ascii>);
+
+impl tonic::service::Interceptor for BenchmarkAuthorization {
+    fn call(
+        &mut self,
+        mut request: tonic::Request<()>,
+    ) -> Result<tonic::Request<()>, tonic::Status> {
+        request
+            .metadata_mut()
+            .insert("authorization", self.0.clone());
+        Ok(request)
+    }
+}
+
+type Channel = tonic::service::interceptor::InterceptedService<
+    tonic::transport::Channel,
+    BenchmarkAuthorization,
+>;

@@ -8,8 +8,27 @@ pub mod list_projects;
 pub mod set_project_appearance;
 pub mod update_project;
 
+use std::sync::Arc;
+
 use anyhow::Context as _;
-use mimux_models::{ProjectFileIgnoreMode, ViewableFileExtension, ViewableFileExtensions};
+use mimux_models::{Project, ProjectFileIgnoreMode, ViewableFileExtension, ViewableFileExtensions};
+use tokio::sync::{Mutex, MutexGuard};
+
+/// One full, sorted catalog for one database and server lifetime.
+/// Share this instance across all project operations. Mutations invalidate it before writing;
+/// direct SQLite edits require a server restart. Failed loads are never retained.
+#[derive(Default)]
+pub struct ProjectCatalogCache {
+    projects: Mutex<Option<Arc<[Project]>>>,
+}
+
+impl ProjectCatalogCache {
+    async fn invalidate(&self) -> MutexGuard<'_, Option<Arc<[Project]>>> {
+        let mut projects = self.projects.lock().await;
+        *projects = None;
+        projects
+    }
+}
 
 pub(crate) fn encode_viewable_extensions(
     extensions: &ViewableFileExtensions,

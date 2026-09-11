@@ -1,6 +1,5 @@
 //! Browser lifecycle and input handling for one mounted terminal renderer.
 
-mod terminal_backspace_repeat;
 mod terminal_touch_interaction;
 
 use std::{
@@ -15,7 +14,6 @@ use mimux_i18n::use_i18n;
 use mimux_models::SessionName;
 use mimux_ui_contracts::test_ids;
 use send_wrapper::SendWrapper;
-use terminal_backspace_repeat::use_terminal_backspace_repeat;
 use terminal_touch_interaction::use_terminal_touch_interaction;
 
 use super::{
@@ -39,15 +37,18 @@ use super::{
 };
 use crate::{
     app::application_navigation::use_app_navigation,
-    entities::{
+    shared::{error::log_error, toast::toast_context::ToastContext},
+    views::{
         profiles::api::query::use_get_active_profile,
         projects::{api::query::use_list_projects, enabled_projects},
-        terminal_settings::{
-            terminal_settings_storage::TerminalSettingsContext, terminal_theme_palette::colors_for,
+        terminal::{
+            available_terminal_sessions::AvailableTerminalSessionsContext,
+            terminal_settings::{
+                terminal_settings_storage::TerminalSettingsContext,
+                terminal_theme_palette::colors_for,
+            },
         },
     },
-    shared::{error::log_error, toast::toast_context::ToastContext},
-    views::terminal::available_terminal_sessions::AvailableTerminalSessionsContext,
 };
 
 type TerminalRendererTeardown = Box<dyn FnOnce()>;
@@ -103,7 +104,6 @@ pub(in crate::views::terminal) fn TerminalSessionRendererHost(
     let terminal_host = NodeRef::<leptos::html::Div>::new();
     let terminal_session_name = session_name.to_string();
     let terminal_sessions_ctx = expect_context::<TerminalSessionsContext>();
-    use_terminal_backspace_repeat(generation);
     use_terminal_touch_interaction(terminal_host, generation, use_terminal_touch_navigation());
     synchronize_terminal_session_mount(
         terminal_host,
@@ -138,7 +138,7 @@ pub(in crate::views::terminal) fn TerminalSessionRendererHost(
             data-terminal-active=move || {
                 terminal_sessions_ctx.is_generation_active(generation).to_string()
             }
-            class="order-2 flex-1 min-h-0 overflow-hidden touch-none"
+            class="terminal-renderer-host"
             on:focusin=move |_| terminal_sessions_ctx.set_input_focused_for(generation, true)
             on:focusout=move |_| terminal_sessions_ctx.set_input_focused_for(generation, false)
         ></div>

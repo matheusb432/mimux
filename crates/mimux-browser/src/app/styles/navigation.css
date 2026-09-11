@@ -1,0 +1,109 @@
+@layer components {
+  #app { @apply fixed inset-0 flex h-app-viewport max-h-keyboard-viewport min-h-0 flex-col overflow-hidden pt-safe-area-top pl-safe-area-left pr-safe-area-right; }
+  .ui-app-bar { @apply relative flex shrink-0 items-center gap-3 border-b border-line px-3 py-1 touch-pan-y select-none; }
+  .ui-app-bar-title { @apply flex-1 min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-base font-bold tracking-tight; }
+
+  .ui-bottom-shelf-layer { @apply pointer-events-none fixed inset-0 z-(--z-dialog-surface) isolate h-app-viewport w-full overflow-hidden text-text; }
+  .ui-bottom-shelf-layer-open { @apply pointer-events-auto; }
+  .ui-bottom-shelf-layer-closed { @apply invisible; }
+  .ui-bottom-shelf { @apply fixed bottom-0 left-bottom-shelf-left right-bottom-shelf-right top-bottom-shelf-top h-bottom-shelf-height will-change-transform outline-none; }
+  .ui-bottom-shelf-no-transition { @apply transition-none; }
+  .ui-bottom-shelf-closing { @apply motion-safe:transition-transform duration-bottom-shelf-exit ease-bottom-shelf-exit motion-reduce:transition-none; }
+  .ui-bottom-shelf-opening { @apply motion-safe:transition-transform duration-bottom-shelf-enter ease-bottom-shelf-enter motion-reduce:transition-none; }
+  .ui-bottom-shelf-scrim { @apply fixed inset-0 h-app-viewport bg-scrim cursor-default outline-none; }
+  .ui-bottom-shelf-scrim-no-transition { @apply transition-none; }
+  .ui-bottom-shelf-scrim-transition { @apply motion-safe:transition-opacity duration-bottom-shelf-companion ease-bottom-shelf-enter motion-reduce:transition-none; }
+  .ui-bottom-shelf-header-select { @apply relative flex h-10 max-w-full cursor-pointer items-center rounded-xl border border-transparent bg-transparent px-2 text-caption font-semibold text-dim hover:border-line hover:bg-surface2 hover:text-text focus-within:border-line focus-within:bg-surface2 focus-within:text-text focus-within:ring-2 focus-within:ring-accent; }
+  .ui-bottom-shelf-surface { @apply relative isolate flex h-full flex-col overflow-hidden rounded-t-bottom-shelf border border-b-0 border-line bg-surface shadow-bottom-shelf; }
+  .ui-bottom-shelf-drag-surface { @apply relative z-(--z-bottom-shelf-controls) grid min-h-18 cursor-grab touch-none select-none grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 border-b border-line px-3 pt-1 active:cursor-grabbing; }
+  .ui-bottom-shelf-title { @apply min-w-0 max-w-full truncate text-center text-base font-bold tracking-tight; }
+
+  .ui-floating-toolbar { @apply flex items-center gap-1 rounded-xl border border-line bg-bg p-0.5 shadow-popover; }
+  .ui-screen { @apply mx-auto flex min-h-0 w-full max-w-5xl flex-1 flex-col overflow-hidden lg:border-x lg:border-line; }
+  .ui-terminal-screen { @apply relative flex min-h-0 flex-1 flex-col overflow-hidden; }
+  .ui-screen-body { @apply flex min-h-0 flex-1 flex-col overflow-auto overscroll-contain px-3 pb-4 lg:px-8 lg:pb-8; }
+  .ui-screen > .ui-app-bar { @apply lg:px-8 lg:pb-3 lg:pt-4; }
+  .ui-tab-bar-button { @apply flex flex-1 flex-col items-center justify-center gap-0.5 border-0 bg-transparent px-2 py-1 text-micro font-bold tracking-widest uppercase cursor-pointer hover:bg-surface focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent; }
+
+  .ui-tab-rail { @apply flex flex-none items-stretch border-b border-line px-1 select-none; }
+  .ui-tab-rail-top-level { @apply h-touch-target bg-bg2; }
+  .ui-tab-rail-embedded { @apply h-touch-target bg-transparent; }
+  .ui-tab-rail-scrolling { @apply flex min-w-0 flex-1 items-stretch overflow-x-auto touch-pan-x [scrollbar-width:none]; }
+  .ui-tab-rail-scrolling::-webkit-scrollbar { display: none; }
+  .ui-tab-rail-control { @apply border-0 bg-transparent cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent; }
+  .ui-tab-rail-action { @apply grid h-touch-target w-touch-target flex-none touch-manipulation place-items-center disabled:cursor-default disabled:opacity-35; }
+  .ui-tab-rail-action-neutral { @apply text-dim hover:text-text disabled:hover:text-dim; }
+  .ui-tab-rail-action-accent { @apply text-accent hover:text-accent2 disabled:hover:text-accent; }
+  .ui-tab-rail-item { @apply relative flex min-w-25 max-w-49 flex-1 items-stretch; }
+  .ui-tab-rail-active-indicator { @apply absolute inset-x-0 bottom-0 h-0.5 bg-accent; }
+  .ui-tab-rail-item-trigger { @apply flex min-w-0 flex-1 items-center gap-1.5 px-2 text-caption font-semibold; }
+  .ui-tab-rail-label { @apply min-w-0 flex-1 truncate text-left; }
+  .ui-tab-rail-dismiss { @apply grid h-touch-target w-7 flex-none place-items-center text-faint leading-none hover:text-text; }
+  .ui-tab-rail-multi-option { @apply relative flex min-w-0 flex-1 items-center pl-0.5 text-caption font-semibold text-accent focus-within:ring-2 focus-within:ring-inset focus-within:ring-accent; }
+
+  .ui-radial-menu { --radial-menu-size: min(20rem, calc(100vw - 1rem)); @apply pointer-events-none relative h-touch-target w-touch-target text-text select-none; }
+  .ui-radial-menu-orbit-container { @apply absolute bottom-0 right-0 box-border flex flex-col items-center p-2; height: var(--radial-menu-size); width: var(--radial-menu-size); }
+  .ui-radial-menu-orbit { @apply absolute inset-[16%] origin-center rounded-full border border-line bg-surface/20 motion-safe:transition-[opacity,scale] duration-radial-menu ease-radial-menu-spring motion-reduce:transition-none; }
+  .ui-radial-menu-trigger-container { @apply absolute bottom-0 right-0 z-(--z-content-overlay) origin-bottom-right will-change-transform motion-safe:transition-transform duration-radial-menu ease-radial-menu-spring motion-reduce:transition-none; }
+  .ui-radial-menu-action-button { @apply inline-flex h-14 w-14 touch-manipulation items-center justify-center rounded-full border-0 bg-transparent p-0 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-bg disabled:cursor-default motion-safe:transition-transform motion-safe:hover:scale-105 motion-safe:active:scale-90; }
+  .ui-radial-menu-action-surface { @apply relative inline-flex h-full w-full items-center justify-center rounded-[inherit] border border-line bg-surface text-dim shadow-popover group-hover:bg-surface2 group-focus-visible:text-text group-disabled:opacity-50 group-disabled:hover:bg-surface; }
+  .ui-radial-menu-action-badge { @apply absolute -right-0.5 -top-0.5 inline-flex h-5 w-5 items-center justify-center rounded-full border border-line bg-bg text-accent; }
+  .ui-radial-menu-reveal { @apply motion-safe:transition-[opacity,scale] duration-radial-menu ease-radial-menu-spring motion-reduce:transition-none; }
+  .ui-radial-menu-reveal-open { @apply motion-safe:animate-radial-menu-orbit-in; }
+  .ui-radial-menu-trigger { @apply pointer-events-auto relative inline-flex h-24 w-24 touch-manipulation items-center justify-center rounded-full border border-accent bg-bg p-0 text-accent shadow-popover cursor-pointer hover:bg-surface2 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-bg disabled:cursor-default disabled:opacity-50 motion-safe:active:scale-95; }
+  .ui-radial-menu-trigger-icon { @apply will-change-transform motion-safe:transition-transform duration-radial-menu ease-radial-menu-spring motion-reduce:transition-none; }
+  .ui-radial-menu-trigger-label { @apply absolute bottom-5 max-w-20 truncate text-micro font-bold leading-none motion-safe:transition-opacity duration-radial-menu ease-radial-menu-spring motion-reduce:transition-none; }
+  .ui-radial-menu-position-top { @apply left-1/2 top-[2%] -translate-x-1/2; }
+  .ui-radial-menu-position-top-right { @apply right-[5%] top-[24%]; }
+  .ui-radial-menu-position-bottom-right { @apply right-[5%] bottom-[20%]; }
+  .ui-radial-menu-position-bottom { @apply bottom-[1%] left-1/2 -translate-x-1/2; }
+  .ui-radial-menu-position-bottom-left { @apply bottom-[20%] left-[5%]; }
+  .ui-radial-menu-position-top-left { @apply left-[5%] top-[24%]; }
+  .ui-radial-menu-delay-first { @apply motion-safe:[animation-delay:45ms]; }
+  .ui-radial-menu-delay-second { @apply motion-safe:[animation-delay:90ms]; }
+  .ui-radial-menu-delay-third { @apply motion-safe:[animation-delay:135ms]; }
+  .ui-radial-menu-delay-fourth { @apply motion-safe:[animation-delay:180ms]; }
+  .ui-radial-menu-delay-fifth { @apply motion-safe:[animation-delay:225ms]; }
+
+  .ui-dpad { @apply relative isolate h-24 w-24 touch-none select-none overflow-hidden rounded-full border border-line bg-surface shadow-popover outline-none focus-within:ring-2 focus-within:ring-accent focus-within:ring-offset-2 focus-within:ring-offset-bg; }
+  .ui-dpad-divider { @apply pointer-events-none absolute left-1/2 top-1/2 z-10 h-px w-[142%] -translate-x-1/2 -translate-y-1/2 bg-line; }
+  .ui-dpad-button { @apply absolute z-0 grid touch-none select-none place-items-center border-0 bg-surface p-0 text-accent outline-none duration-75 cursor-pointer hover:bg-surface2 hover:text-accent2 motion-safe:transition-colors motion-reduce:transition-none focus-visible:bg-surface2 focus-visible:text-accent2 disabled:pointer-events-none disabled:cursor-default; }
+  .ui-dpad-icon { @apply grid place-items-center motion-safe:transition-transform motion-reduce:transition-none; }
+  .ui-joystick { @apply relative grid h-16 w-16 touch-none select-none place-items-center overflow-visible rounded-full border border-line bg-surface cursor-grab focus:outline-none focus-visible:ring-2 focus-visible:ring-accent active:cursor-grabbing; }
+  .ui-joystick-knob { @apply relative z-10 grid h-touch-target w-touch-target place-items-center rounded-full border border-line bg-bg text-accent motion-safe:transition-transform motion-reduce:transition-none; }
+  .ui-joystick-marker { @apply absolute h-1.5 w-1.5 rounded-full bg-faint; }
+
+  .ui-keycap { @apply grid h-7 min-w-10 flex-none touch-manipulation place-items-center border-0 bg-transparent p-0 text-micro font-semibold cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-45; }
+  .ui-keycap-surface { @apply grid h-full w-full place-items-center border-r border-line bg-transparent px-1.5 duration-150 group-active:bg-surface2 group-active:text-accent motion-safe:transition-colors motion-safe:group-active:animate-keycap-feedback; }
+  .ui-key-tray { @apply flex h-compact-action-bar flex-none items-center overflow-hidden border-t border-line bg-surface; }
+  .ui-key-tray-scroll { @apply flex min-w-0 flex-1 overflow-x-auto overscroll-contain; }
+  .ui-reorderable-list-item { @apply flex min-h-touch-target w-full items-stretch border-b border-line bg-transparent last:border-b-0 motion-safe:transition-transform motion-safe:duration-200 motion-safe:ease-out motion-reduce:transition-none; }
+  .ui-reorderable-list-item-button { @apply flex min-h-touch-target min-w-0 flex-1 items-center gap-3 border-0 bg-transparent px-3 py-2.5 text-left text-text cursor-pointer hover:bg-surface2 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent; }
+  .ui-reorderable-list-item-content { @apply flex min-h-touch-target min-w-0 flex-1 items-center gap-3 px-3 py-2.5 text-left text-text; }
+  .ui-reorderable-list-item-actions { @apply flex flex-none items-center gap-1 pr-1; }
+
+  .ui-paginated-grid { @apply relative grid grid-cols-6 gap-1.5 sm:grid-cols-8; }
+  .ui-paginated-grid-pagination { @apply flex items-center justify-center gap-2; }
+  .ui-paginated-grid-page-label { @apply min-w-16 text-center text-caption font-semibold text-dim; }
+  .ui-icon-dropdown-menu { @apply absolute inset-x-3 top-full z-(--z-popover) mt-1.5 max-h-72 overflow-auto rounded-xl border border-line bg-surface shadow-popover; }
+  .ui-selection-dropdown-trigger { @apply flex min-h-touch-target w-full items-center gap-3 rounded-xl border border-line bg-surface px-3 py-2 text-left text-text cursor-pointer hover:bg-surface2 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50; }
+  .ui-selection-dropdown-label { @apply block truncate text-sm font-semibold; }
+  .ui-selection-dropdown-summary { @apply mt-0.5 block truncate text-caption text-dim; }
+  .ui-selection-dropdown-chevron { @apply flex-none text-faint motion-safe:transition-transform; }
+  .ui-selection-dropdown-menu { @apply mt-1.5 max-h-72 overflow-auto rounded-xl border border-line bg-surface shadow-popover; }
+
+  .ui-folder-picker-search { @apply relative flex min-h-11 shrink-0 items-center justify-end; }
+  .ui-folder-picker-footer { @apply flex min-w-0 shrink-0 items-center gap-3 border-t border-line pt-3; }
+  .ui-folder-picker-directory { @apply min-w-0 flex-1 truncate text-sm font-semibold; }
+  .ui-file-system-breadcrumbs { @apply flex min-h-11 items-center gap-2 overflow-x-auto whitespace-nowrap border-b border-line font-mono text-xs; }
+  .ui-file-system-breadcrumb { @apply min-h-11 max-w-[44vw] shrink-0 cursor-pointer overflow-hidden text-ellipsis whitespace-nowrap rounded border-0 bg-transparent px-0 py-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent; }
+  .ui-file-system-breadcrumb[aria-current="page"] { @apply text-accent; }
+  .ui-file-system-breadcrumb:not([aria-current]) { @apply text-dim; }
+  .ui-file-system-breadcrumb { @apply hover:text-text; }
+
+  .ui-key-combination-sheet-content { @apply min-h-0 flex-1 overflow-y-auto px-4 py-3; }
+  .ui-key-combination-grid { @apply grid grid-cols-6 gap-1.5; }
+  .ui-key-combination-modifier-grid { @apply grid grid-cols-2 gap-2; }
+  .ui-color-picker-surface { @apply mt-2 block rounded-xl border bg-surface p-2; }
+  .ui-color-picker-header { @apply mb-2 flex items-center justify-between gap-3 px-1; }
+}

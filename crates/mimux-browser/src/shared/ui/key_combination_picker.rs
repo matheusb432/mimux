@@ -2,11 +2,11 @@ use leptos::prelude::*;
 use thiserror::Error;
 
 use super::{
-    button::Button,
     dialog::{
-        DialogActions, DialogActionsPresentation, DialogCloseButton, DialogRoot, DialogSheet,
-        DialogSheetPresentation, DialogTrigger, DialogTriggerPresentation, use_dialog_control,
+        DialogActions, DialogActionsPresentation, DialogRoot, DialogSheet, DialogSheetPresentation,
+        DialogTrigger, DialogTriggerPresentation, use_dialog_control,
     },
+    icon_button::{IconButton, IconButtonVariant},
     lucide_icon::LucideIcon,
     selectable_tile::{SelectableTile, SelectableTilePresentation},
 };
@@ -85,7 +85,7 @@ pub struct KeyCombinationPickerLabels {
     pub modifiers: String,
     pub control: String,
     pub alt: String,
-    pub cancel: String,
+    pub close: String,
     pub apply: String,
 }
 
@@ -185,16 +185,17 @@ fn KeyCombinationPickerSheet(
 
     view! {
         <DialogSheet
+            close_label=labels.get_value().close
             title=labels.get_value().title
             description=labels.get_value().description
             presentation=DialogSheetPresentation::Floating
         >
-            <div class="min-h-0 flex-1 overflow-y-auto px-4 py-3">
+            <div class="ui-key-combination-sheet-content">
                 <p class="text-xs font-bold uppercase tracking-overline text-faint">
                     {labels.get_value().keys}
                 </p>
                 <div
-                    class="mt-2 grid grid-cols-6 gap-1.5"
+                    class="ui-key-combination-grid mt-2"
                     role="group"
                     aria-label=labels.get_value().keys
                     data-testid=keys_test_id.get_value()
@@ -227,7 +228,7 @@ fn KeyCombinationPickerSheet(
                     {labels.get_value().modifiers}
                 </p>
                 <div
-                    class="mt-2 grid grid-cols-2 gap-2"
+                    class="ui-key-combination-modifier-grid mt-2"
                     role="group"
                     aria-label=labels.get_value().modifiers
                     data-testid=modifiers_test_id.get_value()
@@ -258,8 +259,9 @@ fn KeyCombinationPickerSheet(
                 </div>
             </div>
             <DialogActions presentation=DialogActionsPresentation::Sheet>
-                <DialogCloseButton>{labels.get_value().cancel}</DialogCloseButton>
-                <Button
+                <IconButton
+                    variant=IconButtonVariant::Primary
+                    aria_label=labels.get_value().apply
                     test_id=apply_test_id.get_value()
                     disabled=apply_disabled
                     on_click=Callback::new(move |()| {
@@ -269,8 +271,8 @@ fn KeyCombinationPickerSheet(
                         }
                     })
                 >
-                    {labels.get_value().apply}
-                </Button>
+                    <LucideIcon icon=icondata::LuCheck size=24 />
+                </IconButton>
             </DialogActions>
         </DialogSheet>
     }

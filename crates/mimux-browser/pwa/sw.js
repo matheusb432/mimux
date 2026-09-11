@@ -1,4 +1,4 @@
-const CACHE_VERSION = '2026-09-03-file-icon-themes';
+const CACHE_VERSION = '2026-09-11-mobile-viewport-terminal-width';
 const SHELL_CACHE = `mimux-shell-${CACHE_VERSION}`;
 const FILE_ICON_CACHE_VERSION = 'catppuccin-1.26.0-material-5.38.1-catalog-1';
 const FILE_ICON_CACHE = `mimux-file-icons-${FILE_ICON_CACHE_VERSION}`;
@@ -22,6 +22,7 @@ const STATIC_SHELL = [
 
 async function shellAssetsFromIndex() {
   const response = await fetch('/index.html', { cache: 'no-cache' });
+  if (!response.ok) throw new Error('The app shell is unavailable');
   const html = await response.clone().text();
   const assets = new Set(STATIC_SHELL);
   assets.add('/');
@@ -89,6 +90,23 @@ function respondWithCachedAsset(event, cacheName) {
   event.waitUntil(response.then(() => undefined, () => undefined));
 }
 
+async function navigateWithOfflineFallback(request) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3000);
+  try {
+    const response = await fetch(request, { signal: controller.signal });
+    if (response.ok) return response;
+    const cached = await caches.match('/index.html');
+    return cached || response;
+  } catch (error) {
+    const cached = await caches.match('/index.html');
+    if (cached) return cached;
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
   if (event.request.url.includes('/ws')) return;
@@ -97,7 +115,7 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
 
   if (event.request.mode === 'navigate') {
-    event.respondWith(fetch(event.request).catch(() => caches.match('/index.html')));
+    event.respondWith(navigateWithOfflineFallback(event.request));
     return;
   }
 
@@ -112,4 +130,43 @@ self.addEventListener('fetch', (event) => {
   }
 
   event.respondWith(fetch(event.request).catch(() => caches.match(event.request)));
+});
+
+function declarativeNotification(event) {
+  try {
+    const payload = event.data ? event.data.json() : null;
+    return payload && payload.notification ? payload.notification : null;
+  } catch {
+    return null;
+  }
+}
+
+self.addEventListener('push', (event) => {
+  const notification = declarativeNotification(event);
+  if (!notification) return;
+  event.waitUntil(
+    self.registration.showNotification(notification.title, {
+      body: notification.body,
+      tag: notification.tag,
+      data: { navigate: notification.navigate },
+    }),
+  );
+});
+
+async function openNotificationTarget(navigate) {
+  const target = new URL(navigate || '/', self.location.origin);
+  const windowClients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+  for (const client of windowClients) {
+    if (new URL(client.url).origin !== target.origin) continue;
+    await client.focus();
+    if ('navigate' in client) await client.navigate(target.href);
+    return;
+  }
+  await self.clients.openWindow(target.href);
+}
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const navigate = event.notification.data && event.notification.data.navigate;
+  event.waitUntil(openNotificationTarget(navigate));
 });

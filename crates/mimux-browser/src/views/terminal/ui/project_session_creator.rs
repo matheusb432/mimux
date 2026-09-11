@@ -204,7 +204,7 @@ fn ProjectSessionCreatorPanel(project: Project) -> impl IntoView {
     view! {
         <div
             data-testid=test_ids::PROJECT_SESSION_CREATOR.value()
-            class="absolute inset-x-3 top-16 z-(--z-popover) rounded-2xl border border-line bg-bg p-3 shadow-dialog"
+            class="terminal-project-session-creator"
         >
             <div class="mb-3">
                 <h3 class="text-sm font-bold text-text">

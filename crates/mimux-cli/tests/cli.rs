@@ -20,7 +20,18 @@ fn help_exposes_the_installation_and_access_commands() -> TestResult {
 
     assert!(output.status.success(), "stderr: {}", stderr(&output));
     let help = stdout(&output);
-    for command in ["setup", "up", "down", "status", "autostart", "tailscale"] {
+    for command in [
+        "setup",
+        "up",
+        "down",
+        "status",
+        "autostart",
+        "tailscale",
+        "connect",
+        "lan",
+        "pair",
+        "devices",
+    ] {
         assert!(help.contains(command), "missing command {command}: {help}");
     }
     assert!(!help.contains("doctor"));
@@ -194,4 +205,28 @@ fn mimux_server_listener_fixture() {
     )
     .unwrap();
     thread::sleep(Duration::from_secs(30));
+}
+
+#[test]
+fn connection_commands_validate_arguments_before_effects() -> TestResult {
+    let fixture = CliFixture::new()?;
+    for args in [
+        &["lan", "enable", "--listen-port", "0"][..],
+        &["pair", "--via", "internet"][..],
+        &["devices", "revoke"][..],
+    ] {
+        let output = fixture.run(args)?;
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+    }
+    assert!(fixture.command_log().is_empty());
+    for args in [
+        &["connect", "--help"][..],
+        &["lan", "--help"][..],
+        &["pair", "--help"][..],
+        &["devices", "--help"][..],
+    ] {
+        assert!(fixture.run(args)?.status.success());
+    }
+    Ok(())
 }

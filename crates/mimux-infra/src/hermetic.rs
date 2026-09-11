@@ -4,6 +4,7 @@ use mimux_application::ports::{
     AutostartManager, AutostartManagerError, MuxClient, MuxClientError, TerminalClient,
     TerminalClientError, TerminalSession, TerminalTarget,
 };
+use mimux_models::terminal::dimensions::TerminalDimensions;
 
 /// Project-scoped tmux capability with no multiplexer.
 #[derive(Debug, Clone)]
@@ -57,6 +58,7 @@ impl TerminalClient for NullTerminalClient {
     fn open(
         &self,
         target: &TerminalTarget,
+        _dimensions: TerminalDimensions,
     ) -> Result<Box<dyn TerminalSession>, TerminalClientError> {
         Err(TerminalClientError::Open(anyhow::anyhow!(
             "hermetic mode cannot open terminal target '{}'",
@@ -88,7 +90,10 @@ mod tests {
     fn attach_plan_fails_loud() {
         let name = mimux_models::terminal::SessionName::try_new("work".to_string()).unwrap();
         let target = TerminalTarget::MultiplexerSession { session_name: name };
-        let error = NullTerminalClient.open(&target).err().unwrap();
+        let error = NullTerminalClient
+            .open(&target, TerminalDimensions::default())
+            .err()
+            .unwrap();
         assert!(error.to_string().contains("failed to open"));
     }
 }

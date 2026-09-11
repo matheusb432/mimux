@@ -62,22 +62,14 @@ pub fn ToastLayer() -> impl IntoView {
     let toast_context = expect_context::<ToastContext>();
 
     view! {
-        <div
-            class="fixed top-0 left-0 right-0 z-(--z-toast) flex flex-col gap-2
-            pt-toast-safe-area-top px-3 pointer-events-none"
-            role="status"
-            aria-live="polite"
-        >
+        <div class="ui-toast-layer" role="status" aria-live="polite">
             <For each=move || toast_context.items.get() key=|toast| toast.id let:toast>
                 {
                     let id = toast.id;
                     let level = toast.level;
                     view! {
                         <button
-                            class="pointer-events-auto w-full cursor-pointer rounded-xl border
-                            border-l-4 border-line bg-surface2 px-3 py-2.5 text-left text-text
-                            shadow-toast motion-safe:animate-toast-in focus:outline-none
-                            focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+                            class="ui-toast"
                             class=("border-l-accent", level == ToastLevel::Success)
                             class=("border-l-danger", level == ToastLevel::Error)
                             class=("border-l-warning", level == ToastLevel::Warning)

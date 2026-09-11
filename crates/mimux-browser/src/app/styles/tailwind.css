@@ -1,4 +1,12 @@
 @import "tailwindcss";
+@import "./list.css";
+@import "./primitives.css";
+@import "./controls.css";
+@import "./navigation.css";
+@import "./files.css";
+@import "./terminal.css";
+@import "./management.css";
+@import "./connections.css";
 @source "../..";
 @source "../../../index.html";
 
@@ -8,6 +16,7 @@
   --color-bg2: var(--bg2);
   --color-surface: var(--surface);
   --color-surface2: var(--surface2);
+  --color-icon-button: var(--icon-button);
   --color-text: var(--text);
   --color-dim: var(--dim);
   --color-faint: var(--faint);
@@ -16,6 +25,8 @@
   --color-accent2: var(--accent2);
   --color-warning: var(--warning);
   --color-danger: var(--danger);
+  --color-terminal-failure: #cf405d;
+  --color-on-terminal-failure: #fff;
   --color-document: var(--document);
   --color-scrim: var(--scrim);
 
@@ -51,10 +62,11 @@
     0px,
     calc(var(--spacing-safe-area-bottom) - var(--software-keyboard-inset-height, 0px))
   );
-  --spacing-tab-bar: 3.375rem;
   --spacing-touch-target: 2.75rem;
   --spacing-compact-action-bar: 2.25rem;
-  --spacing-visual-viewport: var(--visual-viewport-height, 100dvh);
+  --spacing-app-viewport: 100dvh;
+  --spacing-bottom-shelf-height: calc(var(--spacing-app-viewport) - var(--spacing-bottom-shelf-top));
+  --spacing-keyboard-viewport: var(--keyboard-viewport-height, none);
   --spacing-software-keyboard-inset: var(--software-keyboard-inset-height, 0px);
   --spacing-safe-area-top-gutter: calc(var(--spacing-safe-area-top) + 0.75rem);
   --spacing-safe-area-right-gutter: calc(var(--spacing-safe-area-right) + 0.75rem);
@@ -64,16 +76,11 @@
   --spacing-visible-safe-area-bottom-gutter: calc(
     var(--spacing-visible-safe-area-bottom) + 0.75rem
   );
-  --spacing-screen-bottom: calc(var(--spacing-tab-bar) + var(--spacing-safe-area-bottom));
-  --spacing-terminal-tab-rail: calc(
-    var(--spacing-touch-target) + var(--spacing-safe-area-top)
-  );
   --spacing-terminal-floating-control-bottom: calc(
     var(--spacing-compact-action-bar) + 0.75rem
   );
   --spacing-toast-safe-area-top: calc(var(--spacing-safe-area-top) + 0.625rem);
   --spacing-dialog-sheet-height-max: 70dvh;
-  --spacing-folder-picker-body: min(20rem, 52dvh);
   --radius-bottom-shelf: 2.25rem;
   --background-image-application: linear-gradient(
     180deg,
@@ -192,6 +199,13 @@
   }
 }
 
+/* iOS standalone can report a status-bar-shortened fixed viewport and dvh. */
+@media (display-mode: standalone) {
+  :root {
+    --spacing-app-viewport: 100lvh;
+  }
+}
+
 /* Themes map semantic variables to complete application palettes. */
 :root,
 [data-theme="mimux"] {
@@ -199,6 +213,7 @@
   --bg2: #181c25;
   --surface: #2a303d;
   --surface2: #3a4151;
+  --icon-button: #0d1017;
   --text: #f5f2ed;
   --dim: #c0c2c8;
   --faint: #949aa6;
@@ -215,6 +230,7 @@
   --bg2: #13110e;
   --surface: #221e19;
   --surface2: #2b261f;
+  --icon-button: #0d0b09;
   --text: #ece5db;
   --dim: #b6ac9f;
   --faint: #8f8476;
@@ -230,6 +246,7 @@
   --bg2: #e9e1d3;
   --surface: #fbf8f1;
   --surface2: #e7dfd0;
+  --icon-button: #fffdf9;
   --text: #2c261d;
   --dim: #665d51;
   --faint: #766b5d;
@@ -245,6 +262,7 @@
   --bg2: #151118;
   --surface: #261d2b;
   --surface2: #33263a;
+  --icon-button: #0d090f;
   --text: #efe6ee;
   --dim: #c0b2c0;
   --faint: #927f94;
@@ -260,6 +278,7 @@
   --bg2: #0b171d;
   --surface: #172a32;
   --surface2: #213942;
+  --icon-button: #060e12;
   --text: #e6f1f2;
   --dim: #a8bcc0;
   --faint: #78949a;

@@ -1,36 +1,40 @@
 use leptos::prelude::*;
 use leptos_i18n::t_string;
 use leptos_router::{
-    AsPath, ParamSegment, StaticSegment,
+    AsPath, ParamSegment, StaticSegment, WildcardSegment,
     components::{Outlet, ParentRoute, Route, Routes},
 };
 use mimux_i18n::use_i18n;
 use mimux_models::{CmdPaletteActionId, ProfileId, ProjectId, SessionName};
 
-use super::{application_layout::AppLayout, settings_detail_layout::SettingsDetailLayout};
+use super::{
+    application_layout::AppLayout, files_route_view::FilesRouteView,
+    settings_detail_layout::SettingsDetailLayout,
+};
 use crate::{
     shared::ui::{screen::Screen, status_state::StatusState},
     views::{
-        files::files_view::FilesView,
+        profiles::profile_settings_view::{
+            ProfileSettingsView, profile_command_palette_view::ProfileCommandPaletteView,
+            profile_detail::ProfileDetailView, profile_keybar_view::ProfileKeybarView,
+            profile_overview::ProfileOverview,
+        },
+        projects::project_settings_view::{
+            ProjectSettingsView, project_create_view::ProjectCreateView,
+            project_detail_view::ProjectDetailView, project_overview::ProjectOverview,
+        },
         settings::{
             application_settings_view::ApplicationSettingsView,
-            profile_settings_view::{
-                ProfileSettingsView, profile_command_palette_view::ProfileCommandPaletteView,
-                profile_detail::ProfileDetailView, profile_keybar_view::ProfileKeybarView,
-                profile_overview::ProfileOverview,
-            },
-            project_settings_view::{
-                ProjectSettingsView, project_create_view::ProjectCreateView,
-                project_detail_view::ProjectDetailView, project_overview::ProjectOverview,
-            },
             system_settings_view::SystemSettingsView,
+        },
+        terminal::{
             terminal_actions_view::{
                 TerminalActionCatalogView, TerminalActionCreateView, TerminalActionEditorView,
                 TerminalActionPlacementsView,
             },
+            terminal_picker_view::TerminalPickerView,
             terminal_settings_view::TerminalSettingsView,
         },
-        terminal::terminal_picker_view::TerminalPickerView,
     },
 };
 
@@ -41,6 +45,7 @@ pub(super) enum AppRoute {
     Files,
     ApplicationSettings,
     SystemSettings,
+    Connections,
     TerminalSettings,
     TerminalActions,
     TerminalActionCreate,
@@ -60,6 +65,7 @@ impl AppRoute {
             Self::TerminalSession => "/terminal",
             Self::Files => "/files",
             Self::ApplicationSettings => "/settings",
+            Self::Connections => "/settings/connections",
             Self::SystemSettings => "/settings/system",
             Self::TerminalSettings => "/settings/terminal",
             Self::TerminalActions => "/settings/terminal/actions",
@@ -128,10 +134,29 @@ pub(super) fn AppRoutes() -> impl IntoView {
         <Routes fallback=NotFoundView>
             <ParentRoute path=StaticSegment(AppRoute::TerminalPicker) view=AppLayout>
                 <Route path=() view=TerminalPickerView />
-                <Route path=StaticSegment(AppRoute::Files) view=FilesView />
+                <Route path=StaticSegment(AppRoute::Files) view=FilesRouteView />
+                <Route
+                    path=(
+                        StaticSegment(AppRoute::Files),
+                        StaticSegment("directory"),
+                        WildcardSegment("directory"),
+                    )
+                    view=FilesRouteView
+                />
                 <ParentRoute path=StaticSegment(AppRoute::ApplicationSettings) view=Outlet>
                     <Route path=() view=ApplicationSettingsView />
                     <Route path=StaticSegment(AppRoute::SystemSettings) view=SystemSettingsView />
+                    <Route
+                        path=StaticSegment(AppRoute::Connections)
+                        view=|| {
+                            let navigation = super::application_navigation::use_app_navigation();
+                            view! {
+                                <crate::views::connections::connections_view::ConnectionsView on_back=Callback::new(move |
+                                    ()|
+                                navigation.settings.application()) />
+                            }
+                        }
+                    />
                     <ParentRoute path=StaticSegment(AppRoute::TerminalSettings) view=Outlet>
                         <Route path=() view=TerminalSettingsView />
                         <ParentRoute path=StaticSegment(AppRoute::TerminalActions) view=Outlet>
@@ -211,7 +236,7 @@ pub(super) fn canonicalize_legacy_terminal_route() {
 }
 
 #[component]
-fn NotFoundView() -> impl IntoView {
+pub(super) fn NotFoundView() -> impl IntoView {
     let i18n = use_i18n();
     view! {
         <Screen>

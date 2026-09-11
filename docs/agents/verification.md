@@ -14,7 +14,7 @@ just test
 
 - Exercise pure feature decisions with focused tests beside the owning application operation.
 - Exercise endpoint and CLI contracts with the relevant integration target under `crates/mimux-server/tests`.
-- Use `just up` for a hermetic live server drive. Read the emitted address and state location, then exercise the affected surface through a browser or protocol client.
+- Use `just up` for a hermetic live server drive. Read the emitted address and state location, then exercise the affected surface through a browser or protocol client. The structured log lands in `.run/dev-state/logs/mimux-server.jsonl`; set `MIMUX_LOG=debug` before starting to include tmux pane scans.
 - Keep adapter verification hermetic: isolate configuration and data, provide external executables through the child environment, and do not read the user's live application state.
 
 A focused command such as `just test -p mimux-server --test <target>` provides quick feedback. It does not replace `just check` and `just test`.

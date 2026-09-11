@@ -16,13 +16,6 @@ use super::{
 };
 use crate::{
     app::application_navigation::use_app_navigation,
-    entities::{
-        profiles::api::query::{invalidate_profile_queries, use_get_active_profile},
-        projects::{
-            api::query::{invalidate_project_queries, use_list_projects},
-            enabled_projects,
-        },
-    },
     shared::{
         grpc::report_request_error,
         ui::{
@@ -40,7 +33,14 @@ use crate::{
             status_state::{StatusState, StatusStateVariant},
         },
     },
-    views::project_appearance::ProjectAppearanceMark,
+    views::{
+        profiles::api::query::{invalidate_profile_queries, use_get_active_profile},
+        projects::{
+            api::query::{invalidate_project_queries, use_list_projects},
+            enabled_projects,
+            project_appearance::ProjectAppearanceMark,
+        },
+    },
 };
 
 /// Lists profile sessions and open direct-session tabs.
@@ -185,7 +185,6 @@ pub(crate) fn TerminalPickerView() -> impl IntoView {
                                                 let appearance_project_id = project_id.clone();
                                                 let path_project_id = project_id.clone();
                                                 let status_name = tab.activation_name.clone();
-                                                let glyph_name = tab.activation_name.clone();
                                                 let tab_name_attribute = id.clone();
                                                 view! {
                                                     <ListRow
@@ -295,21 +294,10 @@ pub(crate) fn TerminalPickerView() -> impl IntoView {
                                                                 }}
                                                             </span>
                                                         </ListItemText>
-                                                        {if tab.is_open {
-                                                            view! { <TerminalSessionStatusGlyph name=glyph_name /> }
-                                                                .into_any()
-                                                        } else {
-                                                            view! {
-                                                                <span
-                                                                    class="inline-flex shrink-0 text-faint"
-                                                                    aria-hidden="true"
-                                                                    title=t_string!(i18n, terminal_status.ready)
-                                                                >
-                                                                    <LucideIcon icon=icondata::LuCircleDashed size=16 />
-                                                                </span>
-                                                            }
-                                                                .into_any()
-                                                        }}
+                                                        <TerminalSessionStatusGlyph
+                                                            names=tab.session_names.clone()
+                                                            selected=tab.activation_name.clone()
+                                                        />
                                                         <Chevron />
                                                     </ListRow>
                                                 }

@@ -62,7 +62,7 @@ pub fn ReorderableListItem(
             role="listitem"
             aria-posinset=move || placement.get().map(|placement| placement.position().to_string())
             aria-setsize=move || placement.get().map(|placement| placement.item_count.to_string())
-            class="flex min-h-touch-target w-full items-stretch border-b border-line bg-transparent last:border-b-0 motion-safe:transition-transform motion-safe:duration-200 motion-safe:ease-out motion-reduce:transition-none"
+            class="ui-reorderable-list-item"
         >
             {children()}
         </div>
@@ -81,21 +81,16 @@ pub fn ReorderableListItemContent(
         view! {
             <button
                 type="button"
-                class="flex min-h-touch-target min-w-0 flex-1 items-center gap-3 border-0 bg-transparent px-3 py-2.5 text-left text-text cursor-pointer hover:bg-surface2 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+                class="ui-reorderable-list-item-button"
                 aria-label=move || aria_label.get()
                 on:click=move |_| on_click.run(())
             >
                 {children}
             </button>
         }
-            .into_any()
+        .into_any()
     } else {
-        view! {
-            <div class="flex min-h-touch-target min-w-0 flex-1 items-center gap-3 px-3 py-2.5 text-left text-text">
-                {children}
-            </div>
-        }
-            .into_any()
+        view! { <div class="ui-reorderable-list-item-content">{children}</div> }.into_any()
     }
 }
 
@@ -128,7 +123,7 @@ pub fn ReorderableListItemControls(
     let remove_unavailable = Signal::derive(move || remove_pending.get() || remove_disabled.get());
 
     view! {
-        <div class="flex flex-none items-center gap-1 pr-1">
+        <div class="ui-reorderable-list-item-actions">
             <IconButton
                 compact=true
                 aria_label_signal=move_up_label

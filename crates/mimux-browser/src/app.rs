@@ -3,6 +3,7 @@
 mod application_layout;
 pub(crate) mod application_navigation;
 mod application_router;
+mod files_route_view;
 mod keyboard_viewport;
 mod settings_detail_layout;
 
@@ -20,10 +21,6 @@ use thiserror::Error;
 
 use crate::{
     app::application_navigation::provide_terminal_navigation,
-    entities::{
-        system_settings::provide_system_settings,
-        terminal_settings::terminal_settings_storage::provide_terminal_settings,
-    },
     shared::{
         error::{log_error, opaque_diagnostic},
         theme::application_theme_context::provide_theme,
@@ -35,9 +32,12 @@ use crate::{
     },
     views::{
         files::files_view_state::provide_files_state,
+        projects::api::query::provide_project_catalog,
+        settings::system_settings::provide_system_settings,
         terminal::{
             available_terminal_sessions::provide_available_terminal_sessions,
             profile_terminal_tabs::provide_profile_terminal_tabs,
+            terminal_settings::terminal_settings_storage::provide_terminal_settings,
             terminal_state::provide_terminal_state, terminal_view::TerminalWorkspace,
         },
     },
@@ -82,13 +82,27 @@ fn AppShell() -> impl IntoView {
     };
     QueryClient::new().provide();
     provide_context(grpc_client.clone());
+    provide_theme();
+    view! {
+        <crate::views::connections::authentication_gate::AuthenticationGate>
+            <AuthenticatedAppShell />
+        </crate::views::connections::authentication_gate::AuthenticationGate>
+    }
+    .into_any()
+}
+
+#[component]
+fn AuthenticatedAppShell() -> impl IntoView {
+    let grpc_client = expect_context::<MimuxClient>();
+    provide_project_catalog();
     let system_settings = provide_system_settings(&grpc_client);
+    crate::views::settings::push_device::provide_registration_refresh(&grpc_client);
     provide_file_icon_assets(system_settings.file_icon_theme());
     provide_toasts();
-    provide_theme();
     provide_terminal_settings();
-    crate::entities::files::sort_order_storage::provide_file_sort_order();
+    crate::views::files::sort_order_storage::provide_file_sort_order();
     provide_files_state();
+    files_route_view::provide_files_route_history();
     provide_terminal_state();
     provide_profile_terminal_tabs();
     provide_terminal_navigation();
@@ -110,8 +124,18 @@ fn AppShell() -> impl IntoView {
         })?;
         Some(name)
     });
+    let activity_enabled = Memo::new(move |_| {
+        system_settings.snapshot.get().is_some_and(|settings| {
+            settings.active_terminal_shell_lifecycle == mimux_models::TerminalShellLifecycle::Tmux
+        })
+    });
+    crate::views::terminal::terminal_activity::provide_terminal_activity(
+        activity_enabled,
+        terminal_route,
+    );
     view! {
         <div id="app" data-testid=mimux_ui_contracts::test_ids::APPLICATION_ROOT.value()>
+            <crate::views::connections::authentication_gate::ConnectionNotice />
             <TerminalWorkspace terminal_route route_target />
             <application_router::AppRoutes />
             <ToastLayer />

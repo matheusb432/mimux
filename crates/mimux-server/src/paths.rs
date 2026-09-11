@@ -64,6 +64,73 @@ pub fn resolve_data_root(
     DataRoot(path)
 }
 
+/// Identifies the directory that receives the structured server log.
+///
+/// Its private field prevents callers from confusing an arbitrary path with
+/// the directory selected by [`resolve_log_directory`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogDirectory(PathBuf);
+
+impl LogDirectory {
+    /// Returns the selected log directory as a path.
+    #[must_use]
+    pub fn as_path(&self) -> &Path {
+        &self.0
+    }
+}
+
+/// Selects the server log directory by the same precedence as the data root.
+///
+/// Hermetic mode wins, followed by a non-empty `XDG_STATE_HOME`, the debug
+/// development root, and finally the platform state root. If the platform root
+/// is unavailable, the development root is the safe fallback.
+///
+/// # Examples
+///
+/// ```
+/// use std::path::{Path, PathBuf};
+///
+/// use mimux_server::paths::resolve_log_directory;
+///
+/// let directory = resolve_log_directory(
+///     false,
+///     None,
+///     false,
+///     Path::new("/repo"),
+///     Some(PathBuf::from("/home/u/.local/state")),
+/// );
+/// assert_eq!(
+///     directory.as_path(),
+///     Path::new("/home/u/.local/state/mimux/logs")
+/// );
+/// ```
+pub fn resolve_log_directory(
+    hermetic: bool,
+    xdg_state_home: Option<String>,
+    debug_build: bool,
+    cwd: &Path,
+    platform_state_root: Option<PathBuf>,
+) -> LogDirectory {
+    let development_log_directory = cwd.join(".run").join("dev-state").join("logs");
+    let xdg_state_root = xdg_state_home
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
+
+    let path = if hermetic {
+        development_log_directory
+    } else if let Some(state_root) = xdg_state_root {
+        state_root.join("mimux").join("logs")
+    } else if debug_build {
+        development_log_directory
+    } else {
+        platform_state_root.map_or(development_log_directory, |root| {
+            root.join("mimux").join("logs")
+        })
+    };
+
+    LogDirectory(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -148,5 +215,85 @@ mod tests {
         let root = resolve(false, None, false, None);
 
         assert_eq!(root.as_path(), development_data_root());
+    }
+
+    fn resolve_logs(
+        hermetic: bool,
+        xdg_state_home: Option<String>,
+        debug: bool,
+        platform: Option<PathBuf>,
+    ) -> LogDirectory {
+        resolve_log_directory(hermetic, xdg_state_home, debug, Path::new(CWD), platform)
+    }
+
+    fn development_log_directory() -> PathBuf {
+        PathBuf::from(CWD).join(".run/dev-state/logs")
+    }
+
+    fn platform_state_root() -> PathBuf {
+        PathBuf::from("/home/u/.local/state")
+    }
+
+    #[test]
+    fn hermetic_logs_live_beside_hermetic_data() {
+        let directory = resolve_logs(
+            true,
+            Some("/xdg/state".to_owned()),
+            false,
+            Some(platform_state_root()),
+        );
+
+        assert_eq!(directory.as_path(), development_log_directory());
+    }
+
+    #[test]
+    fn xdg_state_home_owns_the_log_directory() {
+        let directory = resolve_logs(
+            false,
+            Some("/xdg/state".to_owned()),
+            true,
+            Some(platform_state_root()),
+        );
+
+        assert_eq!(directory.as_path(), Path::new("/xdg/state/mimux/logs"));
+    }
+
+    #[test]
+    fn empty_xdg_state_home_is_unset() {
+        let directory = resolve_logs(
+            false,
+            Some(String::new()),
+            false,
+            Some(platform_state_root()),
+        );
+
+        assert_eq!(
+            directory.as_path(),
+            Path::new("/home/u/.local/state/mimux/logs")
+        );
+    }
+
+    #[test]
+    fn debug_build_logs_under_the_development_root() {
+        let directory = resolve_logs(false, None, true, Some(platform_state_root()));
+
+        assert_eq!(directory.as_path(), development_log_directory());
+    }
+
+    #[test]
+    fn release_default_logs_under_the_platform_state_root() {
+        let directory = resolve_logs(false, None, false, Some(platform_state_root()));
+
+        assert_eq!(
+            directory.as_path(),
+            Path::new("/home/u/.local/state/mimux/logs")
+        );
+    }
+
+    #[test]
+    fn missing_platform_state_root_falls_back_to_development_logs() {
+        let directory = resolve_logs(false, None, false, None);
+
+        assert_eq!(directory.as_path(), development_log_directory());
     }
 }

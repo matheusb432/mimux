@@ -118,11 +118,7 @@ pub fn PaginatedGrid(
 ) -> impl IntoView {
     let i18n = use_i18n();
     view! {
-        <div
-            class="relative mt-2 grid grid-cols-6 gap-1.5 sm:grid-cols-8"
-            role="group"
-            aria-label=aria_label
-        >
+        <div class="ui-paginated-grid mt-2" role="group" aria-label=aria_label>
             {children()}
         </div>
 
@@ -140,7 +136,7 @@ pub fn PaginatedGrid(
                 aria-label=t_string!(i18n, pagination.label)
                 data-page=move || pagination_data.page().to_string()
                 data-total-pages=move || pagination_data.page_count().to_string()
-                class="mt-3 flex items-center justify-center gap-2"
+                class="ui-paginated-grid-pagination mt-3"
             >
                 <IconButton
                     aria_label=t_string!(i18n, pagination.first_page)
@@ -156,10 +152,7 @@ pub fn PaginatedGrid(
                 >
                     <LucideIcon icon=icondata::LuChevronLeft size=18 />
                 </IconButton>
-                <span
-                    class="min-w-16 text-center text-caption font-semibold text-dim"
-                    aria-live="polite"
-                >
+                <span class="ui-paginated-grid-page-label" aria-live="polite">
                     {move || {
                         format!("{} / {}", pagination_data.page(), pagination_data.page_count())
                     }}

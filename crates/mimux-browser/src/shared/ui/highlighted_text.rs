@@ -23,10 +23,7 @@ pub fn HighlightedText(
         .map(|segment| {
             if segment.matched {
                 view! {
-                    <mark
-                        data-testid=match_test_id.clone()
-                        class="rounded-sm bg-accent/20 font-semibold text-inherit"
-                    >
+                    <mark data-testid=match_test_id.clone() class="ui-highlight">
                         {segment.text}
                     </mark>
                 }

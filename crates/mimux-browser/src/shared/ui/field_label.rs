@@ -10,16 +10,11 @@ pub fn FieldLabel(
     #[prop(optional, into)] hint: Option<Signal<String>>,
 ) -> impl IntoView {
     view! {
-        <label
-            for=for_id
-            class="flex min-w-0 flex-1 flex-col gap-0.5 text-sm font-semibold text-text"
-        >
+        <label for=for_id class="ui-field-label">
             {move || label.get()}
             {hint
                 .map(|hint| {
-                    view! {
-                        <span class="text-xs font-normal text-faint">{move || hint.get()}</span>
-                    }
+                    view! { <span class="ui-field-hint">{move || hint.get()}</span> }
                 })}
         </label>
     }

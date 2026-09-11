@@ -46,6 +46,23 @@ impl FileSystem for LocalFileSystem {
 }
 
 impl FileUploadStore for LocalFileSystem {
+    fn prepare_project_directory(
+        &self,
+        project: &mimux_models::ProjectPath,
+        destination: &mimux_models::project::upload_directory::ProjectUploadDirectory,
+    ) -> Result<PathBuf, FileUploadStoreError> {
+        super::project_upload::prepare_directory(project, destination)
+    }
+
+    fn write_file_unique_atomic(
+        &self,
+        directory: &Path,
+        file_name: &mimux_models::UploadFileName,
+        bytes: &[u8],
+    ) -> Result<PathBuf, FileUploadStoreError> {
+        super::project_upload::write_unique(directory, file_name, bytes)
+    }
+
     fn write_file_new_atomic(
         &self,
         directory: &Path,

@@ -1,0 +1,23 @@
+@layer components {
+  .files-more-entries { @apply py-4 text-center text-caption text-faint; }
+  .files-search-incomplete-notice { @apply my-2 rounded-lg border border-line bg-surface/70 px-2.5 py-2 text-caption text-dim; }
+  .files-no-matches { @apply py-6 text-center text-sm text-faint; }
+  .files-viewer { @apply flex h-full min-h-0 flex-col; }
+  .files-image-preview { @apply min-h-0 flex-1 overflow-auto px-3 py-2.5; }
+  .files-html-preview { @apply block min-h-0 w-full flex-1 border-0 bg-document; }
+  .files-source-preview { @apply min-h-0 flex-1 overflow-auto whitespace-pre px-4 pt-2 pb-3.5 font-mono text-xs leading-normal; }
+  .files-app-bar-title-text { @apply min-w-0 flex-1 truncate text-xl font-bold tracking-tight; }
+  .files-app-bar-loading { @apply pointer-events-none absolute -bottom-3 left-1/2 z-(--z-content-overlay) flex -translate-x-1/2; }
+  .files-app-bar-action { @apply h-11 w-11 flex-none; }
+  .files-app-bar-action[aria-hidden="true"] { @apply pointer-events-none w-0; }
+  .files-search-path-hint { @apply max-w-20 flex-none text-center text-micro leading-tight text-faint; }
+  .files-options-menu { @apply absolute right-0 top-full z-(--z-popover) mt-1.5 min-w-52 overflow-hidden rounded-lg border border-line bg-surface shadow-popover; }
+  .files-upload-menu-icon { @apply grid size-10 flex-none place-items-center text-dim; }
+  .files-upload-menu-label { @apply block text-sm font-semibold leading-snug; }
+  .files-upload-menu-detail { @apply mt-1 block break-words text-xs leading-relaxed text-faint [overflow-wrap:anywhere]; }
+  .files-upload-complete-name { @apply break-words text-base font-semibold text-text [overflow-wrap:anywhere]; }
+  .files-upload-complete-path { @apply break-words font-mono text-xs leading-relaxed text-dim [overflow-wrap:anywhere]; }
+  .files-upload-detail-name { @apply min-w-0 break-words text-base font-semibold text-text [overflow-wrap:anywhere]; }
+  .files-upload-detail-path { @apply min-w-0 break-words font-mono text-xs leading-relaxed text-dim [overflow-wrap:anywhere]; }
+  .files-upload-error { @apply rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger; }
+}

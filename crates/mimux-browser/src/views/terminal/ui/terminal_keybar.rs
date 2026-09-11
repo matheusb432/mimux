@@ -17,16 +17,20 @@ use super::super::{
     terminal_state::TerminalSessionsContext,
 };
 use crate::{
-    entities::{
-        cmd_pallete::api::query::{use_active_profile_keybar, use_list_command_palette_actions},
+    shared::ui::keycap::{KeyTray, Keycap, KeycapVariant},
+    views::{
         profiles::api::query::use_get_active_profile,
-        terminal_actions::{
-            TerminalActionHandlers, TerminalActionPresentation, TerminalActionSelection,
-            terminal_action_key, terminal_action_presentation,
+        terminal::{
+            cmd_pallete::api::query::{
+                use_active_profile_keybar, use_list_command_palette_actions,
+            },
+            terminal_actions::{
+                TerminalActionHandlers, TerminalActionPresentation, TerminalActionSelection,
+                terminal_action_key, terminal_action_presentation,
+            },
+            ui::keycap_content::TerminalActionKeycapContent,
         },
     },
-    shared::ui::keycap::{KeyTray, Keycap, KeycapVariant},
-    views::terminal::ui::keycap_content::TerminalActionKeycapContent,
 };
 
 fn repeats_while_held(target: TerminalActionTarget) -> bool {
@@ -70,7 +74,8 @@ fn keycap_variant(
             | TerminalBuiltInAction::PasteClipboard
             | TerminalBuiltInAction::BeginSelection
             | TerminalBuiltInAction::OpenSettings
-            | TerminalBuiltInAction::CycleTheme,
+            | TerminalBuiltInAction::CycleTheme
+            | TerminalBuiltInAction::QuickUpload,
         ) => None,
     };
     Signal::derive(move || {
@@ -116,7 +121,8 @@ fn OneShotTerminalActionKeycap(
             | TerminalBuiltInAction::PasteClipboard
             | TerminalBuiltInAction::BeginSelection
             | TerminalBuiltInAction::OpenSettings
-            | TerminalBuiltInAction::CycleTheme,
+            | TerminalBuiltInAction::CycleTheme
+            | TerminalBuiltInAction::QuickUpload,
         ) => None,
     };
     let aria_pressed = Signal::derive(move || {

@@ -42,6 +42,7 @@ enum BottomShelfState {
 }
 
 impl BottomShelfState {
+    #[inline]
     const fn name(self) -> &'static str {
         match self {
             Self::Closed => "closed",
@@ -53,11 +54,43 @@ impl BottomShelfState {
         }
     }
 
+    #[inline]
     const fn aria_hidden(self) -> Option<&'static str> {
         if matches!(self, Self::Closed | Self::Preparing) {
             Some("true")
         } else {
             None
+        }
+    }
+
+    #[inline]
+    const fn layer_class(self) -> &'static str {
+        match self {
+            Self::Closed => "ui-bottom-shelf-layer ui-bottom-shelf-layer-closed",
+            Self::Preparing => "ui-bottom-shelf-layer",
+            Self::Opening | Self::Open | Self::Dragging(_) | Self::Closing => {
+                "ui-bottom-shelf-layer ui-bottom-shelf-layer-open"
+            }
+        }
+    }
+
+    #[inline]
+    const fn shelf_class(self) -> &'static str {
+        match self {
+            Self::Closed | Self::Preparing | Self::Dragging(_) => {
+                "ui-bottom-shelf ui-bottom-shelf-no-transition"
+            }
+            Self::Closing => "ui-bottom-shelf ui-bottom-shelf-closing",
+            Self::Opening | Self::Open => "ui-bottom-shelf ui-bottom-shelf-opening",
+        }
+    }
+
+    #[inline]
+    const fn scrim_class(self) -> &'static str {
+        if matches!(self, Self::Closed | Self::Preparing | Self::Dragging(_)) {
+            "ui-bottom-shelf-scrim ui-bottom-shelf-scrim-no-transition"
+        } else {
+            "ui-bottom-shelf-scrim ui-bottom-shelf-scrim-transition"
         }
     }
 
@@ -133,12 +166,12 @@ pub fn BottomShelf(
     view! {
         <Portal>
             <div
-                class=move || bottom_shelf_layer_class(controller.state.get())
+                class=move || controller.state.get().layer_class()
                 aria-hidden=move || controller.state.get().aria_hidden()
             >
                 <div
                     aria-hidden="true"
-                    class=move || bottom_shelf_scrim_class(controller.state.get())
+                    class=move || controller.state.get().scrim_class()
                     style:opacity=move || {
                         format!("{:.3}", controller.state.get().open_progress() * 0.72)
                     }
@@ -153,7 +186,7 @@ pub fn BottomShelf(
                     tabindex="-1"
                     data-testid=test_ids::BOTTOM_SHELF.value()
                     data-state=move || controller.state.get().name()
-                    class=move || bottom_shelf_class(controller.state.get())
+                    class=move || controller.state.get().shelf_class()
                     style:transform=move || bottom_shelf_transform(controller.state.get())
                     on:pointerdown=move |event| controller.pointer_down(&event)
                     on:pointermove=move |event| controller.pointer_move(&event)
@@ -192,10 +225,7 @@ pub fn BottomShelfHeaderSelect(
     #[prop(optional, into)] test_id: MaybeProp<String>,
 ) -> impl IntoView {
     view! {
-        <div
-            data-bottom-shelf-drag-ignore
-            class="relative flex h-10 max-w-full cursor-pointer items-center gap-1.5 rounded-xl border border-transparent bg-transparent px-2 text-caption font-semibold text-dim hover:border-line hover:bg-surface2 hover:text-text focus-within:border-line focus-within:bg-surface2 focus-within:text-text focus-within:ring-2 focus-within:ring-accent"
-        >
+        <div data-bottom-shelf-drag-ignore class="ui-bottom-shelf-header-select">
             <span class="min-w-0 truncate" aria-hidden="true">
                 {move || selected_label.get()}
             </span>
@@ -223,18 +253,16 @@ fn BottomShelfSurface(
     children: ChildrenFn,
 ) -> impl IntoView {
     view! {
-        <div class="relative isolate flex h-full flex-col overflow-hidden rounded-t-bottom-shelf border border-b-0 border-line bg-surface shadow-bottom-shelf">
+        <div class="ui-bottom-shelf-surface">
             <header
                 data-testid=test_ids::BOTTOM_SHELF_DRAG_SURFACE.value()
                 data-bottom-shelf-drag-area
-                class="relative z-(--z-bottom-shelf-controls) grid min-h-18 cursor-grab touch-none select-none grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 border-b border-line px-3 pt-1 active:cursor-grabbing"
+                class="ui-bottom-shelf-drag-surface"
             >
                 <div class="min-w-0 max-w-full justify-self-start">
                     {header_start.map(|header_start| (header_start.children)())}
                 </div>
-                <h2 class="min-w-0 max-w-full truncate text-center text-base font-bold tracking-tight">
-                    {move || title.get()}
-                </h2>
+                <h2 class="ui-bottom-shelf-title">{move || title.get()}</h2>
                 <div class="justify-self-end">
                     <IconButton aria_label_signal=close_label on_click=on_close>
                         <LucideIcon icon=icondata::LuX size=24 />
@@ -580,23 +608,6 @@ fn bottom_shelf_drag_target(
     }
 }
 
-fn bottom_shelf_layer_class(state: BottomShelfState) -> &'static str {
-    match state {
-        BottomShelfState::Closed => {
-            "pointer-events-none invisible fixed inset-0 z-(--z-dialog-surface) isolate h-dvh w-full overflow-hidden text-text"
-        }
-        BottomShelfState::Preparing => {
-            "pointer-events-none fixed inset-0 z-(--z-dialog-surface) isolate h-dvh w-full overflow-hidden text-text"
-        }
-        BottomShelfState::Opening
-        | BottomShelfState::Open
-        | BottomShelfState::Dragging(_)
-        | BottomShelfState::Closing => {
-            "pointer-events-auto fixed inset-0 z-(--z-dialog-surface) isolate h-dvh w-full overflow-hidden text-text"
-        }
-    }
-}
-
 fn bottom_shelf_transform(state: BottomShelfState) -> String {
     match state {
         BottomShelfState::Closed | BottomShelfState::Preparing | BottomShelfState::Closing => {
@@ -606,31 +617,6 @@ fn bottom_shelf_transform(state: BottomShelfState) -> String {
         BottomShelfState::Dragging(drag) => {
             format!("translate3d(0, {:.3}px, 0)", drag.offset_pixels)
         }
-    }
-}
-
-fn bottom_shelf_class(state: BottomShelfState) -> &'static str {
-    match state {
-        BottomShelfState::Closed | BottomShelfState::Preparing | BottomShelfState::Dragging(_) => {
-            "fixed bottom-0 left-bottom-shelf-left right-bottom-shelf-right top-bottom-shelf-top will-change-transform outline-none transition-none"
-        }
-        BottomShelfState::Closing => {
-            "fixed bottom-0 left-bottom-shelf-left right-bottom-shelf-right top-bottom-shelf-top will-change-transform outline-none motion-safe:transition-transform duration-bottom-shelf-exit ease-bottom-shelf-exit motion-reduce:transition-none"
-        }
-        BottomShelfState::Opening | BottomShelfState::Open => {
-            "fixed bottom-0 left-bottom-shelf-left right-bottom-shelf-right top-bottom-shelf-top will-change-transform outline-none motion-safe:transition-transform duration-bottom-shelf-enter ease-bottom-shelf-enter motion-reduce:transition-none"
-        }
-    }
-}
-
-fn bottom_shelf_scrim_class(state: BottomShelfState) -> &'static str {
-    if matches!(
-        state,
-        BottomShelfState::Closed | BottomShelfState::Preparing | BottomShelfState::Dragging(_)
-    ) {
-        "fixed inset-0 bg-scrim cursor-default outline-none transition-none"
-    } else {
-        "fixed inset-0 bg-scrim cursor-default outline-none motion-safe:transition-opacity duration-bottom-shelf-companion ease-bottom-shelf-enter motion-reduce:transition-none"
     }
 }
 

@@ -28,6 +28,14 @@ pub(crate) fn ApplicationSettingsView() -> impl IntoView {
                 on_back=Callback::new(move |()| app_navigation.settings.back())
             />
             <ScreenBody presentation=ScreenBodyPresentation::Settings>
+                <Eyebrow>"Connections"</Eyebrow>
+                <Card>
+                    <LinkRow
+                        label="Connect phone"
+                        hint="Pair over Wi-Fi or optional Tailscale HTTPS"
+                        on_click=Callback::new(move |()| app_navigation.settings.connections())
+                    />
+                </Card>
                 <Eyebrow>{t_string!(i18n, application_settings.system_eyebrow)}</Eyebrow>
                 <Card>
                     <LinkRow

@@ -1,7 +1,8 @@
 use anyhow::Context as _;
 use mimux_models::{
     ProjectColor, ProjectFileIgnoreMode, ProjectId, ProjectMuxSessionName, ProjectName,
-    ProjectPath, ViewableFileExtensions,
+    ProjectPath, ProjectPushNotifications, ViewableFileExtensions,
+    project::upload_directory::ProjectUploadDirectory,
 };
 use sqlx::error::ErrorKind;
 use thiserror::Error;
@@ -17,6 +18,8 @@ pub struct CreateProject {
     pub color: Option<ProjectColor>,
     pub viewable_extensions: ViewableFileExtensions,
     pub file_ignore_mode: ProjectFileIgnoreMode,
+    pub upload_directory: ProjectUploadDirectory,
+    pub push_notifications: ProjectPushNotifications,
 }
 
 #[derive(Debug, Error)]
@@ -32,11 +35,19 @@ pub enum CreateProjectError {
 pub async fn execute(
     command: CreateProject,
     connection: &mut sqlx::SqliteConnection,
+    catalog: &super::ProjectCatalogCache,
 ) -> Result<(), CreateProjectError> {
+    let _catalog = catalog.invalidate().await;
+    let mut transaction = crate::database::begin_write(connection)
+        .await
+        .context("starting project mutation transaction")?;
     let color = command.color.map(|color| color.to_string());
     let viewable_extensions = encode_viewable_extensions(&command.viewable_extensions)
         .context("preparing project viewable file extensions")?;
     let file_ignore_mode = command.file_ignore_mode.as_str();
+    let upload_directory_kind = command.upload_directory.kind().as_str();
+    let upload_directory = command.upload_directory.as_str();
+    let push_notifications_enabled = Option::<bool>::from(command.push_notifications);
     let result = sqlx::query!(
         r#"
         INSERT INTO project (
@@ -46,9 +57,12 @@ pub async fn execute(
             mux_session_name,
             color,
             viewable_extensions,
-            file_ignore_mode
+            file_ignore_mode,
+            upload_directory_kind,
+            upload_directory,
+            push_notifications_enabled
         )
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
         "#,
         command.project_id.as_ref(),
         command.display_name.as_ref(),
@@ -57,12 +71,21 @@ pub async fn execute(
         color,
         viewable_extensions,
         file_ignore_mode,
+        upload_directory_kind,
+        upload_directory,
+        push_notifications_enabled,
     )
-    .execute(connection)
+    .execute(&mut *transaction)
     .await;
 
     match result {
-        Ok(_) => Ok(()),
+        Ok(_) => {
+            transaction
+                .commit()
+                .await
+                .context("committing project creation")?;
+            Ok(())
+        }
         Err(error)
             if error.as_database_error().is_some_and(|database_error| {
                 database_error.kind() == ErrorKind::UniqueViolation

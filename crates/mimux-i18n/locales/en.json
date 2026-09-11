@@ -47,6 +47,12 @@
   },
   "system_settings": {
     "title": "System",
+    "layout_report_copy": "Copy layout report",
+    "layout_report_hint": "Capture this device's viewport and safe-area measurements to diagnose layout problems.",
+    "layout_report_label": "Layout report",
+    "layout_report_copied": "Layout report copied.",
+    "layout_report_copy_failed": "Could not copy. Select and copy the report below.",
+    "layout_report_failed": "Could not read this browser's layout measurements.",
     "appearance_theme": "appearance · theme",
     "application_theme": "Application theme",
     "language_label": "Language",
@@ -64,6 +70,16 @@
     "autostart_enabled_saved": "Mimux autostart enabled.",
     "autostart_save_failed": "Mimux could not change autostart.",
     "autostart_note": "Disabled by default. This setting updates the Mimux user service on this box.",
+    "notifications": "notifications",
+    "push_device_label": "Push notifications on this device",
+    "push_device_hint": "Alerts you when a session of an enabled project needs attention while nobody is viewing it.",
+    "push_device_toggle": "Push notifications on this device",
+    "push_device_unsupported": "Install Mimux to the Home Screen from Safari or Chrome to receive push notifications.",
+    "push_device_denied": "Notifications are blocked for Mimux in this browser. Allow them in the browser settings, then try again.",
+    "push_device_enabled_saved": "This device will receive push notifications.",
+    "push_device_disabled_saved": "This device will no longer receive push notifications.",
+    "push_device_save_failed": "Mimux could not change push notifications on this device.",
+    "push_device_note": "Choose which projects notify under each project's settings.",
     "file_viewer": "file viewer",
     "file_sort_label": "File sort order",
     "file_sort_description": "Saved in this browser for all profiles. Search keeps its relevance order.",
@@ -127,6 +143,7 @@
     "created": "Created project \"{{ project_id }}\""
   },
   "project_form": {
+    "suggested_values": "Suggested values were inferred from selected directory.",
     "project_id": "Project ID",
     "project_id_hint": "2–4 letters; stored uppercase",
     "project_id_placeholder": "MUX",
@@ -139,8 +156,8 @@
     "mux_session_name_placeholder": "mimux",
     "hide_git_ignored_files": "Hide files ignored by Git",
     "hide_git_ignored_files_hint": "Applies root and nested .gitignore rules in the Files view.",
-    "update_warning_title": "Existing tmux sessions stay unchanged.",
-    "update_warning": "Saving project changes does not rename, move, or clean up sessions that already exist.",
+    "push_notifications": "Push notifications",
+    "push_notifications_hint": "Sends a notification to subscribed devices when a session of this project needs attention and nobody is viewing it.",
     "validation": {
       "project_id": "Use 2–4 letters for the project ID",
       "display_name": "Enter a display name other than Project",
@@ -148,6 +165,10 @@
       "mux_session_name": "Start with a lowercase letter or number and use only lowercase letters, numbers, hyphens, or underscores"
     },
     "folder_picker": {
+      "search": "Search folders",
+      "search_placeholder": "Filter folders or enter an absolute path",
+      "close_search": "Close folder search",
+      "no_matches": "No folders match your search.",
       "trigger": "Browse folders",
       "title": "Choose a project directory",
       "description": "Open a directory, then choose it as this project's location.",
@@ -155,7 +176,12 @@
       "parent": "Back to parent folder",
       "empty": "This folder has no child directories.",
       "loading": "Loading folders…"
-    }
+    },
+    "upload_directory": "Upload folder",
+    "upload_relative": "Relative to project",
+    "upload_absolute": "Absolute path",
+    "upload_path": "Upload folder path",
+    "upload_directory_invalid": "Use a path of the selected kind without . or .. components."
   },
   "project_detail": {
     "not_found": "Project not found",
@@ -168,6 +194,9 @@
     "unsaved": "Unsaved",
     "updated": "Updated project \"{{ project_id }}\"",
     "no_changes": "No project changes to save.",
+    "confirm_update_title": "Save project changes?",
+    "confirm_update_description": "Existing tmux sessions are not renamed, moved, or cleaned up.",
+    "confirm_update": "Confirm changes",
     "active": "Active",
     "state": "availability",
     "enabled": "Enabled",
@@ -188,6 +217,12 @@
     "delete_title": "Delete \"{{ project_id }}\"?",
     "delete_description": "This permanently removes the project and its profile memberships. Existing tmux sessions are not cleaned up.",
     "deleted": "Deleted project \"{{ project_id }}\""
+  },
+  "project_update_warnings": {
+    "mux_session_renamed_title": "Session \"{{ current }}\" will not be renamed.",
+    "mux_session_renamed": "Existing tmux session \"{{ current }}\" keeps running and its open terminal tabs close. New terminals for this project use \"{{ updated }}\".",
+    "directory_renamed_title": "Existing sessions keep their directory.",
+    "directory_renamed": "Running tmux sessions stay in \"{{ current }}\". New terminals for this project start in \"{{ updated }}\"."
   },
   "terminal_settings": {
     "title": "Terminal",
@@ -519,12 +554,16 @@
     "sessions": "Terminal sessions",
     "open_tab": "Open terminal tab {{ name }}, {{ status }}",
     "close_tab": "Close terminal tab",
-    "choose_project_session": "Choose a {{ project }} session",
+    "cycle_session": "Activate again for the next session",
     "session_option": "{{ name }} - session {{ position }} of {{ count }}",
     "renderer_failed": "The terminal renderer could not start.",
     "open_recent_files": "Open recent files ({{ count }})",
     "recent_files": "Recent files",
     "read_recent_file": "Read {{ file_name }}"
+  },
+  "terminal_activity": {
+    "notice_count": "{{ count }} sessions need attention",
+    "attention": "Needs attention"
   },
   "terminal_status": {
     "connecting": "Connecting",
@@ -574,7 +613,8 @@
     "cycle_theme": "Cycle theme",
     "terminal_key": "Terminal key",
     "sticky_modifier": "Sticky terminal modifier",
-    "built_in_action": "Built-in action"
+    "built_in_action": "Built-in action",
+    "quick_upload": "Quick upload"
   },
   "project_session_creator": {
     "title": "Create project sessions",
@@ -639,6 +679,9 @@
     "search_mode_folder_action": "Search this folder only",
     "search_mode_recursive_action": "Search recursively",
     "no_matches": "No matches.",
+    "directory_entry_limit": "This folder is too large to list. Search for a file or folder.",
+    "more_entries": "Scroll down to load more entries.",
+    "page_failed": "More entries could not be loaded. Your loaded entries are still available.",
     "search_failed": "File search failed. Try again.",
     "search_partial_depth": "Some deeper folders were not searched.",
     "search_partial_entries": "The entry limit was reached; results are partial.",
@@ -671,7 +714,18 @@
     "rendered": "Rendered",
     "source": "Source",
     "rendered_preview": "Rendered preview of {{ title }}",
-    "binary_no_preview": "Binary file"
+    "binary_no_preview": "Binary file",
+    "uploads": "Uploads",
+    "no_uploads": "No uploads yet",
+    "upload_complete": "Upload complete",
+    "uploaded_path": "Uploaded file path",
+    "copy_path": "Copy path",
+    "path_copied": "Path copied",
+    "path_copy_failed": "Could not copy the path",
+    "upload_to_uploads": "Upload to uploads folder",
+    "upload_to_current": "Upload to current folder",
+    "open_uploads": "Open uploads folder",
+    "upload_project_unavailable": "Open a project to use its upload folder."
   },
   "files_options": {
     "options": "Files options",
@@ -700,7 +754,8 @@
       "update_project": {
         "not_found": "The project \"{{ project_id }}\" no longer exists.",
         "conflict": "Another project already uses this metadata.",
-        "unexpected": "The project could not be updated. Try again."
+        "unexpected": "The project could not be updated. Try again.",
+        "warnings_unacknowledged": "Confirm the session warnings before saving."
       },
       "delete_project": {
         "not_found": "The project \"{{ project_id }}\" no longer exists.",
@@ -832,7 +887,8 @@
         "already_exists": "A file already exists at {{ path }}.",
         "too_large": "The upload exceeds the {{ max_size }}-byte limit.",
         "busy": "The file service is busy. Try again.",
-        "unexpected": "The file could not be uploaded. Try again."
+        "unexpected": "The file could not be uploaded. Try again.",
+        "destination_changed": "The upload folder changed. Select the file again."
       }
     },
     "client": {

@@ -25,7 +25,7 @@ pub fn Card(
     view! {
         <div
             data-testid=test_id
-            class="overflow-hidden rounded-lg border border-line bg-surface"
+            class="ui-card"
             class=("mb-1.5", settings)
             role=role
             aria-label=move || aria_label.map(|label| label.get())

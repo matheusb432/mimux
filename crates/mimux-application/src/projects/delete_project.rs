@@ -22,7 +22,9 @@ pub enum DeleteProjectError {
 pub async fn execute(
     command: DeleteProject,
     connection: &mut sqlx::SqliteConnection,
+    catalog: &super::ProjectCatalogCache,
 ) -> Result<(), DeleteProjectError> {
+    let _catalog = catalog.invalidate().await;
     let mut transaction = database::begin_write(connection)
         .await
         .context("starting project delete transaction")?;

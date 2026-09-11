@@ -3,7 +3,7 @@ use mimux_application::terminal::{
     list_terminal_sessions::{self, ListTerminalSessionsError},
 };
 use mimux_models::SessionName;
-use mimux_wire::v1::{
+use mimux_wire::pb::{
     CheckTerminalSessionRequest, CheckTerminalSessionResponse, ErrorReason,
     ListTerminalSessionsRequest, ListTerminalSessionsResponse,
     terminal_session_service_server::TerminalSessionService,

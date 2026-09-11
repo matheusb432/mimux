@@ -143,14 +143,9 @@ pub fn SearchInput(
     view! {
         <form
             data-search-input-surface="true"
-            class="absolute inset-0 z-(--z-content-overlay) flex min-w-0 origin-right items-center gap-1.5 motion-safe:transition-[opacity,scale] motion-safe:duration-200 motion-safe:ease-out"
-            class:pointer-events-none=move || !controller.is_open()
-            class:pointer-events-auto=move || controller.is_open()
-            class:opacity-0=move || !controller.is_open()
-            class:opacity-100=move || controller.is_open()
-            class:scale-95=move || !controller.is_open()
-            class:scale-100=move || controller.is_open()
-            class:invisible=move || !controller.is_open()
+            class="ui-search-input-surface"
+            class:ui-search-input-surface-closed=move || !controller.is_open()
+            class:ui-search-input-surface-open=move || controller.is_open()
             attr:aria-hidden=move || (!controller.is_open()).then_some("true")
             inert=move || !controller.is_open()
             on:focusout=move |_| {
@@ -171,6 +166,7 @@ pub fn SearchInput(
             }
             on:submit=move |event| {
                 event.prevent_default();
+                event.stop_propagation();
                 if !controller.is_open_untracked() || submitting.get_untracked() {
                     return;
                 }

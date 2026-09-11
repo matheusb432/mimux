@@ -69,6 +69,7 @@ pub(in crate::views::terminal) struct MountedTerminalCapabilities {
     pub select: Rc<dyn Fn(TerminalGridCell, TerminalGridCell)>,
     pub selection_text: Rc<dyn Fn() -> String>,
     pub clear_selection: Rc<dyn Fn()>,
+    pub resume: Rc<dyn Fn()>,
     pub refit: Rc<dyn Fn()>,
     pub retry: Rc<dyn Fn()>,
 }
@@ -429,6 +430,13 @@ pub(crate) struct TerminalSessionsContext {
         RwSignal<HashMap<SessionGeneration, MountedTerminalCapabilities>, LocalStorage>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum TerminalOpenActivation {
+    Activated,
+    Missing,
+    NotOpen,
+}
+
 fn use_generation_capabilities(
     mounted: &HashMap<SessionGeneration, MountedTerminalCapabilities>,
     generation: SessionGeneration,
@@ -459,6 +467,30 @@ impl TerminalSessionsContext {
     ) -> Option<Result<(), OpenTerminalError>> {
         self.sessions
             .try_with_untracked(|sessions| sessions.can_open(name))
+    }
+
+    pub(crate) fn activate_open_terminal(self, name: SessionName) -> TerminalOpenActivation {
+        let activation = self
+            .sessions
+            .try_with_untracked(|sessions| match sessions.find(&name) {
+                Some(session)
+                    if matches!(
+                        session.failure(),
+                        Some(TerminalFailure::Rejected(
+                            TerminalRejection::SessionNotFound { .. }
+                        ))
+                    ) =>
+                {
+                    TerminalOpenActivation::Missing
+                }
+                Some(_) => TerminalOpenActivation::Activated,
+                None => TerminalOpenActivation::NotOpen,
+            })
+            .unwrap_or(TerminalOpenActivation::NotOpen);
+        if activation == TerminalOpenActivation::Activated {
+            self.active_terminal.set(Some(name));
+        }
+        activation
     }
 
     pub(crate) fn try_activate_profile_terminal(
@@ -625,6 +657,7 @@ impl TerminalSessionsContext {
         if !self.is_generation_active_untracked(generation) {
             return;
         }
+        self.with_active_capabilities_untracked(|capabilities| (capabilities.resume)());
         self.with_active_capabilities_untracked(|capabilities| (capabilities.refit)());
         self.restore_keyboard_focus();
     }
@@ -748,6 +781,7 @@ mod tests {
             select: Rc::new(|_, _| {}),
             selection_text: Rc::new(String::new),
             clear_selection: inert_action(),
+            resume: recorded_action(events, "resume"),
             refit: recorded_action(events, refit_event),
             retry: inert_action(),
         }
@@ -804,6 +838,7 @@ mod tests {
                 [
                     "first focus",
                     "first blur",
+                    "resume",
                     "second refit",
                     "second focus",
                     "second refit",
@@ -836,6 +871,58 @@ mod tests {
         sessions.open(target("a")).unwrap();
 
         assert_eq!(sessions.names(), vec![name("a"), name("b")]);
+    }
+
+    #[test]
+    fn open_terminal_activation_switches_locally_while_a_session_is_connecting() {
+        with_terminal_sessions_context(|terminal_sessions_ctx| {
+            terminal_sessions_ctx
+                .try_activate_profile_terminal(name("ready"), None)
+                .unwrap()
+                .unwrap();
+            terminal_sessions_ctx
+                .try_activate_profile_terminal(name("loading"), None)
+                .unwrap()
+                .unwrap();
+
+            assert_eq!(
+                terminal_sessions_ctx.activate_open_terminal(name("ready")),
+                TerminalOpenActivation::Activated
+            );
+            assert_eq!(
+                terminal_sessions_ctx.active_terminal.get_untracked(),
+                Some(name("ready"))
+            );
+            assert_eq!(
+                terminal_sessions_ctx.activate_open_terminal(name("missing")),
+                TerminalOpenActivation::NotOpen
+            );
+            assert_eq!(
+                terminal_sessions_ctx.active_terminal.get_untracked(),
+                Some(name("ready"))
+            );
+            let missing_name = name("loading");
+            let missing_generation = terminal_sessions_ctx
+                .sessions
+                .with_untracked(|sessions| sessions.find(&missing_name).unwrap().generation);
+            terminal_sessions_ctx.sessions.update(|sessions| {
+                sessions.set_failure(
+                    &missing_name,
+                    missing_generation,
+                    TerminalFailure::Rejected(TerminalRejection::SessionNotFound {
+                        session_name: missing_name.clone(),
+                    }),
+                );
+            });
+            assert_eq!(
+                terminal_sessions_ctx.activate_open_terminal(missing_name),
+                TerminalOpenActivation::Missing
+            );
+            assert_eq!(
+                terminal_sessions_ctx.active_terminal.get_untracked(),
+                Some(name("ready"))
+            );
+        });
     }
 
     #[test]

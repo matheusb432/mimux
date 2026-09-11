@@ -6,7 +6,9 @@ use mimux_application::{
     },
     projects::{disable_project, update_project},
 };
-use mimux_models::{ProfileId, ProjectId, ProjectMuxSessionName, SessionName};
+use mimux_models::{
+    ProfileId, ProjectId, ProjectMuxSessionName, ProjectUpdateWarning, SessionName,
+};
 
 struct TestDatabase {
     pool: sqlx::SqlitePool,
@@ -183,14 +185,18 @@ async fn project_session_rename_and_disable_close_affected_tabs() {
     update_project::execute(
         update_project::UpdateProject {
             project_id: ProjectId::try_new("MUX").unwrap(),
-            display_name: None,
-            directory: None,
-            mux_session_name: Some(ProjectMuxSessionName::try_new("renamed").unwrap()),
-            color: update_project::ProjectColorChange::Unchanged,
-            viewable_extensions: None,
-            file_ignore_mode: None,
+            changes: mimux_models::ProjectChanges {
+                mux_session_name: mimux_models::SetField::Set(
+                    ProjectMuxSessionName::try_new("renamed").unwrap(),
+                ),
+                ..mimux_models::ProjectChanges::default()
+            },
+            acknowledged_warnings: [ProjectUpdateWarning::MuxSessionRenamed]
+                .into_iter()
+                .collect(),
         },
         &mut connection,
+        &mimux_application::projects::ProjectCatalogCache::default(),
     )
     .await
     .unwrap();
@@ -210,6 +216,7 @@ async fn project_session_rename_and_disable_close_affected_tabs() {
             project_id: ProjectId::try_new("MUX").unwrap(),
         },
         &mut connection,
+        &mimux_application::projects::ProjectCatalogCache::default(),
     )
     .await
     .unwrap();

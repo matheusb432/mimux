@@ -29,6 +29,7 @@ async fn expect_icon_only_ordered_action(page: &Page) -> Result<()> {
 }
 
 async fn create_profile_and_open_keybar(page: &Page, server: &app::ServerProcess) -> Result<()> {
+    server.authorize(page).await?;
     page.goto(&server.origin(), None).await?;
     get_button(page, "Settings").click(None).await?;
     filter_has_text(&page.locator(handles::PROFILES_SETTINGS_ROW), "Profiles")

@@ -71,7 +71,7 @@ async fn choose_file_sort_order(page: &Page) -> Result<()> {
         ],
     )
     .await?;
-    get_button_within(&dialog(page), "Cancel")
+    get_button_within(&dialog(page), "Close")
         .click(None)
         .await?;
     expect(page.locator(handles::FILE_SORT_ORDER))
@@ -126,7 +126,7 @@ async fn verify_saved_file_sort_order(page: &Page) -> Result<()> {
         .await?;
     setting.click(None).await?;
     expect(names).to_have_value("natural").await?;
-    get_button_within(&dialog(page), "Cancel")
+    get_button_within(&dialog(page), "Close")
         .click(None)
         .await?;
 
@@ -180,6 +180,7 @@ async fn file_sort_workflow(name: &str, viewport: Viewport, mobile: bool) -> Res
         .await?;
         let page = &spec.session.page;
         let errors = console::capture_errors(page).await?;
+        server.authorize(page).await?;
         page.goto(&server.url("/"), None).await?;
         get_button(page, "Settings").click(None).await?;
         page.locator(handles::SYSTEM_SETTINGS_ROW)
@@ -187,6 +188,8 @@ async fn file_sort_workflow(name: &str, viewport: Viewport, mobile: bool) -> Res
             .await?;
 
         choose_file_sort_order(page).await?;
+
+        server.authorize(page).await?;
 
         page.goto(&server.url("/"), None).await?;
         page.locator(handles::FILES_TAB_BUTTON).click(None).await?;

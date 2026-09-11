@@ -17,7 +17,7 @@ use mimux_application::{
 use mimux_models::terminal::SessionName;
 use mimux_wire::terminal::{
     TerminalClientFrame, TerminalDimensions, TerminalReconnectPolicy, TerminalRejection,
-    TerminalServerFrame, TerminalTarget, decode_terminal_client_frame,
+    TerminalServerFrame, TerminalStreamState, TerminalTarget, decode_terminal_client_frame,
     encode_terminal_server_frame,
 };
 
@@ -102,7 +102,7 @@ fn classify_hello_message(message: Option<Result<Message, axum::Error>>) -> Opti
         Some(Ok(Message::Ping(_) | Message::Pong(_))) => None,
         Some(Ok(Message::Close(_))) | None => Some(HelloOutcome::Closed),
         Some(Err(error)) => {
-            eprintln!("mimux-server: terminal hello receive failed: {error}");
+            tracing::warn!(%error, "terminal hello receive failed");
             Some(HelloOutcome::Closed)
         }
     }
@@ -130,15 +130,21 @@ async fn close_terminal_error(socket: WebSocket, error: Error) -> anyhow::Result
             reject(socket, TerminalRejection::SessionNotFound { session_name }).await
         }
         Error::TargetUnavailable { session_name } => {
-            eprintln!("mimux-server: terminal target is unavailable: {session_name}");
+            tracing::warn!(session = %session_name, "terminal target is unavailable");
             reject(socket, TerminalRejection::OpenFailed).await
         }
         Error::Terminal(error @ TerminalClientError::Inspection(_)) => {
-            eprintln!("mimux-server: terminal target inspection failed: {error:#}");
+            tracing::warn!(
+                error = format!("{error:#}"),
+                "terminal target inspection failed"
+            );
             reject(socket, TerminalRejection::SessionInspectionFailed).await
         }
         Error::Preparation(error) => {
-            eprintln!("mimux-server: terminal target preparation failed: {error:#}");
+            tracing::warn!(
+                error = format!("{error:#}"),
+                "terminal target preparation failed"
+            );
             reject(socket, TerminalRejection::SessionInspectionFailed).await
         }
         Error::Terminal(
@@ -146,11 +152,11 @@ async fn close_terminal_error(socket: WebSocket, error: Error) -> anyhow::Result
             | TerminalClientError::Creation(_)
             | TerminalClientError::UnsupportedTarget { .. }),
         ) => {
-            eprintln!("mimux-server: terminal target open failed: {error:#}");
+            tracing::warn!(error = format!("{error:#}"), "terminal target open failed");
             reject(socket, TerminalRejection::OpenFailed).await
         }
         Error::Worker(error) => {
-            eprintln!("mimux-server: terminal open worker failed: {error}");
+            tracing::error!(%error, "terminal open worker failed");
             reject(socket, TerminalRejection::OpenFailed).await
         }
     }
@@ -159,15 +165,18 @@ async fn close_terminal_error(socket: WebSocket, error: Error) -> anyhow::Result
 async fn accept_terminal_socket(
     mut socket: WebSocket,
     session: Box<dyn TerminalSession>,
-    dimensions: TerminalDimensions,
     capture_label: String,
     reconnect_policy: TerminalReconnectPolicy,
+    stream_state: TerminalStreamState,
     recent_files: Option<RecentFileBridge>,
+    cancellation: crate::connections::ConnectionCancellation,
 ) -> anyhow::Result<()> {
-    session.resize(dimensions.columns(), dimensions.rows());
     socket
         .send(Message::binary(encode_terminal_server_frame(
-            &TerminalServerFrame::Hello { reconnect_policy },
+            &TerminalServerFrame::Hello {
+                reconnect_policy,
+                stream_state,
+            },
         )))
         .await
         .context("failed to send terminal server hello")?;
@@ -179,7 +188,7 @@ async fn accept_terminal_socket(
             .await
             .context("failed to send terminal recent files")?;
     }
-    stream::bridge(socket, session, capture_label, recent_files).await;
+    stream::bridge(socket, session, capture_label, recent_files, cancellation).await;
     Ok(())
 }
 
@@ -188,23 +197,25 @@ async fn handle_named_terminal_socket(
     state: AppState,
     session_name: SessionName,
     dimensions: TerminalDimensions,
+    cancellation: crate::connections::ConnectionCancellation,
 ) -> anyhow::Result<()> {
     let stream_state = state.stream.clone();
     if session_name.as_ref() == ECHO_TERM {
-        return match stream::open_echo_session(&stream_state) {
+        return match stream::open_echo_session(&stream_state, dimensions) {
             Ok(session) => {
                 accept_terminal_socket(
                     socket,
                     session,
-                    dimensions,
                     "echo".to_owned(),
                     TerminalReconnectPolicy::Explicit,
+                    TerminalStreamState::Fresh,
                     None,
+                    cancellation,
                 )
                 .await
             }
             Err(error) => {
-                eprintln!("mimux-server: echo terminal open failed: {error:#}");
+                tracing::warn!(error = format!("{error:#}"), "echo terminal open failed");
                 reject(socket, TerminalRejection::OpenFailed).await
             }
         };
@@ -213,6 +224,7 @@ async fn handle_named_terminal_socket(
     let opened = match open_terminal::execute(
         OpenTerminal {
             session_name: session_name.clone(),
+            dimensions,
         },
         state.active_terminal_shell_lifecycle,
         &state.database,
@@ -238,10 +250,14 @@ async fn handle_named_terminal_socket(
     accept_terminal_socket(
         socket,
         opened.session,
-        dimensions,
         label,
         TerminalReconnectPolicy::Automatic,
+        match state.active_terminal_shell_lifecycle {
+            mimux_models::TerminalShellLifecycle::Tmux => TerminalStreamState::Fresh,
+            mimux_models::TerminalShellLifecycle::Shell => TerminalStreamState::Continued,
+        },
         Some(recent_files),
+        cancellation,
     )
     .await
 }
@@ -250,31 +266,42 @@ async fn handle_picker_terminal_socket(
     socket: WebSocket,
     stream_state: StreamState,
     dimensions: TerminalDimensions,
+    cancellation: crate::connections::ConnectionCancellation,
 ) -> anyhow::Result<()> {
-    match mimux_infra::pty::PtyProcess::spawn(&stream_state.spec, &stream_state.cwd) {
+    match mimux_infra::pty::PtyProcess::spawn(&stream_state.spec, &stream_state.cwd, dimensions) {
         Ok(session) => {
             accept_terminal_socket(
                 socket,
                 Box::new(session),
-                dimensions,
                 stream::PICK_CAPTURE_LABEL.to_owned(),
                 TerminalReconnectPolicy::Explicit,
+                TerminalStreamState::Fresh,
                 None,
+                cancellation,
             )
             .await
         }
         Err(error) => {
-            eprintln!(
-                "mimux-server: spawn '{}' failed: {error}",
-                stream_state.spec.program
+            tracing::warn!(
+                program = %stream_state.spec.program,
+                %error,
+                "picker spawn failed"
             );
             reject(socket, TerminalRejection::OpenFailed).await
         }
     }
 }
 
-async fn handle_terminal_socket(mut socket: WebSocket, state: AppState) -> anyhow::Result<()> {
-    let (target, dimensions) = match receive_hello(&mut socket).await {
+async fn handle_terminal_socket(
+    mut socket: WebSocket,
+    state: AppState,
+    cancellation: crate::connections::ConnectionCancellation,
+) -> anyhow::Result<()> {
+    let hello = tokio::select! {
+        hello = receive_hello(&mut socket) => hello,
+        () = cancellation.cancelled() => return Ok(()),
+    };
+    let (target, dimensions) = match hello {
         HelloOutcome::Ready { target, dimensions } => (target, dimensions),
         HelloOutcome::Closed => return Ok(()),
         HelloOutcome::ProtocolViolation(reason) => {
@@ -284,18 +311,24 @@ async fn handle_terminal_socket(mut socket: WebSocket, state: AppState) -> anyho
 
     match target {
         TerminalTarget::Named(session_name) => {
-            handle_named_terminal_socket(socket, state, session_name, dimensions).await
+            handle_named_terminal_socket(socket, state, session_name, dimensions, cancellation)
+                .await
         }
         TerminalTarget::Picker => {
-            handle_picker_terminal_socket(socket, state.stream.clone(), dimensions).await
+            handle_picker_terminal_socket(socket, state.stream.clone(), dimensions, cancellation)
+                .await
         }
     }
 }
 
-pub(crate) async fn ws_handler(ws: WebSocketUpgrade, State(state): State<AppState>) -> Response {
+pub(crate) async fn ws_handler(
+    ws: WebSocketUpgrade,
+    State(state): State<AppState>,
+    axum::Extension(access): axum::Extension<crate::connections::ConnectionAccess>,
+) -> Response {
     limits::configure(ws).on_upgrade(move |socket| async move {
-        if let Err(error) = handle_terminal_socket(socket, state).await {
-            eprintln!("mimux-server: terminal websocket failed: {error:#}");
+        if let Err(error) = handle_terminal_socket(socket, state, access.cancellation).await {
+            tracing::warn!(error = format!("{error:#}"), "terminal websocket failed");
         }
     })
 }

@@ -73,7 +73,7 @@ fn RecentFilesControl(
                         node_ref=disclosure.trigger_ref()
                         type="button"
                         data-testid=test_ids::TERMINAL_RECENT_FILES.value()
-                        class="group relative grid h-touch-target w-touch-target place-items-center rounded-xl border border-line bg-surface text-text shadow-popover cursor-pointer motion-safe:transition-transform motion-safe:active:scale-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                        class="group terminal-recent-files-trigger"
                         aria-label=move || {
                             td_string!(
                                 i18n.get_locale(),
@@ -90,10 +90,7 @@ fn RecentFilesControl(
                         on:keydown=move |event| disclosure.close_on_escape(&event)
                     >
                         <LucideIcon icon=icondata::LuFiles size=20 />
-                        <span
-                            class="pointer-events-none absolute -right-0.5 -top-0.5 grid h-5 min-w-5 select-none place-items-center rounded-full border-2 border-bg bg-accent px-1 text-micro font-bold leading-none text-bg"
-                            aria-hidden="true"
-                        >
+                        <span class="terminal-recent-files-count" aria-hidden="true">
                             {move || recent_files.get().len()}
                         </span>
                     </button>
@@ -117,16 +114,16 @@ fn RecentFilesDropdown(
         <section
             id=RECENT_FILES_MENU_ID
             data-testid=test_ids::TERMINAL_RECENT_FILES_MENU.value()
-            class="absolute right-full top-0 z-(--z-popover) mr-2 w-72 max-w-[calc(100vw-5rem)] origin-right overflow-hidden rounded-2xl border border-line bg-bg shadow-dialog motion-safe:animate-entry-scale"
+            class="terminal-recent-files-menu"
             aria-labelledby="terminal-recent-files-title"
             on:keydown=move |event| disclosure.close_on_escape(&event)
         >
-            <div class="border-b border-line bg-surface px-3 py-2">
+            <div class="terminal-recent-files-menu-header">
                 <h2 id="terminal-recent-files-title" class="text-sm font-bold tracking-tight">
                     {move || t_string!(i18n, terminal.recent_files)}
                 </h2>
             </div>
-            <div class="max-h-[min(60dvh,24rem)] overflow-y-auto p-1.5">
+            <div class="terminal-recent-files-list">
                 {move || {
                     recent_files
                         .get()

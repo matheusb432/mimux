@@ -13,6 +13,38 @@ pub enum IconButtonTone {
     Danger,
 }
 
+/// Selects the visual emphasis of an [`IconButton`].
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum IconButtonVariant {
+    /// Uses neutral emphasis for navigation and ordinary actions.
+    #[default]
+    Standard,
+    /// Emphasizes confirmations and form submissions with color and heavier strokes.
+    Primary,
+}
+
+impl IconButtonVariant {
+    #[inline]
+    const fn surface_class(self, tone: IconButtonTone) -> &'static str {
+        match (self, tone) {
+            (Self::Standard, IconButtonTone::Accent) => "ui-icon-button-standard-accent",
+            (Self::Standard, IconButtonTone::Danger) => "ui-icon-button-standard-danger",
+            (Self::Primary, IconButtonTone::Accent) => "ui-icon-button-primary-accent",
+            (Self::Primary, IconButtonTone::Danger) => "ui-icon-button-primary-danger",
+        }
+    }
+}
+
+impl IconButtonTone {
+    #[inline]
+    const fn feedback_class(self) -> &'static str {
+        match self {
+            Self::Accent => "ui-icon-button-feedback-accent",
+            Self::Danger => "ui-icon-button-feedback-danger",
+        }
+    }
+}
+
 /// Renders a circular icon-only action with shared tone, state, and focus behavior.
 ///
 /// `button_type` and `form_id` let a header action submit a form elsewhere in the document.
@@ -29,6 +61,7 @@ pub fn IconButton(
     #[prop(optional)] node_ref: NodeRef<html::Button>,
     #[prop(optional)] compact: bool,
     #[prop(optional)] tone: IconButtonTone,
+    #[prop(optional)] variant: IconButtonVariant,
     #[prop(optional, into)] test_id: MaybeProp<String>,
     #[prop(optional, into)] disabled: Signal<bool>,
     #[prop(optional, into)] aria_busy: Signal<bool>,
@@ -52,14 +85,12 @@ pub fn IconButton(
             node_ref=node_ref
             type=button_type.as_html_type()
             form=form_id
-            class="group/icon-button isolate grid h-touch-target w-touch-target flex-none touch-manipulation place-items-center rounded-full border-0 bg-transparent p-0 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-offset-surface disabled:cursor-default disabled:opacity-35"
-            class:text-text=accent
-            class:text-danger=danger
+            class="group/icon-button ui-icon-button"
             class=("focus-visible:ring-accent", accent)
             class=("focus-visible:ring-danger", danger)
             class=("text-lg", !compact)
             class=("text-sm", compact)
-            class:opacity-80=subdued
+            data-subdued=subdued.then_some("true")
             data-feedback=move || feedback.get().then_some("true")
             data-testid=move || test_id.get()
             aria-label=move || {
@@ -67,7 +98,7 @@ pub fn IconButton(
             }
             aria-controls=move || aria_controls.get()
             aria-expanded=move || aria_expanded.get().map(|expanded| expanded.to_string())
-            prop:disabled=move || disabled.get()
+            prop:disabled=move || disabled.get() || aria_busy.get()
             aria-busy=move || aria_busy.get().to_string()
             aria-pressed=move || aria_pressed.get().map(|pressed| pressed.to_string())
             on:pointerdown=move |_| clear_feedback()
@@ -88,8 +119,11 @@ pub fn IconButton(
                 }
             }
         >
-            <IconButtonSurface tone feedback>
-                {children()}
+            <IconButtonSurface tone variant>
+                <span class:hidden=move || aria_busy.get()>{children()}</span>
+                <Show when=move || aria_busy.get()>
+                    <span aria-hidden="true" class="ui-icon-button-spinner"></span>
+                </Show>
             </IconButtonSurface>
         </button>
     }
@@ -99,28 +133,20 @@ pub fn IconButton(
 fn IconButtonSurface(
     children: Children,
     tone: IconButtonTone,
-    feedback: Signal<bool>,
+    variant: IconButtonVariant,
 ) -> impl IntoView {
-    let interaction_classes = match tone {
-        IconButtonTone::Accent => {
-            "group-enabled/icon-button:group-active/icon-button:text-accent group-aria-pressed/icon-button:text-accent group-aria-expanded/icon-button:text-accent group-data-[feedback]/icon-button:text-accent"
-        }
-        IconButtonTone::Danger => {
-            "group-enabled/icon-button:group-active/icon-button:text-danger group-aria-pressed/icon-button:text-danger group-aria-expanded/icon-button:text-danger group-data-[feedback]/icon-button:text-danger"
-        }
-    };
+    let presentation_classes = variant.surface_class(tone);
+    let interaction_classes = tone.feedback_class();
 
     view! {
         <span
-            class=("motion-safe:animate-icon-button-release", move || feedback.get())
-            class=format!(
-                "pointer-events-none relative grid size-full place-items-center rounded-full border border-faint/40 bg-surface2 motion-safe:transition-transform motion-safe:duration-icon-button-release motion-safe:ease-icon-button-release motion-safe:group-enabled/icon-button:group-active/icon-button:animate-none motion-safe:group-enabled/icon-button:group-active/icon-button:scale-90 motion-safe:group-enabled/icon-button:group-active/icon-button:duration-icon-button-press motion-safe:group-enabled/icon-button:group-active/icon-button:ease-out group-enabled/icon-button:group-hover/icon-button:border-faint/70 {interaction_classes}",
-            )
+            class:font-bold=variant == IconButtonVariant::Primary
+            class=("[--lucide-stroke-width:2.75]", variant == IconButtonVariant::Primary)
+            class=format!("ui-icon-button-surface {presentation_classes} {interaction_classes}")
         >
             <span
                 aria-hidden="true"
-                class=("motion-safe:animate-icon-button-wash", move || feedback.get())
-                class="absolute inset-1 rounded-full opacity-0 motion-safe:transition-opacity motion-safe:duration-icon-button-wash group-enabled/icon-button:group-active/icon-button:opacity-100 group-aria-pressed/icon-button:opacity-100 group-aria-expanded/icon-button:opacity-100 group-enabled/icon-button:group-active/icon-button:duration-0"
+                class="ui-icon-button-wash"
                 class=("bg-accent/15", tone == IconButtonTone::Accent)
                 class=("bg-danger/15", tone == IconButtonTone::Danger)
             ></span>

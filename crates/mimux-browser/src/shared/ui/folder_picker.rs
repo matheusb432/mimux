@@ -3,15 +3,17 @@
 use leptos::prelude::*;
 
 use super::{
-    button::Button,
     dialog::{
-        DialogActions, DialogActionsPresentation, DialogCloseButton, DialogRoot, DialogSheet,
-        DialogSheetPresentation, DialogTrigger, DialogTriggerPresentation, use_dialog_control,
+        DialogModal, DialogModalSize, DialogRoot, DialogTrigger, DialogTriggerPresentation,
+        use_dialog_control,
     },
     file_system_browser::{
         DirectoryBreadcrumbs, DirectoryDestination, FileSystemEntryRow, FileSystemRowKind,
         absolute_directory_breadcrumbs, join_directory_path,
     },
+    icon_button::{IconButton, IconButtonVariant},
+    lucide_icon::LucideIcon,
+    search_input::{SearchInput, SearchInputTrigger, use_search_input},
     status_state::{StatusState, StatusStateVariant},
 };
 
@@ -22,11 +24,15 @@ pub struct FolderPickerLabels {
     pub title: String,
     pub description: String,
     pub choose: String,
-    pub cancel: String,
+    pub close: String,
     pub parent_directory: String,
     pub folder: String,
     pub empty: String,
     pub loading: String,
+    pub search: String,
+    pub search_placeholder: String,
+    pub close_search: String,
+    pub no_matches: String,
 }
 
 /// One directory that can be opened from the picker.
@@ -87,12 +93,24 @@ pub fn FolderPicker(
     on_navigate: Callback<String>,
     on_select: Callback<String>,
     #[prop(optional, into)] trigger_test_id: Option<String>,
+    #[prop(optional)] on_open: Option<Callback<()>>,
 ) -> impl IntoView {
     let labels = StoredValue::new(labels);
+    let open = RwSignal::new(false);
+    Effect::new(move |previous| {
+        let is_open = open.get();
+        if is_open
+            && previous != Some(true)
+            && let Some(on_open) = on_open
+        {
+            on_open.run(());
+        }
+        is_open
+    });
     let trigger_test_id = trigger_test_id.unwrap_or_else(|| "folder-picker-trigger".to_owned());
 
     view! {
-        <DialogRoot>
+        <DialogRoot open>
             <DialogTrigger
                 presentation=DialogTriggerPresentation::FullWidthDashed
                 test_id=trigger_test_id.clone()
@@ -112,30 +130,50 @@ fn FolderPickerDialog(
     on_select: Callback<String>,
 ) -> impl IntoView {
     let dialog = use_dialog_control();
-    let labels_snapshot = labels.get_value();
-    let title = StoredValue::new(labels_snapshot.title);
-    let description = StoredValue::new(labels_snapshot.description);
-    let choose_label = StoredValue::new(labels_snapshot.choose);
-    let cancel_label = StoredValue::new(labels_snapshot.cancel);
-    let loading_label = StoredValue::new(labels_snapshot.loading);
-    let empty_label = StoredValue::new(labels_snapshot.empty);
-    let parent_label = StoredValue::new(labels_snapshot.parent_directory);
-    let folder_label = StoredValue::new(labels_snapshot.folder);
-    let choose_disabled =
-        Signal::derive(move || state.with(|state| !matches!(state, FolderPickerState::Ready(_))));
+    let query = RwSignal::new(String::new());
+    let search = use_search_input();
+    let navigate = Callback::new(move |path| {
+        query.set(String::new());
+        search.dismiss();
+        on_navigate.run(path);
+    });
 
     view! {
-        <DialogSheet
-            title=title.get_value()
-            description=description.get_value()
-            presentation=DialogSheetPresentation::Floating
+        <DialogModal
+            title=labels.with_value(|labels| labels.title.clone())
+            description=labels.with_value(|labels| labels.description.clone())
+            size=DialogModalSize::Expanded
+            close_label=labels.with_value(|labels| labels.close.clone())
         >
-            <div class="h-folder-picker-body min-h-0 flex-none overflow-y-auto px-4">
+            <div class="ui-folder-picker-search mb-2">
+                <SearchInputTrigger
+                    controller=search
+                    aria_label=labels.with_value(|labels| labels.search.clone())
+                    test_id="folder-picker-search-trigger"
+                />
+                <SearchInput
+                    controller=search
+                    query
+                    aria_label=labels.with_value(|labels| labels.search.clone())
+                    placeholder=labels.with_value(|labels| labels.search_placeholder.clone())
+                    close_aria_label=labels.with_value(|labels| labels.close_search.clone())
+                    input_test_id="folder-picker-search-input"
+                    close_test_id="folder-picker-search-close"
+                    max_length=4096
+                    on_submit=Callback::new(move |query: String| {
+                        let path = query.trim();
+                        if path.starts_with('/') {
+                            navigate.run(path.to_owned());
+                        }
+                    })
+                />
+            </div>
+            <div class="min-h-0 flex-1 overflow-y-auto">
                 {move || match state.get() {
                     FolderPickerState::Loading => {
                         view! {
                             <StatusState
-                                message=loading_label.get_value()
+                                message=labels.with_value(|labels| labels.loading.clone())
                                 variant=StatusStateVariant::Loading
                             />
                         }
@@ -146,87 +184,135 @@ fn FolderPickerDialog(
                             .into_any()
                     }
                     FolderPickerState::Ready(directory) => {
-                        let parent = directory.parent;
-                        let directories = directory.directories;
                         view! {
-                            <DirectoryBreadcrumbs
-                                entries=absolute_directory_breadcrumbs(&directory.path)
-                                on_navigate=Callback::new(move |destination| {
-                                    if let DirectoryDestination::Directory(path) = destination {
-                                        on_navigate.run(path);
-                                    }
-                                })
-                            />
-                            {parent
-                                .map(|parent| {
-                                    view! {
-                                        <FileSystemEntryRow
-                                            label=".."
-                                            detail=parent_label.get_value()
-                                            kind=FileSystemRowKind::ParentDirectory
-                                            aria_label=parent_label.get_value()
-                                            on_click=Callback::new(move |()| {
-                                                on_navigate.run(parent.clone());
-                                            })
-                                        />
-                                    }
-                                })}
-                            {directories
-                                .is_empty()
-                                .then(|| {
-                                    view! {
-                                        <StatusState
-                                            message=empty_label.get_value()
-                                            variant=StatusStateVariant::Empty
-                                        />
-                                    }
-                                })}
-                            <For
-                                each=move || directories.clone()
-                                key=|directory| directory.path.clone()
-                                let:directory
-                            >
-                                {
-                                    let path = directory.path;
-                                    let label = directory.name;
-                                    view! {
-                                        <FileSystemEntryRow
-                                            label=label.clone()
-                                            detail=folder_label.get_value()
-                                            kind=FileSystemRowKind::Directory
-                                            aria_label=label
-                                            on_click=Callback::new(move |()| {
-                                                on_navigate.run(path.clone());
-                                            })
-                                        />
-                                    }
-                                }
-                            </For>
+                            <FolderPickerListing directory labels query on_navigate=navigate />
                         }
                             .into_any()
                     }
                 }}
             </div>
-            <DialogActions presentation=DialogActionsPresentation::Sheet>
-                <DialogCloseButton>{cancel_label.get_value()}</DialogCloseButton>
-                <Button
-                    disabled=choose_disabled
-                    on_click=Callback::new(move |()| {
-                        let path = state
-                            .with_untracked(|state| match state {
-                                FolderPickerState::Ready(directory) => Some(directory.path.clone()),
-                                FolderPickerState::Loading | FolderPickerState::Error(_) => None,
-                            });
-                        if let Some(path) = path {
-                            on_select.run(path);
-                            dialog.close();
-                        }
-                    })
-                >
-                    {choose_label.get_value()}
-                </Button>
-            </DialogActions>
-        </DialogSheet>
+            <FolderPickerSelection
+                state
+                label=labels.with_value(|labels| labels.choose.clone())
+                on_select=Callback::new(move |path| {
+                    query.set(String::new());
+                    search.dismiss();
+                    on_select.run(path);
+                    dialog.close();
+                })
+            />
+        </DialogModal>
+    }
+}
+
+#[component]
+fn FolderPickerSelection(
+    state: Signal<FolderPickerState>,
+    label: String,
+    on_select: Callback<String>,
+) -> impl IntoView {
+    let directory_path = Signal::derive(move || {
+        state.with(|state| match state {
+            FolderPickerState::Ready(directory) => Some(directory.path.clone()),
+            FolderPickerState::Loading | FolderPickerState::Error(_) => None,
+        })
+    });
+    let disabled = Signal::derive(move || directory_path.with(Option::is_none));
+
+    view! {
+        <div class="ui-folder-picker-footer">
+            <span class="ui-folder-picker-directory" title=move || directory_path.get()>
+                {move || {
+                    directory_path
+                        .with(|path| {
+                            path.as_deref()
+                                .map(|path| {
+                                    path.rsplit('/')
+                                        .find(|name| !name.is_empty())
+                                        .unwrap_or("/")
+                                        .to_owned()
+                                })
+                        })
+                }}
+            </span>
+            <IconButton
+                variant=IconButtonVariant::Primary
+                aria_label=label
+                disabled
+                on_click=Callback::new(move |()| {
+                    if let Some(path) = directory_path.get_untracked() {
+                        on_select.run(path);
+                    }
+                })
+            >
+                <LucideIcon icon=icondata::LuCheck size=24 />
+            </IconButton>
+        </div>
+    }
+}
+
+#[component]
+fn FolderPickerListing(
+    directory: FolderPickerDirectory,
+    labels: StoredValue<FolderPickerLabels>,
+    query: RwSignal<String>,
+    on_navigate: Callback<String>,
+) -> impl IntoView {
+    let directories = StoredValue::new(directory.directories);
+    let filtered = Memo::new(move |_| {
+        let query = query.get().trim().to_lowercase();
+        directories.with_value(|directories| {
+            directories
+                .iter()
+                .filter(|entry| {
+                    query.starts_with('/') || entry.name.to_lowercase().contains(&query)
+                })
+                .cloned()
+                .collect::<Vec<_>>()
+        })
+    });
+
+    view! {
+        <DirectoryBreadcrumbs
+            entries=absolute_directory_breadcrumbs(&directory.path)
+            on_navigate=Callback::new(move |destination| {
+                if let DirectoryDestination::Directory(path) = destination {
+                    on_navigate.run(path);
+                }
+            })
+        />
+        {directory
+            .parent
+            .map(|parent| {
+                view! {
+                    <FileSystemEntryRow
+                        label=".."
+                        detail=labels.with_value(|labels| labels.parent_directory.clone())
+                        kind=FileSystemRowKind::ParentDirectory
+                        aria_label=labels.with_value(|labels| labels.parent_directory.clone())
+                        on_click=Callback::new(move |()| on_navigate.run(parent.clone()))
+                    />
+                }
+            })}
+        <Show when=move || filtered.with(Vec::is_empty)>
+            <StatusState
+                message=if directories.with_value(Vec::is_empty) {
+                    labels.with_value(|labels| labels.empty.clone())
+                } else {
+                    labels.with_value(|labels| labels.no_matches.clone())
+                }
+                variant=StatusStateVariant::Empty
+            />
+        </Show>
+        <For each=move || filtered.get() key=|directory| directory.path.clone() let:directory>
+            <FileSystemEntryRow
+                label=directory.name.clone()
+                detail=labels.with_value(|labels| labels.folder.clone())
+                kind=FileSystemRowKind::Directory
+                aria_label=directory.name
+                on_click=Callback::new(move |()| on_navigate.run(directory.path.clone()))
+            />
+        </For>
     }
 }
 

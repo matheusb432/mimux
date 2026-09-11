@@ -1,0 +1,39 @@
+@layer components {
+  .list-row {
+    @apply flex w-full items-center border-0 bg-transparent text-left text-text cursor-pointer
+      focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent
+      data-[presentation=standard]:min-h-14 data-[presentation=standard]:gap-3
+      data-[presentation=standard]:border-b data-[presentation=standard]:border-line
+      data-[presentation=standard]:px-1 data-[presentation=standard]:py-1.5
+      data-[presentation=standard]:last:border-b-0 data-[presentation=standard]:hover:bg-surface/60
+      data-[presentation=compact]:min-h-touch-target data-[presentation=compact]:gap-2.5
+      data-[presentation=compact]:rounded-xl data-[presentation=compact]:px-2.5
+      data-[presentation=compact]:py-2 data-[presentation=compact]:hover:bg-surface;
+  }
+
+  .icon-tile {
+    @apply grid shrink-0 place-items-center bg-surface2
+      data-[size=compact]:h-9 data-[size=compact]:w-9 data-[size=compact]:rounded-lg
+      data-[size=standard]:h-10 data-[size=standard]:w-10 data-[size=standard]:rounded-xl
+      data-[tone=accent]:text-accent data-[tone=neutral]:text-text;
+  }
+
+  .list-item-text {
+    @apply min-w-0 flex-1 [&>span:first-child]:block [&>span:first-child]:truncate
+      [&>span:first-child]:text-sm [&>span:first-child]:font-semibold
+      [&>span:nth-child(2)]:mt-0.5 [&>span:nth-child(2)]:block [&>span:nth-child(2)]:text-faint
+      [&[data-presentation=truncated]>span:first-child]:tracking-tight
+      [&[data-presentation=truncated]>span:nth-child(2)]:truncate
+      [&[data-presentation=monospace]>span:nth-child(2)]:truncate
+      [&[data-presentation=compact]>span:nth-child(2)]:truncate
+      [&[data-presentation=standard]>span:nth-child(2)]:text-xs
+      [&[data-presentation=truncated]>span:nth-child(2)]:text-xs
+      [&[data-presentation=monospace]>span:nth-child(2)]:font-mono
+      [&[data-presentation=monospace]>span:nth-child(2)]:text-caption
+      [&[data-presentation=compact]>span:nth-child(2)]:text-caption;
+  }
+
+  .list-row:disabled {
+    @apply cursor-default opacity-45 hover:bg-transparent;
+  }
+}

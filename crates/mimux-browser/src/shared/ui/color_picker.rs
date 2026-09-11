@@ -110,12 +110,12 @@ pub fn ColorPicker(
         <div role="group" aria-label=aria_label>
             <label
                 for=label_input_id
-                class="mt-2 block rounded-xl border bg-surface p-2"
+                class="ui-color-picker-surface"
                 class:border-accent=move || custom_selected.get()
                 class:border-line=move || !custom_selected.get()
                 class=("bg-accent/10", move || custom_selected.get())
             >
-                <span class="mb-2 flex items-center justify-between gap-3 px-1">
+                <span class="ui-color-picker-header">
                     <span class="text-xs font-semibold text-dim">
                         {move || t_string!(i18n, color_picker.custom_color)}
                     </span>

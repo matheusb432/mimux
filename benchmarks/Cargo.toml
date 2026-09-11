@@ -29,6 +29,7 @@ clap = { workspace = true }
 futures-util = "0.3"
 libc = { workspace = true }
 mimux-models = { workspace = true }
+mimux-infra = { workspace = true }
 mimux-server = { workspace = true, features = ["benchmark-support"] }
 mimux-wire = { workspace = true, features = ["grpc"] }
 serde = { workspace = true }
@@ -42,6 +43,7 @@ tokio = { workspace = true, features = [
 ] }
 tokio-tungstenite = "0.29"
 tonic = { workspace = true, features = ["transport"] }
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "env-filter", "json"] }
 
 [dev-dependencies]
 criterion = { workspace = true }

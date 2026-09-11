@@ -10,7 +10,7 @@ pub enum DialogActionsPresentation {
     Sheet,
 }
 
-/// Renders a dialog action row with equal-width action slots.
+/// Separates circular actions from dialog content and aligns them to the trailing edge.
 #[component]
 pub fn DialogActions(
     children: Children,
@@ -20,13 +20,9 @@ pub fn DialogActions(
 
     view! {
         <div
-            class="grid grid-flow-col auto-cols-fr gap-2"
-            class=("shrink-0", sheet)
-            class=("border-t", sheet)
-            class=("border-line", sheet)
-            class=("bg-bg2", sheet)
-            class=("px-4", sheet)
-            class=("py-3", sheet)
+            class="ui-dialog-actions"
+            class:ui-dialog-actions-modal=!sheet
+            class:ui-dialog-actions-sheet=sheet
         >
             {children()}
         </div>

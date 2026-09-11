@@ -339,3 +339,116 @@ case "$*" in
   *) printf 'unexpected systemctl arguments: %s\n' "$*" >&2; exit 64 ;;
 esac
 "#;
+
+struct RunningServer {
+    child: std::process::Child,
+    port: u16,
+}
+
+impl Drop for RunningServer {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Fixture {
+    fn start_server(&self) -> TestResult<RunningServer> {
+        use std::io::{BufRead as _, Read as _};
+        let child = self
+            .command(Path::new(env!("CARGO_BIN_EXE_mimux-server")))?
+            .args(["--port", "0"])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()?;
+        let mut server = RunningServer { child, port: 0 };
+        let stdout = server
+            .child
+            .stdout
+            .take()
+            .ok_or("server stdout is absent")?;
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        std::thread::spawn(move || {
+            let mut reader = std::io::BufReader::new(stdout);
+            let mut line = String::new();
+            let result = reader
+                .by_ref()
+                .take(1024)
+                .read_line(&mut line)
+                .map(|_| line);
+            let _ = sender.send(result);
+            let _ = std::io::copy(&mut reader, &mut std::io::sink());
+        });
+        let line = receiver.recv_timeout(std::time::Duration::from_secs(8))??;
+        let address: std::net::SocketAddr = line
+            .strip_prefix("mimux-server up: http://")
+            .and_then(|line| line.split_whitespace().next())
+            .ok_or("server startup address is absent")?
+            .parse()?;
+        server.port = address.port();
+        Ok(server)
+    }
+}
+
+#[test]
+fn connection_commands_control_the_running_server_without_restarting_it() -> TestResult {
+    let fixture = Fixture::new()?;
+    let mut server = fixture.start_server()?;
+    let pid = server.child.id();
+    let executable = Path::new(env!("CARGO_BIN_EXE_mimux"));
+    let port = server.port.to_string();
+    for _ in 0..2 {
+        let opened = fixture.run(executable, &["--port", &port, "connect", "--no-open"])?;
+        assert!(
+            opened.status.success(),
+            "{}",
+            String::from_utf8_lossy(&opened.stderr)
+        );
+        assert!(String::from_utf8_lossy(&opened.stdout).contains("/settings/connections#setup="));
+        assert!(server.child.try_wait()?.is_none());
+        assert_eq!(server.child.id(), pid);
+    }
+    assert!(!fixture.systemctl_log.exists());
+    let enabled = fixture.run(executable, &["--port", &port, "lan", "enable"])?;
+    assert!(
+        enabled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&enabled.stderr)
+    );
+    let status = fixture.run(executable, &["--port", &port, "lan", "status", "--json"])?;
+    assert!(
+        status.status.success(),
+        "{}",
+        String::from_utf8_lossy(&status.stderr)
+    );
+    let status: serde_json::Value = serde_json::from_slice(&status.stdout)?;
+    assert_eq!(status["schema_version"], 1);
+    assert_eq!(status["enabled"], true);
+    let paired = fixture.run(executable, &["--port", &port, "pair", "--json"])?;
+    assert!(paired.status.success(), "{}", stderr(&paired));
+    let grant: serde_json::Value = serde_json::from_slice(&paired.stdout)?;
+    assert_eq!(grant["schema_version"], 1);
+    assert!(grant["url"].as_str().unwrap().contains("/#pair="));
+    assert!(grant["expires_at_unix_seconds"].as_i64().unwrap() > 0);
+    let invalid = fixture.run(
+        executable,
+        &["--port", &port, "pair", "--origin", "http://example.com"],
+    )?;
+    assert_eq!(invalid.status.code(), Some(5));
+    assert!(stderr(&invalid).contains("not a reported LAN address"));
+    let devices = fixture.run(executable, &["--port", &port, "devices", "list", "--json"])?;
+    assert!(
+        devices.status.success(),
+        "{}",
+        String::from_utf8_lossy(&devices.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&devices.stdout)?["devices"],
+        serde_json::json!([])
+    );
+    let disabled = fixture.run(executable, &["--port", &port, "lan", "disable"])?;
+    assert!(disabled.status.success());
+    assert!(server.child.try_wait()?.is_none());
+    assert_eq!(server.child.id(), pid);
+    Ok(())
+}

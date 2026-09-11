@@ -65,7 +65,7 @@ pub fn execute(command: UploadFile, store: &impl FileUploadStore) -> Result<Uplo
     Ok(UploadFileOk { path, size })
 }
 
-fn store_error(error: FileUploadStoreError) -> Error {
+pub(super) fn store_error(error: FileUploadStoreError) -> Error {
     let path = error.path.to_string_lossy().into_owned();
     match error.kind {
         FileUploadStoreErrorKind::NotFound => Error::NotFound { path },

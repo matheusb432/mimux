@@ -9,12 +9,12 @@ use std::{
 };
 
 use anyhow::Result;
-use mimux_client::{MimuxClient, request};
+use mimux_client::request;
 use mimux_e2e::{
     app::{self, ProfileFileFilterSeed, ProfileSeed, ServerOptions},
     handles, poll,
 };
-use mimux_wire::v1::CreateProfileRequest;
+use mimux_wire::pb::CreateProfileRequest;
 use playwright_rs::{expect, protocol::BrowserContext};
 
 use crate::support::{Spec, get_button};
@@ -55,8 +55,11 @@ async fn installed_client_reads_fresh_server_profiles() -> Result<()> {
         .await?;
         let page = &spec.session.page;
 
+        server.authorize(page).await?;
+
         page.goto(&server.origin(), None).await?;
         wait_for_service_worker(&spec.session.context).await?;
+        server.authorize(page).await?;
         page.goto(&server.origin(), None).await?;
 
         get_button(page, "Settings").click(None).await?;
@@ -67,7 +70,8 @@ async fn installed_client_reads_fresh_server_profiles() -> Result<()> {
             .to_be_visible()
             .await?;
 
-        MimuxClient::connect(server.origin())
+        server
+            .client()
             .await?
             .profiles()
             .create_profile(request(CreateProfileRequest {
@@ -75,7 +79,39 @@ async fn installed_client_reads_fresh_server_profiles() -> Result<()> {
             }))
             .await?;
 
+        server.authorize(page).await?;
+
         page.goto(&server.url("/settings/profiles"), None).await?;
+        expect(page.get_by_test_id(&handles::profile_row("personal")))
+            .to_be_visible()
+            .await?;
+        spec.session.context.set_offline(true).await?;
+        page.reload(None).await?;
+        expect(page.get_by_text("Your computer is disconnected", true))
+            .to_be_visible()
+            .await?;
+        page.locator(".connection-notice")
+            .get_by_text("Connections", true)
+            .click(None)
+            .await?;
+        expect(page.get_by_text("Your computer is disconnected", true))
+            .to_be_visible()
+            .await?;
+        expect(page.get_by_label("Pairing code", true))
+            .to_have_count(0)
+            .await?;
+        mimux_e2e::evidence::Recording::new(&spec.session, "connections_offline")
+            .finish(true)
+            .await?;
+        get_button(page, "Back").click(None).await?;
+        expect(page.get_by_text("Connect phone", true))
+            .to_be_visible()
+            .await?;
+        page.locator(handles::PROFILES_SETTINGS_ROW)
+            .click(None)
+            .await?;
+        spec.session.context.set_offline(false).await?;
+        get_button(page, "Reconnect").click(None).await?;
         expect(page.get_by_test_id(&handles::profile_row("personal")))
             .to_be_visible()
             .await?;

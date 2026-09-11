@@ -1,0 +1,85 @@
+@layer components {
+  .ui-text-input { @apply block w-full cursor-text appearance-none border border-line text-text outline-none placeholder:text-faint focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/25 disabled:cursor-default disabled:opacity-60; }
+  .ui-text-input-standard { @apply min-h-touch-target px-3 py-2 text-input; }
+  .ui-text-input-compact { @apply h-8 px-2 py-1 text-xs; }
+  .ui-text-input-inset { @apply rounded-lg bg-bg; }
+  .ui-text-input-raised { @apply rounded-xl bg-surface; }
+  .ui-text-input-error-overlay { @apply pointer-events-none absolute inset-0 border border-danger opacity-0 duration-150 motion-safe:transition-opacity motion-reduce:transition-none peer-focus-visible:ring-2 peer-focus-visible:ring-danger/25; }
+  .ui-text-input[aria-invalid="true"] + .ui-text-input-error-overlay { @apply opacity-100; }
+  .ui-text-input-leading { @apply pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-faint; }
+  .ui-search-input-surface { @apply absolute inset-0 z-(--z-content-overlay) flex min-w-0 origin-right items-center gap-1.5 motion-safe:transition-[opacity,scale] motion-safe:duration-200 motion-safe:ease-out; }
+  .ui-search-input-surface-closed { @apply pointer-events-none invisible scale-95 opacity-0; }
+  .ui-search-input-surface-open { @apply pointer-events-auto visible scale-100 opacity-100; }
+  .ui-color-input { @apply block min-h-touch-target w-full min-w-16 cursor-pointer rounded-lg border border-line bg-surface p-1 outline-none focus:border-accent focus-visible:ring-2 focus-visible:ring-accent/25 disabled:cursor-default disabled:opacity-60; }
+  .ui-select-overlay-wrapper { @apply absolute inset-0 h-full w-full; }
+  .ui-select { @apply block cursor-pointer appearance-none text-text outline-none focus:outline-none disabled:cursor-default; }
+  .ui-select-field { @apply min-h-touch-target w-full rounded-xl border bg-surface2 py-2 pl-3 pr-10 text-input font-medium hover:bg-surface focus-visible:ring-2 disabled:opacity-50 disabled:hover:bg-surface2 border-transparent focus:border-accent focus-visible:ring-accent/25; }
+  .ui-select-overlay { @apply absolute inset-0 h-full w-full opacity-0; }
+  .ui-select-error-overlay { @apply pointer-events-none absolute inset-0 rounded-xl border border-danger opacity-0 duration-150 motion-safe:transition-opacity motion-reduce:transition-none peer-focus-visible:ring-2 peer-focus-visible:ring-danger/25; }
+  .ui-select[aria-invalid="true"] + .ui-select-error-overlay { @apply opacity-100; }
+  .ui-select-chevron { @apply pointer-events-none absolute right-3 top-1/2 grid -translate-y-1/2 place-items-center text-faint peer-focus:text-accent peer-disabled:opacity-50; }
+  .ui-checkbox-row, .ui-radio-row { @apply flex min-h-touch-target w-full items-center gap-3 rounded-lg border px-3 py-2.5 text-left; }
+  .ui-checkbox-row-disabled, .ui-radio-row-disabled { @apply cursor-not-allowed opacity-50; }
+  .ui-checkbox-row-checked, .ui-radio-row-checked { @apply border-accent bg-accent/10; }
+  .ui-checkbox-row-unchecked, .ui-radio-row-unchecked { @apply border-line bg-surface; }
+  .ui-checkbox-control { @apply grid h-5 w-5 flex-none place-items-center rounded-md border-2 peer-focus-visible:ring-2 peer-focus-visible:ring-accent peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-surface; }
+  .ui-checkbox-row-checked .ui-checkbox-control { @apply border-accent bg-accent text-bg2; }
+  .ui-checkbox-row-unchecked .ui-checkbox-control { @apply border-faint bg-transparent; }
+  .ui-radio-control { @apply grid h-5 w-5 flex-none place-items-center rounded-full border-2 peer-focus-visible:ring-2 peer-focus-visible:ring-accent peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-surface; }
+  .ui-radio-row-checked .ui-radio-control { @apply border-accent; }
+  .ui-radio-row-unchecked .ui-radio-control { @apply border-faint; }
+  .ui-radio-dot { @apply h-2.5 w-2.5 rounded-full bg-accent; }
+  .ui-radio-indicator { @apply relative h-5 w-5 flex-none rounded-full border-2; }
+  .ui-radio-indicator-dot { @apply absolute inset-0.75 rounded-full bg-accent; }
+  .ui-toggle { @apply grid h-touch-target w-14 flex-none place-items-center rounded-full border-0 bg-transparent cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50; }
+  .ui-toggle-track { @apply relative h-6 w-11 rounded-full border; }
+  .ui-toggle[aria-checked="true"] .ui-toggle-track { @apply border-accent bg-accent; }
+  .ui-toggle[aria-checked="false"] .ui-toggle-track { @apply border-line bg-bg; }
+  .ui-toggle-thumb { @apply absolute left-0.5 top-0.5 h-5 w-5 rounded-full bg-text shadow-sm motion-safe:transition-transform motion-reduce:transition-none; }
+  .ui-toggle[aria-checked="true"] .ui-toggle-thumb { @apply translate-x-5; }
+  .ui-toggle-group { @apply ml-auto flex flex-none gap-0.5 rounded-lg border border-line bg-bg p-0.5; }
+  .ui-toggle-option { @apply cursor-pointer rounded-md border px-2 py-1.5 text-caption font-semibold motion-safe:transition-transform motion-safe:active:scale-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50; }
+  .ui-toggle-option[aria-pressed="true"] { @apply border-accent bg-accent/15 text-accent; }
+  .ui-toggle-option[aria-pressed="false"] { @apply border-transparent bg-transparent text-dim; }
+  .ui-selectable-tile { @apply rounded-xl border cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-accent; }
+  .ui-selectable-tile-color { @apply flex min-h-12 flex-col items-center justify-center gap-1 text-dim; }
+  .ui-selectable-tile-text { @apply flex min-h-touch-target items-center justify-center px-3 text-sm font-semibold; }
+  .ui-selectable-tile[aria-pressed="true"] { @apply border-accent; }
+  .ui-selectable-tile[aria-pressed="false"] { @apply border-line bg-surface text-dim; }
+  .ui-selectable-tile-icon[aria-pressed="true"] { @apply bg-accent/15 text-accent; }
+  .ui-selectable-tile-color[aria-pressed="true"], .ui-selectable-tile-text[aria-pressed="true"] { @apply bg-accent/10; }
+  .ui-selectable-tile-text[aria-pressed="true"] { @apply text-accent; }
+  .ui-selectable-tile-icon { @apply grid aspect-square min-h-touch-target place-items-center motion-safe:transition-transform motion-safe:hover:-translate-y-0.5 hover:bg-surface2; }
+  .ui-settings-row { @apply flex min-h-touch-target w-full items-center gap-3 border-0 border-b border-line bg-transparent px-3 text-left text-text last:border-b-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent; }
+  .ui-settings-row-standard { @apply py-2.5; }
+  .ui-settings-row-compact { @apply py-2; }
+  .ui-settings-row-interactive { @apply cursor-pointer hover:bg-surface2 disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent; }
+  .ui-settings-row-selected { @apply ring-2 ring-inset ring-accent; }
+  .ui-dialog-scrim { @apply fixed inset-0 z-(--z-dialog-scrim) h-app-viewport bg-scrim transition-opacity duration-150 motion-reduce:transition-none; }
+  .ui-dialog-show { @apply pointer-events-auto opacity-100; }
+  .ui-dialog-hide { @apply pointer-events-none opacity-0; }
+  .ui-dialog-modal-viewport { @apply pointer-events-none fixed inset-0 z-(--z-dialog-surface) flex h-app-viewport items-center justify-center p-5; }
+  .ui-dialog-modal-surface { @apply relative flex max-h-[calc(100dvh-2.5rem)] w-full max-w-sm flex-col overflow-y-auto rounded-2xl border border-line bg-surface p-4 shadow-dialog motion-safe:animate-entry-scale; }
+  .ui-dialog-modal-surface-expanded { @apply h-[90dvh] max-h-full max-w-3xl overflow-hidden; }
+  .ui-dialog-title { @apply m-0 mb-1 text-base font-bold; }
+  .ui-dialog-description { @apply m-0 mb-4 text-sm text-dim; }
+  .ui-dialog-actions { @apply flex min-w-0 shrink-0 items-center justify-end gap-3 border-t border-line; }
+  .ui-dialog-actions-modal { @apply mt-5 pt-3; }
+  .ui-dialog-actions-sheet { @apply bg-bg2 px-4 py-3; }
+  .ui-dialog-trigger { @apply border border-line cursor-pointer; }
+  .ui-dialog-trigger-compact { @apply min-h-touch-target shrink-0 rounded-lg border-dashed bg-transparent px-3 py-1.5 text-center text-xs font-semibold text-accent hover:border-accent; }
+  .ui-dialog-trigger-icon { @apply grid h-touch-target w-touch-target place-items-center rounded-md bg-surface text-text hover:bg-surface2 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent; }
+  .ui-dialog-trigger-full { @apply min-h-touch-target w-full rounded-xl border-dashed bg-surface px-3 py-3 text-center text-sm font-semibold text-dim hover:border-accent hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-accent; }
+  .ui-confirmation-trigger { @apply cursor-pointer bg-transparent focus:outline-none focus-visible:ring-2; }
+  .ui-confirmation-trigger-danger { @apply min-h-touch-target rounded-lg border border-line px-2.5 py-1.5 text-xs font-semibold text-danger hover:border-danger focus-visible:ring-danger; }
+  .ui-confirmation-trigger-tab-close { @apply grid h-touch-target w-7 flex-none place-items-center border-0 leading-none text-faint hover:text-danger focus-visible:ring-inset focus-visible:ring-accent; }
+  .ui-dialog-sheet-viewport { @apply pointer-events-none fixed inset-x-0 z-(--z-dialog-surface) flex items-end; }
+  .ui-dialog-sheet-viewport-floating { @apply top-safe-area-top-gutter bottom-safe-area-bottom-gutter px-3; }
+  .ui-dialog-sheet-viewport-keyboard-docked { @apply top-0 bottom-software-keyboard-inset; }
+  .ui-dialog-sheet-surface { @apply flex w-full origin-bottom flex-col overflow-hidden border-line text-text shadow-dialog-sheet motion-safe:animate-entry-scale; }
+  .ui-dialog-sheet-surface-floating { @apply relative mx-auto max-h-full max-w-md rounded-3xl border bg-bg; }
+  .ui-dialog-sheet-surface-keyboard-docked { @apply max-h-dialog-sheet-height-max rounded-t-2xl border-t bg-surface px-3 pb-visible-safe-area-bottom-gutter pt-3; }
+  .ui-dialog-sheet-header-floating { @apply border-b border-line px-4 pb-3 pt-4 pr-28; }
+  .ui-dialog-sheet-title-floating { @apply text-lg font-bold tracking-tight; }
+  .ui-dialog-sheet-description-floating { @apply mt-1 text-xs leading-relaxed text-faint; }
+}

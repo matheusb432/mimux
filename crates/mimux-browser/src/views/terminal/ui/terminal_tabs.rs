@@ -11,20 +11,19 @@ use super::{
     super::{
         available_terminal_sessions::AvailableTerminalSessionsContext,
         profile_terminal_tabs::{ProfileTerminalTabsContext, persist_closed_terminals},
-        terminal_model::terminal_tabs::{VisibleTerminalTab, visible_tabs},
+        terminal_activity::TerminalActivityContext,
+        terminal_model::terminal_tabs::{VisibleTerminalTab, cycle_tab_session, visible_tabs},
         terminal_state::{
             SessionGeneration, TerminalSessions, TerminalSessionsContext, terminal_status_label,
         },
     },
     add_project_action::{AddProjectAction, AddProjectActionPresentation},
-    terminal_status::{TerminalSessionStatusGlyph, TerminalSessionStatusGlyphPresentation},
+    terminal_tab_status::{
+        TerminalSessionSegments, TerminalTabNotice, TerminalTabStatus, session_health,
+    },
 };
 use crate::{
     app::application_navigation::use_app_navigation,
-    entities::{
-        profiles::api::query::use_get_active_profile,
-        projects::{api::query::use_list_projects, enabled_projects},
-    },
     shared::{
         error::log_error,
         toast::toast_context::ToastContext,
@@ -34,10 +33,16 @@ use crate::{
                 TabRail, TabRailAction, TabRailActionTone, TabRailDismissButton, TabRailItem,
                 TabRailItemTrigger, TabRailLabel,
             },
-            tab_rail_multi_option::TabRailMultiOption,
         },
     },
-    views::project_appearance::{ProjectAppearanceMark, ProjectAppearanceMarkPresentation},
+    views::{
+        profiles::api::query::use_get_active_profile,
+        projects::{
+            api::query::use_list_projects,
+            enabled_projects,
+            project_appearance::{ProjectAppearanceMark, ProjectAppearanceMarkPresentation},
+        },
+    },
 };
 
 /// Renders one tab per profile project and groups its available terminal sessions.
@@ -78,7 +83,7 @@ pub(in crate::views::terminal) fn TerminalTabs() -> impl IntoView {
         <TabRail
             test_id=test_ids::TERMINAL_TABS.value()
             aria_label=t_string!(i18n, terminal.open_tabs)
-            fixed_start_el=move || {
+            start_el=move || {
                 view! {
                     <TabRailAction
                         tone=TabRailActionTone::Accent
@@ -133,27 +138,39 @@ fn TerminalTab(tab: VisibleTerminalTab) -> impl IntoView {
     let bindings = use_terminal_tab(&tab.session_names);
     let is_open = bindings.is_open;
     let is_active = bindings.is_active;
-    let show_project_session_selector = tab.project_id.is_some() && tab.session_names.len() > 1;
-    let tab_name = tab.name.clone();
-    let trigger_tab = tab.clone();
-    let selector_tab = tab.clone();
-    let close_session_names = tab.session_names.clone();
+    let status_names = tab.session_names.clone();
+    let terminal = expect_context::<TerminalSessionsContext>();
+    let activity = expect_context::<TerminalActivityContext>();
+    let health = Signal::derive(move || {
+        terminal.active_terminal.with(|active| {
+            active
+                .as_ref()
+                .filter(|name| status_names.contains(name))
+                .map_or_else(
+                    || {
+                        status_names
+                            .iter()
+                            .map(|name| session_health(terminal, activity, name))
+                            .max()
+                            .unwrap_or_default()
+                    },
+                    |name| session_health(terminal, activity, name),
+                )
+        })
+    });
 
     view! {
         <TabRailItem
             test_id=test_ids::TERMINAL_TAB_ITEM.value()
-            data_name=tab_name.to_string()
+            data_name=tab.name.to_string()
             active=is_active
             available=is_open
+            custom_indicator=true
         >
-            <Show
-                when=move || is_active.get() && show_project_session_selector
-                fallback=move || view! { <TerminalTabTrigger tab=trigger_tab.clone() bindings /> }
-            >
-
-                <ProjectSessionSelector tab=selector_tab.clone() />
-            </Show>
-            <TerminalTabClose session_names=close_session_names />
+            <TerminalTabStatus health />
+            <TerminalTabTrigger tab=tab.clone() bindings health />
+            <TerminalSessionSegments names=tab.session_names.clone() active=is_active />
+            <TerminalTabClose session_names=tab.session_names />
         </TabRailItem>
     }
 }
@@ -205,28 +222,36 @@ fn TerminalTabAppearance(project_id: Option<ProjectId>) -> impl IntoView {
 }
 
 #[component]
-fn TerminalTabTrigger(tab: VisibleTerminalTab, bindings: TerminalTabBindings) -> impl IntoView {
+fn TerminalTabTrigger(
+    tab: VisibleTerminalTab,
+    bindings: TerminalTabBindings,
+    health: Signal<super::terminal_tab_status::TabHealth>,
+) -> impl IntoView {
     let i18n = use_i18n();
     let app_navigation = use_app_navigation();
     let terminal_sessions_ctx = expect_context::<TerminalSessionsContext>();
     let terminal_sessions = terminal_sessions_ctx.sessions;
     let is_open = bindings.is_open;
     let is_active = bindings.is_active;
-    let activation_name = tab.activation_name.clone();
-    let activation_names = tab.session_names.clone();
+    let activity = expect_context::<TerminalActivityContext>();
+    let activation_tab = tab.clone();
     let status_names = tab.session_names.clone();
     let accessible_name = tab.name.clone();
     let accessible_fallback = tab.activation_name.clone();
-    let status_view_names = tab.session_names.clone();
-    let status_fallback = tab.activation_name.clone();
     let aria_label = Signal::derive(move || {
-        let status = if is_open.get() {
-            let status_name = terminal_sessions_ctx
-                .active_terminal
-                .with(|active| {
-                    active
-                        .as_ref()
-                        .filter(|name| status_names.contains(name))
+        let selected = terminal_sessions_ctx
+            .active_terminal
+            .get()
+            .filter(|name| status_names.contains(name));
+        let status = if health.get() == super::terminal_tab_status::TabHealth::Attention {
+            t_string!(i18n, terminal_activity.attention).to_owned()
+        } else if is_open.get() {
+            let status_name = selected
+                .clone()
+                .or_else(|| {
+                    status_names
+                        .iter()
+                        .max_by_key(|name| session_health(terminal_sessions_ctx, activity, name))
                         .cloned()
                 })
                 .unwrap_or_else(|| accessible_fallback.clone());
@@ -236,15 +261,34 @@ fn TerminalTabTrigger(tab: VisibleTerminalTab, bindings: TerminalTabBindings) ->
                         .find(&status_name)
                         .map(|session| terminal_status_label(i18n.get_locale(), session.status()))
                 })
-                .unwrap_or_else(|| t_string!(i18n, terminal_status.connecting).to_owned())
+                .unwrap_or_else(|| t_string!(i18n, terminal_status.ready).to_owned())
         } else {
             t_string!(i18n, terminal_status.ready).to_owned()
         };
-        td_string!(
+        let label = td_string!(
             i18n.get_locale(),
             terminal.open_tab,
             name = accessible_name.as_ref(),
             status = status.as_str()
+        );
+        selected.filter(|_| status_names.len() > 1).map_or_else(
+            || label.clone(),
+            |selected| {
+                let position = status_names
+                    .iter()
+                    .position(|name| name == &selected)
+                    .unwrap_or_default()
+                    + 1;
+                let session = td_string!(
+                    i18n.get_locale(),
+                    terminal.session_option,
+                    name = selected.as_ref(),
+                    position = position,
+                    count = status_names.len()
+                );
+                let hint = t_string!(i18n, terminal.cycle_session);
+                format!("{label}. {session}. {hint}")
+            },
         )
     });
 
@@ -257,124 +301,15 @@ fn TerminalTabTrigger(tab: VisibleTerminalTab, bindings: TerminalTabBindings) ->
                 let target = terminal_sessions_ctx
                     .active_terminal
                     .with_untracked(|active| {
-                        active.as_ref().filter(|name| activation_names.contains(name)).cloned()
-                    })
-                    .unwrap_or_else(|| activation_name.clone());
+                        cycle_tab_session(&activation_tab, active.as_ref())
+                    });
                 app_navigation.terminal.terminal(target);
             })
         >
             <TerminalTabAppearance project_id=tab.project_id />
             <TabRailLabel>{tab.name.to_string()}</TabRailLabel>
-            {move || {
-                if !is_active.get() {
-                    return ().into_any();
-                }
-                if !is_open.get() {
-                    return view! {
-                        <span
-                            class="inline-flex shrink-0 text-faint"
-                            aria-hidden="true"
-                            title=t_string!(i18n, terminal_status.ready)
-                        >
-                            <LucideIcon icon=icondata::LuCircleDashed size=14 />
-                        </span>
-                    }
-                        .into_any();
-                }
-                let status_name = terminal_sessions_ctx
-                    .active_terminal
-                    .with(|active| {
-                        active.as_ref().filter(|name| status_view_names.contains(name)).cloned()
-                    })
-                    .unwrap_or_else(|| status_fallback.clone());
-                view! {
-                    <TerminalSessionStatusGlyph
-                        name=status_name
-                        size=14
-                        presentation=TerminalSessionStatusGlyphPresentation::HideConnected
-                    />
-                }
-                    .into_any()
-            }}
+            <TerminalTabNotice health />
         </TabRailItemTrigger>
-    }
-}
-
-#[component]
-fn ProjectSessionSelector(tab: VisibleTerminalTab) -> impl IntoView {
-    let i18n = use_i18n();
-    let app_navigation = use_app_navigation();
-    let terminal_sessions_ctx = expect_context::<TerminalSessionsContext>();
-    let selected_names = tab.session_names.clone();
-    let selected_label_names = tab.session_names.clone();
-    let selected_label_fallback = tab.activation_name.clone();
-    let option_names = tab.session_names.clone();
-    let selected_index = Signal::derive(move || {
-        terminal_sessions_ctx
-            .active_terminal
-            .with(|active| {
-                active
-                    .as_ref()
-                    .and_then(|active| selected_names.iter().position(|name| name == active))
-            })
-            .unwrap_or_default()
-    });
-    let selected_label = Signal::derive(move || {
-        terminal_sessions_ctx
-            .active_terminal
-            .with(|active| {
-                active
-                    .as_ref()
-                    .filter(|active| selected_label_names.contains(active))
-                    .cloned()
-            })
-            .unwrap_or_else(|| selected_label_fallback.clone())
-            .to_string()
-    });
-    let options = Signal::derive(move || {
-        let count = option_names.len();
-        option_names
-            .iter()
-            .enumerate()
-            .map(|(index, name)| {
-                td_string!(
-                    i18n.get_locale(),
-                    terminal.session_option,
-                    name = name.as_ref(),
-                    position = index + 1,
-                    count = count
-                )
-                .to_owned()
-            })
-            .collect()
-    });
-    let project_id = tab.project_id.clone();
-    let selectable_names = tab.session_names;
-    let project_name = tab.name;
-    let aria_label = Signal::derive(move || {
-        td_string!(
-            i18n.get_locale(),
-            terminal.choose_project_session,
-            project = project_name.as_ref()
-        )
-        .to_owned()
-    });
-
-    view! {
-        <TabRailMultiOption
-            options
-            selected_index
-            selected_label
-            aria_label
-            test_id=test_ids::PROJECT_SESSION_SELECTOR.value()
-            on_select=Callback::new(move |index| {
-                if let Some(name) = selectable_names.as_slice().get(index).cloned() {
-                    app_navigation.terminal.terminal(name);
-                }
-            })
-        >
-            <TerminalTabAppearance project_id />
-        </TabRailMultiOption>
     }
 }
 

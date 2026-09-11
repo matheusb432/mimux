@@ -134,11 +134,10 @@ impl ConnCore {
     fn resume_visibility(&mut self, now: Millis) {
         self.pending
             .push_back(ConnEffect::ReconcileRendererAfterResume);
-        if !self.automatic_reconnect
-            || !matches!(self.state, ConnState::Connected | ConnState::Degraded)
-        {
+        if !self.automatic_reconnect || matches!(self.state, ConnState::New | ConnState::Failed) {
             return;
         }
+        self.reconnect_at = None;
         self.transition(ConnState::Connecting);
         self.last_seen = now;
         self.request_socket_open(now);

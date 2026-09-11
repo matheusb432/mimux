@@ -58,11 +58,15 @@ fn labels() -> FolderPickerLabels {
         title: "Choose a project folder".to_owned(),
         description: "Open a directory, then choose it as the project location.".to_owned(),
         choose: "Choose this folder".to_owned(),
-        cancel: "Cancel".to_owned(),
+        close: "Close".to_owned(),
         parent_directory: "Back to parent folder".to_owned(),
         folder: "Folder".to_owned(),
         empty: "This folder has no child directories.".to_owned(),
         loading: "Loading folders...".to_owned(),
+        search: "Search folders".to_owned(),
+        search_placeholder: "Filter folders or enter an absolute path".to_owned(),
+        close_search: "Close folder search".to_owned(),
+        no_matches: "No folders match your search.".to_owned(),
     }
 }
 

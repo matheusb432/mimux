@@ -7,6 +7,7 @@ use clap::Parser as _;
 mod app;
 mod cli;
 mod config;
+mod connections;
 mod error;
 mod lifecycle;
 mod output;

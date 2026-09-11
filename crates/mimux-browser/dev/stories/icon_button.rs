@@ -2,7 +2,7 @@ use holt_book::{story, variant};
 use leptos::prelude::*;
 
 use crate::{
-    icon_button::{IconButton, IconButtonTone},
+    icon_button::{IconButton, IconButtonTone, IconButtonVariant},
     lucide_icon::LucideIcon,
     preview::ComponentPreview,
     text_input::{TextInput, TextInputSize},
@@ -79,6 +79,43 @@ fn states() -> AnyView {
 }
 
 #[variant]
+fn primary() -> AnyView {
+    view! {
+        <ComponentPreview>
+            <div class="flex flex-wrap items-center gap-3">
+                <IconButton aria_label="Close">
+                    <LucideIcon icon=icondata::LuX size=24 />
+                </IconButton>
+                <IconButton aria_label="Confirm" variant=IconButtonVariant::Primary>
+                    <LucideIcon icon=icondata::LuCheck size=24 />
+                </IconButton>
+                <IconButton aria_label="Save" variant=IconButtonVariant::Primary>
+                    <LucideIcon icon=icondata::LuSave size=20 />
+                </IconButton>
+                <IconButton
+                    aria_label="Confirm deletion"
+                    variant=IconButtonVariant::Primary
+                    tone=IconButtonTone::Danger
+                >
+                    <LucideIcon icon=icondata::LuTrash2 size=24 />
+                </IconButton>
+                <IconButton
+                    aria_label="Confirm unavailable"
+                    variant=IconButtonVariant::Primary
+                    disabled=true
+                >
+                    <LucideIcon icon=icondata::LuCheck size=24 />
+                </IconButton>
+                <IconButton aria_label="Saving" variant=IconButtonVariant::Primary aria_busy=true>
+                    <LucideIcon icon=icondata::LuSave size=20 />
+                </IconButton>
+            </div>
+        </ComponentPreview>
+    }
+    .into_any()
+}
+
+#[variant]
 fn input_focus() -> AnyView {
     let query = RwSignal::new("Filter text".to_owned());
 
@@ -106,4 +143,4 @@ fn input_focus() -> AnyView {
 }
 
 #[story(id = "icon-button", name = "Icon button")]
-const ICON_BUTTON: () = &[soft_disc, states, input_focus];
+const ICON_BUTTON: () = &[soft_disc, states, primary, input_focus];

@@ -14,7 +14,7 @@ use mimux_application::profiles::{
 use mimux_models::{ProfileName, ProjectId};
 use mimux_wire::{
     decode_profile_file_filter, decode_project_move_direction,
-    v1::{
+    pb::{
         AddProfileProjectsRequest, AddProfileProjectsResponse, CreateProfileRequest,
         CreateProfileResponse, DeleteProfileProjectRequest, DeleteProfileProjectResponse,
         DeleteProfileRequest, DeleteProfileResponse, ErrorDetail, ErrorReason,

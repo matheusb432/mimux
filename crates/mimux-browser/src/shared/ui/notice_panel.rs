@@ -10,6 +10,16 @@ pub enum NoticePanelPresentation {
     Overlay,
 }
 
+impl NoticePanelPresentation {
+    #[inline]
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Inline => "inline",
+            Self::Overlay => "overlay",
+        }
+    }
+}
+
 /// Renders bordered informational content inline or over a positioned container.
 #[component]
 pub fn NoticePanel(
@@ -17,25 +27,10 @@ pub fn NoticePanel(
     #[prop(optional)] presentation: NoticePanelPresentation,
     #[prop(optional, into)] hidden: Signal<bool>,
 ) -> impl IntoView {
-    let inline = presentation == NoticePanelPresentation::Inline;
-    let overlay = presentation == NoticePanelPresentation::Overlay;
-
     view! {
         <div
-            class="border border-dashed border-line px-3 text-center"
-            class:rounded-lg=inline
-            class:py-7=inline
-            class:text-sm=inline
-            class:text-faint=inline
-            class:absolute=overlay
-            class:inset-0=overlay
-            class=("z-(--z-content-overlay)", overlay)
-            class:flex=overlay
-            class:flex-col=overlay
-            class:items-center=overlay
-            class:justify-center=overlay
-            class:rounded-xl=overlay
-            class:bg-surface=overlay
+            class="ui-notice-panel"
+            data-presentation=presentation.as_str()
             class:hidden=move || hidden.get()
         >
             {children()}

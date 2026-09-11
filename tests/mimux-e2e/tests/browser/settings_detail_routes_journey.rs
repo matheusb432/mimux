@@ -28,6 +28,7 @@ async fn missing_detail_routes_keep_their_app_bar() -> Result<()> {
             ("/settings/terminal/actions/999", "Edit shared action"),
             ("/settings/terminal/actions/999/placements", "Placements"),
         ] {
+            server.authorize(page).await?;
             page.goto(&server.url(path), None).await?;
             expect(page.locator(handles::APP_BAR))
                 .to_have_count(1)

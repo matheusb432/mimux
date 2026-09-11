@@ -5,6 +5,7 @@ use std::{path::PathBuf, sync::Arc};
 use axum::extract::FromRef;
 use mimux_application::{
     ports::{AutostartManager, AutostartManagerError, MuxClient, MuxClientError},
+    projects::ProjectCatalogCache,
     terminal::quick_read::TerminalQuickReadSessions,
 };
 use mimux_infra::{
@@ -112,11 +113,14 @@ impl StreamState {
 /// Dependencies composed for gRPC operations and terminal streams.
 #[derive(Clone)]
 pub struct AppState {
+    pub(crate) terminal_activity: Option<crate::terminal_activity::TerminalActivityMonitor>,
     pub(crate) file_system: LocalFileSystem,
     pub(crate) project_file_visibility: GitIgnoreFileVisibility<LocalFileSystem>,
     pub(crate) file_operations: FileOperationAdmission,
     pub(crate) database: sqlx::SqlitePool,
+    pub(crate) project_catalog: Arc<ProjectCatalogCache>,
     pub(crate) autostart: ConfiguredAutostartManager,
+    pub(crate) push: mimux_infra::web_push::WebPushGateway,
     pub(crate) profile_terminal_tab_changes: ProfileTerminalTabChanges,
     pub(crate) recent_file_sessions: TerminalQuickReadSessions,
     pub(crate) mux: ConfiguredMuxClient,
@@ -130,6 +134,7 @@ impl AppState {
     pub fn new(
         database: sqlx::SqlitePool,
         autostart: ConfiguredAutostartManager,
+        push: mimux_infra::web_push::WebPushGateway,
         stream: StreamState,
         mux: ConfiguredMuxClient,
         terminal: DynTerminal,
@@ -137,11 +142,17 @@ impl AppState {
     ) -> Self {
         let file_system = LocalFileSystem;
         Self {
+            terminal_activity: (cfg!(any(target_os = "linux", target_os = "macos"))
+                && active_terminal_shell_lifecycle == TerminalShellLifecycle::Tmux
+                && matches!(mux, ConfiguredMuxClient::Tmux(_)))
+            .then(crate::terminal_activity::TerminalActivityMonitor::new),
             project_file_visibility: GitIgnoreFileVisibility::new(file_system),
             file_system,
             file_operations: FileOperationAdmission::default(),
             database,
+            project_catalog: Arc::new(ProjectCatalogCache::default()),
             autostart,
+            push,
             profile_terminal_tab_changes: ProfileTerminalTabChanges::default(),
             recent_file_sessions: TerminalQuickReadSessions::default(),
             mux,

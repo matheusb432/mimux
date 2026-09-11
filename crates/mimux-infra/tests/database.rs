@@ -65,7 +65,7 @@ async fn runtime_pool_creates_and_migrates_a_missing_database() {
         .unwrap();
 
     assert!(database_path.exists());
-    assert_eq!(version_count, 13);
+    assert_eq!(version_count, 22);
 }
 
 #[tokio::test]
@@ -103,6 +103,15 @@ async fn migrator_creates_the_database_idempotently_and_runtime_accepts_it() {
             (11, "add project file ignore mode".to_owned()),
             (12, "add file icon theme".to_owned()),
             (13, "add cmd palette action color".to_owned()),
+            (14, "add project upload directory".to_owned()),
+            (15, "add quick upload action".to_owned()),
+            (16, "add project push notifications".to_owned()),
+            (17, "add push subscriptions".to_owned()),
+            (18, "inherit project push notifications".to_owned()),
+            (19, "add connection pairing".to_owned()),
+            (20, "add lan configuration".to_owned()),
+            (21, "record pairing completion".to_owned()),
+            (22, "remove lan hostname".to_owned()),
         ]
     );
     migration_pool.close().await;
@@ -113,6 +122,62 @@ async fn migrator_creates_the_database_idempotently_and_runtime_accepts_it() {
     mimux_infra::db::check_database_ready(&runtime_pool)
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn version_thirteen_upgrade_preserves_layouts_and_defaults_project_uploads() {
+    type PaletteEntryRow = (i64, i64, i64, Option<String>, Option<i64>);
+    let directory = tempfile::tempdir().unwrap();
+    let database_path = mimux_infra::db::database_path_in(directory.path());
+    let pool = mimux_infra::db::build_migration_pool(&database_path)
+        .await
+        .unwrap();
+    TEST_MIGRATOR.run_to(13, &pool).await.unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO profile(profile_id, name, position) VALUES(1, 'work', 0);
+         INSERT INTO project(project_id, display_name, directory, mux_session_name)
+         VALUES('UP', 'Uploads', '/projects/up', 'up');
+         INSERT INTO cmd_palette_menu VALUES(1, 1, 'Root', 'folder'), (2, 1, 'Child', 'folder');
+         INSERT INTO cmd_palette_menu_entry(cmd_palette_menu_entry_id, profile_id, cmd_palette_menu_id, position, built_in_action, child_cmd_palette_menu_id)
+         VALUES(1, 1, 1, 0, 'escape', NULL), (2, 1, 1, 1, NULL, 2);
+         INSERT INTO profile_keybar_action(profile_keybar_action_id, profile_id, position, built_in_action)
+         VALUES(1, 1, 0, 'tab');",
+    ).execute(&pool).await.unwrap();
+    mimux_infra::db::migrate_database(&database_path, &pool)
+        .await
+        .unwrap();
+    let upload: (String, String) = sqlx::query_as(
+        "SELECT upload_directory_kind, upload_directory FROM project WHERE project_id = 'UP'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        upload,
+        ("relative".to_owned(), ".mimux/uploaded".to_owned())
+    );
+    let entries: Vec<PaletteEntryRow> = sqlx::query_as(
+        "SELECT cmd_palette_menu_entry_id, profile_id, position, built_in_action, child_cmd_palette_menu_id
+         FROM cmd_palette_menu_entry ORDER BY position",
+    ).fetch_all(&pool).await.unwrap();
+    assert_eq!(
+        entries,
+        vec![
+            (1, 1, 0, Some("escape".to_owned()), None),
+            (2, 1, 1, None, Some(2))
+        ]
+    );
+    let keybar: (i64, i64, i64, String) = sqlx::query_as(
+        "SELECT profile_keybar_action_id, profile_id, position, built_in_action FROM profile_keybar_action",
+    ).fetch_one(&pool).await.unwrap();
+    assert_eq!(keybar, (1, 1, 0, "tab".to_owned()));
+    sqlx::raw_sql(
+        "INSERT INTO cmd_palette_menu_entry(profile_id, cmd_palette_menu_id, position, built_in_action) VALUES(1, 1, 2, 'quick_upload');
+         INSERT INTO profile_keybar_action(profile_id, position, built_in_action) VALUES(1, 1, 'quick_upload');",
+    ).execute(&pool).await.unwrap();
+    assert!(sqlx::query(
+        "INSERT INTO cmd_palette_menu_entry(profile_id, cmd_palette_menu_id, position, child_cmd_palette_menu_id) VALUES(1, 2, 0, 1)",
+    ).execute(&pool).await.is_err());
 }
 
 #[tokio::test]
@@ -1068,4 +1133,40 @@ async fn cmd_palette_menu_entries_allow_create_project_session() {
          ) VALUES (1, 1, 1, 'unknown')",
     )
     .await;
+}
+
+#[tokio::test]
+async fn hostname_removal_preserves_saved_lan_access() {
+    let directory = tempfile::tempdir().unwrap();
+    let database_path = mimux_infra::db::database_path_in(directory.path());
+    let pool = mimux_infra::db::build_migration_pool(&database_path)
+        .await
+        .unwrap();
+    TEST_MIGRATOR.run_to(21, &pool).await.unwrap();
+    sqlx::query("INSERT INTO lan_configuration VALUES (1, 1, 7682, 'mimux-existing.local')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    mimux_infra::db::migrate_database(&database_path, &pool)
+        .await
+        .unwrap();
+    let settings: (bool, u16) =
+        sqlx::query_as("SELECT enabled, port FROM lan_configuration WHERE singleton = 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(settings, (true, 7682));
+    let columns: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('lan_configuration')")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(columns, ["singleton", "enabled", "port"]);
+    pool.close().await;
+    let runtime_pool = mimux_infra::db::build_runtime_pool(&database_path)
+        .await
+        .unwrap();
+    mimux_infra::db::check_database_ready(&runtime_pool)
+        .await
+        .unwrap();
 }

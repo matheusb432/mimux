@@ -4,23 +4,23 @@ use mimux_i18n::{Locale, use_i18n};
 use mimux_ui_contracts::test_ids;
 
 use crate::{
-    entities::files::{
-        sort_order::{FileGrouping, FileNameOrder, FileSortOrder},
-        sort_order_storage::FileSortOrderContext,
-    },
     shared::ui::{
-        button::Button,
         card::Card,
         chevron::Chevron,
-        dialog::{DialogActions, DialogCloseButton, DialogModal, DialogRoot, use_dialog_control},
+        dialog::{DialogActions, DialogModal, DialogRoot, use_dialog_control},
         disclosure::use_disclosure_with_initial,
         field_label::FieldLabel,
         file_icon::{FileIcon, FileIconKind},
+        icon_button::{IconButton, IconButtonVariant},
         list_item_text::ListItemText,
         lucide_icon::LucideIcon,
         note::Note,
         select::{Select, SelectOption},
         settings_row::SettingsRow,
+    },
+    views::files::{
+        sort_order::{FileGrouping, FileNameOrder, FileSortOrder},
+        sort_order_storage::FileSortOrderContext,
     },
 };
 
@@ -79,18 +79,22 @@ fn FileSortSettingContent() -> impl IntoView {
         {move || {
             view! {
                 <DialogModal
+                    close_label=t_string!(i18n, common.close)
                     title=t_string!(i18n, system_settings.file_sort_label)
                     description=t_string!(i18n, system_settings.file_sort_description)
                 >
                     <FileSortEditor draft />
                     <DialogActions>
-                        <DialogCloseButton>
-                            {move || t_string!(i18n, common.cancel)}
-                        </DialogCloseButton>
-                        <Button on_click=Callback::new(move |()| {
-                            context.save.run(draft.get_untracked());
-                            dialog.close();
-                        })>{move || t_string!(i18n, common.apply)}</Button>
+                        <IconButton
+                            variant=IconButtonVariant::Primary
+                            aria_label_signal=Signal::derive(move || t_string!(i18n, common.apply))
+                            on_click=Callback::new(move |()| {
+                                context.save.run(draft.get_untracked());
+                                dialog.close();
+                            })
+                        >
+                            <LucideIcon icon=icondata::LuCheck size=24 />
+                        </IconButton>
                     </DialogActions>
                 </DialogModal>
             }
@@ -111,7 +115,7 @@ fn FileSortTooltip() -> impl IntoView {
             <button
                 node_ref=disclosure.trigger_ref()
                 type="button"
-                class="grid h-touch-target w-touch-target shrink-0 cursor-pointer place-items-center rounded-full text-dim hover:bg-surface2 active:bg-surface2 focus-visible:outline-2 focus-visible:outline-accent"
+                class="settings-sort-tooltip-trigger"
                 aria-label=move || t_string!(i18n, system_settings.file_sort_help)
                 aria-describedby="file-sort-tooltip"
                 on:pointerenter=move |event| {
@@ -142,7 +146,7 @@ fn FileSortTooltip() -> impl IntoView {
                 <div
                     id="file-sort-tooltip"
                     role="tooltip"
-                    class="absolute right-0 top-full z-10 max-w-full rounded-lg border border-line bg-surface2 px-3 py-2 text-xs text-text shadow-dialog"
+                    class="settings-sort-tooltip"
                     on:pointerenter=move |_| hovered.set(true)
                     on:pointerleave=move |_| hovered.set(false)
                 >
@@ -186,7 +190,7 @@ fn FileSortEditor(draft: RwSignal<FileSortOrder>) -> impl IntoView {
     });
 
     view! {
-        <div class="mb-4 max-h-[55dvh] space-y-3 overflow-y-auto">
+        <div class="settings-sort-editor mb-4 space-y-3">
             <div class="space-y-1">
                 <FieldLabel
                     for_id="file-sort-grouping"

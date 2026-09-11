@@ -2,12 +2,12 @@ use std::path::{Component, Path, PathBuf};
 
 use mimux_models::RecentFilePath;
 
-use super::{TerminalQuickReadCandidate, TerminalQuickReadSessionState};
+use super::{TerminalQuickReadBatch, TerminalQuickReadCandidate, TerminalQuickReadSessionState};
 use crate::ports::{FileSystem, TerminalWorkingDirectory};
 
 #[derive(Debug)]
 pub struct RecordTerminalQuickRead {
-    pub candidate: TerminalQuickReadCandidate,
+    pub candidates: TerminalQuickReadBatch,
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -23,16 +23,26 @@ pub fn execute(
     working_directory: &dyn TerminalWorkingDirectory,
     file_system: &impl FileSystem,
 ) -> RecordTerminalQuickReadOk {
-    let TerminalQuickReadCandidate(candidate) = command.candidate;
-    let Some(path) = resolve_recent_file(
-        &candidate,
-        working_directory,
-        file_system,
-        &mut session.home_directory,
-    ) else {
-        return RecordTerminalQuickReadOk::Unchanged;
-    };
-    if session.sessions.record(&session.session_name, path) {
+    let needs_working_directory = command.candidates.candidates.iter().any(|candidate| {
+        !Path::new(&candidate.0).is_absolute() && home_relative(&candidate.0).is_none()
+    });
+    let working_directory = needs_working_directory
+        .then(|| working_directory.current_directory().ok())
+        .flatten();
+    let paths = command
+        .candidates
+        .candidates
+        .into_iter()
+        .filter_map(|TerminalQuickReadCandidate(candidate)| {
+            resolve_recent_file(
+                &candidate,
+                working_directory.as_deref(),
+                file_system,
+                &mut session.home_directory,
+            )
+        })
+        .collect::<Vec<_>>();
+    if session.sessions.record(&session.session_name, paths) {
         RecordTerminalQuickReadOk::Recorded
     } else {
         RecordTerminalQuickReadOk::Unchanged
@@ -41,7 +51,7 @@ pub fn execute(
 
 fn resolve_recent_file(
     candidate: &str,
-    working_directory: &dyn TerminalWorkingDirectory,
+    working_directory: Option<&Path>,
     file_system: &impl FileSystem,
     home_directory: &mut Option<PathBuf>,
 ) -> Option<RecentFilePath> {
@@ -54,10 +64,7 @@ fn resolve_recent_file(
         }
         home_directory.as_ref()?.join(home_relative)
     } else {
-        working_directory
-            .current_directory()
-            .ok()?
-            .join(candidate_path)
+        working_directory?.join(candidate_path)
     };
     let absolute = normalize_absolute_path(&absolute)?;
     if !file_system
@@ -189,14 +196,55 @@ mod tests {
         working_directory: &dyn TerminalWorkingDirectory,
         file_system: &impl FileSystem,
     ) -> RecordTerminalQuickReadOk {
+        let mut candidates = TerminalQuickReadBatch::default();
+        candidates.push(candidate(candidate_path));
         record_terminal_quick_read::execute(
-            RecordTerminalQuickRead {
-                candidate: candidate(candidate_path),
-            },
+            RecordTerminalQuickRead { candidates },
             session,
             working_directory,
             file_system,
         )
+    }
+
+    #[test]
+    fn repeated_relative_candidates_share_one_directory_lookup_and_metadata_check() {
+        let first = Path::new("/project/first.md");
+        let second = Path::new("/project/second.md");
+        let file_system = file_system(Path::new("/home/test"), &[first, second]);
+        let working_directory = FixedWorkingDirectory {
+            path: PathBuf::from("/project"),
+            calls: AtomicUsize::new(0),
+        };
+        let sessions = TerminalQuickReadSessions::default();
+        let session_name = SessionName::try_new("work").unwrap();
+        let updates = sessions.subscribe(&session_name);
+        let mut session = TerminalQuickReadSessionState::new(session_name, sessions);
+        let mut candidates = TerminalQuickReadBatch::default();
+        for _ in 0..100 {
+            for path in ["missing.log", "first.md", "second.md", "first.md"] {
+                candidates.push(candidate(path));
+            }
+        }
+
+        assert_eq!(
+            execute(
+                RecordTerminalQuickRead { candidates },
+                &mut session,
+                &working_directory,
+                &file_system
+            ),
+            RecordTerminalQuickReadOk::Recorded
+        );
+        assert_eq!(
+            updates
+                .snapshot()
+                .iter()
+                .map(RecentFilePath::as_path)
+                .collect::<Vec<_>>(),
+            [first, second]
+        );
+        assert_eq!(working_directory.calls.load(Ordering::Relaxed), 1);
+        assert_eq!(file_system.metadata_calls.load(Ordering::Relaxed), 3);
     }
 
     #[test]

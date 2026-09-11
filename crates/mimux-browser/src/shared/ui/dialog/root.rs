@@ -4,12 +4,10 @@ use biji_ui::components::drawer;
 use leptos::{context::Provider, html, prelude::*};
 use mimux_ui_contracts::test_ids;
 
-use super::super::button::{Button, ButtonVariant};
-
 pub(super) const DIALOG_HIDE_DELAY: Duration = Duration::from_millis(150);
-pub(super) const DIALOG_SCRIM_CLASS: &str = "fixed inset-0 z-(--z-dialog-scrim) bg-scrim transition-opacity duration-150 motion-reduce:transition-none";
-pub(super) const DIALOG_SHOW_CLASS: &str = "pointer-events-auto opacity-100";
-pub(super) const DIALOG_HIDE_CLASS: &str = "pointer-events-none opacity-0";
+pub(super) const DIALOG_SCRIM_CLASS: &str = "ui-dialog-scrim";
+pub(super) const DIALOG_SHOW_CLASS: &str = "ui-dialog-show";
+pub(super) const DIALOG_HIDE_CLASS: &str = "ui-dialog-hide";
 
 /// Selects the layout participation of a [`DialogRoot`].
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -100,7 +98,18 @@ pub(super) fn DialogFocusReturn(
                 use wasm_bindgen::JsCast;
 
                 let selector = format!(r#"button[data-testid="{test_id}"]"#);
-                if let Ok(Some(trigger)) = boundary.query_selector(&selector)
+                let trigger = boundary
+                    .query_selector(&selector)
+                    .ok()
+                    .flatten()
+                    .or_else(|| {
+                        boundary
+                            .owner_document()?
+                            .query_selector(&selector)
+                            .ok()
+                            .flatten()
+                    });
+                if let Some(trigger) = trigger
                     && let Ok(trigger) = trigger.dyn_into::<web_sys::HtmlElement>()
                 {
                     let _ = trigger.focus();
@@ -165,27 +174,12 @@ pub fn DialogTrigger(
 
     view! {
         <DialogTriggerButton
-            compact_dashed
-            icon_tile
-            full_width_dashed
             aria_label
             test_id
             {..}
-            class:min-h-touch-target=compact_dashed || full_width_dashed
-            class:border-dashed=compact_dashed || full_width_dashed
-            class:px-3=compact_dashed || full_width_dashed
-            class:text-center=compact_dashed || full_width_dashed
-            class:font-semibold=compact_dashed || full_width_dashed
-            class=("hover:border-accent", compact_dashed || full_width_dashed)
-            class:grid=icon_tile
-            class:place-items-center=icon_tile
-            class=("hover:bg-surface2", icon_tile)
-            class:bg-surface=icon_tile || full_width_dashed
-            class=("focus:outline-none", icon_tile || full_width_dashed)
-            class=("focus-visible:ring-2", icon_tile || full_width_dashed)
-            class=("focus-visible:ring-accent", icon_tile || full_width_dashed)
-            class:rounded-xl=full_width_dashed
-            class:text-accent=compact_dashed
+            class:ui-dialog-trigger-compact=compact_dashed
+            class:ui-dialog-trigger-icon=icon_tile
+            class:ui-dialog-trigger-full=full_width_dashed
         >
             {children()}
         </DialogTriggerButton>
@@ -195,33 +189,11 @@ pub fn DialogTrigger(
 #[component]
 fn DialogTriggerButton(
     children: Children,
-    compact_dashed: bool,
-    icon_tile: bool,
-    full_width_dashed: bool,
     aria_label: Option<String>,
     test_id: String,
 ) -> impl IntoView {
     view! {
-        <drawer::Trigger
-            class="border border-line cursor-pointer"
-            {..}
-            data-testid=test_id
-            aria-label=aria_label
-            class:shrink-0=compact_dashed
-            class:rounded-lg=compact_dashed
-            class:bg-transparent=compact_dashed
-            class=("py-1.5", compact_dashed)
-            class:text-xs=compact_dashed
-            class:h-touch-target=icon_tile
-            class:w-touch-target=icon_tile
-            class:rounded-md=icon_tile
-            class:text-text=icon_tile
-            class:w-full=full_width_dashed
-            class:py-3=full_width_dashed
-            class:text-sm=full_width_dashed
-            class:text-dim=full_width_dashed
-            class=("hover:text-text", full_width_dashed)
-        >
+        <drawer::Trigger class="ui-dialog-trigger" {..} data-testid=test_id aria-label=aria_label>
             {children()}
         </drawer::Trigger>
     }
@@ -229,12 +201,25 @@ fn DialogTriggerButton(
 
 /// Closes the current dialog through its shared controller.
 #[component]
-pub fn DialogCloseButton(children: Children) -> impl IntoView {
+pub fn DialogCloseButton(
+    #[prop(into)] label: String,
+    #[prop(optional, into)] disabled: Signal<bool>,
+    #[prop(optional)] on_close: Option<Callback<()>>,
+) -> impl IntoView {
     let dialog = use_dialog_control();
-
     view! {
-        <Button variant=ButtonVariant::Secondary on_click=Callback::new(move |()| dialog.close())>
-            {children()}
-        </Button>
+        <super::super::icon_button::IconButton
+            aria_label=label
+            disabled
+            on_click=Callback::new(move |()| {
+                if let Some(on_close) = on_close {
+                    on_close.run(());
+                }
+                dialog.close();
+            })
+        >
+
+            <super::super::lucide_icon::LucideIcon icon=icondata::LuX size=24 />
+        </super::super::icon_button::IconButton>
     }
 }

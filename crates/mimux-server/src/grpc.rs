@@ -11,11 +11,12 @@ use axum::{
 use mimux_models::{ProfileId, UploadFileBytes};
 use mimux_wire::{
     FILE_DESCRIPTOR_SET,
-    v1::{
+    pb::{
         ErrorDetail, ErrorReason, command_palette_service_server::CommandPaletteServiceServer,
         file_service_server::FileServiceServer, profile_service_server::ProfileServiceServer,
         profile_terminal_tab_service_server::ProfileTerminalTabServiceServer,
         project_service_server::ProjectServiceServer,
+        push_notification_service_server::PushNotificationServiceServer,
         system_settings_service_server::SystemSettingsServiceServer,
         terminal_session_service_server::TerminalSessionServiceServer,
     },
@@ -28,10 +29,12 @@ use tower::ServiceBuilder;
 use crate::state::AppState;
 
 mod command_palette;
+pub(crate) mod connections;
 mod files;
 mod profile_terminal_tabs;
 mod profiles;
 mod projects;
+mod push_notifications;
 mod system_settings;
 mod terminal_sessions;
 
@@ -40,6 +43,7 @@ use files::FileApi;
 use profile_terminal_tabs::ProfileTerminalTabApi;
 use profiles::ProfileApi;
 use projects::ProjectApi;
+use push_notifications::PushNotificationApi;
 use system_settings::SystemSettingsApi;
 use terminal_sessions::TerminalSessionApi;
 
@@ -73,6 +77,10 @@ impl GrpcApi {
         let project_server = ProjectServiceServer::new(ProjectApi::new(state.clone()))
             .max_decoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
             .max_encoding_message_size(MAX_RESPONSE_MESSAGE_SIZE);
+        let push_notification_server =
+            PushNotificationServiceServer::new(PushNotificationApi::new(state.clone()))
+                .max_decoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
+                .max_encoding_message_size(MAX_RESPONSE_MESSAGE_SIZE);
         let system_settings_server =
             SystemSettingsServiceServer::new(SystemSettingsApi::new(state.clone()))
                 .max_decoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
@@ -97,6 +105,9 @@ impl GrpcApi {
             .await;
         health_reporter
             .set_serving::<ProjectServiceServer<ProjectApi>>()
+            .await;
+        health_reporter
+            .set_serving::<PushNotificationServiceServer<PushNotificationApi>>()
             .await;
         health_reporter
             .set_serving::<SystemSettingsServiceServer<SystemSettingsApi>>()
@@ -126,6 +137,7 @@ impl GrpcApi {
                     tonic_web::GrpcWebLayer::new().named_layer(profile_terminal_tab_server),
                 )
                 .add_service(tonic_web::GrpcWebLayer::new().named_layer(project_server))
+                .add_service(tonic_web::GrpcWebLayer::new().named_layer(push_notification_server))
                 .add_service(tonic_web::GrpcWebLayer::new().named_layer(system_settings_server))
                 .add_service(tonic_web::GrpcWebLayer::new().named_layer(terminal_session_server))
                 .add_service(tonic_web::GrpcWebLayer::new().named_layer(health_server))
@@ -147,6 +159,26 @@ impl GrpcApi {
         })
     }
 
+    pub(crate) async fn with_connections(
+        mut self,
+        security: crate::connections::ConnectionSecurity,
+        lan: std::sync::Arc<crate::connections::lan::LanRuntime>,
+    ) -> Self {
+        use mimux_wire::pb::connection_service_server::ConnectionServiceServer;
+        self.health_reporter
+            .set_serving::<ConnectionServiceServer<connections::ConnectionApi>>()
+            .await;
+        let service = ConnectionServiceServer::new(connections::ConnectionApi { security, lan })
+            .max_decoding_message_size(4096)
+            .max_encoding_message_size(MAX_REQUEST_MESSAGE_SIZE);
+        self.router = self.router.merge(
+            tonic::service::Routes::new(tonic_web::GrpcWebLayer::new().named_layer(service))
+                .into_axum_router()
+                .reset_fallback(),
+        );
+        self
+    }
+
     pub(crate) fn into_parts(self) -> (Router, GrpcHealth) {
         (
             self.router,
@@ -165,6 +197,11 @@ pub(crate) struct GrpcHealth {
 impl GrpcHealth {
     pub(crate) async fn mark_not_serving(&self) {
         self.reporter
+            .set_not_serving::<mimux_wire::pb::connection_service_server::ConnectionServiceServer<
+                connections::ConnectionApi,
+            >>()
+            .await;
+        self.reporter
             .set_not_serving::<FileServiceServer<FileApi>>()
             .await;
         self.reporter
@@ -178,6 +215,9 @@ impl GrpcHealth {
             .await;
         self.reporter
             .set_not_serving::<ProjectServiceServer<ProjectApi>>()
+            .await;
+        self.reporter
+            .set_not_serving::<PushNotificationServiceServer<PushNotificationApi>>()
             .await;
         self.reporter
             .set_not_serving::<SystemSettingsServiceServer<SystemSettingsApi>>()
@@ -210,7 +250,7 @@ pub(super) fn logged_status(
     message: &'static str,
     detail: ErrorDetail,
 ) -> Status {
-    eprintln!("mimux-server: {context}: {error}");
+    tracing::warn!(context, %error, "gRPC request failed");
     status(code, message, detail)
 }
 
@@ -240,10 +280,16 @@ pub(super) fn invalid_argument(field: &'static str) -> Status {
         "icon" => "project icon is invalid",
         "color_override" => "project color override is invalid",
         "file_ignore_mode" => "project file ignore mode is invalid",
+        "changes" => "project update selects no valid changes",
+        "push_notifications" => "project push notification setting is invalid",
         "session_name" => "terminal session name is invalid",
         "session_names" => "terminal session names are invalid",
         "terminal_shell_lifecycle" => "terminal shell lifecycle is invalid",
         "command_palette_action_id" => "command palette action ID is invalid",
+        "acknowledged_warnings" => "acknowledged project update warnings are invalid",
+        "endpoint" => "push subscription endpoint is invalid",
+        "app_origin" => "push subscription app origin is invalid",
+        "p256dh" | "auth" => "push subscription keys are invalid",
         _ => "request field is invalid",
     };
     status(
@@ -285,7 +331,7 @@ pub(crate) async fn serve(
     );
     let listener = listener.tap_io(|tcp_stream| {
         if let Err(error) = tcp_stream.set_nodelay(true) {
-            eprintln!("mimux-server: failed to set TCP_NODELAY on incoming connection: {error}");
+            tracing::warn!(%error, "failed to set TCP_NODELAY on an incoming connection");
         }
     });
     let (shutdown_started_sender, shutdown_started_receiver) = tokio::sync::oneshot::channel();

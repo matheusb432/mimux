@@ -54,20 +54,6 @@ pub fn Select(
 ) -> impl IntoView {
     let overlay = presentation == SelectPresentation::Overlay;
     let field = presentation == SelectPresentation::Field;
-    let control_wrapper_class = if overlay {
-        "absolute inset-0 h-full w-full"
-    } else {
-        "relative w-full"
-    };
-    let presentation_class = match presentation {
-        SelectPresentation::Field => {
-            "min-h-touch-target w-full rounded-xl border bg-surface2 py-2 pl-3 pr-10 text-input font-medium hover:bg-surface focus-visible:ring-2 disabled:opacity-50 disabled:hover:bg-surface2"
-        }
-        SelectPresentation::Overlay => "absolute inset-0 h-full w-full opacity-0",
-    };
-    let select_class = format!(
-        "peer block cursor-pointer appearance-none text-text outline-none focus:outline-none disabled:cursor-default {presentation_class}"
-    );
     let has_error = Signal::derive(move || {
         field
             && error
@@ -82,15 +68,14 @@ pub fn Select(
 
     view! {
         <div class:w-full=field class:contents=overlay>
-            <div class=control_wrapper_class>
+            <div class:relative=field class:w-full=field class:ui-select-overlay-wrapper=overlay>
                 <select
                     id=id
                     name=name
                     data-testid=move || test_id.get()
-                    class=select_class
-                    class=("border-transparent", field)
-                    class=("focus:border-accent", field)
-                    class=("focus-visible:ring-accent/25", field)
+                    class="peer ui-select"
+                    class:ui-select-field=field
+                    class:ui-select-overlay=overlay
                     aria-label=move || aria_label.get()
                     aria-invalid=move || has_error.get().then_some("true")
                     aria-describedby=move || {
@@ -112,37 +97,16 @@ pub fn Select(
                         }
                     }
                 >
-                    <For
-                        each=move || options.get().into_iter().enumerate()
-                        key=|(index, option)| {
-                            (*index, option.value.clone(), option.label.clone(), option.disabled)
-                        }
-                        children=move |(_, option)| {
-                            view! {
-                                <option value=option.value prop:disabled=option.disabled>
-                                    {option.label}
-                                </option>
-                            }
-                        }
-                    />
+                    <SelectOptions options selected_value />
                 </select>
                 {field
                     .then(|| {
-                        view! {
-                            <span
-                                class="pointer-events-none absolute inset-0 rounded-xl border border-danger opacity-0 duration-150 motion-safe:transition-opacity motion-reduce:transition-none peer-focus-visible:ring-2 peer-focus-visible:ring-danger/25"
-                                class:opacity-100=move || has_error.get()
-                                aria-hidden="true"
-                            ></span>
-                        }
+                        view! { <span class="ui-select-error-overlay" aria-hidden="true"></span> }
                     })}
                 {field
                     .then(|| {
                         view! {
-                            <span
-                                class="pointer-events-none absolute right-3 top-1/2 grid -translate-y-1/2 place-items-center text-faint peer-focus:text-accent peer-disabled:opacity-50"
-                                aria-hidden="true"
-                            >
+                            <span class="ui-select-chevron" aria-hidden="true">
                                 <LucideIcon icon=icondata::LuChevronDown size=17 />
                             </span>
                         }
@@ -150,5 +114,32 @@ pub fn Select(
             </div>
             {error.filter(|_| field).map(|message| view! { <FieldError id=error_id message /> })}
         </div>
+    }
+}
+
+#[component]
+fn SelectOptions(
+    options: Signal<Vec<SelectOption>>,
+    selected_value: Signal<String>,
+) -> impl IntoView {
+    view! {
+        <For
+            each=move || options.get().into_iter().enumerate()
+            key=|(index, option)| {
+                (*index, option.value.clone(), option.label.clone(), option.disabled)
+            }
+            children=move |(_, option)| {
+                let option_value = option.value.clone();
+                view! {
+                    <option
+                        value=option.value
+                        prop:selected=move || selected_value.get() == option_value
+                        prop:disabled=option.disabled
+                    >
+                        {option.label}
+                    </option>
+                }
+            }
+        />
     }
 }

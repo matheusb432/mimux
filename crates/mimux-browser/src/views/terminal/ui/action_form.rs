@@ -14,7 +14,6 @@ use self::model::{
 };
 use super::item_fields::CommandPaletteItemFields;
 use crate::{
-    entities::terminal_actions::custom_action_detail,
     shared::ui::{
         button::{Button, ButtonType, ButtonVariant},
         checkbox::Checkbox,
@@ -28,6 +27,7 @@ use crate::{
         text_input::{TextInput, TextInputSurface},
         toggle_group::{ToggleGroup, ToggleOption},
     },
+    views::terminal::terminal_actions::custom_action_detail,
 };
 
 #[component]
@@ -68,7 +68,7 @@ pub(crate) fn TerminalActionForm(
 
     view! {
         <form
-            class="flex min-h-0 flex-1 flex-col"
+            class="terminal-action-form"
             novalidate
             on:submit=move |event| {
                 event.prevent_default();
@@ -108,8 +108,8 @@ fn ActionFormFields(
     let icon_form = form.clone();
 
     view! {
-        <div class="min-h-0 flex-1 overflow-y-auto px-3 py-3">
-            <p class="rounded-xl border border-line bg-surface px-3 py-2 text-xs leading-relaxed text-dim">
+        <div class="terminal-action-form-fields">
+            <p class="terminal-action-form-note">
                 {move || t_string!(i18n, command_palette.shared_definition_notice)}
             </p>
 
@@ -143,7 +143,7 @@ fn ActionFormFields(
                 .map(|definition| {
                     let detail = custom_action_detail(i18n.get_locale(), &definition);
                     view! {
-                        <div class="mt-4 rounded-xl border border-line bg-surface px-3 py-3">
+                        <div class="mt-4 terminal-action-form-preserved-definition">
                             <p class="text-xs font-semibold text-text">
                                 {move || t_string!(i18n, command_palette.definition_preserved)}
                             </p>
@@ -174,7 +174,7 @@ fn ActionFormActions(
     };
 
     view! {
-        <div class="grid shrink-0 grid-cols-2 gap-2 border-t border-line bg-surface px-3 py-3">
+        <div class="terminal-action-form-actions">
             <Button variant=ButtonVariant::Secondary disabled=pending on_click=on_cancel>
                 {move || t_string!(i18n, common.cancel)}
             </Button>
@@ -253,7 +253,7 @@ fn ActionDefinitionFields(
     view! {
         <div class="mt-4">
             <div class="flex items-center justify-between gap-3">
-                <p class="text-xs font-bold uppercase tracking-overline text-faint">
+                <p class="terminal-action-section-title">
                     {move || t_string!(i18n, command_palette.input_type)}
                 </p>
                 <ToggleGroup aria_label=t_string!(i18n, command_palette.input_type)>
@@ -367,7 +367,7 @@ fn ActionCombinationField(form: FormHandle<ActionFormValues>) -> impl IntoView {
 
     view! {
         <div class="mt-4">
-            <p class="mb-2 text-xs font-bold uppercase tracking-overline text-faint">
+            <p class="mb-2 terminal-action-section-title">
                 {move || t_string!(i18n, command_palette.key_combination)}
             </p>
             <KeyCombinationPicker
@@ -428,7 +428,7 @@ fn action_key_combination_labels(locale: Locale) -> KeyCombinationPickerLabels {
         modifiers: td_string!(locale, command_palette.modifier).to_owned(),
         control: td_string!(locale, command_palette.control).to_owned(),
         alt: td_string!(locale, command_palette.alt).to_owned(),
-        cancel: td_string!(locale, common.cancel).to_owned(),
+        close: td_string!(locale, common.close).to_owned(),
         apply: td_string!(locale, command_palette.apply).to_owned(),
     }
 }

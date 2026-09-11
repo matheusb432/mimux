@@ -4,7 +4,10 @@ use leptos_router::{components::Outlet, hooks::use_location};
 use mimux_i18n::use_i18n;
 use mimux_ui_contracts::test_ids;
 
-use super::application_router::AppRoute;
+use super::{
+    application_router::AppRoute,
+    files_route_view::{FilesRouteHistory, is_files_path},
+};
 use crate::shared::ui::tab_bar_button::TabBarButton;
 
 #[component]
@@ -21,17 +24,20 @@ fn TabBar() -> impl IntoView {
     let location = use_location();
     let terminal_active =
         Signal::derive(move || location.pathname.get() == AppRoute::TerminalPicker.path());
-    let files_active = Signal::derive(move || location.pathname.get() == AppRoute::Files.path());
+    let files_active = Signal::derive(move || is_files_path(&location.pathname.get()));
     let navigate = leptos_router::hooks::use_navigate();
     let files_navigation = navigate.clone();
+    let files_history = expect_context::<FilesRouteHistory>();
 
     view! {
-        <nav
-            data-testid=test_ids::APPLICATION_TAB_BAR.value()
-            class="fixed bottom-0 left-0 right-0 z-(--z-navigation) flex border-t border-line bg-surface pb-safe-area-bottom"
-        >
+        <nav data-testid=test_ids::APPLICATION_TAB_BAR.value() class="application-tab-bar">
             <TabBarButton
                 label=Signal::derive(move || t_string!(i18n, navigation.terminal).to_owned())
+                badge=move || {
+                    view! {
+                        <crate::views::terminal::ui::terminal_tab_status::TerminalNoticeBadge />
+                    }
+                }
                 icon=icondata::LuSquareTerminal
                 active=terminal_active
                 test_id=test_ids::TERMINAL_TAB_BUTTON.value()
@@ -49,7 +55,7 @@ fn TabBar() -> impl IntoView {
                 test_id=test_ids::FILES_TAB_BUTTON.value()
                 on_click=Callback::new(move |()| {
                     files_navigation(
-                        AppRoute::Files.path(),
+                        &files_history.0.get_untracked(),
                         leptos_router::NavigateOptions::default(),
                     );
                 })

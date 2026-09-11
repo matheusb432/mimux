@@ -34,6 +34,7 @@ impl DpadDirection {
         }
     }
 
+    #[inline]
     const fn hitbox_clip_class(self) -> &'static str {
         match self {
             Self::Up => "[clip-path:polygon(0_0,100%_0,50%_100%)]",
@@ -43,6 +44,7 @@ impl DpadDirection {
         }
     }
 
+    #[inline]
     const fn active_icon_translation_class(self) -> &'static str {
         match self {
             Self::Up => "translate-y-0.5",
@@ -131,7 +133,7 @@ pub fn Dpad(
                 if interaction.active_direction.get().is_some() { "active" } else { "idle" }
             }
             data-design="faceted-disc"
-            class="relative isolate h-24 w-24 touch-none select-none overflow-hidden rounded-full border border-line bg-surface shadow-popover outline-none focus-within:ring-2 focus-within:ring-accent focus-within:ring-offset-2 focus-within:ring-offset-bg"
+            class="ui-dpad"
             class:border-accent=move || interaction.active_direction.get().is_some()
             class:opacity-40=move || disabled.get()
             class:opacity-45=move || !disabled.get()
@@ -162,14 +164,8 @@ pub fn Dpad(
                 interaction
             />
 
-            <span
-                aria-hidden="true"
-                class="pointer-events-none absolute left-1/2 top-1/2 z-10 h-px w-[142%] -translate-x-1/2 -translate-y-1/2 rotate-45 bg-line"
-            ></span>
-            <span
-                aria-hidden="true"
-                class="pointer-events-none absolute left-1/2 top-1/2 z-10 h-px w-[142%] -translate-x-1/2 -translate-y-1/2 -rotate-45 bg-line"
-            ></span>
+            <span aria-hidden="true" class="ui-dpad-divider rotate-45"></span>
+            <span aria-hidden="true" class="ui-dpad-divider -rotate-45"></span>
         </div>
     }
 }
@@ -274,7 +270,7 @@ fn DpadButton(
             data-state=move || if active() { "active" } else { "idle" }
             aria-label=label
             disabled=disabled
-            class="absolute z-0 grid touch-none select-none place-items-center border-0 bg-surface p-0 text-accent outline-none duration-75 cursor-pointer hover:bg-surface2 hover:text-accent2 motion-safe:transition-colors motion-reduce:transition-none focus-visible:bg-surface2 focus-visible:text-accent2 disabled:pointer-events-none disabled:cursor-default"
+            class="ui-dpad-button"
             class:inset-x-0=vertical
             class:inset-y-0=horizontal
             class:top-0=direction == DpadDirection::Up
@@ -302,7 +298,7 @@ fn DpadButton(
             }
         >
             <span
-                class="grid place-items-center motion-safe:transition-transform motion-reduce:transition-none"
+                class="ui-dpad-icon"
                 class:scale-90=active
                 class=(active_icon_translation_class, active)
             >

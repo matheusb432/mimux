@@ -325,10 +325,11 @@ pub enum TerminalBuiltInAction {
     BeginSelection,
     OpenSettings,
     CycleTheme,
+    QuickUpload,
 }
 
 impl TerminalBuiltInAction {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::Escape,
         Self::Tab,
         Self::Control,
@@ -347,6 +348,7 @@ impl TerminalBuiltInAction {
         Self::BeginSelection,
         Self::OpenSettings,
         Self::CycleTheme,
+        Self::QuickUpload,
     ];
 
     pub const COMMAND_PALETTE_DEFAULTS: [Self; 5] = [
@@ -393,6 +395,7 @@ impl TerminalBuiltInAction {
             Self::BeginSelection => "begin_selection",
             Self::OpenSettings => "open_settings",
             Self::CycleTheme => "cycle_theme",
+            Self::QuickUpload => "quick_upload",
         }
     }
 }
@@ -426,6 +429,7 @@ impl FromStr for TerminalBuiltInAction {
             "begin_selection" => Ok(Self::BeginSelection),
             "open_settings" => Ok(Self::OpenSettings),
             "cycle_theme" => Ok(Self::CycleTheme),
+            "quick_upload" => Ok(Self::QuickUpload),
             _ => Err(TerminalBuiltInActionError {
                 value: value.to_string(),
             }),
@@ -1195,7 +1199,7 @@ mod tests {
 
     #[test]
     fn terminal_built_ins_have_surface_specific_defaults_without_reconnect() {
-        assert_eq!(TerminalBuiltInAction::ALL.len(), 18);
+        assert_eq!(TerminalBuiltInAction::ALL.len(), 19);
         assert_eq!(TerminalBuiltInAction::KEYBAR_DEFAULTS.len(), 12);
         assert_eq!(
             TerminalBuiltInAction::COMMAND_PALETTE_DEFAULTS,

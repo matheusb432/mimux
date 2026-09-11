@@ -18,4 +18,7 @@ pub(in crate::views::terminal) mod terminal_quick_read;
 pub(in crate::views::terminal) mod terminal_scroll_joystick;
 pub(in crate::views::terminal) mod terminal_selection_interaction;
 pub(in crate::views::terminal) mod terminal_status;
+pub(crate) mod terminal_tab_status;
 pub(in crate::views::terminal) mod terminal_tabs;
+
+pub(super) mod terminal_quick_upload;

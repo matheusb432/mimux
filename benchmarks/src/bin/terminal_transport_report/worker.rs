@@ -236,6 +236,7 @@ async fn perform_handshake(socket: &mut BenchmarkSocket) -> Result<()> {
                     decode_terminal_server_frame(encoded)?
                         == (TerminalServerFrame::Hello {
                             reconnect_policy: TerminalReconnectPolicy::Explicit,
+                            stream_state: mimux_wire::terminal::TerminalStreamState::Fresh,
                         }),
                     "benchmark server returned a non-Hello opening frame"
                 );

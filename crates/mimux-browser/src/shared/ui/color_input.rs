@@ -17,7 +17,7 @@ pub fn ColorInput(
             name=name
             data-testid=test_id
             type="color"
-            class="block min-h-touch-target w-full min-w-16 cursor-pointer rounded-lg border border-line bg-surface p-1 outline-none focus:border-accent focus-visible:ring-2 focus-visible:ring-accent/25 disabled:cursor-default disabled:opacity-60"
+            class="ui-color-input"
             aria-label=aria_label
             prop:disabled=move || disabled.get()
             prop:value=move || value.get()

@@ -1,5 +1,7 @@
 //! Direct login-shell terminal adapter.
 
+use mimux_models::terminal::dimensions::TerminalDimensions;
+
 mod session;
 
 use std::{
@@ -76,6 +78,7 @@ impl LocalShellTerminalClient {
         &self,
         session_name: &SessionName,
         directory: &ProjectPath,
+        dimensions: TerminalDimensions,
         start_error: fn(anyhow::Error) -> TerminalClientError,
     ) -> Result<Arc<ManagedShell>, TerminalClientError> {
         if !project_shell_directory_exists(directory)? {
@@ -90,7 +93,8 @@ impl LocalShellTerminalClient {
         }
         sessions.remove(session_name);
         let child_label = format!("shell {}", session_name.as_ref());
-        let shell = ManagedShell::spawn(directory.as_path(), &child_label).map_err(start_error)?;
+        let shell = ManagedShell::spawn(directory.as_path(), &child_label, dimensions)
+            .map_err(start_error)?;
         sessions.insert(session_name.clone(), Arc::clone(&shell));
         Ok(shell)
     }
@@ -109,8 +113,17 @@ impl LocalShellTerminalClient {
         &self,
         session_name: &SessionName,
         directory: &ProjectPath,
+        dimensions: TerminalDimensions,
     ) -> Result<Option<Box<dyn TerminalSession>>, TerminalClientError> {
-        let shell = self.ensure_shell(session_name, directory, TerminalClientError::Open)?;
+        let shell = self.ensure_shell(
+            session_name,
+            directory,
+            dimensions,
+            TerminalClientError::Open,
+        )?;
+        shell
+            .resize(dimensions.columns(), dimensions.rows())
+            .map_err(TerminalClientError::Open)?;
         let attachment = shell.attach();
         if attachment.is_none() {
             self.remove_ended_shell(session_name, &shell);
@@ -146,22 +159,29 @@ impl TerminalClient for LocalShellTerminalClient {
     fn open(
         &self,
         target: &TerminalTarget,
+        dimensions: TerminalDimensions,
     ) -> Result<Box<dyn TerminalSession>, TerminalClientError> {
         let (session_name, directory) = project_shell_target(target)?;
-        if let Some(attachment) = self.attach_once(session_name, directory)? {
+        if let Some(attachment) = self.attach_once(session_name, directory, dimensions)? {
             return Ok(attachment);
         }
-        self.attach_once(session_name, directory)?.ok_or_else(|| {
-            TerminalClientError::Open(anyhow::anyhow!(
-                "project shell exited while attaching: {session_name}"
-            ))
-        })
+        self.attach_once(session_name, directory, dimensions)?
+            .ok_or_else(|| {
+                TerminalClientError::Open(anyhow::anyhow!(
+                    "project shell exited while attaching: {session_name}"
+                ))
+            })
     }
 
     fn create(&self, target: &TerminalTarget) -> Result<(), TerminalClientError> {
         let (session_name, directory) = project_shell_target(target)?;
-        self.ensure_shell(session_name, directory, TerminalClientError::Creation)
-            .map(drop)
+        self.ensure_shell(
+            session_name,
+            directory,
+            TerminalDimensions::default(),
+            TerminalClientError::Creation,
+        )
+        .map(drop)
     }
 }
 

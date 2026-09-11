@@ -11,9 +11,7 @@ use axum::extract::ws::{CloseFrame, Message, WebSocket};
 use futures_util::{SinkExt, StreamExt, stream::SplitSink};
 use mimux_application::{
     ports::{TerminalSession, TerminalWorkingDirectory},
-    terminal::quick_read::{
-        TerminalQuickReadCandidate, TerminalQuickReadIngestor, TerminalQuickReadUpdates,
-    },
+    terminal::quick_read::{TerminalQuickReadIngestor, TerminalQuickReadUpdates},
 };
 use mimux_infra::pty::{ChildSpec, PtyProcess};
 use mimux_models::RecentFiles;
@@ -29,7 +27,7 @@ use self::{
     core::{BridgeCore, BridgeInput, BridgeOutput, BridgeStopReason, PeerFrame},
 };
 use crate::{
-    recent_files::{DetectionWorker, RecentFileBridge},
+    recent_files::{DetectionCandidates, DetectionWorker, RecentFileBridge},
     state::StreamState,
 };
 
@@ -44,12 +42,15 @@ pub const ECHO_TERM: &str = "__mimux_echo__";
 
 pub(crate) const PICK_CAPTURE_LABEL: &str = "pick";
 
-pub(crate) fn open_echo_session(state: &StreamState) -> anyhow::Result<Box<dyn TerminalSession>> {
+pub(crate) fn open_echo_session(
+    state: &StreamState,
+    dimensions: mimux_wire::terminal::TerminalDimensions,
+) -> anyhow::Result<Box<dyn TerminalSession>> {
     let spec = ChildSpec {
         program: "cat".to_owned(),
         args: Vec::new(),
     };
-    PtyProcess::spawn_raw(&spec, &state.cwd)
+    PtyProcess::spawn_raw(&spec, &state.cwd, dimensions)
         .map(|session| Box::new(session) as Box<dyn TerminalSession>)
 }
 
@@ -87,9 +88,10 @@ fn create_output_capture(directory: &Path, label: &str, millis: u128) -> Option<
     match std::fs::File::create(&path) {
         Ok(file) => Some(file),
         Err(error) => {
-            eprintln!(
-                "mimux-server: MIMUX_TERM_CAPTURE: cannot create {}: {error}",
-                path.display()
+            tracing::warn!(
+                path = %path.display(),
+                %error,
+                "MIMUX_TERM_CAPTURE cannot create the capture file"
             );
             None
         }
@@ -101,36 +103,19 @@ enum ReaderFlow {
     Stop,
 }
 
-fn enqueue_quick_read_candidates(
-    ingestor: &mut TerminalQuickReadIngestor,
-    candidate_sender: &Sender<TerminalQuickReadCandidate>,
-    buffer: &[u8],
-) {
-    for candidate in ingestor.ingest(buffer) {
-        match candidate_sender.try_send(candidate) {
-            Ok(()) => {}
-            Err(TrySendError::Full(_)) => {
-                eprintln!("mimux-server: terminal file detection queue is full");
-                return;
-            }
-            Err(TrySendError::Closed(_)) => return,
-        }
-    }
-}
-
 fn forward_output_chunk(
     buffer: &[u8],
     output_sender: &Sender<TerminalData>,
     cancellation: &BridgeCancellation,
     capture: &mut OutputCapture,
     quick_read_ingestor: &mut Option<TerminalQuickReadIngestor>,
-    candidate_sender: Option<&Sender<TerminalQuickReadCandidate>>,
+    candidate_sender: Option<&DetectionCandidates>,
 ) -> ReaderFlow {
     capture.tee(buffer);
     if let (Some(ingestor), Some(candidate_sender)) =
         (quick_read_ingestor.as_mut(), candidate_sender)
     {
-        enqueue_quick_read_candidates(ingestor, candidate_sender, buffer);
+        candidate_sender.enqueue(ingestor.ingest(buffer));
     }
     let Ok(data) = TerminalData::try_new(buffer.to_vec()) else {
         cancellation.cancel();
@@ -152,7 +137,7 @@ fn read_output(
     cancellation: &BridgeCancellation,
     capture: &mut OutputCapture,
     mut quick_read_ingestor: Option<TerminalQuickReadIngestor>,
-    candidate_sender: Option<&Sender<TerminalQuickReadCandidate>>,
+    candidate_sender: Option<&DetectionCandidates>,
 ) {
     let mut buffer = [0u8; limits::READ_BUFFER_BYTES];
     loop {
@@ -180,7 +165,7 @@ fn spawn_output_reader(
     cancellation: BridgeCancellation,
     capture_label: String,
     quick_read_ingestor: Option<TerminalQuickReadIngestor>,
-    candidate_sender: Option<Sender<TerminalQuickReadCandidate>>,
+    candidate_sender: Option<DetectionCandidates>,
 ) -> std::thread::JoinHandle<()> {
     let capture_directory = std::env::var("MIMUX_TERM_CAPTURE").ok().map(PathBuf::from);
     let capture_millis = SystemTime::now()
@@ -362,11 +347,19 @@ fn drive_output(
             forward_input(input, cancellation, bytes).then_some(DriveOutcome::Aborted)
         }
         BridgeOutput::Resize { cols, rows } => {
-            session.resize(cols, rows);
+            if let Err(error) = session.resize(cols, rows) {
+                tracing::warn!(
+                    cols,
+                    rows,
+                    error = format!("{error:#}"),
+                    "terminal resize failed"
+                );
+                return Some(DriveOutcome::Aborted);
+            }
             None
         }
         BridgeOutput::Stop(reason) => {
-            eprintln!("mimux-server: bridge stopped: {reason:?}");
+            tracing::info!(reason = ?reason, "terminal bridge stopped");
             Some(DriveOutcome::Stop(reason))
         }
     }
@@ -445,6 +438,7 @@ pub(crate) async fn bridge(
     session: Box<dyn TerminalSession>,
     capture_label: String,
     recent_files: Option<RecentFileBridge>,
+    access_cancellation: crate::connections::ConnectionCancellation,
 ) {
     bridge_with_protocol(
         socket,
@@ -452,6 +446,7 @@ pub(crate) async fn bridge(
         capture_label,
         WireProtocol::Protobuf,
         recent_files,
+        access_cancellation,
     )
     .await;
 }
@@ -496,7 +491,7 @@ fn start_recent_file_detection(
 ) -> (
     Option<DetectionWorker>,
     Option<TerminalQuickReadIngestor>,
-    Option<Sender<TerminalQuickReadCandidate>>,
+    Option<DetectionCandidates>,
     Option<TerminalQuickReadUpdates>,
 ) {
     let ingestor = recent_files
@@ -521,6 +516,7 @@ async fn bridge_with_protocol(
     capture_label: String,
     protocol: WireProtocol,
     recent_files: Option<RecentFileBridge>,
+    access_cancellation: crate::connections::ConnectionCancellation,
 ) {
     let clock_base = tokio::time::Instant::now();
     let close_grace = Duration::from_millis(limits::CLOSE_GRACE_MS);
@@ -528,7 +524,7 @@ async fn bridge_with_protocol(
 
     let working_directory = recent_files.as_ref().map(|_| session.working_directory());
     let Some(io) = session.take_io() else {
-        eprintln!("mimux-server: terminal byte streams were already transferred");
+        tracing::error!("terminal byte streams were already transferred");
         let _ = tokio::task::spawn_blocking(move || session.shutdown()).await;
         return;
     };
@@ -577,6 +573,7 @@ async fn bridge_with_protocol(
 
         tokio::select! {
             () = cancellation.cancelled() => break 'drive None,
+            () = access_cancellation.cancelled() => break 'drive None,
             () = tokio::time::sleep_until(wake) => {
                 core.handle_input(BridgeInput::Timeout(now_ms()));
             }
@@ -589,7 +586,7 @@ async fn bridge_with_protocol(
                             }
                             Ok(None) => {}
                             Err(error) => {
-                                eprintln!("mimux-server: terminal peer protocol error: {error}");
+                                tracing::warn!(%error, "terminal peer protocol error");
                                 core.handle_input(BridgeInput::FromPeer(
                                     now_ms(),
                                     PeerFrame::ProtocolViolation,

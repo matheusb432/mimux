@@ -15,7 +15,7 @@ Build a thin browser shell around validated domain types and host-testable decis
 | Reactive identity               | Keep the validated newtype through signals, callbacks, maps, keyed rows, and navigation |
 | View-owned browser fetch        | Use `LocalResource`                                                                     |
 | Event-triggered async work      | Use `spawn_local` with explicit lifetime and stale-result protection                    |
-| Reused product-aware UI         | Place it with its `entities` owner                                                      |
+| Reused product-aware UI         | Place it under its owning `views/<feature>`                                             |
 | Reused domain-free presentation | Place it in `shared/ui`                                                                 |
 | View-only state or projection   | Keep it in that view                                                                    |
 

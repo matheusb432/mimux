@@ -6,10 +6,6 @@ use mimux_ui_contracts::test_ids;
 
 use crate::{
     app::application_navigation::use_app_navigation,
-    entities::{
-        profiles::api::query::{ActiveProfileResource, use_get_active_profile},
-        projects::api::query::use_list_projects,
-    },
     shared::{
         grpc::RequestError,
         ui::{
@@ -19,7 +15,13 @@ use crate::{
             tab_rail::TabRailAction,
         },
     },
-    views::profile_projects::AddProjectDialogContent,
+    views::{
+        profiles::{
+            api::query::{ActiveProfileResource, use_get_active_profile},
+            profile_projects::AddProjectDialogContent,
+        },
+        projects::api::query::use_list_projects,
+    },
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

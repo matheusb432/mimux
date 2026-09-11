@@ -17,6 +17,7 @@ async fn open_profile_command_palette(
     server: &app::ServerProcess,
     create_profile: bool,
 ) -> Result<()> {
+    server.authorize(page).await?;
     page.goto(&server.origin(), None).await?;
     get_button(page, "Settings").click(None).await?;
     filter_has_text(&page.locator(handles::PROFILES_SETTINGS_ROW), "Profiles")
@@ -345,6 +346,7 @@ async fn open_colored_terminal_action(
     server: &app::ServerProcess,
     label: &str,
 ) -> Result<()> {
+    server.authorize(page).await?;
     page.goto(&server.origin(), None).await?;
     page.locator(handles::session_button("colors_work"))
         .click(None)

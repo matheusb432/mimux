@@ -111,11 +111,7 @@ pub fn AppBar(
     let back_label = back_label
         .unwrap_or_else(|| Signal::derive(move || t_string!(i18n, common.back).to_owned()));
     view! {
-        <div
-            node_ref=node_ref
-            data-testid=test_ids::APP_BAR.value()
-            class="relative flex items-center gap-3 border-b border-line px-3 pb-2 pt-safe-area-top-gutter touch-pan-y select-none"
-        >
+        <div node_ref=node_ref data-testid=test_ids::APP_BAR.value() class="ui-app-bar">
             {on_back
                 .map(|cb| {
                     view! {
@@ -133,14 +129,7 @@ pub fn AppBar(
             <span
                 data-testid=test_ids::APP_BAR_TITLE.value()
                 class:sr-only=title_visually_hidden
-                class:flex-1=!title_visually_hidden
-                class:min-w-0=!title_visually_hidden
-                class:overflow-hidden=!title_visually_hidden
-                class:text-ellipsis=!title_visually_hidden
-                class:whitespace-nowrap=!title_visually_hidden
-                class:text-base=!title_visually_hidden
-                class:font-bold=!title_visually_hidden
-                class:tracking-tight=!title_visually_hidden
+                class:ui-app-bar-title=!title_visually_hidden
             >
                 {move || title.get()}
             </span>

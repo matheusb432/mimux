@@ -78,7 +78,7 @@ pub fn DirectoryBreadcrumbs(
     let test_id = StoredValue::new(test_id);
 
     view! {
-        <div class="flex min-h-11 items-center gap-2 overflow-x-auto whitespace-nowrap border-b border-line font-mono text-xs">
+        <div class="ui-file-system-breadcrumbs">
             {entries
                 .into_iter()
                 .enumerate()
@@ -98,9 +98,7 @@ pub fn DirectoryBreadcrumbs(
                         <button
                             type="button"
                             data-testid=test_id
-                            class="min-h-11 max-w-[44vw] shrink-0 cursor-pointer overflow-hidden text-ellipsis whitespace-nowrap rounded border-0 bg-transparent px-0 py-2 hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-                            class:text-accent=active
-                            class:text-dim=!active
+                            class="ui-file-system-breadcrumb"
                             aria-current=active.then_some("page")
                             on:click=move |_| on_navigate.run(destination.clone())
                         >

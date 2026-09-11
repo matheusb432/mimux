@@ -141,7 +141,8 @@ CREATE TABLE "cmd_palette_menu_entry" (
                 'paste_clipboard',
                 'begin_selection',
                 'open_settings',
-                'cycle_theme'
+                'cycle_theme',
+                'quick_upload'
             )
         ),
     child_cmd_palette_menu_id INTEGER,
@@ -163,6 +164,31 @@ CREATE TABLE "cmd_palette_menu_entry" (
     ),
     UNIQUE (cmd_palette_menu_id, position)
 ) STRICT;
+
+CREATE TABLE lan_configuration (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+    port INTEGER NOT NULL CHECK (port BETWEEN 0 AND 65535)) STRICT;
+
+CREATE TABLE paired_device (
+    device_id TEXT PRIMARY KEY NOT NULL CHECK (length(device_id) = 32),
+    credential_hash BLOB UNIQUE NOT NULL CHECK (length(credential_hash) = 32),
+    label TEXT NOT NULL CHECK (length(label) BETWEEN 1 AND 80),
+    origin TEXT NOT NULL CHECK (length(origin) BETWEEN 1 AND 256),
+    created_at INTEGER NOT NULL CHECK (created_at >= 0)
+) STRICT;
+
+CREATE TABLE pairing_grant (
+    credential_hash BLOB PRIMARY KEY NOT NULL CHECK (length(credential_hash) = 32),
+    origin TEXT NOT NULL CHECK (length(origin) BETWEEN 1 AND 256),
+    expires_at INTEGER NOT NULL CHECK (expires_at >= 0)
+, paired_device_id TEXT
+    CHECK (paired_device_id IS NULL OR length(paired_device_id) = 32), paired_device_label TEXT
+    CHECK (
+        (paired_device_id IS NULL AND paired_device_label IS NULL)
+        OR (paired_device_id IS NOT NULL AND paired_device_label IS NOT NULL
+            AND length(paired_device_label) BETWEEN 1 AND 80)
+    )) STRICT;
 
 CREATE TABLE profile (
     profile_id INTEGER PRIMARY KEY,
@@ -209,7 +235,8 @@ CREATE TABLE "profile_keybar_action" (
                 'paste_clipboard',
                 'begin_selection',
                 'open_settings',
-                'cycle_theme'
+                'cycle_theme',
+                'quick_upload'
             )
         ),
     CHECK (
@@ -293,7 +320,27 @@ CHECK (
     AND json_type(viewable_extensions) = 'array'
     AND json_array_length(viewable_extensions) <= 32
 ), file_ignore_mode TEXT NOT NULL DEFAULT 'gitignore'
-CHECK (file_ignore_mode IN ('show_all', 'gitignore'))) STRICT;
+CHECK (file_ignore_mode IN ('show_all', 'gitignore')), upload_directory_kind TEXT NOT NULL DEFAULT 'relative'
+    CHECK (upload_directory_kind IN ('relative', 'absolute')), upload_directory TEXT NOT NULL DEFAULT '.mimux/uploaded'
+    CHECK (
+        length(upload_directory) BETWEEN 1 AND 4096
+        AND (substr(upload_directory, 1, 1) = '/') = (upload_directory_kind = 'absolute')
+    ), push_notifications_enabled INTEGER
+CHECK (push_notifications_enabled IN (0, 1))) STRICT;
+
+CREATE TABLE push_subscription (
+    endpoint   TEXT NOT NULL PRIMARY KEY CHECK (length(endpoint) BETWEEN 1 AND 2048),
+    app_origin TEXT NOT NULL CHECK (length(app_origin) BETWEEN 1 AND 256),
+    p256dh     BLOB NOT NULL CHECK (length(p256dh) = 65),
+    auth       BLOB NOT NULL CHECK (length(auth) = 16),
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+) STRICT;
+
+CREATE TABLE push_vapid_key (
+    push_vapid_key_id INTEGER PRIMARY KEY CHECK (push_vapid_key_id = 1),
+    private_key       BLOB NOT NULL CHECK (length(private_key) = 32),
+    public_key        BLOB NOT NULL CHECK (length(public_key) = 65)
+) STRICT;
 
 CREATE TABLE "system_settings" (
     system_settings_id       INTEGER PRIMARY KEY CHECK (system_settings_id = 1),

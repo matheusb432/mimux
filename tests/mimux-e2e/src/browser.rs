@@ -13,8 +13,8 @@ use playwright_rs::{
 
 /// The iPhone 11 viewport the phone-first specs assert against.
 pub const PHONE_VIEWPORT: Viewport = Viewport {
-    width: 390,
-    height: 844,
+    width: 414,
+    height: 896,
 };
 
 /// Which engine the suite runs against. `WebKit` reproduces iOS Safari, where

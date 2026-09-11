@@ -269,7 +269,7 @@ fn multi_session_feature() -> AnyView {
             <div data-component-preview-fill class="relative h-112 overflow-hidden bg-bg2">
                 <TabRail
                     aria_label="MUX-0152 project tabs"
-                    fixed_start_el=move || {
+                    start_el=move || {
                         view! {
                             <TabRailAction
                                 tone=TabRailActionTone::Accent

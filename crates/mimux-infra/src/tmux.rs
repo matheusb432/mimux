@@ -10,13 +10,16 @@ use mimux_application::ports::{
     MuxClient, MuxClientError, TerminalClient, TerminalClientError, TerminalSession,
     TerminalTarget, TerminalWorkingDirectory, TerminalWorkingDirectoryError,
 };
-use mimux_models::{ProjectPath, SessionName};
+use mimux_models::{ProjectPath, SessionName, terminal::dimensions::TerminalDimensions};
 
 use crate::{
+    child_process_log::{ChildProcessVerbosity, run_logged_output, run_logged_status},
     multiplexer::{Multiplexer, MultiplexerError, run_interactive, validated_session_names},
     pty::{ChildSpec, PtyProcess},
 };
 
+mod activity;
+mod output;
 mod server_start;
 
 use server_start::TmuxServerStart;
@@ -47,10 +50,15 @@ fn attach_or_create_args(name: &SessionName) -> Vec<String> {
 }
 
 fn list_session_names(executable: &str) -> Result<Vec<SessionName>, String> {
-    let output = Command::new(executable)
-        .args(["list-sessions", "-F", "#{session_name}:#{session_attached}"])
-        .output()
-        .map_err(|error| format!("failed to start tmux: {error}"))?;
+    let output = run_logged_output(
+        Command::new(executable).args([
+            "list-sessions",
+            "-F",
+            "#{session_name}:#{session_attached}",
+        ]),
+        ChildProcessVerbosity::Info,
+    )
+    .map_err(|error| format!("failed to start tmux: {error}"))?;
     if output.status.success() {
         let stdout = String::from_utf8(output.stdout)
             .map_err(|error| format!("tmux returned non-UTF-8 session names: {error}"))?;
@@ -77,10 +85,11 @@ fn parse_session_line(line: &str) -> Result<String, String> {
 }
 
 fn session_exists(executable: &str, name: &SessionName) -> Result<bool, String> {
-    let output = Command::new(executable)
-        .args(["has-session", "-t", &exact_target(name)])
-        .output()
-        .map_err(|error| format!("failed to start tmux: {error}"))?;
+    let output = run_logged_output(
+        Command::new(executable).args(["has-session", "-t", &exact_target(name)]),
+        ChildProcessVerbosity::Info,
+    )
+    .map_err(|error| format!("failed to start tmux: {error}"))?;
     match output.status.code() {
         Some(0) => Ok(true),
         Some(1) => Ok(false),
@@ -90,16 +99,17 @@ fn session_exists(executable: &str, name: &SessionName) -> Result<bool, String> 
 
 fn session_working_directory(executable: &str, name: &SessionName) -> anyhow::Result<PathBuf> {
     let target = format!("{}:", exact_target(name));
-    let output = Command::new(executable)
-        .args([
+    let output = run_logged_output(
+        Command::new(executable).args([
             "display-message",
             "-p",
             "-t",
             target.as_str(),
             "#{pane_current_path}",
-        ])
-        .output()
-        .map_err(|error| anyhow::anyhow!("failed to start tmux: {error}"))?;
+        ]),
+        ChildProcessVerbosity::Info,
+    )
+    .map_err(|error| anyhow::anyhow!("failed to start tmux: {error}"))?;
     anyhow::ensure!(
         output.status.success(),
         "{}",
@@ -141,8 +151,8 @@ impl TerminalSession for TmuxTerminalSession {
         self.working_directory.clone()
     }
 
-    fn resize(&self, cols: u16, rows: u16) {
-        self.process.resize(cols, rows);
+    fn resize(&self, cols: u16, rows: u16) -> anyhow::Result<()> {
+        self.process.resize(cols, rows)
     }
 
     fn shutdown(self: Box<Self>) {
@@ -170,20 +180,20 @@ fn create_project_session_with_start(
         });
     }
 
-    let output = server_start
-        .command(executable)
-        .args([
+    let output = run_logged_output(
+        server_start.command(executable).args([
             "new-session",
             "-d",
             "-s",
             name.as_ref(),
             "-c",
             &directory.to_string(),
-        ])
-        .output()
-        .map_err(|error| MuxClientError::Creation {
-            message: format!("failed to start tmux: {error}"),
-        })?;
+        ]),
+        ChildProcessVerbosity::Info,
+    )
+    .map_err(|error| MuxClientError::Creation {
+        message: format!("failed to start tmux: {error}"),
+    })?;
     if output.status.success() {
         return Ok(());
     }
@@ -284,6 +294,7 @@ impl TerminalClient for TmuxTerminalClient {
     fn open(
         &self,
         target: &TerminalTarget,
+        dimensions: TerminalDimensions,
     ) -> Result<Box<dyn TerminalSession>, TerminalClientError> {
         let TerminalTarget::MultiplexerSession { session_name } = target else {
             return Err(TerminalClientError::UnsupportedTarget {
@@ -295,7 +306,8 @@ impl TerminalClient for TmuxTerminalClient {
             program: self.tmux_bin.clone(),
             args: attach_args(session_name),
         };
-        let process = PtyProcess::spawn(&spec, &self.home).map_err(TerminalClientError::Open)?;
+        let process =
+            PtyProcess::spawn(&spec, &self.home, dimensions).map_err(TerminalClientError::Open)?;
         Ok(Box::new(TmuxTerminalSession {
             process,
             working_directory: Arc::new(TmuxWorkingDirectory {
@@ -330,12 +342,14 @@ impl Multiplexer for TmuxTerminalClient {
     }
 
     fn executable_on_path(&self) -> bool {
-        std::process::Command::new(&self.tmux_bin)
-            .arg("-V")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success())
+        run_logged_status(
+            Command::new(&self.tmux_bin)
+                .arg("-V")
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null()),
+            ChildProcessVerbosity::Debug,
+        )
+        .is_ok_and(|status| status.success())
     }
 
     fn attach_or_create(&self, raw_name: &str) -> Result<(), MultiplexerError> {
@@ -369,7 +383,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn fixture_tmux(script: &str) -> (tempfile::TempDir, String) {
+    pub(super) fn fixture_tmux(script: &str) -> (tempfile::TempDir, String) {
         let directory = tempfile::tempdir().unwrap();
         let executable = directory.path().join("tmux");
         let behavior = directory.path().join("tmux.fixture");

@@ -22,7 +22,12 @@ pub enum SetProjectAppearanceError {
 pub async fn execute(
     command: SetProjectAppearance,
     connection: &mut sqlx::SqliteConnection,
+    catalog: &super::ProjectCatalogCache,
 ) -> Result<(), SetProjectAppearanceError> {
+    let _catalog = catalog.invalidate().await;
+    let mut transaction = crate::database::begin_write(connection)
+        .await
+        .context("starting project mutation transaction")?;
     let color_override = command.color_override.map(|color| color.to_string());
     let result = sqlx::query!(
         r#"
@@ -35,7 +40,7 @@ pub async fn execute(
         command.icon.as_str(),
         color_override,
     )
-    .execute(connection)
+    .execute(&mut *transaction)
     .await
     .context("setting project appearance")?;
     if result.rows_affected() == 0 {
@@ -44,5 +49,9 @@ pub async fn execute(
         });
     }
 
+    transaction
+        .commit()
+        .await
+        .context("committing project appearance")?;
     Ok(())
 }

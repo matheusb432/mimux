@@ -8,7 +8,7 @@ use mimux_e2e::{
     app::{self, ProfileFileFilterSeed, ServerOptions, TrackedProjectSeed},
     console, handles, poll, terminal,
 };
-use mimux_wire::v1::{
+use mimux_wire::pb::{
     CommandPaletteActionConfiguration, CommandPaletteActionDefinition, CommandPaletteMenu,
     CommandPaletteMenuTarget, CreateCommandPaletteActionRequest, GetActiveProfileRequest,
     ReplaceProfileCommandPaletteRequest, ReplaceProfileKeybarRequest, TerminalActionTarget,
@@ -17,7 +17,7 @@ use mimux_wire::v1::{
 };
 use playwright_rs::{
     expect,
-    protocol::{Page, SelectOption},
+    protocol::{KeyboardOptions, Page, SelectOption},
 };
 
 use crate::support::{
@@ -32,7 +32,6 @@ const MOBILE_SESSION_NAME: &str = "mobile_work";
 const ARROW_PROBE: &str = "arrow-position";
 const DPAD_HOLD_PROBE: &str = "dpad-repeat";
 const HELD_BACKSPACE_PROBE: &str = "repeat-0123456789";
-const SINGLE_BACKSPACE_RESULT: &str = "repeat-012345678";
 
 fn scrollback_paste() -> String {
     let mut input = "side-scroll\n".repeat(80);
@@ -344,7 +343,7 @@ async fn create_text_action(client: &MimuxClient, label: &str, submit: bool) -> 
 }
 
 async fn configure_nested_command_palette(server: &app::ServerProcess) -> Result<i64> {
-    let client = MimuxClient::connect(server.origin()).await?;
+    let client = server.client().await?;
     let profile_id = client
         .profiles()
         .get_active_profile(request(GetActiveProfileRequest {}))
@@ -494,11 +493,94 @@ async fn scroll_terminal_with_joystick_and_swipe(page: &Page) -> Result<()> {
     .await
 }
 
-async fn repeated_backspace_erased_multiple_characters(page: &Page) -> Result<bool> {
-    Ok(!terminal::snapshot(page)
-        .await?
-        .cursor_line
-        .contains(SINGLE_BACKSPACE_RESULT))
+async fn expect_cursor_line_suffix(page: &Page, suffix: &str) -> Result<()> {
+    poll::until(
+        &format!("the terminal cursor line to end with {suffix:?}"),
+        poll::TIMEOUT,
+        || async {
+            Ok(terminal::snapshot(page)
+                .await?
+                .cursor_line
+                .trim_end()
+                .ends_with(suffix))
+        },
+    )
+    .await
+}
+
+async fn use_native_backspace(page: &Page) -> Result<()> {
+    page.keyboard()
+        .type_text(HELD_BACKSPACE_PROBE, None)
+        .await?;
+    terminal::expect_buffer_contains(page, HELD_BACKSPACE_PROBE).await?;
+    terminal::delete_backward_without_key_event(page).await?;
+    terminal::delete_backward_without_key_event(page).await?;
+    expect_cursor_line_suffix(page, "repeat-01234567").await?;
+
+    page.keyboard()
+        .press("Backspace", KeyboardOptions::builder().delay(350.0).build())
+        .await?;
+    expect_cursor_line_suffix(page, "repeat-0123456").await?;
+    page.keyboard().down("Backspace").await?;
+    page.keyboard().down("Backspace").await?;
+    page.keyboard().up("Backspace").await?;
+    poll::advance(Duration::from_millis(250)).await;
+    expect_cursor_line_suffix(page, "repeat-01234").await?;
+
+    terminal::delete_backward_with_ime_key_event(page).await?;
+    expect_cursor_line_suffix(page, "repeat-0123").await?;
+    page.keyboard().press("Control+U", None).await?;
+    Ok(())
+}
+
+async fn compose_terminal_text(page: &Page) -> Result<()> {
+    page.keyboard().type_text("composition-", None).await?;
+    expect_cursor_line_suffix(page, "composition-").await?;
+    terminal::compose_with_backspace(page, "\u{65e5}").await?;
+    expect_cursor_line_suffix(page, "composition-\u{65e5}").await?;
+    terminal::compose_with_backspace(page, "").await?;
+    page.keyboard().insert_text("X").await?;
+    expect_cursor_line_suffix(page, "composition-\u{65e5}X").await?;
+    terminal::delete_backward_without_key_event(page).await?;
+    expect_cursor_line_suffix(page, "composition-\u{65e5}").await?;
+    page.keyboard().insert_text("\u{200b}Z").await?;
+    expect_cursor_line_suffix(page, "composition-\u{65e5}\u{200b}Z").await?;
+    page.keyboard().press("Control+U", None).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn user_edits_terminal_text_with_native_deletion_events() -> Result<()> {
+    let Some(spec) = Spec::start("terminal_native_input_journey").await? else {
+        return Ok(());
+    };
+    let outcome = async {
+        let workspace = tempfile::tempdir()?;
+        let options = ServerOptions::tracked_profile(
+            "work",
+            vec![TrackedProjectSeed::new(
+                workspace.path(),
+                "KEY",
+                "keyboard",
+                MOBILE_SESSION_NAME,
+            )],
+            ProfileFileFilterSeed::ProfileProjects,
+        )?;
+        let server = app::start(options).await?;
+        let page = &spec.session.page;
+        let errors = console::capture_errors(page).await?;
+        server.authorize(page).await?;
+        page.goto(&server.origin(), None).await?;
+        page.locator(handles::session_button(MOBILE_SESSION_NAME))
+            .click(None)
+            .await?;
+        focus_terminal(page).await?;
+        use_native_backspace(page).await?;
+        compose_terminal_text(page).await?;
+        errors.assert_silent()
+    }
+    .await;
+    spec.finish(outcome).await
 }
 
 /// A user can open a tmux session, use mobile input controls, paste a command, and close it.
@@ -527,6 +609,8 @@ async fn user_operates_and_closes_a_mobile_tmux_session() -> Result<()> {
         let page = &spec.session.page;
         let errors = console::capture_errors(page).await?;
 
+        server.authorize(page).await?;
+
         page.goto(&server.origin(), None).await?;
         expect(filter_has_text(&page.locator(handles::EYEBROW), "Projects"))
             .to_be_visible()
@@ -542,7 +626,7 @@ async fn user_operates_and_closes_a_mobile_tmux_session() -> Result<()> {
             terminal::snapshot(page)
                 .await?
                 .smooth_scroll_duration_milliseconds,
-            120
+            0
         );
         expect(page.get_by_test_id(&handles::terminal_key("Ctrl")))
             .to_be_visible()
@@ -553,22 +637,6 @@ async fn user_operates_and_closes_a_mobile_tmux_session() -> Result<()> {
         use_nested_command_palette(page).await?;
 
         use_keybar_without_restoring_terminal_focus(page, shared_action_id).await?;
-
-        page.keyboard()
-            .type_text(HELD_BACKSPACE_PROBE, None)
-            .await?;
-        terminal::expect_buffer_contains(page, HELD_BACKSPACE_PROBE).await?;
-        page.keyboard().down("Backspace").await?;
-        let repeated = poll::until(
-            "a held native Backspace to erase more than one character",
-            Duration::from_secs(2),
-            || repeated_backspace_erased_multiple_characters(page),
-        )
-        .await;
-        let released = page.keyboard().up("Backspace").await;
-        repeated?;
-        released?;
-        page.keyboard().press("Control+U", None).await?;
 
         use_keyboard_joystick(page).await?;
         use_directional_control_setting(page).await?;

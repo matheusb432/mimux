@@ -30,6 +30,7 @@ impl ServerProcess {
         let child = Command::new(env!("CARGO_BIN_EXE_mimux-server"))
             .args(["--port", &port.to_string(), "--interface", "127.0.0.1"])
             .env("XDG_DATA_HOME", data_home)
+            .env("XDG_STATE_HOME", data_home)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()

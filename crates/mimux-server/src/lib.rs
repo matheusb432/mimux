@@ -1,10 +1,12 @@
 //! Server implementation shared by the `mimux-server` process root and integration tests.
 
 pub mod cli;
+mod connections;
 mod file_operations;
 pub mod grpc;
 pub mod http;
 pub mod mux;
+mod observability;
 pub mod ops;
 pub mod paths;
 pub mod picker;
@@ -12,6 +14,7 @@ mod process_root;
 mod recent_files;
 pub mod state;
 pub mod stream;
+mod terminal_activity;
 
 use std::net::IpAddr;
 

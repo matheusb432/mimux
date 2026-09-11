@@ -15,7 +15,7 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use mimux_client::{MimuxClient, request};
-use mimux_wire::v1::{
+use mimux_wire::pb::{
     AddProfileProjectsRequest, CreateProfileRequest, CreateProjectRequest, ProfileFileFilter,
     SetActiveProfileRequest, SetProfileFileFilterRequest,
 };
@@ -34,6 +34,8 @@ const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 /// How a spec wants its `mimux-server` configured.
 #[derive(Default)]
 pub struct ServerOptions {
+    /// Captures server output for process-boundary measurements when supplied.
+    pub log_path: Option<PathBuf>,
     /// Working directory for the child, which seeds the terminal's start directory.
     pub cwd: Option<PathBuf>,
     /// Overrides `$HOME`, the Files tab's default listing root.
@@ -121,13 +123,15 @@ impl TrackedProjectSeed {
 
     fn create_request(&self) -> Result<CreateProjectRequest> {
         Ok(CreateProjectRequest {
+            upload_directory: None,
             project_id: self.project_id.clone(),
             display_name: self.display_name.clone(),
             directory: self.directory_as_str()?.to_owned(),
             mux_session_name: self.mux_session_name.clone(),
             color: None,
             viewable_extensions: vec!["md".to_owned()],
-            file_ignore_mode: mimux_wire::v1::ProjectFileIgnoreMode::GitIgnore.into(),
+            file_ignore_mode: mimux_wire::pb::ProjectFileIgnoreMode::GitIgnore.into(),
+            push_notifications: None,
         })
     }
 
@@ -205,8 +209,9 @@ impl ProfileFileFilterSeed {
 pub struct ServerProcess {
     child: Option<Child>,
     port: u16,
+    browser_cookie: tokio::sync::OnceCell<playwright_rs::protocol::Cookie>,
     /// Held so the temporary data home outlives the server.
-    _data_home: tempfile::TempDir,
+    data_home: tempfile::TempDir,
     /// Held so the native autostart boundary stays isolated and executable.
     _autostart: fixtures::AutostartFixture,
     /// Held so the executable fixture outlives the server's lazy operations.
@@ -214,6 +219,79 @@ pub struct ServerProcess {
 }
 
 impl ServerProcess {
+    pub async fn client(&self) -> Result<MimuxClient> {
+        let credential =
+            mimux_infra::connections::read_host_credential(&self.data_home.path().join("mimux"))?;
+        Ok(MimuxClient::connect_authenticated(
+            self.origin(),
+            format!("Bearer {}", credential.expose()).parse()?,
+        )
+        .await?)
+    }
+
+    pub async fn authorize(&self, page: &playwright_rs::protocol::Page) -> Result<()> {
+        let cookie = self
+            .browser_cookie
+            .get_or_try_init(|| {
+                Box::pin(async {
+                    let grant = self
+                        .client()
+                        .await?
+                        .connections()
+                        .issue_pairing_credential(request(
+                            mimux_wire::pb::IssuePairingCredentialRequest {
+                                origin: self.origin(),
+                            },
+                        ))
+                        .await?
+                        .into_inner();
+                    let credential = grant
+                        .url
+                        .split_once("#pair=")
+                        .context("pairing URL has no credential")?
+                        .1
+                        .to_owned();
+                    let mut exchange = request(mimux_wire::pb::PairDeviceRequest {
+                        credential,
+                        label: "Journey browser".to_owned(),
+                    });
+                    exchange
+                        .metadata_mut()
+                        .insert("origin", self.origin().parse()?);
+                    let paired = MimuxClient::connect(self.origin())
+                        .await?
+                        .connections()
+                        .pair_device(exchange)
+                        .await?;
+                    let cookie = paired
+                        .metadata()
+                        .get("set-cookie")
+                        .context("pairing returned no cookie")?
+                        .to_str()?
+                        .split(';')
+                        .next()
+                        .context("empty pairing cookie")?;
+                    let (name, value) = cookie.split_once('=').context("invalid pairing cookie")?;
+                    Ok::<_, anyhow::Error>(
+                        playwright_rs::protocol::Cookie::new(name, value)
+                            .domain("127.0.0.1")
+                            .http_only(true)
+                            .same_site("Strict"),
+                    )
+                })
+            })
+            .await?;
+        page.context()?
+            .add_cookies(std::slice::from_ref(cookie))
+            .await?;
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn pid(&self) -> Option<u32> {
+        self.child.as_ref().map(Child::id)
+    }
+
     /// The server's loopback origin, for example `http://127.0.0.1:7701`.
     #[must_use]
     pub fn origin(&self) -> String {
@@ -309,9 +387,15 @@ pub async fn start(options: ServerOptions) -> Result<ServerProcess> {
     command
         .args(["--interface", "127.0.0.1", "--port", &port.to_string()])
         .env("XDG_DATA_HOME", data_home.path())
+        .env("XDG_STATE_HOME", data_home.path())
         .env("XDG_CONFIG_HOME", autostart.config_home())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+
+    if let Some(path) = &options.log_path {
+        let log = std::fs::File::create(path).context("creating the server log")?;
+        command.stdout(log.try_clone()?).stderr(log);
+    }
 
     let mut executable_directories = vec![autostart.executable_directory()];
 
@@ -334,7 +418,8 @@ pub async fn start(options: ServerOptions) -> Result<ServerProcess> {
     let mut server = ServerProcess {
         child: Some(child),
         port,
-        _data_home: data_home,
+        browser_cookie: tokio::sync::OnceCell::new(),
+        data_home,
         _autostart: autostart,
         _multiplexer: options.multiplexer,
     };
@@ -346,13 +431,19 @@ pub async fn start(options: ServerOptions) -> Result<ServerProcess> {
 
 async fn wait_until_listening(server: &mut ServerProcess) -> Result<()> {
     let port = server.port;
+    let credential_path = server
+        .data_home
+        .path()
+        .join("mimux")
+        .join(mimux_infra::connections::HOST_CREDENTIAL_FILE);
     let child = server
         .child
         .as_mut()
         .context("mimux-server child missing during startup")?;
     let deadline = Instant::now() + LISTEN_TIMEOUT;
     loop {
-        if TcpStream::connect(("127.0.0.1", port)).is_ok() {
+        // The socket is bound before connection credentials are written.
+        if credential_path.is_file() && TcpStream::connect(("127.0.0.1", port)).is_ok() {
             return Ok(());
         }
         if let Some(status) = child.try_wait().context("polling mimux-server status")? {
@@ -374,7 +465,8 @@ async fn seed_server(
         return Ok(());
     }
 
-    let client = MimuxClient::connect(server.origin())
+    let client = server
+        .client()
         .await
         .context("connecting the fixture seed gRPC client")?;
     for project in projects {

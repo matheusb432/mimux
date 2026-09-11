@@ -16,6 +16,19 @@ pub enum ButtonVariant {
     AccentSubtle,
 }
 
+impl ButtonVariant {
+    #[inline]
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Primary => "primary",
+            Self::Secondary => "secondary",
+            Self::Danger => "danger",
+            Self::Ghost => "ghost",
+            Self::AccentSubtle => "accent-subtle",
+        }
+    }
+}
+
 /// Selects the spacing and typography of a [`Button`].
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum ButtonSize {
@@ -24,6 +37,16 @@ pub enum ButtonSize {
     Standard,
     /// Uses compact typography while retaining the minimum touch target.
     Compact,
+}
+
+impl ButtonSize {
+    #[inline]
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::Compact => "compact",
+        }
+    }
 }
 
 /// Selects the native form behavior of a [`Button`].
@@ -70,162 +93,11 @@ pub fn Button(
     #[prop(optional, into)] disabled: Signal<bool>,
     #[prop(optional, into)] loading: Signal<bool>,
 ) -> impl IntoView {
-    let behavior = ButtonBehavior {
-        on_click,
-        button_type,
-        aria_label,
-        aria_pressed,
-        aria_controls,
-        aria_expanded,
-        test_id,
-        node_ref,
-        disabled,
-        loading,
-    };
-
-    view! {
-        <ButtonColorAttributes variant size behavior>
-            {children()}
-        </ButtonColorAttributes>
-    }
-}
-
-#[component]
-fn ButtonColorAttributes(
-    children: Children,
-    variant: ButtonVariant,
-    size: ButtonSize,
-    behavior: ButtonBehavior,
-) -> impl IntoView {
-    let primary = variant == ButtonVariant::Primary;
-    let secondary = variant == ButtonVariant::Secondary;
-    let danger = variant == ButtonVariant::Danger;
-    let ghost = variant == ButtonVariant::Ghost;
-    let accent_subtle = variant == ButtonVariant::AccentSubtle;
-
-    view! {
-        <ButtonInteractionAttributes
-            variant
-            size
-            behavior
-            {..}
-            class:border-accent=primary
-            class:bg-accent=primary
-            class:border-line=secondary
-            class:bg-bg=secondary
-            class:text-text=secondary
-            class:border-danger=danger
-            class:bg-danger=danger
-            class:text-bg2=primary || danger
-            class:border-transparent=ghost
-            class:bg-transparent=ghost
-            class:text-dim=ghost
-            class=("border-accent/30", accent_subtle)
-            class=("bg-accent/10", accent_subtle)
-            class:text-accent=accent_subtle
-        >
-            {children()}
-        </ButtonInteractionAttributes>
-    }
-}
-
-#[component]
-fn ButtonInteractionAttributes(
-    children: Children,
-    variant: ButtonVariant,
-    size: ButtonSize,
-    behavior: ButtonBehavior,
-) -> impl IntoView {
-    let primary = variant == ButtonVariant::Primary;
-    let secondary = variant == ButtonVariant::Secondary;
-    let danger = variant == ButtonVariant::Danger;
-    let ghost = variant == ButtonVariant::Ghost;
-    let accent_subtle = variant == ButtonVariant::AccentSubtle;
-
-    view! {
-        <ButtonSizeAttributes
-            size
-            behavior
-            {..}
-            class=("hover:bg-accent/90", primary)
-            class=("disabled:hover:bg-accent", primary)
-            class=("hover:bg-surface2", secondary)
-            class=("disabled:hover:bg-bg", secondary)
-            class=("hover:bg-danger/90", danger)
-            class=("disabled:hover:bg-danger", danger)
-            class=("hover:bg-surface", ghost)
-            class=("hover:text-text", ghost)
-            class=("disabled:hover:bg-transparent", ghost)
-            class=("disabled:hover:text-dim", ghost)
-            class=("hover:bg-accent/20", accent_subtle)
-            class=("disabled:hover:bg-accent/10", accent_subtle)
-            class=("focus-visible:ring-danger", danger)
-            class=("focus-visible:ring-accent", !danger)
-        >
-            {children()}
-        </ButtonSizeAttributes>
-    }
-}
-
-#[component]
-fn ButtonSizeAttributes(
-    children: Children,
-    size: ButtonSize,
-    behavior: ButtonBehavior,
-) -> impl IntoView {
-    let standard = size == ButtonSize::Standard;
-    let compact = size == ButtonSize::Compact;
-
-    view! {
-        <ButtonElement
-            behavior
-            {..}
-            class="inline-flex min-h-touch-target items-center justify-center gap-2 border font-semibold cursor-pointer motion-safe:transition-transform motion-safe:active:scale-95 focus:outline-none focus-visible:ring-2 disabled:cursor-default disabled:opacity-40"
-            class:rounded-xl=standard
-            class:px-4=standard
-            class:py-2=standard
-            class:text-sm=standard
-            class:rounded-lg=compact
-            class:px-3=compact
-            class=("py-1.5", compact)
-            class:text-xs=compact
-        >
-            {children()}
-        </ButtonElement>
-    }
-}
-
-struct ButtonBehavior {
-    on_click: Option<Callback<()>>,
-    button_type: ButtonType,
-    aria_label: Option<String>,
-    aria_pressed: Option<Signal<bool>>,
-    aria_controls: Option<String>,
-    aria_expanded: Option<Signal<bool>>,
-    test_id: Option<String>,
-    node_ref: NodeRef<html::Button>,
-    disabled: Signal<bool>,
-    loading: Signal<bool>,
-}
-
-#[component]
-fn ButtonElement(children: Children, behavior: ButtonBehavior) -> impl IntoView {
-    let ButtonBehavior {
-        on_click,
-        button_type,
-        aria_label,
-        aria_pressed,
-        aria_controls,
-        aria_expanded,
-        test_id,
-        node_ref,
-        disabled,
-        loading,
-    } = behavior;
-    let children = children();
-
     view! {
         <button
+            class="ui-button"
+            data-variant=variant.as_str()
+            data-size=size.as_str()
             node_ref=node_ref
             type=button_type.as_html_type()
             data-testid=test_id
@@ -243,11 +115,11 @@ fn ButtonElement(children: Children, behavior: ButtonBehavior) -> impl IntoView 
             }
         >
             <span
-                class="h-4 w-4 shrink-0 rounded-full border-2 border-current border-r-transparent motion-safe:animate-spin motion-reduce:animate-none"
+                class="ui-button-spinner"
                 class:hidden=move || !loading.get()
                 aria-hidden="true"
             ></span>
-            {children}
+            {children()}
         </button>
     }
 }

@@ -20,6 +20,7 @@ async fn open_profiles(
     settings_label: &str,
     profiles_label: &str,
 ) -> Result<()> {
+    server.authorize(page).await?;
     page.goto(&server.origin(), None).await?;
     get_button(page, settings_label).click(None).await?;
     let profiles = page.locator(handles::PROFILES_SETTINGS_ROW);
@@ -33,6 +34,9 @@ async fn open_profiles(
 async fn add_profile(page: &Page, profile_name: &str) -> Result<()> {
     page.locator(handles::PROFILE_CREATE_TRIGGER)
         .click(None)
+        .await?;
+    expect(page.locator(handles::PROFILE_NAME_INPUT))
+        .to_be_focused()
         .await?;
     page.locator(handles::PROFILE_NAME_INPUT)
         .fill(profile_name, None)

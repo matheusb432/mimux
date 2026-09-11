@@ -35,7 +35,7 @@ fn is_valid_terminal_websocket_url(value: &str) -> bool {
     };
     if !matches!(url.scheme(), "ws" | "wss")
         || url.host_str().is_none_or(str::is_empty)
-        || url.path() != "/ws"
+        || !matches!(url.path(), "/ws" | "/ws/activity")
         || !url.username().is_empty()
         || url.password().is_some()
         || url.query().is_some()

@@ -4,7 +4,7 @@ use std::{
     sync::{Arc, mpsc::Sender},
 };
 
-use mimux_models::{ProjectPath, SessionName};
+use mimux_models::{ProjectPath, SessionName, terminal::dimensions::TerminalDimensions};
 use thiserror::Error;
 
 /// A validated terminal destination prepared by the application layer.
@@ -70,7 +70,7 @@ pub trait TerminalSession: Send {
     fn working_directory(&self) -> Arc<dyn TerminalWorkingDirectory> {
         Arc::new(UnavailableTerminalWorkingDirectory)
     }
-    fn resize(&self, cols: u16, rows: u16);
+    fn resize(&self, cols: u16, rows: u16) -> anyhow::Result<()>;
     fn shutdown(self: Box<Self>);
 }
 
@@ -105,6 +105,7 @@ pub trait TerminalClient: Send + Sync + 'static {
     fn open(
         &self,
         target: &TerminalTarget,
+        dimensions: TerminalDimensions,
     ) -> Result<Box<dyn TerminalSession>, TerminalClientError>;
 
     /// Creates a detached terminal session for the prepared target.
@@ -127,8 +128,9 @@ impl<T: TerminalClient + ?Sized> TerminalClient for Arc<T> {
     fn open(
         &self,
         target: &TerminalTarget,
+        dimensions: TerminalDimensions,
     ) -> Result<Box<dyn TerminalSession>, TerminalClientError> {
-        (**self).open(target)
+        (**self).open(target, dimensions)
     }
 
     fn create(&self, target: &TerminalTarget) -> Result<(), TerminalClientError> {

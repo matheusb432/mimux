@@ -4,6 +4,8 @@ use std::process::{Command, ExitStatus};
 
 use mimux_models::terminal::{SessionName, SessionNameError};
 
+use crate::child_process_log::{ChildProcessVerbosity, run_logged_status};
+
 /// Reports a terminal multiplexer command failure.
 ///
 /// # Examples
@@ -55,12 +57,14 @@ pub trait Multiplexer: mimux_application::ports::TerminalClient {
 
     /// Returns whether the configured executable starts successfully.
     fn executable_on_path(&self) -> bool {
-        Command::new(self.executable())
-            .arg("--version")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success())
+        run_logged_status(
+            Command::new(self.executable())
+                .arg("--version")
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null()),
+            ChildProcessVerbosity::Debug,
+        )
+        .is_ok_and(|status| status.success())
     }
 
     /// Attaches the current terminal to a session, creating it when absent.
@@ -86,8 +90,7 @@ pub(crate) fn run_interactive(
     driver: &'static str,
     command: &mut Command,
 ) -> Result<(), MultiplexerError> {
-    let status = command
-        .status()
+    let status = run_logged_status(command, ChildProcessVerbosity::Info)
         .map_err(|source| MultiplexerError::Start { driver, source })?;
     if !status.success() {
         return Err(MultiplexerError::Exit { driver, status });

@@ -1,8 +1,8 @@
 use leptos::prelude::*;
 
 use crate::{
-    entities::terminal_actions::{TerminalActionKeybarContent, TerminalActionPresentation},
     shared::ui::lucide_icon::LucideIcon,
+    views::terminal::terminal_actions::{TerminalActionKeybarContent, TerminalActionPresentation},
 };
 
 #[component]
@@ -14,7 +14,7 @@ pub(crate) fn TerminalActionKeycapContent(
             view! { <span aria-hidden="true">{label}</span> }.into_any()
         }
         TerminalActionKeybarContent::IconAndLabel => view! {
-            <span aria-hidden="true" class="flex max-w-24 min-w-0 items-center gap-1.5 px-1">
+            <span aria-hidden="true" class="terminal-action-keycap-content">
                 <LucideIcon icon=presentation.icon color=presentation.color size=14 />
                 <span class="truncate">{presentation.label}</span>
             </span>

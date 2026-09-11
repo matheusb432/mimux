@@ -7,14 +7,13 @@ use super::{
 };
 use crate::{
     badge::{Badge, BadgeTone},
-    button::Button,
     card::{Card, CardPresentation},
     chevron::Chevron,
     dialog::{
-        DialogActions, DialogActionsPresentation, DialogCloseButton, DialogRoot, DialogSheet,
-        DialogSheetPresentation, DialogTrigger, DialogTriggerPresentation, use_dialog_control,
+        DialogActions, DialogActionsPresentation, DialogRoot, DialogSheet, DialogSheetPresentation,
+        DialogTrigger, DialogTriggerPresentation, use_dialog_control,
     },
-    icon_button::IconButton,
+    icon_button::{IconButton, IconButtonVariant},
     icon_tile::{IconTile, IconTileSize},
     key_combination_picker::KeyCombination,
     list_item_text::ListItemText,
@@ -277,7 +276,12 @@ fn CommandPaletteEditorPreview() -> impl IntoView {
                         </p>
                     </div>
                     <Show when=move || !creating_action.get()>
-                        <IconButton aria_label="Save palette" disabled=can_save on_click=save>
+                        <IconButton
+                            variant=IconButtonVariant::Primary
+                            aria_label="Save palette"
+                            disabled=can_save
+                            on_click=save
+                        >
                             <LucideIcon icon=icondata::LuSave size=18 />
                         </IconButton>
                     </Show>
@@ -537,6 +541,7 @@ fn PreviewEntryChooser(
 
     view! {
         <DialogSheet
+            close_label="Close"
             title="Add entry"
             description="Choose a reusable action or create a shared action for this menu."
             presentation=DialogSheetPresentation::Floating
@@ -629,8 +634,9 @@ fn PreviewEntryChooser(
                 </Card>
             </div>
             <DialogActions presentation=DialogActionsPresentation::Sheet>
-                <DialogCloseButton>"Cancel"</DialogCloseButton>
-                <Button on_click=create>"Create shared action"</Button>
+                <IconButton aria_label="Create shared action" on_click=create>
+                    <LucideIcon icon=icondata::LuPlus size=24 />
+                </IconButton>
             </DialogActions>
         </DialogSheet>
     }

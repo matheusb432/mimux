@@ -5,18 +5,24 @@
 #![allow(clippy::unwrap_used, reason = "unwrap can be used in test setup")]
 
 use std::{
-    net::{TcpListener, TcpStream},
+    io::{BufRead as _, BufReader, Read as _},
+    net::{SocketAddr, TcpStream},
     path::Path,
     process::Child,
-    sync::{Mutex, MutexGuard},
+    sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
 
-static PORT_ALLOCATOR: Mutex<()> = Mutex::new(());
-
 /// Migrates the isolated data home before a process-boundary server test starts.
 pub fn migrate_data_home(data_home: &Path) {
+    let directory = data_home.join("mimux");
+    let _ = mimux_infra::connections::host_credential(&directory).unwrap();
+    std::fs::write(
+        directory.join(mimux_infra::connections::HOST_CREDENTIAL_FILE),
+        test_credential(),
+    )
+    .unwrap();
     let database_path = mimux_infra::db::database_path_in(data_home);
     std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -35,18 +41,6 @@ pub fn migrate_data_home(data_home: &Path) {
     })
     .join()
     .unwrap();
-}
-
-pub fn lock_port_allocator() -> MutexGuard<'static, ()> {
-    PORT_ALLOCATOR.lock().unwrap()
-}
-
-pub fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
 }
 
 /// Owns a running server and reaps it on drop, including after a readiness panic.
@@ -76,6 +70,11 @@ impl ServerProcess {
             child: Some(spawn(self.port)),
             port: self.port,
         };
+        assert_eq!(
+            wait_for_bound_port(restarted.child.as_mut().unwrap()).unwrap(),
+            self.port,
+            "restarted server changed its listener port"
+        );
         wait_until_listening(self.port, restarted.child.as_mut().unwrap());
         restarted
     }
@@ -103,33 +102,110 @@ pub fn http_get(port: u16, path: &str) -> (u16, String, String) {
     (status, ctype, resp.text().unwrap())
 }
 
-/// Starts a server on an ephemeral port and waits until it accepts connections.
+/// The child must pipe stdout and report its bound address after starting with port zero.
 pub fn spawn_on_free_port(spawn: impl FnOnce(u16) -> Child) -> ServerProcess {
-    let _port_guard = lock_port_allocator();
-    let port = free_port();
     let mut server = ServerProcess {
-        child: Some(spawn(port)),
-        port,
+        child: Some(spawn(0)),
+        port: 0,
     };
-    wait_until_listening(port, server.child.as_mut().unwrap());
+    server.port = wait_for_bound_port(server.child.as_mut().unwrap()).unwrap();
+    wait_until_listening(server.port, server.child.as_mut().unwrap());
     server
+}
+
+fn wait_for_bound_port(child: &mut Child) -> anyhow::Result<u16> {
+    use anyhow::Context as _;
+
+    let stdout = child.stdout.take().context("server stdout must be piped")?;
+    let (sender, receiver) = mpsc::sync_channel(1);
+    thread::spawn(move || {
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        let result = reader.by_ref().take(1024).read_line(&mut line);
+        let _ = sender.send(result.map(|_| line));
+        let _ = std::io::copy(&mut reader, &mut std::io::sink());
+    });
+    let line = receiver
+        .recv_timeout(Duration::from_secs(5))
+        .context("mimux-server did not report its listener within 5s")?
+        .context("reading mimux-server startup output")?;
+    let address: SocketAddr = line
+        .strip_prefix("mimux-server up: http://")
+        .and_then(|value| value.split_whitespace().next())
+        .and_then(|value| value.parse().ok())
+        .with_context(|| format!("mimux-server did not report a bound address: {line:?}"))?;
+    anyhow::ensure!(
+        address.ip().is_loopback(),
+        "server listener is not loopback"
+    );
+    anyhow::ensure!(address.port() != 0, "server listener port is still zero");
+    Ok(address.port())
 }
 
 fn wait_until_listening(port: u16, child: &mut Child) {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        if TcpStream::connect(("127.0.0.1", port)).is_ok() {
-            return;
-        }
         let status = child.try_wait().unwrap();
         assert!(
             status.is_none(),
             "mimux-server exited before listening on 127.0.0.1:{port}: {status:?}"
         );
+        if TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            return;
+        }
         assert!(
             Instant::now() < deadline,
             "mimux-server did not listen on 127.0.0.1:{port} within 5s"
         );
         thread::sleep(Duration::from_millis(20));
     }
+}
+
+pub fn test_credential() -> String {
+    mimux_models::connections::ConnectionCredential::from_bytes([0x42; 32])
+        .expose()
+        .to_owned()
+}
+
+#[derive(Clone)]
+pub struct TestAuthorization;
+
+impl tonic::service::Interceptor for TestAuthorization {
+    fn call(
+        &mut self,
+        mut request: tonic::Request<()>,
+    ) -> Result<tonic::Request<()>, tonic::Status> {
+        request.metadata_mut().insert(
+            "authorization",
+            format!("Bearer {}", test_credential()).parse().unwrap(),
+        );
+        Ok(request)
+    }
+}
+
+pub type Channel =
+    tonic::service::interceptor::InterceptedService<tonic::transport::Channel, TestAuthorization>;
+
+pub async fn connect(port: u16) -> Channel {
+    let channel = tonic::transport::Endpoint::from_shared(format!("http://127.0.0.1:{port}"))
+        .unwrap()
+        .connect()
+        .await
+        .unwrap();
+    Channel::new(channel, TestAuthorization)
+}
+
+pub fn websocket_request(
+    port: u16,
+    path: &str,
+) -> tokio_tungstenite::tungstenite::handshake::client::Request {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+    let mut request = format!("ws://127.0.0.1:{port}{path}")
+        .into_client_request()
+        .unwrap();
+    request.headers_mut().insert(
+        "authorization",
+        format!("Bearer {}", test_credential()).parse().unwrap(),
+    );
+    request
 }

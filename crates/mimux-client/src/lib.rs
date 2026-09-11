@@ -2,11 +2,13 @@
 
 use std::time::Duration;
 
-use mimux_wire::v1::{
+use mimux_wire::pb::{
     ErrorDetail, ErrorReason, command_palette_service_client::CommandPaletteServiceClient,
-    file_service_client::FileServiceClient, profile_service_client::ProfileServiceClient,
+    connection_service_client::ConnectionServiceClient, file_service_client::FileServiceClient,
+    profile_service_client::ProfileServiceClient,
     profile_terminal_tab_service_client::ProfileTerminalTabServiceClient,
     project_service_client::ProjectServiceClient,
+    push_notification_service_client::PushNotificationServiceClient,
     system_settings_service_client::SystemSettingsServiceClient,
     terminal_session_service_client::TerminalSessionServiceClient,
 };
@@ -129,7 +131,24 @@ fn request_with_timeout<T>(message: T, timeout: Duration) -> Request<T> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub type ClientTransport = Channel;
+pub type ClientTransport =
+    tonic::service::interceptor::InterceptedService<Channel, ClientAuthorization>;
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone)]
+pub struct ClientAuthorization(Option<tonic::metadata::MetadataValue<tonic::metadata::Ascii>>);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl tonic::service::Interceptor for ClientAuthorization {
+    fn call(&mut self, mut request: Request<()>) -> Result<Request<()>, Status> {
+        if let Some(authorization) = &self.0 {
+            request
+                .metadata_mut()
+                .insert("authorization", authorization.clone());
+        }
+        Ok(request)
+    }
+}
 
 #[cfg(all(target_arch = "wasm32", feature = "grpc-web"))]
 pub type ClientTransport = tonic_web_wasm_client::Client;
@@ -140,11 +159,13 @@ pub type ClientTransport = tonic_web_wasm_client::Client;
 ))]
 #[derive(Clone)]
 pub struct MimuxClient {
+    connections: ConnectionServiceClient<ClientTransport>,
     files: FileServiceClient<ClientTransport>,
     command_palette: CommandPaletteServiceClient<ClientTransport>,
     profiles: ProfileServiceClient<ClientTransport>,
     profile_terminal_tabs: ProfileTerminalTabServiceClient<ClientTransport>,
     projects: ProjectServiceClient<ClientTransport>,
+    push_notifications: PushNotificationServiceClient<ClientTransport>,
     system_settings: SystemSettingsServiceClient<ClientTransport>,
     terminal_sessions: TerminalSessionServiceClient<ClientTransport>,
 }
@@ -157,13 +178,33 @@ impl MimuxClient {
             .connect_timeout(CONNECT_TIMEOUT)
             .connect()
             .await?;
-        Ok(Self::new(channel))
+        Ok(Self::new(ClientTransport::new(
+            channel,
+            ClientAuthorization(None),
+        )))
+    }
+
+    pub async fn connect_authenticated(
+        endpoint: String,
+        authorization: tonic::metadata::MetadataValue<tonic::metadata::Ascii>,
+    ) -> Result<Self, tonic::transport::Error> {
+        let channel = Endpoint::from_shared(endpoint)?
+            .connect_timeout(CONNECT_TIMEOUT)
+            .connect()
+            .await?;
+        Ok(Self::new(ClientTransport::new(
+            channel,
+            ClientAuthorization(Some(authorization)),
+        )))
     }
 
     /// Creates a native client whose channel connects on the first request.
     pub fn connect_lazy(endpoint: String) -> Result<Self, tonic::transport::Error> {
         let channel = Endpoint::from_shared(endpoint)?.connect_lazy();
-        Ok(Self::new(channel))
+        Ok(Self::new(ClientTransport::new(
+            channel,
+            ClientAuthorization(None),
+        )))
     }
 }
 
@@ -183,6 +224,9 @@ impl MimuxClient {
 impl MimuxClient {
     fn new(transport: ClientTransport) -> Self {
         Self {
+            connections: ConnectionServiceClient::new(transport.clone())
+                .max_encoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
+                .max_decoding_message_size(MAX_REQUEST_MESSAGE_SIZE),
             files: FileServiceClient::new(transport.clone())
                 .max_encoding_message_size(MAX_FILE_MESSAGE_SIZE)
                 .max_decoding_message_size(MAX_FILE_MESSAGE_SIZE),
@@ -198,6 +242,9 @@ impl MimuxClient {
             projects: ProjectServiceClient::new(transport.clone())
                 .max_encoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
                 .max_decoding_message_size(MAX_RESPONSE_MESSAGE_SIZE),
+            push_notifications: PushNotificationServiceClient::new(transport.clone())
+                .max_encoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
+                .max_decoding_message_size(MAX_RESPONSE_MESSAGE_SIZE),
             system_settings: SystemSettingsServiceClient::new(transport.clone())
                 .max_encoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
                 .max_decoding_message_size(MAX_RESPONSE_MESSAGE_SIZE),
@@ -205,6 +252,11 @@ impl MimuxClient {
                 .max_encoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
                 .max_decoding_message_size(MAX_RESPONSE_MESSAGE_SIZE),
         }
+    }
+
+    #[must_use]
+    pub fn connections(&self) -> ConnectionServiceClient<ClientTransport> {
+        self.connections.clone()
     }
 
     #[must_use]
@@ -230,6 +282,11 @@ impl MimuxClient {
     #[must_use]
     pub fn projects(&self) -> ProjectServiceClient<ClientTransport> {
         self.projects.clone()
+    }
+
+    #[must_use]
+    pub fn push_notifications(&self) -> PushNotificationServiceClient<ClientTransport> {
+        self.push_notifications.clone()
     }
 
     #[must_use]

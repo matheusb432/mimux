@@ -1,11 +1,14 @@
+use std::sync::Arc;
+
 use anyhow::Context as _;
 use mimux_models::{
     Project, ProjectAppearance, ProjectColor, ProjectIcon, ProjectId, ProjectMuxSessionName,
-    ProjectName, ProjectPath, ProjectStatus,
+    ProjectName, ProjectPath, ProjectPushNotifications, ProjectStatus,
+    project::upload_directory::{ProjectUploadDirectory, ProjectUploadDirectoryKind},
 };
 use thiserror::Error;
 
-use super::{decode_file_ignore_mode, decode_viewable_extensions};
+use super::{ProjectCatalogCache, decode_file_ignore_mode, decode_viewable_extensions};
 
 #[derive(Debug)]
 pub struct ListProjects;
@@ -21,7 +24,16 @@ pub enum ListProjectsError {
 pub async fn execute(
     _query: ListProjects,
     connection: &mut sqlx::SqliteConnection,
-) -> Result<Vec<Project>, ListProjectsError> {
+    catalog: &ProjectCatalogCache,
+) -> Result<Arc<[Project]>, ListProjectsError> {
+    let mut cached = catalog.projects.lock().await;
+    if let Some(projects) = cached.as_ref() {
+        return Ok(Arc::clone(projects));
+    }
+    // Wait for any cancelled mutation's SQLite worker to finish its commit or rollback.
+    let mut transaction = crate::database::begin_write(connection)
+        .await
+        .context("starting project catalog snapshot")?;
     let rows = sqlx::query!(
         r#"
         SELECT
@@ -34,16 +46,20 @@ pub async fn execute(
             appearance_color_override,
             viewable_extensions AS "viewable_extensions!",
             file_ignore_mode AS "file_ignore_mode!",
+            upload_directory_kind AS "upload_directory_kind!",
+            upload_directory AS "upload_directory!",
+            push_notifications_enabled AS "push_notifications_enabled: bool",
             disabled_at IS NOT NULL AS "disabled!: bool"
         FROM project
         ORDER BY project_id
         "#,
     )
-    .fetch_all(connection)
+    .fetch_all(&mut *transaction)
     .await
     .context("listing persisted projects")?;
 
-    rows.into_iter()
+    let projects = rows
+        .into_iter()
         .map(|row| {
             let configured_color = row
                 .color
@@ -84,9 +100,25 @@ pub async fn execute(
                     },
                 )
                 .with_viewable_extensions(viewable_extensions)
-                .with_file_ignore_mode(file_ignore_mode),
+                .with_file_ignore_mode(file_ignore_mode)
+                .with_upload_directory(
+                    ProjectUploadDirectory::try_new(
+                        ProjectUploadDirectoryKind::try_from(row.upload_directory_kind.as_str())?,
+                        row.upload_directory,
+                    )
+                    .context("validating stored project upload directory")?,
+                )
+                .with_push_notifications(ProjectPushNotifications::from(
+                    row.push_notifications_enabled,
+                )),
             )
         })
-        .collect::<Result<_, _>>()
-        .map_err(Into::into)
+        .collect::<Result<Vec<_>, _>>()?;
+    transaction
+        .commit()
+        .await
+        .context("finishing project catalog snapshot")?;
+    let projects: Arc<[Project]> = projects.into();
+    *cached = Some(Arc::clone(&projects));
+    Ok(projects)
 }

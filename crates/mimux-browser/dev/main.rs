@@ -53,6 +53,8 @@ mod file_system_browser;
 )]
 #[path = "../src/shared/ui/folder_picker.rs"]
 mod folder_picker;
+#[path = "../src/shared/ui/header_icon_button.rs"]
+mod header_icon_button;
 #[path = "../src/shared/ui/highlighted_text.rs"]
 mod highlighted_text;
 #[path = "../src/shared/ui/icon_button.rs"]
@@ -80,7 +82,7 @@ mod notice_panel;
 #[path = "../src/shared/ui/paginated_grid.rs"]
 mod paginated_grid;
 mod preview;
-#[path = "../src/entities/project_icon_catalog.rs"]
+#[path = "../src/views/projects/project_icon_catalog.rs"]
 mod project_icon_catalog;
 #[path = "../src/shared/ui/radial_menu.rs"]
 mod radial_menu;
@@ -88,6 +90,8 @@ mod radial_menu;
 mod radio;
 #[path = "../src/shared/ui/reorderable_list_item.rs"]
 mod reorderable_list_item;
+#[path = "../src/shared/ui/search_input.rs"]
+mod search_input;
 #[path = "../src/shared/ui/select.rs"]
 mod select;
 #[path = "../src/shared/ui/selectable_tile.rs"]

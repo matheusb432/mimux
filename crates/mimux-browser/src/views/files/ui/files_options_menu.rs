@@ -8,10 +8,6 @@ use mimux_ui_contracts::{element_ids, test_ids};
 
 use crate::{
     app::application_navigation::use_app_navigation,
-    entities::profiles::api::{
-        query::use_get_active_profile,
-        set_profile_file_filter::{SetProfileFileFilter, use_set_profile_file_filter},
-    },
     shared::{
         grpc::report_request_error,
         toast::toast_context::ToastContext,
@@ -24,7 +20,13 @@ use crate::{
             settings_row::{SettingsRow, SettingsRowPresentation},
         },
     },
-    views::files::files_view_state::{ActiveProfileFileFilter, active_profile_file_filter},
+    views::{
+        files::files_view_state::{ActiveProfileFileFilter, active_profile_file_filter},
+        profiles::api::{
+            query::use_get_active_profile,
+            set_profile_file_filter::{SetProfileFileFilter, use_set_profile_file_filter},
+        },
+    },
 };
 
 fn report_set_file_filter_result(
@@ -105,7 +107,7 @@ pub(in crate::views::files) fn FilesOptionsMenu(
                 <div
                     id=element_ids::FILES_OPTIONS_MENU
                     data-testid=test_ids::FILES_OPTIONS_MENU.value()
-                    class="absolute right-0 top-full mt-1.5 z-(--z-popover) min-w-52 overflow-hidden rounded-lg border border-line bg-surface shadow-popover"
+                    class="files-options-menu"
                 >
                     <FileFilterButton
                         set_file_filter=set_file_filter

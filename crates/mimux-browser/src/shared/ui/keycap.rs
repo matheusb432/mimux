@@ -12,6 +12,16 @@ pub enum KeycapVariant {
     Danger,
 }
 
+impl KeycapVariant {
+    #[inline]
+    const fn as_class(self) -> &'static str {
+        match self {
+            Self::Default | Self::Active => "text-text",
+            Self::Danger => "text-danger",
+        }
+    }
+}
+
 /// Renders compact terminal-key presentation while leaving PTY behavior with its caller.
 #[component]
 pub fn Keycap(
@@ -28,9 +38,7 @@ pub fn Keycap(
     view! {
         <button
             type="button"
-            class="group grid h-7 min-w-10 flex-none touch-manipulation place-items-center border-0 bg-transparent p-0 text-micro font-semibold cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-45"
-            class:text-text=move || variant.get() != KeycapVariant::Danger
-            class:text-danger=move || variant.get() == KeycapVariant::Danger
+            class=move || format!("group ui-keycap {}", variant.get().as_class())
             data-testid=test_id
             aria-label=aria_label
             aria-pressed=move || aria_pressed.get().map(|pressed| pressed.to_string())
@@ -63,7 +71,7 @@ pub fn Keycap(
             }
         >
             <span
-                class="grid h-full w-full place-items-center border-r border-line bg-transparent px-1.5 duration-150 group-active:bg-surface2 group-active:text-accent motion-safe:transition-colors motion-safe:group-active:animate-keycap-feedback"
+                class="ui-keycap-surface"
                 class:bg-surface2=move || variant.get() == KeycapVariant::Active
                 class:text-accent=move || variant.get() == KeycapVariant::Active
                 class=(
@@ -89,10 +97,10 @@ pub fn KeyTray(
         <nav
             data-testid=test_id
             aria-label=aria_label
-            class="flex h-compact-action-bar flex-none items-center overflow-hidden border-t border-line bg-surface"
+            class="ui-key-tray"
             on:mousedown=|event| event.prevent_default()
         >
-            <div class="flex min-w-0 flex-1 overflow-x-auto overscroll-contain">{children()}</div>
+            <div class="ui-key-tray-scroll">{children()}</div>
         </nav>
     }
 }

@@ -13,14 +13,11 @@ pub fn Checkbox(
 ) -> impl IntoView {
     view! {
         <label
-            class="flex min-h-touch-target w-full items-center gap-3 rounded-lg border px-3 py-2.5 text-left"
-            class:border-accent=move || checked.get()
-            class=("bg-accent/10", move || checked.get())
-            class:border-line=move || !checked.get()
-            class:bg-surface=move || !checked.get()
+            class="ui-checkbox-row"
+            class:ui-checkbox-row-checked=move || checked.get()
+            class:ui-checkbox-row-unchecked=move || !checked.get()
             class:cursor-pointer=move || !disabled.get()
-            class:cursor-not-allowed=move || disabled.get()
-            class:opacity-50=move || disabled.get()
+            class:ui-checkbox-row-disabled=move || disabled.get()
         >
             <input
                 type="checkbox"
@@ -30,15 +27,7 @@ pub fn Checkbox(
                 prop:disabled=move || disabled.get()
                 on:change=move |event| on_change.run(event_target_checked(&event))
             />
-            <span
-                class="grid h-5 w-5 flex-none place-items-center rounded-md border-2 peer-focus-visible:ring-2 peer-focus-visible:ring-accent peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-surface"
-                class:border-accent=move || checked.get()
-                class:bg-accent=move || checked.get()
-                class:text-bg2=move || checked.get()
-                class:border-faint=move || !checked.get()
-                class:bg-transparent=move || !checked.get()
-                aria-hidden="true"
-            >
+            <span class="ui-checkbox-control" aria-hidden="true">
                 <span class:invisible=move || !checked.get()>
                     <LucideIcon icon=icondata::LuCheck size=14 />
                 </span>

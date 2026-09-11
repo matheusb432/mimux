@@ -1,7 +1,9 @@
-//! Product views and their owned presentation and interaction state.
+//! Product features and their views, API operations, and interaction state.
 
 pub(crate) mod files;
-pub(crate) mod profile_projects;
-pub(crate) mod project_appearance;
+pub(crate) mod profiles;
+pub(crate) mod projects;
 pub(crate) mod settings;
 pub(crate) mod terminal;
+
+pub(crate) mod connections;

@@ -9,15 +9,16 @@ use mimux_application::projects::{
     get_project::{self, GetProjectError},
     list_projects::{self, ListProjectsError},
     set_project_appearance::{self, SetProjectAppearanceError},
-    update_project::{self, ProjectColorChange, UpdateProjectError},
+    update_project::{self, UpdateProjectError},
 };
 use mimux_models::{
-    ProjectColor, ProjectIcon, ProjectId, ProjectMuxSessionName, ProjectName, ProjectPath,
-    SessionName, ViewableFileExtensions,
+    ProjectChanges, ProjectColor, ProjectIcon, ProjectId, ProjectMuxSessionName, ProjectName,
+    ProjectPath, SessionName, ViewableFileExtensions,
 };
 use mimux_wire::{
-    decode_project_file_ignore_mode,
-    v1::{
+    DecodeModelError, decode_project_file_ignore_mode, decode_project_push_notifications,
+    decode_project_update_warnings, encode_project_update_warnings,
+    pb::{
         CreateProjectRequest, CreateProjectResponse, CreateProjectTerminalSessionsRequest,
         CreateProjectTerminalSessionsResponse, DeleteProjectRequest, DeleteProjectResponse,
         DisableProjectRequest, DisableProjectResponse, EnableProjectRequest, EnableProjectResponse,
@@ -65,9 +66,13 @@ impl ProjectService for ProjectApi {
         _: Request<ListProjectsRequest>,
     ) -> Result<Response<ListProjectsResponse>, Status> {
         let mut connection = acquire_database_connection(&self.state.database).await?;
-        let projects = list_projects::execute(list_projects::ListProjects, &mut connection)
-            .await
-            .map_err(list_projects_status)?;
+        let projects = list_projects::execute(
+            list_projects::ListProjects,
+            &mut connection,
+            &self.state.project_catalog,
+        )
+        .await
+        .map_err(list_projects_status)?;
         Ok(Response::new(ListProjectsResponse {
             projects: projects.iter().map(Into::into).collect(),
         }))
@@ -79,6 +84,12 @@ impl ProjectService for ProjectApi {
     ) -> Result<Response<CreateProjectResponse>, Status> {
         let request = request.into_inner();
         let command = create_project::CreateProject {
+            upload_directory: request
+                .upload_directory
+                .map(TryInto::try_into)
+                .transpose()
+                .map_err(|_| invalid_argument("upload_directory"))?
+                .unwrap_or_default(),
             project_id: decode_project_id(request.project_id)?,
             display_name: ProjectName::try_new(request.display_name)
                 .map_err(|_| invalid_argument("display_name"))?,
@@ -94,9 +105,15 @@ impl ProjectService for ProjectApi {
             viewable_extensions: decode_viewable_extensions(request.viewable_extensions)?,
             file_ignore_mode: decode_project_file_ignore_mode(request.file_ignore_mode)
                 .map_err(|_| invalid_argument("file_ignore_mode"))?,
+            push_notifications: request
+                .push_notifications
+                .map(|value| decode_project_push_notifications(value, "push_notifications"))
+                .transpose()
+                .map_err(decode_error_status)?
+                .unwrap_or_default(),
         };
         let mut connection = acquire_database_connection(&self.state.database).await?;
-        create_project::execute(command, &mut connection)
+        create_project::execute(command, &mut connection, &self.state.project_catalog)
             .await
             .map_err(create_project_status)?;
         Ok(Response::new(CreateProjectResponse {}))
@@ -108,7 +125,7 @@ impl ProjectService for ProjectApi {
     ) -> Result<Response<UpdateProjectResponse>, Status> {
         let command = decode_update_project(request.into_inner())?;
         let mut connection = acquire_database_connection(&self.state.database).await?;
-        update_project::execute(command, &mut connection)
+        update_project::execute(command, &mut connection, &self.state.project_catalog)
             .await
             .map_err(update_project_status)?;
         self.state.profile_terminal_tab_changes.notify_all();
@@ -124,6 +141,7 @@ impl ProjectService for ProjectApi {
         delete_project::execute(
             delete_project::DeleteProject { project_id },
             &mut connection,
+            &self.state.project_catalog,
         )
         .await
         .map_err(delete_project_status)?;
@@ -140,6 +158,7 @@ impl ProjectService for ProjectApi {
         disable_project::execute(
             disable_project::DisableProject { project_id },
             &mut connection,
+            &self.state.project_catalog,
         )
         .await
         .map_err(disable_project_status)?;
@@ -156,6 +175,7 @@ impl ProjectService for ProjectApi {
         enable_project::execute(
             enable_project::EnableProject { project_id },
             &mut connection,
+            &self.state.project_catalog,
         )
         .await
         .map_err(enable_project_status)?;
@@ -182,6 +202,7 @@ impl ProjectService for ProjectApi {
                 color_override,
             },
             &mut connection,
+            &self.state.project_catalog,
         )
         .await
         .map_err(set_project_appearance_status)?;
@@ -216,73 +237,20 @@ fn decode_update_project(
 ) -> Result<update_project::UpdateProject, Status> {
     let project_id = decode_project_id(request.project_id)?;
     let changes = request.changes.ok_or_else(|| invalid_argument("changes"))?;
-    let paths = request
-        .update_mask
-        .ok_or_else(|| invalid_argument("update_mask"))?
-        .paths;
-    if paths.is_empty() {
-        return Err(invalid_argument("update_mask"));
-    }
-
-    let mut display_name = None;
-    let mut directory = None;
-    let mut mux_session_name = None;
-    let mut color = ProjectColorChange::Unchanged;
-    let mut viewable_extensions = None;
-    let mut file_ignore_mode = None;
-    for path in paths {
-        match path.as_str() {
-            "display_name" => {
-                display_name = Some(
-                    ProjectName::try_new(changes.display_name.clone())
-                        .map_err(|_| invalid_argument("display_name"))?,
-                );
-            }
-            "directory" => {
-                directory = Some(
-                    ProjectPath::try_new(changes.directory.clone())
-                        .map_err(|_| invalid_argument("directory"))?,
-                );
-            }
-            "mux_session_name" => {
-                mux_session_name = Some(
-                    ProjectMuxSessionName::try_new(changes.mux_session_name.clone())
-                        .map_err(|_| invalid_argument("mux_session_name"))?,
-                );
-            }
-            "color" => {
-                color = changes
-                    .color
-                    .clone()
-                    .map(ProjectColor::try_new)
-                    .transpose()
-                    .map_err(|_| invalid_argument("color"))?
-                    .map_or(ProjectColorChange::Clear, ProjectColorChange::Set);
-            }
-            "viewable_extensions" => {
-                viewable_extensions = Some(decode_viewable_extensions(
-                    changes.viewable_extensions.clone(),
-                )?);
-            }
-            "file_ignore_mode" => {
-                file_ignore_mode = Some(
-                    decode_project_file_ignore_mode(changes.file_ignore_mode)
-                        .map_err(|_| invalid_argument("file_ignore_mode"))?,
-                );
-            }
-            _ => return Err(invalid_argument("update_mask")),
-        }
-    }
+    let changes = ProjectChanges::try_from(changes).map_err(decode_error_status)?;
+    let acknowledged_warnings =
+        decode_project_update_warnings(&request.acknowledged_warnings, "acknowledged_warnings")
+            .map_err(|_| invalid_argument("acknowledged_warnings"))?;
 
     Ok(update_project::UpdateProject {
         project_id,
-        display_name,
-        directory,
-        mux_session_name,
-        color,
-        viewable_extensions,
-        file_ignore_mode,
+        changes,
+        acknowledged_warnings,
     })
+}
+
+fn decode_error_status(error: DecodeModelError) -> Status {
+    invalid_argument(error.field())
 }
 
 fn decode_viewable_extensions(values: Vec<String>) -> Result<ViewableFileExtensions, Status> {
@@ -372,7 +340,15 @@ fn update_project_status(error: UpdateProjectError) -> Status {
             "project metadata conflicts with another project",
             error_detail(ErrorReason::ProjectMetadataConflict),
         ),
-        UpdateProjectError::NoChanges => invalid_argument("update_mask"),
+        UpdateProjectError::NoChanges => invalid_argument("changes"),
+        UpdateProjectError::WarningsUnacknowledged { warnings } => status(
+            Code::FailedPrecondition,
+            "project update warnings must be acknowledged",
+            ErrorDetail {
+                project_update_warnings: encode_project_update_warnings(&warnings),
+                ..error_detail(ErrorReason::ProjectUpdateWarningsUnacknowledged)
+            },
+        ),
         UpdateProjectError::Unexpected(error) => unexpected(
             "updating project failed",
             &error,

@@ -13,7 +13,7 @@ watch = [
     "../src/shared/theme.rs",
     "../src/shared/ui",
 ]
-ignore = ["dist", "../src/app/styles/generated.css"]
+ignore = ["dist"]
 
 [serve]
 port = 8081

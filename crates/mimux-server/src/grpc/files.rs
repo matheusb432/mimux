@@ -1,28 +1,30 @@
 use mimux_application::files::{
+    self,
     get_profile_file_scope::{
         self, GetProfileFileScope, GetProfileFileScopeError, ProfileFileRoot, ProfileFileScope,
     },
     get_upload_file_constraints::{self, GetUploadFileConstraints},
     list_directory::{
-        self, AbsoluteDirectoryPath, DirectoryEntry, DirectoryEntryKind, DirectoryListing,
-        ListDirectory, ListDirectoryError,
+        self, AbsoluteDirectoryPath, DirectoryEntry, DirectoryListing, DirectoryPage,
+        DirectoryTarget, ListDirectory, ListDirectoryError,
     },
     read_file::{self, ReadFile},
     search_files::{self, SearchFiles, SearchFilesError, SearchFilesScope},
     upload_file::{self, UploadFile},
+    upload_project_file::{self, UploadProjectFile, UploadProjectFileError},
 };
 use mimux_models::{
     FileSearchQuery, ProjectId, UploadDirectoryPath, UploadFileBytes, UploadFileName,
     UploadFileNameError,
 };
-use mimux_wire::v1::{
+use mimux_wire::pb::{
     self, AllFilesScope, ErrorDetail, ErrorReason, FileEntry, FileEntryKind,
     GetProfileFileScopeRequest, GetProfileFileScopeResponse, GetUploadFileConstraintsRequest,
     GetUploadFileConstraintsResponse, ListDirectoryRequest, ListDirectoryResponse,
     ProjectDirectoryScope, ReadFileRequest, ReadFileResponse, SearchFilesIncompleteReason,
     SearchFilesRequest, SearchFilesResponse, UploadFileRequest, UploadFileResponse,
-    file_service_server::FileService, list_directory_request, profile_file_scope,
-    search_files_request,
+    UploadProjectFileRequest, UploadProjectFileResponse, file_service_server::FileService,
+    list_directory_request, profile_file_scope, search_files_request,
 };
 use tonic::{Code, Request, Response, Status};
 
@@ -80,10 +82,13 @@ impl FileService for FileApi {
         &self,
         request: Request<ListDirectoryRequest>,
     ) -> Result<Response<ListDirectoryResponse>, Status> {
-        let query = match request.into_inner().target {
-            Some(list_directory_request::Target::Home(_)) => ListDirectory::Home,
+        let request = request.into_inner();
+        let page = DirectoryPage::try_new(request.page_size, request.page_token.as_deref())
+            .map_err(|_| invalid_argument("page"))?;
+        let target = match request.target {
+            Some(list_directory_request::Target::Home(_)) => DirectoryTarget::Home,
             Some(list_directory_request::Target::AbsolutePath(path)) => {
-                ListDirectory::AbsolutePath(AbsoluteDirectoryPath::try_new(path).map_err(
+                DirectoryTarget::AbsolutePath(AbsoluteDirectoryPath::try_new(path).map_err(
                     |error| {
                         status(
                             Code::InvalidArgument,
@@ -96,7 +101,7 @@ impl FileService for FileApi {
                     },
                 )?)
             }
-            Some(list_directory_request::Target::Project(project)) => ListDirectory::Project {
+            Some(list_directory_request::Target::Project(project)) => DirectoryTarget::Project {
                 project_id: ProjectId::try_new(project.project_id)
                     .map_err(|_| invalid_argument("project_id"))?,
                 path: AbsoluteDirectoryPath::try_new(project.path).map_err(|error| {
@@ -110,6 +115,13 @@ impl FileService for FileApi {
                     )
                 })?,
             },
+            Some(list_directory_request::Target::ProjectUploads(project)) => {
+                DirectoryTarget::ProjectUploads {
+                    project_id: ProjectId::try_new(project.project_id)
+                        .map_err(|_| invalid_argument("project_id"))?,
+                    path: decode_absolute_directory_path(project.path)?,
+                }
+            }
             None => return Err(invalid_argument("target")),
         };
         let file_system = self.state.file_system;
@@ -119,8 +131,13 @@ impl FileService for FileApi {
             .state
             .file_operations
             .run(move || async move {
-                list_directory::execute(query, &file_system, &project_file_visibility, &database)
-                    .await
+                list_directory::execute(
+                    ListDirectory { target, page },
+                    &file_system,
+                    &project_file_visibility,
+                    &database,
+                )
+                .await
             })
             .await
             .map_err(file_operation_status)?
@@ -181,7 +198,15 @@ impl FileService for FileApi {
             .file_operations
             .run(move || async move {
                 search_files::execute(
-                    SearchFiles { scope, query },
+                    SearchFiles {
+                        scope,
+                        query,
+                        depth: if request.folder_only {
+                            search_files::SearchFilesDepth::Folder
+                        } else {
+                            search_files::SearchFilesDepth::Recursive
+                        },
+                    },
                     &file_system,
                     &project_file_visibility,
                     &database,
@@ -217,6 +242,37 @@ impl FileService for FileApi {
                 .map(|extension| (*extension).to_owned())
                 .collect(),
             size_bytes_max: constraints.size_bytes_max,
+        }))
+    }
+
+    async fn upload_project_file(
+        &self,
+        request: Request<UploadProjectFileRequest>,
+    ) -> Result<Response<UploadProjectFileResponse>, Status> {
+        let permit = self
+            .state
+            .file_operations
+            .try_acquire()
+            .ok_or_else(busy_status)?;
+        let request = request.into_inner();
+        let command = UploadProjectFile {
+            project_id: ProjectId::try_new(request.project_id)
+                .map_err(|_| invalid_argument("project_id"))?,
+            directory: UploadDirectoryPath::try_new(request.directory_path)
+                .map_err(|_| invalid_argument("directory_path"))?,
+            file_name: UploadFileName::try_new(request.file_name).map_err(file_name_status)?,
+            file_bytes: UploadFileBytes::try_new(request.data).map_err(upload_bytes_status)?,
+        };
+        let database = self.state.database.clone();
+        let file_system = self.state.file_system;
+        let path = FileOperationAdmission::run_permitted(permit, move || async move {
+            upload_project_file::execute(command, &database, &file_system).await
+        })
+        .await
+        .map_err(file_operation_status)?
+        .map_err(upload_project_file_status)?;
+        Ok(Response::new(UploadProjectFileResponse {
+            path: path.to_string_lossy().into_owned(),
         }))
     }
 
@@ -277,7 +333,7 @@ fn decode_absolute_directory_path(path: String) -> Result<AbsoluteDirectoryPath,
     })
 }
 
-fn encode_profile_file_scope(scope: ProfileFileScope) -> v1::ProfileFileScope {
+fn encode_profile_file_scope(scope: ProfileFileScope) -> pb::ProfileFileScope {
     let value = match scope {
         ProfileFileScope::AllFiles => profile_file_scope::Value::AllFiles(AllFilesScope {}),
         ProfileFileScope::ProjectDirectories { roots } => {
@@ -286,57 +342,56 @@ fn encode_profile_file_scope(scope: ProfileFileScope) -> v1::ProfileFileScope {
             })
         }
     };
-    v1::ProfileFileScope { value: Some(value) }
+    pb::ProfileFileScope { value: Some(value) }
 }
 
-fn encode_profile_file_root(root: ProfileFileRoot) -> v1::ProfileFileRoot {
+fn encode_profile_file_root(root: ProfileFileRoot) -> pb::ProfileFileRoot {
     let ProfileFileRoot { project_id, path } = root;
-    v1::ProfileFileRoot {
+    pb::ProfileFileRoot {
         project_id: project_id.to_string(),
         path: path.to_string_lossy().into_owned(),
     }
 }
 
-fn encode_directory_listing(listing: DirectoryListing) -> v1::DirectoryListing {
-    v1::DirectoryListing {
+fn encode_directory_listing(listing: DirectoryListing) -> pb::DirectoryListing {
+    pb::DirectoryListing {
         path: listing.path.to_string_lossy().into_owned(),
         parent: listing
             .parent
             .map(|path| path.to_string_lossy().into_owned()),
         entries: listing.entries.into_iter().map(encode_entry).collect(),
+        next_page_token: listing.next_page_token,
     }
 }
 
 fn encode_entry(entry: DirectoryEntry) -> FileEntry {
     FileEntry {
         name: entry.name,
-        kind: i32::from(match entry.kind {
-            DirectoryEntryKind::Directory => FileEntryKind::Directory,
-            DirectoryEntryKind::File => FileEntryKind::File,
-            DirectoryEntryKind::SymlinkDirectory => FileEntryKind::SymlinkDirectory,
-            DirectoryEntryKind::SymlinkFile => FileEntryKind::SymlinkFile,
-            DirectoryEntryKind::Other => FileEntryKind::Other,
-        }),
+        kind: encode_entry_kind(entry.kind),
         size_bytes: entry.size,
         modified_unix_seconds: entry.modified,
     }
 }
 
-fn encode_search_file_entry(entry: search_files::SearchFileEntry) -> v1::SearchFileEntry {
-    v1::SearchFileEntry {
+fn encode_search_file_entry(entry: search_files::SearchFileEntry) -> pb::SearchFileEntry {
+    pb::SearchFileEntry {
         path: entry.path.to_string_lossy().into_owned(),
         root_path: entry.root_path.to_string_lossy().into_owned(),
         relative_path: entry.relative_path,
         project_id: entry.project_id.map(ProjectId::into_inner),
         name: entry.name,
-        kind: i32::from(match entry.kind {
-            search_files::SearchFileEntryKind::Directory => FileEntryKind::Directory,
-            search_files::SearchFileEntryKind::File => FileEntryKind::File,
-            search_files::SearchFileEntryKind::SymlinkDirectory => FileEntryKind::SymlinkDirectory,
-            search_files::SearchFileEntryKind::SymlinkFile => FileEntryKind::SymlinkFile,
-            search_files::SearchFileEntryKind::Other => FileEntryKind::Other,
-        }),
+        kind: encode_entry_kind(entry.kind),
     }
+}
+
+fn encode_entry_kind(kind: files::FileEntryKind) -> i32 {
+    i32::from(match kind {
+        files::FileEntryKind::Directory => FileEntryKind::Directory,
+        files::FileEntryKind::File => FileEntryKind::File,
+        files::FileEntryKind::SymlinkDirectory => FileEntryKind::SymlinkDirectory,
+        files::FileEntryKind::SymlinkFile => FileEntryKind::SymlinkFile,
+        files::FileEntryKind::Other => FileEntryKind::Other,
+    })
 }
 
 const fn encode_search_incomplete_reason(reason: search_files::SearchFilesIncompleteReason) -> i32 {
@@ -361,6 +416,16 @@ const fn encode_search_incomplete_reason(reason: search_files::SearchFilesIncomp
 
 fn list_directory_status(error: ListDirectoryError) -> Status {
     match error {
+        ListDirectoryError::InvalidPageToken => invalid_argument("page_token"),
+        ListDirectoryError::OutsideUploadDirectory { .. } => invalid_argument("path"),
+        ListDirectoryError::EntryLimit { path } => status(
+            Code::ResourceExhausted,
+            "directory exceeds the listing entry limit",
+            ErrorDetail {
+                path: Some(path),
+                ..error_detail(ErrorReason::DirectoryEntryLimit)
+            },
+        ),
         ListDirectoryError::NotDirectory { path } => status(
             Code::FailedPrecondition,
             "file path is not a directory",
@@ -627,4 +692,48 @@ fn busy_status() -> Status {
         "file operations are busy",
         error_detail(ErrorReason::Busy),
     )
+}
+
+fn upload_bytes_status(error: mimux_models::UploadFileBytesError) -> Status {
+    status(
+        Code::ResourceExhausted,
+        "uploaded file is too large",
+        ErrorDetail {
+            max_size_bytes: Some(error.max_size),
+            ..error_detail(ErrorReason::FileTooLarge)
+        },
+    )
+}
+
+fn upload_project_file_status(error: UploadProjectFileError) -> Status {
+    match error {
+        UploadProjectFileError::Upload(error) => upload_file_status(error),
+        UploadProjectFileError::Project(
+            mimux_application::projects::get_project::GetProjectError::NotFound { project_id },
+        ) => status(
+            Code::NotFound,
+            "project was not found",
+            ErrorDetail {
+                project_id: Some(project_id.into_inner()),
+                ..error_detail(ErrorReason::ProjectNotFound)
+            },
+        ),
+        UploadProjectFileError::ProjectDisabled => status(
+            Code::FailedPrecondition,
+            "project is disabled",
+            error_detail(ErrorReason::ProjectAlreadyDisabled),
+        ),
+        UploadProjectFileError::DestinationChanged => status(
+            Code::FailedPrecondition,
+            "upload destination changed",
+            error_detail(ErrorReason::UploadDestinationChanged),
+        ),
+        error => logged_status(
+            "project upload failed",
+            &error,
+            Code::Internal,
+            "project upload failed",
+            error_detail(ErrorReason::Unexpected),
+        ),
+    }
 }

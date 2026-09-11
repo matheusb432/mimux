@@ -1,6 +1,6 @@
 use mimux_client::{MimuxClient, request};
 use mimux_models::{ProjectId, SessionName};
-use mimux_wire::v1::CreateProjectTerminalSessionsRequest;
+use mimux_wire::pb::CreateProjectTerminalSessionsRequest;
 
 use crate::shared::grpc::RequestError;
 
