@@ -16,7 +16,11 @@ fn backend_build_step(release: bool) -> Step {
 
 pub fn exec(root: &Path, release: bool) -> Result<()> {
     database::setup_development(root)?;
-    task::run(&client::build_step(release), root)?;
-    client::restore_gitkeep(root)?;
+    let arguments = if release {
+        vec!["--release".to_owned()]
+    } else {
+        Vec::new()
+    };
+    client::build(root, &arguments)?;
     task::run(&backend_build_step(release), root)
 }

@@ -1,118 +1,23 @@
 //! Browser journey setup, interaction helpers, and evidence capture.
 
-use std::path::PathBuf;
-
 use anyhow::{Context as _, Result, ensure};
-use mimux_e2e::{
-    app,
-    browser::{self, Session},
-    evidence::Recording,
-    handles,
-};
+use mimux_e2e::handles;
 use playwright_rs::{
     expect,
     protocol::{AriaRole, FilterOptions, GetByRoleOptions, Locator, Page},
 };
-
-// playwright-rs 0.15 has no WebKit clipboard setter, and paste is a retained user journey.
-const WEBKIT_CLIPBOARD_READ_SCRIPT: &str = r"(text) => {
-    Object.defineProperty(navigator, 'clipboard', {
-        configurable: true,
-        value: { readText: () => Promise.resolve(text) },
-    });
-}";
 
 #[derive(Clone, Copy)]
 pub enum TerminalSwipeDirection {
     Left,
     Right,
     Up,
-    Down,
 }
 
 #[derive(Clone, Copy)]
 struct TerminalPointerPosition {
     x: f64,
     y: f64,
-}
-
-#[derive(Clone, Copy)]
-struct TerminalPointerSwipe {
-    pointer_id: i32,
-    primary: bool,
-    start: TerminalPointerPosition,
-    end: TerminalPointerPosition,
-}
-
-/// A running spec: its browser session and its evidence recorder.
-pub struct Spec {
-    /// The isolated context and page this spec drives.
-    pub session: Session,
-    recording: Recording,
-}
-
-impl Spec {
-    /// Opens a session for `name`, or returns `None` when the built
-    /// application is missing so the spec can return early.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the browser cannot be started.
-    pub async fn start(name: &str) -> Result<Option<Self>> {
-        Self::start_with(name, |options| options).await
-    }
-
-    /// Opens a configured session for `name`, or returns `None` when the built
-    /// application is absent.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the browser cannot be started.
-    pub async fn start_with<F>(name: &str, configure: F) -> Result<Option<Self>>
-    where
-        F: FnOnce(
-            playwright_rs::protocol::BrowserContextOptionsBuilder,
-        ) -> playwright_rs::protocol::BrowserContextOptionsBuilder,
-    {
-        if let Some(reason) = app::built_app_missing_reason() {
-            eprintln!("skipping {name}: {reason}");
-            return Ok(None);
-        }
-        let session = browser::open_with(configure).await?;
-        let recording = Recording::new(&session, name);
-        Ok(Some(Self { session, recording }))
-    }
-
-    /// Writes the spec's evidence according to `outcome` and returns it.
-    ///
-    /// Call this instead of propagating with `?` from the spec body, so a
-    /// failure still leaves evidence behind.
-    ///
-    /// # Errors
-    ///
-    /// Returns `outcome`'s error, or an evidence-writing error when `outcome`
-    /// is `Ok`.
-    pub async fn finish(self, outcome: Result<()>) -> Result<()> {
-        let saved = self.recording.finish(outcome.is_ok()).await;
-        let _ = self.session.context.close().await;
-        match (outcome, saved) {
-            (Err(failure), Ok(written)) if !written.is_empty() => {
-                Err(failure.context(format!("evidence saved to {}", join_paths(&written))))
-            }
-            (Err(failure), _) => Err(failure),
-            (Ok(()), Ok(_)) => Ok(()),
-            (Ok(()), Err(evidence_failure)) => Err(evidence_failure),
-        }
-    }
-}
-
-/// Renders written evidence paths as one comma-separated line.
-fn join_paths(paths: &[PathBuf]) -> String {
-    paths
-        .iter()
-        .map(|path| path.display().to_string())
-        .collect::<Vec<_>>()
-        .join(", ")
 }
 
 /// Narrows `locator` to elements containing `text`.
@@ -127,16 +32,16 @@ pub fn get_button(page: &Page, name: &str) -> Locator {
     page.get_by_role(AriaRole::Button, Some(named_exactly(name)))
 }
 
+/// The tab carrying the accessible name `name`.
+#[must_use]
+pub fn get_tab(page: &Page, name: &str) -> Locator {
+    page.get_by_role(AriaRole::Tab, Some(named_exactly(name)))
+}
+
 /// The group carrying the accessible name `name`.
 #[must_use]
 pub fn get_group(page: &Page, name: &str) -> Locator {
     page.get_by_role(AriaRole::Group, Some(named_exactly(name)))
-}
-
-/// The list carrying the accessible name `name`.
-#[must_use]
-pub fn get_list(page: &Page, name: &str) -> Locator {
-    page.get_by_role(AriaRole::List, Some(named_exactly(name)))
 }
 
 /// The button carrying the accessible name `name`, searched only inside
@@ -152,19 +57,10 @@ pub fn dialog(page: &Page) -> Locator {
     page.locator(handles::ANY_DIALOG)
 }
 
-/// Opens the terminal command palette from its floating action.
-///
-/// # Errors
-///
-/// Returns an error when the control cannot be tapped or the palette does not open.
-pub async fn open_terminal_command_palette(page: &Page) -> Result<()> {
-    let trigger = page.locator(mimux_e2e::handles::TERMINAL_COMMAND_PALETTE);
-    trigger.tap(None).await?;
-    expect(trigger).to_be_focused().await?;
-    expect(get_button(page, "Select text"))
-        .to_be_visible()
-        .await?;
-    Ok(())
+/// Selects a named dialog when several surfaces are open or finishing an exit.
+#[must_use]
+pub fn get_dialog(page: &Page, name: &str) -> Locator {
+    page.get_by_role(AriaRole::Dialog, Some(named_exactly(name)))
 }
 
 /// Swipes across the middle of the active terminal host.
@@ -174,20 +70,27 @@ pub async fn open_terminal_command_palette(page: &Page) -> Result<()> {
 /// Returns an error when the active host has no usable layout box or the browser rejects the touch
 /// sequence.
 pub async fn swipe_terminal(page: &Page, direction: TerminalSwipeDirection) -> Result<()> {
-    swipe_terminal_with_pointer_count(page, direction, 1).await
-}
-
-/// Swipes two fingers together across the middle of the active terminal host.
-///
-/// # Errors
-///
-/// Returns an error when the active host has no usable layout box or the browser rejects the
-/// pointer sequence.
-pub async fn swipe_terminal_two_finger(
-    page: &Page,
-    direction: TerminalSwipeDirection,
-) -> Result<()> {
-    swipe_terminal_with_pointer_count(page, direction, 2).await
+    let terminal_host = page.locator(handles::TERM_HOST);
+    let layout = terminal_host
+        .bounding_box()
+        .await?
+        .context("active terminal host has no layout box")?;
+    ensure!(
+        layout.width > 0.0 && layout.height > 0.0,
+        "active terminal host has zero-sized layout"
+    );
+    let position = |x, y| TerminalPointerPosition {
+        x: layout.x + layout.width * x,
+        y: layout.y + layout.height * y,
+    };
+    let (start, end) = match direction {
+        TerminalSwipeDirection::Left => (position(0.8, 0.5), position(0.2, 0.5)),
+        TerminalSwipeDirection::Right => (position(0.2, 0.5), position(0.8, 0.5)),
+        TerminalSwipeDirection::Up => (position(0.5, 0.8), position(0.5, 0.2)),
+    };
+    dispatch_touch_pointer(&terminal_host, "pointerdown", 1, true, start, 1).await?;
+    dispatch_touch_pointer(&terminal_host, "pointermove", 1, true, end, 1).await?;
+    dispatch_touch_pointer(&terminal_host, "pointerup", 1, true, end, 0).await
 }
 
 /// Taps the middle of the active terminal host with a touch pointer.
@@ -212,105 +115,6 @@ pub async fn tap_terminal(page: &Page) -> Result<()> {
     };
     dispatch_touch_pointer(&terminal_host, "pointerdown", 1, true, position, 1).await?;
     dispatch_touch_pointer(&terminal_host, "pointerup", 1, true, position, 0).await
-}
-
-async fn swipe_terminal_with_pointer_count(
-    page: &Page,
-    direction: TerminalSwipeDirection,
-    pointer_count: usize,
-) -> Result<()> {
-    ensure!(
-        matches!(pointer_count, 1 | 2),
-        "terminal swipe supports one or two pointers"
-    );
-    let terminal_host = page.locator(mimux_e2e::handles::TERM_HOST);
-    let layout = terminal_host
-        .bounding_box()
-        .await?
-        .context("active terminal host has no layout box")?;
-    ensure!(
-        layout.width > 0.0 && layout.height > 0.0,
-        "active terminal host has zero-sized layout"
-    );
-    let left_x = layout.x + layout.width * 0.2;
-    let right_x = layout.x + layout.width * 0.8;
-    let top_y = layout.y + layout.height * 0.2;
-    let bottom_y = layout.y + layout.height * 0.8;
-    let center_x = layout.x + layout.width * 0.5;
-    let center_y = layout.y + layout.height * 0.5;
-    let (start_x, end_x, start_y, end_y) = match direction {
-        TerminalSwipeDirection::Left => (right_x, left_x, center_y, center_y),
-        TerminalSwipeDirection::Right => (left_x, right_x, center_y, center_y),
-        TerminalSwipeDirection::Up => (center_x, center_x, bottom_y, top_y),
-        TerminalSwipeDirection::Down => (center_x, center_x, top_y, bottom_y),
-    };
-    let pointer_separation_px = 16.0;
-    let pointers = (0..pointer_count)
-        .map(|index| {
-            let perpendicular_offset_px = if pointer_count == 1 {
-                0.0
-            } else if index == 0 {
-                -pointer_separation_px
-            } else {
-                pointer_separation_px
-            };
-            let horizontal = matches!(
-                direction,
-                TerminalSwipeDirection::Left | TerminalSwipeDirection::Right
-            );
-            let (offset_x, offset_y) = if horizontal {
-                (0.0, perpendicular_offset_px)
-            } else {
-                (perpendicular_offset_px, 0.0)
-            };
-            TerminalPointerSwipe {
-                pointer_id: i32::try_from(index + 1).unwrap_or(i32::MAX),
-                primary: index == 0,
-                start: TerminalPointerPosition {
-                    x: start_x + offset_x,
-                    y: start_y + offset_y,
-                },
-                end: TerminalPointerPosition {
-                    x: end_x + offset_x,
-                    y: end_y + offset_y,
-                },
-            }
-        })
-        .collect::<Vec<_>>();
-    for pointer in &pointers {
-        dispatch_touch_pointer(
-            &terminal_host,
-            "pointerdown",
-            pointer.pointer_id,
-            pointer.primary,
-            pointer.start,
-            1,
-        )
-        .await?;
-    }
-    for pointer in &pointers {
-        dispatch_touch_pointer(
-            &terminal_host,
-            "pointermove",
-            pointer.pointer_id,
-            pointer.primary,
-            pointer.end,
-            1,
-        )
-        .await?;
-    }
-    for pointer in &pointers {
-        dispatch_touch_pointer(
-            &terminal_host,
-            "pointerup",
-            pointer.pointer_id,
-            pointer.primary,
-            pointer.end,
-            0,
-        )
-        .await?;
-    }
-    Ok(())
 }
 
 async fn dispatch_touch_pointer(
@@ -340,52 +144,6 @@ async fn dispatch_touch_pointer(
     Ok(())
 }
 
-/// Seeds the next clipboard read through browser state supported by the active engine.
-///
-/// Chromium receives a real keyboard copy. `WebKit` needs a scoped read shim because
-/// `playwright-rs` exposes no clipboard setter for that engine.
-///
-/// # Errors
-///
-/// Returns an error when the active engine cannot seed the clipboard or restore the application
-/// page.
-pub async fn seed_clipboard(page: &Page, text: &str) -> Result<()> {
-    let engine = browser::Engine::from_env();
-    if engine == browser::Engine::Webkit {
-        page.evaluate::<String, serde_json::Value>(
-            WEBKIT_CLIPBOARD_READ_SCRIPT,
-            Some(&text.to_owned()),
-        )
-        .await?;
-        return Ok(());
-    }
-    let context = page.context()?;
-    context
-        .grant_permissions(&["clipboard-read", "clipboard-write"], None)
-        .await?;
-
-    let clipboard_page = context.new_page().await?;
-    let seed_result = async {
-        clipboard_page
-            .set_content(r#"<textarea aria-label="Clipboard seed"></textarea>"#, None)
-            .await?;
-        let seed =
-            clipboard_page.get_by_role(AriaRole::Textbox, Some(named_exactly("Clipboard seed")));
-        seed.fill(text, None).await?;
-        seed.focus().await?;
-        seed.press("Control+A", None).await?;
-        seed.press("Control+C", None).await?;
-        Ok::<(), anyhow::Error>(())
-    }
-    .await;
-    let close_result = clipboard_page.close().await;
-
-    seed_result?;
-    close_result?;
-    page.bring_to_front().await?;
-    Ok(())
-}
-
 fn named_exactly(name: &str) -> GetByRoleOptions {
     GetByRoleOptions::default().name(name).exact(true)
 }
@@ -402,10 +160,7 @@ pub async fn focus_terminal(page: &Page) -> Result<()> {
         .await?;
     let textarea = page.locator(handles::XTERM_HELPER_TEXTAREA);
     textarea.focus().await?;
-    anyhow::ensure!(
-        textarea.is_focused().await?,
-        "xterm helper textarea could not be focused"
-    );
+    expect(textarea).to_be_focused().await?;
     Ok(())
 }
 
@@ -420,10 +175,7 @@ pub async fn focus_terminal_session(page: &Page, session_name: &str) -> Result<(
         .await?;
     let textarea = page.locator(handles::xterm_helper_textarea(session_name));
     textarea.focus().await?;
-    anyhow::ensure!(
-        textarea.is_focused().await?,
-        "xterm helper textarea for {session_name:?} could not be focused"
-    );
+    expect(textarea).to_be_focused().await?;
     Ok(())
 }
 
@@ -438,4 +190,210 @@ pub async fn attribute_values(locator: &Locator, attribute: &str) -> Result<Vec<
         values.push(element.get_attribute(attribute).await?.unwrap_or_default());
     }
     Ok(values)
+}
+
+pub(crate) async fn terminal_built_in_action_ids(
+    client: &mimux_client::MimuxClient,
+) -> anyhow::Result<std::collections::HashMap<i32, i64>> {
+    use mimux_wire::pb::{ListTerminalActionsRequest, terminal_action_definition::Value};
+    let actions = client
+        .terminal_actions()
+        .list_terminal_actions(mimux_client::request(ListTerminalActionsRequest {}))
+        .await?
+        .into_inner()
+        .actions;
+    Ok(actions
+        .into_iter()
+        .filter_map(|action| match action.configuration?.definition?.value? {
+            Value::BuiltIn(behavior) => Some((behavior, action.terminal_action_id)),
+            _ => None,
+        })
+        .collect())
+}
+
+/// Resolves the user's default setup for runtime fixtures.
+pub async fn default_terminal_layout(
+    client: &mimux_client::MimuxClient,
+) -> Result<mimux_wire::pb::TerminalLayoutConfiguration> {
+    let catalog = client
+        .terminal_actions()
+        .get_terminal_layouts(mimux_client::request(
+            mimux_wire::pb::GetTerminalLayoutsRequest {},
+        ))
+        .await?
+        .into_inner();
+    catalog
+        .layouts
+        .into_iter()
+        .find(|layout| layout.terminal_layout_id == catalog.default_terminal_layout_id)
+        .and_then(|layout| layout.configuration)
+        .context("default terminal layout is missing")
+}
+
+/// Names the default setups for editor journeys without changing the active layout.
+pub async fn name_default_terminal_setups(
+    server: &mimux_e2e::app::ServerProcess,
+    title: &str,
+) -> Result<()> {
+    use mimux_client::request;
+    use mimux_wire::pb;
+    let client = server.client().await?;
+    let layout = default_terminal_layout(&client).await?;
+    let mut graph = client
+        .terminal_actions()
+        .get_command_palette_menu_graph(request(pb::GetCommandPaletteMenuGraphRequest {
+            cmd_palette_menu_id: layout.cmd_palette_menu_id,
+        }))
+        .await?
+        .into_inner()
+        .command_palette
+        .context("menu missing")?;
+    graph
+        .menus
+        .iter_mut()
+        .find(|menu| menu.command_palette_menu_id == graph.root_command_palette_menu_id)
+        .context("root menu missing")?
+        .label = title.to_owned();
+    client
+        .terminal_actions()
+        .replace_command_palette_menu_graph(request(pb::ReplaceCommandPaletteMenuGraphRequest {
+            cmd_palette_menu_id: layout.cmd_palette_menu_id,
+            root_command_palette_menu_id: graph.root_command_palette_menu_id,
+            menus: graph.menus,
+        }))
+        .await?;
+    let keybar = client
+        .terminal_actions()
+        .get_terminal_keybar(request(pb::GetTerminalKeybarRequest {
+            terminal_keybar_id: layout.terminal_keybar_id,
+        }))
+        .await?
+        .into_inner()
+        .keybar
+        .context("keybar missing")?;
+    client
+        .terminal_actions()
+        .replace_terminal_keybar(request(pb::ReplaceTerminalKeybarRequest {
+            terminal_keybar_id: layout.terminal_keybar_id,
+            title: Some(title.to_owned()),
+            actions: keybar.actions,
+        }))
+        .await?;
+    Ok(())
+}
+
+/// Captures phone and desktop evidence when requested, then restores the phone viewport.
+///
+/// # Errors
+/// Returns viewport, geometry, or screenshot failures.
+pub async fn capture_form_viewports(page: &Page, name: &str) -> Result<()> {
+    use mimux_e2e::{
+        browser::{Engine, PHONE_VIEWPORT},
+        evidence::{self, Recording},
+    };
+    use playwright_rs::protocol::Viewport;
+    if evidence::requested() {
+        expect(page.locator(".ui-toast")).to_have_count(0).await?;
+        for (size, viewport) in [
+            ("phone", PHONE_VIEWPORT),
+            (
+                "desktop",
+                Viewport {
+                    width: 1280,
+                    height: 800,
+                },
+            ),
+        ] {
+            page.set_viewport_size(viewport.clone()).await?;
+            let header = page
+                .locator(handles::APP_BAR_TITLE)
+                .bounding_box()
+                .await?
+                .context("form header bounds")?;
+            let navigation = page
+                .locator(".application-tab-bar")
+                .bounding_box()
+                .await?
+                .context("navigation bounds")?;
+            ensure!(
+                header.y >= 0.0
+                    && header.x >= 0.0
+                    && header.x + header.width <= f64::from(viewport.width) + 1.0,
+                "form header left the viewport: {header:?}"
+            );
+            ensure!(
+                (navigation.y + navigation.height - f64::from(viewport.height)).abs() <= 1.0,
+                "navigation left the viewport: {navigation:?}"
+            );
+            Recording::new(Engine::from_env()?, &format!("{name}_{size}"))?
+                .finish(page, true)
+                .await?;
+        }
+        page.set_viewport_size(PHONE_VIEWPORT).await?;
+    }
+    Ok(())
+}
+
+/// Opens the layout workspace through application settings.
+pub async fn open_layout_workspace(
+    page: &Page,
+    server: &mimux_e2e::app::ServerProcess,
+) -> Result<()> {
+    server.authorize(page).await?;
+    page.goto(&server.origin(), None).await?;
+    get_button(page, "Settings").click(None).await?;
+    page.locator(handles::TERMINAL_SETTINGS_ROW)
+        .click(None)
+        .await?;
+    page.get_by_test_id("terminal-layout-settings-row")
+        .click(None)
+        .await?;
+    Ok(())
+}
+
+/// Opens a setup catalog from the workspace's management menu.
+pub async fn open_layout_management(page: &Page, row: &str) -> Result<()> {
+    page.get_by_test_id("layout-workspace-manage")
+        .click(None)
+        .await?;
+    page.get_by_test_id(row).click(None).await?;
+    Ok(())
+}
+
+/// Creates a command from the open action chooser.
+pub async fn create_text_action(page: &Page, label: &str, command: &str) -> Result<()> {
+    dialog(page)
+        .locator(handles::TERMINAL_ACTION_CREATE_TRIGGER)
+        .click(None)
+        .await?;
+    page.locator(handles::TERMINAL_ACTION_LABEL)
+        .fill(label, None)
+        .await?;
+    page.locator(handles::TERMINAL_ACTION_TYPE_TEXT)
+        .click(None)
+        .await?;
+    page.locator(handles::TERMINAL_ACTION_TEXT)
+        .fill(command, None)
+        .await?;
+    page.locator(handles::TERMINAL_ACTION_SUBMIT_TEXT)
+        .click(None)
+        .await?;
+    page.locator(handles::TERMINAL_ACTION_CREATE)
+        .click(None)
+        .await?;
+    expect(page.locator(handles::TERMINAL_ACTION_LABEL))
+        .to_be_hidden()
+        .await?;
+    Ok(())
+}
+
+/// Waits for the setup save to finish before the journey leaves its editor.
+pub async fn save_setup(page: &Page, test_id: &str) -> Result<()> {
+    let save = page.get_by_test_id(test_id);
+    save.click(None).await?;
+    expect(save.clone())
+        .to_have_attribute("aria-busy", "false")
+        .await?;
+    expect(save).to_be_disabled().await?;
+    Ok(())
 }

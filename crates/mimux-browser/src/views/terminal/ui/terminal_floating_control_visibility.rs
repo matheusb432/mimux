@@ -4,6 +4,7 @@ use leptos::{
     leptos_dom::helpers::{TimeoutHandle, set_timeout_with_handle},
     prelude::*,
 };
+use mimux_models::terminal_controls::TerminalControlOpacityBehavior;
 
 const TERMINAL_FLOATING_CONTROL_HOLD_DURATION: Duration = Duration::from_secs(2);
 
@@ -68,29 +69,43 @@ fn decide_terminal_floating_control_transition(
 #[derive(Clone, Copy)]
 pub(in crate::views::terminal) struct TerminalFloatingControlInteraction {
     visibility: RwSignal<TerminalFloatingControlVisibility>,
+    pointer_hovered: RwSignal<bool>,
     hold_timeout: StoredValue<Option<TimeoutHandle>>,
 }
 
 impl TerminalFloatingControlInteraction {
-    pub(super) fn new() -> Self {
+    pub(in crate::views::terminal) fn new() -> Self {
         let hold_timeout = StoredValue::new(None);
         on_cleanup(move || clear_terminal_floating_control_timeout(hold_timeout));
         Self {
             visibility: RwSignal::new(TerminalFloatingControlVisibility::Idle),
+            pointer_hovered: RwSignal::new(false),
             hold_timeout,
         }
     }
 
-    pub(super) fn start_interaction(self) {
+    pub(in crate::views::terminal) fn start_interaction(self) {
         self.apply_input(TerminalFloatingControlInput::InteractionStarted);
     }
 
-    pub(super) fn finish_interaction(self) {
-        self.apply_input(TerminalFloatingControlInput::InteractionFinished);
+    pub(in crate::views::terminal) fn finish_interaction(self) {
+        if !self.pointer_hovered.get_untracked() {
+            self.apply_input(TerminalFloatingControlInput::InteractionFinished);
+        }
     }
 
-    pub(super) fn pulse_interaction(self) {
+    pub(in crate::views::terminal) fn pulse_interaction(self) {
         self.start_interaction();
+        self.finish_interaction();
+    }
+
+    fn start_pointer_hover(self) {
+        self.pointer_hovered.set(true);
+        self.start_interaction();
+    }
+
+    fn finish_pointer_hover(self) {
+        self.pointer_hovered.set(false);
         self.finish_interaction();
     }
 
@@ -130,20 +145,98 @@ impl TerminalFloatingControlInteraction {
 pub(in crate::views::terminal) fn TerminalFloatingControlSurface(
     children: Children,
     interaction: TerminalFloatingControlInteraction,
+    #[prop(into)] opacity_behavior: Signal<TerminalControlOpacityBehavior>,
     #[prop(optional, into)] disabled: Signal<bool>,
 ) -> impl IntoView {
+    let opacity = Memo::new(move |_| {
+        terminal_floating_control_opacity(
+            opacity_behavior.get(),
+            disabled.get(),
+            interaction.is_revealed(),
+        )
+    });
     view! {
         <div
             class="terminal-floating-control-surface"
-            data-revealed=move || { (!disabled.get() && interaction.is_revealed()).to_string() }
-            class:opacity-40=move || disabled.get()
-            class:opacity-45=move || !disabled.get() && !interaction.is_revealed()
-            class:opacity-100=move || !disabled.get() && interaction.is_revealed()
-            class=("hover:opacity-100", move || !disabled.get())
-            class=("has-[:focus-visible]:opacity-100", move || !disabled.get())
+            on:pointerenter=move |event| {
+                if event.pointer_type() == "mouse" && !disabled.get_untracked()
+                    && opacity_behavior.get_untracked()
+                        == TerminalControlOpacityBehavior::TranslucentUntilInteraction
+                {
+                    interaction.start_pointer_hover();
+                }
+            }
+            on:pointerleave=move |event| {
+                if event.pointer_type() == "mouse" && interaction.pointer_hovered.get_untracked() {
+                    interaction.finish_pointer_hover();
+                }
+            }
+            data-opacity=move || opacity.get().name()
+            data-revealed=move || {
+                (opacity_behavior.get()
+                    == TerminalControlOpacityBehavior::TranslucentUntilInteraction
+                    && !disabled.get() && interaction.is_revealed())
+                    .to_string()
+            }
+            class:opacity-40=move || opacity.get() == TerminalFloatingControlOpacity::Disabled
+            class:opacity-45=move || opacity.get() == TerminalFloatingControlOpacity::Translucent
+            class:opacity-100=move || opacity.get() == TerminalFloatingControlOpacity::Opaque
+            class=(
+                "hover:opacity-100",
+                move || {
+                    !disabled.get()
+                        && opacity_behavior.get()
+                            == TerminalControlOpacityBehavior::TranslucentUntilInteraction
+                },
+            )
+            class=(
+                "has-[:focus-visible]:opacity-100",
+                move || {
+                    !disabled.get()
+                        && opacity_behavior.get()
+                            == TerminalControlOpacityBehavior::TranslucentUntilInteraction
+                },
+            )
         >
             {children()}
         </div>
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum TerminalFloatingControlOpacity {
+    Disabled,
+    Translucent,
+    Opaque,
+}
+
+impl TerminalFloatingControlOpacity {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Disabled => "disabled",
+            Self::Translucent => "translucent",
+            Self::Opaque => "opaque",
+        }
+    }
+}
+
+const fn terminal_floating_control_opacity(
+    behavior: TerminalControlOpacityBehavior,
+    disabled: bool,
+    revealed: bool,
+) -> TerminalFloatingControlOpacity {
+    if disabled {
+        return TerminalFloatingControlOpacity::Disabled;
+    }
+    match behavior {
+        TerminalControlOpacityBehavior::Opaque => TerminalFloatingControlOpacity::Opaque,
+        TerminalControlOpacityBehavior::Translucent => TerminalFloatingControlOpacity::Translucent,
+        TerminalControlOpacityBehavior::TranslucentUntilInteraction if revealed => {
+            TerminalFloatingControlOpacity::Opaque
+        }
+        TerminalControlOpacityBehavior::TranslucentUntilInteraction => {
+            TerminalFloatingControlOpacity::Translucent
+        }
     }
 }
 
@@ -216,6 +309,48 @@ mod tests {
                 decide_terminal_floating_control_transition(visibility, input),
                 expected,
                 "unexpected transition for {visibility:?} and {input:?}",
+            );
+        }
+    }
+
+    #[test]
+    fn configured_opacity_resolves_without_overriding_disabled_state() {
+        let cases = [
+            (
+                TerminalControlOpacityBehavior::Opaque,
+                false,
+                false,
+                TerminalFloatingControlOpacity::Opaque,
+            ),
+            (
+                TerminalControlOpacityBehavior::TranslucentUntilInteraction,
+                false,
+                false,
+                TerminalFloatingControlOpacity::Translucent,
+            ),
+            (
+                TerminalControlOpacityBehavior::TranslucentUntilInteraction,
+                false,
+                true,
+                TerminalFloatingControlOpacity::Opaque,
+            ),
+            (
+                TerminalControlOpacityBehavior::Translucent,
+                false,
+                true,
+                TerminalFloatingControlOpacity::Translucent,
+            ),
+            (
+                TerminalControlOpacityBehavior::Opaque,
+                true,
+                true,
+                TerminalFloatingControlOpacity::Disabled,
+            ),
+        ];
+        for (behavior, disabled, revealed, expected) in cases {
+            assert_eq!(
+                terminal_floating_control_opacity(behavior, disabled, revealed),
+                expected
             );
         }
     }

@@ -3,8 +3,8 @@ use thiserror::Error;
 
 use super::{
     dialog::{
-        DialogActions, DialogActionsPresentation, DialogRoot, DialogSheet, DialogSheetPresentation,
-        DialogTrigger, DialogTriggerPresentation, use_dialog_control,
+        DialogActions, DialogRoot, DialogSheet, DialogSheetPresentation, DialogTrigger,
+        DialogTriggerPresentation, use_dialog_control,
     },
     icon_button::{IconButton, IconButtonVariant},
     lucide_icon::LucideIcon,
@@ -258,7 +258,7 @@ fn KeyCombinationPickerSheet(
                         .collect_view()}
                 </div>
             </div>
-            <DialogActions presentation=DialogActionsPresentation::Sheet>
+            <DialogActions slot:actions>
                 <IconButton
                     variant=IconButtonVariant::Primary
                     aria_label=labels.get_value().apply

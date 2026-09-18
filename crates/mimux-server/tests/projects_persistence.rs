@@ -3,8 +3,8 @@
 use mimux_application::{
     profiles::{add_profile_projects, create_profile, list_profiles},
     projects::{
-        ProjectCatalogCache, create_project, delete_project, disable_project, enable_project,
-        get_project, list_projects, set_project_appearance, update_project,
+        create_project, delete_project, disable_project, enable_project, get_project,
+        list_projects, set_project_appearance, update_project,
     },
     push_notifications::list_push_targets,
 };
@@ -17,7 +17,7 @@ use mimux_models::{
 
 struct TestDatabase {
     pool: sqlx::SqlitePool,
-    catalog: ProjectCatalogCache,
+    db: mimux_infra::app_db::SqliteAppDb,
     _directory: tempfile::TempDir,
 }
 
@@ -35,8 +35,8 @@ async fn database() -> TestDatabase {
         .await
         .unwrap();
     TestDatabase {
+        db: mimux_infra::app_db::SqliteAppDb::new(pool.clone()),
         pool,
-        catalog: ProjectCatalogCache::default(),
         _directory: directory,
     }
 }
@@ -45,16 +45,12 @@ fn project_id(value: &str) -> ProjectId {
     ProjectId::try_new(value).unwrap()
 }
 
-async fn create_project(
-    connection: &mut sqlx::SqliteConnection,
-    catalog: &ProjectCatalogCache,
-    id: &str,
-    color: Option<&str>,
-) {
+async fn create_project(db: &mimux_infra::app_db::SqliteAppDb, id: &str, color: Option<&str>) {
     let id = project_id(id);
     let normalized = id.as_ref().to_ascii_lowercase();
     create_project::execute(
         create_project::CreateProject {
+            terminal_layout: mimux_models::terminal_layout::ProjectTerminalLayout::default(),
             upload_directory:
                 mimux_models::project::upload_directory::ProjectUploadDirectory::default(),
             project_id: id,
@@ -66,14 +62,17 @@ async fn create_project(
             file_ignore_mode: ProjectFileIgnoreMode::GitIgnore,
             push_notifications: ProjectPushNotifications::default(),
         },
-        connection,
-        catalog,
+        db,
     )
     .await
     .unwrap();
 }
 
 fn assert_default_project_settings(project: &mimux_models::Project) {
+    assert_eq!(
+        project.appearance().terminal_tab_title().as_str(),
+        "icon_session_name"
+    );
     assert_eq!(project.configured_color(), None);
     assert_eq!(project.color(), ProjectColor::default());
     assert_eq!(
@@ -91,40 +90,28 @@ fn assert_default_project_settings(project: &mimux_models::Project) {
 async fn catalog_caches_empty_and_loaded_snapshots_but_retries_failed_loads() {
     let database = database().await;
     let mut connection = database.pool.acquire().await.unwrap();
-    let empty = list_projects::execute(
-        list_projects::ListProjects,
-        &mut connection,
-        &database.catalog,
-    )
-    .await
-    .unwrap();
+    let empty = list_projects::execute(list_projects::ListProjects, &database.db)
+        .await
+        .unwrap();
     assert!(empty.is_empty());
     sqlx::query("ALTER TABLE project RENAME TO unavailable_project")
         .execute(&mut *connection)
         .await
         .unwrap();
     assert!(
-        list_projects::execute(
-            list_projects::ListProjects,
-            &mut connection,
-            &database.catalog
-        )
-        .await
-        .unwrap()
-        .is_empty()
+        list_projects::execute(list_projects::ListProjects, &database.db)
+            .await
+            .unwrap()
+            .is_empty()
     );
     sqlx::query("ALTER TABLE unavailable_project RENAME TO project")
         .execute(&mut *connection)
         .await
         .unwrap();
-    create_project(&mut connection, &database.catalog, "MUX", None).await;
-    let loaded = list_projects::execute(
-        list_projects::ListProjects,
-        &mut connection,
-        &database.catalog,
-    )
-    .await
-    .unwrap();
+    create_project(&database.db, "MUX", None).await;
+    let loaded = list_projects::execute(list_projects::ListProjects, &database.db)
+        .await
+        .unwrap();
     assert_eq!(loaded.len(), 1);
     assert_eq!(loaded[0].id(), &project_id("MUX"));
     sqlx::query("ALTER TABLE project RENAME TO unavailable_project")
@@ -132,18 +119,14 @@ async fn catalog_caches_empty_and_loaded_snapshots_but_retries_failed_loads() {
         .await
         .unwrap();
     assert_eq!(
-        list_projects::execute(
-            list_projects::ListProjects,
-            &mut connection,
-            &database.catalog
-        )
-        .await
-        .unwrap(),
+        list_projects::execute(list_projects::ListProjects, &database.db)
+            .await
+            .unwrap(),
         loaded
     );
-    let restarted = ProjectCatalogCache::default();
+    let restarted = mimux_infra::app_db::SqliteAppDb::new(database.pool.clone());
     assert!(
-        list_projects::execute(list_projects::ListProjects, &mut connection, &restarted)
+        list_projects::execute(list_projects::ListProjects, &restarted)
             .await
             .is_err()
     );
@@ -152,7 +135,7 @@ async fn catalog_caches_empty_and_loaded_snapshots_but_retries_failed_loads() {
         .await
         .unwrap();
     assert_eq!(
-        list_projects::execute(list_projects::ListProjects, &mut connection, &restarted)
+        list_projects::execute(list_projects::ListProjects, &restarted)
             .await
             .unwrap(),
         loaded
@@ -160,62 +143,62 @@ async fn catalog_caches_empty_and_loaded_snapshots_but_retries_failed_loads() {
 }
 
 #[tokio::test]
-async fn catalog_reload_after_cancelled_mutation_waits_for_sqlite_writer() {
+async fn catalog_waits_for_writes_and_never_publishes_rolled_back_changes() {
     use std::time::Duration;
 
-    use sqlx::Connection as _;
-
+    use mimux_application::{
+        ports::app_db::{AppDb, AppDbTransaction},
+        projects::project_store::ProjectWriteStore,
+    };
     let database = database().await;
-    let mut writer_connection = database.pool.acquire().await.unwrap();
-    create_project(&mut writer_connection, &database.catalog, "MUX", None).await;
-    list_projects::execute(
-        list_projects::ListProjects,
-        &mut writer_connection,
-        &database.catalog,
-    )
-    .await
-    .unwrap();
-    let mut writer = writer_connection
-        .begin_with("BEGIN IMMEDIATE")
+    create_project(&database.db, "MUX", None).await;
+    list_projects::execute(list_projects::ListProjects, &database.db)
         .await
         .unwrap();
-    sqlx::query("UPDATE project SET display_name = 'Committed name' WHERE project_id = 'MUX'")
-        .execute(&mut *writer)
+    let mut tx = database.db.begin_write().await.unwrap();
+    database
+        .db
+        .projects()
+        .set_disabled(&project_id("MUX"), true, &mut tx)
         .await
         .unwrap();
-    let mut mutation_connection = database.pool.acquire().await.unwrap();
-    let cancelled = tokio::time::timeout(
-        Duration::from_millis(30),
-        disable_project::execute(
-            disable_project::DisableProject {
-                project_id: project_id("MUX"),
-            },
-            &mut mutation_connection,
-            &database.catalog,
-        ),
-    )
-    .await;
-    assert!(cancelled.is_err());
-
-    let mut reader_connection = database.pool.acquire().await.unwrap();
-    let loading = list_projects::execute(
-        list_projects::ListProjects,
-        &mut reader_connection,
-        &database.catalog,
+    assert_eq!(
+        database
+            .db
+            .projects()
+            .status(&project_id("MUX"), &mut tx)
+            .await
+            .unwrap(),
+        Some(ProjectStatus::Disabled)
     );
+    let loading = list_projects::execute(list_projects::ListProjects, &database.db);
     tokio::pin!(loading);
     assert!(
         tokio::time::timeout(Duration::from_millis(30), &mut loading)
             .await
             .is_err()
     );
-    writer.commit().await.unwrap();
+    tx.rollback().await.unwrap();
     let loaded = tokio::time::timeout(Duration::from_secs(6), loading)
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(loaded[0].display_name().as_ref(), "Committed name");
     assert!(loaded[0].is_enabled());
+    let mut tx = database.db.begin_write().await.unwrap();
+    database
+        .db
+        .projects()
+        .set_disabled(&project_id("MUX"), true, &mut tx)
+        .await
+        .unwrap();
+    drop(tx);
+    assert!(
+        list_projects::execute(list_projects::ListProjects, &database.db)
+            .await
+            .unwrap()[0]
+            .is_enabled()
+    );
+    database.db.shutdown().await.unwrap();
 }
 
 fn assert_updated_project_settings(project: &mimux_models::Project) {
@@ -248,31 +231,28 @@ fn listed_ids(projects: &[Project]) -> Vec<&str> {
 #[tokio::test]
 async fn crud_preserves_optional_color_status_and_sorted_identity() {
     let database = database().await;
-    let mut connection = database.pool.acquire().await.unwrap();
-    create_project(&mut connection, &database.catalog, "ZED", Some("#123456")).await;
-    create_project(&mut connection, &database.catalog, "LOM", None).await;
+    create_project(&database.db, "ZED", Some("#123456")).await;
+    create_project(&database.db, "LOM", None).await;
     set_project_appearance::execute(
         set_project_appearance::SetProjectAppearance {
+            terminal_tab_title:
+                mimux_models::project::terminal_tab_title::ProjectTerminalTabTitle::Icon,
             project_id: project_id("ZED"),
             icon: ProjectIcon::try_new("gamepad-2").unwrap(),
             color_override: Some(ProjectColor::try_new("#abcdef").unwrap()),
         },
-        &mut connection,
-        &database.catalog,
+        &database.db,
     )
     .await
     .unwrap();
 
-    let listed = list_projects::execute(
-        list_projects::ListProjects,
-        &mut connection,
-        &database.catalog,
-    )
-    .await
-    .unwrap();
+    let listed = list_projects::execute(list_projects::ListProjects, &database.db)
+        .await
+        .unwrap();
     assert_eq!(listed_ids(&listed), ["LOM", "ZED"]);
     assert_default_project_settings(&listed[0]);
     assert_eq!(listed[1].appearance().icon().as_str(), "gamepad-2");
+    assert_eq!(listed[1].appearance().terminal_tab_title().as_str(), "icon");
     assert_eq!(
         listed[1].appearance().color_override(),
         Some(ProjectColor::try_new("#abcdef").unwrap())
@@ -293,8 +273,7 @@ async fn crud_preserves_optional_color_status_and_sorted_identity() {
             },
             acknowledged_warnings: ProjectUpdateWarnings::default(),
         },
-        &mut connection,
-        &database.catalog,
+        &database.db,
     )
     .await
     .unwrap();
@@ -307,8 +286,7 @@ async fn crud_preserves_optional_color_status_and_sorted_identity() {
             },
             acknowledged_warnings: ProjectUpdateWarnings::default(),
         },
-        &mut connection,
-        &database.catalog,
+        &database.db,
     )
     .await
     .unwrap();
@@ -316,7 +294,7 @@ async fn crud_preserves_optional_color_status_and_sorted_identity() {
         get_project::GetProject {
             project_id: project_id("LOM"),
         },
-        &mut connection,
+        &database.db,
     )
     .await
     .unwrap();
@@ -331,8 +309,7 @@ async fn crud_preserves_optional_color_status_and_sorted_identity() {
             },
             acknowledged_warnings: ProjectUpdateWarnings::default(),
         },
-        &mut connection,
-        &database.catalog,
+        &database.db,
     )
     .await
     .unwrap_err();
@@ -346,9 +323,9 @@ async fn crud_preserves_optional_color_status_and_sorted_identity() {
 async fn push_targets_follow_the_device_subscription_unless_a_project_disables_them() {
     let database = database().await;
     let mut connection = database.pool.acquire().await.unwrap();
-    create_project(&mut connection, &database.catalog, "FOL", None).await;
-    create_project(&mut connection, &database.catalog, "ENA", None).await;
-    create_project(&mut connection, &database.catalog, "DIS", None).await;
+    create_project(&database.db, "FOL", None).await;
+    create_project(&database.db, "ENA", None).await;
+    create_project(&database.db, "DIS", None).await;
     for (id, setting) in [
         ("ENA", ProjectPushNotifications::Enabled),
         ("DIS", ProjectPushNotifications::Disabled),
@@ -362,8 +339,7 @@ async fn push_targets_follow_the_device_subscription_unless_a_project_disables_t
                 },
                 acknowledged_warnings: ProjectUpdateWarnings::default(),
             },
-            &mut connection,
-            &database.catalog,
+            &database.db,
         )
         .await
         .unwrap();
@@ -410,7 +386,7 @@ async fn disable_retains_membership_without_order_enable_appends_and_delete_comp
     .await
     .unwrap();
     for id in ["ONE", "TWO", "TRI"] {
-        create_project(&mut connection, &database.catalog, id, None).await;
+        create_project(&database.db, id, None).await;
     }
     add_profile_projects::execute(
         add_profile_projects::AddProfileProjects {
@@ -426,8 +402,7 @@ async fn disable_retains_membership_without_order_enable_appends_and_delete_comp
         disable_project::DisableProject {
             project_id: project_id("TWO"),
         },
-        &mut connection,
-        &database.catalog,
+        &database.db,
     )
     .await
     .unwrap();
@@ -459,8 +434,7 @@ async fn disable_retains_membership_without_order_enable_appends_and_delete_comp
         disable_project::DisableProject {
             project_id: project_id("TWO"),
         },
-        &mut connection,
-        &database.catalog,
+        &database.db,
     )
     .await
     .unwrap_err();
@@ -473,8 +447,7 @@ async fn disable_retains_membership_without_order_enable_appends_and_delete_comp
         enable_project::EnableProject {
             project_id: project_id("TWO"),
         },
-        &mut connection,
-        &database.catalog,
+        &database.db,
     )
     .await
     .unwrap();
@@ -482,11 +455,22 @@ async fn disable_retains_membership_without_order_enable_appends_and_delete_comp
         delete_project::DeleteProject {
             project_id: project_id("TRI"),
         },
-        &mut connection,
-        &database.catalog,
+        &database.db,
     )
     .await
     .unwrap();
+    let repeated = delete_project::execute(
+        delete_project::DeleteProject {
+            project_id: project_id("TRI"),
+        },
+        &database.db,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(
+        repeated,
+        delete_project::DeleteProjectError::NotFound { .. }
+    ));
     let ordered: Vec<(String, i64)> =
         sqlx::query_as("SELECT project_id, position FROM profile_project ORDER BY position")
             .fetch_all(&mut *connection)

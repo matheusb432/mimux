@@ -1,14 +1,16 @@
 use std::{collections::HashSet, sync::Arc};
 
-use anyhow::Context as _;
 use mimux_models::{
     ProjectId, ProjectMuxSessionName, ProjectPath, SessionName, TerminalShellLifecycle,
 };
-use sqlx::Acquire as _;
 use thiserror::Error;
 
-use crate::ports::{
-    MuxClient, MuxClientError, TerminalClient, TerminalClientError, TerminalTarget,
+use crate::{
+    ports::{
+        MuxClient, MuxClientError, TerminalClient, TerminalClientError, TerminalTarget,
+        app_db::AppDb,
+    },
+    projects::project_store::ProjectReadStore,
 };
 
 #[derive(Debug)]
@@ -61,52 +63,39 @@ pub enum CreateProjectTerminalSessionsError {
 pub async fn execute(
     command: CreateProjectTerminalSessions,
     lifecycle: &TerminalShellLifecycle,
-    connection: &mut sqlx::SqliteConnection,
+    db: &impl AppDb,
     multiplexer: &impl MuxClient,
     terminal: Arc<dyn TerminalClient>,
 ) -> Result<(), CreateProjectTerminalSessionsError> {
     validate_selection_shape(&command.session_names)?;
 
-    let mut transaction = connection
-        .begin()
-        .await
-        .context("starting project terminal configuration read transaction")?;
-    let project = load_enabled_project_mux_configuration(&mut transaction, &command.project_id)
-        .await?
+    let projects = db.projects().list(db).await?;
+    let project = projects
+        .iter()
+        .find(|project| project.id() == &command.project_id && project.is_enabled())
         .ok_or_else(|| CreateProjectTerminalSessionsError::ProjectNotFound {
             project_id: command.project_id.clone(),
         })?;
-    let other_canonical_session_names =
-        load_other_enabled_canonical_session_names(&mut transaction, &command.project_id).await?;
+    let directory = project.path().clone();
+    let mux_session_name = project.mux_session_name().clone();
+    let other_session_names = projects
+        .iter()
+        .filter(|project| project.id() != &command.project_id && project.is_enabled())
+        .map(|project| SessionName::from(project.mux_session_name().clone()))
+        .collect::<Vec<_>>();
     let session_names = validate_and_order_selection(
         &command.project_id,
-        &project.mux_session_name,
-        &other_canonical_session_names,
+        &mux_session_name,
+        &other_session_names,
         &command.session_names,
     )?;
-    transaction
-        .commit()
-        .await
-        .context("committing project terminal configuration read transaction")?;
 
     match *lifecycle {
         TerminalShellLifecycle::Tmux => {
-            create_mux_sessions(
-                multiplexer,
-                command.project_id,
-                &project.directory,
-                session_names,
-            )
-            .await
+            create_mux_sessions(multiplexer, command.project_id, &directory, session_names).await
         }
         TerminalShellLifecycle::Shell => {
-            create_shell_sessions(
-                terminal,
-                command.project_id,
-                project.directory,
-                session_names,
-            )
-            .await
+            create_shell_sessions(terminal, command.project_id, directory, session_names).await
         }
     }
 }
@@ -203,65 +192,6 @@ async fn create_shell_sessions(
         created_session_names.push(session_name);
     }
     Ok(())
-}
-
-struct ProjectMuxConfiguration {
-    mux_session_name: ProjectMuxSessionName,
-    directory: ProjectPath,
-}
-
-async fn load_enabled_project_mux_configuration(
-    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    project_id: &ProjectId,
-) -> anyhow::Result<Option<ProjectMuxConfiguration>> {
-    let row = sqlx::query!(
-        r#"
-        SELECT
-            mux_session_name AS "mux_session_name!",
-            directory AS "directory!"
-        FROM project
-        WHERE project_id = ?1 AND disabled_at IS NULL
-        "#,
-        project_id.as_ref(),
-    )
-    .fetch_optional(&mut **transaction)
-    .await
-    .context("reading enabled project multiplexer configuration")?;
-
-    row.map(|row| {
-        Ok(ProjectMuxConfiguration {
-            mux_session_name: ProjectMuxSessionName::try_new(row.mux_session_name)
-                .context("validating stored project mux session name")?,
-            directory: ProjectPath::try_new(row.directory)
-                .context("validating stored project directory")?,
-        })
-    })
-    .transpose()
-}
-
-async fn load_other_enabled_canonical_session_names(
-    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    project_id: &ProjectId,
-) -> anyhow::Result<Vec<SessionName>> {
-    let rows = sqlx::query_scalar!(
-        r#"
-        SELECT mux_session_name AS "mux_session_name!"
-        FROM project
-        WHERE project_id <> ?1 AND disabled_at IS NULL
-        "#,
-        project_id.as_ref(),
-    )
-    .fetch_all(&mut **transaction)
-    .await
-    .context("reading other enabled project multiplexer session names")?;
-
-    rows.into_iter()
-        .map(|name| {
-            ProjectMuxSessionName::try_new(name)
-                .map(SessionName::from)
-                .context("validating stored project mux session name")
-        })
-        .collect()
 }
 
 #[cfg(test)]

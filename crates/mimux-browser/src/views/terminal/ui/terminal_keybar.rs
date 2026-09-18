@@ -1,5 +1,4 @@
-//! Per-profile terminal keybar rendered from persisted terminal-action placements.
-
+//! Project-selected terminal keybar rendered from persisted terminal-action placements.
 use leptos::prelude::*;
 use leptos_i18n::t_string;
 use leptos_use::{
@@ -7,7 +6,9 @@ use leptos_use::{
     utils::Pausable,
 };
 use mimux_i18n::use_i18n;
-use mimux_models::{TerminalActionTarget, TerminalBuiltInAction};
+use mimux_models::{
+    TerminalAction, TerminalActionDefinition, TerminalActionId, TerminalBuiltInAction,
+};
 use mimux_ui_contracts::test_ids;
 
 use super::super::{
@@ -18,25 +19,20 @@ use super::super::{
 };
 use crate::{
     shared::ui::keycap::{KeyTray, Keycap, KeycapVariant},
-    views::{
-        profiles::api::query::use_get_active_profile,
-        terminal::{
-            cmd_pallete::api::query::{
-                use_active_profile_keybar, use_list_command_palette_actions,
-            },
-            terminal_actions::{
-                TerminalActionHandlers, TerminalActionPresentation, TerminalActionSelection,
-                terminal_action_key, terminal_action_presentation,
-            },
-            ui::keycap_content::TerminalActionKeycapContent,
+    views::terminal::{
+        terminal_actions::{
+            TerminalActionHandlers, TerminalActionPresentation,
+            api::query::{use_active_terminal_keybar, use_list_terminal_actions},
+            resolve_terminal_action, terminal_action_key, terminal_action_presentation,
         },
+        ui::keycap_content::TerminalActionKeycapContent,
     },
 };
 
-fn repeats_while_held(target: TerminalActionTarget) -> bool {
+fn repeats_while_held(target: &TerminalActionDefinition) -> bool {
     matches!(
         target,
-        TerminalActionTarget::BuiltIn(
+        TerminalActionDefinition::BuiltIn(
             TerminalBuiltInAction::Backspace
                 | TerminalBuiltInAction::Left
                 | TerminalBuiltInAction::Up
@@ -47,36 +43,22 @@ fn repeats_while_held(target: TerminalActionTarget) -> bool {
 }
 
 fn keycap_variant(
-    selection: &TerminalActionSelection,
+    selection: &TerminalAction,
     terminal_sessions: TerminalSessionsContext,
 ) -> Signal<KeycapVariant> {
-    let modifier = match selection {
-        TerminalActionSelection::BuiltIn(TerminalBuiltInAction::Control) => {
+    let modifier = match selection.definition() {
+        TerminalActionDefinition::BuiltIn(TerminalBuiltInAction::Control) => {
             Some(TerminalModifier::Ctrl)
         }
-        TerminalActionSelection::BuiltIn(TerminalBuiltInAction::Alt) => Some(TerminalModifier::Alt),
-        TerminalActionSelection::BuiltIn(TerminalBuiltInAction::Interrupt) => {
+        TerminalActionDefinition::BuiltIn(TerminalBuiltInAction::Alt) => {
+            Some(TerminalModifier::Alt)
+        }
+        TerminalActionDefinition::BuiltIn(TerminalBuiltInAction::Interrupt) => {
             return Signal::derive(|| KeycapVariant::Danger);
         }
-        TerminalActionSelection::Custom(_)
-        | TerminalActionSelection::BuiltIn(
-            TerminalBuiltInAction::Escape
-            | TerminalBuiltInAction::Tab
-            | TerminalBuiltInAction::Backspace
-            | TerminalBuiltInAction::Left
-            | TerminalBuiltInAction::Up
-            | TerminalBuiltInAction::Down
-            | TerminalBuiltInAction::Right
-            | TerminalBuiltInAction::Home
-            | TerminalBuiltInAction::End
-            | TerminalBuiltInAction::OpenTerminalPicker
-            | TerminalBuiltInAction::CreateProjectSession
-            | TerminalBuiltInAction::PasteClipboard
-            | TerminalBuiltInAction::BeginSelection
-            | TerminalBuiltInAction::OpenSettings
-            | TerminalBuiltInAction::CycleTheme
-            | TerminalBuiltInAction::QuickUpload,
-        ) => None,
+        TerminalActionDefinition::KeyCombination(_)
+        | TerminalActionDefinition::Text(_)
+        | TerminalActionDefinition::BuiltIn(_) => None,
     };
     Signal::derive(move || {
         if terminal_sessions.armed_modifier.get() == modifier && modifier.is_some() {
@@ -89,7 +71,7 @@ fn keycap_variant(
 
 #[component]
 fn OneShotTerminalActionKeycap(
-    selection: TerminalActionSelection,
+    selection: TerminalAction,
     presentation: TerminalActionPresentation,
     test_id: String,
 ) -> impl IntoView {
@@ -99,31 +81,16 @@ fn OneShotTerminalActionKeycap(
     let activate_selection = StoredValue::new(selection.clone());
     let disabled = Signal::derive(move || !handlers.is_available(available_selection.get_value()));
     let variant = keycap_variant(&selection, terminal_sessions);
-    let modifier = match selection {
-        TerminalActionSelection::BuiltIn(TerminalBuiltInAction::Control) => {
+    let modifier = match selection.definition() {
+        TerminalActionDefinition::BuiltIn(TerminalBuiltInAction::Control) => {
             Some(TerminalModifier::Ctrl)
         }
-        TerminalActionSelection::BuiltIn(TerminalBuiltInAction::Alt) => Some(TerminalModifier::Alt),
-        TerminalActionSelection::Custom(_)
-        | TerminalActionSelection::BuiltIn(
-            TerminalBuiltInAction::Escape
-            | TerminalBuiltInAction::Tab
-            | TerminalBuiltInAction::Interrupt
-            | TerminalBuiltInAction::Backspace
-            | TerminalBuiltInAction::Left
-            | TerminalBuiltInAction::Up
-            | TerminalBuiltInAction::Down
-            | TerminalBuiltInAction::Right
-            | TerminalBuiltInAction::Home
-            | TerminalBuiltInAction::End
-            | TerminalBuiltInAction::OpenTerminalPicker
-            | TerminalBuiltInAction::CreateProjectSession
-            | TerminalBuiltInAction::PasteClipboard
-            | TerminalBuiltInAction::BeginSelection
-            | TerminalBuiltInAction::OpenSettings
-            | TerminalBuiltInAction::CycleTheme
-            | TerminalBuiltInAction::QuickUpload,
-        ) => None,
+        TerminalActionDefinition::BuiltIn(TerminalBuiltInAction::Alt) => {
+            Some(TerminalModifier::Alt)
+        }
+        TerminalActionDefinition::KeyCombination(_)
+        | TerminalActionDefinition::Text(_)
+        | TerminalActionDefinition::BuiltIn(_) => None,
     };
     let aria_pressed = Signal::derive(move || {
         modifier.map(|modifier| terminal_sessions.armed_modifier.get() == Some(modifier))
@@ -148,7 +115,7 @@ fn OneShotTerminalActionKeycap(
 
 #[component]
 fn RepeatingTerminalActionKeycap(
-    selection: TerminalActionSelection,
+    selection: TerminalAction,
     presentation: TerminalActionPresentation,
     test_id: String,
 ) -> impl IntoView {
@@ -187,8 +154,8 @@ fn RepeatingTerminalActionKeycap(
 }
 
 fn render_action(
-    target: TerminalActionTarget,
-    selection: TerminalActionSelection,
+    target: TerminalActionId,
+    selection: TerminalAction,
     locale: mimux_i18n::Locale,
 ) -> AnyView {
     let presentation = terminal_action_presentation(locale, &selection);
@@ -196,7 +163,7 @@ fn render_action(
         || test_ids::terminal_keybar_action(&terminal_action_key(target)),
         test_ids::terminal_key,
     );
-    if repeats_while_held(target) {
+    if repeats_while_held(selection.definition()) {
         view! { <RepeatingTerminalActionKeycap selection presentation test_id /> }.into_any()
     } else {
         view! { <OneShotTerminalActionKeycap selection presentation test_id /> }.into_any()
@@ -206,9 +173,8 @@ fn render_action(
 #[component]
 pub fn TerminalKeybar() -> impl IntoView {
     let i18n = use_i18n();
-    let active_profile_resource = use_get_active_profile();
-    let keybar_resource = use_active_profile_keybar(active_profile_resource);
-    let actions_resource = use_list_command_palette_actions();
+    let keybar_resource = use_active_terminal_keybar();
+    let actions_resource = use_list_terminal_actions();
 
     view! {
         <KeyTray
@@ -226,7 +192,7 @@ pub fn TerminalKeybar() -> impl IntoView {
                     .placements()
                     .iter()
                     .filter_map(|target| {
-                        TerminalActionSelection::resolve(*target, &actions)
+                        resolve_terminal_action(*target, &actions)
                             .map(|selection| render_action(*target, selection, i18n.get_locale()))
                     })
                     .collect::<Vec<_>>()
@@ -248,9 +214,11 @@ mod tests {
             TerminalBuiltInAction::Down,
             TerminalBuiltInAction::Right,
         ] {
-            assert!(repeats_while_held(TerminalActionTarget::BuiltIn(action)));
+            assert!(repeats_while_held(&TerminalActionDefinition::BuiltIn(
+                action
+            )));
         }
-        assert!(!repeats_while_held(TerminalActionTarget::BuiltIn(
+        assert!(!repeats_while_held(&TerminalActionDefinition::BuiltIn(
             TerminalBuiltInAction::Escape
         )));
     }

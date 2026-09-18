@@ -126,13 +126,17 @@ impl FileService for FileApi {
         };
         let file_system = self.state.file_system;
         let project_file_visibility = self.state.project_file_visibility.clone();
-        let database = self.state.database.clone();
+        let database = self.state.db.clone();
         let directory = self
             .state
             .file_operations
             .run(move || async move {
                 list_directory::execute(
-                    ListDirectory { target, page },
+                    ListDirectory {
+                        target,
+                        page,
+                        show_hidden_files: request.show_hidden_files,
+                    },
                     &file_system,
                     &project_file_visibility,
                     &database,
@@ -201,6 +205,7 @@ impl FileService for FileApi {
                     SearchFiles {
                         scope,
                         query,
+                        show_hidden_files: request.show_hidden_files,
                         depth: if request.folder_only {
                             search_files::SearchFilesDepth::Folder
                         } else {
@@ -263,7 +268,7 @@ impl FileService for FileApi {
             file_name: UploadFileName::try_new(request.file_name).map_err(file_name_status)?,
             file_bytes: UploadFileBytes::try_new(request.data).map_err(upload_bytes_status)?,
         };
-        let database = self.state.database.clone();
+        let database = self.state.db.clone();
         let file_system = self.state.file_system;
         let path = FileOperationAdmission::run_permitted(permit, move || async move {
             upload_project_file::execute(command, &database, &file_system).await

@@ -81,6 +81,7 @@ pub(in crate::views::files) fn FileBrowser() -> impl IntoView {
     let profile_file_scope =
         use_active_profile_file_scope(active_profile_resource, listing_generation);
     let directory_request = Memo::new(move |_| list_directory::ListDirectory {
+        show_hidden_files: files_state.show_hidden_files(),
         target: files_state
             .directory_target(current_directory.get().unwrap_or(DirectoryTarget::Home)),
         generation: listing_generation.get(),
@@ -148,6 +149,7 @@ pub(in crate::views::files) fn FileBrowser() -> impl IntoView {
                             && completed.request.target == request.target
                             && completed.request.generation == request.generation
                             && completed.request.folder_only == request.folder_only
+                            && completed.request.show_hidden_files == request.show_hidden_files
                             && (completed.request == request || pending.get())
                         {
                             return view! { <ServerSearchRows completed disabled=pending.get() /> }
@@ -370,6 +372,7 @@ fn server_search_query(
         target,
         query,
         folder_only,
+        show_hidden_files: files_state.show_hidden_files(),
         generation: files_state.listing_generation().get(),
     })
 }

@@ -54,6 +54,10 @@ pub(in crate::views::terminal) enum TerminalTouchGestureAction {
     Scroll(i32),
     EndScroll,
     Navigate(TerminalTouchNavigation),
+    StartSwipe(i32),
+    UpdateSwipe(i32),
+    FinishSwipe(i32),
+    CancelSwipe,
     BeginSelection {
         pointer_id: i32,
         anchor: TerminalTouchPoint,
@@ -336,7 +340,12 @@ impl OneTouchGesture {
                 selection_active: false,
                 ..
             } => match dominant_axis(self.current.delta_from(self.start)) {
-                Some(TerminalTouchAxis::Horizontal) => (OneTouchMode::Horizontal, None),
+                Some(TerminalTouchAxis::Horizontal) => (
+                    OneTouchMode::Horizontal,
+                    Some(TerminalTouchGestureAction::StartSwipe(
+                        self.current.x_px.saturating_sub(self.start.x_px),
+                    )),
+                ),
                 Some(TerminalTouchAxis::Vertical) => {
                     let mut distance_remainder_px = 0;
                     let ticks = scroll_ticks(
@@ -358,7 +367,12 @@ impl OneTouchGesture {
                     None,
                 ),
             },
-            OneTouchMode::Horizontal => (OneTouchMode::Horizontal, None),
+            OneTouchMode::Horizontal => (
+                OneTouchMode::Horizontal,
+                Some(TerminalTouchGestureAction::UpdateSwipe(
+                    self.current.x_px.saturating_sub(self.start.x_px),
+                )),
+            ),
             OneTouchMode::Vertical {
                 mut distance_remainder_px,
             } => {
@@ -397,9 +411,9 @@ impl OneTouchGesture {
                 selection_active: false,
                 ..
             } => project_navigation(self.start, self.current),
-            OneTouchMode::Horizontal => {
-                project_navigation_for_horizontal_delta(self.current.delta_from(self.start).x_px)
-            }
+            OneTouchMode::Horizontal => Some(TerminalTouchGestureAction::FinishSwipe(
+                self.current.x_px.saturating_sub(self.start.x_px),
+            )),
             OneTouchMode::Pending {
                 selection_active: true,
                 ..
@@ -444,7 +458,8 @@ impl OneTouchGesture {
             OneTouchMode::Selecting => Some(TerminalTouchGestureAction::CancelSelectionDrag(
                 self.pointer_id(),
             )),
-            OneTouchMode::Pending { .. } | OneTouchMode::Horizontal => None,
+            OneTouchMode::Pending { .. } => None,
+            OneTouchMode::Horizontal => Some(TerminalTouchGestureAction::CancelSwipe),
         }
     }
 }
@@ -615,13 +630,6 @@ fn project_navigation(
         .then(|| project_navigation_action(delta.x_px))
 }
 
-fn project_navigation_for_horizontal_delta(
-    horizontal_delta_px: i64,
-) -> Option<TerminalTouchGestureAction> {
-    (horizontal_delta_px.abs() >= SWIPE_DISTANCE_PX_MIN)
-        .then(|| project_navigation_action(horizontal_delta_px))
-}
-
 fn project_navigation_action(horizontal_delta_px: i64) -> TerminalTouchGestureAction {
     TerminalTouchGestureAction::Navigate(TerminalTouchNavigation::Project(direction_for_delta(
         horizontal_delta_px,
@@ -731,14 +739,18 @@ mod tests {
     fn horizontal_axis_lock_preserves_project_navigation() {
         let mut gesture = TerminalTouchGesture::default();
         gesture.pointer_down(point(1, 120, 80), false);
-        assert_eq!(gesture.pointer_move(point(1, 100, 84)), None);
+        assert_eq!(
+            gesture.pointer_move(point(1, 100, 84)),
+            Some(TerminalTouchGestureAction::StartSwipe(-20))
+        );
         assert_eq!(gesture.hold_pointer_id(), None);
-        assert_eq!(gesture.pointer_move(point(1, 60, 160)), None);
+        assert_eq!(
+            gesture.pointer_move(point(1, 60, 160)),
+            Some(TerminalTouchGestureAction::UpdateSwipe(-60))
+        );
         assert_eq!(
             gesture.pointer_up(point(1, 40, 200)),
-            Some(TerminalTouchGestureAction::Navigate(
-                TerminalTouchNavigation::Project(TerminalTabDirection::Next)
-            ))
+            Some(TerminalTouchGestureAction::FinishSwipe(-80))
         );
     }
 

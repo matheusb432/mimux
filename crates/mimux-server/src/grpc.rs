@@ -12,12 +12,13 @@ use mimux_models::{ProfileId, UploadFileBytes};
 use mimux_wire::{
     FILE_DESCRIPTOR_SET,
     pb::{
-        ErrorDetail, ErrorReason, command_palette_service_server::CommandPaletteServiceServer,
-        file_service_server::FileServiceServer, profile_service_server::ProfileServiceServer,
+        ErrorDetail, ErrorReason, file_service_server::FileServiceServer,
+        profile_service_server::ProfileServiceServer,
         profile_terminal_tab_service_server::ProfileTerminalTabServiceServer,
         project_service_server::ProjectServiceServer,
         push_notification_service_server::PushNotificationServiceServer,
         system_settings_service_server::SystemSettingsServiceServer,
+        terminal_action_service_server::TerminalActionServiceServer,
         terminal_session_service_server::TerminalSessionServiceServer,
     },
 };
@@ -28,7 +29,6 @@ use tower::ServiceBuilder;
 
 use crate::state::AppState;
 
-mod command_palette;
 pub(crate) mod connections;
 mod files;
 mod profile_terminal_tabs;
@@ -36,15 +36,16 @@ mod profiles;
 mod projects;
 mod push_notifications;
 mod system_settings;
+mod terminal_actions;
 mod terminal_sessions;
 
-use command_palette::CommandPaletteApi;
 use files::FileApi;
 use profile_terminal_tabs::ProfileTerminalTabApi;
 use profiles::ProfileApi;
 use projects::ProjectApi;
 use push_notifications::PushNotificationApi;
 use system_settings::SystemSettingsApi;
+use terminal_actions::TerminalActionApi;
 use terminal_sessions::TerminalSessionApi;
 
 const MAX_CONCURRENT_REQUESTS: usize = 16;
@@ -64,7 +65,7 @@ impl GrpcApi {
             .max_decoding_message_size(MAX_FILE_MESSAGE_SIZE)
             .max_encoding_message_size(MAX_FILE_MESSAGE_SIZE);
         let command_palette_server =
-            CommandPaletteServiceServer::new(CommandPaletteApi::new(state.clone()))
+            TerminalActionServiceServer::new(TerminalActionApi::new(state.clone()))
                 .max_decoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
                 .max_encoding_message_size(MAX_RESPONSE_MESSAGE_SIZE);
         let profile_server = ProfileServiceServer::new(ProfileApi::new(state.clone()))
@@ -95,7 +96,7 @@ impl GrpcApi {
             .set_serving::<FileServiceServer<FileApi>>()
             .await;
         health_reporter
-            .set_serving::<CommandPaletteServiceServer<CommandPaletteApi>>()
+            .set_serving::<TerminalActionServiceServer<TerminalActionApi>>()
             .await;
         health_reporter
             .set_serving::<ProfileServiceServer<ProfileApi>>()
@@ -205,7 +206,7 @@ impl GrpcHealth {
             .set_not_serving::<FileServiceServer<FileApi>>()
             .await;
         self.reporter
-            .set_not_serving::<CommandPaletteServiceServer<CommandPaletteApi>>()
+            .set_not_serving::<TerminalActionServiceServer<TerminalActionApi>>()
             .await;
         self.reporter
             .set_not_serving::<ProfileServiceServer<ProfileApi>>()
@@ -285,7 +286,7 @@ pub(super) fn invalid_argument(field: &'static str) -> Status {
         "session_name" => "terminal session name is invalid",
         "session_names" => "terminal session names are invalid",
         "terminal_shell_lifecycle" => "terminal shell lifecycle is invalid",
-        "command_palette_action_id" => "command palette action ID is invalid",
+        "terminal_action_id" => "terminal action ID is invalid",
         "acknowledged_warnings" => "acknowledged project update warnings are invalid",
         "endpoint" => "push subscription endpoint is invalid",
         "app_origin" => "push subscription app origin is invalid",

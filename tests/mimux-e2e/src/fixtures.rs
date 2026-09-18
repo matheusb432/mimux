@@ -127,6 +127,13 @@ has-session)
   target=${3#=}
   grep -Fqx "$target" "$sessions"
   ;;
+kill-session)
+  [ "$#" -eq 3 ] && [ "$2" = "-t" ] || exit 64
+  target=${3#=}
+  grep -Fqx "$target" "$sessions" || exit 1
+  grep -Fvx "$target" "$sessions" > "$sessions.next"
+  mv "$sessions.next" "$sessions"
+  ;;
 new-session)
   [ -n "${MIMUX_TEST_TMUX_USER_SCOPE:-}" ] || exit 65
   [ "$2" = "-d" ] && [ "$3" = "-s" ] && [ "$5" = "-c" ] || exit 64

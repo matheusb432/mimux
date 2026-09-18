@@ -1,9 +1,6 @@
 //! Bounded waits.
 //!
-//! `playwright-rs` 0.15 ships auto-retrying assertions for locators but no
-//! `wait_for_function` and no `to_be_attached`. These helpers cover the gap and
-//! give every wait an explicit deadline, so a stalled condition fails with its
-//! own label instead of hanging until the harness timeout.
+//! Poll external processes and capture buffers when no Playwright assertion applies.
 
 use std::{future::Future, time::Duration};
 
@@ -12,8 +9,7 @@ use anyhow::{Result, bail};
 /// How often a polled condition is re-evaluated.
 pub const INTERVAL: Duration = Duration::from_millis(100);
 
-/// The default ceiling for a polled condition, matching the retired
-/// `playwright.config.ts` per-test timeout.
+/// The default ceiling for an external condition.
 pub const TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Polls `condition` until it yields `true` or `timeout` elapses.

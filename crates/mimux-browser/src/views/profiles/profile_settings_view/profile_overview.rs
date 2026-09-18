@@ -1,5 +1,5 @@
-use leptos::{ev::KeyboardEvent, prelude::*};
-use leptos_i18n::{t_string, tu_string};
+use leptos::prelude::*;
+use leptos_i18n::t_string;
 use mimux_i18n::{
     create_profile_error_message, list_profiles_error_message, profile_overview_added,
     profile_overview_duplicate_name, profile_overview_project_count, use_i18n,
@@ -16,28 +16,31 @@ use crate::{
         ui::{
             app_bar::AppBar,
             badge::{Badge, BadgeTone},
-            button::{Button, ButtonSize, ButtonVariant},
+            button::{Button, ButtonSize, ButtonType, ButtonVariant},
             card::{Card, CardPresentation},
             chevron::Chevron,
             dialog::{
                 DialogActions, DialogModal, DialogRoot, DialogTrigger, DialogTriggerPresentation,
                 use_dialog_control,
             },
-            eyebrow::{Eyebrow, Overline},
+            eyebrow::Eyebrow,
+            field_label::FieldLabel,
             icon_button::{IconButton, IconButtonVariant},
-            icon_tile::IconTile,
             list_item_text::ListItemText,
             lucide_icon::LucideIcon,
             screen::Screen,
             screen_body::{ScreenBody, ScreenBodyPresentation},
             settings_row::SettingsRow,
             status_state::{StatusState, StatusStateVariant},
-            text_input::TextInput,
+            text_input::{TextInput, TextInputSurface},
         },
     },
-    views::profiles::api::{
-        create_profile::use_create_profile,
-        query::{invalidate_profile_queries, use_get_active_profile, use_list_profiles},
+    views::profiles::{
+        api::{
+            create_profile::use_create_profile,
+            query::{invalidate_profile_queries, use_get_active_profile, use_list_profiles},
+        },
+        profile_appearance::ProfileAppearanceMark,
     },
 };
 
@@ -121,6 +124,7 @@ pub(crate) fn ProfileOverview() -> impl IntoView {
                                         index,
                                         profile.id(),
                                         profile.name().clone(),
+                                        profile.appearance(),
                                         profile.projects().len(),
                                         active_profile_id == Some(profile.id()),
                                     )
@@ -130,8 +134,8 @@ pub(crate) fn ProfileOverview() -> impl IntoView {
                                 <Card presentation=CardPresentation::List>
                                     <For
                                         each=move || rows.clone()
-                                        key=|(_, profile_id, _, _, is_active)| {
-                                            (*profile_id, *is_active)
+                                        key=|(_, profile_id, _, appearance, _, is_active)| {
+                                            (*profile_id, *appearance, *is_active)
                                         }
                                         let:row
                                     >
@@ -140,6 +144,7 @@ pub(crate) fn ProfileOverview() -> impl IntoView {
                                                 _,
                                                 profile_id,
                                                 profile_name,
+                                                appearance,
                                                 project_count,
                                                 is_active,
                                             ) = row;
@@ -156,9 +161,7 @@ pub(crate) fn ProfileOverview() -> impl IntoView {
                                                         app_navigation.settings.profile(profile_id);
                                                     })
                                                 >
-                                                    <IconTile>
-                                                        <LucideIcon icon=icondata::LuUserRound size=20 />
-                                                    </IconTile>
+                                                    <ProfileAppearanceMark appearance />
                                                     <ListItemText>
                                                         <span>{profile_name_label}</span>
                                                         <span>{project_label}</span>
@@ -193,6 +196,10 @@ pub(crate) fn ProfileOverview() -> impl IntoView {
 #[component]
 fn AddProfileDialog() -> impl IntoView {
     let i18n = use_i18n();
+    let profile_name_input = RwSignal::new(String::new());
+    crate::shared::unsaved_changes::use_unsaved_changes(move || {
+        profile_name_input.with(|name| !name.is_empty())
+    });
 
     view! {
         <DialogRoot>
@@ -202,24 +209,17 @@ fn AddProfileDialog() -> impl IntoView {
             >
                 {move || t_string!(i18n, profile_overview.new_profile_trigger)}
             </DialogTrigger>
-            <DialogModal
-                close_label=t_string!(i18n, common.close)
-                title=t_string!(i18n, profile_overview.new_profile_title)
-                description=t_string!(i18n, profile_overview.new_profile_description)
-            >
-                <AddProfileForm />
-            </DialogModal>
+            <AddProfileForm profile_name_input />
         </DialogRoot>
     }
 }
 
 #[component]
-fn AddProfileForm() -> impl IntoView {
+fn AddProfileForm(profile_name_input: RwSignal<String>) -> impl IntoView {
     let profiles_resource = use_list_profiles();
     let i18n = use_i18n();
     let toasts = expect_context::<ToastContext>();
     let dialog = use_dialog_control();
-    let profile_name_input = RwSignal::new(String::new());
     let submitted_profile_name = RwSignal::new(None::<ProfileName>);
     let create_profile = use_create_profile(move |result| match result {
         Ok(_) => {
@@ -244,58 +244,94 @@ fn AddProfileForm() -> impl IntoView {
         }
     });
 
-    let submit = move || {
+    let attempted = RwSignal::new(false);
+    Effect::new(move |previous| {
+        let open = dialog.is_open();
+        if open && previous != Some(true) {
+            attempted.set(false);
+        }
+        open
+    });
+    let validation = move || {
         let profiles = profiles_resource
-            .get_untracked()
+            .get()
             .and_then(Result::ok)
             .unwrap_or_default();
-        match validate_profile_name(&profiles, &profile_name_input.get_untracked()) {
-            Ok(profile_name) => {
-                submitted_profile_name.set(Some(profile_name.clone()));
-                create_profile.dispatch_local(profile_name);
-            }
+        validate_profile_name(&profiles, &profile_name_input.get())
+    };
+    let error = Signal::derive(move || {
+        if !attempted.get() {
+            return None;
+        }
+        match validation() {
+            Ok(_) => None,
             Err(ProfileNameInputError::Invalid(ProfileNameError::Blank)) => {
-                toasts.warning(tu_string!(i18n, profile_overview.blank_name));
+                Some(t_string!(i18n, profile_overview.blank_name).to_owned())
             }
-            Err(ProfileNameInputError::Duplicate(existing)) => {
-                toasts.warning(profile_overview_duplicate_name(
-                    i18n.get_locale_untracked(),
-                    existing.as_str(),
-                ));
-            }
+            Err(ProfileNameInputError::Duplicate(existing)) => Some(
+                profile_overview_duplicate_name(i18n.get_locale(), existing.as_str()),
+            ),
+        }
+    });
+    let submit = move || {
+        if create_profile.pending().get_untracked() {
+            return;
+        }
+        attempted.set(true);
+        if let Ok(profile_name) = untrack(validation) {
+            submitted_profile_name.set(Some(profile_name.clone()));
+            create_profile.dispatch_local(profile_name);
         }
     };
 
     view! {
-        <label class="block mb-4">
-            <span class="mb-2 block">
-                <Overline>{move || t_string!(i18n, profile_overview.name)}</Overline>
-            </span>
-            <TextInput
-                value=profile_name_input
-                on_input=Callback::new(move |value| profile_name_input.set(value))
-                test_id=test_ids::PROFILE_NAME_INPUT.value()
-                placeholder=t_string!(i18n, profile_overview.name_placeholder)
-                aria_label=t_string!(i18n, profile_overview.name_aria_label)
-                autofocus=true
-                disabled=move || create_profile.pending().get()
-                on_keydown=Callback::new(move |ev: KeyboardEvent| {
-                    if ev.key() == "Enter" {
-                        submit();
-                    }
-                })
-            />
-        </label>
-        <DialogActions>
-            <IconButton
-                variant=IconButtonVariant::Primary
-                aria_label_signal=Signal::derive(move || t_string!(i18n, profile_overview.add))
-                test_id=test_ids::PROFILE_CREATE_SUBMIT.value()
-                aria_busy=create_profile.pending()
-                on_click=Callback::new(move |()| submit())
+        <DialogModal
+            close_label=t_string!(i18n, common.close)
+            close_disabled=create_profile.pending()
+            title=t_string!(i18n, profile_overview.new_profile_title)
+            description=t_string!(i18n, profile_overview.new_profile_description)
+        >
+            <form
+                id="profile-create-form"
+                novalidate
+                on:submit=move |event| {
+                    event.prevent_default();
+                    submit();
+                }
             >
-                <LucideIcon icon=icondata::LuPlus size=24 />
-            </IconButton>
-        </DialogActions>
+                <div class="flex flex-col gap-1.5">
+                    <FieldLabel
+                        for_id="profile-name"
+                        label=t_string!(i18n, profile_overview.name)
+                    />
+                    <TextInput
+                        id="profile-name"
+                        name="name"
+                        value=profile_name_input
+                        surface=TextInputSurface::Raised
+                        required=true
+                        error
+                        on_input=Callback::new(move |value| profile_name_input.set(value))
+                        test_id=test_ids::PROFILE_NAME_INPUT.value()
+                        placeholder=t_string!(i18n, profile_overview.name_placeholder)
+                        aria_label=t_string!(i18n, profile_overview.name_aria_label)
+                        autofocus=true
+                        disabled=create_profile.pending()
+                    />
+                </div>
+            </form>
+            <DialogActions slot:actions>
+                <IconButton
+                    variant=IconButtonVariant::Primary
+                    aria_label_signal=Signal::derive(move || t_string!(i18n, profile_overview.add))
+                    test_id=test_ids::PROFILE_CREATE_SUBMIT.value()
+                    aria_busy=create_profile.pending()
+                    button_type=ButtonType::Submit
+                    form_id="profile-create-form"
+                >
+                    <LucideIcon icon=icondata::LuPlus size=24 />
+                </IconButton>
+            </DialogActions>
+        </DialogModal>
     }
 }

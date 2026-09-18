@@ -390,7 +390,6 @@ pub fn RadialMenu(
 ) -> impl IntoView {
     let open = state.open_signal();
     let orbit_present = use_radial_menu_orbit_presence(open);
-    let trigger_ref = NodeRef::<html::Button>::new();
     let trigger_state = state;
     let actions_available_state = state;
     let current_wheel_state = state;
@@ -400,6 +399,7 @@ pub fn RadialMenu(
     let current_wheel_label = Signal::derive(move || current_wheel_state.current_wheel_label());
     let current_wheel_icon = Signal::derive(move || current_icon_state.current_wheel_icon());
     let nested = Signal::derive(move || nested_state.is_nested());
+    let trigger_ref = NodeRef::<html::Button>::new();
     let on_toggle = Callback::new(move |()| {
         trigger_state.back_or_toggle();
         focus_radial_menu_trigger(trigger_ref);

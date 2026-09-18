@@ -1,19 +1,32 @@
+mod terminal_controls;
+
 use mimux_models::{
-    CmdPaletteAction, CmdPaletteActionConfiguration, CmdPaletteActionDefinition,
-    CmdPaletteActionId, CmdPaletteActionPlacement, CmdPaletteActionProfilePlacement,
-    CmdPaletteActionText, CmdPaletteIcon, CmdPaletteItemLabel, CmdPaletteKeypress,
-    CmdPaletteKeypressKey, CmdPaletteKeypressModifier, CmdPaletteMenu, CmdPaletteMenuGraph,
-    CmdPaletteMenuId, CmdPaletteMenuPlacementOption, CmdPaletteMenuTarget, CmdPaletteTextAction,
-    FileIconTheme, PatchField, Profile, ProfileFileFilter, ProfileId, ProfileKeybarConfiguration,
+    CmdPaletteMenu, CmdPaletteMenuGraph, CmdPaletteMenuId, CmdPaletteMenuPlacementOption,
+    CmdPaletteMenuTarget, FileIconTheme, PatchField, Profile, ProfileFileFilter, ProfileId,
     ProfileName, ProfileTerminalTab, ProfileTerminalTabs, Project, ProjectAppearance,
     ProjectChanges, ProjectColor, ProjectFileIgnoreMode, ProjectIcon, ProjectId,
     ProjectMoveDirection, ProjectMuxSessionName, ProjectName, ProjectPath,
     ProjectPushNotifications, ProjectStatus, ProjectUpdateWarning, ProjectUpdateWarnings,
-    SessionName, SetField, TerminalActionTarget, TerminalBuiltInAction, TerminalShellLifecycle,
+    SessionName, SetField, TerminalAction, TerminalActionAppearance, TerminalActionConfiguration,
+    TerminalActionDefinition, TerminalActionIcon, TerminalActionId, TerminalActionLabel,
+    TerminalActionPlacement, TerminalActionPlacements, TerminalActionText, TerminalBuiltInAction,
+    TerminalKeyCombination, TerminalKeyCombinationKey, TerminalKeyCombinationModifier,
+    TerminalKeybarConfiguration, TerminalShellLifecycle, TerminalTextAction,
     ViewableFileExtensions,
-    project::upload_directory::{ProjectUploadDirectory, ProjectUploadDirectoryKind},
+    profiles::appearance::ProfileAppearance,
+    project::{
+        terminal_tab_title::ProjectTerminalTabTitle,
+        upload_directory::{ProjectUploadDirectory, ProjectUploadDirectoryKind},
+    },
     rgb_color::RgbColor,
+    terminal_controls::TerminalControlsId,
+    terminal_keybar::{TerminalKeybar, TerminalKeybarId, TerminalKeybarTitle},
+    terminal_layout::{
+        ProjectTerminalLayout, TerminalLayout, TerminalLayoutConfiguration, TerminalLayoutIcon,
+        TerminalLayoutId, TerminalLayoutTitle,
+    },
 };
+pub use terminal_controls::decode_terminal_control_opacity_behavior;
 use thiserror::Error;
 
 use crate::pb;
@@ -88,6 +101,7 @@ impl From<&Project> for pb::Project {
             file_ignore_mode: i32::from(pb::ProjectFileIgnoreMode::from(
                 project.file_ignore_mode(),
             )),
+            terminal_layout: Some(project.terminal_layout().into()),
             push_notifications: i32::from(pb::ProjectPushNotifications::from(
                 project.push_notifications(),
             )),
@@ -127,6 +141,12 @@ impl TryFrom<pb::Project> for Project {
             )?,
             decode_project_status(project.status)?,
         )
+        .with_terminal_layout(
+            project
+                .terminal_layout
+                .ok_or(DecodeModelError::MissingField("project.terminal_layout"))?
+                .try_into()?,
+        )
         .with_viewable_extensions(viewable_extensions)
         .with_file_ignore_mode(file_ignore_mode)
         .with_upload_directory(upload_directory)
@@ -140,6 +160,7 @@ impl TryFrom<pb::Project> for Project {
 impl From<&ProjectChanges> for pb::ProjectChanges {
     fn from(changes: &ProjectChanges) -> Self {
         Self {
+            terminal_layout: changes.terminal_layout.map(Into::into).into_option(),
             display_name: changes
                 .display_name
                 .as_ref()
@@ -189,6 +210,11 @@ impl TryFrom<pb::ProjectChanges> for ProjectChanges {
 
     fn try_from(changes: pb::ProjectChanges) -> Result<Self, Self::Error> {
         Ok(Self {
+            terminal_layout: changes
+                .terminal_layout
+                .map(ProjectTerminalLayout::try_from)
+                .transpose()?
+                .into(),
             display_name: decode_set_field(changes.display_name, "display_name", |value| {
                 ProjectName::try_new(value).ok()
             })?,
@@ -463,10 +489,41 @@ pub fn decode_project_move_direction(value: i32) -> Result<ProjectMoveDirection,
     }
 }
 
+impl From<ProjectTerminalTabTitle> for pb::ProjectTerminalTabTitle {
+    fn from(title: ProjectTerminalTabTitle) -> Self {
+        match title {
+            ProjectTerminalTabTitle::IconSessionName => Self::IconSessionName,
+            ProjectTerminalTabTitle::IconProjectName => Self::IconProjectName,
+            ProjectTerminalTabTitle::SessionName => Self::SessionName,
+            ProjectTerminalTabTitle::ProjectName => Self::ProjectName,
+            ProjectTerminalTabTitle::Icon => Self::Icon,
+        }
+    }
+}
+
+pub fn decode_project_terminal_tab_title(
+    value: i32,
+) -> Result<ProjectTerminalTabTitle, DecodeModelError> {
+    match pb::ProjectTerminalTabTitle::try_from(value) {
+        Ok(pb::ProjectTerminalTabTitle::IconSessionName) => {
+            Ok(ProjectTerminalTabTitle::IconSessionName)
+        }
+        Ok(pb::ProjectTerminalTabTitle::IconProjectName) => {
+            Ok(ProjectTerminalTabTitle::IconProjectName)
+        }
+        Ok(pb::ProjectTerminalTabTitle::SessionName) => Ok(ProjectTerminalTabTitle::SessionName),
+        Ok(pb::ProjectTerminalTabTitle::ProjectName) => Ok(ProjectTerminalTabTitle::ProjectName),
+        Ok(pb::ProjectTerminalTabTitle::Icon) => Ok(ProjectTerminalTabTitle::Icon),
+        _ => Err(DecodeModelError::UnknownEnum("project_terminal_tab_title")),
+    }
+}
+
 impl From<&ProjectAppearance> for pb::ProjectAppearance {
     fn from(appearance: &ProjectAppearance) -> Self {
         Self {
             icon: appearance.icon().as_str().to_owned(),
+            terminal_tab_title: pb::ProjectTerminalTabTitle::from(appearance.terminal_tab_title())
+                as i32,
             color: appearance.color().to_string(),
             color_override: appearance.color_override().map(|color| color.to_string()),
         }
@@ -489,7 +546,10 @@ impl TryFrom<pb::ProjectAppearance> for ProjectAppearance {
         Ok(match color_override {
             Some(color) => Self::with_color_override(icon, color),
             None => Self::with_inherited_color(icon, color),
-        })
+        }
+        .with_terminal_tab_title(decode_project_terminal_tab_title(
+            appearance.terminal_tab_title,
+        )?))
     }
 }
 
@@ -506,6 +566,7 @@ impl From<&Profile> for pb::Profile {
                 })
                 .collect(),
             file_filter: pb::ProfileFileFilter::from(profile.file_filter()).into(),
+            appearance: Some(profile.appearance().into()),
         }
     }
 }
@@ -529,8 +590,30 @@ impl TryFrom<pb::Profile> for Profile {
                 .map_err(|_| DecodeModelError::InvalidField("profile.name"))?,
             projects,
             decode_profile_file_filter(profile.file_filter)?,
+            profile
+                .appearance
+                .ok_or(DecodeModelError::MissingField("profile.appearance"))?
+                .try_into()?,
         )
         .map_err(|_| DecodeModelError::InvalidField("profile.projects"))
+    }
+}
+
+impl From<ProfileAppearance> for pb::ProfileAppearance {
+    fn from(appearance: ProfileAppearance) -> Self {
+        Self {
+            icon: appearance.icon().as_str().to_owned(),
+            color: appearance.color().rgb().to_string(),
+        }
+    }
+}
+
+impl TryFrom<pb::ProfileAppearance> for ProfileAppearance {
+    type Error = DecodeModelError;
+
+    fn try_from(appearance: pb::ProfileAppearance) -> Result<Self, Self::Error> {
+        Self::try_new(&appearance.icon, &appearance.color)
+            .map_err(|_| DecodeModelError::InvalidField("profile.appearance"))
     }
 }
 
@@ -604,152 +687,131 @@ impl TryFrom<pb::ListProfilesResponse> for Vec<Profile> {
     }
 }
 
-impl From<CmdPaletteKeypressModifier> for pb::CommandPaletteKeypressModifier {
-    fn from(modifier: CmdPaletteKeypressModifier) -> Self {
+impl From<TerminalKeyCombinationModifier> for pb::TerminalKeyCombinationModifier {
+    fn from(modifier: TerminalKeyCombinationModifier) -> Self {
         match modifier {
-            CmdPaletteKeypressModifier::Control => Self::Control,
-            CmdPaletteKeypressModifier::Alt => Self::Alt,
+            TerminalKeyCombinationModifier::Control => Self::Control,
+            TerminalKeyCombinationModifier::Alt => Self::Alt,
         }
     }
 }
 
-fn decode_keypress_modifier(value: i32) -> Result<CmdPaletteKeypressModifier, DecodeModelError> {
-    match pb::CommandPaletteKeypressModifier::try_from(value)
-        .map_err(|_| DecodeModelError::UnknownEnum("command_palette_keypress.modifier"))?
+fn decode_keypress_modifier(
+    value: i32,
+) -> Result<TerminalKeyCombinationModifier, DecodeModelError> {
+    match pb::TerminalKeyCombinationModifier::try_from(value)
+        .map_err(|_| DecodeModelError::UnknownEnum("terminal_key_combination.modifier"))?
     {
-        pb::CommandPaletteKeypressModifier::Unspecified => Err(DecodeModelError::UnknownEnum(
-            "command_palette_keypress.modifier",
+        pb::TerminalKeyCombinationModifier::Unspecified => Err(DecodeModelError::UnknownEnum(
+            "terminal_key_combination.modifier",
         )),
-        pb::CommandPaletteKeypressModifier::Control => Ok(CmdPaletteKeypressModifier::Control),
-        pb::CommandPaletteKeypressModifier::Alt => Ok(CmdPaletteKeypressModifier::Alt),
+        pb::TerminalKeyCombinationModifier::Control => Ok(TerminalKeyCombinationModifier::Control),
+        pb::TerminalKeyCombinationModifier::Alt => Ok(TerminalKeyCombinationModifier::Alt),
     }
 }
 
-fn encode_keypress_modifier(modifier: CmdPaletteKeypressModifier) -> i32 {
-    i32::from(pb::CommandPaletteKeypressModifier::from(modifier))
+fn encode_keypress_modifier(modifier: TerminalKeyCombinationModifier) -> i32 {
+    i32::from(pb::TerminalKeyCombinationModifier::from(modifier))
 }
 
-impl From<&CmdPaletteActionDefinition> for pb::CommandPaletteActionDefinition {
-    fn from(definition: &CmdPaletteActionDefinition) -> Self {
-        use pb::command_palette_action_definition::Value;
-
-        let (value, submit) = match definition {
-            CmdPaletteActionDefinition::Keypress(keypress) => (
-                Value::Keypress(pb::CommandPaletteKeypress {
-                    key: keypress.key().to_string(),
-                    modifier: keypress.modifier().map(encode_keypress_modifier),
-                }),
-                false,
-            ),
-            CmdPaletteActionDefinition::Text(action) => {
-                (Value::Text(action.text().to_string()), action.submit())
+impl From<&TerminalActionDefinition> for pb::TerminalActionDefinition {
+    fn from(definition: &TerminalActionDefinition) -> Self {
+        use pb::terminal_action_definition::Value;
+        let value = match definition {
+            TerminalActionDefinition::KeyCombination(keys) => {
+                Value::KeyCombination(pb::TerminalKeyCombination {
+                    key: keys.key().to_string(),
+                    modifier: keys.modifier().map(encode_keypress_modifier),
+                })
+            }
+            TerminalActionDefinition::Text(text) => Value::Text(pb::TerminalTextAction {
+                text: text.text().to_string(),
+                submit: text.submit(),
+            }),
+            TerminalActionDefinition::BuiltIn(action) => {
+                Value::BuiltIn(i32::from(pb::TerminalBuiltInAction::from(*action)))
             }
         };
-        Self {
-            value: Some(value),
-            submit,
-        }
+        Self { value: Some(value) }
     }
 }
 
-impl TryFrom<pb::CommandPaletteActionDefinition> for CmdPaletteActionDefinition {
+impl TryFrom<pb::TerminalActionDefinition> for TerminalActionDefinition {
     type Error = DecodeModelError;
-
-    fn try_from(definition: pb::CommandPaletteActionDefinition) -> Result<Self, Self::Error> {
-        use pb::command_palette_action_definition::Value;
-
-        let value = definition.value.ok_or(DecodeModelError::MissingField(
-            "command_palette_action_definition.value",
-        ))?;
-        match (value, definition.submit) {
-            (Value::Keypress(keypress), false) => Ok(Self::Keypress(
-                CmdPaletteKeypress::try_new(
-                    CmdPaletteKeypressKey::try_new(keypress.key).map_err(|_| {
-                        DecodeModelError::InvalidField("command_palette_keypress.key")
+    fn try_from(definition: pb::TerminalActionDefinition) -> Result<Self, Self::Error> {
+        use pb::terminal_action_definition::Value;
+        match definition.value.ok_or(DecodeModelError::MissingField(
+            "terminal_action_definition.value",
+        ))? {
+            Value::KeyCombination(keys) => Ok(Self::KeyCombination(
+                TerminalKeyCombination::try_new(
+                    TerminalKeyCombinationKey::try_new(keys.key).map_err(|_| {
+                        DecodeModelError::InvalidField("terminal_key_combination.key")
                     })?,
-                    keypress
-                        .modifier
-                        .map(decode_keypress_modifier)
-                        .transpose()?,
+                    keys.modifier.map(decode_keypress_modifier).transpose()?,
                 )
-                .map_err(|_| DecodeModelError::InvalidField("command_palette_keypress"))?,
+                .map_err(|_| DecodeModelError::InvalidField("terminal_key_combination"))?,
             )),
-            (Value::Text(text), submit) => Ok(Self::Text(CmdPaletteTextAction::new(
-                CmdPaletteActionText::try_new(text).map_err(|_| {
-                    DecodeModelError::InvalidField("command_palette_action_definition.text")
+            Value::Text(text) => Ok(Self::Text(TerminalTextAction::new(
+                TerminalActionText::try_new(text.text).map_err(|_| {
+                    DecodeModelError::InvalidField("terminal_action_definition.text")
                 })?,
-                submit,
+                text.submit,
             ))),
-            (Value::Keypress(_), true) => Err(DecodeModelError::InvalidField(
-                "command_palette_action_definition.submit",
-            )),
+            Value::BuiltIn(action) => Ok(Self::BuiltIn(decode_built_in_action(
+                action,
+                "terminal_action_definition.built_in",
+            )?)),
         }
     }
 }
 
-impl From<&CmdPaletteActionConfiguration> for pb::CommandPaletteActionConfiguration {
-    fn from(configuration: &CmdPaletteActionConfiguration) -> Self {
+impl From<&TerminalActionConfiguration> for pb::TerminalActionConfiguration {
+    fn from(configuration: &TerminalActionConfiguration) -> Self {
         Self {
-            label: configuration.label().map(ToString::to_string),
-            icon: configuration.icon().to_string(),
-            color_override: configuration
-                .color_override()
-                .map(|color| color.to_string()),
+            appearance: configuration.appearance().map(Into::into),
             definition: Some(configuration.definition().into()),
         }
     }
 }
 
-impl TryFrom<pb::CommandPaletteActionConfiguration> for CmdPaletteActionConfiguration {
+impl TryFrom<pb::TerminalActionConfiguration> for TerminalActionConfiguration {
     type Error = DecodeModelError;
-
-    fn try_from(configuration: pb::CommandPaletteActionConfiguration) -> Result<Self, Self::Error> {
-        let color_override = configuration
-            .color_override
-            .map(RgbColor::try_new)
-            .transpose()
-            .map_err(|_| DecodeModelError::InvalidField("command_palette_action.color_override"))?;
-        Ok(Self::new(
-            configuration
-                .label
-                .map(CmdPaletteItemLabel::try_new)
-                .transpose()
-                .map_err(|_| DecodeModelError::InvalidField("command_palette_action.label"))?,
-            CmdPaletteIcon::try_new(configuration.icon)
-                .map_err(|_| DecodeModelError::InvalidField("command_palette_action.icon"))?,
-            configuration
-                .definition
-                .ok_or(DecodeModelError::MissingField(
-                    "command_palette_action.definition",
-                ))?
-                .try_into()?,
-        )
-        .with_color_override(color_override))
+    fn try_from(configuration: pb::TerminalActionConfiguration) -> Result<Self, Self::Error> {
+        let definition = configuration
+            .definition
+            .ok_or(DecodeModelError::MissingField("terminal_action.definition"))?
+            .try_into()?;
+        let appearance = configuration
+            .appearance
+            .map(TryInto::try_into)
+            .transpose()?;
+        Ok(Self::with_default_appearance(definition).with_appearance(appearance))
     }
 }
 
-impl From<&CmdPaletteAction> for pb::CommandPaletteAction {
-    fn from(action: &CmdPaletteAction) -> Self {
+impl From<&TerminalAction> for pb::TerminalAction {
+    fn from(action: &TerminalAction) -> Self {
         Self {
-            command_palette_action_id: *action.id().as_ref(),
+            terminal_action_id: *action.id().as_ref(),
             configuration: Some(action.configuration().into()),
         }
     }
 }
 
-impl TryFrom<pb::CommandPaletteAction> for CmdPaletteAction {
+impl TryFrom<pb::TerminalAction> for TerminalAction {
     type Error = DecodeModelError;
 
-    fn try_from(action: pb::CommandPaletteAction) -> Result<Self, Self::Error> {
+    fn try_from(action: pb::TerminalAction) -> Result<Self, Self::Error> {
         Ok(Self::new(
             decode_action_id(
-                action.command_palette_action_id,
-                "command_palette_action.command_palette_action_id",
+                action.terminal_action_id,
+                "terminal_action.terminal_action_id",
             )?,
             action
                 .configuration
                 .ok_or(DecodeModelError::MissingField(
-                    "command_palette_action.configuration",
+                    "terminal_action.configuration",
                 ))?
                 .try_into()?,
         ))
@@ -776,7 +838,7 @@ impl TryFrom<pb::CommandPaletteMenuPlacementOption> for CmdPaletteMenuPlacementO
                     "command_palette_menu_placement_option.command_palette_menu_id",
                 )
             })?,
-            CmdPaletteItemLabel::try_new(option.label).map_err(|_| {
+            TerminalActionLabel::try_new(option.label).map_err(|_| {
                 DecodeModelError::InvalidField("command_palette_menu_placement_option.label")
             })?,
             option.root,
@@ -784,60 +846,70 @@ impl TryFrom<pb::CommandPaletteMenuPlacementOption> for CmdPaletteMenuPlacementO
     }
 }
 
-impl From<&CmdPaletteActionPlacement> for pb::CommandPaletteActionPlacement {
-    fn from(placement: &CmdPaletteActionPlacement) -> Self {
+impl From<&TerminalActionPlacement> for pb::TerminalActionPlacement {
+    fn from(placement: &TerminalActionPlacement) -> Self {
         Self {
-            profile_id: *placement.profile_id().as_ref(),
             command_palette_menu_ids: placement
                 .command_palette_menu_ids()
                 .iter()
                 .map(|menu_id| *menu_id.as_ref())
                 .collect(),
-            keybar: placement.keybar(),
+            terminal_keybar_ids: placement
+                .keybar_ids()
+                .iter()
+                .map(|id| *id.as_ref())
+                .collect(),
         }
     }
 }
 
 fn decode_action_placement_menu_id(menu_id: i64) -> Result<CmdPaletteMenuId, DecodeModelError> {
     CmdPaletteMenuId::try_new(menu_id).map_err(|_| {
-        DecodeModelError::InvalidField("command_palette_action_placement.command_palette_menu_ids")
+        DecodeModelError::InvalidField("terminal_action_placement.command_palette_menu_ids")
     })
 }
 
-impl TryFrom<pb::CommandPaletteActionPlacement> for CmdPaletteActionPlacement {
+impl TryFrom<pb::TerminalActionPlacement> for TerminalActionPlacement {
     type Error = DecodeModelError;
 
-    fn try_from(placement: pb::CommandPaletteActionPlacement) -> Result<Self, Self::Error> {
-        let profile_id = ProfileId::try_new(placement.profile_id).map_err(|_| {
-            DecodeModelError::InvalidField("command_palette_action_placement.profile_id")
-        })?;
+    fn try_from(placement: pb::TerminalActionPlacement) -> Result<Self, Self::Error> {
         let menu_ids = placement
             .command_palette_menu_ids
             .into_iter()
             .map(decode_action_placement_menu_id)
             .collect::<Result<Vec<_>, _>>()?;
-        Self::try_new(profile_id, menu_ids, placement.keybar)
-            .map_err(|_| DecodeModelError::InvalidField("command_palette_action_placement"))
+        let keybar_ids = placement
+            .terminal_keybar_ids
+            .into_iter()
+            .map(|id| {
+                TerminalKeybarId::try_new(id)
+                    .map_err(|_| DecodeModelError::InvalidField("terminal_keybar_id"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Self::try_new(menu_ids, keybar_ids)
+            .map_err(|_| DecodeModelError::InvalidField("terminal_action_placement"))
     }
 }
 
-impl From<&CmdPaletteActionProfilePlacement> for pb::CommandPaletteActionProfilePlacement {
-    fn from(profile: &CmdPaletteActionProfilePlacement) -> Self {
+impl From<&TerminalActionPlacements> for pb::TerminalActionPlacements {
+    fn from(profile: &TerminalActionPlacements) -> Self {
         Self {
-            profile_name: profile.profile_name().to_string(),
+            keybars: profile.keybar_options().iter().map(Into::into).collect(),
             command_palette_menus: profile.menu_options().iter().map(Into::into).collect(),
             placement: Some(profile.placement().into()),
         }
     }
 }
 
-impl TryFrom<pb::CommandPaletteActionProfilePlacement> for CmdPaletteActionProfilePlacement {
+impl TryFrom<pb::TerminalActionPlacements> for TerminalActionPlacements {
     type Error = DecodeModelError;
 
-    fn try_from(profile: pb::CommandPaletteActionProfilePlacement) -> Result<Self, Self::Error> {
-        let profile_name = ProfileName::try_new(profile.profile_name).map_err(|_| {
-            DecodeModelError::InvalidField("command_palette_action_profile_placement.profile_name")
-        })?;
+    fn try_from(profile: pb::TerminalActionPlacements) -> Result<Self, Self::Error> {
+        let keybar_options = profile
+            .keybars
+            .into_iter()
+            .map(TryInto::try_into)
+            .collect::<Result<Vec<_>, _>>()?;
         let menu_options = profile
             .command_palette_menus
             .into_iter()
@@ -846,19 +918,16 @@ impl TryFrom<pb::CommandPaletteActionProfilePlacement> for CmdPaletteActionProfi
         let placement = profile
             .placement
             .ok_or(DecodeModelError::MissingField(
-                "command_palette_action_profile_placement.placement",
+                "terminal_action_profile_placement.placement",
             ))?
             .try_into()?;
-        Self::try_new(profile_name, menu_options, placement)
-            .map_err(|_| DecodeModelError::InvalidField("command_palette_action_profile_placement"))
+        Self::try_new(menu_options, keybar_options, placement)
+            .map_err(|_| DecodeModelError::InvalidField("terminal_action_profile_placement"))
     }
 }
 
-fn decode_action_id(
-    value: i64,
-    field: &'static str,
-) -> Result<CmdPaletteActionId, DecodeModelError> {
-    CmdPaletteActionId::try_new(value).map_err(|_| DecodeModelError::InvalidField(field))
+fn decode_action_id(value: i64, field: &'static str) -> Result<TerminalActionId, DecodeModelError> {
+    TerminalActionId::try_new(value).map_err(|_| DecodeModelError::InvalidField(field))
 }
 
 impl From<TerminalBuiltInAction> for pb::TerminalBuiltInAction {
@@ -921,53 +990,16 @@ fn decode_built_in_action(
     }
 }
 
-impl From<&TerminalActionTarget> for pb::TerminalActionTarget {
-    fn from(target: &TerminalActionTarget) -> Self {
-        use pb::terminal_action_target::Value;
-
-        let value = match target {
-            TerminalActionTarget::Custom(action_id) => {
-                Value::CommandPaletteActionId(*action_id.as_ref())
-            }
-            TerminalActionTarget::BuiltIn(action) => {
-                Value::BuiltInAction(i32::from(pb::TerminalBuiltInAction::from(*action)))
-            }
-        };
-        Self { value: Some(value) }
-    }
-}
-
-impl TryFrom<pb::TerminalActionTarget> for TerminalActionTarget {
-    type Error = DecodeModelError;
-
-    fn try_from(target: pb::TerminalActionTarget) -> Result<Self, Self::Error> {
-        use pb::terminal_action_target::Value;
-
-        match target.value.ok_or(DecodeModelError::MissingField(
-            "terminal_action_target.value",
-        ))? {
-            Value::CommandPaletteActionId(action_id) => Ok(Self::Custom(decode_action_id(
-                action_id,
-                "terminal_action_target.command_palette_action_id",
-            )?)),
-            Value::BuiltInAction(action) => Ok(Self::BuiltIn(decode_built_in_action(
-                action,
-                "terminal_action_target.built_in_action",
-            )?)),
-        }
-    }
-}
-
 #[allow(clippy::missing_errors_doc)]
-pub fn decode_profile_keybar_configuration(
-    actions: Vec<pb::TerminalActionTarget>,
-) -> Result<ProfileKeybarConfiguration, DecodeModelError> {
+pub fn decode_terminal_keybar_configuration(
+    actions: Vec<i64>,
+) -> Result<TerminalKeybarConfiguration, DecodeModelError> {
     let placements = actions
         .into_iter()
-        .map(TerminalActionTarget::try_from)
+        .map(|id| decode_action_id(id, "terminal_keybar.actions"))
         .collect::<Result<Vec<_>, _>>()?;
-    ProfileKeybarConfiguration::try_new(placements)
-        .map_err(|_| DecodeModelError::InvalidField("profile_keybar.actions"))
+    TerminalKeybarConfiguration::try_new(placements)
+        .map_err(|_| DecodeModelError::InvalidField("terminal_keybar.actions"))
 }
 
 impl From<&CmdPaletteMenuTarget> for pb::CommandPaletteMenuTarget {
@@ -975,12 +1007,7 @@ impl From<&CmdPaletteMenuTarget> for pb::CommandPaletteMenuTarget {
         use pb::command_palette_menu_target::Value;
 
         let value = match target {
-            CmdPaletteMenuTarget::Action(TerminalActionTarget::Custom(action_id)) => {
-                Value::CommandPaletteActionId(*action_id.as_ref())
-            }
-            CmdPaletteMenuTarget::Action(TerminalActionTarget::BuiltIn(action)) => {
-                Value::BuiltInAction(i32::from(pb::TerminalBuiltInAction::from(*action)))
-            }
+            CmdPaletteMenuTarget::Action(action_id) => Value::TerminalActionId(*action_id.as_ref()),
             CmdPaletteMenuTarget::Menu(menu_id) => Value::CommandPaletteMenuId(*menu_id.as_ref()),
         };
         Self { value: Some(value) }
@@ -996,15 +1023,10 @@ impl TryFrom<pb::CommandPaletteMenuTarget> for CmdPaletteMenuTarget {
         match target.value.ok_or(DecodeModelError::MissingField(
             "command_palette_menu.entries.value",
         ))? {
-            Value::CommandPaletteActionId(action_id) => Ok(Self::Action(
-                TerminalActionTarget::Custom(decode_action_id(
-                    action_id,
-                    "command_palette_menu.entries.command_palette_action_id",
-                )?),
-            )),
-            Value::BuiltInAction(action) => Ok(Self::Action(TerminalActionTarget::BuiltIn(
-                decode_built_in_action(action, "command_palette_menu.entries.built_in_action")?,
-            ))),
+            Value::TerminalActionId(action_id) => Ok(Self::Action(decode_action_id(
+                action_id,
+                "command_palette_menu.entries.terminal_action_id",
+            )?)),
             Value::CommandPaletteMenuId(menu_id) => Ok(Self::Menu(
                 CmdPaletteMenuId::try_new(menu_id).map_err(|_| {
                     DecodeModelError::InvalidField(
@@ -1041,9 +1063,9 @@ impl TryFrom<pb::CommandPaletteMenu> for CmdPaletteMenu {
             CmdPaletteMenuId::try_new(menu.command_palette_menu_id).map_err(|_| {
                 DecodeModelError::InvalidField("command_palette_menu.command_palette_menu_id")
             })?,
-            CmdPaletteItemLabel::try_new(menu.label)
+            TerminalActionLabel::try_new(menu.label)
                 .map_err(|_| DecodeModelError::InvalidField("command_palette_menu.label"))?,
-            CmdPaletteIcon::try_new(menu.icon)
+            TerminalActionIcon::try_new(menu.icon)
                 .map_err(|_| DecodeModelError::InvalidField("command_palette_menu.icon"))?,
             menu.entries
                 .into_iter()
@@ -1090,23 +1112,207 @@ impl TryFrom<pb::CommandPaletteMenuGraph> for CmdPaletteMenuGraph {
     }
 }
 
-impl From<&ProfileKeybarConfiguration> for pb::ProfileKeybarConfiguration {
-    fn from(configuration: &ProfileKeybarConfiguration) -> Self {
+impl From<&TerminalKeybarConfiguration> for pb::TerminalKeybarConfiguration {
+    fn from(configuration: &TerminalKeybarConfiguration) -> Self {
         Self {
             actions: configuration
                 .placements()
                 .iter()
-                .map(pb::TerminalActionTarget::from)
+                .map(|id| *id.as_ref())
                 .collect(),
         }
     }
 }
 
-impl TryFrom<pb::ProfileKeybarConfiguration> for ProfileKeybarConfiguration {
+impl TryFrom<pb::TerminalKeybarConfiguration> for TerminalKeybarConfiguration {
     type Error = DecodeModelError;
 
-    fn try_from(configuration: pb::ProfileKeybarConfiguration) -> Result<Self, Self::Error> {
-        decode_profile_keybar_configuration(configuration.actions)
+    fn try_from(configuration: pb::TerminalKeybarConfiguration) -> Result<Self, Self::Error> {
+        decode_terminal_keybar_configuration(configuration.actions)
+    }
+}
+
+impl From<&TerminalActionAppearance> for pb::TerminalActionAppearance {
+    fn from(value: &TerminalActionAppearance) -> Self {
+        Self {
+            label: value.label().map(ToString::to_string),
+            icon: value.icon().to_string(),
+            color: value.color().map(|color| color.to_string()),
+        }
+    }
+}
+
+impl TryFrom<pb::TerminalActionAppearance> for TerminalActionAppearance {
+    type Error = DecodeModelError;
+
+    fn try_from(value: pb::TerminalActionAppearance) -> Result<Self, Self::Error> {
+        Ok(Self::new(
+            value
+                .label
+                .map(TerminalActionLabel::try_new)
+                .transpose()
+                .map_err(|_| DecodeModelError::InvalidField("appearance.label"))?,
+            TerminalActionIcon::try_new(value.icon)
+                .map_err(|_| DecodeModelError::InvalidField("appearance.icon"))?,
+            value
+                .color
+                .map(RgbColor::try_new)
+                .transpose()
+                .map_err(|_| DecodeModelError::InvalidField("appearance.color"))?,
+        ))
+    }
+}
+
+impl From<ProjectTerminalLayout> for pb::ProjectTerminalLayout {
+    fn from(layout: ProjectTerminalLayout) -> Self {
+        Self {
+            terminal_layout_id: layout.selection().map(|id| *id.as_ref()),
+        }
+    }
+}
+impl TryFrom<pb::ProjectTerminalLayout> for ProjectTerminalLayout {
+    type Error = DecodeModelError;
+    fn try_from(layout: pb::ProjectTerminalLayout) -> Result<Self, Self::Error> {
+        layout
+            .terminal_layout_id
+            .map(|id| {
+                TerminalLayoutId::try_new(id)
+                    .map(ProjectTerminalLayout::selected)
+                    .map_err(|_| DecodeModelError::InvalidField("terminal_layout_id"))
+            })
+            .transpose()
+            .map(Option::unwrap_or_default)
+    }
+}
+impl From<&TerminalKeybar> for pb::TerminalKeybar {
+    fn from(keybar: &TerminalKeybar) -> Self {
+        Self {
+            terminal_keybar_id: *keybar.id().as_ref(),
+            title: keybar.title().to_string(),
+        }
+    }
+}
+impl TryFrom<pb::TerminalKeybar> for TerminalKeybar {
+    type Error = DecodeModelError;
+    fn try_from(keybar: pb::TerminalKeybar) -> Result<Self, Self::Error> {
+        Ok(Self::new(
+            TerminalKeybarId::try_new(keybar.terminal_keybar_id)
+                .map_err(|_| DecodeModelError::InvalidField("terminal_keybar_id"))?,
+            TerminalKeybarTitle::try_new(keybar.title)
+                .map_err(|_| DecodeModelError::InvalidField("title"))?,
+        ))
+    }
+}
+impl From<&TerminalLayoutConfiguration> for pb::TerminalLayoutConfiguration {
+    fn from(configuration: &TerminalLayoutConfiguration) -> Self {
+        Self {
+            title: configuration.title().to_string(),
+            icon: configuration.icon().to_string(),
+            color: configuration.color().to_string(),
+            cmd_palette_menu_id: *configuration.menu_id().as_ref(),
+            terminal_keybar_id: *configuration.keybar_id().as_ref(),
+            terminal_controls_id: *configuration.controls_id().as_ref(),
+        }
+    }
+}
+impl TryFrom<pb::TerminalLayoutConfiguration> for TerminalLayoutConfiguration {
+    type Error = DecodeModelError;
+    fn try_from(configuration: pb::TerminalLayoutConfiguration) -> Result<Self, Self::Error> {
+        Ok(Self::new(
+            TerminalLayoutTitle::try_new(configuration.title)
+                .map_err(|_| DecodeModelError::InvalidField("title"))?,
+            TerminalLayoutIcon::try_new(configuration.icon)
+                .map_err(|_| DecodeModelError::InvalidField("icon"))?,
+            RgbColor::try_new(configuration.color)
+                .map_err(|_| DecodeModelError::InvalidField("color"))?,
+            CmdPaletteMenuId::try_new(configuration.cmd_palette_menu_id)
+                .map_err(|_| DecodeModelError::InvalidField("cmd_palette_menu_id"))?,
+            TerminalKeybarId::try_new(configuration.terminal_keybar_id)
+                .map_err(|_| DecodeModelError::InvalidField("terminal_keybar_id"))?,
+            TerminalControlsId::try_new(configuration.terminal_controls_id)
+                .map_err(|_| DecodeModelError::InvalidField("terminal_controls_id"))?,
+        ))
+    }
+}
+impl From<&TerminalLayout> for pb::TerminalLayout {
+    fn from(layout: &TerminalLayout) -> Self {
+        Self {
+            terminal_layout_id: *layout.id().as_ref(),
+            configuration: Some(layout.configuration().into()),
+        }
+    }
+}
+impl TryFrom<pb::TerminalLayout> for TerminalLayout {
+    type Error = DecodeModelError;
+    fn try_from(layout: pb::TerminalLayout) -> Result<Self, Self::Error> {
+        Ok(Self::new(
+            TerminalLayoutId::try_new(layout.terminal_layout_id)
+                .map_err(|_| DecodeModelError::InvalidField("terminal_layout_id"))?,
+            layout
+                .configuration
+                .ok_or(DecodeModelError::MissingField("configuration"))?
+                .try_into()?,
+        ))
+    }
+}
+
+impl From<&mimux_models::terminal_layout::TerminalLayoutChanges> for pb::TerminalLayoutChanges {
+    fn from(changes: &mimux_models::terminal_layout::TerminalLayoutChanges) -> Self {
+        Self {
+            title: changes
+                .title
+                .as_ref()
+                .map(ToString::to_string)
+                .into_option(),
+            icon: changes.icon.as_ref().map(ToString::to_string).into_option(),
+            color: changes.color.map(|value| value.to_string()).into_option(),
+            cmd_palette_menu_id: changes.menu_id.map(|id| *id.as_ref()).into_option(),
+            terminal_keybar_id: changes.keybar_id.map(|id| *id.as_ref()).into_option(),
+            terminal_controls_id: changes.controls_id.map(|id| *id.as_ref()).into_option(),
+        }
+    }
+}
+impl TryFrom<pb::TerminalLayoutChanges> for mimux_models::terminal_layout::TerminalLayoutChanges {
+    type Error = DecodeModelError;
+    fn try_from(changes: pb::TerminalLayoutChanges) -> Result<Self, Self::Error> {
+        Ok(Self {
+            title: changes
+                .title
+                .map(TerminalLayoutTitle::try_new)
+                .transpose()
+                .map_err(|_| DecodeModelError::InvalidField("title"))?
+                .into(),
+            icon: changes
+                .icon
+                .map(TerminalLayoutIcon::try_new)
+                .transpose()
+                .map_err(|_| DecodeModelError::InvalidField("icon"))?
+                .into(),
+            color: changes
+                .color
+                .map(RgbColor::try_new)
+                .transpose()
+                .map_err(|_| DecodeModelError::InvalidField("color"))?
+                .into(),
+            menu_id: changes
+                .cmd_palette_menu_id
+                .map(CmdPaletteMenuId::try_new)
+                .transpose()
+                .map_err(|_| DecodeModelError::InvalidField("cmd_palette_menu_id"))?
+                .into(),
+            controls_id: changes
+                .terminal_controls_id
+                .map(TerminalControlsId::try_new)
+                .transpose()
+                .map_err(|_| DecodeModelError::InvalidField("terminal_controls_id"))?
+                .into(),
+            keybar_id: changes
+                .terminal_keybar_id
+                .map(TerminalKeybarId::try_new)
+                .transpose()
+                .map_err(|_| DecodeModelError::InvalidField("terminal_keybar_id"))?
+                .into(),
+        })
     }
 }
 
@@ -1139,6 +1345,10 @@ mod tests {
     #[test]
     fn profile_response_rejects_an_unspecified_file_filter() {
         let profile = pb::Profile {
+            appearance: Some(pb::ProfileAppearance {
+                icon: "folder-git-2".to_owned(),
+                color: "#f47700".to_owned(),
+            }),
             profile_id: 1,
             name: "work".to_owned(),
             projects: Vec::new(),
@@ -1198,108 +1408,122 @@ mod tests {
     }
 
     #[test]
-    fn command_palette_action_rejects_a_missing_definition() {
-        let action = pb::CommandPaletteAction {
-            command_palette_action_id: 1,
-            configuration: Some(pb::CommandPaletteActionConfiguration {
-                label: Some("Search".to_owned()),
-                icon: "search".to_owned(),
-                color_override: None,
+    fn terminal_action_rejects_a_missing_definition() {
+        let action = pb::TerminalAction {
+            terminal_action_id: 1,
+            configuration: Some(pb::TerminalActionConfiguration {
+                appearance: Some(pb::TerminalActionAppearance {
+                    label: Some("Search".to_owned()),
+                    icon: "search".to_owned(),
+                    color: None,
+                }),
                 definition: None,
             }),
         };
 
         assert_eq!(
-            CmdPaletteAction::try_from(action),
-            Err(DecodeModelError::MissingField(
-                "command_palette_action.definition"
-            ))
+            TerminalAction::try_from(action),
+            Err(DecodeModelError::MissingField("terminal_action.definition"))
         );
     }
 
     #[test]
     fn command_palette_text_action_round_trip_retains_submit() {
-        let definition = CmdPaletteActionDefinition::Text(CmdPaletteTextAction::new(
-            CmdPaletteActionText::try_new("git status --short").unwrap(),
+        let definition = TerminalActionDefinition::Text(TerminalTextAction::new(
+            TerminalActionText::try_new("git status --short").unwrap(),
             true,
         ));
 
-        let encoded = pb::CommandPaletteActionDefinition::from(&definition);
-        let decoded = CmdPaletteActionDefinition::try_from(encoded).unwrap();
+        let encoded = pb::TerminalActionDefinition::from(&definition);
+        let decoded = TerminalActionDefinition::try_from(encoded).unwrap();
 
         assert_eq!(decoded, definition);
     }
 
     #[test]
-    fn command_palette_action_round_trip_retains_an_absent_label() {
-        let configuration = CmdPaletteActionConfiguration::new(
+    fn terminal_action_round_trip_retains_an_absent_label() {
+        let configuration = TerminalActionConfiguration::new(
             None,
-            CmdPaletteIcon::try_new("terminal").unwrap(),
-            CmdPaletteActionDefinition::Text(CmdPaletteTextAction::new(
-                CmdPaletteActionText::try_new("hx").unwrap(),
+            TerminalActionIcon::try_new("terminal").unwrap(),
+            TerminalActionDefinition::Text(TerminalTextAction::new(
+                TerminalActionText::try_new("hx").unwrap(),
                 true,
             )),
         );
 
-        let encoded = pb::CommandPaletteActionConfiguration::from(&configuration);
-        assert_eq!(encoded.label, None);
+        let encoded = pb::TerminalActionConfiguration::from(&configuration);
+        assert_eq!(encoded.appearance.as_ref().unwrap().label, None);
         assert_eq!(
-            CmdPaletteActionConfiguration::try_from(encoded).unwrap(),
+            TerminalActionConfiguration::try_from(encoded).unwrap(),
             configuration
         );
     }
 
     #[test]
-    fn command_palette_action_profile_placement_round_trip_keeps_all_destinations() {
-        let profile_id = ProfileId::try_new(4).unwrap();
-        let root_menu_id = CmdPaletteMenuId::try_new(8).unwrap();
-        let submenu_id = CmdPaletteMenuId::try_new(9).unwrap();
-        let placement =
-            CmdPaletteActionPlacement::try_new(profile_id, vec![root_menu_id, submenu_id], true)
-                .unwrap();
-        let profile = CmdPaletteActionProfilePlacement::try_new(
-            ProfileName::try_new("work").unwrap(),
-            vec![
-                CmdPaletteMenuPlacementOption::new(
-                    root_menu_id,
-                    CmdPaletteItemLabel::try_new("Main").unwrap(),
-                    true,
-                ),
-                CmdPaletteMenuPlacementOption::new(
-                    submenu_id,
-                    CmdPaletteItemLabel::try_new("Tools").unwrap(),
-                    false,
-                ),
-            ],
+    fn terminal_action_placements_round_trip_keeps_independent_destinations() {
+        let menu_id = CmdPaletteMenuId::try_new(8).unwrap();
+        let keybar_id = TerminalKeybarId::try_new(4).unwrap();
+        let placement = TerminalActionPlacement::try_new(vec![menu_id], vec![keybar_id]).unwrap();
+        let expected = TerminalActionPlacements::try_new(
+            vec![CmdPaletteMenuPlacementOption::new(
+                menu_id,
+                TerminalActionLabel::try_new("personal").unwrap(),
+                true,
+            )],
+            vec![TerminalKeybar::new(
+                keybar_id,
+                TerminalKeybarTitle::try_new("work").unwrap(),
+            )],
             placement,
         )
         .unwrap();
-
-        let wire = pb::CommandPaletteActionProfilePlacement::from(&profile);
-        let decoded = CmdPaletteActionProfilePlacement::try_from(wire).unwrap();
-
-        assert_eq!(decoded, profile);
+        assert_eq!(
+            TerminalActionPlacements::try_from(pb::TerminalActionPlacements::from(&expected))
+                .unwrap(),
+            expected
+        );
+        assert!(
+            TerminalActionPlacement::try_from(pb::TerminalActionPlacement {
+                command_palette_menu_ids: vec![8, 8],
+                terminal_keybar_ids: Vec::new()
+            })
+            .is_err()
+        );
     }
 
     #[test]
-    fn command_palette_action_placement_rejects_duplicate_menu_destinations() {
-        let wire = pb::CommandPaletteActionPlacement {
-            profile_id: 4,
-            command_palette_menu_ids: vec![8, 8],
-            keybar: false,
-        };
-
-        assert_eq!(
-            CmdPaletteActionPlacement::try_from(wire),
-            Err(DecodeModelError::InvalidField(
-                "command_palette_action_placement"
-            ))
+    fn project_layout_wire_distinguishes_inheritance_from_an_explicit_default() {
+        let id = TerminalLayoutId::try_new(1).unwrap();
+        for expected in [
+            ProjectTerminalLayout::default(),
+            ProjectTerminalLayout::selected(id),
+        ] {
+            assert_eq!(
+                ProjectTerminalLayout::try_from(pb::ProjectTerminalLayout::from(expected)).unwrap(),
+                expected
+            );
+        }
+        assert!(
+            ProjectTerminalLayout::try_from(pb::ProjectTerminalLayout {
+                terminal_layout_id: Some(0)
+            })
+            .is_err()
+        );
+        assert!(
+            ProjectChanges::try_from(pb::ProjectChanges {
+                terminal_layout: Some(pb::ProjectTerminalLayout {
+                    terminal_layout_id: Some(-1)
+                }),
+                ..Default::default()
+            })
+            .is_err()
         );
     }
 
     #[test]
     fn project_changes_round_trip_preserves_every_selected_operation() {
         let changes = ProjectChanges {
+            terminal_layout: SetField::NoAction,
             display_name: SetField::Set(ProjectName::try_new("Mimux").unwrap()),
             directory: SetField::Set(ProjectPath::try_new("/srv/mimux").unwrap()),
             mux_session_name: SetField::Set(ProjectMuxSessionName::try_new("mimux").unwrap()),
@@ -1348,21 +1572,14 @@ mod tests {
     }
 
     #[test]
-    fn command_palette_keypress_rejects_submit() {
-        let definition = pb::CommandPaletteActionDefinition {
-            value: Some(pb::command_palette_action_definition::Value::Keypress(
-                pb::CommandPaletteKeypress {
-                    key: "g".to_owned(),
-                    modifier: Some(pb::CommandPaletteKeypressModifier::Control.into()),
-                },
-            )),
-            submit: true,
+    fn terminal_action_rejects_unknown_built_in_behavior() {
+        let definition = pb::TerminalActionDefinition {
+            value: Some(pb::terminal_action_definition::Value::BuiltIn(999)),
         };
-
         assert_eq!(
-            CmdPaletteActionDefinition::try_from(definition),
-            Err(DecodeModelError::InvalidField(
-                "command_palette_action_definition.submit"
+            TerminalActionDefinition::try_from(definition),
+            Err(DecodeModelError::UnknownEnum(
+                "terminal_action_definition.built_in"
             ))
         );
     }

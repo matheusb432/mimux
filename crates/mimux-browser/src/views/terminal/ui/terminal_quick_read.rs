@@ -1,9 +1,7 @@
-//! Terminal quick-read control and file-viewer shelf.
-
 use leptos::prelude::*;
 use leptos_i18n::{t_string, td_string};
 use mimux_i18n::use_i18n;
-use mimux_models::RecentFiles;
+use mimux_models::{RecentFiles, terminal_controls::TerminalControlOpacityBehavior};
 use mimux_ui_contracts::test_ids;
 
 use super::{
@@ -14,7 +12,7 @@ use super::{
 };
 use crate::{
     shared::ui::{
-        disclosure::{Disclosure, use_disclosure_with_initial},
+        dialog::{DialogModal, DialogRoot},
         file_system_browser::{
             FileSystemEntryRow, FileSystemEntryRowPresentation, FileSystemRowKind,
         },
@@ -23,141 +21,117 @@ use crate::{
     views::files::ui::file_viewer::{FileViewerShelf, file_name},
 };
 
-const RECENT_FILES_MENU_ID: &str = "terminal-recent-files-menu";
-
-/// Opens recently detected terminal files in the shared file-viewer shelf.
-#[component]
-pub fn TerminalQuickRead() -> impl IntoView {
-    let terminal_sessions_ctx = expect_context::<TerminalSessionsContext>();
-    let recent_files = Signal::derive(move || terminal_sessions_ctx.active_recent_files());
-    let selected_file = RwSignal::new(None::<String>);
-    let restore_terminal_focus = Callback::new(move |()| {
-        terminal_sessions_ctx.restore_keyboard_focus();
-    });
-    Effect::new(move |_| {
-        let _ = terminal_sessions_ctx.active_terminal.get();
-        selected_file.set(None);
-    });
-
-    view! {
-        <RecentFilesControl recent_files selected_file />
-        <FileViewerShelf viewing=selected_file on_dismissed=restore_terminal_focus />
-    }
-}
-
-#[component]
-fn RecentFilesControl(
+#[derive(Clone, Copy)]
+struct QuickReadContext {
     recent_files: Signal<RecentFiles>,
+    open: RwSignal<bool>,
     selected_file: RwSignal<Option<String>>,
+}
+pub(in crate::views::terminal) fn provide_terminal_quick_read() {
+    let sessions = expect_context::<TerminalSessionsContext>();
+    let context = QuickReadContext {
+        recent_files: Signal::derive(move || sessions.active_recent_files()),
+        open: RwSignal::new(false),
+        selected_file: RwSignal::new(None),
+    };
+    Effect::new(move |_| {
+        let _ = sessions.active_terminal.get();
+        context.open.set(false);
+        context.selected_file.set(None);
+    });
+    provide_context(context);
+}
+#[component]
+pub fn TerminalQuickRead(
+    #[prop(into)] opacity_behavior: Signal<TerminalControlOpacityBehavior>,
 ) -> impl IntoView {
     let i18n = use_i18n();
-    let terminal_sessions_ctx = expect_context::<TerminalSessionsContext>();
-    let disclosure = use_disclosure_with_initial(false);
-    let floating_control_interaction = TerminalFloatingControlInteraction::new();
-    let select_file = Callback::new(move |path: String| {
-        disclosure.close();
-        terminal_sessions_ctx.blur_active_terminal();
-        selected_file.set(Some(path));
-    });
-
-    Effect::new(move |_| {
-        let _ = terminal_sessions_ctx.active_terminal.get();
-        disclosure.close();
-    });
-
+    let context = expect_context::<QuickReadContext>();
+    let interaction = TerminalFloatingControlInteraction::new();
     view! {
-        <Show when=move || !recent_files.get().is_empty() fallback=|| ()>
-            <div node_ref=disclosure.container_ref() class="relative -translate-y-2">
-                <TerminalFloatingControlSurface interaction=floating_control_interaction>
-                    <button
-                        node_ref=disclosure.trigger_ref()
-                        type="button"
-                        data-testid=test_ids::TERMINAL_RECENT_FILES.value()
-                        class="group terminal-recent-files-trigger"
-                        aria-label=move || {
-                            td_string!(
-                                i18n.get_locale(),
-                                terminal.open_recent_files,
-                                count = recent_files.get().len()
-                            )
-                        }
-                        aria-controls=RECENT_FILES_MENU_ID
-                        aria-expanded=move || disclosure.is_open().to_string()
-                        on:click=move |_| {
-                            floating_control_interaction.pulse_interaction();
-                            disclosure.toggle();
-                        }
-                        on:keydown=move |event| disclosure.close_on_escape(&event)
-                    >
-                        <LucideIcon icon=icondata::LuFiles size=20 />
-                        <span class="terminal-recent-files-count" aria-hidden="true">
-                            {move || recent_files.get().len()}
-                        </span>
-                    </button>
-                </TerminalFloatingControlSurface>
-                <Show when=move || disclosure.is_open() fallback=|| ()>
-                    <RecentFilesDropdown recent_files disclosure on_select=select_file />
-                </Show>
-            </div>
+        <Show when=move || !context.recent_files.get().is_empty()>
+            <TerminalFloatingControlSurface interaction opacity_behavior>
+                <button
+                    type="button"
+                    class="terminal-recent-files-trigger"
+                    data-testid=test_ids::TERMINAL_RECENT_FILES.value()
+                    aria-label=move || {
+                        td_string!(
+                            i18n.get_locale(),terminal.open_recent_files,count=context.recent_files.get().len()
+                        )
+                    }
+                    aria-expanded=move || context.open.get().to_string()
+                    on:click=move |_| {
+                        interaction.pulse_interaction();
+                        context.open.set(true);
+                    }
+                >
+                    <LucideIcon icon=icondata::LuFiles size=20 />
+                    <span class="terminal-recent-files-count" aria-hidden="true">
+                        {move || context.recent_files.get().len()}
+                    </span>
+                </button>
+            </TerminalFloatingControlSurface>
         </Show>
     }
 }
-
 #[component]
-fn RecentFilesDropdown(
-    recent_files: Signal<RecentFiles>,
-    disclosure: Disclosure,
-    on_select: Callback<String>,
-) -> impl IntoView {
+pub(in crate::views::terminal) fn TerminalQuickReadSurface() -> impl IntoView {
     let i18n = use_i18n();
+    let context = expect_context::<QuickReadContext>();
+    let sessions = expect_context::<TerminalSessionsContext>();
+    let select_file = Callback::new(move |path: String| {
+        context.open.set(false);
+        sessions.blur_active_terminal();
+        context.selected_file.set(Some(path));
+    });
     view! {
-        <section
-            id=RECENT_FILES_MENU_ID
-            data-testid=test_ids::TERMINAL_RECENT_FILES_MENU.value()
-            class="terminal-recent-files-menu"
-            aria-labelledby="terminal-recent-files-title"
-            on:keydown=move |event| disclosure.close_on_escape(&event)
-        >
-            <div class="terminal-recent-files-menu-header">
-                <h2 id="terminal-recent-files-title" class="text-sm font-bold tracking-tight">
-                    {move || t_string!(i18n, terminal.recent_files)}
-                </h2>
-            </div>
-            <div class="terminal-recent-files-list">
-                {move || {
-                    recent_files
-                        .get()
-                        .iter()
-                        .map(|path| {
-                            view! { <RecentFileButton path=path.to_string() on_select /> }
-                        })
-                        .collect_view()
-                }}
-            </div>
-        </section>
+        <DialogRoot open=context.open trigger_test_id=test_ids::TERMINAL_RECENT_FILES.value()>
+            <DialogModal
+                title=t_string!(i18n,terminal.recent_files)
+                description=""
+                close_label=t_string!(i18n,common.close)
+            >
+                <div data-testid=test_ids::TERMINAL_RECENT_FILES_MENU
+                    .value()>
+                    {move || {
+                        context
+                            .recent_files
+                            .get()
+                            .iter()
+                            .map(|path| {
+                                view! {
+                                    <RecentFileButton path=path.to_string() on_select=select_file />
+                                }
+                            })
+                            .collect_view()
+                    }}
+                </div>
+            </DialogModal>
+        </DialogRoot>
+        <FileViewerShelf
+            viewing=context.selected_file
+            on_dismissed=Callback::new(move |()| sessions.restore_keyboard_focus())
+        />
     }
 }
-
 #[component]
 fn RecentFileButton(path: String, on_select: Callback<String>) -> impl IntoView {
     let i18n = use_i18n();
-    let name = file_name(&path);
-    let aria_label = td_string!(
+    let name = file_name(&path).clone();
+    let label = td_string!(
         i18n.get_locale(),
         terminal.read_recent_file,
         file_name = name.as_str()
-    )
-    .to_owned();
-    let name = StoredValue::new(name);
-    let aria_label = StoredValue::new(aria_label);
+    );
     let path = StoredValue::new(path);
     view! {
         <FileSystemEntryRow
-            label=name.get_value()
+            label=name
             detail=path.get_value()
             kind=FileSystemRowKind::File
             presentation=FileSystemEntryRowPresentation::CompactMenu
-            aria_label=aria_label.get_value()
+            aria_label=label
             on_click=Callback::new(move |()| on_select.run(path.get_value()))
         />
     }

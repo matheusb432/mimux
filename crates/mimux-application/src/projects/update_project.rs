@@ -1,13 +1,12 @@
 use anyhow::Context as _;
-use mimux_models::{
-    PatchField, ProjectChanges, ProjectFileIgnoreMode, ProjectId, ProjectUpdateWarnings,
-    project::upload_directory::ProjectUploadDirectory,
-};
-use sqlx::error::ErrorKind;
+use mimux_models::{ProjectChanges, ProjectId, ProjectUpdateWarnings};
 use thiserror::Error;
 
-use super::encode_viewable_extensions;
-use crate::database;
+use crate::{
+    ports::app_db::{AppDb, AppDbTransaction},
+    profile_terminal_tabs::project_terminal_tab_store::ProjectTerminalTabStore,
+    projects::project_store::{ProjectWriteError, ProjectWriteStore},
+};
 
 #[derive(Debug)]
 pub struct UpdateProject {
@@ -34,158 +33,38 @@ pub enum UpdateProjectError {
     NoChanges,
     #[error("project update warnings were not acknowledged: {warnings:?}")]
     WarningsUnacknowledged { warnings: ProjectUpdateWarnings },
+    #[error("selected terminal layout was not found")]
+    TerminalLayoutNotFound,
     #[error(transparent)]
     Unexpected(#[from] anyhow::Error),
 }
 
 /// Replaces the selected project metadata fields without renaming or moving multiplexer sessions.
 #[cqrsy::command]
-pub async fn execute(
-    command: UpdateProject,
-    connection: &mut sqlx::SqliteConnection,
-    catalog: &super::ProjectCatalogCache,
-) -> Result<(), UpdateProjectError> {
+pub async fn execute(command: UpdateProject, db: &impl AppDb) -> Result<(), UpdateProjectError> {
     reject_unchanged_or_unacknowledged(&command)?;
-    let _catalog = catalog.invalidate().await;
-    let columns = ColumnUpdates::encode(&command.changes)?;
-
-    let mut transaction = database::begin_write(connection)
-        .await
-        .context("starting project update transaction")?;
-    if let Some(mux_session_name) = columns.mux_session_name {
-        sqlx::query(
-            "DELETE FROM profile_terminal_tab \
-             WHERE project_id = ?1 \
-               AND EXISTS (SELECT 1 FROM project \
-                           WHERE project_id = ?1 AND mux_session_name <> ?2)",
-        )
-        .bind(command.project_id.as_ref())
-        .bind(mux_session_name)
-        .execute(&mut *transaction)
-        .await
-        .context("closing terminal tabs after project session rename")?;
+    let mut tx = db.begin_write().await.context("starting project update")?;
+    if let Some(name) = command.changes.mux_session_name.as_ref().into_option() {
+        db.terminal_tabs()
+            .close_for_project_rename(&command.project_id, name, &mut tx)
+            .await?;
     }
-    let result = sqlx::query!(
-        r#"
-        UPDATE project
-        SET
-            display_name = CASE WHEN ?2 THEN ?3 ELSE display_name END,
-            directory = CASE WHEN ?4 THEN ?5 ELSE directory END,
-            mux_session_name = CASE WHEN ?6 THEN ?7 ELSE mux_session_name END,
-            color = CASE WHEN ?8 THEN ?9 ELSE color END,
-            viewable_extensions = CASE WHEN ?10 THEN ?11 ELSE viewable_extensions END,
-            file_ignore_mode = CASE WHEN ?12 THEN ?13 ELSE file_ignore_mode END,
-            upload_directory_kind = CASE WHEN ?14 THEN ?15 ELSE upload_directory_kind END,
-            upload_directory = CASE WHEN ?14 THEN ?16 ELSE upload_directory END,
-            push_notifications_enabled = CASE WHEN ?17 THEN ?18 ELSE push_notifications_enabled END
-        WHERE project_id = ?1
-        "#,
-        command.project_id.as_ref(),
-        columns.display_name.is_some(),
-        columns.display_name,
-        columns.directory.is_some(),
-        columns.directory,
-        columns.mux_session_name.is_some(),
-        columns.mux_session_name,
-        columns.update_color,
-        columns.color,
-        columns.viewable_extensions.is_some(),
-        columns.viewable_extensions,
-        columns.file_ignore_mode.is_some(),
-        columns.file_ignore_mode,
-        columns.upload_directory.is_some(),
-        columns.upload_directory_kind,
-        columns.upload_directory,
-        columns.update_push_notifications,
-        columns.push_notifications_enabled,
-    )
-    .execute(&mut *transaction)
-    .await;
-
-    match result {
-        Ok(result) if result.rows_affected() == 0 => Err(UpdateProjectError::NotFound {
+    let updated = db
+        .projects()
+        .update(&command.project_id, &command.changes, &mut tx)
+        .await
+        .map_err(|error| match error {
+            ProjectWriteError::Conflict => UpdateProjectError::Conflict,
+            ProjectWriteError::TerminalLayoutNotFound => UpdateProjectError::TerminalLayoutNotFound,
+            ProjectWriteError::Unexpected(error) => UpdateProjectError::Unexpected(error),
+        })?;
+    if !updated {
+        return Err(UpdateProjectError::NotFound {
             project_id: command.project_id,
-        }),
-        Ok(_) => {
-            transaction
-                .commit()
-                .await
-                .context("committing project update transaction")?;
-            Ok(())
-        }
-        Err(error)
-            if error.as_database_error().is_some_and(|database_error| {
-                database_error.kind() == ErrorKind::UniqueViolation
-            }) =>
-        {
-            Err(UpdateProjectError::Conflict)
-        }
-        Err(error) => Err(anyhow::Error::new(error).context("updating project").into()),
+        });
     }
-}
-
-/// Column values for the selected fields; an absent value leaves its column untouched.
-struct ColumnUpdates<'a> {
-    display_name: Option<&'a str>,
-    directory: Option<String>,
-    mux_session_name: Option<&'a str>,
-    update_color: bool,
-    color: Option<String>,
-    viewable_extensions: Option<String>,
-    file_ignore_mode: Option<&'static str>,
-    upload_directory_kind: Option<&'static str>,
-    upload_directory: Option<&'a str>,
-    update_push_notifications: bool,
-    push_notifications_enabled: Option<bool>,
-}
-
-impl<'a> ColumnUpdates<'a> {
-    fn encode(changes: &'a ProjectChanges) -> anyhow::Result<Self> {
-        let (update_color, color) = match changes.color.as_ref() {
-            PatchField::NoAction => (false, None),
-            PatchField::Set(color) => (true, Some(color.to_string())),
-            PatchField::Clear => (true, None),
-        };
-        let upload_directory = changes.upload_directory.as_ref().into_option();
-        let push_notifications = changes
-            .push_notifications
-            .map(Option::<bool>::from)
-            .into_option();
-        Ok(Self {
-            display_name: changes
-                .display_name
-                .as_ref()
-                .map(AsRef::<str>::as_ref)
-                .into_option(),
-            directory: changes
-                .directory
-                .as_ref()
-                .map(ToString::to_string)
-                .into_option(),
-            mux_session_name: changes
-                .mux_session_name
-                .as_ref()
-                .map(AsRef::<str>::as_ref)
-                .into_option(),
-            update_color,
-            color,
-            viewable_extensions: changes
-                .viewable_extensions
-                .as_ref()
-                .into_option()
-                .map(encode_viewable_extensions)
-                .transpose()
-                .context("preparing project viewable file extensions")?,
-            file_ignore_mode: changes
-                .file_ignore_mode
-                .map(ProjectFileIgnoreMode::as_str)
-                .into_option(),
-            upload_directory_kind: upload_directory.map(|directory| directory.kind().as_str()),
-            upload_directory: upload_directory.map(ProjectUploadDirectory::as_str),
-            update_push_notifications: push_notifications.is_some(),
-            push_notifications_enabled: push_notifications.flatten(),
-        })
-    }
+    tx.commit().await.context("committing project update")?;
+    Ok(())
 }
 
 fn reject_unchanged_or_unacknowledged(command: &UpdateProject) -> Result<(), UpdateProjectError> {

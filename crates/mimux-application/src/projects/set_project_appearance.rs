@@ -1,11 +1,19 @@
 use anyhow::Context;
-use mimux_models::{ProjectColor, ProjectIcon, ProjectId};
+use mimux_models::{
+    ProjectColor, ProjectIcon, ProjectId, project::terminal_tab_title::ProjectTerminalTabTitle,
+};
 use thiserror::Error;
+
+use crate::{
+    ports::app_db::{AppDb, AppDbTransaction},
+    projects::project_store::ProjectWriteStore,
+};
 
 #[derive(Debug)]
 pub struct SetProjectAppearance {
     pub project_id: ProjectId,
     pub icon: ProjectIcon,
+    pub terminal_tab_title: ProjectTerminalTabTitle,
     pub color_override: Option<ProjectColor>,
 }
 
@@ -17,41 +25,21 @@ pub enum SetProjectAppearanceError {
     Unexpected(#[from] anyhow::Error),
 }
 
-/// Sets the canonical icon and color override for one project.
+/// Sets the icon, color override, and terminal tab title for one project.
 #[cqrsy::command]
 pub async fn execute(
     command: SetProjectAppearance,
-    connection: &mut sqlx::SqliteConnection,
-    catalog: &super::ProjectCatalogCache,
+    db: &impl AppDb,
 ) -> Result<(), SetProjectAppearanceError> {
-    let _catalog = catalog.invalidate().await;
-    let mut transaction = crate::database::begin_write(connection)
+    let mut tx = db
+        .begin_write()
         .await
-        .context("starting project mutation transaction")?;
-    let color_override = command.color_override.map(|color| color.to_string());
-    let result = sqlx::query!(
-        r#"
-        UPDATE project
-        SET appearance_icon = ?2, appearance_color_override = ?3
-        WHERE project_id = ?1
-          AND disabled_at IS NULL
-        "#,
-        command.project_id.as_ref(),
-        command.icon.as_str(),
-        color_override,
-    )
-    .execute(&mut *transaction)
-    .await
-    .context("setting project appearance")?;
-    if result.rows_affected() == 0 {
+        .context("starting project appearance update")?;
+    if !db.projects().set_appearance(&command, &mut tx).await? {
         return Err(SetProjectAppearanceError::ProjectNotFound {
             project_id: command.project_id,
         });
     }
-
-    transaction
-        .commit()
-        .await
-        .context("committing project appearance")?;
+    tx.commit().await.context("committing project appearance")?;
     Ok(())
 }

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use futures_util::future::{AbortHandle, Abortable};
 use gloo_timers::future::TimeoutFuture;
 use leptos::{prelude::*, task::spawn_local};
-use leptos_router::{NavigateOptions, hooks::use_navigate};
+use leptos_router::NavigateOptions;
 use mimux_client::{MimuxClient, request, stream_request};
 use mimux_models::{ProfileId, ProfileTerminalTabs, ProjectId, SessionName};
 use mimux_wire::pb::{
@@ -18,6 +18,7 @@ use crate::{
     shared::{
         error::{log_error, log_warning},
         grpc::RequestError,
+        unsaved_changes::use_guarded_navigate,
     },
     views::profiles::api::query::use_get_active_profile,
 };
@@ -161,7 +162,7 @@ pub(crate) fn provide_profile_terminal_tabs() {
     let active_profile = use_get_active_profile();
     let stream_profile_id = RwSignal::new(None::<ProfileId>);
     let abort_handle = RwSignal::<Option<AbortHandle>, LocalStorage>::new_local(None);
-    let navigate = use_navigate();
+    let navigate = use_guarded_navigate();
     let navigate_to_picker = Callback::new(move |()| {
         navigate(
             "/",
@@ -171,7 +172,7 @@ pub(crate) fn provide_profile_terminal_tabs() {
             },
         );
     });
-    let navigate = use_navigate();
+    let navigate = use_guarded_navigate();
     let navigate_to_terminal = Callback::new(move |session_name: SessionName| {
         navigate(
             &format!("/terminal?term={session_name}"),

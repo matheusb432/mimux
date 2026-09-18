@@ -25,7 +25,7 @@ fn run(cli: cli::Cli) -> Result<()> {
         cli::Command::Schema { check } => verbs::schema::exec(&root, check),
         cli::Command::DatabaseSetup => verbs::database::setup_development(&root),
         cli::Command::Migrate => verbs::database::migrate_application(),
-        cli::Command::TestBrowser(args) => verbs::browser::exec(&root, &args),
+        cli::Command::BuildClient { arguments } => verbs::client::build(&root, &arguments),
         cli::Command::Bench(args) => verbs::bench::run(&args, &root),
         cli::Command::BenchBrowser(args) => verbs::bench_browser::run(&args, &root),
         cli::Command::Ship(args) => verbs::ship::exec(&root, &args),

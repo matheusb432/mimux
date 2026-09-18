@@ -2,6 +2,7 @@
 
 pub(crate) mod check_terminal_session;
 pub(super) mod create_project_terminal_sessions;
+pub(super) mod delete_terminal_session;
 pub(super) mod list_terminal_sessions;
 
 use nutype::nutype;

@@ -41,7 +41,7 @@ impl RadialMenuState {
         self.open.set(true);
     }
 
-    pub(super) fn open_signal(self) -> RwSignal<bool> {
+    pub(crate) fn open_signal(self) -> RwSignal<bool> {
         self.open
     }
 
@@ -69,7 +69,7 @@ impl RadialMenuState {
         })
     }
 
-    pub(super) fn has_items(self) -> bool {
+    pub(crate) fn has_items(self) -> bool {
         self.current_wheel()
             .is_some_and(|wheel| !wheel.items.is_empty())
     }

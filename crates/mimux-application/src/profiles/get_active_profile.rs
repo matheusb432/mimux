@@ -1,5 +1,7 @@
 use anyhow::Context;
-use mimux_models::{Profile, ProfileId, ProfileName, ProjectId};
+use mimux_models::{
+    Profile, ProfileId, ProfileName, ProjectId, profiles::appearance::ProfileAppearance,
+};
 use sqlx::Acquire as _;
 use thiserror::Error;
 
@@ -41,6 +43,7 @@ async fn load_active_profile(
             profile.profile_id AS "profile_id!",
             profile.name AS "profile_name!",
             profile.file_filter AS "file_filter!",
+            profile.appearance_icon, profile.appearance_color,
             project.project_id AS "project_id?"
         FROM profile_state
         JOIN profile
@@ -73,6 +76,8 @@ async fn load_active_profile(
         .file_filter
         .parse()
         .context("validating stored active profile file filter")?;
+    let appearance = ProfileAppearance::try_new(&first.appearance_icon, &first.appearance_color)
+        .context("validating stored active profile appearance")?;
     let mut projects = Vec::new();
 
     for row in rows {
@@ -84,7 +89,7 @@ async fn load_active_profile(
         projects.extend(project);
     }
 
-    Profile::try_new(profile_id, profile_name, projects, file_filter)
+    Profile::try_new(profile_id, profile_name, projects, file_filter, appearance)
         .context("validating stored active profile")
         .map_err(Into::into)
 }

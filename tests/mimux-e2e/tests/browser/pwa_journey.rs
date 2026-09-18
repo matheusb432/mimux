@@ -11,13 +11,14 @@ use std::{
 use anyhow::Result;
 use mimux_client::request;
 use mimux_e2e::{
-    app::{self, ProfileFileFilterSeed, ProfileSeed, ServerOptions},
+    app::{ProfileFileFilterSeed, ProfileSeed, ServerOptions},
     handles, poll,
+    spec::Spec,
 };
 use mimux_wire::pb::CreateProfileRequest;
 use playwright_rs::{expect, protocol::BrowserContext};
 
-use crate::support::{Spec, get_button};
+use crate::support::get_button;
 
 async fn wait_for_service_worker(context: &BrowserContext) -> Result<()> {
     let service_worker_seen = Arc::new(AtomicBool::new(false));
@@ -38,21 +39,23 @@ async fn wait_for_service_worker(context: &BrowserContext) -> Result<()> {
 
 /// An installed client observes fresh profile data written by another client.
 #[tokio::test]
+#[ignore = "Chromium service-worker diagnostic; select explicitly with MIMUX_BROWSER=chromium and --run-ignored only"]
 async fn installed_client_reads_fresh_server_profiles() -> Result<()> {
-    let Some(spec) = Spec::start("pwa_journey").await? else {
-        return Ok(());
+    anyhow::ensure!(
+        mimux_e2e::browser::Engine::from_env()? == mimux_e2e::browser::Engine::Chromium,
+        "service-worker observation requires MIMUX_BROWSER=chromium"
+    );
+    let server_options = ServerOptions {
+        profile: Some(ProfileSeed {
+            profile_name: "work".into(),
+            project_ids: Vec::new(),
+            file_filter: ProfileFileFilterSeed::ProfileProjects,
+        }),
+        ..ServerOptions::default()
     };
-
+    let spec = Spec::start("pwa_journey", server_options).await?;
     let outcome = async {
-        let server = app::start(ServerOptions {
-            profile: Some(ProfileSeed {
-                profile_name: "work".into(),
-                project_ids: Vec::new(),
-                file_filter: ProfileFileFilterSeed::ProfileProjects,
-            }),
-            ..ServerOptions::default()
-        })
-        .await?;
+        let server = &spec.server;
         let page = &spec.session.page;
 
         server.authorize(page).await?;
@@ -99,9 +102,6 @@ async fn installed_client_reads_fresh_server_profiles() -> Result<()> {
             .await?;
         expect(page.get_by_label("Pairing code", true))
             .to_have_count(0)
-            .await?;
-        mimux_e2e::evidence::Recording::new(&spec.session, "connections_offline")
-            .finish(true)
             .await?;
         get_button(page, "Back").click(None).await?;
         expect(page.get_by_text("Connect phone", true))

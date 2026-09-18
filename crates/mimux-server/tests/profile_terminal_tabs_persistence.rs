@@ -43,11 +43,16 @@ fn session_name(value: &str) -> SessionName {
 }
 
 async fn seed_profile(database: &TestDatabase, name: &str, position: i64) -> ProfileId {
+    let appearance = mimux_models::profiles::appearance::ProfileAppearance::candidates()
+        .nth(usize::try_from(position).unwrap())
+        .unwrap();
     let profile_id: i64 = sqlx::query_scalar(
-        "INSERT INTO profile (name, position) VALUES (?1, ?2) RETURNING profile_id",
+        "INSERT INTO profile (name, position, appearance_icon, appearance_color) VALUES (?1, ?2, ?3, ?4) RETURNING profile_id",
     )
     .bind(name)
     .bind(position)
+    .bind(appearance.icon().as_str())
+    .bind(appearance.color().rgb().to_string())
     .fetch_one(&database.pool)
     .await
     .unwrap();
@@ -177,6 +182,7 @@ async fn tab_mutations_are_idempotent_profile_scoped_and_survive_reconnect() {
 #[tokio::test]
 async fn project_session_rename_and_disable_close_affected_tabs() {
     let database = database().await;
+    let db = mimux_infra::app_db::SqliteAppDb::new(database.pool.clone());
     let profile_id = seed_profile(&database, "work", 0).await;
     seed_project(&database, profile_id, "MUX", "mimux", 0).await;
     open(&database, profile_id, "mimux").await;
@@ -195,8 +201,7 @@ async fn project_session_rename_and_disable_close_affected_tabs() {
                 .into_iter()
                 .collect(),
         },
-        &mut connection,
-        &mimux_application::projects::ProjectCatalogCache::default(),
+        &db,
     )
     .await
     .unwrap();
@@ -215,8 +220,7 @@ async fn project_session_rename_and_disable_close_affected_tabs() {
         disable_project::DisableProject {
             project_id: ProjectId::try_new("MUX").unwrap(),
         },
-        &mut connection,
-        &mimux_application::projects::ProjectCatalogCache::default(),
+        &db,
     )
     .await
     .unwrap();

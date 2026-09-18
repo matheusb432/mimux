@@ -37,7 +37,7 @@ fn font_size_rejects_out_of_range() {
 
 #[test]
 fn malformed_font_size_repairs_to_default() {
-    let load = load_terminal_settings("huge", "", "");
+    let load = load_terminal_settings("huge", "");
     let (settings, issues) = repaired_settings(load);
     assert_eq!(settings.font_size(), TerminalFontSize::DEFAULT);
     assert_eq!(
@@ -48,7 +48,7 @@ fn malformed_font_size_repairs_to_default() {
 
 #[test]
 fn out_of_range_font_size_repairs_by_clamping() {
-    let load = load_terminal_settings("42", "", "");
+    let load = load_terminal_settings("42", "");
     let (settings, issues) = repaired_settings(load);
     assert_eq!(settings.font_size().as_px(), 20);
     assert_eq!(
@@ -63,7 +63,7 @@ fn out_of_range_font_size_repairs_by_clamping() {
 
 #[test]
 fn wide_numeric_font_size_repairs_by_clamping() {
-    let high = load_terminal_settings("999", "", "");
+    let high = load_terminal_settings("999", "");
     let (high_settings, high_issues) = repaired_settings(high);
     assert_eq!(high_settings.font_size(), TerminalFontSize::MAX);
     assert_eq!(
@@ -75,7 +75,7 @@ fn wide_numeric_font_size_repairs_by_clamping() {
         }]
     );
 
-    let very_high = load_terminal_settings("999999", "", "");
+    let very_high = load_terminal_settings("999999", "");
     let (very_high_settings, very_high_issues) = repaired_settings(very_high);
     assert_eq!(very_high_settings.font_size(), TerminalFontSize::MAX);
     assert_eq!(
@@ -87,7 +87,7 @@ fn wide_numeric_font_size_repairs_by_clamping() {
         }]
     );
 
-    let low = load_terminal_settings("-1", "", "");
+    let low = load_terminal_settings("-1", "");
     let (low_settings, low_issues) = repaired_settings(low);
     assert_eq!(low_settings.font_size(), TerminalFontSize::MIN);
     assert_eq!(
@@ -102,9 +102,8 @@ fn wide_numeric_font_size_repairs_by_clamping() {
 
 #[test]
 fn repaired_settings_have_canonical_storage_values() {
-    let (settings, _) = repaired_settings(load_terminal_settings("oops", "", ""));
+    let (settings, _) = repaired_settings(load_terminal_settings("oops", ""));
     assert_eq!(settings.font_size().to_storage(), "11");
-    assert_eq!(settings.directional_control().to_storage(), "joystick");
 }
 
 #[test]
@@ -175,68 +174,4 @@ fn terminal_theme_to_storage_roundtrips_through_repair() {
     for theme in TerminalTheme::ALL {
         assert_eq!(TerminalTheme::repair(&theme.to_storage()).0, theme);
     }
-}
-
-#[test]
-fn terminal_directional_control_catalog_matches_storage_values() {
-    assert_eq!(
-        TerminalDirectionalControl::ALL.map(TerminalDirectionalControl::id),
-        ["joystick", "dpad", "none"]
-    );
-    assert_eq!(
-        TerminalDirectionalControl::DEFAULT,
-        TerminalDirectionalControl::Joystick
-    );
-}
-
-#[test]
-fn terminal_directional_control_repairs_empty_known_and_unknown_values() {
-    assert_eq!(
-        TerminalDirectionalControl::repair(""),
-        (TerminalDirectionalControl::Joystick, None)
-    );
-    assert_eq!(
-        TerminalDirectionalControl::repair("dpad"),
-        (TerminalDirectionalControl::Dpad, None)
-    );
-    assert_eq!(
-        TerminalDirectionalControl::repair("none"),
-        (TerminalDirectionalControl::None, None)
-    );
-    assert_eq!(
-        TerminalDirectionalControl::repair("buttons"),
-        (
-            TerminalDirectionalControl::Joystick,
-            Some(TerminalSettingsIssue::UnknownDirectionalControl {
-                raw: "buttons".into()
-            })
-        )
-    );
-}
-
-#[test]
-fn terminal_directional_control_roundtrips_through_storage() {
-    for directional_control in TerminalDirectionalControl::ALL {
-        assert_eq!(
-            TerminalDirectionalControl::repair(&directional_control.to_storage()).0,
-            directional_control
-        );
-    }
-}
-
-#[test]
-fn terminal_settings_load_repairs_unknown_directional_control() {
-    let (settings, issues) =
-        repaired_settings(load_terminal_settings("11", "ayu-mirage", "buttons"));
-
-    assert_eq!(
-        settings.directional_control(),
-        TerminalDirectionalControl::Joystick
-    );
-    assert_eq!(
-        issues,
-        vec![TerminalSettingsIssue::UnknownDirectionalControl {
-            raw: "buttons".into()
-        }]
-    );
 }

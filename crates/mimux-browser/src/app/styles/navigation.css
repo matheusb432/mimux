@@ -1,21 +1,20 @@
 @layer components {
   #app { @apply fixed inset-0 flex h-app-viewport max-h-keyboard-viewport min-h-0 flex-col overflow-hidden pt-safe-area-top pl-safe-area-left pr-safe-area-right; }
   .ui-app-bar { @apply relative flex shrink-0 items-center gap-3 border-b border-line px-3 py-1 touch-pan-y select-none; }
-  .ui-app-bar-title { @apply flex-1 min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-base font-bold tracking-tight; }
+  .ui-page-title { @apply relative flex min-w-0 flex-1 items-center gap-2.5; }
+  .ui-page-title-label { @apply flex min-w-0 items-center; }
+  .ui-page-title-text { @apply min-w-0 truncate text-xl font-bold tracking-tight; }
+  .ui-page-title-help { @apply flex-none; }
+  .ui-page-title-help-trigger { @apply grid size-touch-target place-items-center rounded-full border-0 bg-transparent p-0 text-dim cursor-pointer hover:text-text hover:bg-surface2 active:bg-surface2 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent aria-expanded:bg-surface2 aria-expanded:text-text; }
+  .ui-page-title-help-content { @apply absolute left-0 top-full z-(--z-popover) mt-2 w-72 max-w-[calc(100vw-6rem)] rounded-xl border border-line bg-surface p-3 text-sm font-normal leading-relaxed text-text shadow-popover; }
 
-  .ui-bottom-shelf-layer { @apply pointer-events-none fixed inset-0 z-(--z-dialog-surface) isolate h-app-viewport w-full overflow-hidden text-text; }
-  .ui-bottom-shelf-layer-open { @apply pointer-events-auto; }
-  .ui-bottom-shelf-layer-closed { @apply invisible; }
-  .ui-bottom-shelf { @apply fixed bottom-0 left-bottom-shelf-left right-bottom-shelf-right top-bottom-shelf-top h-bottom-shelf-height will-change-transform outline-none; }
+  .ui-bottom-shelf { @apply will-change-transform outline-none; }
   .ui-bottom-shelf-no-transition { @apply transition-none; }
   .ui-bottom-shelf-closing { @apply motion-safe:transition-transform duration-bottom-shelf-exit ease-bottom-shelf-exit motion-reduce:transition-none; }
   .ui-bottom-shelf-opening { @apply motion-safe:transition-transform duration-bottom-shelf-enter ease-bottom-shelf-enter motion-reduce:transition-none; }
-  .ui-bottom-shelf-scrim { @apply fixed inset-0 h-app-viewport bg-scrim cursor-default outline-none; }
-  .ui-bottom-shelf-scrim-no-transition { @apply transition-none; }
-  .ui-bottom-shelf-scrim-transition { @apply motion-safe:transition-opacity duration-bottom-shelf-companion ease-bottom-shelf-enter motion-reduce:transition-none; }
   .ui-bottom-shelf-header-select { @apply relative flex h-10 max-w-full cursor-pointer items-center rounded-xl border border-transparent bg-transparent px-2 text-caption font-semibold text-dim hover:border-line hover:bg-surface2 hover:text-text focus-within:border-line focus-within:bg-surface2 focus-within:text-text focus-within:ring-2 focus-within:ring-accent; }
-  .ui-bottom-shelf-surface { @apply relative isolate flex h-full flex-col overflow-hidden rounded-t-bottom-shelf border border-b-0 border-line bg-surface shadow-bottom-shelf; }
-  .ui-bottom-shelf-drag-surface { @apply relative z-(--z-bottom-shelf-controls) grid min-h-18 cursor-grab touch-none select-none grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 border-b border-line px-3 pt-1 active:cursor-grabbing; }
+  .ui-bottom-shelf-surface { @apply relative isolate flex h-full flex-col overflow-hidden; }
+  .ui-bottom-shelf-drag-surface { @apply relative z-(--z-bottom-shelf-controls) grid min-h-14 shrink-0 cursor-grab touch-none select-none grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 border-b border-line px-3 py-1.5 active:cursor-grabbing; }
   .ui-bottom-shelf-title { @apply min-w-0 max-w-full truncate text-center text-base font-bold tracking-tight; }
 
   .ui-floating-toolbar { @apply flex items-center gap-1 rounded-xl border border-line bg-bg p-0.5 shadow-popover; }
@@ -68,7 +67,21 @@
   .ui-dpad { @apply relative isolate h-24 w-24 touch-none select-none overflow-hidden rounded-full border border-line bg-surface shadow-popover outline-none focus-within:ring-2 focus-within:ring-accent focus-within:ring-offset-2 focus-within:ring-offset-bg; }
   .ui-dpad-divider { @apply pointer-events-none absolute left-1/2 top-1/2 z-10 h-px w-[142%] -translate-x-1/2 -translate-y-1/2 bg-line; }
   .ui-dpad-button { @apply absolute z-0 grid touch-none select-none place-items-center border-0 bg-surface p-0 text-accent outline-none duration-75 cursor-pointer hover:bg-surface2 hover:text-accent2 motion-safe:transition-colors motion-reduce:transition-none focus-visible:bg-surface2 focus-visible:text-accent2 disabled:pointer-events-none disabled:cursor-default; }
-  .ui-dpad-icon { @apply grid place-items-center motion-safe:transition-transform motion-reduce:transition-none; }
+  .ui-dpad-button[data-direction="up"] { @apply inset-x-0 top-0 h-1/2 [clip-path:polygon(0_0,100%_0,50%_100%)]; }
+  .ui-dpad-button[data-direction="right"] { @apply inset-y-0 right-0 w-1/2 [clip-path:polygon(0_50%,100%_0,100%_100%)]; }
+  .ui-dpad-button[data-direction="down"] { @apply inset-x-0 bottom-0 h-1/2 [clip-path:polygon(50%_0,100%_100%,0_100%)]; }
+  .ui-dpad-button[data-direction="left"] { @apply inset-y-0 left-0 w-1/2 [clip-path:polygon(0_0,100%_50%,0_100%)]; }
+  .ui-dpad-button[data-state="active"], .ui-arrow-key[data-state="active"] { @apply bg-surface2 text-accent2; }
+  .ui-directional-input-icon { @apply grid place-items-center motion-safe:transition-transform motion-reduce:transition-none; }
+  [data-state="active"] > .ui-directional-input-icon { @apply scale-90; }
+  [data-direction="up"][data-state="active"] > .ui-directional-input-icon { @apply translate-y-0.5; }
+  [data-direction="right"][data-state="active"] > .ui-directional-input-icon { @apply -translate-x-0.5; }
+  [data-direction="down"][data-state="active"] > .ui-directional-input-icon { @apply -translate-y-0.5; }
+  [data-direction="left"][data-state="active"] > .ui-directional-input-icon { @apply translate-x-0.5; }
+  .ui-arrow-keys { @apply isolate flex h-10 w-40 touch-none select-none overflow-hidden rounded-lg border border-line bg-surface shadow-popover outline-none focus-within:ring-2 focus-within:ring-accent focus-within:ring-offset-2 focus-within:ring-offset-bg; }
+  .ui-arrow-keys[data-state="active"] { @apply border-accent; }
+  .ui-arrow-keys[data-presentation="preview"] { @apply pointer-events-none flex-none; }
+  .ui-arrow-key { @apply grid h-full min-w-0 flex-1 touch-none select-none place-items-center border-0 border-r border-line bg-surface p-0 text-accent outline-none duration-75 last:border-r-0 cursor-pointer hover:bg-surface2 hover:text-accent2 motion-safe:transition-colors motion-reduce:transition-none focus-visible:bg-surface2 focus-visible:text-accent2 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent disabled:pointer-events-none disabled:cursor-default; }
   .ui-joystick { @apply relative grid h-16 w-16 touch-none select-none place-items-center overflow-visible rounded-full border border-line bg-surface cursor-grab focus:outline-none focus-visible:ring-2 focus-visible:ring-accent active:cursor-grabbing; }
   .ui-joystick-knob { @apply relative z-10 grid h-touch-target w-touch-target place-items-center rounded-full border border-line bg-bg text-accent motion-safe:transition-transform motion-reduce:transition-none; }
   .ui-joystick-marker { @apply absolute h-1.5 w-1.5 rounded-full bg-faint; }
@@ -86,11 +99,6 @@
   .ui-paginated-grid-pagination { @apply flex items-center justify-center gap-2; }
   .ui-paginated-grid-page-label { @apply min-w-16 text-center text-caption font-semibold text-dim; }
   .ui-icon-dropdown-menu { @apply absolute inset-x-3 top-full z-(--z-popover) mt-1.5 max-h-72 overflow-auto rounded-xl border border-line bg-surface shadow-popover; }
-  .ui-selection-dropdown-trigger { @apply flex min-h-touch-target w-full items-center gap-3 rounded-xl border border-line bg-surface px-3 py-2 text-left text-text cursor-pointer hover:bg-surface2 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50; }
-  .ui-selection-dropdown-label { @apply block truncate text-sm font-semibold; }
-  .ui-selection-dropdown-summary { @apply mt-0.5 block truncate text-caption text-dim; }
-  .ui-selection-dropdown-chevron { @apply flex-none text-faint motion-safe:transition-transform; }
-  .ui-selection-dropdown-menu { @apply mt-1.5 max-h-72 overflow-auto rounded-xl border border-line bg-surface shadow-popover; }
 
   .ui-folder-picker-search { @apply relative flex min-h-11 shrink-0 items-center justify-end; }
   .ui-folder-picker-footer { @apply flex min-w-0 shrink-0 items-center gap-3 border-t border-line pt-3; }
@@ -101,9 +109,14 @@
   .ui-file-system-breadcrumb:not([aria-current]) { @apply text-dim; }
   .ui-file-system-breadcrumb { @apply hover:text-text; }
 
-  .ui-key-combination-sheet-content { @apply min-h-0 flex-1 overflow-y-auto px-4 py-3; }
+  .ui-key-combination-sheet-content { @apply min-w-0; }
   .ui-key-combination-grid { @apply grid grid-cols-6 gap-1.5; }
   .ui-key-combination-modifier-grid { @apply grid grid-cols-2 gap-2; }
   .ui-color-picker-surface { @apply mt-2 block rounded-xl border bg-surface p-2; }
   .ui-color-picker-header { @apply mb-2 flex items-center justify-between gap-3 px-1; }
+}
+
+@layer components {
+  .ui-page-title-icon { @apply shrink-0; }
+  .ui-page-title-icon:empty { @apply hidden; }
 }

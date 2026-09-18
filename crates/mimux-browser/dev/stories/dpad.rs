@@ -2,7 +2,7 @@ use holt_book::{story, variant};
 use leptos::prelude::*;
 
 use crate::{
-    dpad::{Dpad, DpadDirection, DpadLabels},
+    dpad::{Direction, Dpad, DpadLabels},
     preview::ComponentPreview,
 };
 
@@ -12,12 +12,12 @@ const DIRECTION_REPEAT_INTERVAL_MS: u32 = 50;
 #[derive(Clone, Copy, Default)]
 struct DpadTelemetry {
     emission_count: u32,
-    last_direction: Option<DpadDirection>,
+    last_direction: Option<Direction>,
 }
 
 #[derive(Clone, Copy)]
 struct DpadPreviewSignals {
-    active_direction: RwSignal<Option<DpadDirection>>,
+    active_direction: RwSignal<Option<Direction>>,
     repeat_active: RwSignal<bool>,
     telemetry: RwSignal<DpadTelemetry>,
 }
@@ -31,7 +31,7 @@ impl DpadPreviewSignals {
         }
     }
 
-    fn record(self, direction: DpadDirection) {
+    fn record(self, direction: Direction) {
         self.repeat_active
             .set(self.active_direction.get_untracked() == Some(direction));
         self.active_direction.set(Some(direction));
@@ -47,12 +47,12 @@ impl DpadPreviewSignals {
     }
 }
 
-const fn direction_label(direction: DpadDirection) -> &'static str {
+const fn direction_label(direction: Direction) -> &'static str {
     match direction {
-        DpadDirection::Up => "Up",
-        DpadDirection::Right => "Right",
-        DpadDirection::Down => "Down",
-        DpadDirection::Left => "Left",
+        Direction::Up => "Up",
+        Direction::Right => "Right",
+        Direction::Down => "Down",
+        Direction::Left => "Left",
     }
 }
 

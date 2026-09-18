@@ -4,7 +4,7 @@ use std::{cell::Cell, rc::Rc};
 
 use leptos::{
     leptos_dom::helpers::{AnimationFrameRequestHandle, request_animation_frame_with_handle},
-    prelude::on_cleanup,
+    prelude::*,
 };
 use send_wrapper::SendWrapper;
 use wasm_bindgen::{JsCast, closure::Closure};
@@ -13,6 +13,22 @@ const SOFTWARE_KEYBOARD_INSET_HEIGHT_PX_MIN: f64 = 64.0;
 const KEYBOARD_VIEWPORT_HEIGHT_PROPERTY: &str = "--keyboard-viewport-height";
 const SOFTWARE_KEYBOARD_INSET_HEIGHT_PROPERTY: &str = "--software-keyboard-inset-height";
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum KeyboardFocus {
+    Other,
+    TextEditing,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct KeyboardViewportObservation {
+    layout_viewport_height_px: f64,
+    visual_viewport_height_px: f64,
+    visual_viewport_offset_top_px: f64,
+    visual_viewport_scale: f64,
+    focus: KeyboardFocus,
+    software_keyboard_shown_before: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct KeyboardViewportMetrics {
     keyboard_viewport_height_px: Option<f64>,
@@ -20,16 +36,22 @@ struct KeyboardViewportMetrics {
 }
 
 impl KeyboardViewportMetrics {
-    fn from_dimensions(
-        layout_viewport_height_px: f64,
-        visual_viewport_height_px: f64,
-        visual_viewport_offset_top_px: f64,
-    ) -> Self {
-        let layout_viewport_height_px = layout_viewport_height_px.max(0.0);
-        let visual_viewport_height_px = visual_viewport_height_px
+    const NONE: Self = Self {
+        keyboard_viewport_height_px: None,
+        software_keyboard_inset_height_px: 0.0,
+    };
+
+    fn from_observation(observation: KeyboardViewportObservation) -> Self {
+        if (observation.visual_viewport_scale - 1.0).abs() > 0.01 {
+            return Self::NONE;
+        }
+
+        let layout_viewport_height_px = observation.layout_viewport_height_px.max(0.0);
+        let visual_viewport_height_px = observation
+            .visual_viewport_height_px
             .max(0.0)
             .min(layout_viewport_height_px);
-        let visual_viewport_bottom_px = (visual_viewport_offset_top_px.max(0.0)
+        let visual_viewport_bottom_px = (observation.visual_viewport_offset_top_px.max(0.0)
             + visual_viewport_height_px)
             .min(layout_viewport_height_px);
         let bottom_inset_height_px =
@@ -40,6 +62,12 @@ impl KeyboardViewportMetrics {
             } else {
                 0.0
             };
+        if software_keyboard_inset_height_px == 0.0
+            || (!observation.software_keyboard_shown_before
+                && observation.focus != KeyboardFocus::TextEditing)
+        {
+            return Self::NONE;
+        }
 
         Self {
             keyboard_viewport_height_px: (software_keyboard_inset_height_px > 0.0)
@@ -65,9 +93,11 @@ impl KeyboardViewportListeners {
                 .window
                 .remove_event_listener_with_callback(event, callback);
         }
-        let _ = self
-            .document
-            .remove_event_listener_with_callback("visibilitychange", callback);
+        for event in ["visibilitychange", "focusin", "focusout"] {
+            let _ = self
+                .document
+                .remove_event_listener_with_callback(event, callback);
+        }
         if let Some(visual_viewport) = &self.visual_viewport {
             let _ = visual_viewport.remove_event_listener_with_callback("resize", callback);
             let _ = visual_viewport.remove_event_listener_with_callback("scroll", callback);
@@ -79,6 +109,11 @@ impl KeyboardViewportListeners {
 }
 
 pub(super) fn install_keyboard_viewport_metrics() {
+    let inset_height_px = RwSignal::new(0.0);
+    provide_context(crate::shared::keyboard_viewport::SoftwareKeyboardContext {
+        shown: Signal::derive(move || inset_height_px.get() > 0.0),
+        inset_height_px: inset_height_px.into(),
+    });
     let Some(window) = web_sys::window() else {
         return;
     };
@@ -87,7 +122,12 @@ pub(super) fn install_keyboard_viewport_metrics() {
     };
     let visual_viewport = window.visual_viewport();
     window.scroll_to_with_x_and_y(0.0, 0.0);
-    update_keyboard_viewport_metrics(&window, visual_viewport.as_ref());
+    update_keyboard_viewport_metrics(
+        &window,
+        &document,
+        visual_viewport.as_ref(),
+        inset_height_px,
+    );
 
     let pending_frame = Rc::new(Cell::new(None));
     let update_pending_frame = Rc::clone(&pending_frame);
@@ -101,15 +141,26 @@ pub(super) fn install_keyboard_viewport_metrics() {
         if matches!(event.type_().as_str(), "pageshow" | "visibilitychange") {
             update_window.scroll_to_with_x_and_y(0.0, 0.0);
         }
-        update_keyboard_viewport_metrics(&update_window, update_visual_viewport.as_ref());
+        update_keyboard_viewport_metrics(
+            &update_window,
+            &update_document,
+            update_visual_viewport.as_ref(),
+            inset_height_px,
+        );
         if update_pending_frame.get().is_none() {
             let frame_pending = Rc::clone(&update_pending_frame);
             let frame_window = update_window.clone();
+            let frame_document = update_document.clone();
             let frame_viewport = update_visual_viewport.clone();
             update_pending_frame.set(
                 request_animation_frame_with_handle(move || {
                     frame_pending.set(None);
-                    update_keyboard_viewport_metrics(&frame_window, frame_viewport.as_ref());
+                    update_keyboard_viewport_metrics(
+                        &frame_window,
+                        &frame_document,
+                        frame_viewport.as_ref(),
+                        inset_height_px,
+                    );
                 })
                 .ok(),
             );
@@ -119,7 +170,9 @@ pub(super) fn install_keyboard_viewport_metrics() {
     for event in ["resize", "pageshow"] {
         let _ = window.add_event_listener_with_callback(event, callback);
     }
-    let _ = document.add_event_listener_with_callback("visibilitychange", callback);
+    for event in ["visibilitychange", "focusin", "focusout"] {
+        let _ = document.add_event_listener_with_callback(event, callback);
+    }
     if let Some(visual_viewport) = &visual_viewport {
         let _ = visual_viewport.add_event_listener_with_callback("resize", callback);
         let _ = visual_viewport.add_event_listener_with_callback("scroll", callback);
@@ -137,31 +190,37 @@ pub(super) fn install_keyboard_viewport_metrics() {
 
 fn update_keyboard_viewport_metrics(
     window: &web_sys::Window,
+    document: &web_sys::Document,
     visual_viewport: Option<&web_sys::VisualViewport>,
+    inset_height_px: RwSignal<f64>,
 ) {
-    if visual_viewport.is_some_and(|viewport| (viewport.scale() - 1.0).abs() > 0.01) {
-        return;
-    }
     let layout_viewport_height_px = window
         .inner_height()
         .ok()
         .and_then(|height| height.as_f64())
         .unwrap_or(0.0);
-    let (visual_viewport_height_px, visual_viewport_offset_top_px) = visual_viewport
-        .map_or((layout_viewport_height_px, 0.0), |visual_viewport| {
-            (visual_viewport.height(), visual_viewport.offset_top())
+    let (visual_viewport_height_px, visual_viewport_offset_top_px, visual_viewport_scale) =
+        visual_viewport.map_or((layout_viewport_height_px, 0.0, 1.0), |visual_viewport| {
+            (
+                visual_viewport.height(),
+                visual_viewport.offset_top(),
+                visual_viewport.scale(),
+            )
         });
     if layout_viewport_height_px <= 0.0 || visual_viewport_height_px <= 0.0 {
         return;
     }
-    let metrics = KeyboardViewportMetrics::from_dimensions(
+    let metrics = KeyboardViewportMetrics::from_observation(KeyboardViewportObservation {
         layout_viewport_height_px,
         visual_viewport_height_px,
         visual_viewport_offset_top_px,
-    );
-    let Some(root) = window
-        .document()
-        .and_then(|document| document.document_element())
+        visual_viewport_scale,
+        focus: keyboard_focus(document),
+        software_keyboard_shown_before: inset_height_px.get_untracked() > 0.0,
+    });
+    inset_height_px.set(metrics.software_keyboard_inset_height_px);
+    let Some(root) = document
+        .document_element()
         .and_then(|element| element.dyn_into::<web_sys::HtmlElement>().ok())
     else {
         return;
@@ -181,9 +240,57 @@ fn update_keyboard_viewport_metrics(
     );
 }
 
+fn keyboard_focus(document: &web_sys::Document) -> KeyboardFocus {
+    document
+        .active_element()
+        .map_or(KeyboardFocus::Other, |element| {
+            if element_accepts_text_editing(&element) {
+                KeyboardFocus::TextEditing
+            } else {
+                KeyboardFocus::Other
+            }
+        })
+}
+
+fn element_accepts_text_editing(element: &web_sys::Element) -> bool {
+    if let Some(input) = element.dyn_ref::<web_sys::HtmlInputElement>() {
+        return !input.disabled()
+            && !input.read_only()
+            && input_type_accepts_text_editing(&input.type_());
+    }
+    if let Some(textarea) = element.dyn_ref::<web_sys::HtmlTextAreaElement>() {
+        return !textarea.disabled() && !textarea.read_only();
+    }
+    element
+        .dyn_ref::<web_sys::HtmlElement>()
+        .is_some_and(web_sys::HtmlElement::is_content_editable)
+}
+
+fn input_type_accepts_text_editing(input_type: &str) -> bool {
+    matches!(
+        input_type,
+        "email" | "number" | "password" | "search" | "tel" | "text" | "url"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn observation(
+        layout_viewport_height_px: f64,
+        visual_viewport_height_px: f64,
+        visual_viewport_offset_top_px: f64,
+    ) -> KeyboardViewportObservation {
+        KeyboardViewportObservation {
+            layout_viewport_height_px,
+            visual_viewport_height_px,
+            visual_viewport_offset_top_px,
+            visual_viewport_scale: 1.0,
+            focus: KeyboardFocus::TextEditing,
+            software_keyboard_shown_before: false,
+        }
+    }
 
     fn assert_pixels_equal(actual: f64, expected: f64) {
         assert!(
@@ -194,7 +301,7 @@ mod tests {
 
     #[test]
     fn viewport_height_tracks_the_visible_area_without_subtracting_the_keyboard_twice() {
-        let metrics = KeyboardViewportMetrics::from_dimensions(844.0, 524.0, 0.0);
+        let metrics = KeyboardViewportMetrics::from_observation(observation(844.0, 524.0, 0.0));
 
         assert_pixels_equal(metrics.keyboard_viewport_height_px.unwrap(), 524.0);
         assert_pixels_equal(metrics.software_keyboard_inset_height_px, 320.0);
@@ -202,7 +309,7 @@ mod tests {
 
     #[test]
     fn viewport_offset_is_excluded_from_the_bottom_keyboard_inset() {
-        let metrics = KeyboardViewportMetrics::from_dimensions(844.0, 524.0, 40.0);
+        let metrics = KeyboardViewportMetrics::from_observation(observation(844.0, 524.0, 40.0));
 
         assert_pixels_equal(metrics.keyboard_viewport_height_px.unwrap(), 524.0);
         assert_pixels_equal(metrics.software_keyboard_inset_height_px, 280.0);
@@ -210,7 +317,7 @@ mod tests {
 
     #[test]
     fn small_browser_viewport_differences_do_not_cap_the_app_height() {
-        let metrics = KeyboardViewportMetrics::from_dimensions(896.0, 848.0, 0.0);
+        let metrics = KeyboardViewportMetrics::from_observation(observation(896.0, 848.0, 0.0));
 
         assert_eq!(metrics.keyboard_viewport_height_px, None);
         assert_pixels_equal(metrics.software_keyboard_inset_height_px, 0.0);
@@ -218,7 +325,45 @@ mod tests {
 
     #[test]
     fn equal_viewport_measurements_leave_css_in_charge_of_app_height() {
-        let metrics = KeyboardViewportMetrics::from_dimensions(848.0, 848.0, 0.0);
+        let mut observation = observation(848.0, 848.0, 0.0);
+        observation.software_keyboard_shown_before = true;
+
+        let metrics = KeyboardViewportMetrics::from_observation(observation);
+
+        assert_eq!(metrics.keyboard_viewport_height_px, None);
+        assert_pixels_equal(metrics.software_keyboard_inset_height_px, 0.0);
+    }
+
+    #[test]
+    fn visual_zoom_clears_keyboard_viewport_measurements() {
+        let mut observation = observation(896.0, 418.0, 0.0);
+        observation.visual_viewport_scale = 2.0;
+        observation.software_keyboard_shown_before = true;
+
+        let metrics = KeyboardViewportMetrics::from_observation(observation);
+
+        assert_eq!(metrics.keyboard_viewport_height_px, None);
+        assert_pixels_equal(metrics.software_keyboard_inset_height_px, 0.0);
+    }
+
+    #[test]
+    fn shrunken_viewport_remains_keyboard_sized_after_focus_moves_to_a_button() {
+        let mut observation = observation(896.0, 418.0, 0.0);
+        observation.focus = KeyboardFocus::Other;
+        observation.software_keyboard_shown_before = true;
+
+        let metrics = KeyboardViewportMetrics::from_observation(observation);
+
+        assert_pixels_equal(metrics.keyboard_viewport_height_px.unwrap(), 418.0);
+        assert_pixels_equal(metrics.software_keyboard_inset_height_px, 478.0);
+    }
+
+    #[test]
+    fn non_editing_focus_does_not_turn_visual_viewport_changes_into_a_keyboard() {
+        let mut observation = observation(896.0, 418.0, 0.0);
+        observation.focus = KeyboardFocus::Other;
+
+        let metrics = KeyboardViewportMetrics::from_observation(observation);
 
         assert_eq!(metrics.keyboard_viewport_height_px, None);
         assert_pixels_equal(metrics.software_keyboard_inset_height_px, 0.0);

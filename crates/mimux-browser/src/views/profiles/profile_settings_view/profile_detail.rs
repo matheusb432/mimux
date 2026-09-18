@@ -1,19 +1,20 @@
+mod details;
 mod project_draft;
 
 use leptos::prelude::*;
 use leptos_i18n::{t_string, td_string};
 use leptos_router::hooks::use_params_map;
-use mimux_i18n::{
-    delete_profile_error_message, list_profiles_error_message, set_active_profile_error_message,
-    set_profile_file_filter_error_message, update_profile_error_message, use_i18n,
-};
-use mimux_models::{
-    Profile, ProfileFileFilter, ProfileId, ProfileName, ProjectId, ProjectMoveDirection,
-};
-use mimux_ui_contracts::test_ids;
+use mimux_i18n::{list_profiles_error_message, update_profile_error_message, use_i18n};
+use mimux_models::{Profile, ProfileId, ProfileName, ProjectId, ProjectMoveDirection};
 use mimux_wire::pb::ErrorReason;
 
-use self::project_draft::{ProfileProjectsDraft, ProfileProjectsDraftError};
+use self::{
+    details::{ProfileDetailsEditor, ProfileDetailsEditorState, ProfileDetailsSave},
+    project_draft::{ProfileProjectsDraft, ProfileProjectsDraftError},
+};
+use super::profile_appearance_editor::{
+    ProfileAppearanceEditor, ProfileAppearanceEditorState, ProfileAppearanceSave,
+};
 use crate::{
     app::application_navigation::use_app_navigation,
     shared::{
@@ -22,35 +23,27 @@ use crate::{
         ui::{
             app_bar::{RoutedAppBarConfig, RoutedAppBarController},
             badge::{Badge, BadgeTone},
-            button::{Button, ButtonSize, ButtonVariant},
             card::{Card, CardPresentation},
-            dialog::{
-                ConfirmationDialog, ConfirmationDialogContent, ConfirmationDialogTrigger,
-                ConfirmationDialogTriggerPresentation, DialogActions,
-            },
             eyebrow::Eyebrow,
-            icon_button::{IconButton, IconButtonTone, IconButtonVariant},
-            icon_tile::{IconTile, IconTileSize},
-            link_row::LinkRow,
+            icon_button::{IconButton, IconButtonVariant},
             list_item_text::{ListItemText, ListItemTextPresentation},
             lucide_icon::LucideIcon,
-            radio_indicator::RadioIndicator,
             reorderable_list_item::{
                 ReorderableListItem, ReorderableListItemContent, ReorderableListItemControls,
                 ReorderableListPlacement,
             },
             screen_body::{ScreenBody, ScreenBodyPresentation},
-            settings_row::SettingsRow,
             status_state::{StatusState, StatusStateVariant},
+            tab_rail::{
+                TabRail, TabRailItem, TabRailItemTrigger, TabRailLabel, TabRailPresentation,
+            },
         },
+        unsaved_changes::use_unsaved_changes,
     },
     views::{
         profiles::{
             api::{
-                delete_profile::use_delete_profile,
-                query::{use_get_active_profile, use_get_profile},
-                set_active_profile::use_set_active_profile,
-                set_profile_file_filter::{SetProfileFileFilter, use_set_profile_file_filter},
+                query::use_get_profile,
                 update_profile::{UpdateProfile, use_update_profile},
             },
             profile_projects::AddProjectDialog,
@@ -58,6 +51,13 @@ use crate::{
         projects::{api::query::use_list_projects, project_appearance::ProjectAppearanceMark},
     },
 };
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProfileEditorTab {
+    Details,
+    Projects,
+    Appearance,
+}
 
 #[derive(Clone, Copy)]
 struct ProfileProjectsEditorState {
@@ -127,12 +127,14 @@ impl ProfileProjectsEditorState {
         }
     }
 
-    fn commit(self) {
-        self.saved.set(self.draft.get_untracked());
-    }
-
     fn discard(self) {
         self.draft.set(self.saved.get_untracked());
+    }
+
+    fn commit(self) {
+        if let Some(draft) = self.draft.try_get_untracked() {
+            self.saved.try_set(draft);
+        }
     }
 
     fn mutate(
@@ -182,16 +184,21 @@ pub(crate) fn ProfileDetailView() -> impl IntoView {
 fn ProfileDetail(profile_id: ProfileId) -> impl IntoView {
     let i18n = use_i18n();
     let profile_resource = use_get_profile(profile_id);
-    let editing = RwSignal::new(false);
+    let active_tab = RwSignal::new(ProfileEditorTab::Details);
+    let details_state = ProfileDetailsEditorState::new(profile_id);
+    let appearance_state = ProfileAppearanceEditorState::new(profile_id);
     let projects_state = ProfileProjectsEditorState {
         draft: RwSignal::new(None),
         saved: RwSignal::new(None),
     };
+    use_unsaved_changes(move || projects_state.dirty());
     Effect::new(move |_| {
         let Some(Ok(profile)) = profile_resource.get() else {
             return;
         };
         projects_state.reconcile(&profile);
+        details_state.reconcile(&profile);
+        appearance_state.reconcile(&profile);
     });
     view! {
         <Transition fallback=move || {
@@ -228,7 +235,16 @@ fn ProfileDetail(profile_id: ProfileId) -> impl IntoView {
                         .into_any()
                 }
                 Some(Ok(profile)) => {
-                    view! { <ProfileDetailContent profile editing projects_state /> }.into_any()
+                    view! {
+                        <ProfileDetailContent
+                            profile
+                            active_tab
+                            details_state
+                            projects_state
+                            appearance_state
+                        />
+                    }
+                        .into_any()
                 }
             }}
         </Transition>
@@ -238,318 +254,215 @@ fn ProfileDetail(profile_id: ProfileId) -> impl IntoView {
 #[component]
 fn ProfileDetailContent(
     profile: Profile,
-    editing: RwSignal<bool>,
+    active_tab: RwSignal<ProfileEditorTab>,
+    details_state: ProfileDetailsEditorState,
     projects_state: ProfileProjectsEditorState,
+    appearance_state: ProfileAppearanceEditorState,
 ) -> impl IntoView {
-    let app_navigation = use_app_navigation();
+    let navigation = use_app_navigation();
     let i18n = use_i18n();
     let profile_id = profile.id();
     let profile_name = profile.name().clone();
-    let profile_resource = use_get_profile(profile_id);
-    let active_profile_resource = use_get_active_profile();
-    let catalog = use_list_projects();
-    let project_ids = Signal::derive(move || projects_state.project_ids());
-    let is_active = Signal::derive(move || {
-        active_profile_resource.with(|profile_result| {
-            profile_result
-                .as_ref()
-                .and_then(|result| result.as_ref().ok())
-                .and_then(Option::as_ref)
-                .is_some_and(|profile| profile.id() == profile_id)
-        })
-    });
-    let all_files_selected = Signal::derive(move || {
-        profile_resource.with(|profile_result| {
-            profile_result
-                .as_ref()
-                .and_then(|result| result.as_ref().ok())
-                .is_some_and(|profile| profile.file_filter() == ProfileFileFilter::AllFiles)
-        })
-    });
     let toasts = expect_context::<ToastContext>();
-    let active_profile_name_success = profile_name.as_str().to_owned();
-    let set_active_profile = use_set_active_profile(move |result| match result {
-        Ok(()) => toasts.success(td_string!(
-            i18n.get_locale_untracked(),
-            profile_detail.switched_to,
-            profile_name = active_profile_name_success.as_str()
-        )),
-        Err(error) => {
-            toasts.error(report_request_error(
-                "setting the active profile failed",
-                i18n.get_locale_untracked(),
-                &error,
-                set_active_profile_error_message,
-            ));
-        }
-    });
-    let file_filter_profile_name_success = profile_name.as_str().to_owned();
-    let set_profile_file_filter = use_set_profile_file_filter(move |result| match result {
-        Ok(()) => toasts.success(td_string!(
-            i18n.get_locale_untracked(),
-            profile_detail.file_filter_updated,
-            profile_name = file_filter_profile_name_success.as_str()
-        )),
-        Err(error) => {
-            toasts.error(report_request_error(
-                "updating the profile file filter failed",
-                i18n.get_locale_untracked(),
-                &error,
-                set_profile_file_filter_error_message,
-            ));
-        }
-    });
-    let file_filter_pending = set_profile_file_filter.pending();
-    let projects_profile_name_success = profile_name.as_str().to_owned();
-    let update_profile = use_update_profile(move |result| match result {
+    let saved_name = profile_name.to_string();
+    let update = use_update_profile(move |result| match result {
         Ok(()) => {
             projects_state.commit();
-            editing.set(false);
             toasts.success(td_string!(
                 i18n.get_locale_untracked(),
                 profile_detail.projects_saved,
-                profile_name = projects_profile_name_success.as_str()
+                profile_name = saved_name.as_str()
             ));
         }
-        Err(error) => {
-            toasts.error(report_request_error(
-                "saving profile projects failed",
-                i18n.get_locale_untracked(),
-                &error,
-                update_profile_error_message,
-            ));
-        }
-    });
-    let save_profile_id = profile_id;
-    let save_projects = Callback::new(move |()| {
-        if let Some(command) = projects_state.update(save_profile_id) {
-            update_profile.dispatch_local(command);
-        }
+        Err(error) => toasts.error(report_request_error(
+            "saving profile projects failed",
+            i18n.get_locale_untracked(),
+            &error,
+            update_profile_error_message,
+        )),
     });
     let save_projects_disabled =
-        Signal::derive(move || !projects_state.dirty() || update_profile.pending().get());
-    let projects_update_pending = update_profile.pending();
-    let active_profile_id = profile_id;
-    let file_filter_profile_id = profile_id;
-    let row_profile_name = StoredValue::new(profile_name.clone());
-    let profile_name_label = profile_name.as_str().to_owned();
-    let file_filter_label = td_string!(
-        i18n.get_locale(),
-        profile_detail.show_all_files_for,
-        profile_name = profile_name_label.as_str()
-    );
-    let active_profile_label = td_string!(
-        i18n.get_locale(),
-        profile_detail.set_active,
-        profile_name = profile_name_label.as_str()
-    );
-    let edit_profile_name = profile_name.clone();
-    let command_palette_profile_id = profile_id;
-    let keybar_profile_id = profile_id;
-    let add_projects = Callback::new(move |project_ids| {
-        let _ = projects_state.add(project_ids);
+        Signal::derive(move || !projects_state.dirty() || update.pending().get());
+    let save_projects = Callback::new(move |()| {
+        if save_projects_disabled.get_untracked() {
+            return;
+        }
+        if let Some(command) = projects_state.update(profile_id) {
+            update.dispatch_local(command);
+        }
     });
-    let app_bar_action = ViewFn::from(move || {
-        if editing.get() {
-            view! {
-                <Button
-                    variant=ButtonVariant::Ghost
-                    size=ButtonSize::Compact
-                    disabled=projects_update_pending
-                    on_click=Callback::new(move |()| {
-                        projects_state.discard();
-                        editing.set(false);
-                    })
-                >
-                    {t_string!(i18n, common.cancel)}
-                </Button>
-                <Button
-                    size=ButtonSize::Compact
-                    disabled=save_projects_disabled
-                    loading=projects_update_pending
-                    on_click=save_projects
-                >
-                    {t_string!(i18n, profile_detail.save_projects)}
-                </Button>
-            }
-            .into_any()
-        } else {
-            view! {
-                <IconButton
-                    aria_label=t_string!(i18n, common.edit)
-                    on_click=Callback::new(move |()| editing.set(true))
-                >
-                    <LucideIcon icon=icondata::LuPencil size=18 />
-                </IconButton>
-            }
-            .into_any()
+    let action = ViewFn::from(move || match active_tab.get() {
+        ProfileEditorTab::Details => {
+            view! { <ProfileDetailsSave state=details_state /> }.into_any()
+        }
+        ProfileEditorTab::Projects => view! {
+            <IconButton
+                variant=IconButtonVariant::Primary
+                aria_label=t_string!(i18n, profile_detail.save_projects)
+                disabled=save_projects_disabled
+                aria_busy=update.pending()
+                on_click=save_projects
+            >
+                <LucideIcon icon=icondata::LuSave size=18 />
+            </IconButton>
+        }
+        .into_any(),
+        ProfileEditorTab::Appearance => {
+            view! { <ProfileAppearanceSave profile_id state=appearance_state /> }.into_any()
         }
     });
     RoutedAppBarController::expect().configure(
         RoutedAppBarConfig::new(
-            profile_name.as_str().to_owned(),
+            profile_name.to_string(),
             t_string!(i18n, profile_detail.back_to_profiles),
-            Callback::new(move |()| app_navigation.settings.profiles()),
+            Callback::new(move |()| navigation.settings.profiles()),
         )
-        .with_action(app_bar_action),
+        .with_action(action),
     );
-
     view! {
+        <TabRail
+            presentation=TabRailPresentation::Embedded
+            aria_label=t_string!(i18n, profile_detail.editor_tabs)
+        >
+            <ProfileEditorTabItem
+                tab=ProfileEditorTab::Details
+                active_tab
+                label=t_string!(i18n, project_detail.details_tab).to_owned()
+            />
+            <ProfileEditorTabItem
+                tab=ProfileEditorTab::Projects
+                active_tab
+                label=t_string!(i18n, profile_detail.projects_tab).to_owned()
+            />
+            <ProfileEditorTabItem
+                tab=ProfileEditorTab::Appearance
+                active_tab
+                label=t_string!(i18n, project_detail.appearance_tab).to_owned()
+            />
+        </TabRail>
         <ScreenBody presentation=ScreenBodyPresentation::Settings>
-            <Eyebrow>{move || t_string!(i18n, profile_detail.profile_eyebrow)}</Eyebrow>
-            <Card>
-                <SettingsRow
-                    aria_label=active_profile_label
-                    aria_pressed=is_active
-                    aria_busy=set_active_profile.pending()
-                    disabled=Signal::derive(move || {
-                        is_active.get() || set_active_profile.pending().get()
-                    })
-                    on_click=Callback::new(move |()| {
-                        set_active_profile.dispatch_local(active_profile_id);
-                    })
-                >
-                    <IconTile size=IconTileSize::Compact>
-                        <LucideIcon icon=icondata::LuUserRound size=18 />
-                    </IconTile>
-                    <ListItemText>
-                        <span>{move || t_string!(i18n, profile_detail.active_profile)}</span>
-                        <span>
-                            {move || {
-                                if is_active.get() {
-                                    t_string!(i18n, profile_detail.active_hint)
-                                } else {
-                                    t_string!(i18n, profile_detail.inactive_hint)
-                                }
-                            }}
-                        </span>
-                    </ListItemText>
-                    <RadioIndicator active=is_active />
-                </SettingsRow>
-                <SettingsRow
-                    aria_label=file_filter_label
-                    aria_pressed=all_files_selected
-                    aria_busy=file_filter_pending
-                    disabled=file_filter_pending
-                    on_click=Callback::new(move |()| {
-                        let file_filter = if all_files_selected.get_untracked() {
-                            ProfileFileFilter::ProfileProjects
-                        } else {
-                            ProfileFileFilter::AllFiles
-                        };
-                        set_profile_file_filter
-                            .dispatch_local(SetProfileFileFilter {
-                                profile_id: file_filter_profile_id,
-                                file_filter,
-                            });
-                    })
-                >
-                    <IconTile size=IconTileSize::Compact>
-                        <LucideIcon icon=icondata::LuFolderOpen size=18 />
-                    </IconTile>
-                    <ListItemText>
-                        <span>{t_string!(i18n, profile_detail.all_files)}</span>
-                        <span>{t_string!(i18n, profile_detail.all_files_hint)}</span>
-                    </ListItemText>
-                    <RadioIndicator active=all_files_selected />
-                </SettingsRow>
-            </Card>
-
-            <Eyebrow>{move || t_string!(i18n, profile_detail.command_palette_eyebrow)}</Eyebrow>
-            <Card>
-                <LinkRow
-                    label=t_string!(i18n, profile_detail.command_palette)
-                    hint=t_string!(i18n, profile_detail.command_palette_hint)
-                    test_id=test_ids::PROFILE_COMMAND_PALETTE_ROW.value()
-                    on_click=Callback::new(move |()| {
-                        app_navigation.settings.profile_command_palette(command_palette_profile_id);
+            <div class:hidden=move || active_tab.get() != ProfileEditorTab::Details>
+                <ProfileDetailsEditor
+                    profile_id
+                    profile_name=profile_name.clone()
+                    state=details_state
+                    on_deleted=Callback::new(move |()| {
+                        details_state.discard();
+                        projects_state.discard();
+                        appearance_state.discard();
                     })
                 />
-                <LinkRow
-                    label=t_string!(i18n, profile_detail.keybar)
-                    hint=t_string!(i18n, profile_detail.keybar_hint)
-                    test_id=test_ids::PROFILE_KEYBAR_ROW.value()
-                    on_click=Callback::new(move |()| {
-                        app_navigation.settings.profile_keybar(keybar_profile_id);
-                    })
-                />
-            </Card>
-
-            <div class="flex items-center justify-between gap-3">
-                <Eyebrow>{move || t_string!(i18n, profile_detail.projects_eyebrow)}</Eyebrow>
-                <Show when=move || projects_state.dirty()>
-                    <Badge tone=BadgeTone::Accent>
-                        {move || t_string!(i18n, profile_detail.projects_unsaved)}
-                    </Badge>
-                </Show>
             </div>
-            <Show
-                when=move || !project_ids.with(Vec::is_empty)
-                fallback=move || {
-                    view! {
-                        <StatusState
-                            message=t_string!(i18n, profile_detail.no_projects)
-                            variant=StatusStateVariant::Empty
-                        />
-                    }
-                }
-            >
-                <Card
-                    presentation=CardPresentation::List
-                    role="list"
-                    aria_label=t_string!(i18n, profile_detail.projects_eyebrow)
-                >
-                    <For
-                        each=move || project_ids.get()
-                        key=ProjectId::clone
-                        children=move |project_id| {
-                            let path_project_id = project_id.clone();
-                            let path = Signal::derive(move || {
-                                catalog
-                                    .with(|projects_result| {
-                                        projects_result
-                                            .as_ref()?
-                                            .as_ref()
-                                            .ok()?
-                                            .iter()
-                                            .find(|project| project.id() == &path_project_id)
-                                            .map(|project| project.path().to_string())
-                                    })
-                            });
-                            view! {
-                                <ProfileProjectRow
-                                    state=projects_state
-                                    profile_name=row_profile_name.get_value()
-                                    project_id
-                                    path
-                                    editing=editing.into()
-                                    pending=projects_update_pending.into()
-                                />
-                            }
-                        }
-                    />
-                </Card>
-            </Show>
-            {move || {
-                (editing.get() && !projects_update_pending.get())
-                    .then(|| {
-                        view! {
-                            <div class="mt-3 flex items-center gap-2">
-                                <AddProjectDialog
-                                    profile_name=edit_profile_name.clone()
-                                    profile_project_ids=project_ids
-                                    projects_resource=catalog
-                                    on_add=add_projects
-                                />
-                                <DeleteProfileDialog
-                                    profile_id
-                                    profile_name=edit_profile_name.clone()
-                                />
-                            </div>
-                        }
-                    })
-            }}
+            <div class:hidden=move || active_tab.get() != ProfileEditorTab::Projects>
+                <ProfileProjectsEditor
+                    profile_name
+                    state=projects_state
+                    pending=update.pending().into()
+                />
+            </div>
+            <div class:hidden=move || active_tab.get() != ProfileEditorTab::Appearance>
+                <ProfileAppearanceEditor profile_id state=appearance_state />
+            </div>
         </ScreenBody>
+    }
+}
+
+#[component]
+fn ProfileEditorTabItem(
+    tab: ProfileEditorTab,
+    active_tab: RwSignal<ProfileEditorTab>,
+    label: String,
+) -> impl IntoView {
+    let active = Signal::derive(move || active_tab.get() == tab);
+    view! {
+        <TabRailItem active available=true>
+            <TabRailItemTrigger
+                active
+                available=true
+                aria_label=label.clone()
+                on_click=Callback::new(move |()| active_tab.set(tab))
+            >
+                <TabRailLabel>{label}</TabRailLabel>
+            </TabRailItemTrigger>
+        </TabRailItem>
+    }
+}
+
+#[component]
+fn ProfileProjectsEditor(
+    profile_name: ProfileName,
+    state: ProfileProjectsEditorState,
+    pending: Signal<bool>,
+) -> impl IntoView {
+    let i18n = use_i18n();
+    let catalog = use_list_projects();
+    let project_ids = Signal::derive(move || state.project_ids());
+    let row_name = StoredValue::new(profile_name.clone());
+    view! {
+        <div class="flex items-center justify-between gap-3 mb-4">
+            <Eyebrow>{t_string!(i18n, profile_detail.projects_eyebrow)}</Eyebrow>
+            <Show when=move || state.dirty()>
+                <Badge tone=BadgeTone::Accent>
+                    {t_string!(i18n, profile_detail.projects_unsaved)}
+                </Badge>
+            </Show>
+        </div>
+        <Show
+            when=move || !project_ids.with(Vec::is_empty)
+            fallback=move || {
+                view! {
+                    <StatusState
+                        message=t_string!(i18n, profile_detail.no_projects)
+                        variant=StatusStateVariant::Empty
+                    />
+                }
+            }
+        >
+            <Card
+                presentation=CardPresentation::List
+                role="list"
+                aria_label=t_string!(i18n, profile_detail.projects_eyebrow)
+            >
+                <For
+                    each=move || project_ids.get()
+                    key=ProjectId::clone
+                    children=move |project_id| {
+                        let path_id = project_id.clone();
+                        let path = Signal::derive(move || {
+                            catalog
+                                .with(|result| {
+                                    result
+                                        .as_ref()?
+                                        .as_ref()
+                                        .ok()?
+                                        .iter()
+                                        .find(|project| project.id() == &path_id)
+                                        .map(|project| project.path().to_string())
+                                })
+                        });
+                        view! {
+                            <ProfileProjectRow
+                                state
+                                profile_name=row_name.get_value()
+                                project_id
+                                path
+                                pending
+                            />
+                        }
+                    }
+                />
+            </Card>
+        </Show>
+        <fieldset disabled=move || pending.get() class="min-w-0 mt-4">
+            <AddProjectDialog
+                profile_name
+                profile_project_ids=project_ids
+                projects_resource=catalog
+                on_add=Callback::new(move |ids| {
+                    let _ = state.add(ids);
+                })
+            />
+        </fieldset>
     }
 }
 
@@ -559,7 +472,6 @@ fn ProfileProjectRow(
     profile_name: ProfileName,
     project_id: ProjectId,
     path: Signal<Option<String>>,
-    editing: Signal<bool>,
     pending: Signal<bool>,
 ) -> impl IntoView {
     let catalog = use_list_projects();
@@ -620,25 +532,17 @@ fn ProfileProjectRow(
                     </span>
                 </ListItemText>
             </ReorderableListItemContent>
-            {move || {
-                editing
-                    .get()
-                    .then(|| {
-                        view! {
-                            <ReorderableListItemControls
-                                placement=order_controls.placement
-                                on_move_up=order_controls.move_up
-                                on_move_down=order_controls.move_down
-                                on_remove
-                                move_up_label=move_up_label.clone()
-                                move_down_label=move_down_label.clone()
-                                remove_label=remove_label.clone()
-                                move_pending=pending
-                                remove_pending=pending
-                            />
-                        }
-                    })
-            }}
+            <ReorderableListItemControls
+                placement=order_controls.placement
+                on_move_up=order_controls.move_up
+                on_move_down=order_controls.move_down
+                on_remove
+                move_up_label
+                move_down_label
+                remove_label
+                move_pending=pending
+                remove_pending=pending
+            />
         </ReorderableListItem>
     }
 }
@@ -670,72 +574,5 @@ fn profile_project_order_controls(
         placement,
         move_up: Callback::new(move |()| move_direction.run(ProjectMoveDirection::Up)),
         move_down: Callback::new(move |()| move_direction.run(ProjectMoveDirection::Down)),
-    }
-}
-
-/// Confirms removal of a profile and all of its saved projects.
-#[component]
-fn DeleteProfileDialog(profile_id: ProfileId, profile_name: ProfileName) -> impl IntoView {
-    let app_navigation = use_app_navigation();
-    let i18n = use_i18n();
-    let toasts = expect_context::<ToastContext>();
-    let deleted_profile_name = profile_name.as_str().to_owned();
-    let delete_profile = use_delete_profile(move |result| match result {
-        Ok(()) => {
-            toasts.success(td_string!(
-                i18n.get_locale_untracked(),
-                profile_detail.deleted_profile,
-                profile_name = deleted_profile_name.as_str()
-            ));
-            app_navigation.settings.profiles();
-        }
-        Err(error) => {
-            toasts.error(report_request_error(
-                "deleting a profile failed",
-                i18n.get_locale_untracked(),
-                &error,
-                delete_profile_error_message,
-            ));
-        }
-    });
-    let profile_id_value = profile_id;
-
-    view! {
-        <ConfirmationDialog>
-            {
-                let profile_name = profile_name.as_str().to_owned();
-                // Each `ChildrenFn` boundary needs its own owned values.
-                view! {
-                    <ConfirmationDialogTrigger presentation=ConfirmationDialogTriggerPresentation::DangerAction>
-                        {move || t_string!(i18n, profile_detail.delete_profile)}
-                    </ConfirmationDialogTrigger>
-                    <ConfirmationDialogContent
-                        close_label=t_string!(i18n, common.close)
-                        title=td_string!(
-                            i18n.get_locale(),
-                               profile_detail.delete_title,
-                               profile_name = profile_name.as_str()
-                        )
-                        description=t_string!(i18n, profile_detail.delete_description)
-                    >
-                        <DialogActions>
-                            <IconButton
-                                variant=IconButtonVariant::Primary
-                                aria_label_signal=Signal::derive(move || {
-                                    t_string!(i18n, common.delete)
-                                })
-                                tone=IconButtonTone::Danger
-                                aria_busy=delete_profile.pending()
-                                on_click=Callback::new(move |()| {
-                                    delete_profile.dispatch_local(profile_id_value);
-                                })
-                            >
-                                <LucideIcon icon=icondata::LuTrash2 size=24 />
-                            </IconButton>
-                        </DialogActions>
-                    </ConfirmationDialogContent>
-                }
-            }
-        </ConfirmationDialog>
     }
 }

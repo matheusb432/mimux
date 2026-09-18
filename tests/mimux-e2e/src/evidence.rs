@@ -1,120 +1,122 @@
-//! Evidence artifacts.
-//!
-//! Evidence is human-inspectable proof of what a run did, never the assertion
-//! mechanism. Each spec leaves a final screenshot under
-//! the injected test-execution evidence directory. Standalone runs fall back
-//! to `.artifacts/e2e/<outcome>/<engine>/<spec>.png`. Failures always keep
-//! screenshots; passes keep them only when evidence is requested, so the fast
-//! local loop writes nothing on success.
-//!
-//! The engine directory is what keeps the second engine of a two-engine run
-//! from overwriting the first engine's files.
+//! One final screenshot per journey, with accessibility diagnostics on failure.
 
-use std::{ffi::OsString, path::PathBuf};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
-use anyhow::{Context as _, Result};
-use playwright_rs::protocol::{Animations, Caret, Page, ScreenshotOptions};
+use anyhow::{Context as _, Result, ensure};
+use playwright_rs::protocol::{Animations, AriaSnapshotOptions, Caret, Page, ScreenshotOptions};
 
-use crate::browser::{Engine, Session};
+use crate::browser::Engine;
 
-const EVIDENCES_OUTPUT_PATH_ENV: &str = "TEST_EVIDENCES_OUTPUT_PATH";
-const EVIDENCE_OUTPUT_PATH_ENV: &str = "MIMUX_E2E_EVIDENCE_OUTPUT_PATH";
-const EVIDENCE_OUTPUT_PATH_DEFAULT: &str = ".artifacts/e2e";
-
-/// Whether passing specs should also leave evidence behind.
+/// Whether passing journeys should leave evidence.
 #[must_use]
 pub fn requested() -> bool {
-    std::env::var_os(EVIDENCES_OUTPUT_PATH_ENV).is_some()
+    std::env::var_os("MIMUX_E2E_EVIDENCES").is_some()
+        || std::env::var_os("TEST_EVIDENCES_OUTPUT_PATH").is_some()
 }
 
-/// One spec's evidence recorder.
+/// A journey's final evidence recorder.
 pub struct Recording {
-    page: Page,
+    directory: PathBuf,
     spec: String,
 }
 
 impl Recording {
-    /// Creates a screenshot recorder for `spec`.
-    #[must_use]
-    pub fn new(session: &Session, spec: &str) -> Self {
-        Self {
-            page: session.page.clone(),
-            spec: spec.to_owned(),
+    /// Starts a recorder and removes only this journey's previous artifacts.
+    pub fn new(engine: Engine, spec: &str) -> Result<Self> {
+        ensure!(
+            Path::new(spec).file_name().is_some_and(|name| name == spec),
+            "evidence name must be one file name: {spec:?}"
+        );
+        let directory = artifact_root(engine)?;
+        for suffix in [".png", ".failed.png", ".failed.aria.json"] {
+            match fs::remove_file(directory.join(format!("{spec}{suffix}"))) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error).context("removing previous journey evidence"),
+            }
         }
+        Ok(Self {
+            directory,
+            spec: spec.to_owned(),
+        })
     }
 
-    /// Writes the spec's evidence and returns the files written, or discards it
-    /// when the spec passed and evidence was not requested.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when evidence cannot be written for a passing spec. A
-    /// failing spec's screenshot is best-effort: a page the spec already broke
-    /// must not mask the failure being reported.
-    pub async fn finish(self, passed: bool) -> Result<Vec<PathBuf>> {
+    /// Captures requested successes and always attempts failure diagnostics.
+    /// Capture errors on a failed journey never replace the original failure.
+    pub async fn finish(self, page: &Page, passed: bool) -> Result<Vec<PathBuf>> {
         if passed && !requested() {
             return Ok(Vec::new());
         }
-
-        let directory = artifact_root()
-            .join(if passed { "success" } else { "fail" })
-            .join(Engine::from_env().name());
-        std::fs::create_dir_all(&directory)
-            .with_context(|| format!("creating {}", directory.display()))?;
-
-        let mut written = Vec::with_capacity(1);
-        let screenshot = directory.join(format!("{}.png", self.spec));
-        match self.page.screenshot_to_file(&screenshot, stable()).await {
-            Ok(_) => written.push(screenshot),
-            Err(error) if passed => {
-                return Err(error).with_context(|| format!("writing {}", screenshot.display()));
+        if let Err(error) = fs::create_dir_all(&self.directory) {
+            if passed {
+                return Err(error)
+                    .with_context(|| format!("creating {}", self.directory.display()));
             }
+            eprintln!("{}: evidence directory unavailable: {error}", self.spec);
+            return Ok(Vec::new());
+        }
+        let suffix = if passed { ".png" } else { ".failed.png" };
+        let screenshot = self.directory.join(format!("{}{suffix}", self.spec));
+        let options = ScreenshotOptions::builder()
+            .animations(Animations::Disabled)
+            .caret(Caret::Hide)
+            .timeout(5000.0)
+            .build();
+        let mut written = Vec::new();
+        match page.screenshot_to_file(&screenshot, options).await {
+            Ok(_) => written.push(screenshot),
+            Err(error) if passed => return Err(error).context("capturing journey evidence"),
             Err(error) => eprintln!("{}: screenshot unavailable: {error}", self.spec),
+        }
+        if !passed {
+            match self.capture_accessibility(page).await {
+                Ok(path) => written.push(path),
+                Err(error) => {
+                    eprintln!("{}: accessibility snapshot unavailable: {error}", self.spec);
+                }
+            }
+        }
+        for path in &written {
+            eprintln!("evidence: {}", path.display());
         }
         Ok(written)
     }
-}
 
-fn artifact_root() -> PathBuf {
-    artifact_root_from(std::env::var_os(EVIDENCE_OUTPUT_PATH_ENV))
-}
-
-fn artifact_root_from(configured: Option<OsString>) -> PathBuf {
-    let root = configured.map_or_else(
-        || PathBuf::from(EVIDENCE_OUTPUT_PATH_DEFAULT),
-        PathBuf::from,
-    );
-    if root.is_absolute() {
-        root
-    } else {
-        crate::repo_root().join(root)
+    async fn capture_accessibility(&self, page: &Page) -> Result<PathBuf> {
+        let snapshot = page
+            .aria_snapshot_json(AriaSnapshotOptions::default().depth(12).timeout(2000.0))
+            .await?;
+        let bytes = serde_json::to_vec_pretty(&snapshot)?;
+        ensure!(
+            bytes.len() <= 512 * 1024,
+            "accessibility snapshot exceeded 512 KiB"
+        );
+        let path = self
+            .directory
+            .join(format!("{}.failed.aria.json", self.spec));
+        fs::write(&path, bytes)?;
+        Ok(path)
     }
 }
 
-/// Screenshot options that hold the page still: no running animation, no
-/// blinking caret, so two runs of one spec stay comparable.
-fn stable() -> ScreenshotOptions {
-    ScreenshotOptions::builder()
-        .animations(Animations::Disabled)
-        .caret(Caret::Hide)
-        .build()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn configured_output_path_replaces_the_standalone_fallback() {
-        let configured = PathBuf::from("/tmp/mimux-evidence");
-
-        assert_eq!(
-            artifact_root_from(Some(configured.clone().into_os_string())),
-            configured
-        );
-        assert_eq!(
-            artifact_root_from(None),
-            crate::repo_root().join(EVIDENCE_OUTPUT_PATH_DEFAULT)
-        );
+fn artifact_root(engine: Engine) -> Result<PathBuf> {
+    let configured = std::env::var_os("MIMUX_E2E_EVIDENCE_OUTPUT_PATH")
+        .or_else(|| std::env::var_os("TEST_EVIDENCES_OUTPUT_PATH"));
+    let root = configured.map_or_else(
+        || {
+            PathBuf::from(match engine {
+                Engine::Webkit => ".artifacts/e2e",
+                Engine::Chromium => ".artifacts/e2e-chromium",
+            })
+        },
+        PathBuf::from,
+    );
+    if root.is_absolute() {
+        Ok(root)
+    } else {
+        Ok(crate::repo_root().canonicalize()?.join(root))
     }
 }

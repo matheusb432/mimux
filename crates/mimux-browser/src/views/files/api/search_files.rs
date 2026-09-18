@@ -17,6 +17,7 @@ pub(in crate::views::files) struct SearchFilesQuery {
     pub(in crate::views::files) query: FileSearchQuery,
     pub(in crate::views::files) generation: u64,
     pub(in crate::views::files) folder_only: bool,
+    pub(in crate::views::files) show_hidden_files: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -83,6 +84,7 @@ pub(in crate::views::files) async fn search_files(
         .search_files(request(SearchFilesRequest {
             query: query.query.into_inner(),
             folder_only: query.folder_only,
+            show_hidden_files: query.show_hidden_files,
             target: Some(target),
         }))
         .await?

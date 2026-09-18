@@ -74,7 +74,7 @@ impl PreviewBuiltInAction {
             Self::Home => "Home",
             Self::End => "End",
             Self::OpenTerminalPicker => "Open terminal picker",
-            Self::CreateProjectSession => "New session",
+            Self::CreateProjectSession => "Sessions",
             Self::PasteClipboard => "Paste clipboard",
             Self::BeginSelection => "Select text",
             Self::OpenSettings => "Settings",

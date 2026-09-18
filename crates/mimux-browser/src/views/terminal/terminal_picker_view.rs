@@ -28,6 +28,7 @@ use crate::{
             list_item_text::{ListItemText, ListItemTextPresentation},
             list_row::ListRow,
             lucide_icon::LucideIcon,
+            page_title::PageTitleHelp,
             screen::Screen,
             screen_body::{ScreenBody, ScreenBodyPresentation},
             status_state::{StatusState, StatusStateVariant},
@@ -82,7 +83,13 @@ pub(crate) fn TerminalPickerView() -> impl IntoView {
     };
     view! {
         <Screen>
-            <AppBar title=t_string!(i18n, terminal.title)>
+            <AppBar
+                title=t_string!(i18n, terminal.title)
+                title_help=PageTitleHelp {
+                    label: t_string!(i18n, terminal.about).into(),
+                    text: Signal::derive(move || t_string!(i18n, terminal.help).to_owned()),
+                }
+            >
                 <div class="ml-auto flex items-center gap-1">
                     <AddProjectAction presentation=AddProjectActionPresentation::Header />
                     <ProfileSwitcher />

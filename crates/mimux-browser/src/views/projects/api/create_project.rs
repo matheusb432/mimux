@@ -39,6 +39,7 @@ async fn create_project(
                 input.metadata.file_ignore_mode,
             )
             .into(),
+            terminal_layout: Some(input.metadata.terminal_layout.into()),
             push_notifications: Some(
                 mimux_wire::pb::ProjectPushNotifications::from(input.metadata.push_notifications)
                     .into(),

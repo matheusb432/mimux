@@ -14,6 +14,12 @@ pub struct Cli {
 pub enum Command {
     /// Build the frontend before the backend server that embeds it.
     Build(BuildArgs),
+    /// Build the client, preserving unchanged embedded assets.
+    BuildClient {
+        /// Native Trunk build arguments after `--`.
+        #[arg(last = true)]
+        arguments: Vec<String>,
+    },
     /// Enforce workspace crate roles and dependency direction.
     CheckStructure,
     /// Check the shared library package set natively and for wasm.
@@ -29,8 +35,6 @@ pub enum Command {
     DatabaseSetup,
     /// Apply migrations to the platform application database.
     Migrate,
-    /// Run browser smoke tests on chromium and webkit.
-    TestBrowser(TestBrowserArgs),
     /// Run named Rust Criterion terminal benchmarks.
     Bench(BenchArguments),
     /// Measure the vendored xterm renderer in a Playwright browser.
@@ -52,16 +56,6 @@ pub struct BuildArgs {
     /// Build both halves with release optimizations.
     #[arg(long)]
     pub release: bool,
-}
-
-#[derive(clap::Args)]
-pub struct TestBrowserArgs {
-    /// Keep a screenshot for every spec, passing or failing.
-    #[arg(long)]
-    pub evidences: bool,
-    /// List the selected browser journeys without installing or running them.
-    #[arg(long)]
-    pub list: bool,
 }
 
 #[derive(clap::Args)]

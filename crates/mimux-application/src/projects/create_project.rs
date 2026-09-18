@@ -4,10 +4,12 @@ use mimux_models::{
     ProjectPath, ProjectPushNotifications, ViewableFileExtensions,
     project::upload_directory::ProjectUploadDirectory,
 };
-use sqlx::error::ErrorKind;
 use thiserror::Error;
 
-use super::encode_viewable_extensions;
+use crate::{
+    ports::app_db::{AppDb, AppDbTransaction},
+    projects::project_store::{ProjectWriteError, ProjectWriteStore},
+};
 
 #[derive(Debug)]
 pub struct CreateProject {
@@ -19,6 +21,7 @@ pub struct CreateProject {
     pub viewable_extensions: ViewableFileExtensions,
     pub file_ignore_mode: ProjectFileIgnoreMode,
     pub upload_directory: ProjectUploadDirectory,
+    pub terminal_layout: mimux_models::terminal_layout::ProjectTerminalLayout,
     pub push_notifications: ProjectPushNotifications,
 }
 
@@ -26,73 +29,27 @@ pub struct CreateProject {
 pub enum CreateProjectError {
     #[error("project identity or metadata already exists")]
     AlreadyExists,
+    #[error("selected terminal layout was not found")]
+    TerminalLayoutNotFound,
     #[error(transparent)]
     Unexpected(#[from] anyhow::Error),
 }
 
 /// Creates an enabled project without mutating multiplexer state.
 #[cqrsy::command]
-pub async fn execute(
-    command: CreateProject,
-    connection: &mut sqlx::SqliteConnection,
-    catalog: &super::ProjectCatalogCache,
-) -> Result<(), CreateProjectError> {
-    let _catalog = catalog.invalidate().await;
-    let mut transaction = crate::database::begin_write(connection)
+pub async fn execute(command: CreateProject, db: &impl AppDb) -> Result<(), CreateProjectError> {
+    let mut tx = db
+        .begin_write()
         .await
-        .context("starting project mutation transaction")?;
-    let color = command.color.map(|color| color.to_string());
-    let viewable_extensions = encode_viewable_extensions(&command.viewable_extensions)
-        .context("preparing project viewable file extensions")?;
-    let file_ignore_mode = command.file_ignore_mode.as_str();
-    let upload_directory_kind = command.upload_directory.kind().as_str();
-    let upload_directory = command.upload_directory.as_str();
-    let push_notifications_enabled = Option::<bool>::from(command.push_notifications);
-    let result = sqlx::query!(
-        r#"
-        INSERT INTO project (
-            project_id,
-            display_name,
-            directory,
-            mux_session_name,
-            color,
-            viewable_extensions,
-            file_ignore_mode,
-            upload_directory_kind,
-            upload_directory,
-            push_notifications_enabled
-        )
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
-        "#,
-        command.project_id.as_ref(),
-        command.display_name.as_ref(),
-        command.directory.to_string(),
-        command.mux_session_name.as_ref(),
-        color,
-        viewable_extensions,
-        file_ignore_mode,
-        upload_directory_kind,
-        upload_directory,
-        push_notifications_enabled,
-    )
-    .execute(&mut *transaction)
-    .await;
-
-    match result {
-        Ok(_) => {
-            transaction
-                .commit()
-                .await
-                .context("committing project creation")?;
-            Ok(())
-        }
-        Err(error)
-            if error.as_database_error().is_some_and(|database_error| {
-                database_error.kind() == ErrorKind::UniqueViolation
-            }) =>
-        {
-            Err(CreateProjectError::AlreadyExists)
-        }
-        Err(error) => Err(anyhow::Error::new(error).context("creating project").into()),
-    }
+        .context("starting project creation")?;
+    db.projects()
+        .insert(&command, &mut tx)
+        .await
+        .map_err(|error| match error {
+            ProjectWriteError::Conflict => CreateProjectError::AlreadyExists,
+            ProjectWriteError::TerminalLayoutNotFound => CreateProjectError::TerminalLayoutNotFound,
+            ProjectWriteError::Unexpected(error) => CreateProjectError::Unexpected(error),
+        })?;
+    tx.commit().await.context("committing project creation")?;
+    Ok(())
 }

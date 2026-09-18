@@ -32,6 +32,7 @@ pub struct SearchFiles {
     pub scope: SearchFilesScope,
     pub query: FileSearchQuery,
     pub depth: SearchFilesDepth,
+    pub show_hidden_files: bool,
 }
 
 #[derive(Debug)]
@@ -161,6 +162,7 @@ async fn execute_with_limits(
     let entries = search_roots(
         roots,
         &query.query,
+        query.show_hidden_files,
         file_system,
         project_file_visibility,
         limits,
@@ -433,6 +435,7 @@ struct RankedEntry {
 fn search_roots(
     roots: Vec<SearchRoot>,
     query: &FileSearchQuery,
+    show_hidden_files: bool,
     file_system: &dyn FileSystem,
     project_file_visibility: &dyn ProjectFileVisibility,
     limits: SearchFilesLimits,
@@ -499,10 +502,12 @@ fn search_roots(
             }
         };
         inspected = inspected.saturating_add(bounded.entries.len());
+        let mut entries = bounded.entries;
+        entries.retain(|entry| show_hidden_files || !entry.name.starts_with('.'));
         let entries = visible_entries(
             &directory.root,
             opened.path(),
-            bounded.entries,
+            entries,
             project_file_visibility,
         );
         let entry_limit_reached = bounded.has_more;
@@ -659,6 +664,7 @@ mod tests {
         let database = TestDatabase::new().await;
         execute_with_limits(
             SearchFiles {
+                show_hidden_files: false,
                 depth: SearchFilesDepth::Recursive,
                 scope: SearchFilesScope::Home,
                 query: FileSearchQuery::try_new(query).unwrap(),
@@ -684,6 +690,7 @@ mod tests {
         let database = TestDatabase::new().await;
         let result = search_files::execute(
             SearchFiles {
+                show_hidden_files: false,
                 scope: SearchFilesScope::Home,
                 query: FileSearchQuery::try_new("needle").unwrap(),
                 depth: SearchFilesDepth::Folder,
@@ -820,6 +827,7 @@ mod tests {
 
         let result = search_files::execute(
             SearchFiles {
+                show_hidden_files: false,
                 depth: SearchFilesDepth::Recursive,
                 scope: SearchFilesScope::Profile(profile_id),
                 query: FileSearchQuery::try_new("needle").unwrap(),

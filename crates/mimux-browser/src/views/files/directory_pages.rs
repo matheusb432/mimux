@@ -171,7 +171,11 @@ pub(super) fn use_directory_pages(
         let Some((token, first_page)) = pending else {
             return;
         };
-        let fetch = list_directory::list_directory_page(expected.target.clone(), token.clone());
+        let fetch = list_directory::list_directory_page(
+            expected.target.clone(),
+            expected.show_hidden_files,
+            token.clone(),
+        );
         spawn_local(async move {
             let result = fetch.await;
             cache.try_update(|cache| {
@@ -209,6 +213,7 @@ mod tests {
     #[test]
     fn failures_keep_loaded_rows_and_retries_append_once() {
         let request = ListDirectory {
+            show_hidden_files: false,
             target: DirectoryTarget::Home,
             generation: 0,
         };
@@ -240,6 +245,7 @@ mod tests {
     #[test]
     fn invalidation_discards_late_pages() {
         let request = ListDirectory {
+            show_hidden_files: false,
             target: DirectoryTarget::Home,
             generation: 1,
         };
@@ -250,6 +256,7 @@ mod tests {
             load_state: PageLoadState::Ready,
         };
         let stale = ListDirectory {
+            show_hidden_files: false,
             generation: 0,
             ..request.clone()
         };
@@ -262,6 +269,7 @@ mod tests {
     #[test]
     fn revisiting_keeps_loaded_pages_until_the_first_page_is_refreshed() {
         let request = ListDirectory {
+            show_hidden_files: false,
             target: DirectoryTarget::Home,
             generation: 0,
         };
@@ -274,6 +282,7 @@ mod tests {
             .finish_page(&request, "next", Ok(listing("b", None)));
         cache.receive(
             ListDirectory {
+                show_hidden_files: false,
                 target: DirectoryTarget::AbsolutePath("/other".into()),
                 generation: 0,
             },
@@ -319,6 +328,7 @@ mod tests {
         for index in 0..33 {
             cache.receive(
                 ListDirectory {
+                    show_hidden_files: false,
                     target: DirectoryTarget::AbsolutePath(format!("/{index}")),
                     generation: 0,
                 },
@@ -328,6 +338,7 @@ mod tests {
         assert!(
             cache
                 .get(&ListDirectory {
+                    show_hidden_files: false,
                     target: DirectoryTarget::AbsolutePath("/0".into()),
                     generation: 0
                 })
@@ -336,6 +347,7 @@ mod tests {
         assert!(
             cache
                 .get(&ListDirectory {
+                    show_hidden_files: false,
                     target: DirectoryTarget::AbsolutePath("/32".into()),
                     generation: 0
                 })

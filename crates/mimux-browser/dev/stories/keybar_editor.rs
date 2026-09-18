@@ -16,8 +16,8 @@ use crate::{
     card::{Card, CardPresentation},
     chevron::Chevron,
     dialog::{
-        DialogActions, DialogActionsPresentation, DialogRoot, DialogSheet, DialogSheetPresentation,
-        DialogTrigger, DialogTriggerPresentation, use_dialog_control,
+        DialogActions, DialogRoot, DialogSheet, DialogSheetPresentation, DialogTrigger,
+        DialogTriggerPresentation, use_dialog_control,
     },
     icon_button::IconButton,
     icon_tile::{IconTile, IconTileSize},
@@ -626,7 +626,7 @@ fn PreviewActionChooser(state: PreviewKeybarEditorState) -> impl IntoView {
             description="Choose any shared or built-in terminal action for this profile keybar."
             presentation=DialogSheetPresentation::Floating
         >
-            <div class="min-h-0 flex-1 overflow-y-auto px-4 py-3">
+            <div class="min-w-0">
                 <p class="mb-2 text-xs font-bold uppercase tracking-overline text-faint">
                     "Shared actions"
                 </p>
@@ -685,7 +685,7 @@ fn PreviewActionChooser(state: PreviewKeybarEditorState) -> impl IntoView {
                     />
                 </Card>
             </div>
-            <DialogActions presentation=DialogActionsPresentation::Sheet>
+            <DialogActions slot:actions>
                 <IconButton aria_label="Create shared action" on_click=create>
                     <LucideIcon icon=icondata::LuPlus size=24 />
                 </IconButton>

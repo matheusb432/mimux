@@ -5,9 +5,10 @@ use leptos_forms_rs::{
     core::types::{FieldType, FieldValue},
 };
 use mimux_models::{
-    CmdPaletteActionConfiguration, CmdPaletteActionDefinition, CmdPaletteActionText,
-    CmdPaletteIcon, CmdPaletteItemLabel, CmdPaletteKeypress, CmdPaletteKeypressKey,
-    CmdPaletteKeypressModifier, CmdPaletteTextAction, rgb_color::RgbColor,
+    TerminalActionAppearance, TerminalActionConfiguration, TerminalActionDefinition,
+    TerminalActionIcon, TerminalActionLabel, TerminalActionText, TerminalKeyCombination,
+    TerminalKeyCombinationKey, TerminalKeyCombinationModifier, TerminalTextAction,
+    rgb_color::RgbColor,
 };
 use serde::{Deserialize, Serialize};
 
@@ -201,8 +202,8 @@ impl ActionFormValues {
 
     pub(super) fn configuration(
         &self,
-        preserved_definition: Option<&CmdPaletteActionDefinition>,
-    ) -> Result<CmdPaletteActionConfiguration, ActionConfigurationError> {
+        preserved_definition: Option<&TerminalActionDefinition>,
+    ) -> Result<TerminalActionConfiguration, ActionConfigurationError> {
         let label = self.validated_label()?;
         let icon = self.validated_icon()?;
         let definition = match self.validated_definition()? {
@@ -211,18 +212,21 @@ impl ActionFormValues {
                 .cloned()
                 .ok_or(ActionConfigurationError::MissingPreservedDefinition)?,
         };
-        Ok(CmdPaletteActionConfiguration::new(label, icon, definition)
-            .with_color_override(self.validated_color()?))
+        Ok(
+            TerminalActionConfiguration::with_default_appearance(definition).with_appearance(Some(
+                TerminalActionAppearance::new(label, icon, self.validated_color()?),
+            )),
+        )
     }
 
-    fn validated_label(&self) -> Result<Option<CmdPaletteItemLabel>, ActionConfigurationError> {
+    fn validated_label(&self) -> Result<Option<TerminalActionLabel>, ActionConfigurationError> {
         if self.label.trim().is_empty() {
             return Ok(None);
         }
         if self.label.len() > 64 {
             return Err(ActionConfigurationError::LabelTooLong);
         }
-        CmdPaletteItemLabel::try_new(&self.label)
+        TerminalActionLabel::try_new(&self.label)
             .map(Some)
             .map_err(|_| ActionConfigurationError::InvalidLabel)
     }
@@ -236,13 +240,14 @@ impl ActionFormValues {
             .map_err(|_| ActionConfigurationError::InvalidColor)
     }
 
-    fn validated_icon(&self) -> Result<CmdPaletteIcon, ActionConfigurationError> {
-        CmdPaletteIcon::try_new(&self.icon_id).map_err(|_| ActionConfigurationError::InvalidIcon)
+    fn validated_icon(&self) -> Result<TerminalActionIcon, ActionConfigurationError> {
+        TerminalActionIcon::try_new(&self.icon_id)
+            .map_err(|_| ActionConfigurationError::InvalidIcon)
     }
 
     fn validated_definition(
         &self,
-    ) -> Result<Option<CmdPaletteActionDefinition>, ActionConfigurationError> {
+    ) -> Result<Option<TerminalActionDefinition>, ActionConfigurationError> {
         if self.definition_preserved {
             return Ok(None);
         }
@@ -346,27 +351,32 @@ impl Form for ActionFormValues {
 }
 
 pub(super) struct ActionFormSetup {
-    pub(super) editing: bool,
     pub(super) values: ActionFormValues,
-    pub(super) preserved_definition: Option<CmdPaletteActionDefinition>,
+    pub(super) preserved_definition: Option<TerminalActionDefinition>,
 }
 
 impl ActionFormSetup {
-    pub(super) fn new(initial: Option<CmdPaletteActionConfiguration>) -> Self {
+    pub(super) fn new(
+        initial: Option<TerminalActionConfiguration>,
+        locale: mimux_i18n::Locale,
+    ) -> Self {
         let Some(configuration) = initial else {
             return Self {
-                editing: false,
                 values: ActionFormValues::new(),
                 preserved_definition: None,
             };
         };
 
         let mut values = ActionFormValues {
-            label: configuration
-                .label()
-                .map(ToString::to_string)
-                .unwrap_or_default(),
-            icon_id: configuration.icon().to_string(),
+            label: crate::views::terminal::terminal_actions::action_configuration_configured_label(
+                locale,
+                &configuration,
+            )
+            .unwrap_or_default(),
+            icon_id: crate::views::terminal::terminal_actions::action_configuration_icon_id(
+                &configuration,
+            )
+            .to_owned(),
             color_override: configuration
                 .color_override()
                 .map(|color| color.to_string())
@@ -374,13 +384,17 @@ impl ActionFormSetup {
             ..ActionFormValues::new()
         };
         let preserved_definition = match configuration.definition() {
-            CmdPaletteActionDefinition::Text(action) => {
+            definition @ TerminalActionDefinition::BuiltIn(_) => {
+                values.definition_preserved = true;
+                Some(definition.clone())
+            }
+            TerminalActionDefinition::Text(action) => {
                 values.definition_kind = ActionDefinitionKind::Text;
                 values.text = action.text().to_string();
                 values.submit_text = action.submit();
                 None
             }
-            definition @ CmdPaletteActionDefinition::Keypress(_) => {
+            definition @ TerminalActionDefinition::KeyCombination(_) => {
                 if let Some(combination) = editable_combination(definition) {
                     values.set_combination(combination);
                     None
@@ -392,7 +406,6 @@ impl ActionFormSetup {
         };
 
         Self {
-            editing: true,
             values,
             preserved_definition,
         }
@@ -416,13 +429,13 @@ pub(super) fn action_form_combination_field_values(
     ])
 }
 
-fn editable_combination(definition: &CmdPaletteActionDefinition) -> Option<KeyCombination> {
-    let CmdPaletteActionDefinition::Keypress(keypress) = definition else {
+fn editable_combination(definition: &TerminalActionDefinition) -> Option<KeyCombination> {
+    let TerminalActionDefinition::KeyCombination(keypress) = definition else {
         return None;
     };
     let modifier = match keypress.modifier()? {
-        CmdPaletteKeypressModifier::Control => KeyCombinationModifier::Control,
-        CmdPaletteKeypressModifier::Alt => KeyCombinationModifier::Alt,
+        TerminalKeyCombinationModifier::Control => KeyCombinationModifier::Control,
+        TerminalKeyCombinationModifier::Alt => KeyCombinationModifier::Alt,
     };
     let mut characters = keypress.key().as_ref().chars();
     let key = characters.next()?;
@@ -435,7 +448,7 @@ fn editable_combination(definition: &CmdPaletteActionDefinition) -> Option<KeyCo
 fn build_text_definition(
     text: &str,
     submit: bool,
-) -> Result<CmdPaletteActionDefinition, ActionConfigurationError> {
+) -> Result<TerminalActionDefinition, ActionConfigurationError> {
     if text.is_empty() {
         return Err(ActionConfigurationError::MissingText);
     }
@@ -443,25 +456,25 @@ fn build_text_definition(
         return Err(ActionConfigurationError::TextTooLong);
     }
     let text =
-        CmdPaletteActionText::try_new(text).map_err(|_| ActionConfigurationError::InvalidText)?;
-    Ok(CmdPaletteActionDefinition::Text(CmdPaletteTextAction::new(
+        TerminalActionText::try_new(text).map_err(|_| ActionConfigurationError::InvalidText)?;
+    Ok(TerminalActionDefinition::Text(TerminalTextAction::new(
         text, submit,
     )))
 }
 
 fn build_keypress_definition(
     combination: Option<KeyCombination>,
-) -> Result<CmdPaletteActionDefinition, ActionConfigurationError> {
+) -> Result<TerminalActionDefinition, ActionConfigurationError> {
     let combination = combination.ok_or(ActionConfigurationError::MissingCombination)?;
-    let key = CmdPaletteKeypressKey::try_new(combination.key().to_string())
+    let key = TerminalKeyCombinationKey::try_new(combination.key().to_string())
         .map_err(|_| ActionConfigurationError::InvalidCombination)?;
     let modifier = match combination.modifier() {
-        KeyCombinationModifier::Control => CmdPaletteKeypressModifier::Control,
-        KeyCombinationModifier::Alt => CmdPaletteKeypressModifier::Alt,
+        KeyCombinationModifier::Control => TerminalKeyCombinationModifier::Control,
+        KeyCombinationModifier::Alt => TerminalKeyCombinationModifier::Alt,
     };
-    let keypress = CmdPaletteKeypress::try_new(key, Some(modifier))
+    let keypress = TerminalKeyCombination::try_new(key, Some(modifier))
         .map_err(|_| ActionConfigurationError::InvalidCombination)?;
-    Ok(CmdPaletteActionDefinition::Keypress(keypress))
+    Ok(TerminalActionDefinition::KeyCombination(keypress))
 }
 
 #[cfg(test)]
@@ -493,14 +506,14 @@ mod tests {
         let configuration = values.configuration(None).unwrap();
 
         let keypress = match configuration.definition() {
-            CmdPaletteActionDefinition::Keypress(keypress) => Some(keypress),
-            CmdPaletteActionDefinition::Text(_) => None,
+            TerminalActionDefinition::KeyCombination(keypress) => Some(keypress),
+            TerminalActionDefinition::Text(_) | TerminalActionDefinition::BuiltIn(_) => None,
         }
         .unwrap();
         assert_eq!(keypress.key().as_ref(), "l");
         assert_eq!(
             keypress.modifier(),
-            Some(CmdPaletteKeypressModifier::Control)
+            Some(TerminalKeyCombinationModifier::Control)
         );
 
         values.combination_key.clear();
@@ -517,8 +530,8 @@ mod tests {
             values.text = "git status --short".to_owned();
             values.submit_text = submit;
             let configuration = values.configuration(None).unwrap();
-            let expected = CmdPaletteActionDefinition::Text(CmdPaletteTextAction::new(
-                CmdPaletteActionText::try_new("git status --short").unwrap(),
+            let expected = TerminalActionDefinition::Text(TerminalTextAction::new(
+                TerminalActionText::try_new("git status --short").unwrap(),
                 submit,
             ));
 
@@ -540,7 +553,10 @@ mod tests {
         let configuration = values.configuration(None).unwrap();
 
         assert_eq!(configuration.label(), None);
-        assert_eq!(configuration.icon().as_ref(), "terminal");
+        assert_eq!(
+            configuration.icon().map_or("terminal", AsRef::as_ref),
+            "terminal"
+        );
     }
 
     #[test]
@@ -558,17 +574,17 @@ mod tests {
 
     #[test]
     fn unsupported_definitions_are_preserved_while_editing_metadata() {
-        let definition = CmdPaletteActionDefinition::Keypress(
-            CmdPaletteKeypress::try_new(CmdPaletteKeypressKey::try_new("|").unwrap(), None)
+        let definition = TerminalActionDefinition::KeyCombination(
+            TerminalKeyCombination::try_new(TerminalKeyCombinationKey::try_new("|").unwrap(), None)
                 .unwrap(),
         );
 
-        let initial = CmdPaletteActionConfiguration::new(
-            Some(CmdPaletteItemLabel::try_new("Pipe input").unwrap()),
-            CmdPaletteIcon::try_new("split").unwrap(),
+        let initial = TerminalActionConfiguration::new(
+            Some(TerminalActionLabel::try_new("Pipe input").unwrap()),
+            TerminalActionIcon::try_new("split").unwrap(),
             definition.clone(),
         );
-        let setup = ActionFormSetup::new(Some(initial));
+        let setup = ActionFormSetup::new(Some(initial), mimux_i18n::Locale::en);
         let configuration = setup
             .values
             .configuration(setup.preserved_definition.as_ref())
@@ -580,16 +596,16 @@ mod tests {
 
     #[test]
     fn existing_text_actions_are_editable_with_their_submit_choice() {
-        let configuration = CmdPaletteActionConfiguration::new(
-            Some(CmdPaletteItemLabel::try_new("Git status").unwrap()),
-            CmdPaletteIcon::try_new("terminal").unwrap(),
-            CmdPaletteActionDefinition::Text(CmdPaletteTextAction::new(
-                CmdPaletteActionText::try_new("git status").unwrap(),
+        let configuration = TerminalActionConfiguration::new(
+            Some(TerminalActionLabel::try_new("Git status").unwrap()),
+            TerminalActionIcon::try_new("terminal").unwrap(),
+            TerminalActionDefinition::Text(TerminalTextAction::new(
+                TerminalActionText::try_new("git status").unwrap(),
                 true,
             )),
         );
 
-        let setup = ActionFormSetup::new(Some(configuration));
+        let setup = ActionFormSetup::new(Some(configuration), mimux_i18n::Locale::en);
 
         assert_eq!(setup.values.definition_kind, ActionDefinitionKind::Text);
         assert_eq!(setup.values.text, "git status");

@@ -27,6 +27,14 @@ impl Disclosure {
         self.open.get()
     }
 
+    pub fn is_open_untracked(self) -> bool {
+        self.open.get_untracked()
+    }
+
+    pub fn open(self) {
+        self.open.set(true);
+    }
+
     /// Toggles the disclosed content.
     pub fn toggle(self) {
         self.open.update(|open| *open = !*open);

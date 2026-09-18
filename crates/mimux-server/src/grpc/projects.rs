@@ -30,7 +30,7 @@ use mimux_wire::{
 use tonic::{Code, Request, Response, Status};
 
 use crate::{
-    grpc::{acquire_database_connection, error_detail, invalid_argument, logged_status, status},
+    grpc::{error_detail, invalid_argument, logged_status, status},
     state::AppState,
 };
 
@@ -52,8 +52,7 @@ impl ProjectService for ProjectApi {
         request: Request<GetProjectRequest>,
     ) -> Result<Response<GetProjectResponse>, Status> {
         let project_id = decode_project_id(request.into_inner().project_id)?;
-        let mut connection = acquire_database_connection(&self.state.database).await?;
-        let project = get_project::execute(get_project::GetProject { project_id }, &mut connection)
+        let project = get_project::execute(get_project::GetProject { project_id }, &self.state.db)
             .await
             .map_err(get_project_status)?;
         Ok(Response::new(GetProjectResponse {
@@ -65,14 +64,9 @@ impl ProjectService for ProjectApi {
         &self,
         _: Request<ListProjectsRequest>,
     ) -> Result<Response<ListProjectsResponse>, Status> {
-        let mut connection = acquire_database_connection(&self.state.database).await?;
-        let projects = list_projects::execute(
-            list_projects::ListProjects,
-            &mut connection,
-            &self.state.project_catalog,
-        )
-        .await
-        .map_err(list_projects_status)?;
+        let projects = list_projects::execute(list_projects::ListProjects, &self.state.db)
+            .await
+            .map_err(list_projects_status)?;
         Ok(Response::new(ListProjectsResponse {
             projects: projects.iter().map(Into::into).collect(),
         }))
@@ -84,6 +78,12 @@ impl ProjectService for ProjectApi {
     ) -> Result<Response<CreateProjectResponse>, Status> {
         let request = request.into_inner();
         let command = create_project::CreateProject {
+            terminal_layout: request
+                .terminal_layout
+                .map(TryInto::try_into)
+                .transpose()
+                .map_err(decode_error_status)?
+                .unwrap_or_default(),
             upload_directory: request
                 .upload_directory
                 .map(TryInto::try_into)
@@ -112,8 +112,7 @@ impl ProjectService for ProjectApi {
                 .map_err(decode_error_status)?
                 .unwrap_or_default(),
         };
-        let mut connection = acquire_database_connection(&self.state.database).await?;
-        create_project::execute(command, &mut connection, &self.state.project_catalog)
+        create_project::execute(command, &self.state.db)
             .await
             .map_err(create_project_status)?;
         Ok(Response::new(CreateProjectResponse {}))
@@ -124,8 +123,7 @@ impl ProjectService for ProjectApi {
         request: Request<UpdateProjectRequest>,
     ) -> Result<Response<UpdateProjectResponse>, Status> {
         let command = decode_update_project(request.into_inner())?;
-        let mut connection = acquire_database_connection(&self.state.database).await?;
-        update_project::execute(command, &mut connection, &self.state.project_catalog)
+        update_project::execute(command, &self.state.db)
             .await
             .map_err(update_project_status)?;
         self.state.profile_terminal_tab_changes.notify_all();
@@ -137,14 +135,9 @@ impl ProjectService for ProjectApi {
         request: Request<DeleteProjectRequest>,
     ) -> Result<Response<DeleteProjectResponse>, Status> {
         let project_id = decode_project_id(request.into_inner().project_id)?;
-        let mut connection = acquire_database_connection(&self.state.database).await?;
-        delete_project::execute(
-            delete_project::DeleteProject { project_id },
-            &mut connection,
-            &self.state.project_catalog,
-        )
-        .await
-        .map_err(delete_project_status)?;
+        delete_project::execute(delete_project::DeleteProject { project_id }, &self.state.db)
+            .await
+            .map_err(delete_project_status)?;
         self.state.profile_terminal_tab_changes.notify_all();
         Ok(Response::new(DeleteProjectResponse {}))
     }
@@ -154,11 +147,9 @@ impl ProjectService for ProjectApi {
         request: Request<DisableProjectRequest>,
     ) -> Result<Response<DisableProjectResponse>, Status> {
         let project_id = decode_project_id(request.into_inner().project_id)?;
-        let mut connection = acquire_database_connection(&self.state.database).await?;
         disable_project::execute(
             disable_project::DisableProject { project_id },
-            &mut connection,
-            &self.state.project_catalog,
+            &self.state.db,
         )
         .await
         .map_err(disable_project_status)?;
@@ -171,14 +162,9 @@ impl ProjectService for ProjectApi {
         request: Request<EnableProjectRequest>,
     ) -> Result<Response<EnableProjectResponse>, Status> {
         let project_id = decode_project_id(request.into_inner().project_id)?;
-        let mut connection = acquire_database_connection(&self.state.database).await?;
-        enable_project::execute(
-            enable_project::EnableProject { project_id },
-            &mut connection,
-            &self.state.project_catalog,
-        )
-        .await
-        .map_err(enable_project_status)?;
+        enable_project::execute(enable_project::EnableProject { project_id }, &self.state.db)
+            .await
+            .map_err(enable_project_status)?;
         Ok(Response::new(EnableProjectResponse {}))
     }
 
@@ -188,21 +174,23 @@ impl ProjectService for ProjectApi {
     ) -> Result<Response<SetProjectAppearanceResponse>, Status> {
         let request = request.into_inner();
         let project_id = decode_project_id(request.project_id)?;
+        let terminal_tab_title =
+            mimux_wire::decode_project_terminal_tab_title(request.terminal_tab_title)
+                .map_err(|_| invalid_argument("terminal_tab_title"))?;
         let icon = ProjectIcon::try_new(request.icon).map_err(|_| invalid_argument("icon"))?;
         let color_override = request
             .color_override
             .map(ProjectColor::try_new)
             .transpose()
             .map_err(|_| invalid_argument("color_override"))?;
-        let mut connection = acquire_database_connection(&self.state.database).await?;
         set_project_appearance::execute(
             set_project_appearance::SetProjectAppearance {
                 project_id,
                 icon,
                 color_override,
+                terminal_tab_title,
             },
-            &mut connection,
-            &self.state.project_catalog,
+            &self.state.db,
         )
         .await
         .map_err(set_project_appearance_status)?;
@@ -215,14 +203,13 @@ impl ProjectService for ProjectApi {
     ) -> Result<Response<CreateProjectTerminalSessionsResponse>, Status> {
         let request = request.into_inner();
         let session_names = decode_session_names(request.session_names)?;
-        let mut connection = acquire_database_connection(&self.state.database).await?;
         create_project_terminal_sessions::execute(
             create_project_terminal_sessions::CreateProjectTerminalSessions {
                 project_id: decode_project_id(request.project_id)?,
                 session_names,
             },
             &self.state.active_terminal_shell_lifecycle,
-            &mut connection,
+            &self.state.db,
             &self.state.mux,
             self.state.terminal.clone(),
         )
@@ -324,6 +311,11 @@ fn create_project_status(error: CreateProjectError) -> Status {
             "project identity or metadata already exists",
             error_detail(ErrorReason::ProjectMetadataConflict),
         ),
+        CreateProjectError::TerminalLayoutNotFound => status(
+            Code::NotFound,
+            "selected terminal layout was not found",
+            error_detail(ErrorReason::NotFound),
+        ),
         CreateProjectError::Unexpected(error) => unexpected(
             "creating project failed",
             &error,
@@ -348,6 +340,11 @@ fn update_project_status(error: UpdateProjectError) -> Status {
                 project_update_warnings: encode_project_update_warnings(&warnings),
                 ..error_detail(ErrorReason::ProjectUpdateWarningsUnacknowledged)
             },
+        ),
+        UpdateProjectError::TerminalLayoutNotFound => status(
+            Code::NotFound,
+            "selected terminal layout was not found",
+            error_detail(ErrorReason::NotFound),
         ),
         UpdateProjectError::Unexpected(error) => unexpected(
             "updating project failed",

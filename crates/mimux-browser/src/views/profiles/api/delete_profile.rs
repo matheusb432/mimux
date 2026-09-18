@@ -36,8 +36,8 @@ pub(crate) fn use_delete_profile(
         let on_result = Rc::clone(&on_result);
         async move {
             let result = delete_profile(&grpc_client, profile_id).await;
+            on_result(result.clone());
             reconcile_profile_queries_after_mutation(query_client, &result).await;
-            on_result(result);
         }
     })
 }

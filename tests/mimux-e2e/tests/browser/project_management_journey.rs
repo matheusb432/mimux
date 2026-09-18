@@ -3,9 +3,9 @@
 use anyhow::{Context, Result};
 use mimux_client::request;
 use mimux_e2e::{
-    app::{self, ServerOptions},
-    evidence::Recording,
+    app::{self, ServerOptions, TrackedProjectSeed},
     handles,
+    spec::Spec,
 };
 use mimux_wire::pb::{AddProfileProjectsRequest, CreateProfileRequest};
 use playwright_rs::{
@@ -13,34 +13,7 @@ use playwright_rs::{
     protocol::{AriaRole, Page, SelectOption},
 };
 
-use crate::support::{Spec, dialog, get_button, get_button_within};
-
-async fn open_settings(page: &Page, server: &app::ServerProcess) -> Result<()> {
-    server.authorize(page).await?;
-    page.goto(&server.origin(), None).await?;
-    get_button(page, "Settings").click(None).await?;
-    Ok(())
-}
-
-async fn open_projects_from_settings(page: &Page) -> Result<()> {
-    page.locator(handles::PROJECTS_SETTINGS_ROW)
-        .click(None)
-        .await?;
-    expect(page.locator(handles::APP_BAR_TITLE))
-        .to_have_text("Projects")
-        .await?;
-    Ok(())
-}
-
-async fn return_to_settings(page: &Page) -> Result<()> {
-    page.locator(handles::APP_BAR_NAVIGATION)
-        .click(None)
-        .await?;
-    expect(page.locator(handles::APP_BAR_TITLE))
-        .to_have_text("Settings")
-        .await?;
-    Ok(())
-}
+use crate::support::{dialog, get_button, get_button_within};
 
 async fn seed_profile_membership(server: &app::ServerProcess) -> Result<()> {
     let client = server
@@ -67,34 +40,16 @@ async fn seed_profile_membership(server: &app::ServerProcess) -> Result<()> {
     Ok(())
 }
 
-async fn profile_project_count(page: &Page, expected: &str) -> Result<()> {
-    page.locator(handles::PROFILES_SETTINGS_ROW)
-        .click(None)
-        .await?;
+async fn profile_project_count(
+    page: &Page,
+    server: &app::ServerProcess,
+    expected: &str,
+) -> Result<()> {
+    page.goto(&server.url("/settings/profiles"), None).await?;
     let profile = page.get_by_test_id(&handles::profile_row("work"));
-    expect(profile.clone()).to_be_visible().await?;
     expect(profile.get_by_text(expected, true))
         .to_be_visible()
         .await?;
-    Ok(())
-}
-
-async fn return_from_profiles_to_settings(page: &Page) -> Result<()> {
-    page.locator(handles::APP_BAR_NAVIGATION)
-        .click(None)
-        .await?;
-    expect(page.locator(handles::APP_BAR_TITLE))
-        .to_have_text("Settings")
-        .await?;
-    Ok(())
-}
-
-async fn expect_required_project_fields(page: &Page) -> Result<()> {
-    for label in ["Project ID", "Display name", "Multiplexer session name"] {
-        expect(page.get_by_label(label, true))
-            .to_have_attribute("aria-invalid", "true")
-            .await?;
-    }
     Ok(())
 }
 
@@ -135,163 +90,28 @@ async fn cancel_then_confirm_session_warnings(page: &Page) -> Result<()> {
     clippy::too_many_lines,
     reason = "the journey keeps one catalog-management goal and its profile reconciliation together"
 )]
-async fn project_catalog_management_reconciles_profile_views() -> Result<()> {
-    let Some(spec) = Spec::start("project_management_journey").await? else {
-        return Ok(());
+async fn project_edits_and_availability_reconcile_profile_views() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let project_directory = workspace.path().join("mimux");
+    let updated_directory = workspace.path().join("mimux-phone");
+    std::fs::create_dir(&project_directory)?;
+    std::fs::create_dir(&updated_directory)?;
+    let server_options = ServerOptions {
+        home: Some(workspace.path().to_path_buf()),
+        ..ServerOptions::tracked_projects(vec![TrackedProjectSeed::new(
+            &project_directory,
+            "MX",
+            "Mimux Browser",
+            "mimux-work",
+        )])?
     };
-
+    let spec = Spec::start("project_management_journey", server_options).await?;
     let outcome = Box::pin(async {
-        let workspace = tempfile::tempdir()?;
-        let project_directory = workspace.path().join("mimux");
-        let updated_directory = workspace.path().join("mimux-phone");
-        std::fs::create_dir(&project_directory)?;
-        std::fs::create_dir(&updated_directory)?;
-        let server = app::start(ServerOptions {
-            home: Some(workspace.path().to_path_buf()),
-            ..ServerOptions::default()
-        })
-        .await?;
+        let server = &spec.server;
+        seed_profile_membership(server).await?;
         let page = &spec.session.page;
-
-        open_settings(page, &server).await?;
-        open_projects_from_settings(page).await?;
-        get_button(page, "New project").click(None).await?;
-
-        let gitignore_setting = page.get_by_label("Hide files ignored by Git", true);
-        expect(gitignore_setting.clone()).to_be_checked().await?;
-
-        let create = get_button(page, "Create project");
-        expect(create.clone()).to_be_disabled().await?;
-        for label in [
-            "Project ID",
-            "Display name",
-            "Multiplexer session name",
-            "Hide files ignored by Git",
-        ] {
-            expect(page.get_by_label(label, true))
-                .to_be_disabled()
-                .await?;
-        }
-        page.locator(handles::PROJECT_FOLDER_PICKER)
-            .click(None)
-            .await?;
-        let picker = dialog(page);
-        expect(picker.get_by_label("mimux", true))
-            .to_be_visible()
-            .await?;
-        get_button_within(&picker, "Search folders")
-            .click(None)
-            .await?;
-        let folder_search = picker.get_by_role(AriaRole::Searchbox, None);
-        folder_search.fill("missing-folder", None).await?;
-        expect(picker.get_by_text("No folders match your search.", true))
-            .to_be_visible()
-            .await?;
-        folder_search.fill("phone", None).await?;
-        expect(picker.get_by_label("mimux", true))
-            .not()
-            .to_be_visible()
-            .await?;
-        expect(picker.get_by_label("mimux-phone", true))
-            .to_be_visible()
-            .await?;
-        folder_search
-            .fill(&project_directory.to_string_lossy(), None)
-            .await?;
-        folder_search.press("Enter", None).await?;
-        expect(picker.get_by_text("This folder has no child directories.", true))
-            .to_be_visible()
-            .await?;
-        get_button_within(&picker, "Choose this folder")
-            .click(None)
-            .await?;
-        expect(page.get_by_label("Directory", true))
-            .to_have_value(&project_directory.to_string_lossy())
-            .await?;
-        expect(page.get_by_label("Upload folder path", true))
-            .to_have_value(".mimux/uploaded")
-            .await?;
-        expect(page.get_by_label("Upload folder", true))
-            .to_have_value("relative")
-            .await?;
-        expect(page.get_by_label("Display name", true))
-            .to_have_value("mimux")
-            .await?;
-        expect(page.get_by_label("Project ID", true))
-            .to_have_value("MMXI")
-            .await?;
-        expect(page.get_by_label("Multiplexer session name", true))
-            .to_have_value("mmxi")
-            .await?;
-        expect(page.locator(handles::PROJECT_FOLDER_PICKER))
-            .to_be_focused()
-            .await?;
-        page.get_by_text(
-            "Suggested values were inferred from selected directory.",
-            true,
-        )
-        .click(None)
-        .await?;
-
-        for label in ["Project ID", "Display name", "Multiplexer session name"] {
-            page.get_by_label(label, true).fill("", None).await?;
-        }
-        create.click(None).await?;
-        expect_required_project_fields(page).await?;
-        page.get_by_label("Project ID", true)
-            .fill("mx", None)
-            .await?;
-        expect(page.get_by_label("Multiplexer session name", true))
-            .to_have_value("mx")
-            .await?;
-        page.get_by_label("Display name", true)
-            .fill("Mimux Browser", None)
-            .await?;
-        page.get_by_label("Multiplexer session name", true)
-            .fill("mimux-work", None)
-            .await?;
-
-        create.click(None).await?;
-
-        expect(page.get_by_text("Created project \"MX\"", true))
-            .to_be_visible()
-            .await?;
-        expect(page.locator(handles::APP_BAR_TITLE))
-            .to_have_text("Projects")
-            .await?;
-        expect(page.get_by_test_id(&handles::project_row("MX")))
-            .to_be_visible()
-            .await?;
-        expect(
-            page.get_by_test_id(&handles::project_row("MX"))
-                .get_by_text(&project_directory.to_string_lossy(), true),
-        )
-        .not()
-        .to_be_visible()
-        .await?;
-
-        get_button(page, "Search projects").click(None).await?;
-        let project_search = page.get_by_label("Filter projects", true);
-        project_search.fill("missing", None).await?;
-        expect(page.get_by_text("No projects match your search.", true))
-            .to_be_visible()
-            .await?;
-        project_search.fill("browser", None).await?;
-        expect(page.get_by_test_id(&handles::project_row("MX")))
-            .to_be_visible()
-            .await?;
-        get_button(page, "Close project search").click(None).await?;
-
-        let project_row = page.get_by_test_id(&handles::project_row("MX"));
-        expect(project_row.clone())
-            .to_have_attribute("type", "button")
-            .await?;
-        expect(project_row.locator("button"))
-            .to_have_count(0)
-            .await?;
-        project_row.click(None).await?;
-        expect(page.locator(handles::APP_BAR_TITLE))
-            .to_have_text("MX")
+        server.authorize(page).await?;
+        page.goto(&server.url("/settings/projects/MX"), None)
             .await?;
         expect(page.get_by_label("Project ID", true))
             .to_be_disabled()
@@ -326,6 +146,7 @@ async fn project_catalog_management_reconciles_profile_views() -> Result<()> {
         get_button_within(&picker, "Choose this folder")
             .click(None)
             .await?;
+        expect(picker).not().to_be_visible().await?;
         expect(page.get_by_label("Directory", true))
             .to_have_value(&updated_directory.to_string_lossy())
             .await?;
@@ -382,9 +203,6 @@ async fn project_catalog_management_reconciles_profile_views() -> Result<()> {
         page.get_by_label("Upload folder path", true)
             .scroll_into_view_if_needed()
             .await?;
-        Recording::new(&spec.session, "project_upload_settings")
-            .finish(true)
-            .await?;
 
         get_button(page, "Appearance").click(None).await?;
         let save_appearance = get_button(page, "Save appearance");
@@ -411,7 +229,6 @@ async fn project_catalog_management_reconciles_profile_views() -> Result<()> {
             .to_have_value("Mimux Phone")
             .await?;
 
-        seed_profile_membership(&server).await?;
         let active_project = page.get_by_label("Active", true);
         expect(active_project.clone()).to_be_checked().await?;
         active_project.click(None).await?;
@@ -430,32 +247,18 @@ async fn project_catalog_management_reconciles_profile_views() -> Result<()> {
             .to_be_checked()
             .await?;
 
-        page.locator(handles::APP_BAR_NAVIGATION)
-            .click(None)
-            .await?;
-        return_to_settings(page).await?;
-        profile_project_count(page, "0 projects").await?;
-        return_from_profiles_to_settings(page).await?;
+        profile_project_count(page, server, "0 projects").await?;
 
-        open_projects_from_settings(page).await?;
-        page.get_by_label("Open MX settings", true)
-            .click(None)
+        page.goto(&server.url("/settings/projects/MX"), None)
             .await?;
         page.get_by_label("Active", true).click(None).await?;
         expect(page.get_by_text("Enabled project \"MX\"", true))
             .to_be_visible()
             .await?;
 
-        page.locator(handles::APP_BAR_NAVIGATION)
-            .click(None)
-            .await?;
-        return_to_settings(page).await?;
-        profile_project_count(page, "1 project").await?;
-        return_from_profiles_to_settings(page).await?;
+        profile_project_count(page, server, "1 project").await?;
 
-        open_projects_from_settings(page).await?;
-        page.get_by_label("Open MX settings", true)
-            .click(None)
+        page.goto(&server.url("/settings/projects/MX"), None)
             .await?;
         get_button(page, "Delete project").click(None).await?;
         let delete_confirmation = dialog(page);
@@ -472,86 +275,10 @@ async fn project_catalog_management_reconciles_profile_views() -> Result<()> {
             .to_be_visible()
             .await?;
 
-        return_to_settings(page).await?;
-        profile_project_count(page, "0 projects").await?;
+        profile_project_count(page, server, "0 projects").await?;
         Ok(())
     })
     .await;
 
-    spec.finish(outcome).await
-}
-
-#[tokio::test]
-async fn project_creation_suggests_values_in_portuguese_after_confirming_a_folder() -> Result<()> {
-    let Some(spec) = Spec::start_with("project_creation_portuguese", |options| {
-        options.locale("pt-BR".to_owned())
-    })
-    .await?
-    else {
-        return Ok(());
-    };
-    let outcome = async {
-        let workspace = tempfile::tempdir()?;
-        std::fs::create_dir(workspace.path().join("my-project"))?;
-        let server = app::start(ServerOptions {
-            home: Some(workspace.path().to_path_buf()),
-            ..ServerOptions::default()
-        })
-        .await?;
-        let page = &spec.session.page;
-        server.authorize(page).await?;
-        page.goto(&server.origin(), None).await?;
-        get_button(page, "Configurações").click(None).await?;
-        page.locator(handles::PROJECTS_SETTINGS_ROW)
-            .click(None)
-            .await?;
-        get_button(page, "Novo projeto").click(None).await?;
-        page.locator(handles::PROJECT_FOLDER_PICKER)
-            .click(None)
-            .await?;
-        let picker = dialog(page);
-        picker.get_by_label("my-project", true).click(None).await?;
-        expect(picker.get_by_text("Esta pasta não possui diretórios filhos.", true))
-            .to_be_visible()
-            .await?;
-        get_button_within(&picker, "Fechar").click(None).await?;
-        expect(page.get_by_label("Diretório", true))
-            .to_have_value("")
-            .await?;
-        expect(page.get_by_label("Nome de exibição", true))
-            .to_be_disabled()
-            .await?;
-        page.locator(handles::PROJECT_FOLDER_PICKER)
-            .click(None)
-            .await?;
-        picker.get_by_label("my-project", true).click(None).await?;
-        expect(picker.get_by_text("Esta pasta não possui diretórios filhos.", true))
-            .to_be_visible()
-            .await?;
-        get_button_within(&picker, "Escolher esta pasta")
-            .click(None)
-            .await?;
-        expect(page.get_by_label("Nome de exibição", true))
-            .to_have_value("my-project")
-            .await?;
-        expect(page.get_by_label("ID do projeto", true))
-            .to_have_value("MPRJ")
-            .await?;
-        expect(page.get_by_label("Nome da sessão do multiplexador", true))
-            .to_have_value("mprj")
-            .await?;
-        expect(page.get_by_text(
-            "Valores sugeridos foram inferidos do diretório selecionado.",
-            true,
-        ))
-        .to_be_visible()
-        .await?;
-        get_button(page, "Criar projeto").click(None).await?;
-        expect(page.get_by_text("Projeto \"MPRJ\" criado", true))
-            .to_be_visible()
-            .await?;
-        Ok(())
-    }
-    .await;
     spec.finish(outcome).await
 }

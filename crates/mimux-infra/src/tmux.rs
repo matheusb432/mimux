@@ -97,6 +97,59 @@ fn session_exists(executable: &str, name: &SessionName) -> Result<bool, String> 
     }
 }
 
+fn delete_session(executable: &str, name: &SessionName) -> anyhow::Result<bool> {
+    let presence = run_session_command(executable, "has-session", name)?;
+    match presence.code() {
+        Some(0) => {}
+        Some(1) => return Ok(false),
+        _ => anyhow::bail!("tmux session inspection failed: {presence}"),
+    }
+    let deleted = run_session_command(executable, "kill-session", name)?;
+    anyhow::ensure!(deleted.success(), "tmux session deletion failed: {deleted}");
+    Ok(true)
+}
+
+fn run_session_command(
+    executable: &str,
+    operation: &str,
+    name: &SessionName,
+) -> anyhow::Result<std::process::ExitStatus> {
+    use std::{
+        process::Stdio,
+        time::{Duration, Instant},
+    };
+
+    use crate::child_process_log::{ChildExit, ChildProcessLog};
+
+    let mut command = Command::new(executable);
+    command.args([operation, "-t", &exact_target(name)]);
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let log = ChildProcessLog::for_command(&command, ChildProcessVerbosity::Info);
+    let mut child = command
+        .spawn()
+        .inspect_err(|error| log.spawn_failed(error))?;
+    let pid = Some(child.id());
+    log.spawned(pid);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        if let Some(status) = child.try_wait()? {
+            log.exited(pid, &ChildExit::from(status));
+            return Ok(status);
+        }
+        if Instant::now() >= deadline {
+            log.signaled(pid, "kill");
+            child.kill()?;
+            let status = child.wait()?;
+            log.exited(pid, &ChildExit::from(status));
+            anyhow::bail!("tmux {operation} timed out");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 fn session_working_directory(executable: &str, name: &SessionName) -> anyhow::Result<PathBuf> {
     let target = format!("{}:", exact_target(name));
     let output = run_logged_output(
@@ -273,6 +326,10 @@ impl MuxClient for TmuxMuxClient {
 }
 
 impl TerminalClient for TmuxTerminalClient {
+    fn delete(&self, session_name: &SessionName) -> Result<bool, TerminalClientError> {
+        delete_session(&self.tmux_bin, session_name).map_err(TerminalClientError::Deletion)
+    }
+
     fn session_names(&self) -> Result<Vec<SessionName>, TerminalClientError> {
         list_session_names(&self.tmux_bin)
             .map_err(anyhow::Error::msg)

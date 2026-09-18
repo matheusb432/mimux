@@ -93,7 +93,7 @@ pub mod test_ids {
     define_test_id!(TERMINAL_RECENT_FILES, "terminal-recent-files");
     define_test_id!(TERMINAL_RECENT_FILES_MENU, "terminal-recent-files-menu");
     define_test_id!(TERMINAL_KEYBOARD_DPAD, "terminal-keyboard-dpad");
-    define_test_id!(TERMINAL_DIRECTIONAL_CONTROL, "terminal-directional-control");
+    define_test_id!(TERMINAL_ARROW_KEYS, "terminal-arrow-keys");
     define_test_id!(APPLICATION_LANGUAGE, "application-language");
     define_test_id!(TERMINAL_SHELL_LIFECYCLE, "terminal-shell-lifecycle");
     define_test_id!(FILE_ICON_THEME, "file-icon-theme");
@@ -113,6 +113,10 @@ pub mod test_ids {
     define_test_id!(PROJECT_SESSION_CREATOR, "project-session-creator");
     define_test_id!(TERMINAL_PICKER_NAVIGATION, "terminal-picker-navigation");
     define_test_id!(TERMINAL_PROFILE_SWITCHER, "terminal-profile-switcher");
+    define_test_id!(PROFILE_APPEARANCE_SAVE, "profile-appearance-save");
+    define_test_id!(PROFILE_APPEARANCE_ERROR, "profile-appearance-error");
+    define_test_id!(PROFILE_ICON_SEARCH, "profile-icon-search");
+    define_test_id!(PROFILE_COLOR_INPUT, "profile-color-input");
     define_test_id!(PROFILE_CREATE_TRIGGER, "profile-create-trigger");
     define_test_id!(PROFILE_NAME_INPUT, "profile-name-input");
     define_test_id!(PROFILE_CREATE_SUBMIT, "profile-create-submit");
@@ -129,6 +133,10 @@ pub mod test_ids {
     define_test_id!(TERMINAL_ACTION_LABEL, "terminal-action-label");
     define_test_id!(TERMINAL_ACTION_ICON_SEARCH, "terminal-action-icon-search");
     define_test_id!(TERMINAL_ACTION_COLOR, "terminal-action-color");
+    define_test_id!(
+        TERMINAL_ACTION_RESET_APPEARANCE,
+        "terminal-action-reset-appearance"
+    );
     define_test_id!(
         TERMINAL_ACTION_TYPE_SHORTCUT,
         "terminal-action-type-shortcut"
@@ -193,6 +201,16 @@ pub mod test_ids {
     #[must_use]
     pub fn profile_keybar_placement(target: &str) -> String {
         repeated_entity("profile-keybar-placement", target)
+    }
+
+    #[must_use]
+    pub fn profile_appearance_mark(icon: &str, color: &str) -> String {
+        format!("profile-appearance:{icon}:{color}")
+    }
+
+    #[must_use]
+    pub fn profile_icon_option(icon: &str) -> String {
+        format!("profile-icon-option:{icon}")
     }
 
     /// Returns the test ID for the overview row of the named profile.

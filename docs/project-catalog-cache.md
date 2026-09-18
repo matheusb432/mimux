@@ -6,9 +6,13 @@ The browser and server retain the full project catalog, including disabled proje
 
 The resource lasts until the app shell is disposed. Directory navigation and the passage of time do not reload it. Another browser's mutations become visible after reloading the page; there is no cross-browser catalog subscription.
 
-`AppState` owns one `ProjectCatalogCache` shared by every project operation. It retains one immutable catalog snapshot and no error values. Reads and mutations share a mutex, so concurrent cold readers reuse one load and a mutation cannot race with publication of an older snapshot. Each mutation invalidates before writing and holds the guard through completion; a failed mutation can therefore cause an extra catalog load.
+`AppState` shares one `SqliteAppDb` across project operations and affected consumers. Its feature-owned `ProjectCache` retains one immutable catalog snapshot and no error values. Ordinary store `get` and `list` calls reuse that snapshot without acquiring a database connection. Mutation workflows read exact preconditions, such as project status, through their supplied write transaction and observe earlier writes in that transaction.
 
-Cold loads and mutations use SQLite immediate transactions. A cold reader waits for an interrupted write's SQLite worker to finish its commit or rollback before publishing a snapshot. Hot catalog reads execute no SQL. The cache retains one catalog until invalidation or server shutdown, with memory proportional to the project count. Direct SQLite edits require a server restart.
+Interactors explicitly begin and commit transactions and pass their handles into feature store methods. Store methods own SQL and decoding but never start or commit transactions. Project mutations and terminal-layout deletion invalidate the catalog before their SQL is submitted and mark the transaction for refresh. Unrelated writes leave the cache intact. Invalidation advances the cache generation; publication rejects fetches overtaken by newer writes.
+
+Once the catalog has been loaded, database completion signals a coalescing background refresh. Mutation completion never waits for that refetch. A cache miss waits for pending writes and shares a bounded load with other readers. The adapter retains ownership of an accepted commit even if its caller is cancelled, so readers cannot publish an old snapshot while SQLite is still completing that commit. Failed loads remain retryable; rollbacks never publish uncommitted values.
+
+The process root stops and joins the background worker during shutdown. Memory remains proportional to the project count. Direct SQLite edits require a server restart; multiple concurrent server processes are outside the cache contract.
 
 ## Measurement
 
@@ -22,6 +26,6 @@ Acceptance requires one browser catalog request and one catalog SELECT per launc
 
 ## Verification
 
-The gRPC catalog test reads before and after every project mutation, including appearance changes. Persistence tests cover empty and populated cache hits while the project table is unavailable, retry after a failed load, and a cancelled mutation followed by a reload while SQLite still has a writer. The browser project-management journey covers visible mutation reconciliation across settings and profile views; the benchmark covers Files resource reuse across directory navigation.
+The gRPC catalog test reads before and after every project mutation, including appearance changes. Persistence tests cover empty and populated cache hits while the project table is unavailable, retry after a failed load, and reads after explicit or dropped rollbacks. Adapter tests cover nonblocking background refresh, ordinary get/list cache hits with an exhausted pool, unrelated writes retaining the snapshot, cancellation while SQLite is inside its commit hook, rejected commits, write transactions observing their own project-status changes, and foreign-key changes from layout deletion. The browser project-management journey covers visible mutation reconciliation across settings and profile views; the benchmark covers Files resource reuse across directory navigation.
 
 Run `just fmt`, `just check`, `just test`, and `just test-e2e` for the binding gates. Run the project-management journey in Chromium as focused coverage alongside the default WebKit journey matrix and Chromium PWA gate.

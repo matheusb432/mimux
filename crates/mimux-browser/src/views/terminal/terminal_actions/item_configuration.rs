@@ -1,9 +1,9 @@
-use mimux_models::{CmdPaletteIcon, CmdPaletteItemLabel};
+use mimux_models::{TerminalActionIcon, TerminalActionLabel};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct CommandPaletteItemConfiguration {
-    label: CmdPaletteItemLabel,
-    icon: CmdPaletteIcon,
+    label: TerminalActionLabel,
+    icon: TerminalActionIcon,
 }
 
 impl CommandPaletteItemConfiguration {
@@ -12,14 +12,14 @@ impl CommandPaletteItemConfiguration {
         icon_id: &str,
     ) -> Result<Self, CommandPaletteItemConfigurationError> {
         Ok(Self {
-            label: CmdPaletteItemLabel::try_new(label)
+            label: TerminalActionLabel::try_new(label)
                 .map_err(|_| CommandPaletteItemConfigurationError::InvalidLabel)?,
-            icon: CmdPaletteIcon::try_new(icon_id)
+            icon: TerminalActionIcon::try_new(icon_id)
                 .map_err(|_| CommandPaletteItemConfigurationError::InvalidIcon)?,
         })
     }
 
-    pub(crate) fn into_parts(self) -> (CmdPaletteItemLabel, CmdPaletteIcon) {
+    pub(crate) fn into_parts(self) -> (TerminalActionLabel, TerminalActionIcon) {
         (self.label, self.icon)
     }
 }

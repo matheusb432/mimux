@@ -65,6 +65,7 @@ pub(in crate::views::terminal) fn AddProjectAction(
                             <AddProjectDialogContent
                                 profile_id=profile.id()
                                 profile_name=profile.name().clone()
+                                appearance=profile.appearance()
                                 profile_project_ids
                                 projects_resource
                             />

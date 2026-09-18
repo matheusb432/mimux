@@ -1,11 +1,14 @@
 use leptos::prelude::*;
 use leptos_i18n::t_string;
 use leptos_router::{
-    AsPath, ParamSegment, StaticSegment, WildcardSegment,
+    AsPath, MatchNestedRoutes, ParamSegment, StaticSegment, WildcardSegment,
     components::{Outlet, ParentRoute, Route, Routes},
 };
 use mimux_i18n::use_i18n;
-use mimux_models::{CmdPaletteActionId, ProfileId, ProjectId, SessionName};
+use mimux_models::{
+    CmdPaletteMenuId, ProfileId, ProjectId, SessionName, TerminalActionId,
+    terminal_keybar::TerminalKeybarId, terminal_layout::TerminalLayoutId,
+};
 
 use super::{
     application_layout::AppLayout, files_route_view::FilesRouteView,
@@ -15,8 +18,7 @@ use crate::{
     shared::ui::{screen::Screen, status_state::StatusState},
     views::{
         profiles::profile_settings_view::{
-            ProfileSettingsView, profile_command_palette_view::ProfileCommandPaletteView,
-            profile_detail::ProfileDetailView, profile_keybar_view::ProfileKeybarView,
+            ProfileSettingsView, profile_detail::ProfileDetailView,
             profile_overview::ProfileOverview,
         },
         projects::project_settings_view::{
@@ -31,6 +33,14 @@ use crate::{
             terminal_actions_view::{
                 TerminalActionCatalogView, TerminalActionCreateView, TerminalActionEditorView,
                 TerminalActionPlacementsView,
+            },
+            terminal_layouts::{
+                catalog::{CommandPaletteMenusView, TerminalKeybarsView, TerminalLayoutsView},
+                command_palette_menu_view::CommandPaletteMenuView,
+                layout_settings_view::TerminalLayoutSettingsView,
+                layout_view::{TerminalLayoutCreateView, TerminalLayoutView},
+                setup_create_view::{CommandPaletteMenuCreateView, TerminalKeybarCreateView},
+                terminal_keybar_view::TerminalKeybarView,
             },
             terminal_picker_view::TerminalPickerView,
             terminal_settings_view::TerminalSettingsView,
@@ -47,7 +57,14 @@ pub(super) enum AppRoute {
     SystemSettings,
     Connections,
     TerminalSettings,
+    TerminalLayoutSettings,
     TerminalActions,
+    TerminalLayouts,
+    TerminalLayoutCreate,
+    TerminalKeybars,
+    TerminalKeybarCreate,
+    CommandPaletteMenus,
+    CommandPaletteMenuCreate,
     TerminalActionCreate,
     ProfileSettings,
     ProjectSettings,
@@ -55,8 +72,6 @@ pub(super) enum AppRoute {
 }
 
 impl AppRoute {
-    const PROFILE_COMMAND_PALETTE_SEGMENT: &'static str = "command-palette";
-    const PROFILE_KEYBAR_SEGMENT: &'static str = "keybar";
     const TERMINAL_ACTION_PLACEMENTS_SEGMENT: &'static str = "placements";
 
     pub(super) const fn path(self) -> &'static str {
@@ -68,10 +83,17 @@ impl AppRoute {
             Self::Connections => "/settings/connections",
             Self::SystemSettings => "/settings/system",
             Self::TerminalSettings => "/settings/terminal",
-            Self::TerminalActions => "/settings/terminal/actions",
-            Self::TerminalActionCreate => "/settings/terminal/actions/new",
+            Self::TerminalLayoutSettings => "/settings/terminal/layout",
+            Self::TerminalActions => "/settings/terminal/layout/actions",
+            Self::TerminalActionCreate => "/settings/terminal/layout/actions/new",
             Self::ProfileSettings => "/settings/profiles",
             Self::ProjectSettings => "/settings/projects",
+            Self::TerminalLayouts => "/settings/terminal/layout/layouts",
+            Self::TerminalLayoutCreate => "/settings/terminal/layout/layouts/new",
+            Self::TerminalKeybars => "/settings/terminal/layout/keybars",
+            Self::TerminalKeybarCreate => "/settings/terminal/layout/keybars/new",
+            Self::CommandPaletteMenus => "/settings/terminal/layout/menus",
+            Self::CommandPaletteMenuCreate => "/settings/terminal/layout/menus/new",
             Self::ProjectCreate => "/settings/projects/new",
         }
     }
@@ -80,11 +102,11 @@ impl AppRoute {
         format!("{}?term={name}", Self::TerminalSession.path())
     }
 
-    pub(super) fn terminal_action_url(action_id: CmdPaletteActionId) -> String {
+    pub(super) fn terminal_action_url(action_id: TerminalActionId) -> String {
         format!("{}/{action_id}", Self::TerminalActions.path())
     }
 
-    pub(super) fn terminal_action_placements_url(action_id: CmdPaletteActionId) -> String {
+    pub(super) fn terminal_action_placements_url(action_id: TerminalActionId) -> String {
         format!(
             "{}/{}/{}",
             Self::TerminalActions.path(),
@@ -97,20 +119,14 @@ impl AppRoute {
         format!("{}/{profile_id}", Self::ProfileSettings.path())
     }
 
-    pub(super) fn profile_command_palette_url(profile_id: ProfileId) -> String {
-        format!(
-            "{}/{}",
-            Self::profile_url(profile_id),
-            Self::PROFILE_COMMAND_PALETTE_SEGMENT
-        )
+    pub(super) fn terminal_layout_url(id: TerminalLayoutId) -> String {
+        format!("{}/{id}", Self::TerminalLayouts.path())
     }
-
-    pub(super) fn profile_keybar_url(profile_id: ProfileId) -> String {
-        format!(
-            "{}/{}",
-            Self::profile_url(profile_id),
-            Self::PROFILE_KEYBAR_SEGMENT
-        )
+    pub(super) fn terminal_keybar_url(id: TerminalKeybarId) -> String {
+        format!("{}/{id}", Self::TerminalKeybars.path())
+    }
+    pub(super) fn command_palette_menu_url(id: CmdPaletteMenuId) -> String {
+        format!("{}/{id}", Self::CommandPaletteMenus.path())
     }
 
     pub(super) fn project_url(project_id: &ProjectId) -> String {
@@ -159,20 +175,7 @@ pub(super) fn AppRoutes() -> impl IntoView {
                     />
                     <ParentRoute path=StaticSegment(AppRoute::TerminalSettings) view=Outlet>
                         <Route path=() view=TerminalSettingsView />
-                        <ParentRoute path=StaticSegment(AppRoute::TerminalActions) view=Outlet>
-                            <Route path=() view=TerminalActionCatalogView />
-                            <Route
-                                path=StaticSegment(AppRoute::TerminalActionCreate)
-                                view=TerminalActionCreateView
-                            />
-                            <ParentRoute path=ParamSegment("action_id") view=SettingsDetailLayout>
-                                <Route path=() view=TerminalActionEditorView />
-                                <Route
-                                    path=StaticSegment(AppRoute::TERMINAL_ACTION_PLACEMENTS_SEGMENT)
-                                    view=TerminalActionPlacementsView
-                                />
-                            </ParentRoute>
-                        </ParentRoute>
+                        <TerminalLayoutRoutes />
                     </ParentRoute>
                     <ParentRoute
                         path=StaticSegment(AppRoute::ProfileSettings)
@@ -181,14 +184,6 @@ pub(super) fn AppRoutes() -> impl IntoView {
                         <Route path=() view=ProfileOverview />
                         <ParentRoute path=ParamSegment("profile_id") view=SettingsDetailLayout>
                             <Route path=() view=ProfileDetailView />
-                            <Route
-                                path=StaticSegment(AppRoute::PROFILE_COMMAND_PALETTE_SEGMENT)
-                                view=ProfileCommandPaletteView
-                            />
-                            <Route
-                                path=StaticSegment(AppRoute::PROFILE_KEYBAR_SEGMENT)
-                                view=ProfileKeybarView
-                            />
                         </ParentRoute>
                     </ParentRoute>
                     <ParentRoute
@@ -206,6 +201,48 @@ pub(super) fn AppRoutes() -> impl IntoView {
             <Route path=StaticSegment(AppRoute::TerminalSession) view=|| () />
         </Routes>
     }
+}
+
+#[component(transparent)]
+fn TerminalLayoutRoutes() -> impl MatchNestedRoutes + Clone + Send {
+    view! {
+        <ParentRoute path=StaticSegment(AppRoute::TerminalLayoutSettings) view=Outlet>
+            <Route path=() view=TerminalLayoutSettingsView />
+            <ParentRoute path=StaticSegment(AppRoute::TerminalLayouts) view=SettingsDetailLayout>
+                <Route path=() view=TerminalLayoutsView />
+                <Route path=StaticSegment("new") view=TerminalLayoutCreateView />
+                <Route path=ParamSegment("layout_id") view=TerminalLayoutView />
+            </ParentRoute>
+            <ParentRoute path=StaticSegment(AppRoute::TerminalKeybars) view=SettingsDetailLayout>
+                <Route path=() view=TerminalKeybarsView />
+                <Route path=StaticSegment("new") view=TerminalKeybarCreateView />
+                <Route path=ParamSegment("terminal_keybar_id") view=TerminalKeybarView />
+            </ParentRoute>
+            <ParentRoute
+                path=StaticSegment(AppRoute::CommandPaletteMenus)
+                view=SettingsDetailLayout
+            >
+                <Route path=() view=CommandPaletteMenusView />
+                <Route path=StaticSegment("new") view=CommandPaletteMenuCreateView />
+                <Route path=ParamSegment("cmd_palette_menu_id") view=CommandPaletteMenuView />
+            </ParentRoute>
+            <ParentRoute path=StaticSegment(AppRoute::TerminalActions) view=Outlet>
+                <Route path=() view=TerminalActionCatalogView />
+                <Route
+                    path=StaticSegment(AppRoute::TerminalActionCreate)
+                    view=TerminalActionCreateView
+                />
+                <ParentRoute path=ParamSegment("action_id") view=SettingsDetailLayout>
+                    <Route path=() view=TerminalActionEditorView />
+                    <Route
+                        path=StaticSegment(AppRoute::TERMINAL_ACTION_PLACEMENTS_SEGMENT)
+                        view=TerminalActionPlacementsView
+                    />
+                </ParentRoute>
+            </ParentRoute>
+        </ParentRoute>
+    }
+    .into_inner()
 }
 
 pub(super) fn canonicalize_legacy_terminal_route() {

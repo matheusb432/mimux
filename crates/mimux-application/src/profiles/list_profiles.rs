@@ -1,5 +1,7 @@
 use anyhow::Context;
-use mimux_models::{Profile, ProfileId, ProfileName, ProjectId};
+use mimux_models::{
+    Profile, ProfileId, ProfileName, ProjectId, profiles::appearance::ProfileAppearance,
+};
 use sqlx::Acquire as _;
 use thiserror::Error;
 
@@ -39,6 +41,7 @@ async fn load_profiles(
             profile.profile_id AS "profile_id!",
             profile.name AS "profile_name!",
             profile.file_filter AS "file_filter!",
+            profile.appearance_icon, profile.appearance_color,
             project.project_id AS "project_id?"
         FROM profile
         LEFT JOIN profile_project
@@ -79,7 +82,16 @@ async fn load_profiles(
                 .file_filter
                 .parse()
                 .context("validating stored profile file filter")?;
-            profiles.push((profile_id, profile_name, Vec::new(), file_filter));
+            let appearance =
+                ProfileAppearance::try_new(&row.appearance_icon, &row.appearance_color)
+                    .context("validating stored profile appearance")?;
+            profiles.push((
+                profile_id,
+                profile_name,
+                Vec::new(),
+                file_filter,
+                appearance,
+            ));
         }
         if let Some(project) = project {
             profiles
@@ -92,9 +104,11 @@ async fn load_profiles(
 
     profiles
         .into_iter()
-        .map(|(profile_id, profile_name, projects, file_filter)| {
-            Profile::try_new(profile_id, profile_name, projects, file_filter)
-        })
+        .map(
+            |(profile_id, profile_name, projects, file_filter, appearance)| {
+                Profile::try_new(profile_id, profile_name, projects, file_filter, appearance)
+            },
+        )
         .collect::<Result<Vec<_>, _>>()
         .context("validating stored profiles")
 }

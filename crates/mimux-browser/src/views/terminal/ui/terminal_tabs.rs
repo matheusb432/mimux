@@ -4,7 +4,9 @@ use leptos::{prelude::*, task::spawn_local};
 use leptos_i18n::{t_string, td_string};
 use mimux_client::MimuxClient;
 use mimux_i18n::{terminal_rejection_message, use_i18n};
-use mimux_models::{ProfileId, ProjectId, SessionName};
+use mimux_models::{
+    ProfileId, ProjectId, SessionName, project::terminal_tab_title::ProjectTerminalTabTitle,
+};
 use mimux_ui_contracts::test_ids;
 
 use super::{
@@ -18,6 +20,7 @@ use super::{
         },
     },
     add_project_action::{AddProjectAction, AddProjectActionPresentation},
+    project_sessions::ProjectSessionsContext,
     terminal_tab_status::{
         TerminalSessionSegments, TerminalTabNotice, TerminalTabStatus, session_health,
     },
@@ -38,9 +41,8 @@ use crate::{
     views::{
         profiles::api::query::use_get_active_profile,
         projects::{
-            api::query::use_list_projects,
-            enabled_projects,
-            project_appearance::{ProjectAppearanceMark, ProjectAppearanceMarkPresentation},
+            api::query::use_list_projects, enabled_projects,
+            project_terminal_tab_title::ProjectTerminalTabTitleContent,
         },
     },
 };
@@ -138,6 +140,9 @@ fn TerminalTab(tab: VisibleTerminalTab) -> impl IntoView {
     let bindings = use_terminal_tab(&tab.session_names);
     let is_open = bindings.is_open;
     let is_active = bindings.is_active;
+    let tab_ref = NodeRef::new();
+    let trigger_ref = NodeRef::new();
+    expect_context::<ProjectSessionsContext>().track_active_tab(is_active, tab_ref, trigger_ref);
     let status_names = tab.session_names.clone();
     let terminal = expect_context::<TerminalSessionsContext>();
     let activity = expect_context::<TerminalActivityContext>();
@@ -161,6 +166,7 @@ fn TerminalTab(tab: VisibleTerminalTab) -> impl IntoView {
 
     view! {
         <TabRailItem
+            node_ref=tab_ref
             test_id=test_ids::TERMINAL_TAB_ITEM.value()
             data_name=tab.name.to_string()
             active=is_active
@@ -168,7 +174,7 @@ fn TerminalTab(tab: VisibleTerminalTab) -> impl IntoView {
             custom_indicator=true
         >
             <TerminalTabStatus health />
-            <TerminalTabTrigger tab=tab.clone() bindings health />
+            <TerminalTabTrigger tab=tab.clone() bindings health trigger_ref />
             <TerminalSessionSegments names=tab.session_names.clone() active=is_active />
             <TerminalTabClose session_names=tab.session_names />
         </TabRailItem>
@@ -176,7 +182,7 @@ fn TerminalTab(tab: VisibleTerminalTab) -> impl IntoView {
 }
 
 #[component]
-fn TerminalTabAppearance(project_id: Option<ProjectId>) -> impl IntoView {
+fn TerminalTabTitle(project_id: Option<ProjectId>, session_name: SessionName) -> impl IntoView {
     let projects_resource = use_list_projects();
 
     view! {
@@ -188,14 +194,12 @@ fn TerminalTabAppearance(project_id: Option<ProjectId>) -> impl IntoView {
                     project_id
                         .as_ref()
                         .and_then(|project_id| {
-                            projects
-                                .iter()
-                                .find(|project| project.id() == project_id)
-                                .map(|project| project.appearance().clone())
+                            projects.iter().find(|project| project.id() == project_id).cloned()
                         })
                 })
                 .map_or_else(
                     || {
+                        let session_label = session_name.to_string();
                         view! {
                             <span
                                 class="grid shrink-0 place-items-center text-accent"
@@ -203,15 +207,16 @@ fn TerminalTabAppearance(project_id: Option<ProjectId>) -> impl IntoView {
                             >
                                 <LucideIcon icon=icondata::LuSquareTerminal size=16 />
                             </span>
+                            <TabRailLabel>{session_label}</TabRailLabel>
                         }
                             .into_any()
                     },
-                    |appearance| {
+                    |project| {
                         view! {
-                            <ProjectAppearanceMark
-                                appearance
-                                size=15
-                                presentation=ProjectAppearanceMarkPresentation::Bare
+                            <ProjectTerminalTabTitleContent
+                                appearance=project.appearance().clone()
+                                project_name=project.display_name().clone()
+                                session_name=project.mux_session_name().clone()
                             />
                         }
                             .into_any()
@@ -221,11 +226,37 @@ fn TerminalTabAppearance(project_id: Option<ProjectId>) -> impl IntoView {
     }
 }
 
+fn use_terminal_tab_accessible_name(
+    accessible_project_id: Option<ProjectId>,
+    accessible_name: SessionName,
+) -> Signal<String> {
+    let projects_resource = use_list_projects();
+    Signal::derive(move || {
+        projects_resource
+            .get()
+            .and_then(Result::ok)
+            .and_then(|projects| {
+                let project = projects
+                    .iter()
+                    .find(|project| Some(project.id()) == accessible_project_id.as_ref())?;
+                matches!(
+                    project.appearance().terminal_tab_title(),
+                    ProjectTerminalTabTitle::IconProjectName
+                        | ProjectTerminalTabTitle::ProjectName
+                        | ProjectTerminalTabTitle::Icon
+                )
+                .then(|| format!("{} ({accessible_name})", project.display_name()))
+            })
+            .unwrap_or_else(|| accessible_name.to_string())
+    })
+}
+
 #[component]
 fn TerminalTabTrigger(
     tab: VisibleTerminalTab,
     bindings: TerminalTabBindings,
     health: Signal<super::terminal_tab_status::TabHealth>,
+    trigger_ref: NodeRef<leptos::html::Button>,
 ) -> impl IntoView {
     let i18n = use_i18n();
     let app_navigation = use_app_navigation();
@@ -236,7 +267,8 @@ fn TerminalTabTrigger(
     let activity = expect_context::<TerminalActivityContext>();
     let activation_tab = tab.clone();
     let status_names = tab.session_names.clone();
-    let accessible_name = tab.name.clone();
+    let accessible_name =
+        use_terminal_tab_accessible_name(tab.project_id.clone(), tab.name.clone());
     let accessible_fallback = tab.activation_name.clone();
     let aria_label = Signal::derive(move || {
         let selected = terminal_sessions_ctx
@@ -265,10 +297,11 @@ fn TerminalTabTrigger(
         } else {
             t_string!(i18n, terminal_status.ready).to_owned()
         };
+        let name = accessible_name.get();
         let label = td_string!(
             i18n.get_locale(),
             terminal.open_tab,
-            name = accessible_name.as_ref(),
+            name = name.as_str(),
             status = status.as_str()
         );
         selected.filter(|_| status_names.len() > 1).map_or_else(
@@ -294,6 +327,7 @@ fn TerminalTabTrigger(
 
     view! {
         <TabRailItemTrigger
+            node_ref=trigger_ref
             active=is_active
             available=is_open
             aria_label
@@ -306,8 +340,7 @@ fn TerminalTabTrigger(
                 app_navigation.terminal.terminal(target);
             })
         >
-            <TerminalTabAppearance project_id=tab.project_id />
-            <TabRailLabel>{tab.name.to_string()}</TabRailLabel>
+            <TerminalTabTitle project_id=tab.project_id session_name=tab.name />
             <TerminalTabNotice health />
         </TabRailItemTrigger>
     }

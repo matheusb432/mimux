@@ -34,7 +34,7 @@ type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 const FILE_SERVICE_NAME: &str = "mimux.v1.FileService";
 const SERVICE_NAMES: &[&str] = &[
     FILE_SERVICE_NAME,
-    "mimux.v1.CommandPaletteService",
+    "mimux.v1.TerminalActionService",
     "mimux.v1.ConnectionService",
     "mimux.v1.PushNotificationService",
     "mimux.v1.ProfileService",
@@ -96,6 +96,7 @@ impl TestServer {
             tailscale,
         );
         let lan = crate::connections::lan::LanRuntime::new(state.database.clone()).await?;
+        let db = state.db.clone();
         let grpc_api = GrpcApi::build(state)
             .await?
             .with_connections(security, lan)
@@ -103,14 +104,16 @@ impl TestServer {
         let (router, health) = grpc_api.into_parts();
         let (shutdown, shutdown_receiver) = oneshot::channel();
         let task = tokio::spawn(async move {
-            serve(
+            let result = serve(
                 listener,
                 router,
                 health,
                 wait_for_shutdown(shutdown_receiver),
                 TEST_SHUTDOWN_GRACE_PERIOD,
             )
-            .await
+            .await;
+            db.shutdown().await?;
+            result
         });
         let channel = tonic::transport::Endpoint::from_shared(format!("http://{address}"))?
             .connect()
@@ -225,6 +228,7 @@ async fn profile_terminal_tabs_stream_initial_and_mutated_snapshots() -> TestRes
     let server = TestServer::start().await?;
     ProjectServiceClient::new(server.channel.clone())
         .create_project(CreateProjectRequest {
+            terminal_layout: None,
             upload_directory: None,
             project_id: "MUX".to_owned(),
             display_name: "mimux".to_owned(),

@@ -2,7 +2,11 @@ use anyhow::Context;
 use mimux_models::ProjectId;
 use thiserror::Error;
 
-use crate::{database, profiles::compact_project_positions_after};
+use crate::{
+    ports::app_db::{AppDb, AppDbTransaction},
+    profiles::profile_project_store::ProfileProjectStore,
+    projects::project_store::ProjectWriteStore,
+};
 
 #[derive(Debug)]
 pub struct DeleteProject {
@@ -19,58 +23,24 @@ pub enum DeleteProjectError {
 
 /// Deletes a project and its memberships without mutating multiplexer state.
 #[cqrsy::command]
-pub async fn execute(
-    command: DeleteProject,
-    connection: &mut sqlx::SqliteConnection,
-    catalog: &super::ProjectCatalogCache,
-) -> Result<(), DeleteProjectError> {
-    let _catalog = catalog.invalidate().await;
-    let mut transaction = database::begin_write(connection)
-        .await
-        .context("starting project delete transaction")?;
-    let exists = sqlx::query_scalar!(
-        "SELECT TRUE FROM project WHERE project_id = ?1",
-        command.project_id.as_ref(),
-    )
-    .fetch_optional(&mut *transaction)
-    .await
-    .context("resolving project to delete")?
-    .is_some();
-    if !exists {
+pub async fn execute(command: DeleteProject, db: &impl AppDb) -> Result<(), DeleteProjectError> {
+    let mut tx = db.begin_write().await.context("starting project delete")?;
+    let memberships = db
+        .profiles()
+        .project_memberships(&command.project_id, &mut tx)
+        .await?;
+    if !db.projects().delete(&command.project_id, &mut tx).await? {
         return Err(DeleteProjectError::NotFound {
             project_id: command.project_id,
         });
     }
-
-    let memberships = sqlx::query!(
-        r#"
-        SELECT profile_id AS "profile_id!", position AS "position?"
-        FROM profile_project
-        WHERE project_id = ?1
-        "#,
-        command.project_id.as_ref(),
-    )
-    .fetch_all(&mut *transaction)
-    .await
-    .context("reading project memberships before delete")?;
-    sqlx::query!(
-        "DELETE FROM project WHERE project_id = ?1",
-        command.project_id.as_ref(),
-    )
-    .execute(&mut *transaction)
-    .await
-    .context("deleting project")?;
-
     for membership in memberships {
         if let Some(position) = membership.position {
-            compact_project_positions_after(&mut transaction, membership.profile_id, position)
+            db.profiles()
+                .compact_project_positions_after(membership.profile_id, position, &mut tx)
                 .await?;
         }
     }
-
-    transaction
-        .commit()
-        .await
-        .context("committing project delete transaction")?;
+    tx.commit().await.context("committing project delete")?;
     Ok(())
 }

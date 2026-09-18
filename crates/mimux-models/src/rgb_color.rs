@@ -2,6 +2,8 @@ use std::fmt::{self, Display, Formatter};
 
 use thiserror::Error;
 
+pub mod preset_color;
+
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct RgbColor([u8; 3]);
 

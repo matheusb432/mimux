@@ -19,15 +19,16 @@ use super::{
         TerminalSessions, TerminalSessionsContext, TerminalStatus, terminal_failure_message,
         terminal_status_label,
     },
+    terminal_swipe_transition::TerminalSwipeTransition,
     ui::{
-        project_session_creator::{ProjectSessionCreator, provide_project_session_creator},
+        project_sessions::{ProjectSessions, provide_project_sessions},
         terminal_action_execution::provide_terminal_action_handlers,
-        terminal_command_palette::provide_terminal_command_palette,
+        terminal_command_palette::{
+            TerminalCommandPaletteSurface, provide_terminal_command_palette,
+        },
         terminal_floating_actions::TerminalFloatingActions,
         terminal_keybar::TerminalKeybar,
-        terminal_keyboard_directional_control::TerminalKeyboardDirectionalControl,
-        terminal_quick_read::TerminalQuickRead,
-        terminal_scroll_joystick::TerminalScrollJoystick,
+        terminal_quick_read::{TerminalQuickReadSurface, provide_terminal_quick_read},
         terminal_selection_interaction::TerminalSelectionInteraction,
         terminal_status::TerminalStatusGlyph,
         terminal_tabs::TerminalTabs,
@@ -41,7 +42,6 @@ use crate::{
         ui::{
             button::{Button, ButtonSize, ButtonVariant},
             dialog::{ConfirmationDialog, ConfirmationDialogContent, DialogActions},
-            floating_control::{FloatingControl, FloatingControlPlacement},
             icon_button::{IconButton, IconButtonTone, IconButtonVariant},
             lucide_icon::LucideIcon,
             screen::TerminalScreen,
@@ -165,7 +165,7 @@ fn MissingMuxSessionDialog() -> impl IntoView {
                             description
                             close_disabled=Signal::derive(move || busy.get())
                         >
-                            <DialogActions>
+                            <DialogActions slot:actions>
                                 <MissingSessionCloseAction
                                     session_name=close_name.get_value()
                                     dialog_state
@@ -244,7 +244,7 @@ fn MissingProjectMuxSessionDialogContent(
             title=t_string!(i18n, terminal.missing_project_session_title)
             description
         >
-            <DialogActions>
+            <DialogActions slot:actions>
                 <MissingSessionCloseAction
                     session_name=close_name.get_value()
                     dialog_state
@@ -359,10 +359,22 @@ fn TerminalLayout() -> impl IntoView {
         i18n.get_locale_untracked(),
     );
     provide_context(selection_interaction);
-    provide_project_session_creator();
+    let viewport = NodeRef::<leptos::html::Div>::new();
+    let navigation = use_app_navigation();
+    TerminalSwipeTransition::provide(
+        viewport,
+        Callback::new(move |name: SessionName| {
+            navigation.terminal.terminal(name.clone());
+            terminal_sessions_ctx
+                .active_terminal
+                .with_untracked(|active| active.as_ref() == Some(&name))
+        }),
+    );
+    provide_project_sessions();
     super::ui::terminal_quick_upload::provide_quick_upload();
     provide_terminal_action_handlers();
     provide_terminal_command_palette();
+    provide_terminal_quick_read();
 
     view! {
         <TerminalScreen>
@@ -383,22 +395,28 @@ fn TerminalLayout() -> impl IntoView {
             }}
             <Show when=move || terminal_sessions_ctx.active_terminal.get().is_some() fallback=|| ()>
                 <TerminalTabs />
-            </Show> <ProjectSessionCreator />
-            <super::ui::terminal_quick_upload::TerminalQuickUpload />
-            <For
-                each=persistent_terminal_sessions
-                key=|mount| {
-                    (
-                        mount.session.name.clone(),
-                        mount.session.generation,
-                        mount.renderer_mount_settings.font_size.as_px(),
-                        mount.renderer_mount_settings.terminal_theme.id(),
-                    )
-                }
-                let:mount
+            </Show> <ProjectSessions /> <super::ui::terminal_quick_upload::TerminalQuickUpload />
+            <div
+                node_ref=viewport
+                class="terminal-session-viewport"
+                class:hidden=move || terminal_sessions_ctx.active_terminal.get().is_none()
             >
-                <PersistentTerminalSession session=mount.session />
-            </For>
+                <For
+                    each=persistent_terminal_sessions
+                    key=|mount| {
+                        (
+                            mount.session.name.clone(),
+                            mount.session.generation,
+                            mount.renderer_mount_settings.font_size.as_px(),
+                            mount.renderer_mount_settings.terminal_theme.id(),
+                        )
+                    }
+                    let:mount
+                >
+                    <PersistentTerminalSession session=mount.session />
+                </For>
+                <super::terminal_controls::TerminalFloatingControls />
+            </div>
             <Show when=move || terminal_sessions_ctx.active_terminal.get().is_some() fallback=|| ()>
                 <ActiveTerminalChrome />
             </Show>
@@ -575,8 +593,25 @@ fn PersistentTerminalSession(session: TerminalSession) -> impl IntoView {
     let bindings = use_persistent_terminal_session(session);
     let name = bindings.name;
     let is_active = bindings.is_active;
+    let transition = expect_context::<TerminalSwipeTransition>();
+    let panel = transition.panel(name.clone(), is_active);
+    let panel_node = NodeRef::<leptos::html::Div>::new();
+    transition.register(name.clone(), bindings.generation, panel_node);
     view! {
-        <div class:contents=move || is_active.get() class:hidden=move || !is_active.get()>
+        <div
+            node_ref=panel_node
+            class="terminal-session-panel"
+            data-swipe=move || panel.get().attribute()
+            aria-hidden=move || (!is_active.get()).to_string()
+            inert=move || !is_active.get()
+            on:transitionend=move |event| {
+                if is_active.get_untracked() && event.target() == event.current_target()
+                    && event.property_name() == "transform"
+                {
+                    transition.finish();
+                }
+            }
+        >
             <TerminalSessionRendererHost
                 session_name=name
                 generation=bindings.generation
@@ -595,13 +630,8 @@ fn ActiveTerminalChrome() -> impl IntoView {
             <div class="order-3 flex flex-col flex-none">
                 <TerminalConnectionControls />
             </div>
-            <TerminalKeyboardDirectionalControl />
-            <FloatingControl placement=FloatingControlPlacement::MiddleEnd>
-                <div class="flex flex-col items-center gap-2">
-                    <TerminalQuickRead />
-                    <TerminalScrollJoystick />
-                </div>
-            </FloatingControl>
+            <TerminalCommandPaletteSurface />
+            <TerminalQuickReadSurface />
         </>
     }
 }
@@ -835,8 +865,8 @@ mod tests {
         sessions.find(&session_name).unwrap().clone()
     }
 
-    fn settings(font_size: &str, theme: &str, directional_control: &str) -> TerminalSettings {
-        match load_terminal_settings(font_size, theme, directional_control) {
+    fn settings(font_size: &str, theme: &str) -> TerminalSettings {
+        match load_terminal_settings(font_size, theme) {
             TerminalSettingsLoad::Valid(settings) => Some(settings),
             TerminalSettingsLoad::Repaired { .. } => None,
         }
@@ -845,16 +875,11 @@ mod tests {
 
     #[test]
     fn renderer_mount_settings_track_only_renderer_preferences() {
-        let base = settings("11", "ayu-mirage", "joystick");
-        let changed_font = settings("12", "ayu-mirage", "joystick");
-        let changed_theme = settings("11", "one-dark-pro", "joystick");
-        let changed_directional_control = settings("11", "ayu-mirage", "dpad");
+        let base = settings("11", "ayu-mirage");
+        let changed_font = settings("12", "ayu-mirage");
+        let changed_theme = settings("11", "one-dark-pro");
 
         let base_mount = TerminalRendererMountSettings::from(&base);
-        assert_eq!(
-            TerminalRendererMountSettings::from(&changed_directional_control),
-            base_mount
-        );
         assert_ne!(
             TerminalRendererMountSettings::from(&changed_font),
             base_mount

@@ -3,6 +3,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
+        atomic::{AtomicBool, Ordering},
         mpsc::{Receiver, Sender, channel},
     },
     thread::JoinHandle,
@@ -40,6 +41,7 @@ pub struct PtyProcess {
     reader: Option<Box<dyn std::io::Read + Send>>,
     child: Option<Box<dyn portable_pty::Child + Send + Sync>>,
     write_handle: Option<JoinHandle<()>>,
+    input_stopped: Arc<AtomicBool>,
     child_label: String,
     log: ChildProcessLog,
 }
@@ -133,7 +135,9 @@ impl PtyProcess {
         let writer = pair.master.take_writer()?;
 
         let (input, in_rx) = channel::<Vec<u8>>();
-        let write_handle = std::thread::spawn(move || write_input(writer, &in_rx));
+        let input_stopped = Arc::new(AtomicBool::new(false));
+        let writer_stopped = Arc::clone(&input_stopped);
+        let write_handle = std::thread::spawn(move || write_input(writer, &in_rx, &writer_stopped));
 
         Ok(Self {
             master: pair.master,
@@ -141,6 +145,7 @@ impl PtyProcess {
             reader: Some(reader),
             child: Some(child),
             write_handle: Some(write_handle),
+            input_stopped,
             child_label,
             log,
         })
@@ -192,17 +197,20 @@ impl PtyProcess {
     }
 
     fn finish_input_writer(&mut self) {
-        // Closing the channel unblocks the writer before the join.
-        self.input.take();
+        // Attachments may retain senders after the process ends, so wake the writer explicitly.
+        self.input_stopped.store(true, Ordering::Release);
+        if let Some(input) = self.input.take() {
+            let _ = input.send(Vec::new());
+        }
         if let Some(h) = self.write_handle.take() {
             let _ = h.join();
         }
     }
 }
 
-fn write_input(mut writer: Box<dyn Write + Send>, input: &Receiver<Vec<u8>>) {
+fn write_input(mut writer: Box<dyn Write + Send>, input: &Receiver<Vec<u8>>, stopped: &AtomicBool) {
     while let Ok(data) = input.recv() {
-        if writer.write_all(&data).is_err() {
+        if stopped.load(Ordering::Acquire) || writer.write_all(&data).is_err() {
             break;
         }
         let _ = writer.flush();

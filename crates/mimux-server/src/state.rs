@@ -5,7 +5,6 @@ use std::{path::PathBuf, sync::Arc};
 use axum::extract::FromRef;
 use mimux_application::{
     ports::{AutostartManager, AutostartManagerError, MuxClient, MuxClientError},
-    projects::ProjectCatalogCache,
     terminal::quick_read::TerminalQuickReadSessions,
 };
 use mimux_infra::{
@@ -118,7 +117,7 @@ pub struct AppState {
     pub(crate) project_file_visibility: GitIgnoreFileVisibility<LocalFileSystem>,
     pub(crate) file_operations: FileOperationAdmission,
     pub(crate) database: sqlx::SqlitePool,
-    pub(crate) project_catalog: Arc<ProjectCatalogCache>,
+    pub(crate) db: mimux_infra::app_db::SqliteAppDb,
     pub(crate) autostart: ConfiguredAutostartManager,
     pub(crate) push: mimux_infra::web_push::WebPushGateway,
     pub(crate) profile_terminal_tab_changes: ProfileTerminalTabChanges,
@@ -149,8 +148,8 @@ impl AppState {
             project_file_visibility: GitIgnoreFileVisibility::new(file_system),
             file_system,
             file_operations: FileOperationAdmission::default(),
+            db: mimux_infra::app_db::SqliteAppDb::new(database.clone()),
             database,
-            project_catalog: Arc::new(ProjectCatalogCache::default()),
             autostart,
             push,
             profile_terminal_tab_changes: ProfileTerminalTabChanges::default(),

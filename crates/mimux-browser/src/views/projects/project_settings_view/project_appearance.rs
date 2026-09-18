@@ -1,7 +1,10 @@
 use leptos::prelude::*;
 use leptos_i18n::t_string;
 use mimux_i18n::use_i18n;
-use mimux_models::{ProjectAppearance, ProjectIcon, rgb_color::RgbColor};
+use mimux_models::{
+    ProjectAppearance, ProjectIcon, ProjectMuxSessionName, ProjectName,
+    project::terminal_tab_title::ProjectTerminalTabTitle, rgb_color::RgbColor,
+};
 use mimux_ui_contracts::test_ids;
 
 use crate::{
@@ -12,11 +15,14 @@ use crate::{
             color_picker::ColorPicker,
             eyebrow::Eyebrow,
             icon_picker::{IconPicker, IconPickerOption},
+            select::{Select, SelectOption},
+            tab_rail::{TabRail, TabRailItem, TabRailPresentation},
         },
     },
     views::projects::{
         project_appearance::{ProjectAppearanceMark, project_icon_label},
         project_icon_catalog::PROJECT_ICON_OPTIONS,
+        project_terminal_tab_title::ProjectTerminalTabTitleContent,
     },
 };
 
@@ -51,6 +57,8 @@ impl ProjectAppearanceEditorState {
 #[component]
 pub(super) fn ProjectAppearanceEditor(
     project_label: String,
+    project_name: ProjectName,
+    session_name: ProjectMuxSessionName,
     state: ProjectAppearanceEditorState,
 ) -> impl IntoView {
     let i18n = use_i18n();
@@ -72,6 +80,8 @@ pub(super) fn ProjectAppearanceEditor(
 
     view! {
         <ProjectAppearanceHeader project_label state draft />
+
+        <ProjectTerminalTabTitleEditor state project_name session_name />
 
         <div class="mt-4">
             <IconPicker
@@ -95,9 +105,10 @@ pub(super) fn ProjectAppearanceEditor(
                     draft
                         .update(|appearance| {
                             *appearance = ProjectAppearance::with_color_override(
-                                appearance.icon().clone(),
-                                color.into(),
-                            );
+                                    appearance.icon().clone(),
+                                    color.into(),
+                                )
+                                .with_terminal_tab_title(appearance.terminal_tab_title());
                         });
                 })
             />
@@ -142,6 +153,87 @@ fn ProjectAppearanceHeader(
                     }
                 }} <span class="max-w-24 truncate text-xs font-semibold">{project_label}</span>
             </div>
+        </div>
+    }
+}
+
+#[component]
+fn ProjectTerminalTabTitleEditor(
+    state: ProjectAppearanceEditorState,
+    project_name: ProjectName,
+    session_name: ProjectMuxSessionName,
+) -> impl IntoView {
+    let i18n = use_i18n();
+    let draft = state.draft;
+    let options = Signal::derive(move || {
+        [
+            (
+                ProjectTerminalTabTitle::IconSessionName,
+                t_string!(i18n, project_appearance.tab_icon_session_name),
+            ),
+            (
+                ProjectTerminalTabTitle::IconProjectName,
+                t_string!(i18n, project_appearance.tab_icon_project_name),
+            ),
+            (
+                ProjectTerminalTabTitle::SessionName,
+                t_string!(i18n, project_appearance.tab_session_name),
+            ),
+            (
+                ProjectTerminalTabTitle::ProjectName,
+                t_string!(i18n, project_appearance.tab_project_name),
+            ),
+            (
+                ProjectTerminalTabTitle::Icon,
+                t_string!(i18n, project_appearance.tab_icon),
+            ),
+        ]
+        .into_iter()
+        .map(|(title, label)| SelectOption::new(title.as_str(), label, false))
+        .collect()
+    });
+    view! {
+        <div class="mt-4 space-y-2">
+            <label for="project-terminal-tab-title" class="text-sm font-semibold">
+                {t_string!(i18n, project_appearance.terminal_tab_title)}
+            </label>
+            <Select
+                id="project-terminal-tab-title"
+                options
+                selected_value=Signal::derive(move || {
+                    draft.get().terminal_tab_title().as_str().to_owned()
+                })
+                aria_label=Signal::derive(move || {
+                    t_string!(i18n, project_appearance.terminal_tab_title).to_owned()
+                })
+                on_change=Callback::new(move |value: String| {
+                    if let Ok(title) = ProjectTerminalTabTitle::try_from(value.as_str()) {
+                        draft
+                            .update(|appearance| {
+                                *appearance = appearance.clone().with_terminal_tab_title(title);
+                            });
+                    }
+                })
+            />
+            <p class="text-xs text-dim">{t_string!(i18n, project_appearance.tab_preview)}</p>
+            <TabRail
+                presentation=TabRailPresentation::Embedded
+                aria_label=t_string!(i18n, project_appearance.tab_preview).to_owned()
+            >
+                <TabRailItem active=true available=true>
+                    <span class="ui-tab-rail-item-trigger">
+                        {move || {
+                            view! {
+                                <ProjectTerminalTabTitleContent
+                                    appearance=draft.get()
+                                    project_name=project_name.clone()
+                                    session_name=session_name.clone()
+                                />
+                            }
+                        }}
+                    </span>
+                </TabRailItem>
+            </TabRail>
         </div>
     }
 }

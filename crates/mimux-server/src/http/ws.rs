@@ -150,6 +150,7 @@ async fn close_terminal_error(socket: WebSocket, error: Error) -> anyhow::Result
         Error::Terminal(
             error @ (TerminalClientError::Open(_)
             | TerminalClientError::Creation(_)
+            | TerminalClientError::Deletion(_)
             | TerminalClientError::UnsupportedTarget { .. }),
         ) => {
             tracing::warn!(error = format!("{error:#}"), "terminal target open failed");

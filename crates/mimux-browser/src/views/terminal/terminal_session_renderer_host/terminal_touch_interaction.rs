@@ -3,6 +3,7 @@ use std::{cell::RefCell, rc::Rc};
 use gloo_timers::callback::Timeout;
 use leptos::{html, prelude::*};
 use leptos_use::{UseEventListenerOptions, use_event_listener_with_options};
+use mimux_models::SessionName;
 use send_wrapper::SendWrapper;
 
 use super::super::{
@@ -15,6 +16,7 @@ use super::super::{
         },
     },
     terminal_state::{SessionGeneration, TerminalSessionsContext, TerminalWheelGesture},
+    terminal_swipe_transition::TerminalSwipeTransition,
     ui::terminal_selection_interaction::TerminalSelectionInteraction,
 };
 
@@ -23,7 +25,7 @@ const TOUCH_POINTER_TYPE: &str = "touch";
 pub(super) fn use_terminal_touch_interaction(
     terminal_host: NodeRef<html::Div>,
     generation: SessionGeneration,
-    navigate: Callback<TerminalTouchNavigation, bool>,
+    navigate: Callback<TerminalTouchNavigation, Option<SessionName>>,
 ) {
     let interaction = Rc::new(TerminalTouchInteraction::new(
         terminal_host,
@@ -92,14 +94,15 @@ struct TerminalTouchInteraction {
     generation: SessionGeneration,
     terminal_sessions_ctx: TerminalSessionsContext,
     selection_interaction: TerminalSelectionInteraction,
-    navigate: Callback<TerminalTouchNavigation, bool>,
+    transition: TerminalSwipeTransition,
+    navigate: Callback<TerminalTouchNavigation, Option<SessionName>>,
 }
 
 impl TerminalTouchInteraction {
     fn new(
         terminal_host: NodeRef<html::Div>,
         generation: SessionGeneration,
-        navigate: Callback<TerminalTouchNavigation, bool>,
+        navigate: Callback<TerminalTouchNavigation, Option<SessionName>>,
     ) -> Self {
         Self {
             gesture: RefCell::new(TerminalTouchGesture::default()),
@@ -109,6 +112,7 @@ impl TerminalTouchInteraction {
             generation,
             terminal_sessions_ctx: expect_context::<TerminalSessionsContext>(),
             selection_interaction: expect_context::<TerminalSelectionInteraction>(),
+            transition: expect_context::<TerminalSwipeTransition>(),
             navigate,
         }
     }
@@ -131,7 +135,7 @@ impl TerminalTouchInteraction {
             touch_point(event),
             self.selection_interaction.is_selecting_untracked(),
         );
-        self.apply(action);
+        self.apply(action, event.time_stamp());
         self.refresh_hold_timeout();
     }
 
@@ -143,7 +147,7 @@ impl TerminalTouchInteraction {
         }
         consume_touch_event(event);
         let action = self.gesture.borrow_mut().pointer_move(touch_point(event));
-        self.apply(action);
+        self.apply(action, event.time_stamp());
         self.refresh_hold_timeout();
     }
 
@@ -155,7 +159,7 @@ impl TerminalTouchInteraction {
         }
         consume_touch_event(event);
         let action = self.gesture.borrow_mut().pointer_up(touch_point(event));
-        self.apply(action);
+        self.apply(action, event.time_stamp());
         self.refresh_hold_timeout();
         self.release_pointer(event.pointer_id());
     }
@@ -167,7 +171,7 @@ impl TerminalTouchInteraction {
         }
         consume_touch_event(event);
         let action = self.gesture.borrow_mut().pointer_cancel(event.pointer_id());
-        self.apply(action);
+        self.apply(action, event.time_stamp());
         self.refresh_hold_timeout();
         self.release_pointer(event.pointer_id());
     }
@@ -178,7 +182,7 @@ impl TerminalTouchInteraction {
             return;
         }
         let action = self.gesture.borrow_mut().pointer_cancel(event.pointer_id());
-        self.apply(action);
+        self.apply(action, event.time_stamp());
         self.refresh_hold_timeout();
     }
 
@@ -239,15 +243,16 @@ impl TerminalTouchInteraction {
             return;
         }
         let action = self.gesture.borrow_mut().hold(pointer_id);
-        self.apply(action);
+        self.apply(action, 0.0);
     }
 
-    fn apply(&self, action: Option<TerminalTouchGestureAction>) {
+    fn apply(&self, action: Option<TerminalTouchGestureAction>, time_ms: f64) {
         let Some(action) = action else {
             return;
         };
         match action {
             TerminalTouchGestureAction::FocusKeyboard => {
+                self.transition.reset();
                 self.selection_interaction.cancel_selection();
                 self.terminal_sessions_ctx.restore_keyboard_focus();
             }
@@ -255,13 +260,31 @@ impl TerminalTouchInteraction {
             TerminalTouchGestureAction::EndScroll => self.end_scroll(),
             TerminalTouchGestureAction::Navigate(navigation) => {
                 self.end_scroll();
-                self.navigate.run(navigation);
+                if let Some(name) = self.navigate.run(navigation) {
+                    self.transition.navigate(name);
+                }
             }
+            TerminalTouchGestureAction::StartSwipe(displacement_px) => {
+                self.transition
+                    .begin(self.generation, displacement_px, time_ms, self.navigate);
+            }
+            TerminalTouchGestureAction::UpdateSwipe(displacement_px) => {
+                self.transition
+                    .track(self.generation, displacement_px, time_ms);
+            }
+            TerminalTouchGestureAction::FinishSwipe(displacement_px) => {
+                self.transition
+                    .release(self.generation, displacement_px, time_ms);
+            }
+            TerminalTouchGestureAction::CancelSwipe => self.transition.cancel(self.generation),
             TerminalTouchGestureAction::BeginSelection {
                 pointer_id,
                 anchor,
                 focus,
-            } => self.begin_selection(pointer_id, anchor, focus),
+            } => {
+                self.transition.reset();
+                self.begin_selection(pointer_id, anchor, focus);
+            }
             TerminalTouchGestureAction::UpdateSelection { pointer_id, focus } => {
                 self.selection_interaction
                     .update_pointer_drag(pointer_id, self.visible_pointer_cell(focus));
@@ -360,7 +383,7 @@ impl TerminalTouchInteraction {
     fn dispose(&self) {
         self.hold_timeout.borrow_mut().take();
         let action = self.gesture.borrow_mut().cancel_all();
-        self.apply(action);
+        self.apply(action, 0.0);
         self.end_scroll();
     }
 }

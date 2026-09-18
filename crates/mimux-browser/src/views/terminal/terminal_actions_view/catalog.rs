@@ -1,7 +1,7 @@
 use leptos::prelude::*;
 use leptos_i18n::t_string;
-use mimux_i18n::{list_command_palette_actions_error_message, use_i18n};
-use mimux_models::CmdPaletteAction;
+use mimux_i18n::{list_terminal_actions_error_message, use_i18n};
+use mimux_models::TerminalAction;
 use mimux_ui_contracts::test_ids;
 
 use crate::{
@@ -24,13 +24,9 @@ use crate::{
             status_state::{StatusState, StatusStateVariant},
         },
     },
-    views::terminal::{
-        cmd_pallete::api::query::{
-            invalidate_command_palette_action_queries, use_list_command_palette_actions,
-        },
-        terminal_actions::{
-            custom_action_detail, custom_action_display_label, terminal_action_icon,
-        },
+    views::terminal::terminal_actions::{
+        api::query::{invalidate_terminal_action_queries, use_list_terminal_actions},
+        terminal_action_presentation,
     },
 };
 
@@ -38,14 +34,14 @@ use crate::{
 pub(crate) fn TerminalActionCatalogView() -> impl IntoView {
     let i18n = use_i18n();
     let navigation = use_app_navigation();
-    let actions_resource = use_list_command_palette_actions();
+    let actions_resource = use_list_terminal_actions();
 
     view! {
         <Screen>
             <AppBar
                 title=t_string!(i18n, shared_actions.title)
-                back_label=t_string!(i18n, shared_actions.back_to_terminal)
-                on_back=Callback::new(move |()| navigation.settings.terminal())
+                back_label=t_string!(i18n, terminal_layouts.back_to_layout)
+                on_back=Callback::new(move |()| navigation.settings.terminal_layout_settings())
             >
                 <IconButton
                     test_id=test_ids::TERMINAL_ACTION_CATALOG_CREATE.value()
@@ -74,7 +70,7 @@ pub(crate) fn TerminalActionCatalogView() -> impl IntoView {
                                 "loading shared action catalog failed",
                                 i18n.get_locale(),
                                 &error,
-                                list_command_palette_actions_error_message,
+                                list_terminal_actions_error_message,
                             );
                             let action: Children = Box::new(move || {
                                 view! {
@@ -82,7 +78,7 @@ pub(crate) fn TerminalActionCatalogView() -> impl IntoView {
                                         variant=ButtonVariant::AccentSubtle
                                         size=ButtonSize::Compact
                                         on_click=Callback::new(move |()| {
-                                            invalidate_command_palette_action_queries();
+                                            invalidate_terminal_action_queries();
                                         })
                                     >
                                         {t_string!(i18n, common.retry)}
@@ -131,14 +127,15 @@ pub(crate) fn TerminalActionCatalogView() -> impl IntoView {
 }
 
 #[component]
-fn ActionCatalogRow(action: CmdPaletteAction) -> impl IntoView {
+fn ActionCatalogRow(action: TerminalAction) -> impl IntoView {
     let i18n = use_i18n();
     let navigation = use_app_navigation();
     let action_id = action.id();
-    let label = custom_action_display_label(action.label(), action.icon().as_ref());
-    let detail = custom_action_detail(i18n.get_locale(), action.definition());
-    let icon = terminal_action_icon(action.icon().as_ref());
-    let color = action.color_override();
+    let presentation = terminal_action_presentation(i18n.get_locale(), &action);
+    let label = presentation.label;
+    let detail = presentation.detail;
+    let icon = presentation.icon;
+    let color = presentation.color;
 
     view! {
         <SettingsRow

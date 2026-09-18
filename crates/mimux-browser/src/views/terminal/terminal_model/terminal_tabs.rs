@@ -43,6 +43,33 @@ pub(in crate::views::terminal) fn cycle_tab_session(
         .clone()
 }
 
+pub(in crate::views::terminal) fn replacement_after_deletion(
+    tabs: &[VisibleTerminalTab],
+    deleted: &SessionName,
+    open: &[SessionName],
+) -> Option<SessionName> {
+    let remaining = |name: &&SessionName| *name != deleted && open.contains(name);
+    let Some(index) = tabs.iter().position(|tab| tab.contains(deleted)) else {
+        return open.iter().find(remaining).cloned();
+    };
+    tabs[index]
+        .session_names
+        .iter()
+        .find(remaining)
+        .cloned()
+        .or_else(|| {
+            tabs[index + 1..]
+                .iter()
+                .chain(&tabs[..index])
+                .find_map(|tab| {
+                    std::iter::once(&tab.activation_name)
+                        .chain(&tab.session_names)
+                        .find(remaining)
+                        .cloned()
+                })
+        })
+}
+
 /// Builds one tab per profile project followed by ungrouped open sessions.
 pub(in crate::views::terminal) fn visible_tabs(
     profile_projects: Option<&[ProfileProject]>,
@@ -130,10 +157,10 @@ pub(in crate::views::terminal) fn step_open_terminal_project(
     }
     let current_index = tabs.iter().position(|tab| tab.contains(current))?;
     let next_index = match direction {
-        TerminalTabDirection::Previous => (current_index + tabs.len() - 1) % tabs.len(),
-        TerminalTabDirection::Next => (current_index + 1) % tabs.len(),
+        TerminalTabDirection::Previous => current_index.checked_sub(1)?,
+        TerminalTabDirection::Next => current_index + 1,
     };
-    Some(tabs[next_index].activation_name.clone())
+    tabs.get(next_index).map(|tab| tab.activation_name.clone())
 }
 
 /// Selects a project-local neighbor without wrapping at either boundary.
@@ -206,6 +233,52 @@ mod tests {
     }
 
     #[test]
+    fn deletion_prefers_open_siblings_then_projects_to_the_right_and_wraps() {
+        let open = names(&["delta", "atlas", "comet", "beacon", "beacon-1"]);
+        let tabs = visible_tabs(
+            Some(&profile_projects(&["ATL", "BCN", "CMT", "DLT"])),
+            None,
+            None,
+            &[
+                tracked_project("ATL", "atlas"),
+                tracked_project("BCN", "beacon"),
+                tracked_project("CMT", "comet"),
+                tracked_project("DLT", "delta"),
+            ],
+            &open,
+            &open,
+        );
+        assert_eq!(
+            replacement_after_deletion(&tabs, &name("beacon"), &open),
+            Some(name("beacon-1"))
+        );
+        assert_eq!(
+            replacement_after_deletion(
+                &tabs,
+                &name("beacon-1"),
+                &names(&["delta", "atlas", "comet", "beacon-1"])
+            ),
+            Some(name("comet"))
+        );
+        assert_eq!(
+            replacement_after_deletion(
+                &tabs,
+                &name("beacon"),
+                &names(&["atlas", "beacon", "delta"])
+            ),
+            Some(name("delta"))
+        );
+        assert_eq!(
+            replacement_after_deletion(&tabs, &name("delta"), &open),
+            Some(name("atlas"))
+        );
+        assert_eq!(
+            replacement_after_deletion(&tabs, &name("atlas"), &names(&["atlas"])),
+            None
+        );
+    }
+
+    #[test]
     fn cycling_keeps_missing_open_slots_and_wraps_to_the_canonical_session() {
         let tabs = visible_tabs(
             Some(&profile_projects(&["MUX"])),
@@ -248,7 +321,7 @@ mod tests {
     }
 
     #[test]
-    fn horizontal_steps_move_between_projects_in_profile_order() {
+    fn horizontal_steps_follow_profile_order_without_wrapping() {
         let profile_projects = profile_projects(&["MUX", "LOM"]);
         let projects = [
             tracked_project("MUX", "mux"),
@@ -264,8 +337,42 @@ mod tests {
         );
         assert_eq!(
             step_open_terminal_project(&tabs, &name("loom"), TerminalTabDirection::Next,),
+            None
+        );
+        assert_eq!(
+            step_open_terminal_project(&tabs, &name("mux-1"), TerminalTabDirection::Previous,),
+            None
+        );
+        assert_eq!(
+            step_open_terminal_project(&tabs, &name("loom"), TerminalTabDirection::Previous,),
             Some(name("mux"))
         );
+    }
+
+    #[test]
+    fn horizontal_steps_skip_closed_projects_and_require_an_open_neighbor() {
+        let projects = [
+            tracked_project("AA", "first"),
+            tracked_project("BB", "closed"),
+            tracked_project("CC", "last"),
+        ];
+        let live = names(&["first", "closed", "last"]);
+        let profile = profile_projects(&["AA", "BB", "CC"]);
+        for open in [names(&[]), names(&["first"]), names(&["first", "last"])] {
+            let tabs = visible_tabs(Some(&profile), None, None, &projects, &live, &open);
+            assert_eq!(
+                step_open_terminal_project(&tabs, &name("first"), TerminalTabDirection::Next),
+                (open.len() == 2).then(|| name("last"))
+            );
+            assert_eq!(
+                step_open_terminal_project(&tabs, &name("first"), TerminalTabDirection::Previous),
+                None
+            );
+            assert_eq!(
+                step_open_terminal_project(&tabs, &name("unknown"), TerminalTabDirection::Next),
+                None
+            );
+        }
     }
 
     #[test]

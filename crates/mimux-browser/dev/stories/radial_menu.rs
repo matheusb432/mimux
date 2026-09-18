@@ -2,15 +2,12 @@ use holt_book::{story, variant};
 use leptos::prelude::*;
 
 use crate::{
-    button::{Button, ButtonSize, ButtonVariant},
-    checkbox::Checkbox,
     lucide_icon::LucideIcon,
     preview::ComponentPreview,
     radial_menu::{
         RadialMenu, RadialMenuAction, RadialMenuGraph, RadialMenuItem, RadialMenuItems,
         RadialMenuLabels, RadialMenuWheel, use_radial_menu::use_radial_menu,
     },
-    selection_dropdown::SelectionDropdown,
     tab_rail::{
         TabRail, TabRailAction, TabRailActionTone, TabRailDismissButton, TabRailItem,
         TabRailItemTrigger, TabRailLabel,
@@ -33,7 +30,7 @@ fn orbit() -> AnyView {
     let selected_action = RwSignal::new("No action selected".to_owned());
     let root_items = match RadialMenuItems::try_new(
         [
-            ("new-session", "New session", icondata::LuSquarePlus),
+            ("new-session", "Sessions", icondata::LuSquarePlus),
             ("paste", "Paste", icondata::LuClipboardPaste),
             ("settings", "Settings", icondata::LuSettings2),
             ("select-text", "Select text", icondata::LuTextSelect),
@@ -141,53 +138,24 @@ fn active_session_name(session_names: &[String], selected_index: usize) -> Strin
 }
 
 #[variant]
-fn multi_session_feature() -> AnyView {
-    let session_names = RwSignal::new(vec!["mux".to_owned()]);
+fn grouped_session_tabs() -> AnyView {
+    let session_names = RwSignal::new(vec![
+        "mux".to_owned(),
+        "mux-1".to_owned(),
+        "mux-2".to_owned(),
+    ]);
     let selected_session_index = RwSignal::new(0_usize);
-    let session_creator_open = RwSignal::new(false);
-    let mux_one_selected = RwSignal::new(false);
-    let mux_two_selected = RwSignal::new(false);
-    let status = RwSignal::new("Open Actions and choose New session.".to_owned());
+    let status = RwSignal::new("Switch sessions within the project tab.".to_owned());
     let session_options =
         Signal::derive(move || session_names.with(|names| session_option_labels(names)));
     let selected_session_label = Signal::derive(move || {
         session_names.with(|names| active_session_name(names, selected_session_index.get()))
     });
-    let mux_one_exists = Signal::derive(move || {
-        session_names.with(|names| names.iter().any(|name| name == "mux-1"))
-    });
-    let mux_two_exists = Signal::derive(move || {
-        session_names.with(|names| names.iter().any(|name| name == "mux-2"))
-    });
-    let creation_selection_summary = Signal::derive(move || {
-        match [mux_one_selected, mux_two_selected]
-            .into_iter()
-            .filter(|selected| selected.get())
-            .count()
-        {
-            0 => "Choose sessions to create".to_owned(),
-            1 => "1 session selected".to_owned(),
-            count => format!("{count} sessions selected"),
-        }
-    });
-    let creation_disabled =
-        Signal::derive(move || !mux_one_selected.get() && !mux_two_selected.get());
-    let new_session_action = RadialMenuAction::new(
-        || true,
-        move || {
-            mux_one_selected.set(false);
-            mux_two_selected.set(false);
-            session_creator_open.set(true);
-            status.set(
-                "Choose sessions to create. The first selection opens after creation.".to_owned(),
-            );
-            true
-        },
-    );
+    let new_session_action = preview_action(status, "Sessions");
     let root_items = match RadialMenuItems::try_new(vec![
         RadialMenuItem::action(
             "new-session",
-            "New session",
+            "Sessions",
             icondata::LuSquarePlus,
             new_session_action,
         ),
@@ -235,35 +203,6 @@ fn multi_session_feature() -> AnyView {
     };
     let graph = StoredValue::new(graph);
     let radial_menu_state = use_radial_menu(Signal::derive(move || Some(graph.get_value())));
-    let create_sessions = Callback::new(move |()| {
-        let mut names = session_names.get_untracked();
-        let mut created = Vec::new();
-        for (name, selected) in [
-            ("mux-1", mux_one_selected.get_untracked()),
-            ("mux-2", mux_two_selected.get_untracked()),
-        ] {
-            if selected && !names.iter().any(|existing| existing == name) {
-                names.push(name.to_owned());
-                created.push(name);
-            }
-        }
-        let Some(opened_name) = created.first().copied() else {
-            return;
-        };
-        let Some(opened_index) = names.iter().position(|name| name == opened_name) else {
-            return;
-        };
-        session_names.set(names);
-        selected_session_index.set(opened_index);
-        mux_one_selected.set(false);
-        mux_two_selected.set(false);
-        session_creator_open.set(false);
-        status.set(format!(
-            "Created {}. Opened {opened_name}.",
-            created.join(" and "),
-        ));
-    });
-
     view! {
         <ComponentPreview>
             <div data-component-preview-fill class="relative h-112 overflow-hidden bg-bg2">
@@ -377,103 +316,6 @@ fn multi_session_feature() -> AnyView {
                         {move || status.get()}
                     </span>
                 </div>
-                <Show when=move || session_creator_open.get()>
-                    <div class="absolute inset-x-3 top-16 z-(--z-popover) rounded-2xl border border-line bg-bg p-3 shadow-dialog">
-                        <div class="mb-3">
-                            <h3 class="text-sm font-bold text-text">"Create project sessions"</h3>
-                            <p class="mt-1 text-xs text-dim">
-                                "The first selected session opens after creation."
-                            </p>
-                        </div>
-                        <SelectionDropdown
-                            label="Project sessions"
-                            selection_summary=creation_selection_summary
-                            open_initial=true
-                        >
-                            <div class="flex flex-col gap-1.5 p-2.5">
-                                <Checkbox
-                                    checked=Signal::derive(move || {
-                                        mux_one_exists.get() || mux_one_selected.get()
-                                    })
-                                    disabled=mux_one_exists
-                                    on_change=Callback::new(move |checked| {
-                                        mux_one_selected.set(checked);
-                                    })
-                                >
-                                    <span class="min-w-0 flex-1">
-                                        <span class="block font-mono text-sm font-semibold">
-                                            "mux-1"
-                                        </span>
-                                        <span class="mt-0.5 block text-xs text-faint">
-                                            {move || {
-                                                if mux_one_exists.get() {
-                                                    "Already exists"
-                                                } else {
-                                                    "Available to create"
-                                                }
-                                            }}
-                                        </span>
-                                    </span>
-                                </Checkbox>
-                                <Checkbox
-                                    checked=Signal::derive(move || {
-                                        mux_two_exists.get() || mux_two_selected.get()
-                                    })
-                                    disabled=mux_two_exists
-                                    on_change=Callback::new(move |checked| {
-                                        mux_two_selected.set(checked);
-                                    })
-                                >
-                                    <span class="min-w-0 flex-1">
-                                        <span class="block font-mono text-sm font-semibold">
-                                            "mux-2"
-                                        </span>
-                                        <span class="mt-0.5 block text-xs text-faint">
-                                            {move || {
-                                                if mux_two_exists.get() {
-                                                    "Already exists"
-                                                } else {
-                                                    "Available to create"
-                                                }
-                                            }}
-                                        </span>
-                                    </span>
-                                </Checkbox>
-                            </div>
-                        </SelectionDropdown>
-                        <div class="mt-3 flex justify-end gap-2">
-                            <Button
-                                size=ButtonSize::Compact
-                                variant=ButtonVariant::Ghost
-                                on_click=Callback::new(move |()| {
-                                    mux_one_selected.set(false);
-                                    mux_two_selected.set(false);
-                                    session_creator_open.set(false);
-                                    status.set("Session creation cancelled.".to_owned());
-                                })
-                            >
-                                "Cancel"
-                            </Button>
-                            <Button
-                                size=ButtonSize::Compact
-                                disabled=creation_disabled
-                                on_click=create_sessions
-                            >
-                                {move || {
-                                    let count = [mux_one_selected, mux_two_selected]
-                                        .into_iter()
-                                        .filter(|selected| selected.get())
-                                        .count();
-                                    match count {
-                                        0 => "Create selected".to_owned(),
-                                        1 => "Create 1 session".to_owned(),
-                                        count => format!("Create {count} sessions"),
-                                    }
-                                }}
-                            </Button>
-                        </div>
-                    </div>
-                </Show>
                 <div class="absolute bottom-3 right-3">
                     <RadialMenu
                         state=radial_menu_state
@@ -493,6 +335,6 @@ fn multi_session_feature() -> AnyView {
     .into_any()
 }
 
-/// Interactive radial menu layouts and the complete grouped-session preview.
+/// Interactive radial menus and grouped session tabs.
 #[story(id = "radial-menu", name = "Radial Menu")]
-const RADIAL_MENU: () = &[multi_session_feature, orbit];
+const RADIAL_MENU: () = &[grouped_session_tabs, orbit];

@@ -30,8 +30,17 @@ impl ProcessTree {
     /// Returns an error when the root process or its procfs measurements cannot be read.
     pub fn rss_bytes(&self) -> Result<u64> {
         self.pids()?.into_iter().try_fold(0_u64, |total, pid| {
-            let statm = fs::read_to_string(format!("/proc/{pid}/statm"))
-                .with_context(|| format!("reading RSS for process {pid}"))?;
+            let statm = match fs::read_to_string(format!("/proc/{pid}/statm")) {
+                Ok(value) => value,
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::NotFound && pid != self.root_pid =>
+                {
+                    return Ok(total);
+                }
+                Err(error) => {
+                    return Err(error).with_context(|| format!("reading RSS for process {pid}"));
+                }
+            };
             let rss_pages = statm
                 .split_whitespace()
                 .nth(1)
@@ -71,8 +80,18 @@ impl ProcessTree {
         self.pids()?
             .into_iter()
             .try_fold(0_u64, |process_total, pid| {
-                let tasks = fs::read_dir(format!("/proc/{pid}/task"))
-                    .with_context(|| format!("reading threads for process {pid}"))?;
+                let tasks = match fs::read_dir(format!("/proc/{pid}/task")) {
+                    Ok(value) => value,
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::NotFound && pid != self.root_pid =>
+                    {
+                        return Ok(process_total);
+                    }
+                    Err(error) => {
+                        return Err(error)
+                            .with_context(|| format!("reading threads for process {pid}"));
+                    }
+                };
                 let mut total = process_total;
                 for task in tasks {
                     let task = task.context("reading a process thread entry")?;
@@ -106,6 +125,7 @@ impl ProcessTree {
                 Err(error)
                     if error.kind() == std::io::ErrorKind::NotFound && pid != self.root_pid =>
                 {
+                    included.remove(&pid);
                     continue;
                 }
                 Err(error) => {

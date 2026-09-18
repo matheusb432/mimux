@@ -1,0 +1,48 @@
+@layer components {
+  .layout-workspace-container { @apply flex min-h-0 min-w-0 flex-1 flex-col; container-type: inline-size; }
+  .layout-workspace-header-actions { @apply flex shrink-0 items-center gap-1; }
+  .layout-workspace-main { @apply grid min-h-0 min-w-0 flex-1 overflow-hidden border-0 p-0 m-0; grid-template-rows: auto minmax(0, 1fr); }
+  .layout-workspace-sidebar { @apply relative flex min-w-0 items-center gap-1 border-b border-line px-3 py-2; }
+  .layout-workspace-choices { @apply flex min-w-0 flex-1 flex-nowrap gap-1.5 overflow-x-auto; scrollbar-width: none; }
+  .layout-workspace-choice { @apply flex shrink-0 grow items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-line bg-surface px-3 py-1.5 text-sm; min-height: var(--spacing-touch-target); }
+  .layout-workspace-choice strong { @apply overflow-hidden text-ellipsis text-sm; max-width: 14rem; }
+  .layout-workspace-choice[aria-pressed="true"] { @apply border-accent bg-accent/10; }
+  .layout-workspace-workspace { @apply flex min-h-0 min-w-0 flex-col; }
+  .layout-workspace-tabs { @apply flex shrink-0 border-b border-line; }
+  .layout-workspace-tabs > button { @apply flex min-h-12 flex-1 items-center justify-center gap-2 border-b-2 border-transparent p-2 text-sm font-semibold text-dim; }
+  .layout-workspace-tabs > [aria-selected="true"] { @apply border-accent text-accent; }
+  .layout-workspace-tab-dirty { @apply text-micro text-warning; }
+  .layout-workspace-panel-heading { @apply flex shrink-0 items-center justify-between gap-2 border-b border-line px-3 py-1; }
+  .layout-workspace-panel-heading h2 { @apply m-0 shrink-0 text-xs font-semibold text-dim; }
+  .layout-workspace-setup-change { @apply flex min-h-touch-target min-w-0 items-center gap-1.5 text-sm; }
+  .layout-workspace-setup-change > span:first-child { @apply truncate; }
+  .layout-workspace-change-label { @apply ml-1.5 text-xs text-accent; }
+  .layout-workspace-setup-options { @apply m-0 grid min-w-0 gap-1 border-0 p-0; }
+  .layout-workspace-setup-options > button { @apply flex min-h-touch-target min-w-0 items-center justify-between gap-3 rounded-lg border border-line px-3 py-2 text-left; }
+  .layout-workspace-setup-options > button > span:first-child { overflow-wrap: anywhere; }
+  .layout-workspace-setup-options > button[aria-pressed="true"] { @apply border-accent bg-accent/10 text-accent; }
+  .layout-workspace-editor-panel:not([hidden]), .layout-workspace-editor { @apply m-0 flex min-h-0 min-w-0 flex-1 flex-col border-0 p-0; }
+  .layout-workspace-actions { @apply min-w-0 px-3; }
+  .layout-workspace-actions .ui-reorderable-list-item-button { @apply min-h-16; }
+  .layout-workspace-actions .ui-reorderable-list-item-actions { @apply gap-0; }
+  .layout-workspace-list-toolbar { @apply flex min-h-14 shrink-0 items-center justify-between gap-2 py-1; }
+  .layout-workspace-list-toolbar .ui-dialog-trigger { @apply inline-flex w-auto min-h-touch-target items-center gap-1.5 rounded-lg border-0 bg-transparent px-3 text-sm font-semibold text-accent; }
+  .layout-workspace-breadcrumb { @apply flex min-h-touch-target min-w-0 items-center overflow-x-auto text-xs text-dim; }
+  .layout-workspace-breadcrumb button { @apply min-h-touch-target shrink-0 px-2; }
+  .layout-workspace-breadcrumb button + button::before { content: "/"; @apply mr-3 text-faint; }
+  .layout-workspace-breadcrumb button:last-child { @apply text-text; }
+  .layout-workspace-preview { @apply my-2 text-xs text-dim; }
+  .layout-workspace-preview summary { @apply min-h-touch-target cursor-pointer content-center; }
+  .layout-workspace-preview .ui-key-tray { @apply max-w-full; }
+  .layout-workspace-main button:focus-visible { @apply outline-2 outline-offset-2 outline-accent; }
+  .layout-workspace-main button:disabled { @apply cursor-not-allowed opacity-45; }
+  .layout-workspace-choice:active, .layout-workspace-setup-options > button:active { @apply bg-surface2; }
+  .layout-workspace-editor-panel .profile-editor-status { @apply min-h-9; }
+
+  @container (min-width: 48rem) {
+    .layout-workspace-main { grid-template-columns: 15rem minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+    .layout-workspace-sidebar { @apply flex-col items-stretch border-r border-b-0 px-4 py-6; }
+    .layout-workspace-choices { @apply min-h-0 basis-auto grow-0 flex-col overflow-y-auto; }
+    .layout-workspace-choice { @apply shrink-0; }
+  }
+}

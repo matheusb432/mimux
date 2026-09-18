@@ -10,6 +10,7 @@ use mimux_application::profiles::{
     set_active_profile::{self, SetActiveProfileError},
     set_profile_file_filter::{self, SetProfileFileFilterError},
     update_profile::{self, UpdateProfileError},
+    update_profile_appearance::{self, UpdateProfileAppearanceError},
 };
 use mimux_models::{ProfileName, ProjectId};
 use mimux_wire::{
@@ -21,8 +22,9 @@ use mimux_wire::{
         GetActiveProfileRequest, GetActiveProfileResponse, GetProfileRequest, GetProfileResponse,
         ListProfilesRequest, ListProfilesResponse, MoveProfileProjectRequest,
         MoveProfileProjectResponse, SetActiveProfileRequest, SetActiveProfileResponse,
-        SetProfileFileFilterRequest, SetProfileFileFilterResponse, UpdateProfileRequest,
-        UpdateProfileResponse, profile_service_server::ProfileService,
+        SetProfileFileFilterRequest, SetProfileFileFilterResponse, UpdateProfileAppearanceRequest,
+        UpdateProfileAppearanceResponse, UpdateProfileRequest, UpdateProfileResponse,
+        profile_service_server::ProfileService,
     },
 };
 use tonic::{Code, Request, Response, Status};
@@ -48,6 +50,31 @@ impl ProfileApi {
 
 #[tonic::async_trait]
 impl ProfileService for ProfileApi {
+    async fn update_profile_appearance(
+        &self,
+        request: Request<UpdateProfileAppearanceRequest>,
+    ) -> Result<Response<UpdateProfileAppearanceResponse>, Status> {
+        let request = request.into_inner();
+        let command = update_profile_appearance::UpdateProfileAppearance {
+            profile_id: decode_profile_id(request.profile_id)?,
+            appearance: request
+                .appearance
+                .ok_or_else(|| invalid_argument("appearance"))?
+                .try_into()
+                .map_err(|_| invalid_argument("appearance"))?,
+            appearance_observed: request
+                .appearance_observed
+                .ok_or_else(|| invalid_argument("appearance_observed"))?
+                .try_into()
+                .map_err(|_| invalid_argument("appearance_observed"))?,
+        };
+        let mut connection = acquire_database_connection(&self.state.database).await?;
+        update_profile_appearance::execute(command, &mut connection)
+            .await
+            .map_err(update_profile_appearance_status)?;
+        Ok(Response::new(UpdateProfileAppearanceResponse {}))
+    }
+
     async fn list_profiles(
         &self,
         _: Request<ListProfilesRequest>,
@@ -327,6 +354,11 @@ fn get_profile_status(error: GetProfileError) -> Status {
 
 fn create_profile_status(error: CreateProfileError) -> Status {
     match error {
+        CreateProfileError::AppearancesExhausted => status(
+            Code::ResourceExhausted,
+            "all profile appearances are in use",
+            error_detail(ErrorReason::ProfileAppearancesExhausted),
+        ),
         CreateProfileError::AlreadyExists(profile_name) => status(
             Code::AlreadyExists,
             "profile already exists",
@@ -340,6 +372,32 @@ fn create_profile_status(error: CreateProfileError) -> Status {
             &error,
             Code::Internal,
             "profile could not be created",
+            error_detail(ErrorReason::Unexpected),
+        ),
+    }
+}
+
+fn update_profile_appearance_status(error: UpdateProfileAppearanceError) -> Status {
+    match error {
+        UpdateProfileAppearanceError::NotFound(profile_id) => profile_not_found(profile_id),
+        UpdateProfileAppearanceError::Conflict => status(
+            Code::Aborted,
+            "profile appearance changed",
+            error_detail(ErrorReason::ProfileAppearanceConflict),
+        ),
+        UpdateProfileAppearanceError::InUse(profile_name) => status(
+            Code::AlreadyExists,
+            "profile appearance is in use",
+            ErrorDetail {
+                profile_name: Some(profile_name.to_string()),
+                ..error_detail(ErrorReason::ProfileAppearanceInUse)
+            },
+        ),
+        UpdateProfileAppearanceError::Unexpected(error) => logged_status(
+            "updating profile appearance failed",
+            &error,
+            Code::Internal,
+            "profile appearance could not be updated",
             error_detail(ErrorReason::Unexpected),
         ),
     }

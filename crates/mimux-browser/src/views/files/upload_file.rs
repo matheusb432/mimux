@@ -257,8 +257,6 @@ fn UploadFileActionContent(
             .is_some_and(|current| current.stage.is_uploading());
         if uploading && !dialog.is_open() {
             dialog.open_from_trigger(control.trigger_test_id.to_owned());
-        } else if !dialog.is_open() && flow.get_untracked().is_some() {
-            flow.set(None);
         }
     });
 
@@ -297,7 +295,7 @@ fn UploadFileActionContent(
                             <p class="files-upload-complete-path" data-testid="quick-upload-result">
                                 {copied_path.get_value()}
                             </p>
-                            <DialogActions>
+                            <DialogActions slot:actions>
                                 <IconButton
                                     aria_label=t_string!(i18n, files.copy_path)
                                     on_click=Callback::new(move |()| {
@@ -305,7 +303,7 @@ fn UploadFileActionContent(
                                             return;
                                         };
                                         copy.run(copied_path.get_value());
-                                        close_copy_path_dialog.run(());
+                                        dialog.close();
                                     })
                                 >
                                     <LucideIcon icon=icondata::LuCopy size=24 />
@@ -396,7 +394,7 @@ fn UploadFileActionContent(
                                         </p>
                                     }
                                 })}
-                            <DialogActions>
+                            <DialogActions slot:actions>
                                 <IconButton
                                     variant=IconButtonVariant::Primary
                                     test_id=test_ids.confirm

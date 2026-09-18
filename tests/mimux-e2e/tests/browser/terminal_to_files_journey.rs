@@ -4,18 +4,20 @@ use anyhow::{Context as _, Result, ensure};
 use mimux_e2e::{
     app::{self, ProfileFileFilterSeed, ProfileSeed, ServerOptions, TrackedProjectSeed},
     browser::Engine,
-    handles, pointer, terminal,
+    handles, pointer,
+    spec::Spec,
+    terminal,
 };
 use playwright_rs::{expect, protocol::GrantPermissionsOptions};
 
-use crate::support::{Spec, filter_has_text, focus_terminal, get_button};
+use crate::support::{filter_has_text, focus_terminal, get_button};
 
 const FIXTURE_NAME: &str = "journey.txt";
 const FIXTURE_BODY: &str = "opened from the terminal clipboard journey\n";
 const PHONE_COLUMNS_MAX: u32 = 40;
 
 async fn grant_clipboard_permissions(spec: &Spec, server: &app::ServerProcess) -> Result<()> {
-    if Engine::from_env() == Engine::Chromium {
+    if spec.session.engine == Engine::Chromium {
         spec.session
             .context
             .grant_permissions(
@@ -30,45 +32,42 @@ async fn grant_clipboard_permissions(spec: &Spec, server: &app::ServerProcess) -
 /// A user can copy a path from terminal output and open that path in Files.
 #[tokio::test]
 async fn copied_terminal_path_opens_in_files() -> Result<()> {
-    let Some(spec) = Spec::start("terminal_to_files_journey").await? else {
-        return Ok(());
-    };
+    let home = tempfile::tempdir()?;
+    let terminal_project_path = home.path().join("terminal-project");
+    std::fs::create_dir(&terminal_project_path)?;
+    let fixture_path = home.path().join(FIXTURE_NAME);
+    std::fs::write(&fixture_path, FIXTURE_BODY)?;
+    let fixture_path = fixture_path
+        .to_str()
+        .context("terminal journey path is not UTF-8")?
+        .to_owned();
+    ensure!(
+        fixture_path.is_ascii(),
+        "terminal journey path must occupy one cell per character"
+    );
+    let path_columns = u32::try_from(fixture_path.len())?;
+    ensure!(
+        path_columns <= PHONE_COLUMNS_MAX,
+        "terminal journey path is {path_columns} columns, expected at most {PHONE_COLUMNS_MAX}"
+    );
 
+    let mut options = ServerOptions::tracked_projects(vec![TrackedProjectSeed::new(
+        terminal_project_path,
+        "TRM",
+        "terminal-project",
+        "files_work",
+    )])?;
+    options.cwd = Some(home.path().to_path_buf());
+    options.home = Some(home.path().to_path_buf());
+    options.profile = Some(ProfileSeed {
+        profile_name: "files".into(),
+        project_ids: Vec::new(),
+        file_filter: ProfileFileFilterSeed::AllFiles,
+    });
+    let spec = Spec::start("terminal_to_files_journey", options).await?;
     let outcome = async {
-        let home = tempfile::tempdir()?;
-        let terminal_project_path = home.path().join("terminal-project");
-        std::fs::create_dir(&terminal_project_path)?;
-        let fixture_path = home.path().join(FIXTURE_NAME);
-        std::fs::write(&fixture_path, FIXTURE_BODY)?;
-        let fixture_path = fixture_path
-            .to_str()
-            .context("terminal journey path is not UTF-8")?
-            .to_owned();
-        ensure!(
-            fixture_path.is_ascii(),
-            "terminal journey path must occupy one cell per character"
-        );
-        let path_columns = u32::try_from(fixture_path.len())?;
-        ensure!(
-            path_columns <= PHONE_COLUMNS_MAX,
-            "terminal journey path is {path_columns} columns, expected at most {PHONE_COLUMNS_MAX}"
-        );
-
-        let mut options = ServerOptions::tracked_projects(vec![TrackedProjectSeed::new(
-            terminal_project_path,
-            "TRM",
-            "terminal-project",
-            "files_work",
-        )])?;
-        options.cwd = Some(home.path().to_path_buf());
-        options.home = Some(home.path().to_path_buf());
-        options.profile = Some(ProfileSeed {
-            profile_name: "files".into(),
-            project_ids: Vec::new(),
-            file_filter: ProfileFileFilterSeed::AllFiles,
-        });
-        let server = app::start(options).await?;
-        grant_clipboard_permissions(&spec, &server).await?;
+        let server = &spec.server;
+        grant_clipboard_permissions(&spec, server).await?;
 
         let page = &spec.session.page;
         let errors = mimux_e2e::console::capture_errors(page).await?;
@@ -80,7 +79,7 @@ async fn copied_terminal_path_opens_in_files() -> Result<()> {
 
         focus_terminal(page).await?;
         page.keyboard().type_text(&fixture_path, None).await?;
-        terminal::expect_buffer_contains(page, &fixture_path).await?;
+        terminal::expect_output_contains(page, &fixture_path).await?;
 
         pointer::hold_and_drag_terminal_cells(page, (1, 1), (path_columns, 1)).await?;
         page.locator(handles::TERMINAL_COPY_SELECTION)

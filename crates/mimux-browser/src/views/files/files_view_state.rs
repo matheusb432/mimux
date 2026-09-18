@@ -6,6 +6,7 @@ use mimux_models::{FileSearchQuery, Profile, ProfileFileFilter, ProfileId, Profi
 use super::{api::list_directory::DirectoryTarget, directory_pages::DirectoryPageCache};
 
 const SEARCH_MODE_STORAGE_KEY: &str = "mimux.files.search-mode";
+const SHOW_HIDDEN_FILES_STORAGE_KEY: &str = "mimux.files.show-hidden-files";
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) enum FileSearchMode {
@@ -75,6 +76,8 @@ pub(super) struct FilesViewState {
     search_open: RwSignal<bool>,
     search_mode: Signal<FileSearchMode>,
     set_search_mode: WriteSignal<String>,
+    show_hidden_files: Signal<bool>,
+    set_show_hidden_files: WriteSignal<bool>,
     server_search_pending: RwSignal<bool>,
     server_search_fetching: RwSignal<bool>,
     viewing: RwSignal<Option<String>>,
@@ -87,6 +90,8 @@ impl FilesViewState {
     pub(super) fn new() -> Self {
         let (stored_search_mode, set_search_mode, _) =
             use_local_storage::<String, FromToStringCodec>(SEARCH_MODE_STORAGE_KEY);
+        let (show_hidden_files, set_show_hidden_files, _) =
+            use_local_storage::<bool, FromToStringCodec>(SHOW_HIDDEN_FILES_STORAGE_KEY);
         Self {
             query: RwSignal::new(String::new()),
             search_open: RwSignal::new(false),
@@ -94,6 +99,8 @@ impl FilesViewState {
                 FileSearchMode::from_storage(&stored_search_mode.get())
             }),
             set_search_mode,
+            show_hidden_files,
+            set_show_hidden_files,
             server_search_pending: RwSignal::new(false),
             server_search_fetching: RwSignal::new(false),
             viewing: RwSignal::new(None),
@@ -140,6 +147,15 @@ impl FilesViewState {
 
     pub(super) fn server_search_pending(self) -> RwSignal<bool> {
         self.server_search_pending
+    }
+
+    pub(super) fn show_hidden_files(self) -> bool {
+        self.show_hidden_files.get()
+    }
+
+    pub(super) fn toggle_hidden_files(self) {
+        self.set_show_hidden_files
+            .set(!self.show_hidden_files.get_untracked());
     }
 
     pub(super) fn server_search_fetching(self) -> RwSignal<bool> {
@@ -192,6 +208,13 @@ impl FilesViewState {
 
 pub(crate) fn provide_files_state() {
     let state = FilesViewState::new();
+    Effect::new(move |previous: Option<bool>| {
+        let show_hidden_files = state.show_hidden_files();
+        if previous.is_some_and(|previous| previous != show_hidden_files) {
+            state.invalidate_listings();
+        }
+        show_hidden_files
+    });
     provide_context(state);
     provide_context(crate::views::files::FileUploadCompleted(Callback::new(
         move |()| state.invalidate_listings(),

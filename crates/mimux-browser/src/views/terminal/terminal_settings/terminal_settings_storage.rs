@@ -3,16 +3,14 @@ use leptos::prelude::*;
 use leptos_use::storage::use_local_storage;
 
 use super::terminal_settings_model::{
-    TerminalDirectionalControl, TerminalFontSize, TerminalSettings, TerminalSettingsIssue,
-    TerminalSettingsLoad, TerminalTheme, load_terminal_settings,
+    TerminalFontSize, TerminalSettings, TerminalSettingsIssue, TerminalSettingsLoad, TerminalTheme,
+    load_terminal_settings,
 };
 
 /// Local-storage key for the terminal font size.
 pub const STORAGE_FONT_SIZE: &str = "mimux.terminal.fontSize";
 /// Local-storage key for the terminal color scheme.
 pub const STORAGE_TERMINAL_THEME: &str = "mimux.terminal.theme";
-/// Local-storage key for the floating terminal directional control.
-pub const STORAGE_DIRECTIONAL_CONTROL: &str = "mimux.terminal.directionalControl";
 /// Reactive terminal preferences and mutation callbacks shared through Leptos context.
 #[derive(Clone, Copy)]
 pub struct TerminalSettingsContext {
@@ -21,7 +19,6 @@ pub struct TerminalSettingsContext {
     pub set_font_size: Callback<TerminalFontSize>,
     pub step_font_size: Callback<i8>,
     pub set_terminal_theme: Callback<TerminalTheme>,
-    pub set_directional_control: Callback<TerminalDirectionalControl>,
 }
 
 /// Loads terminal preferences from local storage and provides their context.
@@ -32,24 +29,17 @@ pub fn provide_terminal_settings() -> TerminalSettingsContext {
         use_local_storage::<String, FromToStringCodec>(STORAGE_FONT_SIZE);
     let (raw_theme, set_raw_theme, _) =
         use_local_storage::<String, FromToStringCodec>(STORAGE_TERMINAL_THEME);
-    let (raw_directional_control, set_raw_directional_control, _) =
-        use_local_storage::<String, FromToStringCodec>(STORAGE_DIRECTIONAL_CONTROL);
 
     let settings = RwSignal::new(TerminalSettings::default());
     let issues = RwSignal::new(Vec::<TerminalSettingsIssue>::new());
 
     Effect::new(move |_| {
-        let load = load_terminal_settings(
-            &raw_font.get(),
-            &raw_theme.get(),
-            &raw_directional_control.get(),
-        );
+        let load = load_terminal_settings(&raw_font.get(), &raw_theme.get());
         let (next, next_issues) = match load {
             TerminalSettingsLoad::Valid(settings) => (settings, Vec::new()),
             TerminalSettingsLoad::Repaired { settings, issues } => {
                 set_raw_font.set(settings.font_size().to_storage());
                 set_raw_theme.set(settings.terminal_theme().to_storage());
-                set_raw_directional_control.set(settings.directional_control().to_storage());
                 (settings, issues)
             }
         };
@@ -74,11 +64,6 @@ pub fn provide_terminal_settings() -> TerminalSettingsContext {
         set_terminal_theme: Callback::new(move |theme: TerminalTheme| {
             set_raw_theme.set(theme.to_storage());
         }),
-        set_directional_control: Callback::new(
-            move |directional_control: TerminalDirectionalControl| {
-                set_raw_directional_control.set(directional_control.to_storage());
-            },
-        ),
     };
     provide_context(context);
     context
@@ -91,10 +76,6 @@ mod tests {
     #[test]
     fn storage_keys_use_the_mimux_namespace() {
         assert_eq!(STORAGE_FONT_SIZE, "mimux.terminal.fontSize");
-        assert_eq!(
-            STORAGE_DIRECTIONAL_CONTROL,
-            "mimux.terminal.directionalControl"
-        );
         assert_eq!(STORAGE_TERMINAL_THEME, "mimux.terminal.theme");
     }
 }

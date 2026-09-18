@@ -34,8 +34,35 @@ Keep browser APIs and resource lifecycles in component shells. Keep decisions pu
 
 Follow [Verification](verification.md) for host, browser, and served-artifact checks.
 
+## UI verification
+
+Keep E2E coverage to a few happy-path journeys through the served application.
+Each journey must complete one user goal through public UI actions and assert its visible outcome.
+Compose related steps into an existing lifecycle journey before adding another test.
+Before adding an E2E test, identify the uncovered user goal and explain why a cheaper boundary cannot verify it.
+
+Do not create E2E tests for individual controls, validation, cancellation branches, errors, reconnect, transport state, or presentation variants.
+Keep decisions in unit tests and persistence, API, protocol, and recovery behavior at the smallest integration boundary that owns them.
+Use focused browser contracts only for behavior that requires a real browser, such as focus, layout, or renderer lifecycle.
+Keep those contracts separate from user journeys and avoid duplicate viewport tours.
+
+Stop a journey once its public outcome is proved.
+Do not add assertions about CSS classes, pixel dimensions, colors, incidental copy, internal state, transport counts, or storage representations for extra confidence.
+
+For a dev-story review, implement the shape in `crates/mimux-browser/dev/stories` and inspect the rendered mobile and desktop states, including keyboard use, overflow, pending work, and errors.
+Use this focused visual review to iterate; adding or expanding production E2E coverage is outside the story-review stage.
+Complete the root formatting, static, and host-test gates before finishing.
+
+## Page headers and selection
+
+Use `PageTitle` for page headings, including through `AppBar`. Generic page titles use text first; reserve leading icons for an actual project or profile. Use `PageTitleHelp` for concise guidance with the small unframed help icon and a full touch target.
+
+Keep selection and favorite indicators mounted so state changes do not move labels, buttons, or adjacent content. Use `StarIndicator` for the fixed star and its fill transition. Show saved setup titles verbatim; use field labels to identify keybars and menus instead of appending type suffixes.
+
 ## Dialogs
 
-Use the shared dialog header X through `close_label`. Confirmation content lives in `shared/ui/dialog/confirmation_dialog.rs`; `on_close` handles cleanup when the X is pressed, and `close_disabled` disables that control during pending work.
+Use the shared native dialog surface through `DialogModal`, `DialogSheet`, or `ConfirmationDialogContent`. All three share the same header, scrollable body, fixed actions, motion, and focus behavior. Supply the header X label through `close_label`. `on_close` runs cleanup after the closing animation, including programmatic closes; `close_disabled` blocks X, Escape, and backdrop dismissal during pending work. The app's `DialogNotificationProvider` keeps toasts inside the active modal so they remain readable and interactive.
 
-Place confirm, copy, and destructive actions in `DialogActions` as labeled `IconButton` controls. Use `aria_busy` during submission and `IconButtonTone::Danger` for destructive actions. Keep dismissal in the header instead of adding a Cancel or Close footer button.
+Place confirm, copy, and destructive actions in a direct `<DialogActions slot:actions>` child of the dialog as labeled `IconButton` controls. The slot stays outside the scrolling body; use `form_id` on submit buttons to associate them with a body form. Save actions use `LuSave`. Use `aria_busy` during submission and `IconButtonTone::Danger` for destructive actions. Keep dismissal in the header.
+
+Dialog content stays mounted between openings. Initialize a fresh draft when opening when the feature requires cancellation to discard edits. Keep long pickers and form flows in the expanded surface, and give asynchronous content its own loading, empty, and error states. `BottomShelf` uses the same modal layer for file previews and retains its drag gesture and header selector.

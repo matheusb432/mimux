@@ -1,7 +1,7 @@
 //! Pure translation from UI key intents to PTY input bytes.
 
 use mimux_models::{
-    CmdPaletteActionDefinition, CmdPaletteKeypress, CmdPaletteKeypressModifier,
+    TerminalActionDefinition, TerminalKeyCombination, TerminalKeyCombinationModifier,
     terminal_control_byte,
 };
 
@@ -103,22 +103,25 @@ pub fn encode_terminal_input(
     }
 }
 
-/// Returns the PTY bytes represented by one validated command-palette action.
+/// Returns the PTY bytes represented by one validated terminal action.
 #[must_use]
-pub fn cmd_palette_action_bytes(definition: &CmdPaletteActionDefinition) -> Vec<u8> {
+pub fn terminal_action_bytes(definition: &TerminalActionDefinition) -> Option<Vec<u8>> {
     match definition {
-        CmdPaletteActionDefinition::Text(action) => {
+        TerminalActionDefinition::Text(action) => {
             let mut bytes = action.text().as_ref().as_bytes().to_vec();
             if action.submit() {
                 bytes.push(b'\r');
             }
-            bytes
+            Some(bytes)
         }
-        CmdPaletteActionDefinition::Keypress(keypress) => cmd_palette_keypress_bytes(keypress),
+        TerminalActionDefinition::KeyCombination(keypress) => {
+            Some(terminal_key_combination_bytes(keypress))
+        }
+        TerminalActionDefinition::BuiltIn(_) => None,
     }
 }
 
-fn cmd_palette_keypress_bytes(keypress: &CmdPaletteKeypress) -> Vec<u8> {
+fn terminal_key_combination_bytes(keypress: &TerminalKeyCombination) -> Vec<u8> {
     let input = match keypress.key().as_ref() {
         "enter" => TerminalInput::Key(TerminalKey::Enter),
         "escape" => TerminalInput::Key(TerminalKey::Esc),
@@ -136,8 +139,8 @@ fn cmd_palette_keypress_bytes(keypress: &CmdPaletteKeypress) -> Vec<u8> {
         ),
     };
     let modifier = keypress.modifier().map(|modifier| match modifier {
-        CmdPaletteKeypressModifier::Control => TerminalModifier::Ctrl,
-        CmdPaletteKeypressModifier::Alt => TerminalModifier::Alt,
+        TerminalKeyCombinationModifier::Control => TerminalModifier::Ctrl,
+        TerminalKeyCombinationModifier::Alt => TerminalModifier::Alt,
     });
 
     encode_terminal_input(input, modifier).into_bytes()
@@ -221,8 +224,8 @@ fn terminal_key_bytes(key: TerminalKey) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use mimux_models::{
-        CmdPaletteActionText, CmdPaletteKeypressKey, CmdPaletteKeypressModifier,
-        CmdPaletteTextAction,
+        TerminalActionText, TerminalKeyCombinationKey, TerminalKeyCombinationModifier,
+        TerminalTextAction,
     };
 
     use super::*;
@@ -457,12 +460,15 @@ mod tests {
             (false, b"git status".as_slice()),
             (true, b"git status\r".as_slice()),
         ] {
-            let definition = CmdPaletteActionDefinition::Text(CmdPaletteTextAction::new(
-                CmdPaletteActionText::try_new("git status").unwrap(),
+            let definition = TerminalActionDefinition::Text(TerminalTextAction::new(
+                TerminalActionText::try_new("git status").unwrap(),
                 submit,
             ));
 
-            assert_eq!(cmd_palette_action_bytes(&definition), expected);
+            assert_eq!(
+                terminal_action_bytes(&definition).as_deref(),
+                Some(expected)
+            );
         }
     }
 
@@ -474,29 +480,50 @@ mod tests {
             ("arrow_up", b"\x1b[A".as_slice()),
             ("end", b"\x1b[F".as_slice()),
         ] {
-            let definition = CmdPaletteActionDefinition::Keypress(
-                CmdPaletteKeypress::try_new(CmdPaletteKeypressKey::try_new(key).unwrap(), None)
-                    .unwrap(),
+            let definition = TerminalActionDefinition::KeyCombination(
+                TerminalKeyCombination::try_new(
+                    TerminalKeyCombinationKey::try_new(key).unwrap(),
+                    None,
+                )
+                .unwrap(),
             );
-            assert_eq!(cmd_palette_action_bytes(&definition), expected);
+            assert_eq!(
+                terminal_action_bytes(&definition).as_deref(),
+                Some(expected)
+            );
         }
     }
 
     #[test]
     fn command_palette_modifiers_share_the_terminal_encoder() {
         for (key, modifier, expected) in [
-            ("c", CmdPaletteKeypressModifier::Control, b"\x03".as_slice()),
-            ("/", CmdPaletteKeypressModifier::Control, b"\x1f".as_slice()),
-            ("c", CmdPaletteKeypressModifier::Alt, b"\x1bc".as_slice()),
+            (
+                "c",
+                TerminalKeyCombinationModifier::Control,
+                b"\x03".as_slice(),
+            ),
+            (
+                "/",
+                TerminalKeyCombinationModifier::Control,
+                b"\x1f".as_slice(),
+            ),
+            (
+                "c",
+                TerminalKeyCombinationModifier::Alt,
+                b"\x1bc".as_slice(),
+            ),
         ] {
-            let definition = CmdPaletteActionDefinition::Keypress(
-                CmdPaletteKeypress::try_new(
-                    CmdPaletteKeypressKey::try_new(key).unwrap(),
+            let definition = TerminalActionDefinition::KeyCombination(
+                TerminalKeyCombination::try_new(
+                    TerminalKeyCombinationKey::try_new(key).unwrap(),
                     Some(modifier),
                 )
                 .unwrap(),
             );
-            assert_eq!(cmd_palette_action_bytes(&definition), expected);
+            assert_eq!(
+                terminal_action_bytes(&definition).as_deref(),
+                Some(expected)
+            );
         }
     }
 }

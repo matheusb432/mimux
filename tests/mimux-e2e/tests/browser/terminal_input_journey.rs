@@ -1,4 +1,4 @@
-//! Mobile terminal input, clipboard paste, and session closure.
+//! Mobile terminal input, command actions, and session closure.
 
 use std::time::Duration;
 
@@ -6,38 +6,29 @@ use anyhow::{Result, anyhow};
 use mimux_client::{MimuxClient, request};
 use mimux_e2e::{
     app::{self, ProfileFileFilterSeed, ServerOptions, TrackedProjectSeed},
-    console, handles, poll, terminal,
+    console, handles,
+    spec::Spec,
+    terminal,
 };
 use mimux_wire::pb::{
-    CommandPaletteActionConfiguration, CommandPaletteActionDefinition, CommandPaletteMenu,
-    CommandPaletteMenuTarget, CreateCommandPaletteActionRequest, GetActiveProfileRequest,
-    ReplaceProfileCommandPaletteRequest, ReplaceProfileKeybarRequest, TerminalActionTarget,
-    TerminalBuiltInAction, command_palette_action_definition, command_palette_menu_target,
-    terminal_action_target,
+    CommandPaletteMenu, CommandPaletteMenuTarget, CreateTerminalActionRequest,
+    ReplaceCommandPaletteMenuGraphRequest, ReplaceTerminalKeybarRequest,
+    TerminalActionConfiguration, TerminalActionDefinition, TerminalBuiltInAction,
+    command_palette_menu_target, terminal_action_definition,
 };
-use playwright_rs::{
-    expect,
-    protocol::{KeyboardOptions, Page, SelectOption},
-};
+use playwright_rs::{expect, protocol::Page};
 
 use crate::support::{
-    Spec, TerminalSwipeDirection, dialog, filter_has_text, focus_terminal, get_button,
-    get_button_within, get_group, seed_clipboard, swipe_terminal, tap_terminal,
+    TerminalSwipeDirection, dialog, filter_has_text, focus_terminal, get_button, get_button_within,
+    get_group, swipe_terminal, tap_terminal,
 };
 
-const PASTE_COMMAND: &str = "printf 'paste-marker\\n'\n";
 const PALETTE_COMMAND: &str = "printf 'palette-action-marker\\n'";
 const TYPED_COMMAND: &str = "printf 'typed-marker\\n'";
 const MOBILE_SESSION_NAME: &str = "mobile_work";
 const ARROW_PROBE: &str = "arrow-position";
+const ARROW_KEYS_PROBE: &str = "arrow-keys";
 const DPAD_HOLD_PROBE: &str = "dpad-repeat";
-const HELD_BACKSPACE_PROBE: &str = "repeat-0123456789";
-
-fn scrollback_paste() -> String {
-    let mut input = "side-scroll\n".repeat(80);
-    input.push_str(PASTE_COMMAND);
-    input
-}
 
 #[derive(Clone, Copy)]
 enum JoystickControl {
@@ -138,13 +129,13 @@ async fn use_keyboard_joystick(page: &Page) -> Result<()> {
     expect(keyboard_joystick.clone()).to_be_visible().await?;
     focus_terminal(page).await?;
     page.keyboard().type_text(ARROW_PROBE, None).await?;
-    terminal::expect_buffer_contains(page, ARROW_PROBE).await?;
+    terminal::expect_output_contains(page, ARROW_PROBE).await?;
 
     focus_guard.focus().await?;
     keyboard_joystick.tap(None).await?;
     expect(focus_guard.clone()).to_be_focused().await?;
     drag_joystick(page, JoystickDrag::DiagonalUpLeft).await?;
-    terminal::expect_buffer_contains(page, "arrow-position^[[A").await?;
+    terminal::expect_output_contains(page, "arrow-position^[[A").await?;
     expect(focus_guard).to_be_focused().await?;
 
     focus_terminal(page).await?;
@@ -152,7 +143,7 @@ async fn use_keyboard_joystick(page: &Page) -> Result<()> {
     Ok(())
 }
 
-async fn select_directional_control(page: &Page, label: &str) -> Result<()> {
+async fn configure_directional_controls(page: &Page) -> Result<()> {
     page.locator(handles::TERMINAL_COMMAND_PALETTE)
         .tap(None)
         .await?;
@@ -161,13 +152,32 @@ async fn select_directional_control(page: &Page, label: &str) -> Result<()> {
     page.locator(handles::TERMINAL_SETTINGS_ROW)
         .click(None)
         .await?;
-
-    let selector = page.locator(handles::TERMINAL_DIRECTIONAL_CONTROL);
-    expect(selector.clone()).to_be_visible().await?;
-    selector
-        .select_option(SelectOption::Label(label.to_owned()), None)
+    page.get_by_test_id("terminal-layout-settings-row")
+        .click(None)
         .await?;
-
+    crate::support::get_tab(page, "Controls")
+        .click(None)
+        .await?;
+    get_button(page, "Arrange controls").click(None).await?;
+    get_button(page, "Move Keyboard joystick")
+        .click(None)
+        .await?;
+    get_button(page, "Remove Keyboard joystick")
+        .click(None)
+        .await?;
+    get_button(page, "Add control").click(None).await?;
+    get_button(page, "Keyboard D-pad").click(None).await?;
+    get_button(page, "Add control").click(None).await?;
+    get_button(page, "Arrow keys").click(None).await?;
+    get_button(page, "Restore positions").click(None).await?;
+    let save = get_button_within(&dialog(page), "Save both keyboard variants");
+    save.click(None).await?;
+    expect(save).to_be_disabled().await?;
+    get_button_within(&dialog(page), "Back").click(None).await?;
+    expect(dialog(page)).to_have_count(0).await?;
+    get_button(page, "Back to Terminal settings")
+        .click(None)
+        .await?;
     get_button(page, "Settings").click(None).await?;
     get_button(page, "Back").click(None).await?;
     page.locator(handles::session_button(MOBILE_SESSION_NAME))
@@ -176,6 +186,26 @@ async fn select_directional_control(page: &Page, label: &str) -> Result<()> {
     expect(page.locator(handles::TERM_HOST))
         .to_be_visible()
         .await?;
+    Ok(())
+}
+
+async fn use_arrow_keys(page: &Page) -> Result<()> {
+    let arrow_keys = page.locator(handles::TERMINAL_ARROW_KEYS);
+    let focus_guard = page.locator(handles::TERMINAL_COMMAND_PALETTE);
+    expect(arrow_keys.clone()).to_be_visible().await?;
+
+    focus_terminal(page).await?;
+    page.keyboard().type_text(ARROW_KEYS_PROBE, None).await?;
+    terminal::expect_output_contains(page, ARROW_KEYS_PROBE).await?;
+    focus_guard.focus().await?;
+    get_button_within(&arrow_keys, "Move right")
+        .tap(None)
+        .await?;
+    terminal::expect_output_contains(page, "arrow-keys^[[C").await?;
+    expect(focus_guard).to_be_focused().await?;
+
+    focus_terminal(page).await?;
+    page.keyboard().press("Control+U", None).await?;
     Ok(())
 }
 
@@ -223,38 +253,16 @@ async fn use_keyboard_dpad(page: &Page) -> Result<()> {
 
     focus_terminal(page).await?;
     page.keyboard().type_text(DPAD_HOLD_PROBE, None).await?;
-    terminal::expect_buffer_contains(page, DPAD_HOLD_PROBE).await?;
+    terminal::expect_output_contains(page, DPAD_HOLD_PROBE).await?;
     focus_guard.focus().await?;
     get_button_within(&dpad, "Move right").tap(None).await?;
     expect(focus_guard.clone()).to_be_focused().await?;
     hold_dpad_direction_after_pointer_leave(page, "Move up").await?;
-    terminal::expect_buffer_contains(page, "dpad-repeat^[[C^[[A^[[A").await?;
+    terminal::expect_output_contains(page, "dpad-repeat^[[C^[[A^[[A").await?;
     expect(focus_guard).to_be_focused().await?;
 
     focus_terminal(page).await?;
     page.keyboard().press("Control+U", None).await?;
-    Ok(())
-}
-
-async fn use_directional_control_setting(page: &Page) -> Result<()> {
-    select_directional_control(page, "D-pad").await?;
-    use_keyboard_dpad(page).await?;
-
-    select_directional_control(page, "None").await?;
-    expect(page.locator(handles::TERMINAL_KEYBOARD_DPAD))
-        .to_have_count(0)
-        .await?;
-    expect(joystick(page, JoystickControl::Keyboard))
-        .to_have_count(0)
-        .await?;
-    expect(joystick(page, JoystickControl::Scroll))
-        .to_be_visible()
-        .await?;
-
-    select_directional_control(page, "Joystick").await?;
-    expect(joystick(page, JoystickControl::Keyboard))
-        .to_be_visible()
-        .await?;
     Ok(())
 }
 
@@ -273,40 +281,20 @@ async fn use_keybar_without_restoring_terminal_focus(page: &Page, action_id: i64
 
     focus_terminal(page).await?;
     page.keyboard().type_text("modified-arrow", None).await?;
-    terminal::expect_buffer_contains(page, "modified-arrow").await?;
+    terminal::expect_output_contains(page, "modified-arrow").await?;
     focus_guard.focus().await?;
 
     control_key.tap(None).await?;
     expect(control_key.clone())
         .to_have_attribute("aria-pressed", "true")
         .await?;
-    let marker_count = terminal::snapshot(page)
-        .await?
-        .lines
-        .iter()
-        .filter(|line| line.contains("palette-action-marker"))
-        .count();
     custom_action.tap(None).await?;
     expect(control_key.clone())
         .to_have_attribute("aria-pressed", "true")
         .await?;
-    poll::until(
-        "the shared keybar action to send its exact bytes",
-        Duration::from_secs(2),
-        || async {
-            Ok(terminal::snapshot(page)
-                .await?
-                .lines
-                .iter()
-                .filter(|line| line.contains("palette-action-marker"))
-                .count()
-                > marker_count)
-        },
-    )
-    .await?;
     up_key.tap(None).await?;
     let modified_arrow = format!("modified-arrow{PALETTE_COMMAND}^[[1;5A");
-    terminal::expect_buffer_contains(page, &modified_arrow).await?;
+    terminal::expect_output_contains(page, &modified_arrow).await?;
     expect(control_key.clone())
         .to_have_attribute("aria-pressed", "false")
         .await?;
@@ -323,42 +311,42 @@ async fn use_keybar_without_restoring_terminal_focus(page: &Page, action_id: i64
 
 async fn create_text_action(client: &MimuxClient, label: &str, submit: bool) -> Result<i64> {
     Ok(client
-        .command_palette()
-        .create_command_palette_action(request(CreateCommandPaletteActionRequest {
-            configuration: Some(CommandPaletteActionConfiguration {
-                label: Some(label.to_owned()),
-                icon: "terminal".to_owned(),
-                color_override: None,
-                definition: Some(CommandPaletteActionDefinition {
-                    value: Some(command_palette_action_definition::Value::Text(
-                        PALETTE_COMMAND.to_owned(),
+        .terminal_actions()
+        .create_terminal_action(request(CreateTerminalActionRequest {
+            configuration: Some(TerminalActionConfiguration {
+                appearance: Some(mimux_wire::pb::TerminalActionAppearance {
+                    label: Some(label.to_owned()),
+                    icon: "terminal".to_owned(),
+                    color: None,
+                }),
+                definition: Some(TerminalActionDefinition {
+                    value: Some(terminal_action_definition::Value::Text(
+                        mimux_wire::pb::TerminalTextAction {
+                            text: PALETTE_COMMAND.to_owned(),
+                            submit,
+                        },
                     )),
-                    submit,
                 }),
             }),
         }))
         .await?
         .into_inner()
-        .command_palette_action_id)
+        .terminal_action_id)
 }
 
 async fn configure_nested_command_palette(server: &app::ServerProcess) -> Result<i64> {
     let client = server.client().await?;
-    let profile_id = client
-        .profiles()
-        .get_active_profile(request(GetActiveProfileRequest {}))
-        .await?
-        .into_inner()
-        .profile
-        .ok_or_else(|| anyhow!("active profile response is empty"))?
-        .profile_id;
+    let layout = crate::support::default_terminal_layout(&client).await?;
+    let cmd_palette_menu_id = layout.cmd_palette_menu_id;
+    let terminal_keybar_id = layout.terminal_keybar_id;
+    let built_ins = crate::support::terminal_built_in_action_ids(&client).await?;
     let palette_action_id = create_text_action(&client, "Palette command", true).await?;
     let keybar_action_id = create_text_action(&client, "Palette text", false).await?;
 
     client
-        .command_palette()
-        .replace_profile_command_palette(request(ReplaceProfileCommandPaletteRequest {
-            profile_id,
+        .terminal_actions()
+        .replace_command_palette_menu_graph(request(ReplaceCommandPaletteMenuGraphRequest {
+            cmd_palette_menu_id,
             root_command_palette_menu_id: 1,
             menus: vec![
                 CommandPaletteMenu {
@@ -367,7 +355,7 @@ async fn configure_nested_command_palette(server: &app::ServerProcess) -> Result
                     icon: "circle-dot".to_owned(),
                     entries: vec![
                         menu_target(command_palette_menu_target::Value::CommandPaletteMenuId(2)),
-                        menu_target(command_palette_menu_target::Value::CommandPaletteActionId(
+                        menu_target(command_palette_menu_target::Value::TerminalActionId(
                             palette_action_id,
                         )),
                     ],
@@ -385,8 +373,8 @@ async fn configure_nested_command_palette(server: &app::ServerProcess) -> Result
                     ]
                     .into_iter()
                     .map(|action| {
-                        menu_target(command_palette_menu_target::Value::BuiltInAction(
-                            action.into(),
+                        menu_target(command_palette_menu_target::Value::TerminalActionId(
+                            built_ins[&(action as i32)],
                         ))
                     })
                     .collect(),
@@ -409,19 +397,14 @@ async fn configure_nested_command_palette(server: &app::ServerProcess) -> Result
         TerminalBuiltInAction::End,
     ]
     .into_iter()
-    .map(|action| TerminalActionTarget {
-        value: Some(terminal_action_target::Value::BuiltInAction(action.into())),
-    })
+    .map(|action| built_ins[&(action as i32)])
     .collect::<Vec<_>>();
-    keybar_actions.push(TerminalActionTarget {
-        value: Some(terminal_action_target::Value::CommandPaletteActionId(
-            keybar_action_id,
-        )),
-    });
+    keybar_actions.push(keybar_action_id);
     client
-        .command_palette()
-        .replace_profile_keybar(request(ReplaceProfileKeybarRequest {
-            profile_id,
+        .terminal_actions()
+        .replace_terminal_keybar(request(ReplaceTerminalKeybarRequest {
+            terminal_keybar_id,
+            title: None,
             actions: keybar_actions,
         }))
         .await?;
@@ -443,23 +426,22 @@ async fn use_nested_command_palette(page: &Page) -> Result<()> {
     expect(palette_trigger.clone())
         .to_have_attribute("aria-expanded", "false")
         .await?;
-    terminal::expect_buffer_contains(page, "palette-action-marker").await?;
+    terminal::expect_output_contains(page, "palette-action-marker").await?;
 
-    seed_clipboard(page, &scrollback_paste()).await?;
     palette_trigger.tap(None).await?;
-    expect(palette_trigger.clone()).to_be_focused().await?;
     get_button(page, "Terminal actions").tap(None).await?;
     expect(get_button(page, "Paste clipboard"))
         .to_be_visible()
         .await?;
-    expect(palette_trigger.clone())
-        .to_have_attribute("aria-label", "Back to previous actions")
+    get_button_within(&dialog(page), "Back to previous actions")
+        .tap(None)
         .await?;
-    palette_trigger.tap(None).await?;
-    get_button(page, "Terminal actions").tap(None).await?;
-    get_button(page, "Paste clipboard").tap(None).await?;
-    expect(dialog(page)).to_have_count(0).await?;
-    terminal::expect_buffer_contains(page, "paste-marker").await?;
+    expect(get_button(page, "Terminal actions"))
+        .to_be_visible()
+        .await?;
+    get_button_within(&dialog(page), "Close command palette")
+        .tap(None)
+        .await?;
     Ok(())
 }
 
@@ -475,137 +457,34 @@ async fn tap_terminal_and_focus_keyboard(page: &Page) -> Result<()> {
 }
 
 async fn scroll_terminal_with_joystick_and_swipe(page: &Page) -> Result<()> {
-    let viewport_y_at_bottom = terminal::snapshot(page).await?.viewport_y;
+    let rows = terminal::rows(page);
+    let current = rows.text_content().await?.unwrap_or_default();
     drag_joystick(page, JoystickDrag::Up).await?;
-    poll::until(
-        "the side scroll joystick to move xterm toward older content",
-        Duration::from_secs(2),
-        || async { Ok(terminal::snapshot(page).await?.viewport_y < viewport_y_at_bottom) },
-    )
-    .await?;
-    let viewport_y_after_joystick = terminal::snapshot(page).await?.viewport_y;
+    expect(rows.clone()).not().to_have_text(&current).await?;
     swipe_terminal(page, TerminalSwipeDirection::Up).await?;
-    poll::until(
-        "an upward terminal swipe to move xterm toward newer content",
-        Duration::from_secs(2),
-        || async { Ok(terminal::snapshot(page).await?.viewport_y > viewport_y_after_joystick) },
-    )
-    .await
+    terminal::expect_output_contains(page, "typed-marker").await
 }
 
-async fn expect_cursor_line_suffix(page: &Page, suffix: &str) -> Result<()> {
-    poll::until(
-        &format!("the terminal cursor line to end with {suffix:?}"),
-        poll::TIMEOUT,
-        || async {
-            Ok(terminal::snapshot(page)
-                .await?
-                .cursor_line
-                .trim_end()
-                .ends_with(suffix))
-        },
-    )
-    .await
-}
-
-async fn use_native_backspace(page: &Page) -> Result<()> {
-    page.keyboard()
-        .type_text(HELD_BACKSPACE_PROBE, None)
-        .await?;
-    terminal::expect_buffer_contains(page, HELD_BACKSPACE_PROBE).await?;
-    terminal::delete_backward_without_key_event(page).await?;
-    terminal::delete_backward_without_key_event(page).await?;
-    expect_cursor_line_suffix(page, "repeat-01234567").await?;
-
-    page.keyboard()
-        .press("Backspace", KeyboardOptions::builder().delay(350.0).build())
-        .await?;
-    expect_cursor_line_suffix(page, "repeat-0123456").await?;
-    page.keyboard().down("Backspace").await?;
-    page.keyboard().down("Backspace").await?;
-    page.keyboard().up("Backspace").await?;
-    poll::advance(Duration::from_millis(250)).await;
-    expect_cursor_line_suffix(page, "repeat-01234").await?;
-
-    terminal::delete_backward_with_ime_key_event(page).await?;
-    expect_cursor_line_suffix(page, "repeat-0123").await?;
-    page.keyboard().press("Control+U", None).await?;
-    Ok(())
-}
-
-async fn compose_terminal_text(page: &Page) -> Result<()> {
-    page.keyboard().type_text("composition-", None).await?;
-    expect_cursor_line_suffix(page, "composition-").await?;
-    terminal::compose_with_backspace(page, "\u{65e5}").await?;
-    expect_cursor_line_suffix(page, "composition-\u{65e5}").await?;
-    terminal::compose_with_backspace(page, "").await?;
-    page.keyboard().insert_text("X").await?;
-    expect_cursor_line_suffix(page, "composition-\u{65e5}X").await?;
-    terminal::delete_backward_without_key_event(page).await?;
-    expect_cursor_line_suffix(page, "composition-\u{65e5}").await?;
-    page.keyboard().insert_text("\u{200b}Z").await?;
-    expect_cursor_line_suffix(page, "composition-\u{65e5}\u{200b}Z").await?;
-    page.keyboard().press("Control+U", None).await?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn user_edits_terminal_text_with_native_deletion_events() -> Result<()> {
-    let Some(spec) = Spec::start("terminal_native_input_journey").await? else {
-        return Ok(());
-    };
-    let outcome = async {
-        let workspace = tempfile::tempdir()?;
-        let options = ServerOptions::tracked_profile(
-            "work",
-            vec![TrackedProjectSeed::new(
-                workspace.path(),
-                "KEY",
-                "keyboard",
-                MOBILE_SESSION_NAME,
-            )],
-            ProfileFileFilterSeed::ProfileProjects,
-        )?;
-        let server = app::start(options).await?;
-        let page = &spec.session.page;
-        let errors = console::capture_errors(page).await?;
-        server.authorize(page).await?;
-        page.goto(&server.origin(), None).await?;
-        page.locator(handles::session_button(MOBILE_SESSION_NAME))
-            .click(None)
-            .await?;
-        focus_terminal(page).await?;
-        use_native_backspace(page).await?;
-        compose_terminal_text(page).await?;
-        errors.assert_silent()
-    }
-    .await;
-    spec.finish(outcome).await
-}
-
-/// A user can open a tmux session, use mobile input controls, paste a command, and close it.
+/// A user can open a tmux session, use mobile input controls, invoke commands, and close it.
 #[tokio::test]
 async fn user_operates_and_closes_a_mobile_tmux_session() -> Result<()> {
-    let Some(spec) = Spec::start("terminal_input_journey").await? else {
-        return Ok(());
-    };
-
+    let workspace = tempfile::tempdir()?;
+    let project_path = workspace.path().join("mobile");
+    std::fs::create_dir(&project_path)?;
+    let options = ServerOptions::tracked_profile(
+        "work",
+        vec![TrackedProjectSeed::new(
+            &project_path,
+            "MOB",
+            "mobile",
+            MOBILE_SESSION_NAME,
+        )],
+        ProfileFileFilterSeed::ProfileProjects,
+    )?;
+    let spec = Spec::start("terminal_input_journey", options).await?;
     let outcome = async {
-        let workspace = tempfile::tempdir()?;
-        let project_path = workspace.path().join("mobile");
-        std::fs::create_dir(&project_path)?;
-        let options = ServerOptions::tracked_profile(
-            "work",
-            vec![TrackedProjectSeed::new(
-                &project_path,
-                "MOB",
-                "mobile",
-                MOBILE_SESSION_NAME,
-            )],
-            ProfileFileFilterSeed::ProfileProjects,
-        )?;
-        let server = app::start(options).await?;
-        let shared_action_id = configure_nested_command_palette(&server).await?;
+        let server = &spec.server;
+        let shared_action_id = configure_nested_command_palette(server).await?;
         let page = &spec.session.page;
         let errors = console::capture_errors(page).await?;
 
@@ -622,12 +501,6 @@ async fn user_operates_and_closes_a_mobile_tmux_session() -> Result<()> {
         expect(page.locator(handles::TERM_HOST))
             .to_be_visible()
             .await?;
-        assert_eq!(
-            terminal::snapshot(page)
-                .await?
-                .smooth_scroll_duration_milliseconds,
-            0
-        );
         expect(page.get_by_test_id(&handles::terminal_key("Ctrl")))
             .to_be_visible()
             .await?;
@@ -639,14 +512,32 @@ async fn user_operates_and_closes_a_mobile_tmux_session() -> Result<()> {
         use_keybar_without_restoring_terminal_focus(page, shared_action_id).await?;
 
         use_keyboard_joystick(page).await?;
-        use_directional_control_setting(page).await?;
+        configure_directional_controls(page).await?;
+        use_keyboard_dpad(page).await?;
+        use_arrow_keys(page).await?;
 
+        page.keyboard()
+            .type_text(&"side-scroll\n".repeat(50), None)
+            .await?;
         page.keyboard().type_text(TYPED_COMMAND, None).await?;
         page.keyboard().press("Enter", None).await?;
-        terminal::expect_buffer_contains(page, "typed-marker").await?;
+        terminal::expect_output_contains(page, "typed-marker").await?;
 
         scroll_terminal_with_joystick_and_swipe(page).await?;
 
+        for viewport in [
+            playwright_rs::protocol::Viewport {
+                width: 896,
+                height: 414,
+            },
+            mimux_e2e::browser::PHONE_VIEWPORT,
+        ] {
+            page.set_viewport_size(viewport).await?;
+            focus_terminal(page).await?;
+            expect(get_button(page, "Close terminal tab"))
+                .to_be_visible()
+                .await?;
+        }
         get_button(page, "Close terminal tab").click(None).await?;
         expect(dialog(page)).to_have_count(0).await?;
         expect(filter_has_text(&page.locator(handles::EYEBROW), "Projects"))

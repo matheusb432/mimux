@@ -1,5 +1,6 @@
 //! Shared entities and value objects without runtime or I/O dependencies.
 
+mod appearance_icons;
 pub mod cmd_palette;
 pub mod connections;
 pub mod files;
@@ -12,21 +13,16 @@ pub mod rgb_color;
 pub mod set_field;
 pub mod system_settings;
 pub mod terminal;
+pub mod terminal_action;
 pub mod terminal_activity;
+pub mod terminal_controls;
+pub mod terminal_keybar;
+pub mod terminal_layout;
 
 pub use cmd_palette::{
-    CMD_PALETTE_ACTIONS_MAX, CMD_PALETTE_MENU_ENTRIES_MAX, CMD_PALETTE_MENUS_PER_PROFILE_MAX,
-    CmdPaletteAction, CmdPaletteActionConfiguration, CmdPaletteActionDefinition,
-    CmdPaletteActionId, CmdPaletteActionIdError, CmdPaletteActionKind, CmdPaletteActionKindError,
-    CmdPaletteActionPlacement, CmdPaletteActionPlacementError, CmdPaletteActionProfilePlacement,
-    CmdPaletteActionProfilePlacementError, CmdPaletteActionText, CmdPaletteActionTextError,
-    CmdPaletteIcon, CmdPaletteIconError, CmdPaletteItemLabel, CmdPaletteItemLabelError,
-    CmdPaletteKeypress, CmdPaletteKeypressError, CmdPaletteKeypressKey, CmdPaletteKeypressKeyError,
-    CmdPaletteKeypressModifier, CmdPaletteKeypressModifierError, CmdPaletteMenu,
+    CMD_PALETTE_MENU_ENTRIES_MAX, CMD_PALETTE_MENUS_PER_GRAPH_MAX, CmdPaletteMenu,
     CmdPaletteMenuGraph, CmdPaletteMenuGraphError, CmdPaletteMenuId, CmdPaletteMenuIdError,
-    CmdPaletteMenuPlacementOption, CmdPaletteMenuTarget, CmdPaletteTextAction,
-    PROFILE_KEYBAR_ACTIONS_MAX, ProfileKeybarConfiguration, ProfileKeybarConfigurationError,
-    TerminalActionTarget, TerminalBuiltInAction, TerminalBuiltInActionError,
+    CmdPaletteMenuPlacementOption, CmdPaletteMenuTarget,
 };
 pub use files::{
     FILE_SEARCH_QUERY_CHARACTERS_MAX, FileSearchMatch, FileSearchMatchKind, FileSearchMatcher,
@@ -63,3 +59,16 @@ pub use system_settings::{
     TerminalShellLifecycleError,
 };
 pub use terminal::{SessionName, SessionNameError, terminal_control_byte};
+pub use terminal_action::{
+    TERMINAL_ACTIONS_MAX, TerminalAction, TerminalActionAppearance, TerminalActionConfiguration,
+    TerminalActionDefinition, TerminalActionIcon, TerminalActionIconError, TerminalActionId,
+    TerminalActionIdError, TerminalActionKind, TerminalActionKindError, TerminalActionLabel,
+    TerminalActionLabelError, TerminalActionPlacement, TerminalActionPlacementError,
+    TerminalActionPlacements, TerminalActionText, TerminalActionTextError, TerminalBuiltInAction,
+    TerminalBuiltInActionError, TerminalKeyCombination, TerminalKeyCombinationError,
+    TerminalKeyCombinationKey, TerminalKeyCombinationKeyError, TerminalKeyCombinationModifier,
+    TerminalKeyCombinationModifierError, TerminalTextAction,
+};
+pub use terminal_keybar::{
+    TERMINAL_KEYBAR_ACTIONS_MAX, TerminalKeybarConfiguration, TerminalKeybarConfigurationError,
+};

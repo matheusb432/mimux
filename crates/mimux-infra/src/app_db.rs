@@ -1,0 +1,220 @@
+use std::{
+    sync::{Arc, Weak},
+    time::Duration,
+};
+
+use anyhow::Context as _;
+use mimux_application::ports::app_db::{AppDb, AppDbTransaction};
+use sqlx::{Sqlite, SqliteConnection, SqlitePool, Transaction};
+use tokio::{
+    sync::{Mutex, OwnedMutexGuard, mpsc, oneshot},
+    task::JoinHandle,
+};
+
+use crate::{
+    profile_terminal_tabs::project_terminal_tab_store::SqliteTerminalTabStore,
+    profiles::profile_project_store::SqliteProfileStore,
+    projects::{project_cache::ProjectCache, project_store::SqliteProjectStore},
+    terminal_layouts::terminal_layout_store::SqliteTerminalLayoutStore,
+};
+
+const DATABASE_WAIT_MAX: Duration = Duration::from_secs(5);
+
+struct CommitRequest {
+    transaction: Transaction<'static, Sqlite>,
+    writer: OwnedMutexGuard<()>,
+    projects_changed: bool,
+    reply: oneshot::Sender<anyhow::Result<()>>,
+}
+
+enum WorkerRequest {
+    Commit(CommitRequest),
+    Stop,
+}
+
+pub(crate) struct AppDbState {
+    pub(crate) pool: SqlitePool,
+    // An owned guard keeps write admission locked after a caller hands off its commit.
+    pub(crate) writer: Arc<Mutex<()>>,
+    pub(crate) project_cache: ProjectCache,
+    sender: mpsc::Sender<WorkerRequest>,
+    task: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl Drop for AppDbState {
+    fn drop(&mut self) {
+        if let Some(task) = self.task.get_mut().take() {
+            task.abort();
+        }
+    }
+}
+
+/// Share one instance per database. Direct runtime SQL that changes cached data is unsupported.
+#[derive(Clone)]
+pub struct SqliteAppDb {
+    pub(crate) state: Arc<AppDbState>,
+}
+
+impl SqliteAppDb {
+    #[must_use]
+    pub fn new(pool: SqlitePool) -> Self {
+        // The writer gate permits only one outstanding commit request.
+        let (sender, receiver) = mpsc::channel(1);
+        let state = Arc::new_cyclic(|weak| AppDbState {
+            pool,
+            writer: Arc::new(Mutex::new(())),
+            project_cache: ProjectCache::default(),
+            sender,
+            // The idle worker must not keep its own sender and database alive.
+            task: Mutex::new(Some(tokio::spawn(run_worker(weak.clone(), receiver)))),
+        });
+        Self { state }
+    }
+
+    /// Call after stopping request admission and draining interactors.
+    pub async fn shutdown(&self) -> anyhow::Result<()> {
+        let mut task = self.state.task.lock().await;
+        let Some(worker) = task.as_mut() else {
+            return Ok(());
+        };
+        let result = tokio::time::timeout(DATABASE_WAIT_MAX, async {
+            let _ = self.state.sender.send(WorkerRequest::Stop).await;
+            (&mut *worker)
+                .await
+                .context("joining database completion worker")
+        })
+        .await;
+        if let Ok(result) = result {
+            task.take();
+            result
+        } else {
+            worker.abort();
+            let _ = worker.await;
+            task.take();
+            anyhow::bail!("database completion worker shutdown timed out");
+        }
+    }
+}
+
+impl AppDb for SqliteAppDb {
+    type Transaction = SqliteAppDbTransaction;
+    type Projects = SqliteProjectStore;
+    type Profiles = SqliteProfileStore;
+    type TerminalTabs = SqliteTerminalTabStore;
+    type TerminalLayouts = SqliteTerminalLayoutStore;
+
+    async fn begin_write(&self) -> anyhow::Result<Self::Transaction> {
+        let writer = tokio::time::timeout(
+            DATABASE_WAIT_MAX,
+            Arc::clone(&self.state.writer).lock_owned(),
+        )
+        .await
+        .context("waiting for database writer")?;
+        let transaction = self
+            .state
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .context("starting database write transaction")?;
+        Ok(SqliteAppDbTransaction {
+            transaction,
+            writer,
+            state: Arc::clone(&self.state),
+            projects_changed: false,
+        })
+    }
+
+    fn projects(&self) -> Self::Projects {
+        SqliteProjectStore
+    }
+    fn profiles(&self) -> Self::Profiles {
+        SqliteProfileStore
+    }
+    fn terminal_tabs(&self) -> Self::TerminalTabs {
+        SqliteTerminalTabStore
+    }
+    fn terminal_layouts(&self) -> Self::TerminalLayouts {
+        SqliteTerminalLayoutStore
+    }
+}
+
+pub struct SqliteAppDbTransaction {
+    transaction: Transaction<'static, Sqlite>,
+    writer: OwnedMutexGuard<()>,
+    pub(crate) state: Arc<AppDbState>,
+    pub(crate) projects_changed: bool,
+}
+
+impl SqliteAppDbTransaction {
+    pub(crate) fn connection(&mut self) -> &mut SqliteConnection {
+        &mut self.transaction
+    }
+}
+
+impl AppDbTransaction for SqliteAppDbTransaction {
+    async fn commit(self) -> anyhow::Result<()> {
+        let Self {
+            transaction,
+            writer,
+            state,
+            projects_changed,
+        } = self;
+        let (reply, result) = oneshot::channel();
+        state
+            .sender
+            .send(WorkerRequest::Commit(CommitRequest {
+                transaction,
+                writer,
+                projects_changed,
+                reply,
+            }))
+            .await
+            .map_err(|_| anyhow::anyhow!("database completion worker stopped"))?;
+        result
+            .await
+            .context("waiting for database commit completion")?
+    }
+
+    async fn rollback(self) -> anyhow::Result<()> {
+        self.transaction
+            .rollback()
+            .await
+            .context("rolling back database transaction")
+    }
+}
+
+async fn run_worker(state: Weak<AppDbState>, mut requests: mpsc::Receiver<WorkerRequest>) {
+    let mut refresh_projects = false;
+    loop {
+        let request = if refresh_projects {
+            let Some(state) = state.upgrade() else {
+                break;
+            };
+            // Feature refresh never holds up an accepted commit.
+            tokio::select! {
+                biased;
+                request = requests.recv() => request,
+                result = state.project_cache.refresh(&state.pool, &state.writer) => {
+                    if let Err(error) = result { tracing::warn!(%error, "refreshing project cache failed"); }
+                    refresh_projects = false;
+                    continue;
+                }
+            }
+        } else {
+            requests.recv().await
+        };
+        match request {
+            Some(WorkerRequest::Commit(request)) => {
+                let result = request
+                    .transaction
+                    .commit()
+                    .await
+                    .context("committing database mutation");
+                drop(request.writer);
+                refresh_projects |= request.projects_changed;
+                let _ = request.reply.send(result);
+            }
+            Some(WorkerRequest::Stop) | None => break,
+        }
+    }
+}

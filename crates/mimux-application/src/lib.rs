@@ -1,8 +1,7 @@
-//! Application feature slices own commands, queries, decisions, checked SQL,
-//! and transaction boundaries. Concrete capabilities are composed by the
-//! process root.
+//! Application feature slices own commands, queries, decisions, and transaction
+//! boundaries. Database stores encapsulate project persistence; unmigrated slices
+//! retain checked SQL. The process root composes concrete capabilities.
 
-pub mod cmd_palette_actions;
 pub mod connections;
 mod database;
 pub mod files;
@@ -13,3 +12,7 @@ pub mod projects;
 pub mod push_notifications;
 pub mod system_settings;
 pub mod terminal;
+pub mod terminal_actions;
+
+pub mod terminal_controls;
+pub mod terminal_layouts;

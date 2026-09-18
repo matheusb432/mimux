@@ -2,10 +2,13 @@
 @import "./list.css";
 @import "./primitives.css";
 @import "./controls.css";
+@import "./dialogs.css";
 @import "./navigation.css";
 @import "./files.css";
 @import "./terminal.css";
 @import "./management.css";
+@import "./layout_workspace.css";
+@import "./floating_controls.css";
 @import "./connections.css";
 @source "../..";
 @source "../../../index.html";
@@ -101,6 +104,7 @@
   --animate-radial-menu-orbit-in: radial-menu-orbit-in 540ms
     var(--ease-radial-menu-spring) backwards;
   --animate-toast-in: toast-in 160ms ease-out;
+  --ease-terminal-swipe: cubic-bezier(0.25, 0.65, 0.35, 1);
   --ease-floating-control-enter: cubic-bezier(0.16, 1, 0.3, 1);
   --ease-floating-control-exit: cubic-bezier(0.4, 0, 1, 1);
   --ease-bottom-shelf-enter: cubic-bezier(0.16, 1, 0.3, 1);
@@ -110,9 +114,8 @@
   --transition-duration-icon-button-press: 80ms;
   --transition-duration-icon-button-release: 240ms;
   --transition-duration-icon-button-wash: 220ms;
-  --transition-duration-bottom-shelf-enter: 480ms;
-  --transition-duration-bottom-shelf-exit: 380ms;
-  --transition-duration-bottom-shelf-companion: 280ms;
+  --transition-duration-bottom-shelf-enter: 160ms;
+  --transition-duration-bottom-shelf-exit: 120ms;
   --transition-duration-radial-menu: 440ms;
 
   @keyframes icon-button-release {

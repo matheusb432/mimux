@@ -10,9 +10,9 @@ use crate::{
     shared::ui::{
         app_bar::AppBar,
         header_icon_button::HeaderIconButton,
-        icon_tile::IconTile,
         loading_ping::LoadingPing,
         lucide_icon::LucideIcon,
+        page_title::PageTitleHelp,
         search_input::{
             SearchInput, SearchInputController, SearchInputTrigger, use_search_input_with_open,
         },
@@ -102,12 +102,14 @@ fn FilesAppBarContent(
         use_profile_scope_fetching(active_profile_resource, listing_generation);
     let file_fetching = read_file::use_file_fetching(move || files_state.viewing().get());
     let listing = list_directory::use_list_directory(move || list_directory::ListDirectory {
+        show_hidden_files: files_state.show_hidden_files(),
         target: files_state
             .directory_target(current_directory.get().unwrap_or(DirectoryTarget::Home)),
         generation: listing_generation.get(),
     });
     let listing_fetching =
         list_directory::use_directory_fetching(move || list_directory::ListDirectory {
+            show_hidden_files: files_state.show_hidden_files(),
             target: files_state
                 .directory_target(current_directory.get().unwrap_or(DirectoryTarget::Home)),
             generation: listing_generation.get(),
@@ -132,6 +134,7 @@ fn FilesAppBarContent(
         }
         listing.get().and_then(|(request, result)| {
             (request.generation == listing_generation.get()
+                && request.show_hidden_files == files_state.show_hidden_files()
                 && request.target == DirectoryTarget::Home)
                 .then(|| result.ok().map(|listing| listing.path.clone()))
                 .flatten()
@@ -155,6 +158,7 @@ fn FilesAppBarContent(
         let listing_pending = match listing.get() {
             Some((request, _)) => {
                 request.generation != listing_generation.get()
+                    || request.show_hidden_files != files_state.show_hidden_files()
                     || request.target
                         != files_state.directory_target(
                             current_directory.get().unwrap_or(DirectoryTarget::Home),
@@ -169,6 +173,7 @@ fn FilesAppBarContent(
             || file_fetching.get()
             || files_state.directory_pages().with(|cache| {
                 cache.is_loading(&list_directory::ListDirectory {
+                    show_hidden_files: files_state.show_hidden_files(),
                     target: files_state
                         .directory_target(current_directory.get().unwrap_or(DirectoryTarget::Home)),
                     generation: listing_generation.get(),
@@ -197,33 +202,29 @@ fn FilesAppBarContent(
             class:invisible=move || search.is_open()
             inert=move || search.is_open()
         >
-            <div class="flex min-w-0 flex-1 items-center gap-2.5">
-                {move || {
+            <crate::shared::ui::page_title::PageTitle
+                test_id=test_ids::FILES_TITLE.value()
+                title=Signal::derive(move || {
                     directory
                         .get()
-                        .and_then(|directory| directory.project_id)
                         .map_or_else(
-                            || {
-                                view! {
-                                    <IconTile>
-                                        <LucideIcon icon=icondata::LuFolder size=20 />
-                                    </IconTile>
-                                }
-                                    .into_any()
-                            },
-                            |project_id| { view! { <ProjectRootMark project_id /> }.into_any() },
+                            || t_string!(i18n, files.title).to_owned(),
+                            |directory| directory.title,
                         )
-                }} <h1 data-testid=test_ids::FILES_TITLE.value() class="files-app-bar-title-text">
-                    {move || {
+                })
+                help=Some(PageTitleHelp {
+                    label: t_string!(i18n, files.about).into(),
+                    text: Signal::derive(move || t_string!(i18n, files.help).to_owned()),
+                })
+                icon=Some(
+                    ViewFn::from(move || {
                         directory
                             .get()
-                            .map_or_else(
-                                || t_string!(i18n, files.title).to_owned(),
-                                |directory| directory.title,
-                            )
-                    }}
-                </h1>
-            </div>
+                            .and_then(|directory| directory.project_id)
+                            .map(|project_id| view! { <ProjectRootMark project_id /> })
+                    }),
+                )
+            />
             <Show when=move || upload_directory.get().is_some()>
                 <FilesAppBarAction>
                     <super::files_upload_menu::FilesUploadMenu current_directory=upload_directory />
@@ -281,6 +282,7 @@ fn FilesSearchForm(search: SearchInputController) -> impl IntoView {
         let profile_filter_at_submission =
             active_profile_file_filter(profile_at_submission.as_ref().and_then(Option::as_ref));
         let lookup = list_directory::list_directory(list_directory::ListDirectory {
+            show_hidden_files: files_state.show_hidden_files(),
             target: files_state.directory_target(DirectoryTarget::AbsolutePath(path.clone())),
             generation,
         });

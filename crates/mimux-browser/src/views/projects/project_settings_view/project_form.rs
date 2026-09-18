@@ -150,6 +150,8 @@ impl ProjectFormValues {
                         file_ignore_mode,
                         upload_directory,
                         push_notifications,
+                        terminal_layout:
+                            mimux_models::terminal_layout::ProjectTerminalLayout::default(),
                     },
                 })
             }
@@ -288,6 +290,11 @@ pub(super) fn ProjectForm(
         ProjectPushNotifications::default,
         Project::push_notifications,
     );
+    let initial_terminal_layout = project
+        .as_ref()
+        .map(Project::terminal_layout)
+        .unwrap_or_default();
+    let terminal_layout = RwSignal::new(initial_terminal_layout);
     let push_notifications_enabled = RwSignal::new(initial_push_notifications.is_enabled());
     let push_device_state = LocalResource::new(push_device::current_state);
     let push_device_subscribed =
@@ -340,7 +347,7 @@ pub(super) fn ProjectForm(
             submit_form.mark_not_submitting();
             return;
         };
-        let Ok(validated) = values.validated(
+        let Ok(mut validated) = values.validated(
             viewable_extensions.get_value(),
             file_ignore_mode.get_untracked(),
             upload_directory,
@@ -350,6 +357,7 @@ pub(super) fn ProjectForm(
             return;
         };
         submit_form.mark_not_submitting();
+        validated.metadata.terminal_layout = terminal_layout.get_untracked();
         mode.with_value(|mode| match mode {
             ProjectFormMode::Create { on_submit } => on_submit.run(validated),
             ProjectFormMode::Update { project, on_submit } => {
@@ -423,7 +431,8 @@ pub(super) fn ProjectForm(
                 || mux_session_name.get() != initial_values.mux_session_name
                 || file_ignore_mode.get() != initial_file_ignore_mode
                 || upload_directory.get() != Ok(initial_upload_directory.get_value())
-                || push_notifications_enabled.get() != initial_push_notifications.is_enabled(),
+                || push_notifications_enabled.get() != initial_push_notifications.is_enabled()
+                || terminal_layout.get() != initial_terminal_layout,
         );
     });
 
@@ -436,7 +445,7 @@ pub(super) fn ProjectForm(
                 submit.run(());
             }
         >
-            <div class="project-form-panel">
+            <div class="ui-form-panel">
                 <fieldset class="flex min-w-0 flex-col gap-1.5" disabled=move || pending.get()>
                     <FieldLabel
                         for_id=DIRECTORY_INPUT_ID
@@ -489,6 +498,9 @@ pub(super) fn ProjectForm(
                         set_form_field(&project_id_form, PROJECT_ID_FIELD, value);
                     })
                 />
+                <div class="flex min-w-0 flex-col gap-1.5">
+                    <crate::views::terminal::terminal_layouts::layout_selector::ProjectTerminalLayoutField value=terminal_layout />
+                </div>
                 <ProjectTextField
                     id=DISPLAY_NAME_INPUT_ID
                     name=DISPLAY_NAME_FIELD

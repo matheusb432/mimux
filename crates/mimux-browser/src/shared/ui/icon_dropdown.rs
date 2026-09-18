@@ -2,7 +2,7 @@ use leptos::prelude::*;
 
 use super::{
     disclosure::{Disclosure, use_disclosure_with_initial},
-    icon_button::IconButton,
+    icon_button::{IconButton, IconButtonShape},
     lucide_icon::LucideIcon,
 };
 
@@ -31,6 +31,9 @@ impl IconDropdownPresentation {
 pub fn IconDropdown(
     children: ChildrenFn,
     icon: icondata::Icon,
+    #[prop(optional)] trigger_icon: Option<ViewFn>,
+    #[prop(optional)] trigger_shape: IconButtonShape,
+    #[prop(optional, into)] trigger_color: Signal<Option<mimux_models::rgb_color::RgbColor>>,
     #[prop(optional)] presentation: IconDropdownPresentation,
     #[prop(into)] aria_label: Signal<String>,
     #[prop(optional)] open_initial: bool,
@@ -66,6 +69,8 @@ pub fn IconDropdown(
             on:keydown=move |event| disclosure.close_on_escape(&event)
         >
             <IconButton
+                shape=trigger_shape
+                color=trigger_color
                 node_ref=disclosure.trigger_ref()
                 test_id=trigger_test_id
                 aria_label_signal=aria_label
@@ -75,7 +80,11 @@ pub fn IconDropdown(
                 on_click=Callback::new(move |()| disclosure.toggle())
             >
                 <span aria-hidden="true">
-                    <LucideIcon icon size=20 />
+                    {trigger_icon
+                        .map_or_else(
+                            || view! { <LucideIcon icon size=20 /> }.into_any(),
+                            |trigger| trigger.run().into_any(),
+                        )}
                 </span>
             </IconButton>
             <Show when=move || disclosure.is_open() && !unavailable()>

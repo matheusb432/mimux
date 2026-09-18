@@ -1,7 +1,15 @@
 use leptos::{html, prelude::*};
 use leptos_use::{UseTimeoutFnReturn, use_timeout_fn};
+use mimux_models::rgb_color::RgbColor;
 
 use super::button::ButtonType;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum IconButtonShape {
+    #[default]
+    Circle,
+    RoundedSquare,
+}
 
 /// Selects the semantic tone of an [`IconButton`].
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -66,8 +74,11 @@ pub fn IconButton(
     #[prop(optional, into)] disabled: Signal<bool>,
     #[prop(optional, into)] aria_busy: Signal<bool>,
     #[prop(optional, into)] aria_pressed: MaybeProp<bool>,
+    #[prop(optional, into)] autofocus: MaybeProp<bool>,
     #[prop(optional)] preserve_focus: bool,
     #[prop(optional)] subdued: bool,
+    #[prop(optional)] shape: IconButtonShape,
+    #[prop(optional, into)] color: Signal<Option<RgbColor>>,
 ) -> impl IntoView {
     let accent = tone == IconButtonTone::Accent;
     let danger = tone == IconButtonTone::Danger;
@@ -91,6 +102,9 @@ pub fn IconButton(
             class=("text-lg", !compact)
             class=("text-sm", compact)
             data-subdued=subdued.then_some("true")
+            data-shape=(shape == IconButtonShape::RoundedSquare).then_some("square")
+            data-colored=move || color.get().is_some().then_some("true")
+            style=move || color.get().map(|color| format!("--icon-button-color:{color}"))
             data-feedback=move || feedback.get().then_some("true")
             data-testid=move || test_id.get()
             aria-label=move || {
@@ -101,6 +115,7 @@ pub fn IconButton(
             prop:disabled=move || disabled.get() || aria_busy.get()
             aria-busy=move || aria_busy.get().to_string()
             aria-pressed=move || aria_pressed.get().map(|pressed| pressed.to_string())
+            autofocus=move || autofocus.get().unwrap_or(false)
             on:pointerdown=move |_| clear_feedback()
             on:keydown=move |event| {
                 if !event.repeat() && matches!(event.key().as_str(), "Enter" | " ") {

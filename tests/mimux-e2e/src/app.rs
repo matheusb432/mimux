@@ -123,6 +123,7 @@ impl TrackedProjectSeed {
 
     fn create_request(&self) -> Result<CreateProjectRequest> {
         Ok(CreateProjectRequest {
+            terminal_layout: None,
             upload_directory: None,
             project_id: self.project_id.clone(),
             display_name: self.display_name.clone(),
@@ -326,9 +327,7 @@ impl Drop for ServerProcess {
 pub fn server_exe() -> Option<PathBuf> {
     if let Some(explicit) = std::env::var_os("MIMUX_SERVER_EXE") {
         let path = PathBuf::from(explicit);
-        if path.exists() {
-            return Some(path);
-        }
+        return path.is_file().then_some(path);
     }
     let release = repo_root().join("target/release/mimux-server");
     release.exists().then_some(release)
@@ -339,7 +338,7 @@ pub fn server_exe() -> Option<PathBuf> {
 #[must_use]
 pub fn built_app_missing_reason() -> Option<String> {
     if server_exe().is_none() {
-        return Some("mimux-server release exe not built (run `just build --release`)".into());
+        return Some("mimux-server executable is missing; run `just build --release` or correct MIMUX_SERVER_EXE".into());
     }
     if !dist_dir().join("index.html").exists() {
         return Some(

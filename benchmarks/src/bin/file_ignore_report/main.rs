@@ -199,6 +199,7 @@ async fn collect_launch(
     let channel = server.connect().await?;
     ProjectServiceClient::new(channel.clone())
         .create_project(CreateProjectRequest {
+            terminal_layout: None,
             upload_directory: None,
             project_id: "BNCH".to_owned(),
             display_name: "File ignore benchmark".to_owned(),
@@ -213,6 +214,7 @@ async fn collect_launch(
         .context("creating the benchmark project")?;
 
     let request = ListDirectoryRequest {
+        show_hidden_files: true,
         target: Some(list_directory_request::Target::Project(ProjectDirectory {
             project_id: "BNCH".to_owned(),
             path: fixture_root.to_string_lossy().into_owned(),

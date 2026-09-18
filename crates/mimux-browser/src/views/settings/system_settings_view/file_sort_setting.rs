@@ -84,7 +84,7 @@ fn FileSortSettingContent() -> impl IntoView {
                     description=t_string!(i18n, system_settings.file_sort_description)
                 >
                     <FileSortEditor draft />
-                    <DialogActions>
+                    <DialogActions slot:actions>
                         <IconButton
                             variant=IconButtonVariant::Primary
                             aria_label_signal=Signal::derive(move || t_string!(i18n, common.apply))

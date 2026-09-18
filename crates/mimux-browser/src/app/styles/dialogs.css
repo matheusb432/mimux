@@ -1,0 +1,53 @@
+@layer components {
+  .ui-dialog { @apply fixed inset-0 m-0 h-app-viewport max-h-keyboard-viewport w-full max-w-none overflow-hidden border-0 bg-transparent p-3 text-text; }
+  .ui-dialog[open] { @apply flex items-center justify-center; }
+  .ui-dialog::backdrop { @apply bg-scrim; animation: dialog-scrim-in 160ms ease-out both; }
+  .ui-dialog-surface { @apply flex min-h-0 max-h-full w-full max-w-md flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-dialog; animation: dialog-enter 160ms ease-out both; }
+  .ui-dialog-header { @apply flex min-h-14 shrink-0 items-center gap-2 border-b border-line px-4 py-1.5; }
+  .ui-dialog-title { @apply m-0 min-w-0 flex-1 text-base font-bold leading-snug; overflow-wrap: anywhere; }
+  .ui-dialog-header > .ui-icon-button { @apply -mr-2 shrink-0; }
+  .ui-dialog-description { @apply mb-3 text-sm leading-relaxed text-dim; }
+  .ui-dialog-body { @apply flex min-h-0 flex-col overflow-y-auto overscroll-contain p-4; }
+  .ui-dialog-actions { @apply flex min-h-14 min-w-0 shrink-0 items-center justify-end gap-3 border-t border-line px-4 py-1.5; }
+  .ui-dialog-actions:empty { @apply hidden; }
+  .ui-dialog[data-presentation="expanded"] .ui-dialog-surface { @apply h-full max-w-3xl; }
+  .ui-dialog[data-presentation="expanded"] .ui-dialog-body { @apply flex-1; }
+  .ui-dialog[data-presentation="bottom-shelf"] { @apply items-end max-h-app-viewport px-0 pb-0 pt-bottom-shelf-top; }
+  .ui-dialog[data-presentation="bottom-shelf"] .ui-dialog-surface { @apply h-full max-w-5xl rounded-b-none; animation: none; }
+  .ui-dialog[data-presentation="sheet"], .ui-dialog[data-presentation="keyboard-docked"] { @apply items-end; }
+  .ui-dialog[data-presentation="sheet"] .ui-dialog-surface { @apply max-w-lg; }
+  .ui-dialog[data-presentation="keyboard-docked"] { @apply px-0 pb-0; }
+  .ui-dialog[data-presentation="keyboard-docked"] .ui-dialog-surface { @apply max-h-dialog-sheet-height-max max-w-lg rounded-b-none; }
+  .ui-dialog[data-state="closing"] .ui-dialog-surface { animation: dialog-exit 120ms ease-in both; }
+  .ui-dialog[data-state="closing"]::backdrop { animation: dialog-scrim-out 120ms ease-in both; }
+  .ui-dialog[data-presentation="bottom-shelf"][data-state="closing"] .ui-dialog-surface { animation: none; }
+
+  @media (width < 40rem) {
+    .ui-dialog { padding-top: max(0.5rem, env(safe-area-inset-top)); padding-bottom: max(0.5rem, env(safe-area-inset-bottom)); }
+    .ui-dialog[data-presentation="expanded"] { @apply px-0 pb-0; }
+    .ui-dialog[data-presentation="bottom-shelf"] { @apply pb-0 pt-bottom-shelf-top; }
+    .ui-dialog[data-presentation="expanded"] .ui-dialog-surface { @apply rounded-b-none; }
+    .ui-dialog[data-presentation="expanded"] .ui-dialog-actions,
+    .ui-dialog[data-presentation="keyboard-docked"] .ui-dialog-actions { padding-bottom: max(0.375rem, env(safe-area-inset-bottom)); }
+    .ui-bottom-shelf-surface > div { padding-bottom: env(safe-area-inset-bottom); }
+    .ui-dialog-body { @apply p-3; }
+    .ui-dialog-header, .ui-dialog-actions { @apply px-3; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .ui-dialog-surface, .ui-dialog::backdrop,
+    .ui-dialog[data-state="closing"] .ui-dialog-surface,
+    .ui-dialog[data-state="closing"]::backdrop { animation: none; }
+  }
+}
+
+@keyframes dialog-enter { from { opacity: 0; transform: translateY(12px) scale(0.98); } to { opacity: 1; transform: translateY(0) scale(1); } }
+@keyframes dialog-exit { from { opacity: 1; transform: translateY(0) scale(1); } to { opacity: 0; transform: translateY(8px) scale(0.99); } }
+@keyframes dialog-scrim-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes dialog-scrim-out { from { opacity: 1; } to { opacity: 0; } }
+
+@layer components {
+  .ui-dialog-body .ui-form-screen { @apply min-h-0 flex-none; }
+  .ui-dialog-body .ui-form-body { @apply overflow-visible p-0; }
+  .ui-dialog-body .ui-form-panel { @apply m-0 max-w-none border-0 bg-transparent p-0 shadow-none; }
+}

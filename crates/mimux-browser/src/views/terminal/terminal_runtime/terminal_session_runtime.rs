@@ -577,6 +577,7 @@ pub(in crate::views::terminal) fn mount_terminal_session(
             as Rc<dyn Fn() -> bool>;
     let retry_connection = connection.clone();
     let resume_connection = connection.clone();
+    let preview_renderer = Rc::clone(&renderer);
     let mounted_capabilities = MountedTerminalCapabilities {
         send: Rc::clone(&guarded_send),
         focus,
@@ -593,6 +594,7 @@ pub(in crate::views::terminal) fn mount_terminal_session(
         clear_selection,
         resume: Rc::new(move || resume_connection.resume_if_pending()),
         refit: Rc::clone(&fit_now),
+        preview: Rc::new(move || preview_renderer.refresh()),
         retry: Rc::new(move || retry_connection.retry()),
     };
     terminal_sessions_ctx.register_mounted_capabilities(generation, mounted_capabilities);

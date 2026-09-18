@@ -6,9 +6,11 @@ pub mod get_active_profile;
 pub mod get_profile;
 pub mod list_profiles;
 pub mod move_profile_project;
+pub mod profile_project_store;
 pub mod set_active_profile;
 pub mod set_profile_file_filter;
 pub mod update_profile;
+pub mod update_profile_appearance;
 
 use anyhow::Context as _;
 

@@ -184,7 +184,7 @@ async fn measure(log: &Path) -> Result<Sample> {
         process_tree_rss_bytes_max: rss_max,
         server_rss_bytes_max: server_tree.high_water_rss_bytes()?,
     };
-    session.context.close().await?;
+    session.close().await?;
     Ok(sample)
 }
 

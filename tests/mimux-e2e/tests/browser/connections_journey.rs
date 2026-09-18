@@ -1,22 +1,17 @@
 use anyhow::{Context as _, Result, ensure};
 use mimux_client::request;
-use mimux_e2e::{
-    app::{self, ServerOptions},
-    browser,
-    evidence::Recording,
-};
+use mimux_e2e::{app::ServerOptions, browser, spec::Spec};
 use mimux_wire::pb;
 use playwright_rs::expect;
 
-use crate::support::{Spec, filter_has_text, get_button};
+use crate::support::{filter_has_text, get_button};
 
 #[tokio::test]
 async fn local_setup_pairs_a_phone_over_lan_and_revokes_it() -> Result<()> {
-    let Some(spec) = Spec::start("connections_setup").await? else {
-        return Ok(());
-    };
+    let server_options = ServerOptions::default();
+    let spec = Spec::start("connections_setup", server_options).await?;
     let outcome = async {
-        let server = app::start(ServerOptions::default()).await?;
+        let server = &spec.server;
         let grant = server
             .client()
             .await?
@@ -57,9 +52,6 @@ async fn local_setup_pairs_a_phone_over_lan_and_revokes_it() -> Result<()> {
             .text_content()
             .await?
             .context("pairing URL is absent")?;
-        Recording::new(&spec.session, "connections_lan_qr")
-            .finish(true)
-            .await?;
         let phone = pair_phone_over_lan(&url, true).await?;
         expect(page.get_by_test_id("pairing-complete"))
             .to_have_text("Journey phone is paired")
@@ -67,9 +59,6 @@ async fn local_setup_pairs_a_phone_over_lan_and_revokes_it() -> Result<()> {
         let device = filter_has_text(&page.locator(".connection-device"), "Journey phone");
         expect(device.clone()).to_be_visible().await?;
         get_button(&phone.page, "Settings").click(None).await?;
-        Recording::new(&phone, "connections_phone_paired")
-            .finish(true)
-            .await?;
         crate::support::get_button_within(&device, "Revoke")
             .click(None)
             .await?;
@@ -87,7 +76,7 @@ async fn local_setup_pairs_a_phone_over_lan_and_revokes_it() -> Result<()> {
         expect(phone.page.get_by_text("Connect to your computer", true))
             .to_be_visible()
             .await?;
-        phone.context.close().await?;
+        phone.close().await?;
         get_button(page, "Pair a device").click(None).await?;
         let qr_url = page
             .get_by_test_id("pairing-url")
@@ -95,7 +84,7 @@ async fn local_setup_pairs_a_phone_over_lan_and_revokes_it() -> Result<()> {
             .await?
             .context("pairing URL is absent")?;
         let qr_phone = pair_phone_over_lan(&qr_url, false).await?;
-        qr_phone.context.close().await?;
+        qr_phone.close().await?;
         page.get_by_label("Local network access", true)
             .click(None)
             .await?;
@@ -112,9 +101,12 @@ async fn reject_invalid_pairing(page: &playwright_rs::protocol::Page, origin: &s
     page.goto(&format!("{origin}/#pair={}", "0".repeat(64)), None)
         .await?;
     get_button(page, "Pair browser").click(None).await?;
-    expect(page.get_by_role(playwright_rs::protocol::AriaRole::Alert, None))
-        .to_have_text("The pairing code is invalid, expired, or already used. Generate a new code.")
-        .await?;
+    expect(page.get_by_text(
+        "The pairing code is invalid, expired, or already used. Generate a new code.",
+        true,
+    ))
+    .to_be_visible()
+    .await?;
     get_button(page, "Back").click(None).await?;
     expect(page.get_by_text("Connect phone", true))
         .to_be_visible()
@@ -139,9 +131,6 @@ async fn pair_phone_over_lan(url: &str, manual: bool) -> Result<browser::Session
     expect(phone.page.get_by_label("Pairing code", true))
         .to_have_count(0)
         .await?;
-    Recording::new(&phone, "connections_install_first")
-        .finish(true)
-        .await?;
     get_button(&phone.page, "Continue in browser")
         .click(None)
         .await?;
@@ -164,10 +153,12 @@ async fn pair_phone_over_lan(url: &str, manual: bool) -> Result<browser::Session
         .get_by_label("Browser name", true)
         .fill("Journey phone", None)
         .await?;
-    Recording::new(&phone, "connections_phone_confirmation")
-        .finish(true)
+    crate::support::capture_form_viewports(&phone.page, "browser_pairing").await?;
+    phone
+        .page
+        .get_by_label("Browser name", true)
+        .press("Enter", None)
         .await?;
-    get_button(&phone.page, "Pair browser").click(None).await?;
     expect(get_button(&phone.page, "Settings"))
         .to_be_visible()
         .await?;

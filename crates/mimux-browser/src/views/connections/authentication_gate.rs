@@ -1,11 +1,15 @@
 use leptos::{prelude::*, task::spawn_local};
-use leptos_router::hooks::{use_location, use_navigate};
+use leptos_router::hooks::use_location;
 use mimux_client::{MimuxClient, request};
 use mimux_wire::pb;
 
-use crate::shared::ui::{
-    button::{Button, ButtonVariant},
-    text_input::TextInput,
+use crate::shared::{
+    ui::{
+        button::{Button, ButtonType, ButtonVariant},
+        field_label::FieldLabel,
+        text_input::{TextInput, TextInputSurface},
+    },
+    unsaved_changes::use_guarded_navigate,
 };
 
 const PAIRED_STORAGE_KEY: &str = "mimux.paired";
@@ -137,7 +141,7 @@ pub(crate) fn AuthenticationGate(children: ChildrenFn) -> impl IntoView {
     let label = RwSignal::new("My phone".to_owned());
     let pending = RwSignal::new(false);
     let error = RwSignal::new(None::<String>);
-    let navigate = use_navigate();
+    let navigate = use_guarded_navigate();
     let first_check = StoredValue::new(true);
     let authentication = LocalResource::new({
         let client = client.clone();
@@ -287,6 +291,13 @@ async fn authenticate(
 pub(crate) fn ConnectionNotice() -> impl IntoView {
     let session = expect_context::<ConnectionSession>();
     let location = use_location();
+    let navigate = use_guarded_navigate();
+    let open_connections = Callback::new(move |()| {
+        navigate(
+            "/settings/connections",
+            leptos_router::NavigateOptions::default(),
+        );
+    });
     view! {
         <Show when=move || {
             location.pathname.get() != "/settings/connections"
@@ -305,9 +316,9 @@ pub(crate) fn ConnectionNotice() -> impl IntoView {
                         }
                     }}
                 </span>
-                <a href="/settings/connections" class="underline">
+                <button type="button" class="underline" on:click=move |_| open_connections.run(())>
                     "Connections"
-                </a>
+                </button>
                 <button
                     type="button"
                     class="underline"
@@ -332,7 +343,7 @@ pub(super) fn PairingForm() -> impl IntoView {
                 install_first.get() && session.state.get() == AuthenticationState::Unpaired
             }>
                 <div data-testid="install-before-pairing" class="connection-section">
-                    <h1 class="connection-heading">"Add Mimux to your Home Screen first"</h1>
+                    <crate::shared::ui::page_title::PageTitle title="Add Mimux to your Home Screen first" />
                     <p class="connection-description">
                         "Open Mimux from its Home Screen icon, then enter the pairing code. This avoids pairing twice."
                     </p>
@@ -356,15 +367,14 @@ pub(super) fn PairingForm() -> impl IntoView {
             <Show when=move || {
                 !install_first.get() || session.state.get() != AuthenticationState::Unpaired
             }>
-                <h1 class="connection-heading">
-                    {move || {
-                        if session.state.get() == AuthenticationState::Disconnected {
-                            "Your computer is disconnected"
-                        } else {
-                            "Connect to your computer"
-                        }
-                    }}
-                </h1>
+                <crate::shared::ui::page_title::PageTitle title=Signal::derive(move || {
+                    if session.state.get() == AuthenticationState::Disconnected {
+                        "Your computer is disconnected"
+                    } else {
+                        "Connect to your computer"
+                    }
+                        .to_owned()
+                }) />
                 <Show when=move || session.state.get() == AuthenticationState::Unpaired>
                     <p class="connection-description">
                         "Run mimux connect on your computer, or choose Pair a device in Connections. Enter the six-digit code here."
@@ -372,33 +382,7 @@ pub(super) fn PairingForm() -> impl IntoView {
                     <p class="connection-description">
                         "This browser will have access to your computer's terminals and files."
                     </p>
-                    <label class="connection-description" for="pairing-code-input">
-                        "Pairing code"
-                    </label>
-                    <TextInput
-                        id="pairing-code-input"
-                        value=session.credential
-                        on_input=Callback::new(move |value| session.credential.set(value))
-                        placeholder="000000"
-                        aria_label="Pairing code"
-                        max_length=6
-                        input_mode="numeric"
-                        autocomplete="one-time-code"
-                    />
-                    <label class="connection-description" for="pairing-browser-name">
-                        "Browser name"
-                    </label>
-                    <TextInput
-                        id="pairing-browser-name"
-                        value=session.label
-                        on_input=Callback::new(move |value| session.label.set(value))
-                        placeholder="My phone"
-                        aria_label="Browser name"
-                        max_length=80
-                    />
-                    <Button on_click=session.pair loading=session.pending test_id="pair-confirm">
-                        "Pair browser"
-                    </Button>
+                    <PairingFields session />
                 </Show>
                 <Show when=move || session.state.get() == AuthenticationState::Disconnected>
                     <p class="connection-description">
@@ -422,6 +406,99 @@ pub(super) fn PairingForm() -> impl IntoView {
                 }}
             </Show>
         </div>
+    }
+}
+
+#[component]
+fn PairingFields(session: ConnectionSession) -> impl IntoView {
+    let attempted = RwSignal::new(false);
+    let credential_error = Signal::derive(move || {
+        (attempted.get()
+            && mimux_models::connections::PairingCredential::parse(
+                session.credential.get().trim().to_owned(),
+            )
+            .is_err())
+        .then(|| "Enter the six-digit pairing code.".to_owned())
+    });
+    let label_error = Signal::derive(move || {
+        (attempted.get()
+            && mimux_models::connections::ConnectionLabel::parse(&session.label.get()).is_err())
+        .then(|| {
+            "Enter a browser name of up to 80 characters without control characters.".to_owned()
+        })
+    });
+    view! {
+        <form
+            novalidate
+            on:submit=move |event| {
+                event.prevent_default();
+                if session.pending.get_untracked() {
+                    return;
+                }
+                attempted.set(true);
+                if credential_error.get_untracked().is_none()
+                    && label_error.get_untracked().is_none()
+                {
+                    session.pair.run(());
+                }
+            }
+        >
+            <fieldset class="ui-form-panel" disabled=move || session.pending.get()>
+                <div class="flex flex-col gap-1.5">
+                    <FieldLabel
+                        for_id="pairing-code-input"
+                        label="Pairing code"
+                        hint="Enter the code shown on your computer."
+                    />
+                    <TextInput
+                        id="pairing-code-input"
+                        name="pairing-code"
+                        value=session.credential
+                        on_input=Callback::new(move |value| {
+                            session.credential.set(value);
+                            session.error.set(None);
+                        })
+                        placeholder="000000"
+                        aria_label="Pairing code"
+                        max_length=6
+                        input_mode="numeric"
+                        autocomplete="one-time-code"
+                        required=true
+                        surface=TextInputSurface::Raised
+                        error=credential_error
+                    />
+                </div>
+                <div class="flex flex-col gap-1.5">
+                    <FieldLabel
+                        for_id="pairing-browser-name"
+                        label="Browser name"
+                        hint="Use a name you will recognize in Connections."
+                    />
+                    <TextInput
+                        id="pairing-browser-name"
+                        name="browser-name"
+                        value=session.label
+                        on_input=Callback::new(move |value| {
+                            session.label.set(value);
+                            session.error.set(None);
+                        })
+                        placeholder="My phone"
+                        aria_label="Browser name"
+                        max_length=80
+                        required=true
+                        surface=TextInputSurface::Raised
+                        error=label_error
+                    />
+                </div>
+                <Button
+                    button_type=ButtonType::Submit
+                    loading=session.pending
+                    test_id="pair-confirm"
+                >
+                    "Pair browser"
+                </Button>
+            </fieldset>
+        </form>
     }
 }
 

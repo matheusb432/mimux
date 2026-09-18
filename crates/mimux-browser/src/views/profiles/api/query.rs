@@ -63,7 +63,11 @@ pub(crate) async fn reconcile_profile_queries_after_mutation<T>(
 ) {
     let requires_reconciliation = match result {
         Ok(_) => true,
-        Err(error) => error.requires_reconciliation(),
+        Err(error) => {
+            error.requires_reconciliation()
+                || error.has_api_reason(ErrorReason::ProfileAppearanceInUse)
+                || error.has_api_reason(ErrorReason::ProfileAppearanceConflict)
+        }
     };
     if !requires_reconciliation {
         return;

@@ -14,8 +14,9 @@ use mimux_models::{RecentFilePath, RecentFiles, SessionName};
 use mimux_wire::{
     pb::{
         CheckTerminalSessionRequest, CreateProjectRequest, CreateProjectTerminalSessionsRequest,
-        ErrorDetail, ErrorReason, GetSystemSettingsRequest, GetUploadFileConstraintsRequest,
-        ListTerminalSessionsRequest, SetTerminalShellLifecycleRequest, TerminalShellLifecycle,
+        DeleteTerminalSessionRequest, ErrorDetail, ErrorReason, GetSystemSettingsRequest,
+        GetUploadFileConstraintsRequest, ListTerminalSessionsRequest,
+        SetTerminalShellLifecycleRequest, TerminalShellLifecycle,
         file_service_client::FileServiceClient, project_service_client::ProjectServiceClient,
         system_settings_service_client::SystemSettingsServiceClient,
         terminal_session_service_client::TerminalSessionServiceClient,
@@ -573,6 +574,7 @@ async fn assert_missing_direct_shell_target_is_not_treated_as_mux_session(
 ) {
     ProjectServiceClient::new(channel.clone())
         .create_project(CreateProjectRequest {
+            terminal_layout: None,
             upload_directory: None,
             project_id: "MISS".to_owned(),
             display_name: "Missing".to_owned(),
@@ -628,6 +630,7 @@ async fn spawn_direct_shell_server(
     let channel = support::connect(server.port()).await;
     ProjectServiceClient::new(channel.clone())
         .create_project(CreateProjectRequest {
+            terminal_layout: None,
             upload_directory: None,
             project_id: "WORK".to_owned(),
             display_name: "Work".to_owned(),
@@ -931,6 +934,113 @@ async fn direct_shell_session_creation_starts_each_selected_project_shell() {
         ws.close(None).await.unwrap();
     }
     assert!(!tmux_marker.exists(), "shell session creation invoked tmux");
+}
+
+#[tokio::test]
+async fn deleting_a_direct_shell_ends_its_attachment_and_preserves_other_sessions() {
+    let cwd = tempfile::tempdir().unwrap();
+    let project_directory = cwd.path().join("managed-project");
+    std::fs::create_dir(&project_directory).unwrap();
+    let (tmux_stub, _) = common::stub_tmux_marks_calls();
+    let server = spawn_direct_shell_server(cwd.path(), &project_directory, tmux_stub.path()).await;
+    let mut first = connect_named_terminal(server.port(), "work-1").await;
+    let mut second = connect_named_terminal(server.port(), "work-2").await;
+    assert_direct_shell_directory(&mut first, &project_directory).await;
+    assert_direct_shell_directory(&mut second, &project_directory).await;
+    send_terminal_input(
+        &mut first,
+        b"printf '__SESSION_%s__\\n' BUSY; sleep 60\n".to_vec(),
+    )
+    .await;
+    collect_until_terminal_ready(&mut first, "__SESSION_BUSY__").await;
+    let mut client = TerminalSessionServiceClient::new(server.channel.clone());
+    let invalid = client
+        .delete_terminal_session(DeleteTerminalSessionRequest {
+            session_name: String::new(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(invalid.code(), tonic::Code::InvalidArgument);
+    client
+        .delete_terminal_session(DeleteTerminalSessionRequest {
+            session_name: "work-1".to_owned(),
+        })
+        .await
+        .unwrap();
+    let available = client
+        .list_terminal_sessions(ListTerminalSessionsRequest {})
+        .await
+        .unwrap()
+        .into_inner()
+        .session_names;
+    assert_eq!(available, ["work-2"]);
+    let missing = client
+        .delete_terminal_session(DeleteTerminalSessionRequest {
+            session_name: "work-1".to_owned(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(missing.code(), tonic::Code::NotFound);
+    assert_direct_shell_directory(&mut second, &project_directory).await;
+    second.close(None).await.unwrap();
+    let ended = tokio::time::timeout(Duration::from_secs(5), async {
+        while first
+            .next()
+            .await
+            .is_some_and(|message| !matches!(message, Ok(Message::Close(_)) | Err(_)))
+        {}
+    })
+    .await;
+    assert!(ended.is_ok(), "deleted shell attachment remained open");
+}
+
+#[tokio::test]
+async fn deleting_a_tmux_session_uses_its_exact_name() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let cwd = tempfile::tempdir().unwrap();
+    let tools = tempfile::tempdir().unwrap();
+    let executable = tools.path().join("tmux");
+    std::fs::write(
+        &executable,
+        r#"#!/bin/sh
+state="$(dirname "$0")/deleted"
+case "$*" in
+  'list-sessions -F #{session_name}:#{session_attached}')
+    test -f "$state" || printf 'itest:0\n'
+    printf 'itest-other:0\n' ;;
+  'has-session -t =itest') test ! -f "$state" ;;
+  'kill-session -t =itest') touch "$state" ;;
+  *) exit 64 ;;
+esac
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let server = support::spawn_on_free_port(|port| {
+        common::spawn_server_with_mux(port, cwd.path(), "tmux", tools.path())
+    });
+    let mut client = TerminalSessionServiceClient::new(support::connect(server.port()).await);
+    client
+        .delete_terminal_session(DeleteTerminalSessionRequest {
+            session_name: "itest".to_owned(),
+        })
+        .await
+        .unwrap();
+    let available = client
+        .list_terminal_sessions(ListTerminalSessionsRequest {})
+        .await
+        .unwrap()
+        .into_inner()
+        .session_names;
+    assert_eq!(available, ["itest-other"]);
+    let missing = client
+        .delete_terminal_session(DeleteTerminalSessionRequest {
+            session_name: "itest".to_owned(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(missing.code(), tonic::Code::NotFound);
 }
 
 #[tokio::test]

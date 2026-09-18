@@ -307,6 +307,9 @@ pub fn list_profiles_error_message(locale: Locale, _: &ErrorDetail) -> String {
 /// Presents a profile-creation RPC error in `locale`.
 #[must_use]
 pub fn create_profile_error_message(locale: Locale, error: &ErrorDetail) -> String {
+    if error_reason(error) == ErrorReason::ProfileAppearancesExhausted {
+        return td_string!(locale, profile_appearance.exhausted).to_owned();
+    }
     if error_reason(error) == ErrorReason::ProfileAlreadyExists
         && let Some(profile_name) = error.profile_name.as_deref()
     {
@@ -546,6 +549,26 @@ pub fn set_profile_file_filter_error_message(locale: Locale, error: &ErrorDetail
     td_string!(locale, errors.api.set_profile_file_filter.unexpected).to_owned()
 }
 
+#[must_use]
+pub fn update_profile_appearance_error_message(locale: Locale, error: &ErrorDetail) -> String {
+    match error_reason(error) {
+        ErrorReason::ProfileAppearanceInUse if error.profile_name.is_some() => {
+            td_string!(
+                locale,
+                profile_appearance.in_use,
+                profile_name = error.profile_name.as_deref().unwrap_or_default()
+            )
+        }
+        ErrorReason::ProfileAppearanceConflict => {
+            td_string!(locale, profile_appearance.conflict).to_owned()
+        }
+        ErrorReason::ProfileNotFound => {
+            td_string!(locale, errors.api.set_profile_file_filter.profile_not_found).to_owned()
+        }
+        _ => td_string!(locale, profile_appearance.unexpected).to_owned(),
+    }
+}
+
 /// Presents a project appearance update RPC error in `locale`.
 #[must_use]
 pub fn set_project_appearance_error_message(locale: Locale, error: &ErrorDetail) -> String {
@@ -561,188 +584,169 @@ pub fn set_project_appearance_error_message(locale: Locale, error: &ErrorDetail)
     td_string!(locale, errors.api.set_project_appearance.unexpected).to_owned()
 }
 
-/// Presents a shared command-palette action listing error in `locale`.
+/// Presents a shared terminal action listing error in `locale`.
 #[must_use]
-pub fn list_command_palette_actions_error_message(locale: Locale, _: &ErrorDetail) -> String {
-    td_string!(locale, errors.api.list_command_palette_actions.unexpected).to_owned()
+pub fn list_terminal_actions_error_message(locale: Locale, _: &ErrorDetail) -> String {
+    td_string!(locale, errors.api.list_terminal_actions.unexpected).to_owned()
 }
 
-/// Presents a shared command-palette action creation error in `locale`.
+/// Presents a shared terminal action creation error in `locale`.
 #[must_use]
-pub fn create_command_palette_action_error_message(locale: Locale, error: &ErrorDetail) -> String {
+pub fn create_terminal_action_error_message(locale: Locale, error: &ErrorDetail) -> String {
     match error_reason(error) {
-        ErrorReason::CommandPaletteInvalidDefinition => td_string!(
-            locale,
-            errors.api.create_command_palette_action.invalid_definition
-        )
-        .to_owned(),
-        ErrorReason::CommandPaletteActionAlreadyExists => error.label.as_deref().map_or_else(
-            || td_string!(locale, errors.api.create_command_palette_action.unexpected).to_owned(),
+        ErrorReason::TerminalActionInvalidDefinition => {
+            td_string!(locale, errors.api.create_terminal_action.invalid_definition).to_owned()
+        }
+        ErrorReason::TerminalActionAlreadyExists => error.label.as_deref().map_or_else(
+            || td_string!(locale, errors.api.create_terminal_action.unexpected).to_owned(),
             |label| {
                 td_string!(
                     locale,
-                    errors.api.create_command_palette_action.already_exists,
+                    errors.api.create_terminal_action.already_exists,
                     label = label
                 )
             },
         ),
-        ErrorReason::CommandPaletteActionLimitReached => td_string!(
-            locale,
-            errors.api.create_command_palette_action.limit_reached
-        )
-        .to_owned(),
-        _ => td_string!(locale, errors.api.create_command_palette_action.unexpected).to_owned(),
+        ErrorReason::TerminalActionLimitReached => {
+            td_string!(locale, errors.api.create_terminal_action.limit_reached).to_owned()
+        }
+        _ => td_string!(locale, errors.api.create_terminal_action.unexpected).to_owned(),
     }
 }
 
-/// Presents a shared command-palette action update error in `locale`.
+/// Presents a shared terminal action update error in `locale`.
 #[must_use]
-pub fn update_command_palette_action_error_message(locale: Locale, error: &ErrorDetail) -> String {
+pub fn update_terminal_action_error_message(locale: Locale, error: &ErrorDetail) -> String {
     match error_reason(error) {
-        ErrorReason::CommandPaletteActionNotFound => {
-            td_string!(locale, errors.api.update_command_palette_action.not_found).to_owned()
+        ErrorReason::TerminalActionConflict => {
+            td_string!(locale, errors.api.update_terminal_action.conflict).to_owned()
         }
-        ErrorReason::CommandPaletteInvalidDefinition => td_string!(
-            locale,
-            errors.api.update_command_palette_action.invalid_definition
-        )
-        .to_owned(),
-        ErrorReason::CommandPaletteActionAlreadyExists => error.label.as_deref().map_or_else(
-            || td_string!(locale, errors.api.update_command_palette_action.unexpected).to_owned(),
+        ErrorReason::TerminalActionNotFound => {
+            td_string!(locale, errors.api.update_terminal_action.not_found).to_owned()
+        }
+        ErrorReason::TerminalActionInvalidDefinition => {
+            td_string!(locale, errors.api.update_terminal_action.invalid_definition).to_owned()
+        }
+        ErrorReason::TerminalActionAlreadyExists => error.label.as_deref().map_or_else(
+            || td_string!(locale, errors.api.update_terminal_action.unexpected).to_owned(),
             |label| {
                 td_string!(
                     locale,
-                    errors.api.update_command_palette_action.already_exists,
+                    errors.api.update_terminal_action.already_exists,
                     label = label
                 )
             },
         ),
-        _ => td_string!(locale, errors.api.update_command_palette_action.unexpected).to_owned(),
+        _ => td_string!(locale, errors.api.update_terminal_action.unexpected).to_owned(),
     }
 }
 
-/// Presents a shared command-palette action deletion error in `locale`.
+/// Presents a shared terminal action deletion error in `locale`.
 #[must_use]
-pub fn delete_command_palette_action_error_message(locale: Locale, error: &ErrorDetail) -> String {
+pub fn delete_terminal_action_error_message(locale: Locale, error: &ErrorDetail) -> String {
     match error_reason(error) {
-        ErrorReason::CommandPaletteActionNotFound => {
-            td_string!(locale, errors.api.delete_command_palette_action.not_found).to_owned()
+        ErrorReason::TerminalActionNotFound => {
+            td_string!(locale, errors.api.delete_terminal_action.not_found).to_owned()
         }
-        ErrorReason::CommandPaletteActionInUse => {
-            td_string!(locale, errors.api.delete_command_palette_action.in_use).to_owned()
+        ErrorReason::TerminalActionInUse => {
+            td_string!(locale, errors.api.delete_terminal_action.in_use).to_owned()
         }
-        _ => td_string!(locale, errors.api.delete_command_palette_action.unexpected).to_owned(),
+        _ => td_string!(locale, errors.api.delete_terminal_action.unexpected).to_owned(),
     }
 }
 
 /// Presents a shared action placement loading error in `locale`.
 #[must_use]
-pub fn get_command_palette_action_placements_error_message(
-    locale: Locale,
-    error: &ErrorDetail,
-) -> String {
-    if error_reason(error) == ErrorReason::CommandPaletteActionNotFound {
-        return td_string!(
-            locale,
-            errors.api.get_command_palette_action_placements.not_found
-        )
-        .to_owned();
+pub fn get_terminal_action_placements_error_message(locale: Locale, error: &ErrorDetail) -> String {
+    if error_reason(error) == ErrorReason::TerminalActionNotFound {
+        return td_string!(locale, errors.api.get_terminal_action_placements.not_found).to_owned();
     }
-    td_string!(
-        locale,
-        errors.api.get_command_palette_action_placements.unexpected
-    )
-    .to_owned()
+    td_string!(locale, errors.api.get_terminal_action_placements.unexpected).to_owned()
 }
 
 /// Presents an atomic shared action placement replacement error in `locale`.
 #[must_use]
-pub fn replace_command_palette_action_placements_error_message(
+pub fn replace_terminal_action_placements_error_message(
     locale: Locale,
     error: &ErrorDetail,
 ) -> String {
     match error_reason(error) {
-        ErrorReason::CommandPaletteActionNotFound => td_string!(
+        ErrorReason::TerminalActionNotFound => td_string!(
             locale,
             errors
                 .api
-                .replace_command_palette_action_placements
+                .replace_terminal_action_placements
                 .action_not_found
-        )
-        .to_owned(),
-        ErrorReason::ProfileNotFound => td_string!(
-            locale,
-            errors
-                .api
-                .replace_command_palette_action_placements
-                .profile_not_found
         )
         .to_owned(),
         ErrorReason::CommandPaletteInvalidConfiguration => td_string!(
             locale,
             errors
                 .api
-                .replace_command_palette_action_placements
+                .replace_terminal_action_placements
                 .invalid_configuration
         )
         .to_owned(),
         _ => td_string!(
             locale,
-            errors
-                .api
-                .replace_command_palette_action_placements
-                .unexpected
+            errors.api.replace_terminal_action_placements.unexpected
         )
         .to_owned(),
     }
 }
 
-/// Presents a profile command-palette loading error in `locale`.
+/// Presents a command-palette loading error in `locale`.
 #[must_use]
-pub fn get_profile_command_palette_error_message(locale: Locale, error: &ErrorDetail) -> String {
-    if error_reason(error) == ErrorReason::ProfileNotFound {
+pub fn get_command_palette_menu_graph_error_message(locale: Locale, error: &ErrorDetail) -> String {
+    if error_reason(error) == ErrorReason::NotFound {
         return td_string!(
             locale,
-            errors.api.get_profile_command_palette.profile_not_found
+            errors.api.get_command_palette_menu_graph.setup_not_found
         )
         .to_owned();
     }
-    td_string!(locale, errors.api.get_profile_command_palette.unexpected).to_owned()
+    td_string!(locale, errors.api.get_command_palette_menu_graph.unexpected).to_owned()
 }
 
-/// Presents a profile keybar loading error in `locale`.
+/// Presents a keybar loading error in `locale`.
 #[must_use]
-pub fn get_profile_keybar_error_message(locale: Locale, error: &ErrorDetail) -> String {
-    if error_reason(error) == ErrorReason::ProfileNotFound {
-        return td_string!(locale, errors.api.get_profile_keybar.profile_not_found).to_owned();
+pub fn get_terminal_keybar_error_message(locale: Locale, error: &ErrorDetail) -> String {
+    if error_reason(error) == ErrorReason::NotFound {
+        return td_string!(locale, errors.api.get_terminal_keybar.setup_not_found).to_owned();
     }
-    td_string!(locale, errors.api.get_profile_keybar.unexpected).to_owned()
+    td_string!(locale, errors.api.get_terminal_keybar.unexpected).to_owned()
 }
 
-/// Presents a profile command-palette replacement error in `locale`.
+/// Presents a command-palette replacement error in `locale`.
 #[must_use]
-pub fn replace_profile_command_palette_error_message(
+pub fn replace_command_palette_menu_graph_error_message(
     locale: Locale,
     error: &ErrorDetail,
 ) -> String {
     match error_reason(error) {
-        ErrorReason::ProfileNotFound => td_string!(
+        ErrorReason::NotFound => td_string!(
             locale,
-            errors.api.replace_profile_command_palette.profile_not_found
+            errors
+                .api
+                .replace_command_palette_menu_graph
+                .setup_not_found
         )
         .to_owned(),
-        ErrorReason::CommandPaletteActionNotFound => error.command_palette_action_id.map_or_else(
+        ErrorReason::TerminalActionNotFound => error.terminal_action_id.map_or_else(
             || {
                 td_string!(
                     locale,
-                    errors.api.replace_profile_command_palette.unexpected
+                    errors.api.replace_command_palette_menu_graph.unexpected
                 )
                 .to_owned()
             },
             |action_id| {
                 td_string!(
                     locale,
-                    errors.api.replace_profile_command_palette.action_not_found,
+                    errors
+                        .api
+                        .replace_command_palette_menu_graph
+                        .action_not_found,
                     action_id = action_id
                 )
             },
@@ -751,41 +755,41 @@ pub fn replace_profile_command_palette_error_message(
             locale,
             errors
                 .api
-                .replace_profile_command_palette
+                .replace_command_palette_menu_graph
                 .invalid_configuration
         )
         .to_owned(),
         _ => td_string!(
             locale,
-            errors.api.replace_profile_command_palette.unexpected
+            errors.api.replace_command_palette_menu_graph.unexpected
         )
         .to_owned(),
     }
 }
 
-/// Presents a profile keybar replacement error in `locale`.
+/// Presents a keybar replacement error in `locale`.
 #[must_use]
-pub fn replace_profile_keybar_error_message(locale: Locale, error: &ErrorDetail) -> String {
+pub fn replace_terminal_keybar_error_message(locale: Locale, error: &ErrorDetail) -> String {
     match error_reason(error) {
-        ErrorReason::ProfileNotFound => {
-            td_string!(locale, errors.api.replace_profile_keybar.profile_not_found).to_owned()
+        ErrorReason::NotFound => {
+            td_string!(locale, errors.api.replace_terminal_keybar.setup_not_found).to_owned()
         }
-        ErrorReason::CommandPaletteActionNotFound => error.command_palette_action_id.map_or_else(
-            || td_string!(locale, errors.api.replace_profile_keybar.unexpected).to_owned(),
+        ErrorReason::TerminalActionNotFound => error.terminal_action_id.map_or_else(
+            || td_string!(locale, errors.api.replace_terminal_keybar.unexpected).to_owned(),
             |action_id| {
                 td_string!(
                     locale,
-                    errors.api.replace_profile_keybar.action_not_found,
+                    errors.api.replace_terminal_keybar.action_not_found,
                     action_id = action_id
                 )
             },
         ),
         ErrorReason::CommandPaletteInvalidConfiguration => td_string!(
             locale,
-            errors.api.replace_profile_keybar.invalid_configuration
+            errors.api.replace_terminal_keybar.invalid_configuration
         )
         .to_owned(),
-        _ => td_string!(locale, errors.api.replace_profile_keybar.unexpected).to_owned(),
+        _ => td_string!(locale, errors.api.replace_terminal_keybar.unexpected).to_owned(),
     }
 }
 
@@ -970,6 +974,49 @@ fn with_path(
     error.path.as_deref().map_or_else(absent, present)
 }
 
+#[must_use]
+pub fn terminal_controls_error_message(locale: Locale, error: &ErrorDetail) -> String {
+    match error_reason(error) {
+        ErrorReason::AlreadyExists => {
+            td_string!(locale, floating_controls.already_exists).to_owned()
+        }
+        ErrorReason::InvalidArgument => {
+            td_string!(locale, floating_controls.invalid_arrangement).to_owned()
+        }
+        _ => terminal_setup_error_message(locale, error),
+    }
+}
+
+#[must_use]
+pub fn terminal_control_appearance_error_message(locale: Locale, error: &ErrorDetail) -> String {
+    match error_reason(error) {
+        ErrorReason::TerminalControlsConflict => {
+            td_string!(locale, floating_controls.opacity_conflict).to_owned()
+        }
+        ErrorReason::NotFound => td_string!(locale, terminal_layouts.not_found).to_owned(),
+        _ => td_string!(locale, floating_controls.opacity_save_failed).to_owned(),
+    }
+}
+
+#[must_use]
+pub fn terminal_setup_error_message(locale: Locale, error: &ErrorDetail) -> String {
+    match error_reason(error) {
+        ErrorReason::TerminalControlsConflict => {
+            td_string!(locale, floating_controls.conflict).to_owned()
+        }
+        ErrorReason::NotFound => td_string!(locale, terminal_layouts.not_found).to_owned(),
+        ErrorReason::AlreadyExists => {
+            td_string!(locale, terminal_layouts.already_exists).to_owned()
+        }
+        ErrorReason::TerminalSetupInUse => td_string!(locale, terminal_layouts.in_use).to_owned(),
+        ErrorReason::TerminalSetupLimitReached => {
+            td_string!(locale, terminal_layouts.limit).to_owned()
+        }
+        ErrorReason::InvalidArgument => td_string!(locale, terminal_layouts.invalid).to_owned(),
+        _ => td_string!(locale, terminal_layouts.save_failed).to_owned(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use leptos_i18n::{Locale as _, td_string};
@@ -980,19 +1027,19 @@ mod tests {
 
     use super::{
         APPLICATION_LANGUAGE_OPTIONS, ApplicationLanguageSelection, Locale,
-        add_profile_projects_error_message, create_command_palette_action_error_message,
-        create_profile_error_message, create_project_error_message,
-        create_project_terminal_session_confirmation, delete_profile_error_message,
+        add_profile_projects_error_message, create_profile_error_message,
+        create_project_error_message, create_project_terminal_session_confirmation,
+        create_terminal_action_error_message, delete_profile_error_message,
         delete_profile_project_error_message, delete_project_error_message,
         disable_project_error_message, enable_project_error_message,
-        get_profile_command_palette_error_message, list_files_error_message,
+        get_command_palette_menu_graph_error_message, list_files_error_message,
         list_profiles_error_message, list_projects_error_message,
         move_profile_project_error_message, profile_overview_project_count,
-        read_file_error_message, replace_profile_command_palette_error_message, resolve_locale,
+        read_file_error_message, replace_command_palette_menu_graph_error_message, resolve_locale,
         set_active_profile_error_message, set_profile_file_filter_error_message,
         set_project_appearance_error_message, terminal_rejection_message,
-        update_command_palette_action_error_message, update_profile_error_message,
-        update_project_error_message, upload_file_error_message,
+        update_profile_error_message, update_project_error_message,
+        update_terminal_action_error_message, upload_file_error_message,
     };
 
     fn detail(reason: ErrorReason) -> ErrorDetail {
@@ -1097,46 +1144,43 @@ mod tests {
     }
 
     #[test]
-    fn command_palette_errors_preserve_action_and_profile_details() {
+    fn command_palette_errors_preserve_action_and_setup_details() {
         let duplicate = ErrorDetail {
             label: Some("Git status".to_owned()),
-            ..detail(ErrorReason::CommandPaletteActionAlreadyExists)
+            ..detail(ErrorReason::TerminalActionAlreadyExists)
         };
         assert_eq!(
-            create_command_palette_action_error_message(Locale::en, &duplicate),
+            create_terminal_action_error_message(Locale::en, &duplicate),
             "A shared action named \"Git status\" already exists."
         );
         assert_eq!(
-            create_command_palette_action_error_message(Locale::pt_BR, &duplicate),
+            create_terminal_action_error_message(Locale::pt_BR, &duplicate),
             "Já existe uma ação compartilhada chamada \"Git status\"."
         );
         assert_eq!(
-            update_command_palette_action_error_message(Locale::en, &duplicate),
+            update_terminal_action_error_message(Locale::en, &duplicate),
             "A shared action named \"Git status\" already exists."
         );
         assert_eq!(
-            update_command_palette_action_error_message(
+            update_terminal_action_error_message(
                 Locale::pt_BR,
-                &detail(ErrorReason::CommandPaletteActionNotFound)
+                &detail(ErrorReason::TerminalActionNotFound)
             ),
             "Esta ação compartilhada não existe mais."
         );
 
-        let missing_profile = ErrorDetail {
-            profile_id: Some(17),
-            ..detail(ErrorReason::ProfileNotFound)
-        };
+        let missing_setup = detail(ErrorReason::NotFound);
         assert_eq!(
-            get_profile_command_palette_error_message(Locale::en, &missing_profile),
-            "This profile no longer exists."
+            get_command_palette_menu_graph_error_message(Locale::en, &missing_setup),
+            "This setup no longer exists."
         );
 
         let missing_action = ErrorDetail {
-            command_palette_action_id: Some(17),
-            ..detail(ErrorReason::CommandPaletteActionNotFound)
+            terminal_action_id: Some(17),
+            ..detail(ErrorReason::TerminalActionNotFound)
         };
         assert_eq!(
-            replace_profile_command_palette_error_message(Locale::pt_BR, &missing_action),
+            replace_command_palette_menu_graph_error_message(Locale::pt_BR, &missing_action),
             "A ação compartilhada 17 não existe mais."
         );
     }

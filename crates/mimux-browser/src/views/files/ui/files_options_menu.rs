@@ -21,10 +21,15 @@ use crate::{
         },
     },
     views::{
-        files::files_view_state::{ActiveProfileFileFilter, active_profile_file_filter},
-        profiles::api::{
-            query::use_get_active_profile,
-            set_profile_file_filter::{SetProfileFileFilter, use_set_profile_file_filter},
+        files::files_view_state::{
+            ActiveProfileFileFilter, FilesViewState, active_profile_file_filter,
+        },
+        profiles::{
+            api::{
+                query::use_get_active_profile,
+                set_profile_file_filter::{SetProfileFileFilter, use_set_profile_file_filter},
+            },
+            profile_appearance::ProfileAppearanceMark,
         },
     },
 };
@@ -69,6 +74,16 @@ pub(in crate::views::files) fn FilesOptionsMenu(
             None | Some(Err(_)) => None,
         })
     });
+    let appearance = Signal::derive(move || {
+        active_profile_query.with(|result| {
+            result
+                .as_ref()?
+                .as_ref()
+                .ok()?
+                .as_ref()
+                .map(mimux_models::Profile::appearance)
+        })
+    });
     let all_files_selected = all_files_selected(active);
     let pending_profile_name = RwSignal::new(None::<ProfileName>);
     let toasts = expect_context::<ToastContext>();
@@ -110,6 +125,7 @@ pub(in crate::views::files) fn FilesOptionsMenu(
                     class="files-options-menu"
                 >
                     <FileFilterButton
+                        appearance
                         set_file_filter=set_file_filter
                         pending_profile_name
                         active=active
@@ -118,6 +134,9 @@ pub(in crate::views::files) fn FilesOptionsMenu(
                         active_update_pending=active_update_pending
                         on_select=Callback::new(move |()| disclosure.close())
                     />
+                    <HiddenFilesButton on_select=Callback::new(move |()| {
+                        disclosure.close_and_focus_trigger();
+                    }) />
                     <SettingsRow
                         presentation=SettingsRowPresentation::CompactMenu
                         on_click=Callback::new(move |()| {
@@ -132,6 +151,28 @@ pub(in crate::views::files) fn FilesOptionsMenu(
                 </div>
             </Show>
         </div>
+    }
+}
+
+#[component]
+fn HiddenFilesButton(on_select: Callback<()>) -> impl IntoView {
+    let i18n = use_i18n();
+    let files_state = expect_context::<FilesViewState>();
+    let show_hidden_files = Signal::derive(move || files_state.show_hidden_files());
+    view! {
+        <SettingsRow
+            presentation=SettingsRowPresentation::CompactMenu
+            aria_pressed=show_hidden_files
+            on_click=Callback::new(move |()| {
+                files_state.toggle_hidden_files();
+                on_select.run(());
+            })
+        >
+            <ListItemText presentation=ListItemTextPresentation::CompactMenu>
+                <span>{move || t_string!(i18n, files_options.show_hidden_files)}</span>
+            </ListItemText>
+            <RadioIndicator active=show_hidden_files />
+        </SettingsRow>
     }
 }
 
@@ -155,6 +196,7 @@ fn all_files_selected(active: Signal<Option<ActiveProfileFileFilter>>) -> Signal
 
 #[component]
 fn FileFilterButton(
+    appearance: Signal<Option<mimux_models::profiles::appearance::ProfileAppearance>>,
     set_file_filter: Action<SetProfileFileFilter, ()>,
     pending_profile_name: RwSignal<Option<ProfileName>>,
     active: Signal<Option<ActiveProfileFileFilter>>,
@@ -205,6 +247,9 @@ fn FileFilterButton(
                 }
             })
         >
+            {move || {
+                appearance.get().map(|appearance| view! { <ProfileAppearanceMark appearance /> })
+            }}
             <ListItemText presentation=ListItemTextPresentation::CompactMenu>
                 <span>{move || t_string!(i18n, files_options.all_files)}</span>
                 <span>

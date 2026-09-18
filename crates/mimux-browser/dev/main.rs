@@ -25,6 +25,8 @@ mod color_input;
 )]
 #[path = "../src/shared/ui/dialog.rs"]
 mod dialog;
+#[path = "../src/shared/ui/directional_input.rs"]
+mod directional_input;
 #[path = "../src/shared/ui/disclosure.rs"]
 mod disclosure;
 #[path = "../src/shared/ui/dpad.rs"]
@@ -79,6 +81,8 @@ mod list_row;
 mod lucide_icon;
 #[path = "../src/shared/ui/notice_panel.rs"]
 mod notice_panel;
+#[path = "../src/shared/ui/page_title.rs"]
+mod page_title;
 #[path = "../src/shared/ui/paginated_grid.rs"]
 mod paginated_grid;
 mod preview;
@@ -96,10 +100,12 @@ mod search_input;
 mod select;
 #[path = "../src/shared/ui/selectable_tile.rs"]
 mod selectable_tile;
-#[path = "../src/shared/ui/selection_dropdown.rs"]
-mod selection_dropdown;
+#[path = "../src/shared/ui/selection_list.rs"]
+mod selection_list;
 #[path = "../src/shared/ui/settings_row.rs"]
 mod settings_row;
+#[path = "../src/shared/ui/star_indicator.rs"]
+mod star_indicator;
 #[path = "../src/shared/ui/status_state.rs"]
 mod status_state;
 mod stories;
@@ -109,6 +115,8 @@ mod tab_rail;
 mod tab_rail_multi_option;
 #[path = "../src/shared/ui/text_input.rs"]
 mod text_input;
+#[path = "../src/shared/toast.rs"]
+mod toast;
 mod xterm_preview;
 
 #[cfg(test)]

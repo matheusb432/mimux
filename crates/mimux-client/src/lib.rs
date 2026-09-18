@@ -3,13 +3,13 @@
 use std::time::Duration;
 
 use mimux_wire::pb::{
-    ErrorDetail, ErrorReason, command_palette_service_client::CommandPaletteServiceClient,
-    connection_service_client::ConnectionServiceClient, file_service_client::FileServiceClient,
-    profile_service_client::ProfileServiceClient,
+    ErrorDetail, ErrorReason, connection_service_client::ConnectionServiceClient,
+    file_service_client::FileServiceClient, profile_service_client::ProfileServiceClient,
     profile_terminal_tab_service_client::ProfileTerminalTabServiceClient,
     project_service_client::ProjectServiceClient,
     push_notification_service_client::PushNotificationServiceClient,
     system_settings_service_client::SystemSettingsServiceClient,
+    terminal_action_service_client::TerminalActionServiceClient,
     terminal_session_service_client::TerminalSessionServiceClient,
 };
 use prost::Message as _;
@@ -161,7 +161,7 @@ pub type ClientTransport = tonic_web_wasm_client::Client;
 pub struct MimuxClient {
     connections: ConnectionServiceClient<ClientTransport>,
     files: FileServiceClient<ClientTransport>,
-    command_palette: CommandPaletteServiceClient<ClientTransport>,
+    terminal_actions: TerminalActionServiceClient<ClientTransport>,
     profiles: ProfileServiceClient<ClientTransport>,
     profile_terminal_tabs: ProfileTerminalTabServiceClient<ClientTransport>,
     projects: ProjectServiceClient<ClientTransport>,
@@ -230,7 +230,7 @@ impl MimuxClient {
             files: FileServiceClient::new(transport.clone())
                 .max_encoding_message_size(MAX_FILE_MESSAGE_SIZE)
                 .max_decoding_message_size(MAX_FILE_MESSAGE_SIZE),
-            command_palette: CommandPaletteServiceClient::new(transport.clone())
+            terminal_actions: TerminalActionServiceClient::new(transport.clone())
                 .max_encoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
                 .max_decoding_message_size(MAX_RESPONSE_MESSAGE_SIZE),
             profiles: ProfileServiceClient::new(transport.clone())
@@ -265,8 +265,8 @@ impl MimuxClient {
     }
 
     #[must_use]
-    pub fn command_palette(&self) -> CommandPaletteServiceClient<ClientTransport> {
-        self.command_palette.clone()
+    pub fn terminal_actions(&self) -> TerminalActionServiceClient<ClientTransport> {
+        self.terminal_actions.clone()
     }
 
     #[must_use]

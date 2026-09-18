@@ -13,6 +13,7 @@ Infrastructure supplies the terminal session; the server owns the long-lived bri
 Persisted profile tabs express which sessions the user wants open.
 Missing tmux sessions keep their open tabs until the user closes them.
 The active project tab cycles through its sessions and uses one underline segment per session; the Terminal navigation badge counts unviewed activity and failed sessions.
+Each project's Appearance settings select its grouped terminal tab title: icon and base session name (the default), icon and project name, either name alone, or icon alone. The editor previews drafts and applies them on save. Standalone session tabs keep their terminal icon and actual session name; pickers and session menus keep their existing labels.
 Browser session state owns mounted runtimes and connection generations, while transport state owns connection and reconnect decisions.
 Keep these lifetimes distinct when changing navigation or reconnect behavior.
 Read [Project architecture](architecture.md) for the cross-crate boundaries.
@@ -27,6 +28,14 @@ Read [Project architecture](architecture.md) for the cross-crate boundaries.
 | Handshake, protocol, or reconnect | [WebSocket adapter](../../crates/mimux-server/src/http/ws.rs), [wire contract](../../crates/mimux-wire/src/terminal.rs), and [transport client state](../../crates/mimux-transport/src/client.rs) |
 | PTY I/O, backpressure, or shutdown | [Server bridge](../../crates/mimux-server/src/stream.rs), [bridge decisions](../../crates/mimux-server/src/stream/core.rs), and [PTY adapter](../../crates/mimux-infra/src/pty.rs) |
 | tmux or shell process behavior | [tmux adapter](../../crates/mimux-infra/src/tmux.rs) and [shell adapter](../../crates/mimux-infra/src/shell.rs) |
+
+## Terminal actions
+
+`terminal_action` owns shared identity, kind, label, icon, and color. Its text, key combination, and built-in definitions live in `terminal_action_text`, `terminal_action_key_combination`, and `terminal_action_built_in`. Deferred foreign keys require exactly one matching definition at commit. Keybar placements and command palette entries reference `terminal_action_id`; `cmd_palette_menu` still owns the palette's menu graph.
+
+All action kinds use the [shared editor](../../crates/mimux-browser/src/views/terminal/ui/action_form.rs) and [update operation](../../crates/mimux-application/src/terminal_actions/update_terminal_action.rs). Built-in behavior is fixed, while appearance and placement are editable. Updates from the editor include the observed configuration to reject stale edits. Appearance applies across profiles and devices. An absent appearance uses defaults; an explicit appearance with an empty label displays only the icon, retaining the built-in's localized accessible name. Reset restores defaults through the same update operation.
+
+[Shared action presentation](../../crates/mimux-browser/src/views/terminal/terminal_actions.rs) applies the saved configuration to the palette, keybar, catalog, and pickers.
 
 ## Activity and quick-read
 
@@ -61,3 +70,27 @@ In the browser, retain session generation checks so an obsolete runtime cannot u
 Use `just test -p mimux-application terminal::` for application feedback.
 Exercise stream contracts through [terminal endpoint tests](../../crates/mimux-server/tests/terminal_endpoints.rs), activity and push delivery through [activity tests](../../crates/mimux-server/tests/terminal_activity.rs), and persisted tab intent through [tab persistence tests](../../crates/mimux-server/tests/profile_terminal_tabs_persistence.rs).
 Follow [Verification](verification.md) for browser interaction checks and the required finishing commands.
+
+## Terminal layouts
+
+The workspace at `/settings/terminal/layout` selects a layout and edits its Keybar, Menu, and Controls in place. Mobile layout choices share one horizontal row. The star beside Save changes the default immediately; it is separate from the layout being edited. Each layout choice reserves its star position.
+
+The named setup chooser changes only that layout's keybar, menu, or control-arrangement reference. Its options use the stored titles without suffixes. Visited setup editors retain their arrangement drafts and scroll positions while switching tabs or layouts. Save applies to the visible setup. Shared-action dialogs save the definition everywhere it is used without saving the surrounding arrangement. Leaving the workspace checks all retained drafts.
+
+The management dialog links to layout, keybar, menu, and shared-action catalogs for creation, renaming, appearance, placement management, and deletion. These routes remain directly addressable.
+
+`terminal_layout` composes one root command palette menu, one `terminal_keybar`, and one `terminal_controls` arrangement, with a title, icon, and color. Titles are unique; setup combinations and appearance are reusable. Menus and keybars belong to the user and have independent editors under `/settings/terminal/layout/menus` and `/settings/terminal/layout/keybars`. The layout catalog and Details/Appearance forms live under `/settings/terminal/layout/layouts` and reuse the project form components.
+
+`system_settings.default_terminal_layout_id` is required. `ProjectTerminalLayout` represents a project's nullable selection: NULL inherits the current default, while an explicit selection remains selected even if it was the default when saved. Runtime resolution uses the active terminal's project; standalone terminals inherit the default. Deleting a nondefault layout clears project selections and invalidates the project catalog. Referenced menus, keybars, controls, and the default layout cannot be deleted.
+
+Migration 27 retains the existing profile setups as independent menus, keybars, and layouts. The `fun` setup becomes `personal`, and `personal` becomes the default. Existing projects inherit it. Profile creation and deletion no longer create or remove terminal setups.
+
+## Floating controls
+
+The Controls tab owns all floating input widgets and shared-action shortcuts. There is no separate directional-control preference in terminal settings. Its chooser creates and deletes reusable arrangements; the editor renames and arranges the selected one. Hidden- and shown-keyboard variants keep independent membership and coordinates, with one atomic Save and optimistic revision checks. Restore positions changes only the active draft variant and preserves its actions.
+
+[The controls model](../../crates/mimux-models/src/terminal_controls.rs) owns the 12-control limit, validated reference dimensions, fixed footprints, snapping, collision rejection, and viewport projection. Runtime and editor use the same projection. Overflow stays reachable independently of the command-menu widget. Runtime resize never changes saved coordinates. Projection scales the available travel after subtracting each control footprint and edge spacing, so bottom and right placements stay at those edges. [The client binding](../../crates/mimux-browser/src/views/terminal/terminal_controls.rs) dispatches shared actions through the existing terminal-action handlers and selects the keyboard variant from application viewport tracking.
+
+The editor measures the device terminal area using the shared safe-area, tab, and keybar tokens, independently of its own tool panels. Full-size and fitted previews share those logical coordinates. Keyboard calibration reads the settled application VisualViewport inset and stores the corresponding hidden/shown reference frames on Save; it needs no separate keyboard-height preference.
+
+Migration 28 attaches existing layouts to a safe Default arrangement. SQLite retains each variant's terminal viewport and screen dimensions plus its placements; `terminal_layout_controls` binds arrangements to layouts. Shared action and arrangement references restrict deletion. The command-menu and quick-read surfaces remain mounted independently of their movable triggers so keyboard transitions do not dismiss active content.

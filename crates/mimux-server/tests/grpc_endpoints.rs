@@ -8,30 +8,30 @@ use std::{
 };
 
 use mimux_wire::pb::{
-    AddProfileProjectsRequest, CheckTerminalSessionRequest, CommandPaletteActionConfiguration,
-    CommandPaletteActionDefinition, CommandPaletteActionPlacement,
-    CreateCommandPaletteActionRequest, CreateProfileRequest, CreateProjectRequest,
-    CreateProjectTerminalSessionsRequest, DeleteCommandPaletteActionRequest,
-    DeleteProfileProjectRequest, DeleteProfileRequest, DeleteProjectRequest, DisableProjectRequest,
-    EnableProjectRequest, ErrorDetail, ErrorReason, GetActiveProfileRequest,
-    GetCommandPaletteActionPlacementsRequest, GetProfileCommandPaletteRequest,
-    GetProfileFileScopeRequest, GetProfileKeybarRequest, GetProfileRequest, GetProjectRequest,
-    GetPushNotificationServerKeyRequest, GetUploadFileConstraintsRequest,
-    ListCommandPaletteActionsRequest, ListDirectoryRequest, ListProfilesRequest,
-    ListProjectsRequest, ListTerminalSessionsRequest, MoveProfileProjectRequest, ProfileChanges,
-    ProfileFileFilter, ProfilePreconditions, ProfileProjectIds, ProjectChanges, ProjectDirectory,
+    AddProfileProjectsRequest, CheckTerminalSessionRequest, CreateProfileRequest,
+    CreateProjectRequest, CreateProjectTerminalSessionsRequest, CreateTerminalActionRequest,
+    DeleteProfileProjectRequest, DeleteProfileRequest, DeleteProjectRequest,
+    DeleteTerminalActionRequest, DisableProjectRequest, EnableProjectRequest, ErrorDetail,
+    ErrorReason, GetActiveProfileRequest, GetCommandPaletteMenuGraphRequest,
+    GetProfileFileScopeRequest, GetProfileRequest, GetProjectRequest,
+    GetPushNotificationServerKeyRequest, GetTerminalActionPlacementsRequest,
+    GetTerminalKeybarRequest, GetUploadFileConstraintsRequest, ListDirectoryRequest,
+    ListProfilesRequest, ListProjectsRequest, ListTerminalActionsRequest,
+    ListTerminalSessionsRequest, MoveProfileProjectRequest, ProfileChanges, ProfileFileFilter,
+    ProfilePreconditions, ProfileProjectIds, ProjectChanges, ProjectDirectory,
     ProjectMoveDirection, ProjectStatus, ProjectUpdateWarning, ProjectViewableExtensions,
-    ReadFileRequest, RegisterPushSubscriptionRequest, ReplaceCommandPaletteActionPlacementsRequest,
-    ReplaceProfileCommandPaletteRequest, ReplaceProfileKeybarRequest, SearchFilesRequest,
+    ReadFileRequest, RegisterPushSubscriptionRequest, ReplaceCommandPaletteMenuGraphRequest,
+    ReplaceTerminalActionPlacementsRequest, ReplaceTerminalKeybarRequest, SearchFilesRequest,
     SetActiveProfileRequest, SetProfileFileFilterRequest, SetProjectAppearanceRequest,
-    StringPatchField, TerminalActionTarget, TerminalBuiltInAction,
-    UnregisterPushSubscriptionRequest, UpdateCommandPaletteActionRequest, UpdateProfileRequest,
-    UpdateProjectRequest, UploadFileRequest, command_palette_action_definition,
-    command_palette_service_client::CommandPaletteServiceClient,
-    file_service_client::FileServiceClient, list_directory_request,
-    profile_service_client::ProfileServiceClient, project_service_client::ProjectServiceClient,
+    StringPatchField, TerminalActionAppearance, TerminalActionConfiguration,
+    TerminalActionDefinition, TerminalActionPlacement, TerminalBuiltInAction, TerminalTextAction,
+    UnregisterPushSubscriptionRequest, UpdateProfileRequest, UpdateProjectRequest,
+    UpdateTerminalActionRequest, UploadFileRequest, file_service_client::FileServiceClient,
+    list_directory_request, profile_service_client::ProfileServiceClient,
+    project_service_client::ProjectServiceClient,
     push_notification_service_client::PushNotificationServiceClient, search_files_request,
-    string_patch_field, terminal_action_target,
+    string_patch_field, terminal_action_definition,
+    terminal_action_service_client::TerminalActionServiceClient,
     terminal_session_service_client::TerminalSessionServiceClient,
 };
 use prost::Message as _;
@@ -67,9 +67,295 @@ fn detail(status: &Status) -> ErrorDetail {
 }
 
 #[tokio::test]
+async fn profile_appearance_rpc_validates_choices_and_reports_pair_and_edit_conflicts() {
+    use mimux_wire::pb::{ProfileAppearance, UpdateProfileAppearanceRequest};
+    let home = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let server = support::spawn_on_free_port(|port| {
+        spawn_hermetic_server(port, home.path(), workspace.path())
+    });
+    let mut client = ProfileServiceClient::new(connect(server.port()).await);
+    for name in ["work", "personal"] {
+        client
+            .create_profile(CreateProfileRequest {
+                profile_name: name.to_owned(),
+            })
+            .await
+            .unwrap();
+    }
+    let initial = client
+        .list_profiles(ListProfilesRequest {})
+        .await
+        .unwrap()
+        .into_inner()
+        .profiles;
+    let work_id = initial[0].profile_id;
+    let personal_id = initial[1].profile_id;
+    assert_ne!(initial[0].appearance, initial[1].appearance);
+    let desired = ProfileAppearance {
+        icon: "gamepad-2".to_owned(),
+        color: "#628ee8".to_owned(),
+    };
+    let update = UpdateProfileAppearanceRequest {
+        profile_id: work_id,
+        appearance: Some(desired.clone()),
+        appearance_observed: initial[0].appearance.clone(),
+    };
+    for _ in 0..2 {
+        client
+            .update_profile_appearance(update.clone())
+            .await
+            .unwrap();
+    }
+    let duplicate = client
+        .update_profile_appearance(UpdateProfileAppearanceRequest {
+            profile_id: personal_id,
+            appearance: Some(desired.clone()),
+            appearance_observed: initial[1].appearance.clone(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(duplicate.code(), Code::AlreadyExists);
+    assert_eq!(
+        detail(&duplicate).reason(),
+        ErrorReason::ProfileAppearanceInUse
+    );
+    assert_eq!(detail(&duplicate).profile_name.as_deref(), Some("work"));
+    let personal = ProfileAppearance {
+        icon: "gamepad-2".to_owned(),
+        color: "#ef72a8".to_owned(),
+    };
+    client
+        .update_profile_appearance(UpdateProfileAppearanceRequest {
+            profile_id: personal_id,
+            appearance: Some(personal.clone()),
+            appearance_observed: initial[1].appearance.clone(),
+        })
+        .await
+        .unwrap();
+    client
+        .update_profile_appearance(UpdateProfileAppearanceRequest {
+            profile_id: personal_id,
+            appearance: Some(ProfileAppearance {
+                icon: "pizza".to_owned(),
+                color: desired.color.clone(),
+            }),
+            appearance_observed: Some(personal),
+        })
+        .await
+        .unwrap();
+    assert_profile_appearance_rejections(&mut client, update, initial[1].appearance.clone()).await;
+    client
+        .set_active_profile(SetActiveProfileRequest {
+            profile_id: work_id,
+        })
+        .await
+        .unwrap();
+    let active = client
+        .get_active_profile(GetActiveProfileRequest {})
+        .await
+        .unwrap()
+        .into_inner()
+        .profile
+        .unwrap();
+    assert_eq!(active.appearance, Some(desired));
+}
+
+async fn assert_profile_appearance_rejections(
+    client: &mut ProfileServiceClient<Channel>,
+    update: mimux_wire::pb::UpdateProfileAppearanceRequest,
+    stale_appearance: Option<mimux_wire::pb::ProfileAppearance>,
+) {
+    use mimux_wire::pb::{ProfileAppearance, UpdateProfileAppearanceRequest};
+    for appearance in [
+        None,
+        Some(ProfileAppearance {
+            icon: "gamepad-2".to_owned(),
+            color: "#123456".to_owned(),
+        }),
+        Some(ProfileAppearance {
+            icon: "not-a-lucide-icon".to_owned(),
+            color: "#628ee8".to_owned(),
+        }),
+    ] {
+        let invalid = client
+            .update_profile_appearance(UpdateProfileAppearanceRequest {
+                appearance,
+                ..update.clone()
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(invalid.code(), Code::InvalidArgument);
+    }
+    let stale = client
+        .update_profile_appearance(UpdateProfileAppearanceRequest {
+            appearance: stale_appearance,
+            ..update
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(stale.code(), Code::Aborted);
+    assert_eq!(
+        detail(&stale).reason(),
+        ErrorReason::ProfileAppearanceConflict
+    );
+}
+
+async fn verify_hidden_directory_pages(
+    client: &mut FileServiceClient<Channel>,
+    show_hidden_files: bool,
+) {
+    let request = ListDirectoryRequest {
+        target: Some(list_directory_request::Target::Home(
+            mimux_wire::pb::HomeDirectory {},
+        )),
+        page_size: 1,
+        show_hidden_files,
+        ..Default::default()
+    };
+    let first = client
+        .list_directory(request.clone())
+        .await
+        .unwrap()
+        .into_inner()
+        .directory
+        .unwrap();
+    assert_eq!(
+        first.entries[0].name,
+        if show_hidden_files {
+            ".cache"
+        } else {
+            "needle.txt"
+        }
+    );
+    let token = first.next_page_token.unwrap();
+    let mismatch = client
+        .list_directory(ListDirectoryRequest {
+            page_token: Some(token.clone()),
+            show_hidden_files: !show_hidden_files,
+            ..request.clone()
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(mismatch.code(), Code::InvalidArgument);
+    let second = client
+        .list_directory(ListDirectoryRequest {
+            page_token: Some(token),
+            ..request
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .directory
+        .unwrap();
+    assert_eq!(
+        second.entries[0].name,
+        if show_hidden_files {
+            ".needle.txt"
+        } else {
+            "second.txt"
+        }
+    );
+}
+
+async fn verify_hidden_search(client: &mut FileServiceClient<Channel>, show_hidden_files: bool) {
+    for folder_only in [true, false] {
+        let result = client
+            .search_files(SearchFilesRequest {
+                query: "needle".into(),
+                target: Some(search_files_request::Target::Home(
+                    mimux_wire::pb::HomeDirectory {},
+                )),
+                folder_only,
+                show_hidden_files,
+            })
+            .await
+            .unwrap()
+            .into_inner();
+        let mut paths = result
+            .entries
+            .iter()
+            .map(|entry| entry.relative_path.as_str())
+            .collect::<Vec<_>>();
+        paths.sort_unstable();
+        let expected = match (show_hidden_files, folder_only) {
+            (false, _) => vec!["needle.txt"],
+            (true, true) => vec![".needle.txt", "needle.txt"],
+            (true, false) => vec![".cache/needle.txt", ".needle.txt", "needle.txt"],
+        };
+        assert_eq!(paths, expected);
+    }
+}
+
+#[tokio::test]
+async fn hidden_file_visibility_binds_directory_pages_and_search_traversal() {
+    let home = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    std::fs::create_dir(home.path().join(".cache")).unwrap();
+    for name in [
+        "needle.txt",
+        "second.txt",
+        ".needle.txt",
+        ".cache/needle.txt",
+        ".cache/.private.txt",
+    ] {
+        std::fs::write(home.path().join(name), "hidden fixture").unwrap();
+    }
+    let server = support::spawn_on_free_port(|port| {
+        spawn_hermetic_server(port, home.path(), workspace.path())
+    });
+    let mut client = FileServiceClient::new(connect(server.port()).await);
+    for show_hidden_files in [false, true] {
+        verify_hidden_directory_pages(&mut client, show_hidden_files).await;
+        verify_hidden_search(&mut client, show_hidden_files).await;
+    }
+    let directory = home.path().join(".cache").to_string_lossy().into_owned();
+    let listing = client
+        .list_directory(ListDirectoryRequest {
+            target: Some(list_directory_request::Target::AbsolutePath(
+                directory.clone(),
+            )),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .directory
+        .unwrap();
+    assert_eq!(listing.entries.len(), 1);
+    assert_eq!(listing.entries[0].name, "needle.txt");
+    let search = client
+        .search_files(SearchFilesRequest {
+            query: "needle".into(),
+            target: Some(search_files_request::Target::AbsolutePath(directory)),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(search.entries.len(), 1);
+    assert_eq!(search.entries[0].name, "needle.txt");
+    let read = client
+        .read_file(ReadFileRequest {
+            path: home
+                .path()
+                .join(".needle.txt")
+                .to_string_lossy()
+                .into_owned(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(read.data, b"hidden fixture");
+}
+
+#[tokio::test]
 async fn directory_pages_and_folder_search_cover_entries_beyond_the_first_page() {
     let home = tempfile::tempdir().unwrap();
     let workspace = tempfile::tempdir().unwrap();
+    std::fs::write(home.path().join(".entry-secret.txt"), "").unwrap();
+    std::fs::create_dir(home.path().join(".entry-cache")).unwrap();
+    std::fs::write(home.path().join(".entry-cache/entry-404.txt"), "").unwrap();
     for index in 0..405 {
         std::fs::write(home.path().join(format!("entry-{index:03}.txt")), "").unwrap();
     }
@@ -87,6 +373,7 @@ async fn directory_pages_and_folder_search_cover_entries_beyond_the_first_page()
     for expected_size in [200, 200, 6] {
         let page = client
             .list_directory(ListDirectoryRequest {
+                show_hidden_files: false,
                 target: target.clone(),
                 page_token,
                 page_size: 0,
@@ -114,6 +401,7 @@ async fn directory_pages_and_folder_search_cover_entries_beyond_the_first_page()
     for (page_size, page_token) in [(501, None), (200, Some("broken".into()))] {
         let error = client
             .list_directory(ListDirectoryRequest {
+                show_hidden_files: false,
                 target: target.clone(),
                 page_size,
                 page_token,
@@ -124,6 +412,7 @@ async fn directory_pages_and_folder_search_cover_entries_beyond_the_first_page()
     }
     let search = client
         .search_files(SearchFilesRequest {
+            show_hidden_files: false,
             query: "entry-404.txt".into(),
             folder_only: true,
             target: Some(search_files_request::Target::Home(
@@ -138,6 +427,7 @@ async fn directory_pages_and_folder_search_cover_entries_beyond_the_first_page()
     assert!(search.incomplete_reasons.is_empty());
     let partial = client
         .search_files(SearchFilesRequest {
+            show_hidden_files: false,
             query: "entry".into(),
             folder_only: true,
             target: Some(search_files_request::Target::Home(
@@ -160,16 +450,20 @@ fn text_configuration(
     label: Option<&str>,
     text: &str,
     submit: bool,
-) -> CommandPaletteActionConfiguration {
-    CommandPaletteActionConfiguration {
-        label: label.map(str::to_owned),
-        icon: "text-cursor-input".to_owned(),
-        color_override: None,
-        definition: Some(CommandPaletteActionDefinition {
-            value: Some(command_palette_action_definition::Value::Text(
-                text.to_owned(),
+) -> TerminalActionConfiguration {
+    TerminalActionConfiguration {
+        appearance: Some(TerminalActionAppearance {
+            label: label.map(str::to_owned),
+            icon: "text-cursor-input".to_owned(),
+            color: None,
+        }),
+        definition: Some(TerminalActionDefinition {
+            value: Some(terminal_action_definition::Value::Text(
+                TerminalTextAction {
+                    text: text.to_owned(),
+                    submit,
+                },
             )),
-            submit,
         }),
     }
 }
@@ -181,57 +475,65 @@ async fn action_colors_persist_across_restart_and_can_be_changed_or_cleared() {
     let server = support::spawn_on_free_port(|port| {
         spawn_hermetic_server(port, home.path(), workspace.path())
     });
-    let mut client = CommandPaletteServiceClient::new(connect(server.port()).await);
+    let mut client = TerminalActionServiceClient::new(connect(server.port()).await);
     let mut configuration = text_configuration(Some("Colored action"), "pwd", false);
-    configuration.color_override = Some(" #A0DD72 ".to_owned());
+    configuration.appearance.as_mut().unwrap().color = Some(" #A0DD72 ".to_owned());
     let action_id = client
-        .create_command_palette_action(CreateCommandPaletteActionRequest {
+        .create_terminal_action(CreateTerminalActionRequest {
             configuration: Some(configuration.clone()),
         })
         .await
         .unwrap()
         .into_inner()
-        .command_palette_action_id;
+        .terminal_action_id;
     drop(client);
     drop(server);
 
     let server = support::spawn_on_free_port(|port| {
         spawn_hermetic_server(port, home.path(), workspace.path())
     });
-    let mut client = CommandPaletteServiceClient::new(connect(server.port()).await);
+    let mut client = TerminalActionServiceClient::new(connect(server.port()).await);
     for expected in [Some("#a0dd72"), Some("#39a89f"), None] {
         if expected != Some("#a0dd72") {
-            configuration.color_override = expected.map(str::to_owned);
+            configuration.appearance.as_mut().unwrap().color = expected.map(str::to_owned);
             client
-                .update_command_palette_action(UpdateCommandPaletteActionRequest {
-                    command_palette_action_id: action_id,
+                .update_terminal_action(UpdateTerminalActionRequest {
+                    configuration_observed: None,
+                    terminal_action_id: action_id,
                     configuration: Some(configuration.clone()),
                 })
                 .await
                 .unwrap();
         }
         let actions = client
-            .list_command_palette_actions(ListCommandPaletteActionsRequest {})
+            .list_terminal_actions(ListTerminalActionsRequest {})
             .await
             .unwrap()
             .into_inner()
             .actions;
         let saved = actions
             .into_iter()
-            .find(|action| action.command_palette_action_id == action_id)
+            .find(|action| action.terminal_action_id == action_id)
             .unwrap()
             .configuration
             .unwrap();
-        assert_eq!(saved.color_override.as_deref(), expected);
-        assert_eq!(saved.icon, configuration.icon);
+        assert_eq!(
+            saved.appearance.as_ref().unwrap().color.as_deref(),
+            expected
+        );
+        assert_eq!(
+            saved.appearance.as_ref().unwrap().icon,
+            configuration.appearance.as_ref().unwrap().icon
+        );
         assert_eq!(saved.definition, configuration.definition);
     }
 
     for color in ["orange", "#abcd", "#gg0000", ""] {
-        configuration.color_override = Some(color.to_owned());
+        configuration.appearance.as_mut().unwrap().color = Some(color.to_owned());
         let status = client
-            .update_command_palette_action(UpdateCommandPaletteActionRequest {
-                command_palette_action_id: action_id,
+            .update_terminal_action(UpdateTerminalActionRequest {
+                configuration_observed: None,
+                terminal_action_id: action_id,
                 configuration: Some(configuration.clone()),
             })
             .await
@@ -255,10 +557,15 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
     std::fs::create_dir(project_one_directory.join(".git")).unwrap();
     std::fs::create_dir(project_one_directory.join("target")).unwrap();
     std::fs::create_dir(project_one_directory.join("source")).unwrap();
-    std::fs::write(project_one_directory.join(".gitignore"), "target/\n*.log\n").unwrap();
+    std::fs::write(
+        project_one_directory.join(".gitignore"),
+        "target/\n*.log\n.ignored.env\n",
+    )
+    .unwrap();
     std::fs::write(project_one_directory.join("source/.gitignore"), "*.tmp\n").unwrap();
     std::fs::write(project_one_directory.join("source/hidden.tmp"), "ignored\n").unwrap();
     std::fs::write(project_one_directory.join("debug.log"), "ignored\n").unwrap();
+    std::fs::write(project_one_directory.join(".ignored.env"), "ignored\n").unwrap();
     std::fs::write(project_one_directory.join("visible.rs"), "visible\n").unwrap();
     let server = support::spawn_on_free_port(|port| {
         spawn_hermetic_server(port, home.path(), workspace.path())
@@ -343,6 +650,7 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
     ] {
         projects
             .create_project(CreateProjectRequest {
+                terminal_layout: None,
                 upload_directory: None,
                 project_id: project_id.to_owned(),
                 display_name: display_name.to_owned(),
@@ -368,6 +676,7 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
     assert!(project_without_quick_reads.viewable_extensions.is_empty());
     let filtered_listing = files
         .list_directory(ListDirectoryRequest {
+            show_hidden_files: true,
             target: Some(list_directory_request::Target::Project(
                 mimux_wire::pb::ProjectDirectory {
                     project_id: "ONE".to_owned(),
@@ -386,12 +695,14 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
         .iter()
         .map(|entry| entry.name.as_str())
         .collect::<Vec<_>>();
+    assert!(filtered_names.contains(&".gitignore"));
     assert!(!filtered_names.contains(&".git"));
     assert!(!filtered_names.contains(&"target"));
     assert!(!filtered_names.contains(&"debug.log"));
     assert!(filtered_names.contains(&"visible.rs"));
     let recursive = files
         .search_files(SearchFilesRequest {
+            show_hidden_files: false,
             query: "VIS RS".to_owned(),
             target: Some(search_files_request::Target::Project(ProjectDirectory {
                 project_id: "ONE".to_owned(),
@@ -406,10 +717,11 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
     assert_eq!(recursive.entries[0].name, "visible.rs");
     assert_eq!(recursive.entries[0].project_id.as_deref(), Some("ONE"));
     assert!(recursive.incomplete_reasons.is_empty());
-    for ignored_query in ["target", "hidden"] {
+    for ignored_query in ["target", "hidden", "ignored.env"] {
         let ignored = files
             .search_files(SearchFilesRequest {
                 query: ignored_query.to_owned(),
+                show_hidden_files: true,
                 target: Some(search_files_request::Target::Project(ProjectDirectory {
                     project_id: "ONE".to_owned(),
                     path: project_one_directory.to_string_lossy().into_owned(),
@@ -453,6 +765,7 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
     );
     let duplicate = projects
         .create_project(CreateProjectRequest {
+            terminal_layout: None,
             upload_directory: None,
             project_id: "ONE".to_owned(),
             display_name: "duplicate".to_owned(),
@@ -506,6 +819,7 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
     );
     let unfiltered_project_listing = files
         .list_directory(ListDirectoryRequest {
+            show_hidden_files: true,
             target: Some(list_directory_request::Target::Project(
                 mimux_wire::pb::ProjectDirectory {
                     project_id: "ONE".to_owned(),
@@ -663,6 +977,7 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
     );
     projects
         .set_project_appearance(SetProjectAppearanceRequest {
+            terminal_tab_title: mimux_wire::pb::ProjectTerminalTabTitle::IconProjectName as i32,
             project_id: "ONE".to_owned(),
             icon: "folder-heart".to_owned(),
             color_override: Some("#123456".to_owned()),
@@ -679,9 +994,26 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
         .find(|project| project.id == "ONE")
         .and_then(|project| project.appearance)
         .unwrap();
+    assert_eq!(
+        appearance.terminal_tab_title,
+        mimux_wire::pb::ProjectTerminalTabTitle::IconProjectName as i32
+    );
     assert_eq!(appearance.icon, "folder-heart");
     assert_eq!(appearance.color, "#123456");
     assert_eq!(appearance.color_override.as_deref(), Some("#123456"));
+    for terminal_tab_title in [0, 99] {
+        let invalid = projects
+            .set_project_appearance(SetProjectAppearanceRequest {
+                project_id: "ONE".to_owned(),
+                icon: "folder-heart".to_owned(),
+                color_override: None,
+                terminal_tab_title,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(invalid.code(), Code::InvalidArgument);
+    }
+
     projects
         .disable_project(DisableProjectRequest {
             project_id: "TWO".to_owned(),
@@ -724,24 +1056,24 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
         .collect::<Vec<_>>();
     assert_eq!(reordered_profile_ids, ["ONE", "TWO"]);
 
-    let mut command_palette = CommandPaletteServiceClient::new(channel.clone());
+    let mut command_palette = TerminalActionServiceClient::new(channel.clone());
     let initial_action_count = command_palette
-        .list_command_palette_actions(ListCommandPaletteActionsRequest {})
+        .list_terminal_actions(ListTerminalActionsRequest {})
         .await
         .unwrap()
         .into_inner()
         .actions
         .len();
     let action_id = command_palette
-        .create_command_palette_action(CreateCommandPaletteActionRequest {
+        .create_terminal_action(CreateTerminalActionRequest {
             configuration: Some(text_configuration(Some("Insert pwd"), "pwd", true)),
         })
         .await
         .unwrap()
         .into_inner()
-        .command_palette_action_id;
+        .terminal_action_id;
     let actions = command_palette
-        .list_command_palette_actions(ListCommandPaletteActionsRequest {})
+        .list_terminal_actions(ListTerminalActionsRequest {})
         .await
         .unwrap()
         .into_inner()
@@ -749,9 +1081,9 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
     assert_eq!(actions.len(), initial_action_count + 1);
     let created_action = actions
         .iter()
-        .find(|action| action.command_palette_action_id == action_id)
+        .find(|action| action.terminal_action_id == action_id)
         .unwrap();
-    assert!(
+    assert!(matches!(
         created_action
             .configuration
             .as_ref()
@@ -759,93 +1091,113 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
             .definition
             .as_ref()
             .unwrap()
-            .submit
-    );
+            .value
+            .as_ref(),
+        Some(terminal_action_definition::Value::Text(
+            TerminalTextAction { submit: true, .. }
+        ))
+    ));
     command_palette
-        .update_command_palette_action(UpdateCommandPaletteActionRequest {
-            command_palette_action_id: action_id,
+        .update_terminal_action(UpdateTerminalActionRequest {
+            configuration_observed: None,
+            terminal_action_id: action_id,
             configuration: Some(text_configuration(None, "ls", false)),
         })
         .await
         .unwrap();
     let updated_action = command_palette
-        .list_command_palette_actions(ListCommandPaletteActionsRequest {})
+        .list_terminal_actions(ListTerminalActionsRequest {})
         .await
         .unwrap()
         .into_inner()
         .actions
         .into_iter()
-        .find(|action| action.command_palette_action_id == action_id)
+        .find(|action| action.terminal_action_id == action_id)
         .unwrap();
     let updated_configuration = updated_action.configuration.unwrap();
-    assert_eq!(updated_configuration.label, None);
+    assert_eq!(
+        updated_configuration.appearance.as_ref().unwrap().label,
+        None
+    );
     let updated_definition = updated_configuration.definition.unwrap();
     assert_eq!(
         updated_definition.value,
-        Some(command_palette_action_definition::Value::Text(
-            "ls".to_owned()
+        Some(terminal_action_definition::Value::Text(
+            TerminalTextAction {
+                text: "ls".to_owned(),
+                submit: false
+            }
         ))
     );
-    assert!(!updated_definition.submit);
+    let layout = command_palette
+        .get_terminal_layouts(mimux_wire::pb::GetTerminalLayoutsRequest {})
+        .await
+        .unwrap()
+        .into_inner()
+        .layouts
+        .remove(0)
+        .configuration
+        .unwrap();
+    let menu_id = layout.cmd_palette_menu_id;
+    let keybar_id = layout.terminal_keybar_id;
     let profile_palette = command_palette
-        .get_profile_command_palette(GetProfileCommandPaletteRequest { profile_id })
+        .get_command_palette_menu_graph(GetCommandPaletteMenuGraphRequest {
+            cmd_palette_menu_id: menu_id,
+        })
         .await
         .unwrap()
         .into_inner()
         .command_palette
         .unwrap();
     command_palette
-        .replace_profile_command_palette(ReplaceProfileCommandPaletteRequest {
-            profile_id,
+        .replace_command_palette_menu_graph(ReplaceCommandPaletteMenuGraphRequest {
+            cmd_palette_menu_id: menu_id,
             root_command_palette_menu_id: profile_palette.root_command_palette_menu_id,
             menus: profile_palette.menus,
         })
         .await
         .unwrap();
     let default_keybar = command_palette
-        .get_profile_keybar(GetProfileKeybarRequest { profile_id })
+        .get_terminal_keybar(GetTerminalKeybarRequest {
+            terminal_keybar_id: keybar_id,
+        })
         .await
         .unwrap()
         .into_inner()
         .keybar
         .unwrap();
     assert_eq!(default_keybar.actions.len(), 12);
-    assert_eq!(
-        default_keybar.actions[0].value,
-        Some(terminal_action_target::Value::BuiltInAction(
-            TerminalBuiltInAction::Escape.into()
-        ))
-    );
+    let escape = built_in_action(&mut command_palette, TerminalBuiltInAction::Escape).await;
+    let paste = built_in_action(&mut command_palette, TerminalBuiltInAction::PasteClipboard).await;
+    assert_eq!(default_keybar.actions[0], escape.terminal_action_id);
     command_palette
-        .replace_profile_keybar(ReplaceProfileKeybarRequest {
-            profile_id,
-            actions: vec![
-                TerminalActionTarget {
-                    value: Some(terminal_action_target::Value::BuiltInAction(
-                        TerminalBuiltInAction::PasteClipboard.into(),
-                    )),
-                },
-                TerminalActionTarget {
-                    value: Some(terminal_action_target::Value::CommandPaletteActionId(
-                        action_id,
-                    )),
-                },
-            ],
+        .replace_terminal_keybar(ReplaceTerminalKeybarRequest {
+            terminal_keybar_id: keybar_id,
+            title: None,
+            actions: vec![paste.terminal_action_id, action_id],
         })
         .await
         .unwrap();
     let placement_context = command_palette
-        .get_command_palette_action_placements(GetCommandPaletteActionPlacementsRequest {
-            command_palette_action_id: action_id,
+        .get_terminal_action_placements(GetTerminalActionPlacementsRequest {
+            terminal_action_id: action_id,
         })
         .await
         .unwrap()
         .into_inner()
-        .profiles;
-    assert_eq!(placement_context.len(), 1);
-    assert!(placement_context[0].placement.as_ref().unwrap().keybar);
+        .placements
+        .unwrap();
+    assert_eq!(placement_context.keybars.len(), 1);
+    assert_eq!(
+        placement_context
+            .placement
+            .as_ref()
+            .unwrap()
+            .terminal_keybar_ids,
+        [keybar_id]
+    );
     assert!(
-        placement_context[0]
+        placement_context
             .placement
             .as_ref()
             .unwrap()
@@ -853,25 +1205,23 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
             .is_empty()
     );
     command_palette
-        .replace_command_palette_action_placements(ReplaceCommandPaletteActionPlacementsRequest {
-            command_palette_action_id: action_id,
-            placements: vec![CommandPaletteActionPlacement {
-                profile_id,
+        .replace_terminal_action_placements(ReplaceTerminalActionPlacementsRequest {
+            terminal_action_id: action_id,
+            placement: Some(TerminalActionPlacement {
                 command_palette_menu_ids: vec![profile_palette.root_command_palette_menu_id],
-                keybar: true,
-            }],
+                terminal_keybar_ids: vec![keybar_id],
+            }),
         })
         .await
         .unwrap();
     let placed = command_palette
-        .get_command_palette_action_placements(GetCommandPaletteActionPlacementsRequest {
-            command_palette_action_id: action_id,
+        .get_terminal_action_placements(GetTerminalActionPlacementsRequest {
+            terminal_action_id: action_id,
         })
         .await
         .unwrap()
         .into_inner()
-        .profiles
-        .pop()
+        .placements
         .unwrap()
         .placement
         .unwrap();
@@ -879,32 +1229,28 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
         placed.command_palette_menu_ids,
         [profile_palette.root_command_palette_menu_id]
     );
-    assert!(placed.keybar);
+    assert_eq!(placed.terminal_keybar_ids, [keybar_id]);
     let in_use = command_palette
-        .delete_command_palette_action(DeleteCommandPaletteActionRequest {
-            command_palette_action_id: action_id,
+        .delete_terminal_action(DeleteTerminalActionRequest {
+            terminal_action_id: action_id,
         })
         .await
         .unwrap_err();
     assert_eq!(in_use.code(), Code::FailedPrecondition);
-    assert_eq!(
-        detail(&in_use).reason(),
-        ErrorReason::CommandPaletteActionInUse
-    );
+    assert_eq!(detail(&in_use).reason(), ErrorReason::TerminalActionInUse);
     command_palette
-        .replace_command_palette_action_placements(ReplaceCommandPaletteActionPlacementsRequest {
-            command_palette_action_id: action_id,
-            placements: vec![CommandPaletteActionPlacement {
-                profile_id,
+        .replace_terminal_action_placements(ReplaceTerminalActionPlacementsRequest {
+            terminal_action_id: action_id,
+            placement: Some(TerminalActionPlacement {
                 command_palette_menu_ids: Vec::new(),
-                keybar: false,
-            }],
+                terminal_keybar_ids: Vec::new(),
+            }),
         })
         .await
         .unwrap();
     command_palette
-        .delete_command_palette_action(DeleteCommandPaletteActionRequest {
-            command_palette_action_id: action_id,
+        .delete_terminal_action(DeleteTerminalActionRequest {
+            terminal_action_id: action_id,
         })
         .await
         .unwrap();
@@ -1014,6 +1360,7 @@ async fn list_directory_hides_directories_with_only_git_ignored_descendants() {
     let channel = connect(server.port()).await;
     ProjectServiceClient::new(channel.clone())
         .create_project(CreateProjectRequest {
+            terminal_layout: None,
             upload_directory: None,
             project_id: "IGN".to_owned(),
             display_name: "ignore fixture".to_owned(),
@@ -1029,6 +1376,7 @@ async fn list_directory_hides_directories_with_only_git_ignored_descendants() {
 
     let listing = FileServiceClient::new(channel)
         .list_directory(ListDirectoryRequest {
+            show_hidden_files: false,
             target: Some(list_directory_request::Target::Project(ProjectDirectory {
                 project_id: "IGN".to_owned(),
                 path: project.path().to_string_lossy().into_owned(),
@@ -1066,6 +1414,7 @@ async fn create_persisted_projects(home: &Path, workspace: &Path) {
     ] {
         projects
             .create_project(CreateProjectRequest {
+                terminal_layout: None,
                 upload_directory: None,
                 project_id: project_id.to_owned(),
                 display_name: display_name.to_owned(),
@@ -1209,6 +1558,7 @@ async fn project_catalog_stays_fresh_after_each_mutation() {
     for id in ["ZED", "LOM"] {
         projects
             .create_project(CreateProjectRequest {
+                terminal_layout: None,
                 upload_directory: None,
                 project_id: id.to_owned(),
                 display_name: id.to_owned(),
@@ -1253,6 +1603,7 @@ async fn project_catalog_stays_fresh_after_each_mutation() {
     );
     projects
         .set_project_appearance(SetProjectAppearanceRequest {
+            terminal_tab_title: mimux_wire::pb::ProjectTerminalTabTitle::IconProjectName as i32,
             project_id: "LOM".to_owned(),
             icon: "folder-heart".to_owned(),
             color_override: Some("#123456".to_owned()),
@@ -1381,6 +1732,7 @@ async fn project_uploads_create_ignored_directories_and_number_collisions() {
     assert_eq!(listing.entries.len(), 3);
     let normal = files
         .list_directory(ListDirectoryRequest {
+            show_hidden_files: false,
             target: Some(list_directory_request::Target::Project(ProjectDirectory {
                 project_id: "UP".into(),
                 path: root.to_string_lossy().into_owned(),
@@ -1599,3 +1951,326 @@ async fn push_subscriptions_register_against_a_stable_server_key_and_can_be_forg
     .await
     .unwrap();
 }
+
+async fn built_in_action(
+    client: &mut TerminalActionServiceClient<Channel>,
+    behavior: TerminalBuiltInAction,
+) -> mimux_wire::pb::TerminalAction {
+    client
+        .list_terminal_actions(ListTerminalActionsRequest {})
+        .await
+        .unwrap()
+        .into_inner()
+        .actions
+        .into_iter()
+        .find(|action| {
+            action
+                .configuration
+                .as_ref()
+                .and_then(|configuration| configuration.definition.as_ref())
+                .and_then(|definition| definition.value.as_ref())
+                == Some(&terminal_action_definition::Value::BuiltIn(behavior.into()))
+        })
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn built_in_actions_share_the_catalog_placements_and_appearance_lifecycle() {
+    let home = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let server = support::spawn_on_free_port(|port| {
+        spawn_hermetic_server(port, home.path(), workspace.path())
+    });
+    let mut client = TerminalActionServiceClient::new(connect(server.port()).await);
+    let paste = built_in_action(&mut client, TerminalBuiltInAction::PasteClipboard).await;
+    let initial = paste.configuration.unwrap();
+    assert!(initial.appearance.is_none());
+    let desired = TerminalActionConfiguration {
+        appearance: Some(TerminalActionAppearance {
+            label: Some("Insert clipboard".into()),
+            icon: "clipboard".into(),
+            color: Some("#39a89f".into()),
+        }),
+        ..initial.clone()
+    };
+    let command = UpdateTerminalActionRequest {
+        terminal_action_id: paste.terminal_action_id,
+        configuration: Some(desired.clone()),
+        configuration_observed: Some(initial.clone()),
+    };
+    for _ in 0..2 {
+        client
+            .update_terminal_action(command.clone())
+            .await
+            .unwrap();
+    }
+    assert_shared_built_in_placements(&mut client, paste.terminal_action_id).await;
+    drop(client);
+    drop(server);
+    let server = support::spawn_on_free_port(|port| {
+        spawn_hermetic_server(port, home.path(), workspace.path())
+    });
+    let mut client = TerminalActionServiceClient::new(connect(server.port()).await);
+    let saved = built_in_action(&mut client, TerminalBuiltInAction::PasteClipboard).await;
+    assert_eq!(saved.terminal_action_id, paste.terminal_action_id);
+    assert_eq!(saved.configuration.as_ref(), Some(&desired));
+    let stale = client
+        .update_terminal_action(UpdateTerminalActionRequest {
+            configuration: Some(initial.clone()),
+            ..command.clone()
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(stale.code(), Code::Aborted);
+    let mut icon_only = desired.clone();
+    icon_only.appearance.as_mut().unwrap().label = None;
+    client
+        .update_terminal_action(UpdateTerminalActionRequest {
+            configuration: Some(icon_only.clone()),
+            configuration_observed: Some(desired),
+            ..command.clone()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        built_in_action(&mut client, TerminalBuiltInAction::PasteClipboard)
+            .await
+            .configuration,
+        Some(icon_only.clone())
+    );
+    let reset = UpdateTerminalActionRequest {
+        configuration: Some(initial.clone()),
+        configuration_observed: Some(icon_only),
+        ..command
+    };
+    for _ in 0..2 {
+        client.update_terminal_action(reset.clone()).await.unwrap();
+    }
+    assert_eq!(
+        built_in_action(&mut client, TerminalBuiltInAction::PasteClipboard)
+            .await
+            .configuration,
+        Some(initial)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn terminal_actions_protect_built_in_definitions_and_validate_appearances() {
+    let home = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let server = support::spawn_on_free_port(|port| {
+        spawn_hermetic_server(port, home.path(), workspace.path())
+    });
+    let mut client = TerminalActionServiceClient::new(connect(server.port()).await);
+    let paste = built_in_action(&mut client, TerminalBuiltInAction::PasteClipboard).await;
+    let configuration = paste.configuration.unwrap();
+    assert_eq!(
+        client
+            .create_terminal_action(CreateTerminalActionRequest {
+                configuration: Some(configuration.clone())
+            })
+            .await
+            .unwrap_err()
+            .code(),
+        Code::InvalidArgument
+    );
+    assert_eq!(
+        client
+            .delete_terminal_action(DeleteTerminalActionRequest {
+                terminal_action_id: paste.terminal_action_id
+            })
+            .await
+            .unwrap_err()
+            .code(),
+        Code::FailedPrecondition
+    );
+    assert_eq!(
+        client
+            .update_terminal_action(UpdateTerminalActionRequest {
+                terminal_action_id: paste.terminal_action_id,
+                configuration: Some(text_configuration(Some("Changed"), "pwd", false)),
+                configuration_observed: Some(configuration.clone())
+            })
+            .await
+            .unwrap_err()
+            .code(),
+        Code::FailedPrecondition
+    );
+    for (label, icon, color) in [
+        ("", "clipboard", "#39a89f"),
+        ("Paste", "", "#39a89f"),
+        ("Paste", "clipboard", "teal"),
+    ] {
+        let desired = TerminalActionConfiguration {
+            appearance: Some(TerminalActionAppearance {
+                label: Some(label.into()),
+                icon: icon.into(),
+                color: Some(color.into()),
+            }),
+            ..configuration.clone()
+        };
+        assert_eq!(
+            client
+                .update_terminal_action(UpdateTerminalActionRequest {
+                    terminal_action_id: paste.terminal_action_id,
+                    configuration: Some(desired),
+                    configuration_observed: Some(configuration.clone())
+                })
+                .await
+                .unwrap_err()
+                .code(),
+            Code::InvalidArgument
+        );
+    }
+    let unknown = TerminalActionConfiguration {
+        definition: Some(TerminalActionDefinition {
+            value: Some(terminal_action_definition::Value::BuiltIn(999)),
+        }),
+        ..configuration
+    };
+    assert_eq!(
+        client
+            .create_terminal_action(CreateTerminalActionRequest {
+                configuration: Some(unknown)
+            })
+            .await
+            .unwrap_err()
+            .code(),
+        Code::InvalidArgument
+    );
+}
+
+async fn assert_shared_built_in_placements(
+    client: &mut TerminalActionServiceClient<Channel>,
+    action_id: i64,
+) {
+    let layout = client
+        .get_terminal_layouts(mimux_wire::pb::GetTerminalLayoutsRequest {})
+        .await
+        .unwrap()
+        .into_inner()
+        .layouts
+        .remove(0)
+        .configuration
+        .unwrap();
+    let graph = client
+        .get_command_palette_menu_graph(GetCommandPaletteMenuGraphRequest {
+            cmd_palette_menu_id: layout.cmd_palette_menu_id,
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .command_palette
+        .unwrap();
+    let mut menu_ids = Vec::new();
+    let mut keybar_ids = Vec::new();
+    for name in ["work", "personal"] {
+        let keybar_id = client
+            .create_terminal_keybar(mimux_wire::pb::CreateTerminalKeybarRequest {
+                title: name.into(),
+                actions: vec![action_id],
+            })
+            .await
+            .unwrap()
+            .into_inner()
+            .terminal_keybar_id;
+        let mut graph = graph.clone();
+        graph
+            .menus
+            .iter_mut()
+            .find(|menu| menu.command_palette_menu_id == graph.root_command_palette_menu_id)
+            .unwrap()
+            .label = name.into();
+        let menu_id = client
+            .create_command_palette_menu_graph(
+                mimux_wire::pb::CreateCommandPaletteMenuGraphRequest { graph: Some(graph) },
+            )
+            .await
+            .unwrap()
+            .into_inner()
+            .cmd_palette_menu_id;
+        keybar_ids.push(keybar_id);
+        menu_ids.push(menu_id);
+    }
+    let placements = client
+        .get_terminal_action_placements(GetTerminalActionPlacementsRequest {
+            terminal_action_id: action_id,
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .placements
+        .unwrap()
+        .placement
+        .unwrap();
+    assert!(
+        menu_ids
+            .iter()
+            .all(|id| placements.command_palette_menu_ids.contains(id))
+    );
+    assert_eq!(placements.terminal_keybar_ids, keybar_ids);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn terminal_action_kind_changes_replace_the_payload_without_changing_identity() {
+    use mimux_wire::pb::{TerminalKeyCombination, TerminalKeyCombinationModifier};
+    let home = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let server = support::spawn_on_free_port(|port| {
+        spawn_hermetic_server(port, home.path(), workspace.path())
+    });
+    let mut client = TerminalActionServiceClient::new(connect(server.port()).await);
+    let initial = text_configuration(Some("Switch kind"), "pwd", true);
+    let id = client
+        .create_terminal_action(CreateTerminalActionRequest {
+            configuration: Some(initial.clone()),
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .terminal_action_id;
+    let keys = TerminalActionConfiguration {
+        definition: Some(TerminalActionDefinition {
+            value: Some(terminal_action_definition::Value::KeyCombination(
+                TerminalKeyCombination {
+                    key: "l".into(),
+                    modifier: Some(TerminalKeyCombinationModifier::Control.into()),
+                },
+            )),
+        }),
+        ..initial.clone()
+    };
+    let mut observed = initial.clone();
+    for configuration in [keys, initial] {
+        client
+            .update_terminal_action(UpdateTerminalActionRequest {
+                terminal_action_id: id,
+                configuration: Some(configuration.clone()),
+                configuration_observed: Some(observed),
+            })
+            .await
+            .unwrap();
+        let saved = client
+            .list_terminal_actions(ListTerminalActionsRequest {})
+            .await
+            .unwrap()
+            .into_inner()
+            .actions
+            .into_iter()
+            .find(|action| action.terminal_action_id == id)
+            .unwrap();
+        assert_eq!(saved.configuration.as_ref(), Some(&configuration));
+        observed = configuration;
+    }
+    client
+        .delete_terminal_action(DeleteTerminalActionRequest {
+            terminal_action_id: id,
+        })
+        .await
+        .unwrap();
+}
+
+#[path = "grpc_endpoints/terminal_controls.rs"]
+mod terminal_controls;
+#[path = "grpc_endpoints/terminal_layouts.rs"]
+mod terminal_layouts;

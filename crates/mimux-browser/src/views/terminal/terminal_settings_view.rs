@@ -1,7 +1,6 @@
 use leptos::prelude::*;
 use leptos_i18n::t_string;
 use mimux_i18n::use_i18n;
-use mimux_ui_contracts::test_ids;
 
 use crate::{
     app::application_navigation::use_app_navigation,
@@ -9,86 +8,20 @@ use crate::{
         app_bar::AppBar,
         card::Card,
         eyebrow::Eyebrow,
-        field_label::FieldLabel,
         icon_button::IconButton,
-        link_row::LinkRow,
         list_item_text::ListItemText,
         lucide_icon::LucideIcon,
         note::Note,
         radio_indicator::RadioIndicator,
         screen::Screen,
         screen_body::{ScreenBody, ScreenBodyPresentation},
-        select::{Select, SelectOption},
         settings_row::SettingsRow,
     },
     views::terminal::terminal_settings::{
-        terminal_settings_model::{TerminalDirectionalControl, TerminalTheme},
-        terminal_settings_storage::TerminalSettingsContext,
+        terminal_settings_model::TerminalTheme, terminal_settings_storage::TerminalSettingsContext,
         terminal_theme_palette::colors_for,
     },
 };
-
-#[component]
-fn TerminalDirectionalControlSetting() -> impl IntoView {
-    let i18n = use_i18n();
-    let settings = expect_context::<TerminalSettingsContext>();
-    let options = Memo::new(move |_| {
-        TerminalDirectionalControl::ALL
-            .into_iter()
-            .map(|directional_control| {
-                let label = match directional_control {
-                    TerminalDirectionalControl::Joystick => {
-                        t_string!(i18n, terminal_settings.directional_control_joystick)
-                    }
-                    TerminalDirectionalControl::Dpad => {
-                        t_string!(i18n, terminal_settings.directional_control_dpad)
-                    }
-                    TerminalDirectionalControl::None => {
-                        t_string!(i18n, terminal_settings.directional_control_none)
-                    }
-                };
-                SelectOption::new(directional_control.id(), label, false)
-            })
-            .collect::<Vec<_>>()
-    });
-    let selected_value = Memo::new(move |_| {
-        settings
-            .settings
-            .with(|settings| settings.directional_control().id().to_owned())
-    });
-
-    view! {
-        <Eyebrow>{t_string!(i18n, terminal_settings.directional_control)}</Eyebrow>
-        <Card>
-            <SettingsRow>
-                <FieldLabel
-                    for_id="terminal-directional-control"
-                    label=t_string!(i18n, terminal_settings.directional_control_label)
-                    hint=t_string!(i18n, terminal_settings.directional_control_hint)
-                />
-                <div class="w-40 flex-none">
-                    <Select
-                        id="terminal-directional-control"
-                        test_id=test_ids::TERMINAL_DIRECTIONAL_CONTROL.value()
-                        options=options.into()
-                        selected_value=selected_value.into()
-                        aria_label=Signal::derive(move || {
-                            t_string!(i18n, terminal_settings.directional_control_select).to_owned()
-                        })
-                        on_change=Callback::new(move |value: String| {
-                            let Ok(directional_control) = TerminalDirectionalControl::try_from(
-                                value.as_str(),
-                            ) else {
-                                return;
-                            };
-                            settings.set_directional_control.run(directional_control);
-                        })
-                    />
-                </div>
-            </SettingsRow>
-        </Card>
-    }
-}
 
 #[component]
 #[expect(
@@ -114,17 +47,7 @@ pub(crate) fn TerminalSettingsView() -> impl IntoView {
                 on_back=Callback::new(move |()| app_navigation.settings.application())
             />
             <ScreenBody presentation=ScreenBodyPresentation::Settings>
-                <Eyebrow>{t_string!(i18n, terminal_settings.actions)}</Eyebrow>
-                <Card>
-                    <LinkRow
-                        label=t_string!(i18n, terminal_settings.shared_actions)
-                        hint=t_string!(i18n, terminal_settings.shared_actions_hint)
-                        test_id=test_ids::TERMINAL_SHARED_ACTIONS_ROW.value()
-                        on_click=Callback::new(move |()| {
-                            app_navigation.settings.terminal_actions();
-                        })
-                    />
-                </Card>
+                <super::terminal_layouts::layout_settings_view::TerminalLayoutSettingsLink />
                 <Eyebrow>{t_string!(i18n, terminal_settings.theme)}</Eyebrow>
                 <Card role="radiogroup" aria_label=t_string!(i18n, terminal_settings.theme_group)>
                     <For each=move || TerminalTheme::ALL.to_vec() key=|theme| theme.id() let:theme>
@@ -213,7 +136,6 @@ pub(crate) fn TerminalSettingsView() -> impl IntoView {
                         </IconButton>
                     </SettingsRow>
                 </Card>
-                <TerminalDirectionalControlSetting />
                 {move || {
                     if settings.issues.get().is_empty() {
                         ().into_any()

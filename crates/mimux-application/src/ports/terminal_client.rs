@@ -114,9 +114,19 @@ pub trait TerminalClient: Send + Sync + 'static {
     ///
     /// Returns an error when the adapter cannot create the session.
     fn create(&self, target: &TerminalTarget) -> Result<(), TerminalClientError>;
+
+    /// Terminates a named session, returning false when it is absent.
+    ///
+    /// # Errors
+    /// Returns an error when process termination fails.
+    fn delete(&self, session_name: &SessionName) -> Result<bool, TerminalClientError>;
 }
 
 impl<T: TerminalClient + ?Sized> TerminalClient for Arc<T> {
+    fn delete(&self, session_name: &SessionName) -> Result<bool, TerminalClientError> {
+        (**self).delete(session_name)
+    }
+
     fn session_names(&self) -> Result<Vec<SessionName>, TerminalClientError> {
         (**self).session_names()
     }
@@ -140,6 +150,8 @@ impl<T: TerminalClient + ?Sized> TerminalClient for Arc<T> {
 
 #[derive(Debug, Error)]
 pub enum TerminalClientError {
+    #[error("failed to delete terminal session")]
+    Deletion(#[source] anyhow::Error),
     #[error("failed to inspect terminal target")]
     Inspection(#[source] anyhow::Error),
     #[error("failed to open terminal target")]

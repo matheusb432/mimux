@@ -4,13 +4,13 @@ pub(in crate::views::terminal) mod add_project_action;
 pub(crate) mod item_fields;
 pub(crate) mod keycap_content;
 pub(in crate::views::terminal) mod profile_switcher;
-pub(in crate::views::terminal) mod project_session_creator;
+pub(in crate::views::terminal) mod project_sessions;
 pub(in crate::views::terminal) mod terminal_action_execution;
+pub(in crate::views::terminal) mod terminal_arrow_keys;
 pub(in crate::views::terminal) mod terminal_command_palette;
 pub(in crate::views::terminal) mod terminal_floating_actions;
 pub(in crate::views::terminal) mod terminal_floating_control_visibility;
 pub(in crate::views::terminal) mod terminal_keybar;
-pub(in crate::views::terminal) mod terminal_keyboard_directional_control;
 pub(in crate::views::terminal) mod terminal_keyboard_dpad;
 pub(in crate::views::terminal) mod terminal_keyboard_joystick;
 pub(in crate::views::terminal) mod terminal_paste_interaction;
@@ -22,3 +22,5 @@ pub(crate) mod terminal_tab_status;
 pub(in crate::views::terminal) mod terminal_tabs;
 
 pub(super) mod terminal_quick_upload;
+
+pub(crate) mod shared_action_dialog;

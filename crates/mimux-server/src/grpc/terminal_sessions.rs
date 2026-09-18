@@ -1,12 +1,13 @@
 use mimux_application::terminal::{
     check_terminal_session::{self, CheckTerminalSessionError, CheckTerminalSessionOk},
+    delete_terminal_session::{self, DeleteTerminalSessionError},
     list_terminal_sessions::{self, ListTerminalSessionsError},
 };
 use mimux_models::SessionName;
 use mimux_wire::pb::{
-    CheckTerminalSessionRequest, CheckTerminalSessionResponse, ErrorReason,
-    ListTerminalSessionsRequest, ListTerminalSessionsResponse,
-    terminal_session_service_server::TerminalSessionService,
+    CheckTerminalSessionRequest, CheckTerminalSessionResponse, DeleteTerminalSessionRequest,
+    DeleteTerminalSessionResponse, ErrorReason, ListTerminalSessionsRequest,
+    ListTerminalSessionsResponse, terminal_session_service_server::TerminalSessionService,
 };
 use tonic::{Code, Request, Response, Status};
 
@@ -28,6 +29,33 @@ impl TerminalSessionApi {
 
 #[tonic::async_trait]
 impl TerminalSessionService for TerminalSessionApi {
+    async fn delete_terminal_session(
+        &self,
+        request: Request<DeleteTerminalSessionRequest>,
+    ) -> Result<Response<DeleteTerminalSessionResponse>, Status> {
+        let session_name = SessionName::try_new(request.into_inner().session_name)
+            .map_err(|_| invalid_argument("session_name"))?;
+        delete_terminal_session::execute(
+            delete_terminal_session::DeleteTerminalSession {
+                session_name: session_name.clone(),
+            },
+            self.state.terminal.clone(),
+        )
+        .await
+        .map_err(|error| match error {
+            DeleteTerminalSessionError::NotFound => Status::not_found("terminal session not found"),
+            _ => logged_status(
+                "deleting terminal session failed",
+                &error,
+                Code::Unavailable,
+                "terminal session deletion failed",
+                error_detail(ErrorReason::TerminalUnavailable),
+            ),
+        })?;
+        self.state.recent_file_sessions.remove(&session_name);
+        Ok(Response::new(DeleteTerminalSessionResponse {}))
+    }
+
     async fn check_terminal_session(
         &self,
         request: Request<CheckTerminalSessionRequest>,

@@ -8,7 +8,7 @@ The root `Cargo.toml` owns current workspace membership. This document owns the 
 | -- | -- |
 | Models | Validated domain vocabulary, entities, value objects, and local invariants |
 | Wire | Protobuf gRPC and WebSocket boundary types |
-| Application | Feature operations, business decisions, checked data access, and external capability ports |
+| Application | Feature operations, business decisions, transaction boundaries, and external capability ports |
 | Infrastructure | Concrete database, filesystem, project-source, multiplexer, and PTY adapters |
 | Native service | Platform-specific current-user registration and lifecycle shared by installed process roots |
 | Migration library | Embedded migration catalog, serialized application, and ledger validation |
@@ -46,7 +46,7 @@ Keep this policy at crate granularity. Source layout, operation names, handler t
 
 ## Backend functional architecture
 
-Application feature slices own use cases. Keep an operation's request, result, error, decisions, checked reads and writes, external calls, and private support in one request-named module with one public `execute` entrypoint.
+Application feature slices own use cases. Keep an operation's request, result, error, decisions, database workflow, external calls, and private support in one request-named module with one public `execute` entrypoint.
 
 Keep the gather-decide-act flow visible:
 
@@ -56,7 +56,7 @@ Keep the gather-decide-act flow visible:
 
 Keep readable decisions inline. Extract a pure policy only when substantial complexity or a second production caller earns it. Keep support private until an owning parent or existing crate-level caller requires wider visibility.
 
-Application ports represent meaningful application-facing capabilities. Infrastructure supplies their concrete adapters. Do not introduce repository-shaped or generic executor abstractions only to enable substitution or mocking.
+Application ports represent meaningful application-facing capabilities. Infrastructure supplies their concrete adapters. Project operations use `ports::app_db::AppDb`: one shared dependency exposes feature stores, and interactors explicitly pass a database or transaction context to their methods. Store traits, errors, and projections belong in their owning feature slice, such as `projects::project_store`; the `app_db` port composes those contracts. Interactors own transaction starts, commits, and business decisions. Store methods never start transactions, create savepoints, or commit; they execute named persistence operations and may return typed projections spanning tables. Infrastructure owns SQL, storage decoding, and cache coordination. The transaction handle adds lifecycle coordination, not a query language, entity tracking, or generic CRUD framework. Existing unmigrated slices still use SQLx directly; extend the store boundary when migrating them.
 
 The server is the process root and a transport adapter. An endpoint translates boundary values, calls exactly one application operation, and maps the result to the protocol response. If a request needs multiple operations or a feature decision, compose that behavior in a new application operation. Long-lived byte and event pumps remain in the server because they own connection and process lifecycles rather than feature policy.
 

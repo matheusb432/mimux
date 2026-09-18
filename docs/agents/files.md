@@ -30,6 +30,10 @@ For the dependency rules behind this flow, read [Project architecture](architect
 
 ## Preserve the contracts
 
+- Files hides dot-prefixed entries by default in listings and search, before pagination and recursive traversal.
+  The options menu remembers the choice per browser across profiles and includes it in request and cache identity.
+- Hidden-file visibility composes with project ignore rules.
+  Explicit paths and open previews remain accessible; an explicitly opened hidden directory still filters its own dot-prefixed children.
 - Listing and search share application entry classification, including symlinks and missing metadata.
 - Directory pages use a total order: directories first, then lowercase name, then original name.
   A continuation token binds its cursor to the canonical directory and project settings; continuation does not require the previous entry to still exist.
@@ -45,7 +49,8 @@ For the dependency rules behind this flow, read [Project architecture](architect
 
 ## Verify the affected behavior
 
-Use `just test -p mimux-application files::` for application feedback and the [gRPC endpoint tests](../../crates/mimux-server/tests/grpc_endpoints.rs) for the process boundary.
+Use `just test -p mimux-application files::` for application feedback and `just test -p mimux-infra --test directory_listing` for directory listing with the database adapter.
+Use the [gRPC endpoint tests](../../crates/mimux-server/tests/grpc_endpoints.rs) for the process boundary.
 For route, DOM, or lifecycle changes, follow the browser gate in [Verification](verification.md).
 That guide also owns the required finishing commands.
 For the terminal-output path into file previews, continue with [Terminal feature](terminal.md).

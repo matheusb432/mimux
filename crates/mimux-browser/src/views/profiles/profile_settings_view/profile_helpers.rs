@@ -48,6 +48,11 @@ mod tests {
                 profile_name("work"),
                 project_ids.into_iter().map(self::project_id),
                 ProfileFileFilter::ProfileProjects,
+                mimux_models::profiles::appearance::ProfileAppearance::try_new(
+                    "folder-git-2",
+                    "#f47700",
+                )
+                .unwrap(),
             )
             .unwrap(),
         ]

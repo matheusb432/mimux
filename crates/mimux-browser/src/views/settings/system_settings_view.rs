@@ -43,7 +43,6 @@ use crate::{
 const BROWSER_LANGUAGE_VALUE: &str = "browser";
 
 mod file_sort_setting;
-mod layout_diagnostics;
 
 #[component]
 fn ApplicationThemeSetting() -> impl IntoView {
@@ -612,7 +611,6 @@ pub(crate) fn SystemSettingsView() -> impl IntoView {
                 <file_sort_setting::FileSortSetting />
                 <TerminalShellLifecycleSetting state />
                 <SystemSettingsNote state />
-                <layout_diagnostics::LayoutDiagnostics />
             </ScreenBody>
         </Screen>
     }

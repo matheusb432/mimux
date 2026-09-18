@@ -24,6 +24,16 @@ SQLx checks queries online against the ignored `.run/dev-state/data/mimux/mimux.
 
 Infrastructure applies the embedded catalog while constructing the server's runtime pool, before any listener is bound or application state is read. A per-database lock serializes concurrent starts, SQLx applies each migration transactionally, and readiness validation rejects dirty, unknown, or changed ledger entries. `just infra migrate` enters the same library through xtask for explicit maintenance; there is no shipped migrator executable.
 
+## Application database stores
+
+The server shares one `mimux_infra::app_db::SqliteAppDb` per runtime database. `mimux_application::ports::app_db::AppDb` exposes feature capabilities and explicit write transaction creation. Feature store contracts live beside their interactors. Infrastructure feature accessors return unit structs and hold no shared state; the database owns runtime state through one outer `Arc`. Pass the transaction into store methods; keep decisions, sequencing, and commit calls in interactors. Store methods must not begin, commit, or roll back transactions, including through transaction-control SQL.
+
+`db.projects().get(&id, db)` and `db.projects().list(db)` automatically share an immutable, sorted committed snapshot without acquiring a connection on cache hits. Mutation workflows read exact preconditions, such as project status, through their supplied write transaction and observe earlier writes in that transaction. All runtime writes affecting projects, including terminal-layout deletion through `ON DELETE SET NULL`, must use the shared store. Direct database edits and multiple server processes are outside the cache contract.
+
+The infrastructure project feature owns `ProjectCache`, including lookup, invalidation, load coalescing, and refresh. Before a project-affecting statement is submitted, its store invalidates that cache, advances the generation, and marks the transaction for project refresh. Starting a transaction or writing unrelated data leaves the project snapshot intact. The adapter owns accepted commit completion even when its caller is cancelled. After database completion it releases waiting readers and, if the catalog has been loaded, signals a coalescing background refetch; mutation completion never awaits that refetch. Refetches do not hold the writer gate while querying, and publication rejects results overtaken by a newer write. A cache miss waits for outstanding writes and shares a bounded load with other readers. Failed loads are not cached. Rollbacks never publish uncommitted data.
+
+The process root stops and joins the adapter worker after draining requests. Worker abort on drop is a fallback for interrupted startup or owners without an orderly shutdown.
+
 ## Stream and process lifecycles
 
 - Give each terminal bridge one cancellation owner and converge every exit path on its teardown.

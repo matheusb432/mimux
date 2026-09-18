@@ -114,7 +114,6 @@ pub fn Joystick(
             class="group ui-joystick"
             class:border-accent=move || drive.active.get()
             class:opacity-40=move || disabled.get()
-            class:opacity-70=move || !disabled.get()
             on:pointerdown=move |event| drive.on_pointer_down.run(event)
             on:pointermove=move |event| drive.on_pointer_move.run(event)
             on:pointerup=move |event| drive.on_pointer_up.run(event)

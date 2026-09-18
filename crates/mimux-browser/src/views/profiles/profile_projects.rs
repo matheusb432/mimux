@@ -12,14 +12,14 @@ use crate::{
             badge::{Badge, BadgeTone},
             checkbox::Checkbox,
             dialog::{
-                DialogActions, DialogModal, DialogRoot, DialogRootPresentation, DialogTrigger,
-                DialogTriggerPresentation, use_dialog_control,
+                DialogActions, DialogModal, DialogModalSize, DialogRoot, DialogRootPresentation,
+                DialogTrigger, DialogTriggerPresentation, use_dialog_control,
             },
             icon_button::{IconButton, IconButtonVariant},
             list_item_text::ListItemText,
             lucide_icon::LucideIcon,
             notice_panel::NoticePanel,
-            selection_dropdown::SelectionDropdown,
+            selection_list::SelectionList,
             status_state::{StatusState, StatusStateVariant},
             text_input::TextInput,
         },
@@ -89,21 +89,14 @@ pub(crate) fn AddProjectDialog(
             >
                 {move || t_string!(i18n, add_project.trigger)}
             </DialogTrigger>
-            <DialogModal
-                close_label=t_string!(i18n, common.close)
+            <AddProjectForm
                 title=td_string!(
-                    i18n.get_locale(),
-                       add_project.title,
-                       profile_name = profile_name_label.as_str()
+                    i18n.get_locale(), add_project.title, profile_name = profile_name_label.as_str()
                 )
-                description=t_string!(i18n, add_project.description)
-            >
-                <AddProjectForm
-                    submission=AddProjectSubmission::Draft(on_add)
-                    profile_project_ids
-                    projects_resource
-                />
-            </DialogModal>
+                submission=AddProjectSubmission::Draft(on_add)
+                profile_project_ids
+                projects_resource
+            />
         </DialogRoot>
     }
 }
@@ -112,6 +105,7 @@ pub(crate) fn AddProjectDialog(
 pub(crate) fn AddProjectDialogContent(
     profile_id: ProfileId,
     profile_name: ProfileName,
+    appearance: mimux_models::profiles::appearance::ProfileAppearance,
     profile_project_ids: Signal<Vec<ProjectId>>,
     projects_resource: LocalResource<Result<Vec<Project>, RequestError>>,
 ) -> impl IntoView {
@@ -120,29 +114,27 @@ pub(crate) fn AddProjectDialogContent(
     let profile_name = RwSignal::new(profile_name);
 
     view! {
-        <DialogModal
-            close_label=t_string!(i18n, common.close)
+        <AddProjectForm
             title=td_string!(
-                i18n.get_locale(),
-                   add_project.title,
-                   profile_name = profile_name_label.as_str()
+                i18n.get_locale(), add_project.title, profile_name = profile_name_label.as_str()
             )
-            description=t_string!(i18n, add_project.description)
-        >
-            <AddProjectForm
-                submission=AddProjectSubmission::Persisted {
-                    profile_id,
-                    profile_name,
-                }
-                profile_project_ids
-                projects_resource
-            />
-        </DialogModal>
+            title_icon=ViewFn::from(move || {
+                view! { <super::profile_appearance::ProfileAppearanceMark appearance /> }
+            })
+            submission=AddProjectSubmission::Persisted {
+                profile_id,
+                profile_name,
+            }
+            profile_project_ids
+            projects_resource
+        />
     }
 }
 
 #[component]
 fn AddProjectForm(
+    #[prop(into)] title: String,
+    #[prop(optional)] title_icon: Option<ViewFn>,
     submission: AddProjectSubmission,
     profile_project_ids: Signal<Vec<ProjectId>>,
     projects_resource: LocalResource<Result<Vec<Project>, RequestError>>,
@@ -152,6 +144,14 @@ fn AddProjectForm(
     let toasts = expect_context::<ToastContext>();
     let filter = RwSignal::new(String::new());
     let project_ids_selected = RwSignal::new(Vec::<ProjectId>::new());
+    Effect::new(move |previous| {
+        let open = dialog.is_open();
+        if open && previous != Some(true) {
+            filter.set(String::new());
+            project_ids_selected.set(Vec::new());
+        }
+        open
+    });
     let selection_empty = Signal::derive(move || project_ids_selected.with(Vec::is_empty));
     let add_projects = use_add_profile_projects(move |result| match result {
         Ok(()) => {
@@ -203,82 +203,59 @@ fn AddProjectForm(
     });
 
     view! {
-        <Transition fallback=move || {
-            view! {
-                <StatusState
-                    message=t_string!(i18n, add_project.loading)
-                    variant=StatusStateVariant::Loading
-                />
-            }
-        }>
-            {move || match projects_resource.get() {
-                None => ().into_any(),
-                Some(Err(error)) => {
-                    view! {
-                        <PickerMessage
-                            title=t_string!(i18n, add_project.load_failed)
-                            detail=report_request_error(
-                                "loading tracked projects failed",
-                                i18n.get_locale(),
-                                &error,
-                                list_projects_error_message,
-                            )
-                        />
-                        <DialogActions>
-                            <IconButton
-                                aria_label_signal=Signal::derive(move || {
-                                    t_string!(i18n, common.retry)
-                                })
-                                on_click=Callback::new(move |()| {
-                                    invalidate_project_queries();
-                                    invalidate_profile_queries();
-                                })
-                            >
-                                <LucideIcon icon=icondata::LuRotateCw size=24 />
-                            </IconButton>
-                        </DialogActions>
-                    }
-                        .into_any()
+        <DialogModal
+            title
+            description=""
+            title_icon=title_icon
+            size=DialogModalSize::Expanded
+            close_label=t_string!(i18n, common.close)
+            close_disabled=add_projects_pending
+        >
+            <Transition fallback=move || {
+                view! {
+                    <StatusState
+                        message=t_string!(i18n, add_project.loading)
+                        variant=StatusStateVariant::Loading
+                    />
                 }
-                Some(
-                    Ok(projects),
-                ) if project_choices(&projects, &profile_project_ids.get()).is_empty() => {
-                    view! {
-                        <PickerMessage
-                            title=t_string!(i18n, add_project.no_tracked)
-                            detail=t_string!(i18n, add_project.no_tracked_detail)
-                        />
-                    }
-                        .into_any()
-                }
-                Some(Ok(projects)) => {
-                    let choices = StoredValue::new(
-                        project_choices(&projects, &profile_project_ids.get()),
-                    );
-                    let selection_summary = Signal::derive(move || {
-                        let count = project_ids_selected.with(Vec::len);
-                        match count {
-                            0 => t_string!(i18n, add_project.selected_empty).to_owned(),
-                            _ => {
-                                td_string!(
+            }>
+                {move || match projects_resource.get() {
+                    None => ().into_any(),
+                    Some(Err(error)) => {
+                        view! {
+                            <PickerMessage
+                                title=t_string!(i18n, add_project.load_failed)
+                                detail=report_request_error(
+                                    "loading tracked projects failed",
                                     i18n.get_locale(),
-                                    add_project.selected,
-                                    count = count
+                                    &error,
+                                    list_projects_error_message,
                                 )
-                            }
+                            />
                         }
-                    });
+                            .into_any()
+                    }
+                    Some(
+                        Ok(projects),
+                    ) if project_choices(&projects, &profile_project_ids.get()).is_empty() => {
 
-                    view! {
-                        <div class="mb-3.5">
-                            <SelectionDropdown
-                                label=t_string!(i18n, add_project.projects)
-                                selection_summary
-                                open_initial=true
-                                disabled=add_projects_pending
-                            >
-                                <div class="profile-project-picker-filter">
+                        view! {
+                            <PickerMessage
+                                title=t_string!(i18n, add_project.no_tracked)
+                                detail=t_string!(i18n, add_project.no_tracked_detail)
+                            />
+                        }
+                            .into_any()
+                    }
+                    Some(Ok(projects)) => {
+                        let choices = StoredValue::new(
+                            project_choices(&projects, &profile_project_ids.get()),
+                        );
+                        let filter_control = ViewFn::from(move || {
+                            view! {
+                                <div class="pb-3">
                                     <TextInput
+                                        disabled=add_projects_pending
                                         value=filter
                                         on_input=Callback::new(move |value| filter.set(value))
                                         placeholder=t_string!(i18n, add_project.filter)
@@ -286,6 +263,10 @@ fn AddProjectForm(
                                         autofocus=true
                                     />
                                 </div>
+                            }
+                        });
+                        view! {
+                            <SelectionList filter=filter_control>
                                 <div class="p-2.5">
                                     {move || {
                                         let filter = filter.get();
@@ -312,7 +293,11 @@ fn AddProjectForm(
                                                         key=|choice| choice.project_id.clone()
                                                         let:choice
                                                     >
-                                                        <ProjectChoiceCheckbox choice=choice project_ids_selected />
+                                                        <ProjectChoiceCheckbox
+                                                            choice=choice
+                                                            project_ids_selected
+                                                            pending=add_projects_pending
+                                                        />
                                                     </For>
                                                 </div>
                                             }
@@ -320,36 +305,67 @@ fn AddProjectForm(
                                         }
                                     }}
                                 </div>
-                            </SelectionDropdown>
-                        </div>
-                        <DialogActions>
-                            <IconButton
-                                variant=IconButtonVariant::Primary
-                                aria_label_signal=Signal::derive(move || {
-                                    let count = project_ids_selected.with(Vec::len);
-                                    match count {
-                                        0 => t_string!(i18n, add_project.add).to_owned(),
-                                        _ => {
-                                            td_string!(
-                                                i18n.get_locale(),
+                            </SelectionList>
+                        }
+                            .into_any()
+                    }
+                }}
+            </Transition>
+            <DialogActions slot:actions>
+                <Show when=move || projects_resource.with(|result| matches!(result, Some(Err(_))))>
+
+                    <IconButton
+                        aria_label_signal=Signal::derive(move || { t_string!(i18n, common.retry) })
+                        on_click=Callback::new(move |()| {
+                            invalidate_project_queries();
+                            invalidate_profile_queries();
+                        })
+                    >
+                        <LucideIcon icon=icondata::LuRotateCw size=24 />
+                    </IconButton>
+
+                </Show>
+                <Show when=move || {
+                    projects_resource
+                        .with(|result| {
+                            result
+                                .as_ref()
+                                .is_some_and(|result| {
+                                    result
+                                        .as_ref()
+                                        .is_ok_and(|projects| {
+                                            !project_choices(projects, &profile_project_ids.get())
+                                                .is_empty()
+                                        })
+                                })
+                        })
+                }>
+
+                    <IconButton
+                        variant=IconButtonVariant::Primary
+                        aria_label_signal=Signal::derive(move || {
+                            let count = project_ids_selected.with(Vec::len);
+                            match count {
+                                0 => t_string!(i18n, add_project.add).to_owned(),
+                                _ => {
+                                    td_string!(
+                                        i18n.get_locale(),
                                             add_project.add_count,
                                             count = count
-                                            )
-                                        }
-                                    }
-                                })
-                                disabled=selection_empty
-                                aria_busy=add_projects_pending
-                                on_click=submit
-                            >
-                                <LucideIcon icon=icondata::LuPlus size=24 />
-                            </IconButton>
-                        </DialogActions>
-                    }
-                        .into_any()
-                }
-            }}
-        </Transition>
+                                    )
+                                }
+                            }
+                        })
+                        disabled=selection_empty
+                        aria_busy=add_projects_pending
+                        on_click=submit
+                    >
+                        <LucideIcon icon=icondata::LuPlus size=24 />
+                    </IconButton>
+
+                </Show>
+            </DialogActions>
+        </DialogModal>
     }
 }
 
@@ -357,6 +373,7 @@ fn AddProjectForm(
 fn ProjectChoiceCheckbox(
     choice: ProjectChoice,
     project_ids_selected: RwSignal<Vec<ProjectId>>,
+    pending: Signal<bool>,
 ) -> impl IntoView {
     let i18n = use_i18n();
     let already_added = choice.already_added;
@@ -374,7 +391,7 @@ fn ProjectChoiceCheckbox(
         <Checkbox
             attr:data-testid=test_id
             checked
-            disabled=Signal::derive(move || already_added)
+            disabled=Signal::derive(move || already_added || pending.get())
             aria_label=accessible_label
             on_change=Callback::new(move |checked| {
                 project_ids_selected

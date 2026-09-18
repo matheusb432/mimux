@@ -133,6 +133,15 @@ impl LocalShellTerminalClient {
 }
 
 impl TerminalClient for LocalShellTerminalClient {
+    fn delete(&self, session_name: &SessionName) -> Result<bool, TerminalClientError> {
+        let shell = lock_recover(&self.sessions).remove(session_name);
+        let Some(shell) = shell else {
+            return Ok(false);
+        };
+        shell.shutdown();
+        Ok(true)
+    }
+
     fn session_names(&self) -> Result<Vec<SessionName>, TerminalClientError> {
         let mut sessions = lock_recover(&self.sessions);
         let ended = sessions

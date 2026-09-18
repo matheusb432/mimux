@@ -52,20 +52,39 @@ service FileService {
   rpc UploadProjectFile(UploadProjectFileRequest) returns (UploadProjectFileResponse);
 }
 
-service CommandPaletteService {
-  rpc ListCommandPaletteActions(ListCommandPaletteActionsRequest) returns (ListCommandPaletteActionsResponse);
-  rpc CreateCommandPaletteAction(CreateCommandPaletteActionRequest) returns (CreateCommandPaletteActionResponse);
-  rpc UpdateCommandPaletteAction(UpdateCommandPaletteActionRequest) returns (UpdateCommandPaletteActionResponse);
-  rpc DeleteCommandPaletteAction(DeleteCommandPaletteActionRequest) returns (DeleteCommandPaletteActionResponse);
-  rpc GetCommandPaletteActionPlacements(GetCommandPaletteActionPlacementsRequest) returns (GetCommandPaletteActionPlacementsResponse);
-  rpc ReplaceCommandPaletteActionPlacements(ReplaceCommandPaletteActionPlacementsRequest) returns (ReplaceCommandPaletteActionPlacementsResponse);
-  rpc GetProfileCommandPalette(GetProfileCommandPaletteRequest) returns (GetProfileCommandPaletteResponse);
-  rpc ReplaceProfileCommandPalette(ReplaceProfileCommandPaletteRequest) returns (ReplaceProfileCommandPaletteResponse);
-  rpc GetProfileKeybar(GetProfileKeybarRequest) returns (GetProfileKeybarResponse);
-  rpc ReplaceProfileKeybar(ReplaceProfileKeybarRequest) returns (ReplaceProfileKeybarResponse);
+service TerminalActionService {
+  rpc ListTerminalControlAppearances(ListTerminalControlAppearancesRequest) returns (ListTerminalControlAppearancesResponse);
+  rpc UpdateTerminalControlAppearance(UpdateTerminalControlAppearanceRequest) returns (UpdateTerminalControlAppearanceResponse);
+  rpc ListTerminalControls(ListTerminalControlsRequest) returns (ListTerminalControlsResponse);
+  rpc CreateTerminalControls(CreateTerminalControlsRequest) returns (CreateTerminalControlsResponse);
+  rpc UpdateTerminalControls(UpdateTerminalControlsRequest) returns (UpdateTerminalControlsResponse);
+  rpc DeleteTerminalControls(DeleteTerminalControlsRequest) returns (DeleteTerminalControlsResponse);
+  rpc GetTerminalLayouts(GetTerminalLayoutsRequest) returns (GetTerminalLayoutsResponse);
+  rpc CreateTerminalLayout(CreateTerminalLayoutRequest) returns (CreateTerminalLayoutResponse);
+  rpc UpdateTerminalLayout(UpdateTerminalLayoutRequest) returns (UpdateTerminalLayoutResponse);
+  rpc DeleteTerminalLayout(DeleteTerminalLayoutRequest) returns (DeleteTerminalLayoutResponse);
+  rpc SetDefaultTerminalLayout(SetDefaultTerminalLayoutRequest) returns (SetDefaultTerminalLayoutResponse);
+  rpc ListTerminalKeybars(ListTerminalKeybarsRequest) returns (ListTerminalKeybarsResponse);
+  rpc ListCommandPaletteRootMenus(ListCommandPaletteRootMenusRequest) returns (ListCommandPaletteRootMenusResponse);
+  rpc CreateTerminalKeybar(CreateTerminalKeybarRequest) returns (CreateTerminalKeybarResponse);
+  rpc DeleteTerminalKeybar(DeleteTerminalKeybarRequest) returns (DeleteTerminalKeybarResponse);
+  rpc CreateCommandPaletteMenuGraph(CreateCommandPaletteMenuGraphRequest) returns (CreateCommandPaletteMenuGraphResponse);
+  rpc DeleteCommandPaletteMenuGraph(DeleteCommandPaletteMenuGraphRequest) returns (DeleteCommandPaletteMenuGraphResponse);
+
+  rpc ListTerminalActions(ListTerminalActionsRequest) returns (ListTerminalActionsResponse);
+  rpc CreateTerminalAction(CreateTerminalActionRequest) returns (CreateTerminalActionResponse);
+  rpc UpdateTerminalAction(UpdateTerminalActionRequest) returns (UpdateTerminalActionResponse);
+  rpc DeleteTerminalAction(DeleteTerminalActionRequest) returns (DeleteTerminalActionResponse);
+  rpc GetTerminalActionPlacements(GetTerminalActionPlacementsRequest) returns (GetTerminalActionPlacementsResponse);
+  rpc ReplaceTerminalActionPlacements(ReplaceTerminalActionPlacementsRequest) returns (ReplaceTerminalActionPlacementsResponse);
+  rpc GetCommandPaletteMenuGraph(GetCommandPaletteMenuGraphRequest) returns (GetCommandPaletteMenuGraphResponse);
+  rpc ReplaceCommandPaletteMenuGraph(ReplaceCommandPaletteMenuGraphRequest) returns (ReplaceCommandPaletteMenuGraphResponse);
+  rpc GetTerminalKeybar(GetTerminalKeybarRequest) returns (GetTerminalKeybarResponse);
+  rpc ReplaceTerminalKeybar(ReplaceTerminalKeybarRequest) returns (ReplaceTerminalKeybarResponse);
 }
 
 service ProfileService {
+  rpc UpdateProfileAppearance(UpdateProfileAppearanceRequest) returns (UpdateProfileAppearanceResponse);
   rpc ListProfiles(ListProfilesRequest) returns (ListProfilesResponse);
   rpc GetProfile(GetProfileRequest) returns (GetProfileResponse);
   rpc GetActiveProfile(GetActiveProfileRequest) returns (GetActiveProfileResponse);
@@ -98,6 +117,7 @@ service ProjectService {
 }
 
 service TerminalSessionService {
+  rpc DeleteTerminalSession(DeleteTerminalSessionRequest) returns (DeleteTerminalSessionResponse);
   rpc CheckTerminalSession(CheckTerminalSessionRequest) returns (CheckTerminalSessionResponse);
   rpc ListTerminalSessions(ListTerminalSessionsRequest) returns (ListTerminalSessionsResponse);
 }
@@ -151,8 +171,10 @@ message ListDirectoryRequest {
   }
   // Zero selects 200 entries; the maximum is 500.
   uint32 page_size = 4;
-  // Opaque continuation for the same directory and project visibility settings.
+  // Opaque continuation for the same directory and visibility settings.
   optional string page_token = 5;
+  // Include dot-prefixed entries while retaining project ignore rules.
+  bool show_hidden_files = 7;
 }
 
 message HomeDirectory {}
@@ -202,6 +224,8 @@ message SearchFilesRequest {
   }
   // Match immediate children only, retaining traversal and result limits.
   bool folder_only = 6;
+  // Include dot-prefixed entries and descend into hidden directories.
+  bool show_hidden_files = 7;
 }
 
 message SearchFilesResponse {
@@ -265,106 +289,105 @@ message UploadFileResponse {
   uint64 size_bytes = 2;
 }
 
-message ListCommandPaletteActionsRequest {}
+message ListTerminalActionsRequest {}
 
-message ListCommandPaletteActionsResponse {
-  repeated CommandPaletteAction actions = 1;
+message ListTerminalActionsResponse {
+  repeated TerminalAction actions = 1;
 }
 
-message CreateCommandPaletteActionRequest {
-  CommandPaletteActionConfiguration configuration = 1;
+message CreateTerminalActionRequest {
+  TerminalActionConfiguration configuration = 1;
 }
 
-message CreateCommandPaletteActionResponse {
-  int64 command_palette_action_id = 1;
+message CreateTerminalActionResponse {
+  int64 terminal_action_id = 1;
 }
 
-message UpdateCommandPaletteActionRequest {
-  int64 command_palette_action_id = 1;
-  CommandPaletteActionConfiguration configuration = 2;
+message UpdateTerminalActionRequest {
+  int64 terminal_action_id = 1;
+  TerminalActionConfiguration configuration = 2;
+  TerminalActionConfiguration configuration_observed = 3;
 }
 
-message UpdateCommandPaletteActionResponse {
+message UpdateTerminalActionResponse {
   reserved 1;
   reserved "action";
 }
 
-message DeleteCommandPaletteActionRequest {
-  int64 command_palette_action_id = 1;
+message DeleteTerminalActionRequest {
+  int64 terminal_action_id = 1;
 }
 
-message DeleteCommandPaletteActionResponse {}
+message DeleteTerminalActionResponse {}
 
-message GetCommandPaletteActionPlacementsRequest {
-  int64 command_palette_action_id = 1;
+message GetTerminalActionPlacementsRequest {
+  int64 terminal_action_id = 1;
 }
 
-message GetCommandPaletteActionPlacementsResponse {
-  repeated CommandPaletteActionProfilePlacement profiles = 1;
+message GetTerminalActionPlacementsResponse {
+  TerminalActionPlacements placements = 1;
 }
 
-message ReplaceCommandPaletteActionPlacementsRequest {
-  int64 command_palette_action_id = 1;
-  repeated CommandPaletteActionPlacement placements = 2;
+message ReplaceTerminalActionPlacementsRequest {
+  int64 terminal_action_id = 1;
+  TerminalActionPlacement placement = 2;
 }
 
-message ReplaceCommandPaletteActionPlacementsResponse {}
+message ReplaceTerminalActionPlacementsResponse {}
 
-message GetProfileCommandPaletteRequest {
-  reserved 1;
-  reserved "profile_name";
-  int64 profile_id = 2;
+message GetCommandPaletteMenuGraphRequest {
+  int64 cmd_palette_menu_id = 1;
 }
 
-message GetProfileCommandPaletteResponse {
+message GetCommandPaletteMenuGraphResponse {
   CommandPaletteMenuGraph command_palette = 1;
 }
 
-message ReplaceProfileCommandPaletteRequest {
-  reserved 1;
-  reserved "profile_name";
+message ReplaceCommandPaletteMenuGraphRequest {
   int64 root_command_palette_menu_id = 2;
   repeated CommandPaletteMenu menus = 3;
-  int64 profile_id = 4;
+  int64 cmd_palette_menu_id = 4;
 }
 
-message ReplaceProfileCommandPaletteResponse {
+message ReplaceCommandPaletteMenuGraphResponse {
   reserved 1;
   reserved "command_palette";
 }
 
-message GetProfileKeybarRequest {
-  reserved 1;
-  reserved "profile_name";
-  int64 profile_id = 2;
+message GetTerminalKeybarRequest {
+  int64 terminal_keybar_id = 1;
 }
 
-message GetProfileKeybarResponse {
-  ProfileKeybarConfiguration keybar = 1;
+message GetTerminalKeybarResponse {
+  TerminalKeybarConfiguration keybar = 1;
 }
 
-message ReplaceProfileKeybarRequest {
-  reserved 1;
-  reserved "profile_name";
-  repeated TerminalActionTarget actions = 2;
-  int64 profile_id = 3;
+message ReplaceTerminalKeybarRequest {
+  repeated int64 actions = 2;
+  int64 terminal_keybar_id = 3;
+  optional string title = 4;
 }
 
-message ReplaceProfileKeybarResponse {
+message ReplaceTerminalKeybarResponse {
   reserved 1;
   reserved "keybar";
 }
 
-message CommandPaletteActionConfiguration {
+message TerminalActionAppearance {
   optional string label = 1;
   string icon = 2;
-  CommandPaletteActionDefinition definition = 3;
-  optional string color_override = 4;
+  optional string color = 3;
 }
 
-message CommandPaletteAction {
-  int64 command_palette_action_id = 1;
-  CommandPaletteActionConfiguration configuration = 2;
+message TerminalActionConfiguration {
+  // Absent uses defaults; an explicit appearance without a label shows only its icon.
+  TerminalActionAppearance appearance = 1;
+  TerminalActionDefinition definition = 2;
+}
+
+message TerminalAction {
+  int64 terminal_action_id = 1;
+  TerminalActionConfiguration configuration = 2;
 }
 
 message CommandPaletteMenuPlacementOption {
@@ -373,35 +396,39 @@ message CommandPaletteMenuPlacementOption {
   bool root = 3;
 }
 
-message CommandPaletteActionPlacement {
-  int64 profile_id = 1;
-  repeated int64 command_palette_menu_ids = 2;
-  bool keybar = 3;
+message TerminalActionPlacement {
+  repeated int64 command_palette_menu_ids = 1;
+  repeated int64 terminal_keybar_ids = 2;
 }
 
-message CommandPaletteActionProfilePlacement {
-  string profile_name = 1;
-  repeated CommandPaletteMenuPlacementOption command_palette_menus = 2;
-  CommandPaletteActionPlacement placement = 3;
+message TerminalActionPlacements {
+  repeated CommandPaletteMenuPlacementOption command_palette_menus = 1;
+  repeated TerminalKeybar keybars = 2;
+  TerminalActionPlacement placement = 3;
 }
 
-message CommandPaletteActionDefinition {
+message TerminalActionDefinition {
   oneof value {
-    CommandPaletteKeypress keypress = 1;
-    string text = 2;
+    TerminalKeyCombination key_combination = 1;
+    TerminalTextAction text = 2;
+    TerminalBuiltInAction built_in = 3;
   }
-  bool submit = 3;
 }
 
-message CommandPaletteKeypress {
+message TerminalTextAction {
+  string text = 1;
+  bool submit = 2;
+}
+
+message TerminalKeyCombination {
   string key = 1;
-  optional CommandPaletteKeypressModifier modifier = 2;
+  optional TerminalKeyCombinationModifier modifier = 2;
 }
 
-enum CommandPaletteKeypressModifier {
-  COMMAND_PALETTE_KEYPRESS_MODIFIER_UNSPECIFIED = 0;
-  COMMAND_PALETTE_KEYPRESS_MODIFIER_CONTROL = 1;
-  COMMAND_PALETTE_KEYPRESS_MODIFIER_ALT = 2;
+enum TerminalKeyCombinationModifier {
+  TERMINAL_KEY_COMBINATION_MODIFIER_UNSPECIFIED = 0;
+  TERMINAL_KEY_COMBINATION_MODIFIER_CONTROL = 1;
+  TERMINAL_KEY_COMBINATION_MODIFIER_ALT = 2;
 }
 
 message CommandPaletteMenu {
@@ -413,18 +440,11 @@ message CommandPaletteMenu {
 
 message CommandPaletteMenuTarget {
   oneof value {
-    int64 command_palette_action_id = 1;
-    TerminalBuiltInAction built_in_action = 2;
+    int64 terminal_action_id = 1;
     int64 command_palette_menu_id = 3;
   }
 }
 
-message TerminalActionTarget {
-  oneof value {
-    int64 command_palette_action_id = 1;
-    TerminalBuiltInAction built_in_action = 2;
-  }
-}
 
 enum TerminalBuiltInAction {
   TERMINAL_BUILT_IN_ACTION_UNSPECIFIED = 0;
@@ -455,8 +475,8 @@ message CommandPaletteMenuGraph {
   repeated CommandPaletteMenu menus = 2;
 }
 
-message ProfileKeybarConfiguration {
-  repeated TerminalActionTarget actions = 1;
+message TerminalKeybarConfiguration {
+  repeated int64 actions = 1;
 }
 
 message ListProfilesRequest {}
@@ -582,7 +602,21 @@ message Profile {
   repeated ProfileProject projects = 2;
   ProfileFileFilter file_filter = 3;
   int64 profile_id = 4;
+  ProfileAppearance appearance = 5;
 }
+
+message ProfileAppearance {
+  string icon = 1;
+  string color = 2;
+}
+
+message UpdateProfileAppearanceRequest {
+  int64 profile_id = 1;
+  ProfileAppearance appearance = 2;
+  ProfileAppearance appearance_observed = 3;
+}
+
+message UpdateProfileAppearanceResponse {}
 
 message ProfileProject {
   string project_id = 1;
@@ -622,10 +656,20 @@ message ProfileTerminalTab {
   string session_name = 2;
 }
 
+enum ProjectTerminalTabTitle {
+  PROJECT_TERMINAL_TAB_TITLE_UNSPECIFIED = 0;
+  PROJECT_TERMINAL_TAB_TITLE_ICON_SESSION_NAME = 1;
+  PROJECT_TERMINAL_TAB_TITLE_ICON_PROJECT_NAME = 2;
+  PROJECT_TERMINAL_TAB_TITLE_SESSION_NAME = 3;
+  PROJECT_TERMINAL_TAB_TITLE_PROJECT_NAME = 4;
+  PROJECT_TERMINAL_TAB_TITLE_ICON = 5;
+}
+
 message ProjectAppearance {
   string icon = 1;
   string color = 2;
   optional string color_override = 3;
+  ProjectTerminalTabTitle terminal_tab_title = 4;
 }
 
 message GetProjectRequest {
@@ -653,6 +697,7 @@ message CreateProjectRequest {
   ProjectUploadDirectory upload_directory = 8;
   // Omitted follows the device push setting.
   optional ProjectPushNotifications push_notifications = 9;
+  ProjectTerminalLayout terminal_layout = 10;
 }
 
 message CreateProjectResponse {}
@@ -697,6 +742,7 @@ message ProjectChanges {
   StringPatchField color = 9;
   ProjectViewableExtensions viewable_extensions = 10;
   optional ProjectPushNotifications push_notifications = 11;
+  ProjectTerminalLayout terminal_layout = 12;
 }
 
 message UpdateProjectResponse {}
@@ -723,6 +769,7 @@ message SetProjectAppearanceRequest {
   string project_id = 1;
   string icon = 2;
   optional string color_override = 3;
+  ProjectTerminalTabTitle terminal_tab_title = 4;
 }
 
 message SetProjectAppearanceResponse {}
@@ -741,6 +788,7 @@ message Project {
   reserved 11;
   reserved "push_notifications_enabled";
   ProjectPushNotifications push_notifications = 12;
+  ProjectTerminalLayout terminal_layout = 13;
 }
 
 message ProjectUploadDirectory {
@@ -867,7 +915,7 @@ message ErrorDetail {
   optional string path = 2;
   optional string profile_name = 3;
   optional string project_id = 4;
-  optional int64 command_palette_action_id = 5;
+  optional int64 terminal_action_id = 5;
   optional string label = 6;
   optional string extension = 7;
   optional uint64 size_bytes = 8;
@@ -898,11 +946,11 @@ enum ErrorReason {
   ERROR_REASON_PROFILE_PROJECT_NOT_FOUND = 15;
   ERROR_REASON_PROJECT_ORDER_CONFLICT = 16;
   ERROR_REASON_PROJECT_NOT_FOUND = 17;
-  ERROR_REASON_COMMAND_PALETTE_INVALID_DEFINITION = 18;
-  ERROR_REASON_COMMAND_PALETTE_ACTION_ALREADY_EXISTS = 19;
-  ERROR_REASON_COMMAND_PALETTE_ACTION_LIMIT_REACHED = 20;
-  ERROR_REASON_COMMAND_PALETTE_ACTION_NOT_FOUND = 21;
-  ERROR_REASON_COMMAND_PALETTE_ACTION_IN_USE = 22;
+  ERROR_REASON_TERMINAL_ACTION_INVALID_DEFINITION = 18;
+  ERROR_REASON_TERMINAL_ACTION_ALREADY_EXISTS = 19;
+  ERROR_REASON_TERMINAL_ACTION_LIMIT_REACHED = 20;
+  ERROR_REASON_TERMINAL_ACTION_NOT_FOUND = 21;
+  ERROR_REASON_TERMINAL_ACTION_IN_USE = 22;
   ERROR_REASON_COMMAND_PALETTE_INVALID_CONFIGURATION = 23;
   ERROR_REASON_PROJECT_SOURCE_UNAVAILABLE = 24;
   ERROR_REASON_TERMINAL_UNAVAILABLE = 25;
@@ -920,6 +968,13 @@ enum ErrorReason {
   ERROR_REASON_UPLOAD_DESTINATION_CHANGED = 36;
   ERROR_REASON_PROJECT_UPDATE_WARNINGS_UNACKNOWLEDGED = 37;
   ERROR_REASON_PUSH_SUBSCRIPTIONS_EXHAUSTED = 38;
+  ERROR_REASON_PROFILE_APPEARANCE_IN_USE = 39;
+  ERROR_REASON_PROFILE_APPEARANCE_CONFLICT = 40;
+  ERROR_REASON_PROFILE_APPEARANCES_EXHAUSTED = 41;
+  ERROR_REASON_TERMINAL_ACTION_CONFLICT = 42;
+  ERROR_REASON_TERMINAL_SETUP_IN_USE = 43;
+  ERROR_REASON_TERMINAL_SETUP_LIMIT_REACHED = 44;
+  ERROR_REASON_TERMINAL_CONTROLS_CONFLICT = 45;
 }
 
 message TerminalClientFrame {
@@ -1105,3 +1160,147 @@ message EnableTailscaleAccessRequest {}
 message EnableTailscaleAccessResponse {}
 message DisableTailscaleAccessRequest {}
 message DisableTailscaleAccessResponse {}
+
+// Terminates the session process. Missing sessions return NOT_FOUND.
+message DeleteTerminalSessionRequest {
+  string session_name = 1;
+}
+
+message DeleteTerminalSessionResponse {}
+
+
+message TerminalLayoutConfiguration {
+  string title = 1;
+  string icon = 2;
+  string color = 3;
+  int64 cmd_palette_menu_id = 4;
+  int64 terminal_keybar_id = 5;
+  int64 terminal_controls_id = 6;
+}
+message TerminalLayout {
+  int64 terminal_layout_id = 1;
+  TerminalLayoutConfiguration configuration = 2;
+}
+message GetTerminalLayoutsRequest {}
+message GetTerminalLayoutsResponse {
+  repeated TerminalLayout layouts = 1;
+  int64 default_terminal_layout_id = 2;
+}
+message CreateTerminalLayoutRequest { TerminalLayoutConfiguration configuration = 1; }
+message CreateTerminalLayoutResponse { int64 terminal_layout_id = 1; }
+message TerminalLayoutChanges {
+  optional string title = 1;
+  optional string icon = 2;
+  optional string color = 3;
+  optional int64 cmd_palette_menu_id = 4;
+  optional int64 terminal_keybar_id = 5;
+  optional int64 terminal_controls_id = 6;
+}
+message UpdateTerminalLayoutRequest {
+  int64 terminal_layout_id = 1;
+  TerminalLayoutChanges changes = 2;
+}
+message UpdateTerminalLayoutResponse {}
+message DeleteTerminalLayoutRequest { int64 terminal_layout_id = 1; }
+message DeleteTerminalLayoutResponse {}
+message SetDefaultTerminalLayoutRequest { int64 terminal_layout_id = 1; }
+message SetDefaultTerminalLayoutResponse {}
+message TerminalKeybar {
+  int64 terminal_keybar_id = 1;
+  string title = 2;
+}
+message ListTerminalKeybarsRequest {}
+message ListTerminalKeybarsResponse { repeated TerminalKeybar keybars = 1; }
+message ListCommandPaletteRootMenusRequest {}
+message ListCommandPaletteRootMenusResponse { repeated CommandPaletteMenuPlacementOption menus = 1; }
+message CreateTerminalKeybarRequest {
+  string title = 1;
+  repeated int64 actions = 2;
+}
+message CreateTerminalKeybarResponse { int64 terminal_keybar_id = 1; }
+message DeleteTerminalKeybarRequest { int64 terminal_keybar_id = 1; }
+message DeleteTerminalKeybarResponse {}
+message CreateCommandPaletteMenuGraphRequest { CommandPaletteMenuGraph graph = 1; }
+message CreateCommandPaletteMenuGraphResponse { int64 cmd_palette_menu_id = 1; }
+message DeleteCommandPaletteMenuGraphRequest { int64 cmd_palette_menu_id = 1; }
+message DeleteCommandPaletteMenuGraphResponse {}
+
+// An absent selection follows the user default; an explicit identity stays selected.
+message ProjectTerminalLayout { optional int64 terminal_layout_id = 1; }
+
+message TerminalControlFrame {
+  double width = 1;
+  double height = 2;
+}
+message TerminalControlPlacement {
+  oneof target {
+    string widget = 1;
+    int64 terminal_action_id = 2;
+  }
+  double x = 3;
+  double y = 4;
+}
+message TerminalControlVariant {
+  TerminalControlFrame viewport = 1;
+  TerminalControlFrame screen = 2;
+  repeated TerminalControlPlacement placements = 3;
+}
+message TerminalControlVariants {
+  TerminalControlVariant keyboard_hidden = 1;
+  TerminalControlVariant keyboard_shown = 2;
+}
+enum TerminalControlOpacityBehavior {
+  TERMINAL_CONTROL_OPACITY_BEHAVIOR_UNSPECIFIED = 0;
+  TERMINAL_CONTROL_OPACITY_BEHAVIOR_OPAQUE = 1;
+  TERMINAL_CONTROL_OPACITY_BEHAVIOR_TRANSLUCENT_UNTIL_INTERACTION = 2;
+  TERMINAL_CONTROL_OPACITY_BEHAVIOR_TRANSLUCENT = 3;
+}
+message TerminalControlAppearance {
+  oneof target {
+    string widget = 1;
+    int64 terminal_action_id = 2;
+  }
+  TerminalControlOpacityBehavior opacity_behavior = 3;
+  int64 revision = 4;
+}
+message ListTerminalControlAppearancesRequest {}
+message ListTerminalControlAppearancesResponse {
+  repeated TerminalControlAppearance appearances = 1;
+}
+message UpdateTerminalControlAppearanceRequest {
+  oneof target {
+    string widget = 1;
+    int64 terminal_action_id = 2;
+  }
+  int64 expected_revision = 3;
+  TerminalControlOpacityBehavior opacity_behavior = 4;
+}
+message UpdateTerminalControlAppearanceResponse {}
+message TerminalControls {
+  int64 terminal_controls_id = 1;
+  string title = 2;
+  int64 revision = 3;
+  TerminalControlVariants variants = 4;
+}
+message ListTerminalControlsRequest {}
+message ListTerminalControlsResponse { repeated TerminalControls controls = 1; }
+message CreateTerminalControlsRequest {
+  string title = 1;
+  TerminalControlVariants variants = 2;
+}
+message CreateTerminalControlsResponse { int64 terminal_controls_id = 1; }
+message TerminalControlsChanges {
+  optional string title = 1;
+  TerminalControlVariants variants = 2;
+}
+message UpdateTerminalControlsRequest {
+  int64 terminal_controls_id = 1;
+  int64 expected_revision = 2;
+  TerminalControlsChanges changes = 3;
+}
+message UpdateTerminalControlsResponse {}
+message DeleteTerminalControlsRequest {
+  int64 terminal_controls_id = 1;
+  int64 expected_revision = 2;
+}
+message DeleteTerminalControlsResponse {}

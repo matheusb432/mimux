@@ -3,7 +3,11 @@ use leptos_i18n::t_string;
 use mimux_i18n::use_i18n;
 use mimux_ui_contracts::test_ids;
 
-use super::{header_icon_button::HeaderIconButton, lucide_icon::LucideIcon};
+use super::{
+    header_icon_button::HeaderIconButton,
+    lucide_icon::LucideIcon,
+    page_title::{PageTitle, PageTitleHelp},
+};
 
 /// Describes the state rendered by an app bar owned by a persistent route layout.
 #[derive(Clone)]
@@ -102,8 +106,11 @@ impl RoutedAppBarController {
 pub fn AppBar(
     #[prop(into)] title: Signal<String>,
     #[prop(optional)] title_visually_hidden: bool,
+    #[prop(optional)] title_icon: Option<ViewFn>,
+    #[prop(optional)] title_help: Option<PageTitleHelp>,
     #[prop(optional)] on_back: Option<Callback<()>>,
     #[prop(optional, into)] back_label: Option<Signal<String>>,
+    #[prop(optional, into)] back_disabled: Signal<bool>,
     #[prop(optional)] node_ref: NodeRef<html::Div>,
     #[prop(optional)] children: Option<Children>,
 ) -> impl IntoView {
@@ -119,6 +126,7 @@ pub fn AppBar(
                             <HeaderIconButton
                                 test_id=test_ids::APP_BAR_NAVIGATION.value()
                                 aria_label=back_label
+                                disabled=back_disabled
                                 on_click=cb
                             >
                                 <LucideIcon icon=icondata::LuArrowLeft size=22 />
@@ -126,13 +134,32 @@ pub fn AppBar(
                         </span>
                     }
                 })}
-            <span
-                data-testid=test_ids::APP_BAR_TITLE.value()
-                class:sr-only=title_visually_hidden
-                class:ui-app-bar-title=!title_visually_hidden
-            >
-                {move || title.get()}
-            </span>
+            <div class=if title_visually_hidden {
+                "contents"
+            } else {
+                "flex min-w-0 flex-1 items-center gap-1"
+            }>
+                {if title_visually_hidden {
+                    view! {
+                        <span class="sr-only" data-testid=test_ids::APP_BAR_TITLE.value()>
+                            {move || title.get()}
+                        </span>
+                    }
+                        .into_any()
+                } else {
+                    view! {
+                        <div class="flex min-w-0 items-center gap-1">
+                            <PageTitle
+                                title
+                                icon=title_icon
+                                help=title_help
+                                test_id=test_ids::APP_BAR_TITLE.value()
+                            />
+                        </div>
+                    }
+                        .into_any()
+                }}
+            </div>
             {children.map(|c| c())}
         </div>
     }

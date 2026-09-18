@@ -26,6 +26,7 @@ use crate::{
         theme::application_theme_context::provide_theme,
         toast::toast_context::{ToastLayer, provide_toasts},
         ui::{
+            dialog::DialogNotificationProvider,
             file_icon::provide_file_icon_assets,
             status_state::{StatusState, StatusStateVariant},
         },
@@ -52,6 +53,8 @@ fn MimuxI18nProvider(children: Children) -> impl IntoView {
 pub(crate) fn App() -> impl IntoView {
     keyboard_viewport::install_keyboard_viewport_metrics();
     application_router::canonicalize_legacy_terminal_route();
+    // Register before Router so a blocked history traversal cannot replace the form.
+    crate::shared::unsaved_changes::provide_unsaved_changes();
 
     view! {
         <MimuxI18nProvider>
@@ -84,6 +87,7 @@ fn AppShell() -> impl IntoView {
     provide_context(grpc_client.clone());
     provide_theme();
     view! {
+        <crate::shared::unsaved_changes::UnsavedChangesDialog />
         <crate::views::connections::authentication_gate::AuthenticationGate>
             <AuthenticatedAppShell />
         </crate::views::connections::authentication_gate::AuthenticationGate>
@@ -134,12 +138,13 @@ fn AuthenticatedAppShell() -> impl IntoView {
         terminal_route,
     );
     view! {
-        <div id="app" data-testid=mimux_ui_contracts::test_ids::APPLICATION_ROOT.value()>
-            <crate::views::connections::authentication_gate::ConnectionNotice />
-            <TerminalWorkspace terminal_route route_target />
-            <application_router::AppRoutes />
-            <ToastLayer />
-        </div>
+        <DialogNotificationProvider content=ViewFn::from(|| view! { <ToastLayer /> })>
+            <div id="app" data-testid=mimux_ui_contracts::test_ids::APPLICATION_ROOT.value()>
+                <crate::views::connections::authentication_gate::ConnectionNotice />
+                <TerminalWorkspace terminal_route route_target />
+                <application_router::AppRoutes />
+            </div>
+        </DialogNotificationProvider>
     }
     .into_any()
 }

@@ -208,8 +208,10 @@ async fn serve(
         hermetic = arguments.hermetic,
         "mimux-server lifecycle"
     );
+    let db = state.db.clone();
     let result = serve_application(state, listener, (*application).clone(), grpc_health).await;
     lan.shutdown().await;
+    db.shutdown().await?;
     result
 }
 

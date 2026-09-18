@@ -14,6 +14,14 @@
   .terminal-notice-badge { @apply absolute -right-2.5 -top-1.5 min-w-4 rounded-full px-1 text-center text-micro font-bold normal-case tracking-normal leading-4 text-bg; }
 
   .terminal-renderer-host { @apply order-2 flex-1 min-h-0 overflow-hidden touch-none; }
+  .terminal-session-viewport { @apply relative order-2 min-h-0 flex-1 overflow-hidden; }
+  .terminal-session-panel { @apply absolute inset-0 flex min-h-0 flex-col; }
+  .terminal-session-panel[data-swipe="hidden"] { @apply hidden; }
+  .terminal-session-panel[data-swipe="moving"] {
+    @apply motion-safe:transition-transform motion-safe:will-change-transform;
+    transition-duration: var(--terminal-swipe-duration, 0ms);
+    transition-timing-function: var(--ease-terminal-swipe);
+  }
   .terminal-connection-recovery { @apply flex min-h-touch-target items-center gap-2 border-t border-line bg-surface px-3 py-2; }
   .terminal-connection-error { @apply min-w-0 flex-1 text-xs font-semibold text-danger; }
   .terminal-connection-progress { @apply flex min-h-touch-target items-center justify-center gap-2 border-t border-line bg-surface px-3 py-2 text-xs font-semibold text-dim; }
@@ -33,24 +41,15 @@
     @apply pointer-events-none absolute -right-0.5 -top-0.5 grid h-5 min-w-5 select-none place-items-center
       rounded-full border-2 border-bg bg-accent px-1 text-micro font-bold leading-none text-bg;
   }
-  .terminal-recent-files-menu {
-    @apply absolute right-full top-0 z-(--z-popover) mr-2 w-72 max-w-[calc(100vw-5rem)] origin-right
-      overflow-hidden rounded-2xl border border-line bg-bg shadow-dialog motion-safe:animate-entry-scale;
-  }
-  .terminal-recent-files-menu-header { @apply border-b border-line bg-surface px-3 py-2; }
-  .terminal-recent-files-list { @apply max-h-[min(60dvh,24rem)] overflow-y-auto p-1.5; }
   .terminal-status-glyph { @apply inline-flex shrink-0 items-center gap-1; }
   .terminal-palette-preview { @apply flex w-23 flex-none items-center gap-1 overflow-hidden rounded-md px-2 py-1 ring-1 ring-text/20; }
   .terminal-palette-swatch { @apply inline-block h-3 w-1.5 rounded-xs; }
-  .terminal-action-form { @apply flex min-h-0 flex-1 flex-col; }
-  .terminal-action-form-fields { @apply min-h-0 flex-1 overflow-y-auto px-3 py-3; }
-  .terminal-action-form-note { @apply rounded-xl border border-line bg-surface px-3 py-2 text-xs leading-relaxed text-dim; }
-  .terminal-action-form-preserved-definition { @apply rounded-xl border border-line bg-surface px-3 py-3; }
-  .terminal-action-form-actions { @apply grid shrink-0 grid-cols-2 gap-2 border-t border-line bg-surface px-3 py-3; }
   .terminal-action-section-title { @apply text-xs font-bold uppercase tracking-overline text-faint; }
   .terminal-action-empty { @apply rounded-lg border border-line bg-surface px-3 py-4 text-center text-xs text-faint; }
   .terminal-action-placement-panel { @apply border-t border-line bg-surface2 px-3 py-3; }
   .terminal-action-placement-error { @apply flex items-center justify-between gap-3 rounded-xl border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger; }
-  .terminal-project-session-creator { @apply absolute inset-x-3 top-16 z-(--z-popover) rounded-2xl border border-line bg-bg p-3 shadow-dialog; }
   .terminal-action-keycap-content { @apply flex max-w-24 min-w-0 items-center gap-1.5 px-1; }
+}
+@layer components {
+  .terminal-sessions-menu { @apply fixed z-(--z-popover) mt-1.5 max-h-72 w-72 max-w-[calc(100vw-1.5rem)] overflow-auto rounded-xl border border-line bg-surface p-2 shadow-popover outline-none; }
 }

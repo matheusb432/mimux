@@ -566,6 +566,10 @@ impl TerminalRenderer for XtermRenderer {
     fn fit(&self) {
         self.instance.borrow().fit();
     }
+    fn refresh(&self) {
+        let instance = self.instance.borrow();
+        instance.terminal.refresh(0, instance.terminal.rows() - 1);
+    }
     fn cancel_pending_fit(&self) {
         self.instance.borrow().layout.fit_pending.set(false);
     }

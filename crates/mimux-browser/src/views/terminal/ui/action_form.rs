@@ -4,7 +4,7 @@ use leptos::prelude::*;
 use leptos_forms_rs::{FormHandle, core::types::FieldValue, use_field_error, use_form};
 use leptos_i18n::{t_string, td_string};
 use mimux_i18n::{Locale, use_i18n};
-use mimux_models::{CmdPaletteActionConfiguration, CmdPaletteActionDefinition};
+use mimux_models::{TerminalActionConfiguration, TerminalActionDefinition};
 use mimux_ui_contracts::test_ids;
 
 use self::model::{
@@ -19,41 +19,77 @@ use crate::{
         checkbox::Checkbox,
         color_picker::ColorPicker,
         field_label::FieldLabel,
+        icon_button::{IconButton, IconButtonVariant},
         key_combination_picker::{
             KeyCombination, KeyCombinationPicker, KeyCombinationPickerLabels,
         },
         list_item_text::ListItemText,
+        lucide_icon::LucideIcon,
         selectable_tile::{SelectableTile, SelectableTilePresentation},
         text_input::{TextInput, TextInputSurface},
         toggle_group::{ToggleGroup, ToggleOption},
     },
-    views::terminal::terminal_actions::custom_action_detail,
+    views::terminal::terminal_actions::terminal_action_detail,
 };
+
+const ACTION_FORM_ID: &str = "terminal-action-form";
 
 #[component]
 pub(crate) fn TerminalActionForm(
-    #[prop(optional)] initial: Option<CmdPaletteActionConfiguration>,
+    #[prop(optional_no_strip)] initial: Option<TerminalActionConfiguration>,
     pending: Signal<bool>,
-    on_cancel: Callback<()>,
-    on_submit: Callback<CmdPaletteActionConfiguration>,
+    submit_disabled: RwSignal<bool>,
+    on_submit: Callback<TerminalActionConfiguration>,
+    #[prop(optional)] dirty: Option<RwSignal<bool>>,
+    #[prop(optional, into)] saved: Signal<Option<TerminalActionConfiguration>>,
     #[prop(optional)] children: Option<Children>,
 ) -> impl IntoView {
     let i18n = use_i18n();
+    let reset_definition = initial
+        .as_ref()
+        .map(|configuration| configuration.definition().clone());
     let ActionFormSetup {
-        editing,
         values: initial_values,
         preserved_definition,
-    } = ActionFormSetup::new(initial);
+    } = ActionFormSetup::new(initial, i18n.get_locale());
+    let baseline = StoredValue::new(initial_values.clone());
+    let preserved_definition = StoredValue::new(preserved_definition);
     let (form, _, _) = use_form(initial_values);
+    let values = form.values();
+    let unsaved = Memo::new(move |_| {
+        saved.get().map_or_else(
+            || values.get() != baseline.get_value(),
+            |configuration| {
+                values.with(|values| {
+                    values
+                        .configuration(preserved_definition.get_value().as_ref())
+                        .ok()
+                        != Some(configuration)
+                })
+            },
+        )
+    });
+    crate::shared::unsaved_changes::use_unsaved_changes(move || unsaved.get());
+    if let Some(dirty) = dirty {
+        Effect::new(move |_| dirty.set(unsaved.get()));
+        on_cleanup(move || {
+            dirty.try_set(false);
+        });
+    }
     let _ = form.validate();
     let form_valid = form.is_valid();
     let label_errors = use_field_error(&form, LABEL_FIELD);
     let locale = Signal::derive(move || i18n.get_locale());
     let label_error = localized_action_field_error(label_errors, locale);
-    let preserved_definition = StoredValue::new(preserved_definition);
-    let submit_disabled = Signal::derive(move || pending.get() || !form_valid.get());
+    Effect::new(move |_| submit_disabled.set(pending.get() || !form_valid.get() || !unsaved.get()));
+    on_cleanup(move || {
+        submit_disabled.try_set(true);
+    });
     let submit_form = form.clone();
     let submit = Callback::new(move |()| {
+        if submit_disabled.get_untracked() {
+            return;
+        }
         let Ok(values) = submit_form.submit() else {
             return;
         };
@@ -68,21 +104,40 @@ pub(crate) fn TerminalActionForm(
 
     view! {
         <form
-            class="terminal-action-form"
+            id=ACTION_FORM_ID
+            class="ui-form-screen"
             novalidate
             on:submit=move |event| {
                 event.prevent_default();
                 submit.run(());
             }
         >
-            <ActionFormFields
-                form=form.clone()
-                preserved_definition
-                label_error
-                pending
-                management=children
-            />
-            <ActionFormActions editing pending submit_disabled on_cancel />
+            <div class="ui-form-body">
+                <fieldset class="ui-form-panel" disabled=move || pending.get()>
+                    <ActionFormFields form=form.clone() preserved_definition label_error pending />
+                </fieldset>
+                {children.map(|children| children())}
+                {reset_definition
+                    .map(|definition| {
+                        view! {
+                            <Button
+                                test_id=test_ids::TERMINAL_ACTION_RESET_APPEARANCE.value()
+                                variant=ButtonVariant::Ghost
+                                disabled=pending
+                                on_click=Callback::new(move |()| {
+                                    on_submit
+                                        .run(
+                                            TerminalActionConfiguration::with_default_appearance(
+                                                definition.clone(),
+                                            ),
+                                        );
+                                })
+                            >
+                                {move || t_string!(i18n, terminal_actions.reset_appearance)}
+                            </Button>
+                        }
+                    })}
+            </div>
         </form>
     }
 }
@@ -90,10 +145,9 @@ pub(crate) fn TerminalActionForm(
 #[component]
 fn ActionFormFields(
     form: FormHandle<ActionFormValues>,
-    preserved_definition: StoredValue<Option<CmdPaletteActionDefinition>>,
+    preserved_definition: StoredValue<Option<TerminalActionDefinition>>,
     label_error: Signal<Option<String>>,
     pending: Signal<bool>,
-    management: Option<Children>,
 ) -> impl IntoView {
     let i18n = use_i18n();
     let label_values = form.values();
@@ -106,10 +160,11 @@ fn ActionFormFields(
         Signal::derive(move || color_values.with(|values| values.validated_color().ok().flatten()));
     let label_form = form.clone();
     let icon_form = form.clone();
+    let appearance_form = form.clone();
 
     view! {
-        <div class="terminal-action-form-fields">
-            <p class="terminal-action-form-note">
+        <div class="min-w-0">
+            <p class="text-xs leading-relaxed text-dim">
                 {move || t_string!(i18n, command_palette.shared_definition_notice)}
             </p>
 
@@ -136,14 +191,12 @@ fn ActionFormFields(
                 label_required=false
             />
 
-            <ActionColorField form=form.clone() pending />
-
             {preserved_definition
                 .get_value()
                 .map(|definition| {
-                    let detail = custom_action_detail(i18n.get_locale(), &definition);
+                    let detail = terminal_action_detail(i18n.get_locale(), &definition);
                     view! {
-                        <div class="mt-4 terminal-action-form-preserved-definition">
+                        <div class="mt-4 border-t border-line pt-4">
                             <p class="text-xs font-semibold text-text">
                                 {move || t_string!(i18n, command_palette.definition_preserved)}
                             </p>
@@ -154,17 +207,16 @@ fn ActionFormFields(
             <Show when=move || preserved_definition.get_value().is_none()>
                 <ActionDefinitionFields form=form.clone() pending />
             </Show>
-            {management.map(|management| management())}
+            <ActionColorField form=appearance_form pending />
         </div>
     }
 }
 
 #[component]
-fn ActionFormActions(
+pub(crate) fn TerminalActionFormSubmit(
     editing: bool,
     pending: Signal<bool>,
-    submit_disabled: Signal<bool>,
-    on_cancel: Callback<()>,
+    disabled: RwSignal<bool>,
 ) -> impl IntoView {
     let i18n = use_i18n();
     let submit_test_id = if editing {
@@ -172,27 +224,23 @@ fn ActionFormActions(
     } else {
         test_ids::TERMINAL_ACTION_CREATE.value()
     };
-
+    let label = if editing {
+        t_string!(i18n, command_palette.update_action)
+    } else {
+        t_string!(i18n, command_palette.create_and_place)
+    };
     view! {
-        <div class="terminal-action-form-actions">
-            <Button variant=ButtonVariant::Secondary disabled=pending on_click=on_cancel>
-                {move || t_string!(i18n, common.cancel)}
-            </Button>
-            <Button
-                button_type=ButtonType::Submit
-                test_id=submit_test_id
-                disabled=submit_disabled
-                loading=pending
-            >
-                {move || {
-                    if editing {
-                        t_string!(i18n, command_palette.update_action)
-                    } else {
-                        t_string!(i18n, command_palette.create_and_place)
-                    }
-                }}
-            </Button>
-        </div>
+        <IconButton
+            variant=IconButtonVariant::Primary
+            button_type=ButtonType::Submit
+            form_id=ACTION_FORM_ID
+            test_id=submit_test_id
+            aria_label=label
+            disabled
+            aria_busy=pending
+        >
+            <LucideIcon icon=icondata::LuSave size=18 />
+        </IconButton>
     }
 }
 
@@ -204,30 +252,48 @@ fn ActionColorField(form: FormHandle<ActionFormValues>, pending: Signal<bool>) -
         Signal::derive(move || values.with(|values| values.validated_color().ok().flatten()));
     let color_form = form.clone();
     view! {
-        <fieldset disabled=move || pending.get() class="min-w-0 disabled:opacity-60">
-            <ColorPicker
-                value=color
-                on_change=Callback::new(move |color: mimux_models::rgb_color::RgbColor| {
-                    set_action_form_field(&color_form, COLOR_FIELD, color.to_string().into());
-                })
-                input_id=test_ids::TERMINAL_ACTION_COLOR.value().to_owned()
-                input_test_id=test_ids::TERMINAL_ACTION_COLOR.value().to_owned()
-                aria_label=t_string!(i18n, command_palette.color_group).to_owned()
-                custom_color_label=t_string!(i18n, command_palette.custom_color_input).to_owned()
-            />
-            <div class="mt-2">
-                <SelectableTile
-                    presentation=SelectableTilePresentation::Text
-                    aria_label=t_string!(i18n, command_palette.theme_color)
-                    selected=Signal::derive(move || color.get().is_none())
-                    on_click=Callback::new(move |()| {
-                        set_action_form_field(&form, COLOR_FIELD, String::new().into());
+        <details class="ui-appearance-disclosure">
+            <summary>
+                {move || {
+                    view! { <LucideIcon icon=icondata::LuPalette color=color.get() size=20 /> }
+                }} <span>{t_string!(i18n, command_palette.color_label)}</span>
+                <small>
+                    {move || {
+                        color
+                            .get()
+                            .map_or_else(
+                                || t_string!(i18n, command_palette.theme_color).to_owned(),
+                                |color| color.to_string(),
+                            )
+                    }}
+                </small> <LucideIcon icon=icondata::LuChevronDown size=16 />
+            </summary>
+            <fieldset disabled=move || pending.get() class="min-w-0 disabled:opacity-60">
+                <ColorPicker
+                    value=color
+                    on_change=Callback::new(move |color: mimux_models::rgb_color::RgbColor| {
+                        set_action_form_field(&color_form, COLOR_FIELD, color.to_string().into());
                     })
-                >
-                    {move || t_string!(i18n, command_palette.theme_color)}
-                </SelectableTile>
-            </div>
-        </fieldset>
+                    input_id=test_ids::TERMINAL_ACTION_COLOR.value().to_owned()
+                    input_test_id=test_ids::TERMINAL_ACTION_COLOR.value().to_owned()
+                    aria_label=t_string!(i18n, command_palette.color_group).to_owned()
+                    custom_color_label=t_string!(i18n, command_palette.custom_color_input)
+                        .to_owned()
+                />
+                <div class="mt-2">
+                    <SelectableTile
+                        presentation=SelectableTilePresentation::Text
+                        aria_label=t_string!(i18n, command_palette.theme_color)
+                        selected=Signal::derive(move || color.get().is_none())
+                        on_click=Callback::new(move |()| {
+                            set_action_form_field(&form, COLOR_FIELD, String::new().into());
+                        })
+                    >
+                        {move || t_string!(i18n, command_palette.theme_color)}
+                    </SelectableTile>
+                </div>
+            </fieldset>
+        </details>
     }
 }
 
@@ -253,9 +319,7 @@ fn ActionDefinitionFields(
     view! {
         <div class="mt-4">
             <div class="flex items-center justify-between gap-3">
-                <p class="terminal-action-section-title">
-                    {move || t_string!(i18n, command_palette.input_type)}
-                </p>
+                <p class="ui-field-label">{move || t_string!(i18n, command_palette.input_type)}</p>
                 <ToggleGroup aria_label=t_string!(i18n, command_palette.input_type)>
                     <ToggleOption
                         selected=shortcut_selected
@@ -367,7 +431,7 @@ fn ActionCombinationField(form: FormHandle<ActionFormValues>) -> impl IntoView {
 
     view! {
         <div class="mt-4">
-            <p class="mb-2 terminal-action-section-title">
+            <p class="mb-2 ui-field-label">
                 {move || t_string!(i18n, command_palette.key_combination)}
             </p>
             <KeyCombinationPicker

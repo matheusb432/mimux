@@ -16,6 +16,7 @@ use crate::{
             screen::Screen,
             screen_body::{ScreenBody, ScreenBodyPresentation},
         },
+        unsaved_changes::use_unsaved_changes,
     },
     views::{
         profiles::api::query::invalidate_profile_queries,
@@ -26,6 +27,7 @@ use crate::{
 fn report_create_project_result(
     result: Result<(), crate::shared::grpc::RequestError>,
     submitted_project_id: RwSignal<Option<ProjectId>>,
+    dirty: RwSignal<bool>,
     toasts: ToastContext,
     locale: Locale,
     app_navigation: &AppNavigation,
@@ -35,6 +37,7 @@ fn report_create_project_result(
             let Some(project_id) = submitted_project_id.get_untracked() else {
                 return;
             };
+            dirty.set(false);
             toasts.success(td_string!(
                 locale,
                 project_create.created,
@@ -60,18 +63,20 @@ pub(crate) fn ProjectCreateView() -> impl IntoView {
     let app_navigation = use_app_navigation();
     let toasts = expect_context::<ToastContext>();
     let submitted_project_id = RwSignal::new(None::<ProjectId>);
+    let dirty = RwSignal::new(false);
+    use_unsaved_changes(move || dirty.get());
     let create_project = use_create_project(move |result| {
         invalidate_profile_queries();
         report_create_project_result(
             result,
             submitted_project_id,
+            dirty,
             toasts,
             i18n.get_locale_untracked(),
             &app_navigation,
         );
     });
     let pending = create_project.pending();
-    let dirty = RwSignal::new(false);
 
     view! {
         <Screen>

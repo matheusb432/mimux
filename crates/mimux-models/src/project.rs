@@ -1,4 +1,6 @@
+use crate::terminal_layout::ProjectTerminalLayout;
 pub mod changes;
+pub mod terminal_tab_title;
 pub mod update_warnings;
 pub mod upload_directory;
 
@@ -211,6 +213,7 @@ impl ProjectAppearanceColor {
 pub struct ProjectAppearance {
     icon: ProjectIcon,
     color: ProjectAppearanceColor,
+    terminal_tab_title: terminal_tab_title::ProjectTerminalTabTitle,
 }
 
 impl Default for ProjectAppearance {
@@ -225,6 +228,7 @@ impl ProjectAppearance {
         Self {
             icon,
             color: ProjectAppearanceColor::Inherited(color),
+            terminal_tab_title: terminal_tab_title::ProjectTerminalTabTitle::IconSessionName,
         }
     }
 
@@ -233,6 +237,7 @@ impl ProjectAppearance {
         Self {
             icon,
             color: ProjectAppearanceColor::Override(color),
+            terminal_tab_title: terminal_tab_title::ProjectTerminalTabTitle::IconSessionName,
         }
     }
 
@@ -254,6 +259,20 @@ impl ProjectAppearance {
     #[must_use]
     pub fn with_icon(mut self, icon: ProjectIcon) -> Self {
         self.icon = icon;
+        self
+    }
+
+    #[must_use]
+    pub const fn terminal_tab_title(&self) -> terminal_tab_title::ProjectTerminalTabTitle {
+        self.terminal_tab_title
+    }
+
+    #[must_use]
+    pub const fn with_terminal_tab_title(
+        mut self,
+        title: terminal_tab_title::ProjectTerminalTabTitle,
+    ) -> Self {
+        self.terminal_tab_title = title;
         self
     }
 
@@ -506,6 +525,7 @@ pub struct Project {
     file_ignore_mode: ProjectFileIgnoreMode,
     upload_directory: ProjectUploadDirectory,
     push_notifications: ProjectPushNotifications,
+    terminal_layout: ProjectTerminalLayout,
     status: ProjectStatus,
 }
 
@@ -548,6 +568,7 @@ impl Project {
                 appearance.icon().clone(),
                 configured_color.unwrap_or_default(),
             )
+            .with_terminal_tab_title(appearance.terminal_tab_title())
         };
         Self {
             id,
@@ -560,6 +581,7 @@ impl Project {
             file_ignore_mode: ProjectFileIgnoreMode::default(),
             upload_directory: ProjectUploadDirectory::default(),
             push_notifications: ProjectPushNotifications::default(),
+            terminal_layout: ProjectTerminalLayout::default(),
             status,
         }
     }
@@ -580,6 +602,16 @@ impl Project {
     pub fn with_upload_directory(mut self, upload_directory: ProjectUploadDirectory) -> Self {
         self.upload_directory = upload_directory;
         self
+    }
+
+    #[must_use]
+    pub const fn with_terminal_layout(mut self, layout: ProjectTerminalLayout) -> Self {
+        self.terminal_layout = layout;
+        self
+    }
+    #[must_use]
+    pub const fn terminal_layout(&self) -> ProjectTerminalLayout {
+        self.terminal_layout
     }
 
     #[must_use]

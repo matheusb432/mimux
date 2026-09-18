@@ -1,39 +1,35 @@
 //! The browser session a spec runs in.
 //!
-//! Each spec launches its own driver and browser. That is not a choice: the
-//! protocol channels bind to the tokio runtime that launched them, and
-//! `#[tokio::test]` builds a fresh runtime per test, so a browser shared across
-//! specs is rejected by the crate. Per-spec launch also makes isolation total.
+//! Each journey runs in its own Nextest process with an isolated driver and context.
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, bail};
 use playwright_rs::{
     Playwright,
     protocol::{Browser, BrowserContext, Page, Viewport},
 };
 
-/// The iPhone 11 viewport the phone-first specs assert against.
+/// The default phone viewport.
 pub const PHONE_VIEWPORT: Viewport = Viewport {
     width: 414,
     height: 896,
 };
 
-/// Which engine the suite runs against. `WebKit` reproduces iOS Safari, where
-/// this application actually ships.
+/// Browser engine for a run. `WebKit` is the primary platform.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Engine {
-    /// The pinned default.
+    /// Explicit compatibility selection.
     Chromium,
-    /// Selected by `MIMUX_BROWSER=webkit`.
+    /// The default phone platform.
     Webkit,
 }
 
 impl Engine {
-    /// Reads the engine from `MIMUX_BROWSER`, defaulting to chromium.
-    #[must_use]
-    pub fn from_env() -> Self {
-        match std::env::var("MIMUX_BROWSER").as_deref() {
-            Ok("webkit") => Self::Webkit,
-            _ => Self::Chromium,
+    /// Reads `MIMUX_BROWSER`, defaulting to `WebKit` and rejecting unknown engines.
+    pub fn from_env() -> Result<Self> {
+        match std::env::var("MIMUX_BROWSER") {
+            Ok(value) => value.parse(),
+            Err(std::env::VarError::NotPresent) => Ok(Self::Webkit),
+            Err(error) => Err(error).context("reading MIMUX_BROWSER"),
         }
     }
 
@@ -47,14 +43,28 @@ impl Engine {
     }
 }
 
+impl std::str::FromStr for Engine {
+    type Err = anyhow::Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        match value {
+            "webkit" => Ok(Self::Webkit),
+            "chromium" => Ok(Self::Chromium),
+            _ => bail!("unsupported MIMUX_BROWSER {value:?}; use webkit or chromium"),
+        }
+    }
+}
+
 /// A spec's browser: the driver, the browser it launched, an isolated context,
 /// and the first page.
 ///
 /// The `Playwright` handle is held because dropping it tears down the driver
 /// process the browser talks to.
 pub struct Session {
-    _playwright: Playwright,
-    _browser: Browser,
+    playwright: Playwright,
+    browser: Browser,
+    /// The selected engine.
+    pub engine: Engine,
     /// The context, for storage, offline mode, and tracing.
     pub context: BrowserContext,
     /// The page the spec drives.
@@ -65,7 +75,7 @@ pub struct Session {
 ///
 /// # Errors
 ///
-/// Returns an error when the shared browser cannot be launched or the context
+/// Returns an error when the browser cannot be launched or the context
 /// cannot be created.
 pub async fn open() -> Result<Session> {
     open_with(|options| options).await
@@ -76,9 +86,18 @@ pub async fn open() -> Result<Session> {
 ///
 /// # Errors
 ///
-/// Returns an error when the shared browser cannot be launched or the context
+/// Returns an error when the browser cannot be launched or the context
 /// cannot be created.
 pub async fn open_with<F>(configure: F) -> Result<Session>
+where
+    F: FnOnce(
+        playwright_rs::protocol::BrowserContextOptionsBuilder,
+    ) -> playwright_rs::protocol::BrowserContextOptionsBuilder,
+{
+    open_with_engine(Engine::from_env()?, configure).await
+}
+
+pub(crate) async fn open_with_engine<F>(engine: Engine, configure: F) -> Result<Session>
 where
     F: FnOnce(
         playwright_rs::protocol::BrowserContextOptionsBuilder,
@@ -87,15 +106,17 @@ where
     let playwright = Playwright::launch()
         .await
         .context("launching the playwright driver")?;
-    let engine = Engine::from_env();
     let browser_type = match engine {
         Engine::Chromium => playwright.chromium(),
         Engine::Webkit => playwright.webkit(),
     };
-    let browser = browser_type
-        .launch()
-        .await
-        .with_context(|| format!("launching {}", engine.name()))?;
+    let browser = browser_type.launch().await.with_context(|| {
+        format!(
+            "launching {}; install its matching browser with `just install-browsers {}`",
+            engine.name(),
+            engine.name()
+        )
+    })?;
 
     // Touch emulation is not decoration: WebKit only exposes the `Touch` and
     // `TouchEvent` constructors on a touch-enabled context, so the gesture
@@ -114,9 +135,34 @@ where
         .context("creating an isolated browser context")?;
     let page = context.new_page().await.context("opening the first page")?;
     Ok(Session {
-        _playwright: playwright,
-        _browser: browser,
+        playwright,
+        browser,
+        engine,
         context,
         page,
     })
+}
+
+impl Session {
+    /// Opens browser-wide Chromium diagnostics, including renderer process identity.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for other engines or when the diagnostic session cannot open.
+    pub async fn browser_cdp_session(&self) -> Result<playwright_rs::protocol::CDPSession> {
+        self.browser
+            .new_browser_cdp_session()
+            .await
+            .context("opening Chromium browser diagnostics")
+    }
+
+    /// Closes the browser resources and asynchronously shuts down the driver.
+    pub async fn close(self) -> Result<()> {
+        let context = self.context.close().await;
+        let browser = self.browser.close().await;
+        let driver = self.playwright.shutdown().await;
+        context.context("closing the browser context")?;
+        browser.context("closing the browser")?;
+        driver.context("shutting down the Playwright driver")
+    }
 }

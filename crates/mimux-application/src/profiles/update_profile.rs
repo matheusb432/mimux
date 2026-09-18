@@ -270,6 +270,16 @@ mod tests {
         ProjectId::try_new(value).unwrap()
     }
 
+    fn project_ids(count: usize) -> Vec<ProjectId> {
+        (0..count)
+            .map(|index| {
+                let first = char::from(b'A' + u8::try_from(index / 26).unwrap());
+                let second = char::from(b'A' + u8::try_from(index % 26).unwrap());
+                project_id(&format!("P{first}{second}"))
+            })
+            .collect()
+    }
+
     fn update(observed: &[&str], replacement: &[&str]) -> ProfileProjectsUpdate {
         ProfileProjectsUpdate::try_new(
             observed.iter().map(|value| project_id(value)).collect(),
@@ -305,6 +315,22 @@ mod tests {
             ),
             Err(ProfileProjectsUpdateError::DuplicateProject(project_id))
                 if project_id.as_ref() == "ONE"
+        ));
+    }
+
+    #[test]
+    fn accepts_the_project_limit_and_rejects_larger_collections() {
+        let maximum = project_ids(PROFILE_PROJECT_IDS_PER_UPDATE_MAX);
+        assert!(ProfileProjectsUpdate::try_new(maximum.clone(), maximum.clone()).is_ok());
+
+        let too_many = project_ids(PROFILE_PROJECT_IDS_PER_UPDATE_MAX + 1);
+        assert!(matches!(
+            ProfileProjectsUpdate::try_new(too_many.clone(), Vec::new()),
+            Err(ProfileProjectsUpdateError::TooManyProjects)
+        ));
+        assert!(matches!(
+            ProfileProjectsUpdate::try_new(Vec::new(), too_many),
+            Err(ProfileProjectsUpdateError::TooManyProjects)
         ));
     }
 }

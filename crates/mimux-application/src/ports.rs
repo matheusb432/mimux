@@ -1,5 +1,6 @@
 //! External capabilities used by application feature slices.
 
+pub mod app_db;
 pub mod autostart_manager;
 pub mod file_system;
 pub mod file_upload_store;

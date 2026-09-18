@@ -6,7 +6,7 @@ use playwright_rs::{
     protocol::{DragToOptions, Locator, Page, Position},
 };
 
-use crate::{handles, terminal};
+use crate::handles;
 
 /// Drags between the centers of two one-based visible terminal cells.
 ///
@@ -72,18 +72,23 @@ async fn terminal_cell_drag(
         .bounding_box()
         .await?
         .context("terminal screen has no layout box")?;
-    let snapshot = terminal::snapshot(page).await?;
+    let row = screen
+        .locator(".xterm-rows > div")
+        .first()
+        .bounding_box()
+        .await?
+        .context("terminal row has no layout box")?;
+    let cursor = screen
+        .locator(".xterm-cursor")
+        .bounding_box()
+        .await?
+        .context("terminal cursor has no layout box")?;
+    let cell_width = cursor.width;
+    let cell_height = row.height;
     ensure!(
-        screen_box.width > 0.0 && screen_box.height > 0.0,
-        "terminal pointer geometry is zero"
+        cell_width > 0.0 && cell_height > 0.0,
+        "terminal cells have no layout"
     );
-    ensure!(
-        snapshot.columns > 0 && snapshot.rows > 0,
-        "terminal cell geometry is empty"
-    );
-
-    let cell_width = screen_box.width / f64::from(snapshot.columns);
-    let cell_height = screen_box.height / f64::from(snapshot.rows);
     let position = |(column, row): (u32, u32)| Position {
         x: (f64::from(column) - 0.5) * cell_width,
         y: (f64::from(row) - 0.5) * cell_height,

@@ -2,7 +2,7 @@ use super::{
     ProjectColor, ProjectFileIgnoreMode, ProjectMuxSessionName, ProjectName, ProjectPath,
     ProjectPushNotifications, ViewableFileExtensions, upload_directory::ProjectUploadDirectory,
 };
-use crate::{PatchField, SetField};
+use crate::{PatchField, SetField, terminal_layout::ProjectTerminalLayout};
 
 /// Selects the project metadata fields one update replaces or clears.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -14,6 +14,7 @@ pub struct ProjectChanges {
     pub viewable_extensions: SetField<ViewableFileExtensions>,
     pub file_ignore_mode: SetField<ProjectFileIgnoreMode>,
     pub upload_directory: SetField<ProjectUploadDirectory>,
+    pub terminal_layout: SetField<ProjectTerminalLayout>,
     pub push_notifications: SetField<ProjectPushNotifications>,
 }
 
@@ -28,6 +29,7 @@ impl ProjectChanges {
             && self.file_ignore_mode.is_unchanged()
             && self.upload_directory.is_unchanged()
             && self.push_notifications.is_unchanged()
+            && self.terminal_layout.is_unchanged()
     }
 }
 

@@ -4,6 +4,66 @@ use std::path::Path;
 
 static TEST_MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../mimux-migrator/migrations");
 
+#[tokio::test]
+async fn profile_appearance_upgrade_preserves_profiles_and_constrains_only_pair_uniqueness() {
+    use mimux_models::profiles::appearance::ProfileAppearance;
+    let directory = tempfile::tempdir().unwrap();
+    let path = mimux_infra::db::database_path_in(directory.path());
+    let pool = mimux_infra::db::build_migration_pool(&path).await.unwrap();
+    TEST_MIGRATOR.run_to(22, &pool).await.unwrap();
+    sqlx::query("WITH RECURSIVE numbers(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM numbers WHERE n < 1514)
+        INSERT INTO profile (profile_id, name, position) SELECT n * 3 + 1, 'profile-' || n, n FROM numbers")
+        .execute(&pool).await.unwrap();
+    sqlx::query("UPDATE profile_state SET active_profile_id = 4")
+        .execute(&pool)
+        .await
+        .unwrap();
+    mimux_infra::db::migrate_database(&path, &pool)
+        .await
+        .unwrap();
+    let rows: Vec<(i64, String, String)> = sqlx::query_as(
+        "SELECT profile_id, appearance_icon, appearance_color FROM profile ORDER BY profile_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 1515);
+    assert_eq!(
+        rows[0],
+        (1, "folder-git-2".to_owned(), "#f47700".to_owned())
+    );
+    assert_eq!(rows[1], (4, "git-branch".to_owned(), "#ef72a8".to_owned()));
+    let mut appearances = std::collections::HashSet::new();
+    for (_, icon, color) in &rows {
+        assert!(appearances.insert(ProfileAppearance::try_new(icon, color).unwrap()));
+    }
+    let active: i64 = sqlx::query_scalar("SELECT active_profile_id FROM profile_state")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(active, 4);
+    let foreign_keys = sqlx::query("PRAGMA foreign_key_check")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert!(foreign_keys.is_empty());
+    mimux_infra::db::migrate_database(&path, &pool)
+        .await
+        .unwrap();
+    let unchanged: Vec<(i64, String, String)> = sqlx::query_as(
+        "SELECT profile_id, appearance_icon, appearance_color FROM profile ORDER BY profile_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(unchanged, rows);
+    sqlx::query("UPDATE profile SET appearance_color = '#123456' WHERE profile_id = 1")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_sql_rejected(&pool, "UPDATE profile SET appearance_icon = 'folder-git-2', appearance_color = '#123456' WHERE profile_id = 4").await;
+}
+
 async fn migrated_pool(root: &Path) -> sqlx::SqlitePool {
     let database_path = mimux_infra::db::database_path_in(root);
     let migration_pool = mimux_infra::db::build_migration_pool(&database_path)
@@ -65,7 +125,7 @@ async fn runtime_pool_creates_and_migrates_a_missing_database() {
         .unwrap();
 
     assert!(database_path.exists());
-    assert_eq!(version_count, 22);
+    assert_eq!(version_count, 30);
 }
 
 #[tokio::test]
@@ -112,6 +172,14 @@ async fn migrator_creates_the_database_idempotently_and_runtime_accepts_it() {
             (20, "add lan configuration".to_owned()),
             (21, "record pairing completion".to_owned()),
             (22, "remove lan hostname".to_owned()),
+            (23, "add profile appearance".to_owned()),
+            (24, "add project terminal tab title".to_owned()),
+            (25, "add built in action appearance".to_owned()),
+            (26, "unify terminal actions".to_owned()),
+            (27, "add terminal layouts".to_owned()),
+            (28, "add terminal controls".to_owned()),
+            (29, "add arrow keys control".to_owned()),
+            (30, "add terminal control appearance".to_owned()),
         ]
     );
     migration_pool.close().await;
@@ -122,6 +190,135 @@ async fn migrator_creates_the_database_idempotently_and_runtime_accepts_it() {
     mimux_infra::db::check_database_ready(&runtime_pool)
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn arrow_keys_upgrade_preserves_controls_and_accepts_the_new_widget() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = mimux_infra::db::database_path_in(directory.path());
+    let pool = mimux_infra::db::build_migration_pool(&path).await.unwrap();
+    TEST_MIGRATOR.run_to(28, &pool).await.unwrap();
+
+    let placements_before: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM terminal_control_placement")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    TEST_MIGRATOR.run_to(29, &pool).await.unwrap();
+    let placements_after: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM terminal_control_placement")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(placements_after, placements_before);
+
+    sqlx::query(
+        "INSERT INTO terminal_control_placement
+         (terminal_controls_id, keyboard_shown, position, widget, x, y)
+         VALUES (1, 0, 4, 'arrow_keys', 8, 8)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let widget: String = sqlx::query_scalar(
+        "SELECT widget FROM terminal_control_placement
+         WHERE terminal_controls_id = 1 AND keyboard_shown = 0 AND position = 4",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(widget, "arrow_keys");
+    assert!(
+        sqlx::query("PRAGMA foreign_key_check")
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn control_appearance_upgrade_preserves_widget_and_action_placements() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = mimux_infra::db::database_path_in(directory.path());
+    let pool = mimux_infra::db::build_migration_pool(&path).await.unwrap();
+    TEST_MIGRATOR.run_to(29, &pool).await.unwrap();
+    let action_id: i64 = sqlx::query_scalar(
+        "SELECT terminal_action_id FROM terminal_action ORDER BY terminal_action_id LIMIT 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO terminal_control_placement
+         (terminal_controls_id, keyboard_shown, position, terminal_action_id, x, y)
+         VALUES (1, 0, 4, ?1, 64, 64)",
+    )
+    .bind(action_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let placements_before: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM terminal_control_placement")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+    TEST_MIGRATOR.run_to(30, &pool).await.unwrap();
+
+    let placements_after: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM terminal_control_placement")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(placements_after, placements_before);
+    let action_placement_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM terminal_control_placement placement
+         JOIN terminal_control control USING (terminal_control_id)
+         WHERE control.terminal_action_id = ?1",
+    )
+    .bind(action_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(action_placement_count, 1);
+    let action_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM terminal_action")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let control_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM terminal_control")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(control_count, action_count + 6);
+    let defaults: Vec<(String, String)> = sqlx::query_as(
+        "SELECT widget, opacity_behavior FROM terminal_control
+         WHERE widget IS NOT NULL ORDER BY terminal_control_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        defaults,
+        [
+            ("keyboard_joystick".into(), "translucent".into()),
+            ("keyboard_dpad".into(), "translucent".into()),
+            ("arrow_keys".into(), "translucent".into()),
+            (
+                "scroll_roller".into(),
+                "translucent_until_interaction".into()
+            ),
+            ("command_menu".into(), "opaque".into()),
+            ("quick_read".into(), "translucent_until_interaction".into()),
+        ]
+    );
+    assert!(
+        sqlx::query("PRAGMA foreign_key_check")
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[tokio::test]
@@ -143,9 +340,7 @@ async fn version_thirteen_upgrade_preserves_layouts_and_defaults_project_uploads
          INSERT INTO profile_keybar_action(profile_keybar_action_id, profile_id, position, built_in_action)
          VALUES(1, 1, 0, 'tab');",
     ).execute(&pool).await.unwrap();
-    mimux_infra::db::migrate_database(&database_path, &pool)
-        .await
-        .unwrap();
+    TEST_MIGRATOR.run_to(15, &pool).await.unwrap();
     let upload: (String, String) = sqlx::query_as(
         "SELECT upload_directory_kind, upload_directory FROM project WHERE project_id = 'UP'",
     )
@@ -353,9 +548,7 @@ async fn version_two_upgrade_removes_reconnect_and_seeds_profile_keybars() {
     .await
     .unwrap();
 
-    mimux_infra::db::migrate_database(&database_path, &pool)
-        .await
-        .unwrap();
+    TEST_MIGRATOR.run_to(3, &pool).await.unwrap();
 
     let menu_entries: Vec<(i64, i64, String)> = sqlx::query_as(
         "SELECT cmd_palette_menu_id, position, built_in_action \
@@ -421,9 +614,7 @@ async fn version_five_upgrade_preserves_text_actions_without_submitting_them() {
     .await
     .unwrap();
 
-    mimux_infra::db::migrate_database(&database_path, &pool)
-        .await
-        .unwrap();
+    TEST_MIGRATOR.run_to(6, &pool).await.unwrap();
 
     let (text, submit): (String, bool) = sqlx::query_as(
         "SELECT terminal_text, terminal_text_submit \
@@ -483,9 +674,7 @@ async fn version_six_upgrade_allows_unlabeled_actions_and_preserves_references()
     .await
     .unwrap();
 
-    mimux_infra::db::migrate_database(&database_path, &pool)
-        .await
-        .unwrap();
+    TEST_MIGRATOR.run_to(7, &pool).await.unwrap();
     sqlx::query(
         "INSERT INTO cmd_palette_action (\
              cmd_palette_action_kind, icon_id, terminal_text, terminal_text_submit\
@@ -738,7 +927,7 @@ async fn autostart_upgrade_preserves_existing_terminal_shell_lifecycle() {
 async fn profile_file_filter_defaults_to_profile_projects() {
     let directory = tempfile::tempdir().unwrap();
     let pool = migrated_pool(directory.path()).await;
-    sqlx::query("INSERT INTO profile (name, position) VALUES ('work', 0), ('personal', 1)")
+    sqlx::query("INSERT INTO profile (name, position, appearance_color) VALUES ('work', 0, '#f47700'), ('personal', 1, '#ef72a8')")
         .execute(&pool)
         .await
         .unwrap();
@@ -779,7 +968,7 @@ async fn profile_terminal_tabs_are_profile_scoped_and_follow_membership_lifetime
     let pool = migrated_pool(directory.path()).await;
     insert_project(&pool, "AAA").await;
     insert_project(&pool, "BET").await;
-    sqlx::query("INSERT INTO profile (name, position) VALUES ('work', 0), ('home', 1)")
+    sqlx::query("INSERT INTO profile (name, position, appearance_color) VALUES ('work', 0, '#f47700'), ('home', 1, '#ef72a8')")
         .execute(&pool)
         .await
         .unwrap();
@@ -862,7 +1051,7 @@ async fn profile_rejects_duplicate_positions() {
         .await
         .unwrap();
     assert!(
-        sqlx::query("INSERT INTO profile (name, position) VALUES ('personal', 0)")
+        sqlx::query("INSERT INTO profile (name, position, appearance_color) VALUES ('personal', 0, '#ef72a8')")
             .execute(&pool)
             .await
             .is_err()
@@ -920,21 +1109,20 @@ async fn initial_schema_seeds_fixed_action_kinds_and_reusable_chords() {
     let directory = tempfile::tempdir().unwrap();
     let pool = migrated_pool(directory.path()).await;
 
-    let kinds: Vec<String> = sqlx::query_scalar(
-        "SELECT cmd_palette_action_kind FROM cmd_palette_action_kind ORDER BY 1",
-    )
-    .fetch_all(&pool)
-    .await
-    .unwrap();
+    let kinds: Vec<String> =
+        sqlx::query_scalar("SELECT terminal_action_kind FROM terminal_action_kind ORDER BY 1")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
     let actions: Vec<(String, String, Option<String>)> = sqlx::query_as(
-        "SELECT display_name, keypress_key, keypress_modifier \
-         FROM cmd_palette_action ORDER BY cmd_palette_action_id",
+        "SELECT display_name, key, modifier \
+         FROM terminal_action JOIN terminal_action_key_combination USING (terminal_action_id) ORDER BY terminal_action_id",
     )
     .fetch_all(&pool)
     .await
     .unwrap();
 
-    assert_eq!(kinds, ["keypress", "text"]);
+    assert_eq!(kinds, ["built_in", "key_combination", "text"]);
     assert_eq!(
         actions,
         [
@@ -948,75 +1136,61 @@ async fn initial_schema_seeds_fixed_action_kinds_and_reusable_chords() {
 }
 
 #[tokio::test]
-async fn cmd_palette_action_rows_enforce_kind_specific_payloads() {
+async fn terminal_action_rows_require_exactly_one_matching_payload_at_commit() {
     let directory = tempfile::tempdir().unwrap();
     let pool = migrated_pool(directory.path()).await;
-
-    sqlx::query(
-        "INSERT INTO cmd_palette_action (\
-             cmd_palette_action_kind, display_name, icon_id, keypress_key, keypress_modifier\
-         ) VALUES ('keypress', 'Valid keypress', 'keyboard', 'w', 'alt')",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO cmd_palette_action (\
-             cmd_palette_action_kind, display_name, icon_id, terminal_text, terminal_text_submit\
-         ) VALUES ('text', 'Valid text', 'text-cursor-input', 'Olá mundo', 1)",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-
+    let mut transaction = pool.begin().await.unwrap();
+    sqlx::query("INSERT INTO terminal_action (terminal_action_id, terminal_action_kind, display_name, icon_id) VALUES (1000, 'text', 'Valid text', 'terminal')").execute(&mut *transaction).await.unwrap();
+    sqlx::query("INSERT INTO terminal_action_text (terminal_action_id, terminal_text, submit) VALUES (1000, 'Olá mundo', 1)").execute(&mut *transaction).await.unwrap();
+    transaction.commit().await.unwrap();
+    assert_sql_rejected(&pool, "INSERT INTO terminal_action (terminal_action_id, terminal_action_kind) VALUES (1001, 'text')").await;
     assert_sql_rejected(
         &pool,
-        "INSERT INTO cmd_palette_action (\
-             cmd_palette_action_kind, display_name, icon_id, keypress_key, terminal_text\
-         ) VALUES ('keypress', 'Invalid', 'terminal', 'w', 'also text')",
+        "DELETE FROM terminal_action_text WHERE terminal_action_id = 1000",
     )
     .await;
     assert_sql_rejected(
         &pool,
-        "INSERT INTO cmd_palette_action (\
-             cmd_palette_action_kind, display_name, icon_id, keypress_key, keypress_modifier\
-         ) VALUES ('keypress', 'Invalid control', 'terminal', '|', 'control')",
+        "INSERT INTO terminal_action_key_combination (terminal_action_id, key) VALUES (1000, 'w')",
+    )
+    .await;
+    assert_sql_rejected(&pool, "UPDATE terminal_action SET terminal_action_kind = 'key_combination' WHERE terminal_action_id = 1000").await;
+    assert_sql_rejected(
+        &pool,
+        "UPDATE terminal_action_text SET submit = 2 WHERE terminal_action_id = 1000",
     )
     .await;
     assert_sql_rejected(
         &pool,
-        "INSERT INTO cmd_palette_action (\
-             cmd_palette_action_kind, display_name, icon_id, keypress_key, terminal_text_submit\
-         ) VALUES ('keypress', 'Invalid submit', 'terminal', 'w', 1)",
+        "UPDATE terminal_action_text SET terminal_text = char(10) WHERE terminal_action_id = 1000",
     )
     .await;
     assert_sql_rejected(
         &pool,
-        "INSERT INTO cmd_palette_action (\
-             cmd_palette_action_kind, display_name, icon_id, terminal_text, terminal_text_submit\
-         ) VALUES ('text', 'Invalid submit value', 'terminal', 'pwd', 2)",
+        "UPDATE terminal_action_text SET terminal_text = char(133) WHERE terminal_action_id = 1000",
     )
     .await;
-    assert_sql_rejected(
-        &pool,
-        "INSERT INTO cmd_palette_action (\
-             cmd_palette_action_kind, display_name, icon_id, terminal_text\
-         ) VALUES ('text', 'Invalid text', 'terminal', char(10))",
-    )
-    .await;
-    assert_sql_rejected(
-        &pool,
-        "INSERT INTO cmd_palette_action (\
-             cmd_palette_action_kind, display_name, icon_id, terminal_text\
-         ) VALUES ('text', 'Invalid C1 text', 'terminal', char(133))",
-    )
-    .await;
-    assert_sql_rejected(
-        &pool,
-        "UPDATE cmd_palette_action SET terminal_text = char(133) \
-         WHERE display_name = 'Valid text'",
-    )
-    .await;
+    assert_sql_rejected(&pool, "UPDATE terminal_action_key_combination SET key = '|', modifier = 'control' WHERE terminal_action_id = 1").await;
+    assert_sql_rejected(&pool, "UPDATE terminal_action_key_combination SET key = 'enter', modifier = 'alt' WHERE terminal_action_id = 1").await;
+    let mut transaction = pool.begin().await.unwrap();
+    sqlx::query("DELETE FROM terminal_action_text WHERE terminal_action_id = 1000")
+        .execute(&mut *transaction)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE terminal_action SET terminal_action_kind = 'key_combination' WHERE terminal_action_id = 1000").execute(&mut *transaction).await.unwrap();
+    sqlx::query("INSERT INTO terminal_action_key_combination (terminal_action_id, key, modifier) VALUES (1000, 'w', 'alt')").execute(&mut *transaction).await.unwrap();
+    transaction.commit().await.unwrap();
+    sqlx::query("DELETE FROM terminal_action WHERE terminal_action_id = 1000")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(
+        sqlx::query("PRAGMA foreign_key_check")
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[tokio::test]
@@ -1026,14 +1200,14 @@ async fn cmd_palette_labels_reject_control_characters() {
 
     assert_sql_rejected(
         &pool,
-        "INSERT INTO cmd_palette_action (\
-             cmd_palette_action_kind, display_name, icon_id, terminal_text\
-         ) VALUES ('text', 'Invalid' || char(133), 'terminal', 'pwd')",
+        "INSERT INTO terminal_action (\
+             terminal_action_kind, display_name, icon_id\
+         ) VALUES ('text', 'Invalid' || char(133), 'terminal')",
     )
     .await;
     assert_sql_rejected(
         &pool,
-        "UPDATE cmd_palette_action SET display_name = 'Invalid' || char(133) \
+        "UPDATE terminal_action SET display_name = 'Invalid' || char(133) \
          WHERE display_name = 'Pipe'",
     )
     .await;
@@ -1042,45 +1216,45 @@ async fn cmd_palette_labels_reject_control_characters() {
         .await
         .unwrap();
     sqlx::query(
-        "INSERT INTO cmd_palette_menu (profile_id, display_name, icon_id) \
-         VALUES (1, 'Main', 'circle-dot')",
+        "INSERT INTO cmd_palette_menu (cmd_palette_menu_id, root_cmd_palette_menu_id, display_name, icon_id) \
+         VALUES (20, 20, 'Tools', 'circle-dot')",
     )
     .execute(&pool)
     .await
     .unwrap();
     assert_sql_rejected(
         &pool,
-        "INSERT INTO cmd_palette_menu (profile_id, display_name, icon_id) \
-         VALUES (1, 'Invalid' || char(133), 'circle-dot')",
+        "INSERT INTO cmd_palette_menu (cmd_palette_menu_id, root_cmd_palette_menu_id, display_name, icon_id) \
+         VALUES (21, 20, 'Invalid' || char(133), 'circle-dot')",
     )
     .await;
     assert_sql_rejected(
         &pool,
         "UPDATE cmd_palette_menu SET display_name = 'Invalid' || char(133) \
-         WHERE display_name = 'Main'",
+         WHERE display_name = 'Tools'",
     )
     .await;
 }
 
 #[tokio::test]
-async fn cmd_palette_menu_entries_reject_cross_profile_edges_and_cycles() {
+async fn cmd_palette_menu_entries_reject_cross_graph_edges_and_cycles() {
     let directory = tempfile::tempdir().unwrap();
     let pool = migrated_pool(directory.path()).await;
-    sqlx::query("INSERT INTO profile (name, position) VALUES ('work', 0), ('home', 1)")
+    sqlx::query("INSERT INTO profile (name, position, appearance_color) VALUES ('work', 0, '#f47700'), ('home', 1, '#ef72a8')")
         .execute(&pool)
         .await
         .unwrap();
     sqlx::query(
-        "INSERT INTO cmd_palette_menu (profile_id, display_name, icon_id) \
-         VALUES (1, 'Root', 'circle-dot'), (1, 'Tools', 'wrench'), (2, 'Other', 'house')",
+        "INSERT INTO cmd_palette_menu (cmd_palette_menu_id, root_cmd_palette_menu_id, display_name, icon_id) \
+         VALUES (20, 20, 'Root', 'circle-dot'), (21, 20, 'Tools', 'wrench'), (22, 22, 'Other', 'house')",
     )
     .execute(&pool)
     .await
     .unwrap();
     sqlx::query(
         "INSERT INTO cmd_palette_menu_entry (\
-             profile_id, cmd_palette_menu_id, position, child_cmd_palette_menu_id\
-         ) VALUES (1, 1, 0, 2)",
+             root_cmd_palette_menu_id, cmd_palette_menu_id, position, child_cmd_palette_menu_id\
+         ) VALUES (20, 20, 0, 21)",
     )
     .execute(&pool)
     .await
@@ -1089,15 +1263,15 @@ async fn cmd_palette_menu_entries_reject_cross_profile_edges_and_cycles() {
     assert_sql_rejected(
         &pool,
         "INSERT INTO cmd_palette_menu_entry (\
-             profile_id, cmd_palette_menu_id, position, child_cmd_palette_menu_id\
-         ) VALUES (1, 2, 0, 3)",
+             root_cmd_palette_menu_id, cmd_palette_menu_id, position, child_cmd_palette_menu_id\
+         ) VALUES (20, 21, 0, 22)",
     )
     .await;
     assert_sql_rejected(
         &pool,
         "INSERT INTO cmd_palette_menu_entry (\
-             profile_id, cmd_palette_menu_id, position, child_cmd_palette_menu_id\
-         ) VALUES (1, 2, 0, 1)",
+             root_cmd_palette_menu_id, cmd_palette_menu_id, position, child_cmd_palette_menu_id\
+         ) VALUES (20, 21, 0, 20)",
     )
     .await;
 }
@@ -1111,16 +1285,16 @@ async fn cmd_palette_menu_entries_allow_create_project_session() {
         .await
         .unwrap();
     sqlx::query(
-        "INSERT INTO cmd_palette_menu (profile_id, display_name, icon_id) \
-         VALUES (1, 'Main', 'circle-dot')",
+        "INSERT INTO cmd_palette_menu (cmd_palette_menu_id, root_cmd_palette_menu_id, display_name, icon_id) \
+         VALUES (20, 20, 'Tools', 'circle-dot')",
     )
     .execute(&pool)
     .await
     .unwrap();
     sqlx::query(
         "INSERT INTO cmd_palette_menu_entry (\
-             profile_id, cmd_palette_menu_id, position, built_in_action\
-         ) VALUES (1, 1, 0, 'create_project_session')",
+             root_cmd_palette_menu_id, cmd_palette_menu_id, position, terminal_action_id\
+         ) VALUES (20, 20, 0, (SELECT terminal_action_id FROM terminal_action_built_in WHERE built_in_action = 'create_project_session'))",
     )
     .execute(&pool)
     .await
@@ -1129,8 +1303,8 @@ async fn cmd_palette_menu_entries_allow_create_project_session() {
     assert_sql_rejected(
         &pool,
         "INSERT INTO cmd_palette_menu_entry (\
-             profile_id, cmd_palette_menu_id, position, built_in_action\
-         ) VALUES (1, 1, 1, 'unknown')",
+             root_cmd_palette_menu_id, cmd_palette_menu_id, position, terminal_action_id\
+         ) VALUES (20, 20, 1, 99999)",
     )
     .await;
 }
@@ -1169,4 +1343,212 @@ async fn hostname_removal_preserves_saved_lan_access() {
     mimux_infra::db::check_database_ready(&runtime_pool)
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn terminal_tab_title_upgrade_defaults_existing_projects_and_rejects_invalid_modes() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = mimux_infra::db::database_path_in(directory.path());
+    let pool = mimux_infra::db::build_migration_pool(&path).await.unwrap();
+    TEST_MIGRATOR.run_to(23, &pool).await.unwrap();
+    sqlx::query("INSERT INTO project (project_id, display_name, directory, mux_session_name) VALUES ('MX', 'Mimux', '/projects/mimux', 'mimux-work')")
+        .execute(&pool).await.unwrap();
+    mimux_infra::db::migrate_database(&path, &pool)
+        .await
+        .unwrap();
+    let row: (String, String) = sqlx::query_as(
+        "SELECT display_name, terminal_tab_title FROM project WHERE project_id = 'MX'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(row, ("Mimux".to_owned(), "icon_session_name".to_owned()));
+    for title in ["icon_project_name", "session_name", "project_name", "icon"] {
+        sqlx::query("UPDATE project SET terminal_tab_title = ? WHERE project_id = 'MX'")
+            .bind(title)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    assert_sql_rejected(&pool, "UPDATE project SET terminal_tab_title = ''").await;
+    assert_sql_rejected(&pool, "UPDATE project SET terminal_tab_title = 'directory'").await;
+    assert_sql_rejected(&pool, "UPDATE project SET terminal_tab_title = NULL").await;
+    mimux_infra::db::migrate_database(&path, &pool)
+        .await
+        .unwrap();
+    let title: String =
+        sqlx::query_scalar("SELECT terminal_tab_title FROM project WHERE project_id = 'MX'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(title, "icon");
+}
+
+#[tokio::test]
+async fn terminal_action_upgrade_preserves_definitions_appearances_and_placement_identities() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = mimux_infra::db::database_path_in(directory.path());
+    let pool = mimux_infra::db::build_migration_pool(&path).await.unwrap();
+    TEST_MIGRATOR.run_to(25, &pool).await.unwrap();
+    sqlx::raw_sql("INSERT INTO profile (profile_id, name, position) VALUES (1, 'work', 0);
+        INSERT INTO cmd_palette_action (cmd_palette_action_id, cmd_palette_action_kind, display_name, icon_id, terminal_text, terminal_text_submit, color_override)
+            VALUES (700, 'text', 'Clipboard', 'terminal', 'git status', 1, '#a0dd72');
+        INSERT INTO terminal_built_in_action_appearance VALUES ('paste_clipboard', 'Clipboard', 'clipboard', '#39a89f'), ('begin_selection', NULL, 'text-select', '#123456');
+        INSERT INTO cmd_palette_menu VALUES (20, 1, 'Root', 'folder'), (21, 1, 'Child', 'folder');
+        INSERT INTO profile_cmd_palette VALUES (1, 20);
+        INSERT INTO cmd_palette_menu_entry (cmd_palette_menu_entry_id, profile_id, cmd_palette_menu_id, position, cmd_palette_action_id, built_in_action, child_cmd_palette_menu_id)
+            VALUES (31, 1, 20, 0, 700, NULL, NULL), (32, 1, 20, 1, NULL, 'paste_clipboard', NULL), (33, 1, 20, 2, NULL, NULL, 21), (34, 1, 21, 0, NULL, 'begin_selection', NULL);
+        INSERT INTO profile_keybar_action (profile_keybar_action_id, profile_id, position, cmd_palette_action_id, built_in_action)
+            VALUES (40, 1, 0, NULL, 'paste_clipboard'), (41, 1, 1, 700, NULL);").execute(&pool).await.unwrap();
+    TEST_MIGRATOR.run_to(26, &pool).await.unwrap();
+    let custom: (i64, String, String, String, bool) = sqlx::query_as("SELECT terminal_action_id, display_name, color_override, terminal_text, submit FROM terminal_action JOIN terminal_action_text USING (terminal_action_id) WHERE terminal_action_id = 700").fetch_one(&pool).await.unwrap();
+    assert_eq!(
+        custom,
+        (
+            700,
+            "Clipboard".into(),
+            "#a0dd72".into(),
+            "git status".into(),
+            true
+        )
+    );
+    let paste: (i64, String, String, String) = sqlx::query_as("SELECT terminal_action_id, display_name, icon_id, color_override FROM terminal_action JOIN terminal_action_built_in USING (terminal_action_id) WHERE built_in_action = 'paste_clipboard'").fetch_one(&pool).await.unwrap();
+    assert!(paste.0 > 700);
+    assert_eq!(
+        (&paste.1, &paste.2, &paste.3),
+        (
+            &"Clipboard".to_owned(),
+            &"clipboard".to_owned(),
+            &"#39a89f".to_owned()
+        )
+    );
+    let selection: (Option<String>, Option<String>, Option<String>) = sqlx::query_as("SELECT display_name, icon_id, color_override FROM terminal_action JOIN terminal_action_built_in USING (terminal_action_id) WHERE built_in_action = 'begin_selection'").fetch_one(&pool).await.unwrap();
+    assert_eq!(
+        selection,
+        (None, Some("text-select".into()), Some("#123456".into()))
+    );
+    let keybar: Vec<(i64, i64, i64)> = sqlx::query_as("SELECT profile_keybar_action_id, position, terminal_action_id FROM profile_keybar_action ORDER BY position").fetch_all(&pool).await.unwrap();
+    assert_eq!(keybar, [(40, 0, paste.0), (41, 1, 700)]);
+    let menu: Vec<(i64, i64, Option<i64>, Option<i64>)> = sqlx::query_as("SELECT cmd_palette_menu_entry_id, position, terminal_action_id, child_cmd_palette_menu_id FROM cmd_palette_menu_entry WHERE cmd_palette_menu_id = 20 ORDER BY position").fetch_all(&pool).await.unwrap();
+    assert_eq!(
+        menu,
+        [
+            (31, 0, Some(700), None),
+            (32, 1, Some(paste.0), None),
+            (33, 2, None, Some(21))
+        ]
+    );
+    let built_in_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM terminal_action_built_in")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(built_in_count, 19);
+    let removed: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_schema WHERE name IN ('cmd_palette_action', 'cmd_palette_action_kind', 'terminal_built_in_action_appearance')").fetch_one(&pool).await.unwrap();
+    assert_eq!(removed, 0);
+    let legacy_columns: i64 = sqlx::query_scalar("SELECT (SELECT COUNT(*) FROM pragma_table_info('profile_keybar_action') WHERE name = 'built_in_action') + (SELECT COUNT(*) FROM pragma_table_info('cmd_palette_menu_entry') WHERE name = 'built_in_action')").fetch_one(&pool).await.unwrap();
+    assert_eq!(legacy_columns, 0);
+    assert!(
+        sqlx::query("PRAGMA foreign_key_check")
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    mimux_infra::db::migrate_database(&path, &pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn terminal_layout_upgrade_preserves_setups_and_projects_inherit_personal() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = mimux_infra::db::database_path_in(directory.path());
+    let pool = mimux_infra::db::build_migration_pool(&path).await.unwrap();
+    TEST_MIGRATOR.run_to(26, &pool).await.unwrap();
+    sqlx::raw_sql("INSERT INTO profile (profile_id, name, position, appearance_color) VALUES (2, 'fun', 0, '#f47700'), (3, 'work', 1, '#39a89f');
+        INSERT INTO cmd_palette_menu VALUES (30, 2, 'Main', 'terminal'), (31, 2, 'Tools', 'wrench'), (40, 3, 'Main', 'terminal');
+        INSERT INTO profile_cmd_palette VALUES (2, 30), (3, 40);
+        INSERT INTO cmd_palette_menu_entry (cmd_palette_menu_entry_id, profile_id, cmd_palette_menu_id, position, terminal_action_id, child_cmd_palette_menu_id) VALUES (50, 2, 30, 0, NULL, 31), (51, 2, 31, 0, 1, NULL), (52, 3, 40, 0, 2, NULL);
+        INSERT INTO profile_keybar_action VALUES (60, 2, 0, 1), (61, 2, 1, 2), (62, 3, 0, 3);
+        INSERT INTO project (project_id, display_name, directory, mux_session_name) VALUES ('AAA', 'Example', '/tmp/example', 'example');").execute(&pool).await.unwrap();
+    mimux_infra::db::migrate_database(&path, &pool)
+        .await
+        .unwrap();
+    let layouts: Vec<(i64, String, i64, i64)> = sqlx::query_as("SELECT terminal_layout_id, title, cmd_palette_menu_id, terminal_keybar_id FROM terminal_layout ORDER BY terminal_layout_id").fetch_all(&pool).await.unwrap();
+    let controls: Vec<(i64, String)> = sqlx::query_as("SELECT terminal_layout_id, title FROM terminal_layout_controls JOIN terminal_controls USING (terminal_controls_id) ORDER BY terminal_layout_id").fetch_all(&pool).await.unwrap();
+    assert_eq!(controls, [(2, "Default".into()), (3, "Default".into())]);
+    assert_eq!(
+        layouts,
+        [(2, "personal".into(), 30, 2), (3, "work".into(), 40, 3)]
+    );
+    let keybars: Vec<(String, i64, i64, i64)> = sqlx::query_as("SELECT title, terminal_keybar_action_id, position, terminal_action_id FROM terminal_keybar_action JOIN terminal_keybar USING (terminal_keybar_id) ORDER BY terminal_keybar_action_id").fetch_all(&pool).await.unwrap();
+    assert_eq!(
+        keybars,
+        [
+            ("personal".into(), 60, 0, 1),
+            ("personal".into(), 61, 1, 2),
+            ("work".into(), 62, 0, 3)
+        ]
+    );
+    let menus: Vec<(i64, String)> = sqlx::query_as("SELECT cmd_palette_menu_id, display_name FROM cmd_palette_menu ORDER BY cmd_palette_menu_id").fetch_all(&pool).await.unwrap();
+    assert_eq!(
+        menus,
+        [
+            (30, "personal".into()),
+            (31, "Tools".into()),
+            (40, "work".into())
+        ]
+    );
+    let entries: Vec<(i64, i64, Option<i64>, Option<i64>)> = sqlx::query_as("SELECT cmd_palette_menu_entry_id, position, terminal_action_id, child_cmd_palette_menu_id FROM cmd_palette_menu_entry ORDER BY cmd_palette_menu_entry_id").fetch_all(&pool).await.unwrap();
+    assert_eq!(
+        entries,
+        [
+            (50, 0, None, Some(31)),
+            (51, 0, Some(1), None),
+            (52, 0, Some(2), None)
+        ]
+    );
+    let default: i64 = sqlx::query_scalar("SELECT default_terminal_layout_id FROM system_settings")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(default, 2);
+    let project_layout: Option<i64> =
+        sqlx::query_scalar("SELECT terminal_layout_id FROM project WHERE project_id = 'AAA'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(project_layout, None);
+    sqlx::query("INSERT INTO terminal_layout (title, icon_id, color, cmd_palette_menu_id, terminal_keybar_id) SELECT 'reading', icon_id, color, cmd_palette_menu_id, terminal_keybar_id FROM terminal_layout WHERE terminal_layout_id = 2").execute(&pool).await.unwrap();
+    assert_sql_rejected(
+        &pool,
+        "DELETE FROM terminal_layout WHERE terminal_layout_id = 2",
+    )
+    .await;
+    assert_sql_rejected(
+        &pool,
+        "DELETE FROM terminal_keybar WHERE terminal_keybar_id = 2",
+    )
+    .await;
+    assert_sql_rejected(
+        &pool,
+        "UPDATE terminal_layout SET cmd_palette_menu_id = 31 WHERE terminal_layout_id = 3",
+    )
+    .await;
+    sqlx::query("DELETE FROM profile")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM terminal_layout")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 3);
+    assert!(
+        sqlx::query("PRAGMA foreign_key_check")
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }

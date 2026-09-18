@@ -13,7 +13,7 @@ pub fn Checkbox(
 ) -> impl IntoView {
     view! {
         <label
-            class="ui-checkbox-row"
+            class="relative ui-checkbox-row"
             class:ui-checkbox-row-checked=move || checked.get()
             class:ui-checkbox-row-unchecked=move || !checked.get()
             class:cursor-pointer=move || !disabled.get()

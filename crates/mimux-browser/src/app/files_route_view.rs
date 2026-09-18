@@ -1,11 +1,14 @@
 use leptos::prelude::*;
-use leptos_router::hooks::{use_location, use_navigate, use_url};
+use leptos_router::hooks::{use_location, use_url};
 use mimux_models::ProjectId;
 
 use super::application_router::{AppRoute, NotFoundView};
-use crate::views::files::{
-    files_route::{FilesDirectory, FilesRoute, FilesRouteContext},
-    files_view::FilesView,
+use crate::{
+    shared::unsaved_changes::use_guarded_navigate,
+    views::files::{
+        files_route::{FilesDirectory, FilesRoute, FilesRouteContext},
+        files_view::FilesView,
+    },
 };
 
 #[component]
@@ -36,7 +39,7 @@ pub(super) fn FilesRouteView() -> impl IntoView {
             directory.ok().map(FilesRoute::Directory)
         })
     });
-    let navigate = use_navigate();
+    let navigate = use_guarded_navigate();
     let navigation = Callback::new(move |route: FilesRoute| {
         navigate(
             &files_url(&route),

@@ -38,6 +38,7 @@ use crate::{
             },
             toggle::Toggle,
         },
+        unsaved_changes::use_unsaved_changes,
     },
     views::{
         profiles::api::query::invalidate_profile_queries,
@@ -147,6 +148,7 @@ fn ProjectDetailContent(project: Project, active_tab: RwSignal<ProjectEditorTab>
     let project_id_label = project_id.to_string();
     let metadata_dirty = RwSignal::new(false);
     let appearance_state = ProjectAppearanceEditorState::new(project.appearance().clone());
+    use_unsaved_changes(move || metadata_dirty.get() || appearance_state.is_dirty());
 
     let pending_update = RwSignal::new(None::<UpdateProject>);
     let update_warnings = RwSignal::new(ProjectUpdateWarnings::default());
@@ -277,6 +279,8 @@ fn ProjectDetailContent(project: Project, active_tab: RwSignal<ProjectEditorTab>
     let project_id_for_update = project_id.clone();
     let project_id_for_appearance = project_id.clone();
     let appearance_editor_project_id = project_id.clone();
+    let appearance_project_name = project.display_name().clone();
+    let appearance_session_name = project.mux_session_name().clone();
     let project_id_for_disable = RwSignal::new(project_id.clone());
     let project_id_for_enable = RwSignal::new(project_id.clone());
     let project_id_for_delete = RwSignal::new(project_id);
@@ -400,7 +404,7 @@ fn ProjectDetailContent(project: Project, active_tab: RwSignal<ProjectEditorTab>
                 />
 
                 <Eyebrow>{t_string!(i18n, project_detail.danger_zone)}</Eyebrow>
-                <div class="project-danger-zone">
+                <div class="ui-danger-zone">
                     <ConfirmationDialog
                         open=disable_confirmation_open
                         trigger_test_id=test_ids::PROJECT_ACTIVE.value()
@@ -428,6 +432,7 @@ fn ProjectDetailContent(project: Project, active_tab: RwSignal<ProjectEditorTab>
                         </div>
                         <ConfirmationDialogContent
                             close_label=t_string!(i18n, common.close)
+                            close_disabled=disable_project.pending()
                             title=td_string!(
                                 i18n.get_locale(),
                                    project_detail.disable_title,
@@ -435,7 +440,7 @@ fn ProjectDetailContent(project: Project, active_tab: RwSignal<ProjectEditorTab>
                             )
                             description=t_string!(i18n, project_detail.disable_description)
                         >
-                            <DialogActions>
+                            <DialogActions slot:actions>
                                 <IconButton
                                     variant=IconButtonVariant::Primary
                                     aria_label=t_string!(i18n, project_detail.disable)
@@ -451,7 +456,7 @@ fn ProjectDetailContent(project: Project, active_tab: RwSignal<ProjectEditorTab>
                             </DialogActions>
                         </ConfirmationDialogContent>
                     </ConfirmationDialog>
-                    <div class="project-delete-section mt-4">
+                    <div class="ui-delete-section mt-4">
                         <p class="text-sm font-semibold text-text">
                             {t_string!(i18n, project_detail.delete)}
                         </p>
@@ -464,6 +469,7 @@ fn ProjectDetailContent(project: Project, active_tab: RwSignal<ProjectEditorTab>
                             </ConfirmationDialogTrigger>
                             <ConfirmationDialogContent
                                 close_label=t_string!(i18n, common.close)
+                                close_disabled=delete_project.pending()
                                 title=td_string!(
                                     i18n.get_locale(),
                                        project_detail.delete_title,
@@ -471,7 +477,7 @@ fn ProjectDetailContent(project: Project, active_tab: RwSignal<ProjectEditorTab>
                                 )
                                 description=t_string!(i18n, project_detail.delete_description)
                             >
-                                <DialogActions>
+                                <DialogActions slot:actions>
                                     <IconButton
                                         variant=IconButtonVariant::Primary
                                         aria_label=t_string!(i18n, common.delete)
@@ -493,6 +499,8 @@ fn ProjectDetailContent(project: Project, active_tab: RwSignal<ProjectEditorTab>
             <div class:hidden=move || active_tab.get() != ProjectEditorTab::Appearance>
                 <ProjectAppearanceEditor
                     project_label=appearance_editor_project_id.to_string()
+                    project_name=appearance_project_name
+                    session_name=appearance_session_name
                     state=appearance_state
                 />
             </div>

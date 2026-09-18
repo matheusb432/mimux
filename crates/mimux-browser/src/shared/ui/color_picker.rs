@@ -1,7 +1,7 @@
 use leptos::prelude::*;
 use leptos_i18n::{t_string, td_string};
 use mimux_i18n::{Locale, use_i18n};
-use mimux_models::rgb_color::RgbColor;
+use mimux_models::rgb_color::{RgbColor, preset_color::PresetColor};
 
 use super::{
     color_input::ColorInput,
@@ -10,72 +10,17 @@ use super::{
 };
 use crate::shared::toast::toast_context::ToastContext;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct ColorOption {
-    color: RgbColor,
-    name: ColorName,
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
+pub enum ColorPickerMode {
+    #[default]
+    Custom,
+    Presets,
 }
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum ColorName {
-    MimuxOrange,
-    Pink,
-    Red,
-    Amber,
-    Lime,
-    Green,
-    Teal,
-    Cyan,
-    Blue,
-    Violet,
-}
-
-const COLOR_OPTIONS: [ColorOption; 10] = [
-    ColorOption {
-        color: RgbColor::from_rgb(0xf4, 0x77, 0x00),
-        name: ColorName::MimuxOrange,
-    },
-    ColorOption {
-        color: RgbColor::from_rgb(0xef, 0x72, 0xa8),
-        name: ColorName::Pink,
-    },
-    ColorOption {
-        color: RgbColor::from_rgb(0xef, 0x62, 0x5c),
-        name: ColorName::Red,
-    },
-    ColorOption {
-        color: RgbColor::from_rgb(0xe6, 0xa2, 0x3c),
-        name: ColorName::Amber,
-    },
-    ColorOption {
-        color: RgbColor::from_rgb(0x9a, 0xc5, 0x3f),
-        name: ColorName::Lime,
-    },
-    ColorOption {
-        color: RgbColor::from_rgb(0x49, 0xae, 0x68),
-        name: ColorName::Green,
-    },
-    ColorOption {
-        color: RgbColor::from_rgb(0x39, 0xa8, 0x9f),
-        name: ColorName::Teal,
-    },
-    ColorOption {
-        color: RgbColor::from_rgb(0x47, 0xb7, 0xcf),
-        name: ColorName::Cyan,
-    },
-    ColorOption {
-        color: RgbColor::from_rgb(0x62, 0x8e, 0xe8),
-        name: ColorName::Blue,
-    },
-    ColorOption {
-        color: RgbColor::from_rgb(0x9a, 0x7b, 0xe8),
-        name: ColorName::Violet,
-    },
-];
 
 #[component]
 pub fn ColorPicker(
     value: Signal<Option<RgbColor>>,
+    #[prop(optional)] mode: ColorPickerMode,
     #[prop(optional, into)] fallback: Signal<Option<RgbColor>>,
     on_change: Callback<RgbColor>,
     input_id: String,
@@ -89,7 +34,7 @@ pub fn ColorPicker(
     let custom_selected = Signal::derive(move || {
         value.get().map_or_else(
             || fallback.get().is_some(),
-            |color| !COLOR_OPTIONS.iter().any(|option| option.color == color),
+            |color| !PresetColor::ALL.iter().any(|option| option.rgb() == color),
         )
     });
     let effective_color = Signal::derive(move || value.get().or_else(|| fallback.get()));
@@ -104,46 +49,53 @@ pub fn ColorPicker(
         <p class="mb-2 mt-4">
             <Overline>{move || t_string!(i18n, color_picker.color)}</Overline>
         </p>
-        <p class="text-xs leading-relaxed text-faint">
-            {move || t_string!(i18n, color_picker.color_description)}
-        </p>
+        <Show when=move || mode == ColorPickerMode::Custom>
+            <p class="text-xs leading-relaxed text-faint">
+                {move || t_string!(i18n, color_picker.color_description)}
+            </p>
+        </Show>
         <div role="group" aria-label=aria_label>
-            <label
-                for=label_input_id
-                class="ui-color-picker-surface"
-                class:border-accent=move || custom_selected.get()
-                class:border-line=move || !custom_selected.get()
-                class=("bg-accent/10", move || custom_selected.get())
-            >
-                <span class="ui-color-picker-header">
-                    <span class="text-xs font-semibold text-dim">
-                        {move || t_string!(i18n, color_picker.custom_color)}
+            <Show when=move || mode == ColorPickerMode::Custom>
+                <label
+                    for=label_input_id.clone()
+                    class="ui-color-picker-surface"
+                    class:border-accent=move || custom_selected.get()
+                    class:border-line=move || !custom_selected.get()
+                    class=("bg-accent/10", move || custom_selected.get())
+                >
+                    <span class="ui-color-picker-header">
+                        <span class="text-xs font-semibold text-dim">
+                            {move || t_string!(i18n, color_picker.custom_color)}
+                        </span>
+                        <span class="font-mono text-xs text-faint">
+                            {move || {
+                                effective_color
+                                    .get()
+                                    .map(|color| color.to_string())
+                                    .unwrap_or_default()
+                            }}
+                        </span>
                     </span>
-                    <span class="font-mono text-xs text-faint">
-                        {move || {
-                            effective_color.get().map(|color| color.to_string()).unwrap_or_default()
-                        }}
-                    </span>
-                </span>
-                <ColorInput
-                    id=input_id
-                    value=input_value
-                    aria_label=custom_color_label
-                    test_id=input_test_id
-                    on_input=Callback::new(move |value| {
-                        match RgbColor::try_new(value) {
-                            Ok(color) => on_change.run(color),
-                            Err(_) => toasts.error(t_string!(i18n, color_picker.invalid_color)),
-                        }
-                    })
-                />
-            </label>
+                    <ColorInput
+                        id=input_id.clone()
+                        value=input_value
+                        aria_label=custom_color_label.clone()
+                        test_id=input_test_id.clone()
+                        on_input=Callback::new(move |value| {
+                            match RgbColor::try_new(value) {
+                                Ok(color) => on_change.run(color),
+                                Err(_) => toasts.error(t_string!(i18n, color_picker.invalid_color)),
+                            }
+                        })
+                    />
+                </label>
+            </Show>
             <div class="mt-2 grid grid-cols-5 gap-2">
-                {COLOR_OPTIONS
+                {PresetColor::ALL
                     .into_iter()
                     .map(|option| {
-                        let color = option.color;
-                        let label = color_name(i18n.get_locale(), option.name);
+                        let color = option.rgb();
+                        let label = color_name(i18n.get_locale(), option);
                         view! {
                             <SelectableTile
                                 presentation=SelectableTilePresentation::Color
@@ -168,20 +120,20 @@ pub fn ColorPicker(
     }
 }
 
-fn color_name(locale: Locale, name: ColorName) -> String {
+fn color_name(locale: Locale, name: PresetColor) -> String {
     let label = match name {
-        ColorName::MimuxOrange => {
+        PresetColor::MimuxOrange => {
             td_string!(locale, color_picker.color_mimux_orange)
         }
-        ColorName::Pink => td_string!(locale, color_picker.color_pink),
-        ColorName::Red => td_string!(locale, color_picker.color_red),
-        ColorName::Amber => td_string!(locale, color_picker.color_amber),
-        ColorName::Lime => td_string!(locale, color_picker.color_lime),
-        ColorName::Green => td_string!(locale, color_picker.color_green),
-        ColorName::Teal => td_string!(locale, color_picker.color_teal),
-        ColorName::Cyan => td_string!(locale, color_picker.color_cyan),
-        ColorName::Blue => td_string!(locale, color_picker.color_blue),
-        ColorName::Violet => td_string!(locale, color_picker.color_violet),
+        PresetColor::Pink => td_string!(locale, color_picker.color_pink),
+        PresetColor::Red => td_string!(locale, color_picker.color_red),
+        PresetColor::Amber => td_string!(locale, color_picker.color_amber),
+        PresetColor::Lime => td_string!(locale, color_picker.color_lime),
+        PresetColor::Green => td_string!(locale, color_picker.color_green),
+        PresetColor::Teal => td_string!(locale, color_picker.color_teal),
+        PresetColor::Cyan => td_string!(locale, color_picker.color_cyan),
+        PresetColor::Blue => td_string!(locale, color_picker.color_blue),
+        PresetColor::Violet => td_string!(locale, color_picker.color_violet),
     };
     label.to_owned()
 }

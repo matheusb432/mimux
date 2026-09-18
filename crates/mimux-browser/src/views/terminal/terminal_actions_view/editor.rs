@@ -1,13 +1,11 @@
 use leptos::prelude::*;
 use leptos_i18n::{t_string, td_string};
 use mimux_i18n::{
-    create_command_palette_action_error_message, delete_command_palette_action_error_message,
-    list_command_palette_actions_error_message, update_command_palette_action_error_message,
-    use_i18n,
+    create_terminal_action_error_message, delete_terminal_action_error_message,
+    list_terminal_actions_error_message, update_terminal_action_error_message, use_i18n,
 };
 use mimux_models::{
-    CmdPaletteAction, CmdPaletteActionConfiguration, CmdPaletteActionId,
-    CmdPaletteActionProfilePlacement,
+    TerminalAction, TerminalActionConfiguration, TerminalActionId, TerminalActionPlacements,
 };
 use mimux_ui_contracts::test_ids;
 
@@ -37,17 +35,19 @@ use crate::{
         },
     },
     views::terminal::{
-        cmd_pallete::api::{
-            create_action::use_create_command_palette_action,
-            delete_action::use_delete_command_palette_action,
-            query::{
-                invalidate_command_palette_action_placement_query,
-                use_get_command_palette_action_placements, use_list_command_palette_actions,
+        terminal_actions::{
+            action_configuration_label,
+            api::{
+                create_action::use_create_terminal_action,
+                delete_action::use_delete_terminal_action,
+                query::{
+                    invalidate_terminal_action_placement_query, use_get_terminal_action_placements,
+                    use_list_terminal_actions,
+                },
+                update_action::{UpdateTerminalAction, use_update_terminal_action},
             },
-            update_action::{UpdateCommandPaletteAction, use_update_command_palette_action},
         },
-        terminal_actions::custom_action_display_label,
-        ui::action_form::TerminalActionForm,
+        ui::action_form::{TerminalActionForm, TerminalActionFormSubmit},
     },
 };
 
@@ -57,8 +57,12 @@ pub(crate) fn TerminalActionCreateView() -> impl IntoView {
     let navigation = use_app_navigation();
     let toasts = expect_context::<ToastContext>();
     let created_label = RwSignal::new(String::new());
-    let create_action = use_create_command_palette_action(move |result| match result {
+    let submitted = RwSignal::new(None::<TerminalActionConfiguration>);
+    let saved = RwSignal::new(None::<TerminalActionConfiguration>);
+    let submit_disabled = RwSignal::new(true);
+    let create_action = use_create_terminal_action(move |result| match result {
         Ok(action_id) => {
+            saved.set(submitted.get_untracked());
             let label = created_label.get_untracked();
             toasts.success(td_string!(
                 i18n.get_locale_untracked(),
@@ -71,13 +75,14 @@ pub(crate) fn TerminalActionCreateView() -> impl IntoView {
             "creating a shared action from the catalog failed",
             i18n.get_locale_untracked(),
             &error,
-            create_command_palette_action_error_message,
+            create_terminal_action_error_message,
         )),
     });
-    let submit = Callback::new(move |configuration: CmdPaletteActionConfiguration| {
-        created_label.set(custom_action_display_label(
-            configuration.label(),
-            configuration.icon().as_ref(),
+    let submit = Callback::new(move |configuration: TerminalActionConfiguration| {
+        submitted.set(Some(configuration.clone()));
+        created_label.set(action_configuration_label(
+            i18n.get_locale(),
+            &configuration,
         ));
         create_action.dispatch_local(configuration);
     });
@@ -89,10 +94,17 @@ pub(crate) fn TerminalActionCreateView() -> impl IntoView {
                 title=t_string!(i18n, shared_actions.new_action)
                 back_label=t_string!(i18n, shared_actions.back_to_actions)
                 on_back=cancel
-            />
+            >
+                <TerminalActionFormSubmit
+                    editing=false
+                    pending=create_action.pending().into()
+                    disabled=submit_disabled
+                />
+            </AppBar>
             <TerminalActionForm
+                saved
                 pending=create_action.pending().into()
-                on_cancel=cancel
+                submit_disabled
                 on_submit=submit
             />
         </Screen>
@@ -121,9 +133,9 @@ pub(crate) fn TerminalActionEditorView() -> impl IntoView {
 }
 
 #[component]
-fn TerminalActionEditorRoute(action_id: CmdPaletteActionId) -> impl IntoView {
+fn TerminalActionEditorRoute(action_id: TerminalActionId) -> impl IntoView {
     let i18n = use_i18n();
-    let actions_resource = use_list_command_palette_actions();
+    let actions_resource = use_list_terminal_actions();
 
     view! {
         <Transition fallback=move || {
@@ -143,7 +155,7 @@ fn TerminalActionEditorRoute(action_id: CmdPaletteActionId) -> impl IntoView {
                                 "loading a shared action editor failed",
                                 i18n.get_locale(),
                                 &error,
-                                list_command_palette_actions_error_message,
+                                list_terminal_actions_error_message,
                             )
                             variant=StatusStateVariant::Error
                         />
@@ -171,17 +183,29 @@ fn TerminalActionEditorRoute(action_id: CmdPaletteActionId) -> impl IntoView {
 }
 
 #[component]
-fn LoadedTerminalActionEditor(action: CmdPaletteAction) -> impl IntoView {
+fn LoadedTerminalActionEditor(action: TerminalAction) -> impl IntoView {
     let i18n = use_i18n();
     let navigation = use_app_navigation();
     let toasts = expect_context::<ToastContext>();
     let action_id = action.id();
-    let action_label = RwSignal::new(custom_action_display_label(
-        action.label(),
-        action.icon().as_ref(),
+    let built_in = matches!(
+        action.definition(),
+        mimux_models::TerminalActionDefinition::BuiltIn(_)
+    );
+    let observed = RwSignal::new(action.configuration().clone());
+    let submitted = RwSignal::new(None::<TerminalActionConfiguration>);
+    let saved = RwSignal::new(None::<TerminalActionConfiguration>);
+    let submit_disabled = RwSignal::new(true);
+    let action_label = RwSignal::new(action_configuration_label(
+        i18n.get_locale(),
+        action.configuration(),
     ));
-    let update_action = use_update_command_palette_action(move |result| match result {
+    let update_action = use_update_terminal_action(move |result| match result {
         Ok(()) => {
+            saved.set(submitted.get_untracked());
+            if let Some(configuration) = submitted.get_untracked() {
+                observed.set(configuration);
+            }
             let label = action_label.get_untracked();
             toasts.success(td_string!(
                 i18n.get_locale_untracked(),
@@ -193,54 +217,69 @@ fn LoadedTerminalActionEditor(action: CmdPaletteAction) -> impl IntoView {
             "updating a catalog shared action failed",
             i18n.get_locale_untracked(),
             &error,
-            update_command_palette_action_error_message,
+            update_terminal_action_error_message,
         )),
     });
-    let submit = Callback::new(move |configuration: CmdPaletteActionConfiguration| {
-        action_label.set(custom_action_display_label(
-            configuration.label(),
-            configuration.icon().as_ref(),
+    let submit = Callback::new(move |configuration: TerminalActionConfiguration| {
+        submitted.set(Some(configuration.clone()));
+        action_label.set(action_configuration_label(
+            i18n.get_locale(),
+            &configuration,
         ));
-        update_action.dispatch_local(UpdateCommandPaletteAction {
+        update_action.dispatch_local(UpdateTerminalAction {
             action_id,
+            configuration_observed: observed.get_untracked(),
             configuration,
         });
     });
     let cancel = Callback::new(move |()| navigation.settings.terminal_actions());
 
+    RoutedAppBarController::expect().configure(
+        RoutedAppBarConfig::new(
+            t_string!(i18n, shared_actions.edit_action),
+            t_string!(i18n, shared_actions.back_to_actions),
+            cancel,
+        )
+        .with_action(ViewFn::from(move || {
+            view! {
+                <TerminalActionFormSubmit
+                    editing=true
+                    pending=update_action.pending().into()
+                    disabled=submit_disabled
+                />
+            }
+        })),
+    );
+
     view! {
         <TerminalActionForm
-            initial=action.configuration().clone()
+            saved
+            initial=Some(action.configuration().clone())
             pending=update_action.pending().into()
-            on_cancel=cancel
+            submit_disabled
             on_submit=submit
         >
-            <ActionManagement action_id />
+            <ActionManagement action_id built_in />
         </TerminalActionForm>
     }
 }
 
-fn usage_count(profiles: &[CmdPaletteActionProfilePlacement]) -> usize {
-    profiles
-        .iter()
-        .map(|profile| {
-            profile.placement().command_palette_menu_ids().len()
-                + usize::from(profile.placement().keybar())
-        })
-        .sum()
+fn usage_count(placements: &TerminalActionPlacements) -> usize {
+    placements.placement().command_palette_menu_ids().len()
+        + placements.placement().keybar_ids().len()
 }
 
 #[component]
-fn ActionManagement(action_id: CmdPaletteActionId) -> impl IntoView {
+fn ActionManagement(action_id: TerminalActionId, built_in: bool) -> impl IntoView {
     let i18n = use_i18n();
     let navigation = use_app_navigation();
-    let placements_resource = use_get_command_palette_action_placements(action_id);
+    let placements_resource = use_get_terminal_action_placements(action_id);
     let usage_count = Signal::derive(move || {
         placements_resource.with(|result| {
             result
                 .as_ref()
                 .and_then(|result| result.as_ref().ok())
-                .map(|profiles| usage_count(profiles))
+                .map(usage_count)
         })
     });
     let placement_hint = Signal::derive(move || match usage_count.get() {
@@ -272,7 +311,7 @@ fn ActionManagement(action_id: CmdPaletteActionId) -> impl IntoView {
                         "loading shared action usages failed",
                         i18n.get_locale(),
                         &error,
-                        mimux_i18n::get_command_palette_action_placements_error_message,
+                        mimux_i18n::get_terminal_action_placements_error_message,
                     );
                     view! {
                         <div class="mt-2 terminal-action-placement-error">
@@ -280,7 +319,7 @@ fn ActionManagement(action_id: CmdPaletteActionId) -> impl IntoView {
                             <Button
                                 variant=ButtonVariant::Ghost
                                 on_click=Callback::new(move |()| {
-                                    invalidate_command_palette_action_placement_query(action_id);
+                                    invalidate_terminal_action_placement_query(action_id);
                                 })
                             >
                                 {t_string!(i18n, common.retry)}
@@ -291,20 +330,17 @@ fn ActionManagement(action_id: CmdPaletteActionId) -> impl IntoView {
                 }
                 Some(Ok(_)) | None => ().into_any(),
             }}
-            <DeleteAction action_id usage_count />
+            {(!built_in).then(|| view! { <DeleteAction action_id usage_count /> })}
         </div>
     }
 }
 
 #[component]
-fn DeleteAction(
-    action_id: CmdPaletteActionId,
-    usage_count: Signal<Option<usize>>,
-) -> impl IntoView {
+fn DeleteAction(action_id: TerminalActionId, usage_count: Signal<Option<usize>>) -> impl IntoView {
     let i18n = use_i18n();
     let navigation = use_app_navigation();
     let toasts = expect_context::<ToastContext>();
-    let delete_action = use_delete_command_palette_action(move |result| match result {
+    let delete_action = use_delete_terminal_action(move |result| match result {
         Ok(()) => {
             toasts.success(t_string!(i18n, shared_actions.deleted));
             navigation.settings.terminal_actions();
@@ -313,7 +349,7 @@ fn DeleteAction(
             "deleting a catalog shared action failed",
             i18n.get_locale_untracked(),
             &error,
-            delete_command_palette_action_error_message,
+            delete_terminal_action_error_message,
         )),
     });
 
@@ -329,10 +365,11 @@ fn DeleteAction(
                             </ConfirmationDialogTrigger>
                             <ConfirmationDialogContent
                                 close_label=t_string!(i18n, common.close)
+                                close_disabled=delete_action.pending()
                                 title=t_string!(i18n, shared_actions.delete_title)
                                 description=t_string!(i18n, shared_actions.delete_description)
                             >
-                                <DialogActions>
+                                <DialogActions slot:actions>
                                     <IconButton
                                         variant=IconButtonVariant::Primary
                                         aria_label_signal=Signal::derive(move || {

@@ -107,6 +107,11 @@ mod tests {
             ProfileName::try_new("work").unwrap(),
             [project_id("ONE"), project_id("TWO")],
             ProfileFileFilter::ProfileProjects,
+            mimux_models::profiles::appearance::ProfileAppearance::try_new(
+                "folder-git-2",
+                "#f47700",
+            )
+            .unwrap(),
         )
         .unwrap();
         ProfileProjectsDraft::from_profile(&profile)

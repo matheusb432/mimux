@@ -18,7 +18,8 @@ build *args:
 
 # Build only the Leptos client.
 [group('build')]
-build-client *args: (frontend::build args)
+build-client *args:
+    @just frontend build "$@"
 
 # Serve the development-only component preview gallery.
 # Holt locates its preview stylesheet output through an OUT_DIR ancestor named `target`.
@@ -74,6 +75,7 @@ bootstrap *args:
 setup *args:
     cargo fetch {{ args }}
     cargo run --quiet -p xtask -- database-setup
+    @just install-browsers
 
 # Run the release gate, rebuild, and deploy the loopback server.
 [group('release')]
@@ -90,6 +92,11 @@ up *args:
 # Stop the detached server.
 [group('development')]
 down *args: (server::down args)
+
+# Install matching Playwright browsers; defaults to WebKit.
+[group('setup')]
+install-browsers *args:
+    @PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --quiet --locked -p mimux-e2e --bin install-browsers -- "$@"
 
 # Report server and multiplexer status.
 [group('development')]
@@ -113,7 +120,7 @@ test *args:
 test-docs:
     @cargo test --doc --workspace --exclude mimux-e2e
 
-# Build release artifacts, then run the browser journeys with a ten-minute process bound.
+# Build release artifacts, then run the WebKit phone journeys.
 [group('quality')]
 test-e2e *args:
     @just build --release
@@ -122,7 +129,17 @@ test-e2e *args:
 # Run browser journeys and retain screenshots for passing specs.
 [group('quality')]
 test-e2e-evidences *args:
-    @TEST_EVIDENCES_OUTPUT_PATH="{{ justfile_directory() }}/.artifacts/e2e" just test-e2e "$@"
+    @MIMUX_E2E_EVIDENCES=1 just test-e2e "$@"
+
+# Verify xterm renderer and phone layout contracts against the release client.
+[group('quality')]
+test-rendering *args:
+    @just build --release
+    @just _test-rendering "$@"
+
+[private]
+_test-rendering *args:
+    @PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo nextest run --locked -p mimux-e2e --test rendering --profile e2e "$@"
 
 # Run every host test, doctest, and release-built browser journey.
 [group('quality')]
@@ -130,10 +147,11 @@ test-all *args:
     @just test "$@"
     @just test-docs
     @just test-e2e
+    @just _test-rendering
 
 [private]
 _test-e2e *args:
-    @timeout --signal=TERM --kill-after=30s 10m cargo run --quiet -p xtask -- test-browser "$@"
+    @PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo nextest run --locked -p mimux-e2e --test browser --profile e2e "$@"
 
 # Run the full test matrix against release artifacts already built by the caller.
 [private]
@@ -141,6 +159,7 @@ _test-all-prebuilt:
     @just test
     @just test-docs
     @just _test-e2e
+    @just _test-rendering
 
 # Collect Nextest and doctest coverage, then remove the isolated coverage target.
 [group('quality')]
@@ -184,3 +203,15 @@ bench-projects *args:
 [group('performance')]
 bench-browser *args:
     @cargo run --quiet -p xtask -- bench-browser {{ args }}
+
+# Compare release-browser terminal swipes with the local baseline.
+[group('performance')]
+bench-swipes *args:
+    @just build --release
+    @MIMUX_BROWSER=chromium PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --quiet --locked --release -p mimux-e2e --bin terminal_swipe_report -- {{ args }}
+
+# Compare browser renderer memory and CPU for 4-10 open terminals.
+[group('performance')]
+bench-terminal-browser *args:
+    @just build --release
+    @MIMUX_BROWSER=chromium PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --quiet --locked --release -p mimux-e2e --bin terminal_browser_report -- {{ args }}

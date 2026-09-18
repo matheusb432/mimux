@@ -60,7 +60,6 @@ pub fn provide_toasts() -> ToastContext {
 #[component]
 pub fn ToastLayer() -> impl IntoView {
     let toast_context = expect_context::<ToastContext>();
-
     view! {
         <div class="ui-toast-layer" role="status" aria-live="polite">
             <For each=move || toast_context.items.get() key=|toast| toast.id let:toast>

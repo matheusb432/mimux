@@ -140,6 +140,18 @@ impl ManagedShell {
         Ok(shell)
     }
 
+    pub(super) fn shutdown(&self) {
+        lock_recover(&self.output).end();
+        let process = lock_recover(&self.process).take();
+        if let Some(process) = process {
+            process.shutdown();
+        }
+        let output_handle = lock_recover(&self.output_handle).take();
+        if let Some(output_handle) = output_handle {
+            let _ = output_handle.join();
+        }
+    }
+
     pub(super) fn is_ended(&self) -> bool {
         lock_recover(&self.output).ended
     }

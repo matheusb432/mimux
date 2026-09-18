@@ -88,9 +88,7 @@ pub(crate) fn ConnectionsView(on_back: Callback<()>) -> impl IntoView {
                     fallback=move || {
                         view! {
                             <Show when=move || session.state.get() != AuthenticationState::Checking>
-                                <Card>
-                                    <PairingForm />
-                                </Card>
+                                <PairingForm />
                             </Show>
                         }
                     }
@@ -214,7 +212,7 @@ fn ConnectionSettingsLoaded(
             <div class="connection-section">
                 <div class="connection-pair-header">
                     <div>
-                        <h1 class="connection-heading">"Connect a device"</h1>
+                        <h2 class="connection-heading">"Connect a device"</h2>
                         <p class="connection-description">
                             "Create a code for another phone or browser."
                         </p>

@@ -1,7 +1,7 @@
 //! Terminal-owned execution for actions shared by the command palette and keybar.
 
 use leptos::prelude::*;
-use mimux_models::{CmdPaletteAction, Project, TerminalBuiltInAction};
+use mimux_models::{Project, TerminalAction, TerminalActionDefinition, TerminalBuiltInAction};
 
 use super::{
     super::{
@@ -9,13 +9,13 @@ use super::{
         terminal_model::{
             project_sessions::project_for_session,
             terminal_input::{
-                TerminalInput, TerminalKey, TerminalModifier, cmd_palette_action_bytes,
-                encode_terminal_input,
+                TerminalInput, TerminalKey, TerminalModifier, encode_terminal_input,
+                terminal_action_bytes,
             },
         },
         terminal_state::TerminalSessionsContext,
     },
-    project_session_creator::ProjectSessionCreatorContext,
+    project_sessions::ProjectSessionsContext,
     terminal_paste_interaction::TerminalPasteInteraction,
     terminal_selection_interaction::TerminalSelectionInteraction,
 };
@@ -25,7 +25,7 @@ use crate::{
     views::{
         projects::{api::query::use_list_projects, enabled_projects},
         terminal::{
-            terminal_actions::{TerminalActionHandlers, TerminalActionSelection},
+            terminal_actions::TerminalActionHandlers,
             terminal_settings::terminal_settings_storage::TerminalSettingsContext,
         },
     },
@@ -36,7 +36,7 @@ struct TerminalActionExecution {
     terminal_sessions: TerminalSessionsContext,
     available_terminal_sessions: AvailableTerminalSessionsContext,
     projects: LocalResource<Result<Vec<Project>, crate::shared::grpc::RequestError>>,
-    project_session_creator: ProjectSessionCreatorContext,
+    project_sessions: ProjectSessionsContext,
     terminal_settings: TerminalSettingsContext,
     quick_upload: super::terminal_quick_upload::QuickUploadContext,
     app_navigation: AppNavigation,
@@ -52,7 +52,7 @@ impl TerminalActionExecution {
             terminal_sessions,
             available_terminal_sessions: expect_context::<AvailableTerminalSessionsContext>(),
             projects: use_list_projects(),
-            project_session_creator: expect_context::<ProjectSessionCreatorContext>(),
+            project_sessions: expect_context::<ProjectSessionsContext>(),
             terminal_settings: expect_context::<TerminalSettingsContext>(),
             quick_upload: expect_context::<super::terminal_quick_upload::QuickUploadContext>(),
             app_navigation: use_app_navigation(),
@@ -70,14 +70,16 @@ impl TerminalActionExecution {
     fn handlers(self) -> TerminalActionHandlers {
         TerminalActionHandlers::new(
             Callback::new(move |selection| self.is_available(&selection)),
-            Callback::new(move |selection| self.activate(selection)),
+            Callback::new(move |selection| self.activate(&selection)),
         )
     }
 
-    fn is_available(self, selection: &TerminalActionSelection) -> bool {
-        match selection {
-            TerminalActionSelection::Custom(_) => terminal_input_available(self.terminal_sessions),
-            TerminalActionSelection::BuiltIn(action) => self.built_in_is_available(*action),
+    fn is_available(self, selection: &TerminalAction) -> bool {
+        match selection.definition() {
+            TerminalActionDefinition::KeyCombination(_) | TerminalActionDefinition::Text(_) => {
+                terminal_input_available(self.terminal_sessions)
+            }
+            TerminalActionDefinition::BuiltIn(action) => self.built_in_is_available(*action),
         }
     }
 
@@ -87,11 +89,11 @@ impl TerminalActionExecution {
             TerminalBuiltInAction::OpenTerminalPicker
             | TerminalBuiltInAction::OpenSettings
             | TerminalBuiltInAction::CycleTheme => true,
-            TerminalBuiltInAction::CreateProjectSession => project_session_creator_available(
+            TerminalBuiltInAction::CreateProjectSession => project_sessions_available(
                 self.terminal_sessions,
                 self.available_terminal_sessions,
                 self.projects,
-                self.project_session_creator,
+                self.project_sessions,
             ),
             TerminalBuiltInAction::PasteClipboard => {
                 self.terminal_sessions.active_terminal_is_interactive()
@@ -120,18 +122,22 @@ impl TerminalActionExecution {
         }
     }
 
-    fn activate(self, selection: TerminalActionSelection) -> bool {
-        match selection {
-            TerminalActionSelection::Custom(action) => self.activate_custom(&action),
-            TerminalActionSelection::BuiltIn(action) => self.activate_built_in(action),
+    fn activate(self, selection: &TerminalAction) -> bool {
+        match selection.definition() {
+            TerminalActionDefinition::KeyCombination(_) | TerminalActionDefinition::Text(_) => {
+                self.activate_custom(selection)
+            }
+            TerminalActionDefinition::BuiltIn(action) => self.activate_built_in(*action),
         }
     }
 
-    fn activate_custom(self, action: &CmdPaletteAction) -> bool {
+    fn activate_custom(self, action: &TerminalAction) -> bool {
         if !terminal_input_available_untracked(self.terminal_sessions) {
             return false;
         }
-        let bytes = cmd_palette_action_bytes(action.definition());
+        let Some(bytes) = terminal_action_bytes(action.definition()) else {
+            return false;
+        };
         self.terminal_sessions
             .try_with_active_capabilities_untracked(|capabilities| {
                 (capabilities.send)(&bytes);
@@ -184,11 +190,11 @@ impl TerminalActionExecution {
                 self.app_navigation.terminal.picker();
                 true
             }
-            TerminalBuiltInAction::CreateProjectSession => open_project_session_creator(
+            TerminalBuiltInAction::CreateProjectSession => open_project_sessions(
                 self.terminal_sessions,
                 self.available_terminal_sessions,
                 self.projects,
-                self.project_session_creator,
+                self.project_sessions,
             ),
             TerminalBuiltInAction::PasteClipboard => self
                 .paste_interaction
@@ -269,11 +275,11 @@ fn send_interrupt(terminal_sessions: TerminalSessionsContext) -> bool {
     activated
 }
 
-fn project_session_creator_available(
+fn project_sessions_available(
     terminal_sessions: TerminalSessionsContext,
     available_terminal_sessions: AvailableTerminalSessionsContext,
     projects_resource: LocalResource<Result<Vec<Project>, crate::shared::grpc::RequestError>>,
-    creator: ProjectSessionCreatorContext,
+    creator: ProjectSessionsContext,
 ) -> bool {
     let projects = enabled_projects(
         projects_resource
@@ -288,15 +294,15 @@ fn project_session_creator_available(
         active
             .as_ref()
             .and_then(|name| project_for_session(&projects, &available_session_names, name))
-            .is_some_and(|project| creator.can_open(project, &available_session_names))
+            .is_some_and(|_| creator.can_open())
     })
 }
 
-fn open_project_session_creator(
+fn open_project_sessions(
     terminal_sessions: TerminalSessionsContext,
     available_terminal_sessions: AvailableTerminalSessionsContext,
     projects_resource: LocalResource<Result<Vec<Project>, crate::shared::grpc::RequestError>>,
-    creator: ProjectSessionCreatorContext,
+    creator: ProjectSessionsContext,
 ) -> bool {
     let Some(active_session) = terminal_sessions.active_terminal.get_untracked() else {
         return false;
@@ -315,7 +321,7 @@ fn open_project_session_creator(
     else {
         return false;
     };
-    creator.open(project.clone(), &available_session_names);
+    creator.open(project.clone());
     true
 }
 

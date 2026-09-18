@@ -67,7 +67,7 @@ leptos_i18n = { version = "=0.6.2", default-features = false, features = [
     "plurals",
 ] }
 nutype = "0.7"
-playwright-rs = "=0.15.1"
+playwright-rs = { version = "=0.18.0", default-features = false, features = ["native-tls", "macros", "ring"] }
 prost = "0.14.4"
 prost-types = "0.14.4"
 reqwest = { version = "0.13", default-features = false, features = [

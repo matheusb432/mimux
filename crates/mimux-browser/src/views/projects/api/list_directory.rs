@@ -28,6 +28,7 @@ pub(crate) async fn list_project_directory(
                 target: Some(target.clone()),
                 page_size: 500,
                 page_token,
+                show_hidden_files: true,
             }))
             .await?
             .into_inner()

@@ -1,50 +1,38 @@
 //! Shared terminal-action presentation and interaction contracts.
 
+use mimux_models::{TerminalActionConfiguration, TerminalActionId};
+
+pub(crate) mod api;
 pub(crate) mod item_configuration;
 
 use leptos::prelude::*;
 use leptos_i18n::td_string;
 use mimux_i18n::Locale;
 use mimux_models::{
-    CmdPaletteAction, CmdPaletteActionDefinition, CmdPaletteItemLabel, CmdPaletteKeypressModifier,
-    CmdPaletteMenuId, TerminalActionTarget, TerminalBuiltInAction, rgb_color::RgbColor,
+    CmdPaletteMenuId, TerminalAction, TerminalActionDefinition, TerminalActionLabel,
+    TerminalBuiltInAction, TerminalKeyCombinationModifier, rgb_color::RgbColor,
 };
 
 use crate::views::projects::project_icon_catalog::project_icon_option;
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum TerminalActionSelection {
-    Custom(CmdPaletteAction),
-    BuiltIn(TerminalBuiltInAction),
-}
-
-impl TerminalActionSelection {
-    pub(crate) fn resolve(
-        target: TerminalActionTarget,
-        actions: &[CmdPaletteAction],
-    ) -> Option<Self> {
-        match target {
-            TerminalActionTarget::Custom(action_id) => actions
-                .iter()
-                .find(|action| action.id() == action_id)
-                .cloned()
-                .map(Self::Custom),
-            TerminalActionTarget::BuiltIn(action) => Some(Self::BuiltIn(action)),
-        }
-    }
+pub(crate) fn resolve_terminal_action(
+    target: TerminalActionId,
+    actions: &[TerminalAction],
+) -> Option<TerminalAction> {
+    actions.iter().find(|action| action.id() == target).cloned()
 }
 
 #[derive(Clone, Copy)]
 pub(crate) struct TerminalActionHandlers {
-    is_available: Callback<TerminalActionSelection, bool>,
-    on_activate: Callback<TerminalActionSelection, bool>,
+    is_available: Callback<TerminalAction, bool>,
+    on_activate: Callback<TerminalAction, bool>,
 }
 
 impl TerminalActionHandlers {
     #[must_use]
     pub(crate) fn new(
-        is_available: Callback<TerminalActionSelection, bool>,
-        on_activate: Callback<TerminalActionSelection, bool>,
+        is_available: Callback<TerminalAction, bool>,
+        on_activate: Callback<TerminalAction, bool>,
     ) -> Self {
         Self {
             is_available,
@@ -52,11 +40,11 @@ impl TerminalActionHandlers {
         }
     }
 
-    pub(crate) fn is_available(self, selection: TerminalActionSelection) -> bool {
+    pub(crate) fn is_available(self, selection: TerminalAction) -> bool {
         self.is_available.run(selection)
     }
 
-    pub(crate) fn activate(self, selection: TerminalActionSelection) -> bool {
+    pub(crate) fn activate(self, selection: TerminalAction) -> bool {
         self.on_activate.run(selection)
     }
 }
@@ -87,42 +75,63 @@ impl TerminalActionKeybarContent {
     }
 }
 
-pub(crate) fn terminal_action_presentation(
-    locale: Locale,
-    selection: &TerminalActionSelection,
-) -> TerminalActionPresentation {
-    match selection {
-        TerminalActionSelection::Custom(action) => TerminalActionPresentation {
-            label: custom_action_display_label(action.label(), action.icon().as_ref()),
-            configured_label: action.label().map(ToString::to_string),
-            detail: custom_action_detail(locale, action.definition()),
-            icon: terminal_action_icon(action.icon().as_ref()),
-            color: action.color_override(),
-            keybar_content: if action.label().is_some() {
-                TerminalActionKeybarContent::IconAndLabel
-            } else {
-                TerminalActionKeybarContent::IconOnly
-            },
+pub(crate) fn action_configuration_icon_id(configuration: &TerminalActionConfiguration) -> &str {
+    configuration.icon().map_or_else(
+        || match configuration.definition() {
+            TerminalActionDefinition::BuiltIn(action) => built_in_icon_id(*action),
+            _ => "terminal",
         },
-        TerminalActionSelection::BuiltIn(action) => built_in_presentation(locale, *action),
+        AsRef::as_ref,
+    )
+}
+
+pub(crate) fn action_configuration_label(
+    locale: Locale,
+    configuration: &TerminalActionConfiguration,
+) -> String {
+    configuration.label().map_or_else(
+        || match configuration.definition() {
+            TerminalActionDefinition::BuiltIn(action) => built_in_label(locale, *action),
+            _ => custom_action_display_label(None, action_configuration_icon_id(configuration)),
+        },
+        ToString::to_string,
+    )
+}
+
+pub(crate) fn action_configuration_configured_label(
+    locale: Locale,
+    configuration: &TerminalActionConfiguration,
+) -> Option<String> {
+    match (configuration.appearance(), configuration.definition()) {
+        (None, TerminalActionDefinition::BuiltIn(action)) => Some(built_in_label(locale, *action)),
+        _ => configuration.label().map(ToString::to_string),
     }
 }
 
-pub(crate) fn built_in_presentation(
+pub(crate) fn terminal_action_presentation(
     locale: Locale,
-    action: TerminalBuiltInAction,
+    action: &TerminalAction,
 ) -> TerminalActionPresentation {
-    let label = built_in_label(locale, action);
+    let configuration = action.configuration();
+    let configured_label = action_configuration_configured_label(locale, configuration);
+    let keybar_content = match (configuration.appearance(), action.definition()) {
+        (None, TerminalActionDefinition::BuiltIn(action)) => {
+            built_in_keybar_label(*action).map(TerminalActionKeybarContent::CompactLabel)
+        }
+        _ => None,
+    }
+    .unwrap_or(if configured_label.is_some() {
+        TerminalActionKeybarContent::IconAndLabel
+    } else {
+        TerminalActionKeybarContent::IconOnly
+    });
     TerminalActionPresentation {
-        configured_label: Some(label.clone()),
-        label,
-        detail: built_in_detail(locale, action),
-        icon: built_in_icon(action),
-        color: None,
-        keybar_content: built_in_keybar_label(action).map_or(
-            TerminalActionKeybarContent::IconAndLabel,
-            TerminalActionKeybarContent::CompactLabel,
-        ),
+        label: action_configuration_label(locale, configuration),
+        configured_label,
+        detail: terminal_action_detail(locale, action.definition()),
+        icon: terminal_action_icon(action_configuration_icon_id(configuration)),
+        color: configuration.color_override(),
+        keybar_content,
     }
 }
 
@@ -187,27 +196,27 @@ fn built_in_detail(locale: Locale, action: TerminalBuiltInAction) -> String {
     .to_owned()
 }
 
-fn built_in_icon(action: TerminalBuiltInAction) -> icondata::Icon {
+pub(crate) fn built_in_icon_id(action: TerminalBuiltInAction) -> &'static str {
     match action {
         TerminalBuiltInAction::Escape
         | TerminalBuiltInAction::Tab
         | TerminalBuiltInAction::Control
-        | TerminalBuiltInAction::Alt => icondata::LuKeyboard,
-        TerminalBuiltInAction::Interrupt => icondata::LuCircleX,
-        TerminalBuiltInAction::Backspace => icondata::LuDelete,
-        TerminalBuiltInAction::Left => icondata::LuArrowLeft,
-        TerminalBuiltInAction::Up => icondata::LuArrowUp,
-        TerminalBuiltInAction::Down => icondata::LuArrowDown,
-        TerminalBuiltInAction::Right => icondata::LuArrowRight,
-        TerminalBuiltInAction::Home => icondata::LuArrowLeftToLine,
-        TerminalBuiltInAction::End => icondata::LuArrowRightToLine,
-        TerminalBuiltInAction::OpenTerminalPicker => icondata::LuSquareTerminal,
-        TerminalBuiltInAction::CreateProjectSession => icondata::LuPlus,
-        TerminalBuiltInAction::PasteClipboard => icondata::LuClipboardPaste,
-        TerminalBuiltInAction::BeginSelection => icondata::LuTextSelect,
-        TerminalBuiltInAction::OpenSettings => icondata::LuSettings2,
-        TerminalBuiltInAction::CycleTheme => icondata::LuPalette,
-        TerminalBuiltInAction::QuickUpload => icondata::LuUpload,
+        | TerminalBuiltInAction::Alt => "keyboard",
+        TerminalBuiltInAction::Interrupt => "circle-x",
+        TerminalBuiltInAction::Backspace => "delete",
+        TerminalBuiltInAction::Left => "arrow-left",
+        TerminalBuiltInAction::Up => "arrow-up",
+        TerminalBuiltInAction::Down => "arrow-down",
+        TerminalBuiltInAction::Right => "arrow-right",
+        TerminalBuiltInAction::Home => "arrow-left-to-line",
+        TerminalBuiltInAction::End => "arrow-right-to-line",
+        TerminalBuiltInAction::OpenTerminalPicker => "terminal",
+        TerminalBuiltInAction::CreateProjectSession => "plus",
+        TerminalBuiltInAction::PasteClipboard => "clipboard-paste",
+        TerminalBuiltInAction::BeginSelection => "text-select",
+        TerminalBuiltInAction::OpenSettings => "settings-2",
+        TerminalBuiltInAction::CycleTheme => "palette",
+        TerminalBuiltInAction::QuickUpload => "upload",
     }
 }
 
@@ -240,7 +249,7 @@ pub(crate) fn terminal_action_icon(icon_id: &str) -> icondata::Icon {
 }
 
 pub(crate) fn custom_action_display_label(
-    label: Option<&CmdPaletteItemLabel>,
+    label: Option<&TerminalActionLabel>,
     icon_id: &str,
 ) -> String {
     label.map_or_else(
@@ -256,24 +265,25 @@ pub(crate) fn custom_action_display_label(
 fn keypress_shortcut(
     locale: Locale,
     key: String,
-    modifier: Option<CmdPaletteKeypressModifier>,
+    modifier: Option<TerminalKeyCombinationModifier>,
 ) -> String {
     let Some(modifier) = modifier else {
         return key;
     };
     let modifier = match modifier {
-        CmdPaletteKeypressModifier::Control => td_string!(locale, command_palette.control),
-        CmdPaletteKeypressModifier::Alt => td_string!(locale, command_palette.alt),
+        TerminalKeyCombinationModifier::Control => td_string!(locale, command_palette.control),
+        TerminalKeyCombinationModifier::Alt => td_string!(locale, command_palette.alt),
     };
     format!("{modifier} + {key}")
 }
 
-pub(crate) fn custom_action_detail(
+pub(crate) fn terminal_action_detail(
     locale: Locale,
-    definition: &CmdPaletteActionDefinition,
+    definition: &TerminalActionDefinition,
 ) -> String {
     match definition {
-        CmdPaletteActionDefinition::Keypress(keypress) => {
+        TerminalActionDefinition::BuiltIn(action) => built_in_detail(locale, *action),
+        TerminalActionDefinition::KeyCombination(keypress) => {
             let key = keypress
                 .key()
                 .as_ref()
@@ -287,20 +297,17 @@ pub(crate) fn custom_action_detail(
             let shortcut = keypress_shortcut(locale, key, keypress.modifier());
             td_string!(locale, command_palette.shared_shortcut, shortcut = shortcut)
         }
-        CmdPaletteActionDefinition::Text(action) if action.submit() => {
+        TerminalActionDefinition::Text(action) if action.submit() => {
             td_string!(locale, command_palette.shared_command).to_owned()
         }
-        CmdPaletteActionDefinition::Text(_) => {
+        TerminalActionDefinition::Text(_) => {
             td_string!(locale, command_palette.shared_text).to_owned()
         }
     }
 }
 
-pub(crate) fn terminal_action_key(target: TerminalActionTarget) -> String {
-    match target {
-        TerminalActionTarget::Custom(action_id) => format!("action:{action_id}"),
-        TerminalActionTarget::BuiltIn(action) => format!("built-in:{action}"),
-    }
+pub(crate) fn terminal_action_key(target: TerminalActionId) -> String {
+    format!("action:{target}")
 }
 
 pub(crate) fn cmd_palette_menu_key(menu_id: CmdPaletteMenuId) -> String {
@@ -310,57 +317,61 @@ pub(crate) fn cmd_palette_menu_key(menu_id: CmdPaletteMenuId) -> String {
 #[cfg(test)]
 mod tests {
     use mimux_models::{
-        CmdPaletteActionConfiguration, CmdPaletteActionDefinition, CmdPaletteActionId,
-        CmdPaletteActionText, CmdPaletteIcon, CmdPaletteItemLabel, CmdPaletteKeypress,
-        CmdPaletteKeypressKey, CmdPaletteTextAction,
+        TerminalActionConfiguration, TerminalActionDefinition, TerminalActionIcon,
+        TerminalActionId, TerminalActionLabel, TerminalActionText, TerminalKeyCombination,
+        TerminalKeyCombinationKey, TerminalTextAction,
     };
 
     use super::*;
 
-    fn action_with(id: i64, label: &str) -> CmdPaletteAction {
-        CmdPaletteAction::new(
-            CmdPaletteActionId::try_new(id).unwrap(),
-            CmdPaletteActionConfiguration::new(
-                Some(CmdPaletteItemLabel::try_new(label).unwrap()),
-                CmdPaletteIcon::try_new("terminal").unwrap(),
-                CmdPaletteActionDefinition::Text(CmdPaletteTextAction::new(
-                    CmdPaletteActionText::try_new("git status").unwrap(),
+    fn action_with(id: i64, label: &str) -> TerminalAction {
+        TerminalAction::new(
+            TerminalActionId::try_new(id).unwrap(),
+            TerminalActionConfiguration::new(
+                Some(TerminalActionLabel::try_new(label).unwrap()),
+                TerminalActionIcon::try_new("terminal").unwrap(),
+                TerminalActionDefinition::Text(TerminalTextAction::new(
+                    TerminalActionText::try_new("git status").unwrap(),
                     false,
                 )),
             ),
         )
     }
 
-    fn action() -> CmdPaletteAction {
+    fn action() -> TerminalAction {
         action_with(7, "Status")
     }
 
-    #[test]
-    fn selections_resolve_built_ins_and_cataloged_custom_actions() {
-        let action = action();
+    fn built_in(action: TerminalBuiltInAction) -> TerminalAction {
+        TerminalAction::new(
+            TerminalActionId::try_new(action as i64 + 100).unwrap(),
+            TerminalActionConfiguration::with_default_appearance(
+                TerminalActionDefinition::BuiltIn(action),
+            ),
+        )
+    }
 
+    #[test]
+    fn selections_resolve_every_kind_through_the_catalog() {
+        let custom = action();
+        let paste = built_in(TerminalBuiltInAction::PasteClipboard);
+        let actions = [custom.clone(), paste.clone()];
+        assert_eq!(resolve_terminal_action(custom.id(), &actions), Some(custom));
         assert_eq!(
-            TerminalActionSelection::resolve(
-                TerminalActionTarget::Custom(action.id()),
-                std::slice::from_ref(&action),
-            ),
-            Some(TerminalActionSelection::Custom(action))
+            resolve_terminal_action(paste.id(), &actions),
+            Some(paste.clone())
         );
-        assert_eq!(
-            TerminalActionSelection::resolve(
-                TerminalActionTarget::BuiltIn(TerminalBuiltInAction::PasteClipboard),
-                &[],
-            ),
-            Some(TerminalActionSelection::BuiltIn(
-                TerminalBuiltInAction::PasteClipboard
-            ))
-        );
+        assert_eq!(resolve_terminal_action(paste.id(), &[]), None);
     }
 
     #[test]
     fn built_in_presentation_covers_compact_and_full_keybar_actions() {
-        let escape = built_in_presentation(Locale::pt_BR, TerminalBuiltInAction::Escape);
-        let paste = built_in_presentation(Locale::en, TerminalBuiltInAction::PasteClipboard);
+        let escape =
+            terminal_action_presentation(Locale::pt_BR, &built_in(TerminalBuiltInAction::Escape));
+        let paste = terminal_action_presentation(
+            Locale::en,
+            &built_in(TerminalBuiltInAction::PasteClipboard),
+        );
 
         assert_eq!(escape.label, "Escape");
         assert_eq!(
@@ -376,20 +387,19 @@ mod tests {
 
     #[test]
     fn unlabeled_custom_action_uses_icon_only_keybar_content() {
-        let action = CmdPaletteAction::new(
-            CmdPaletteActionId::try_new(8).unwrap(),
-            CmdPaletteActionConfiguration::new(
+        let action = TerminalAction::new(
+            TerminalActionId::try_new(8).unwrap(),
+            TerminalActionConfiguration::new(
                 None,
-                CmdPaletteIcon::try_new("terminal").unwrap(),
-                CmdPaletteActionDefinition::Text(CmdPaletteTextAction::new(
-                    CmdPaletteActionText::try_new("hx").unwrap(),
+                TerminalActionIcon::try_new("terminal").unwrap(),
+                TerminalActionDefinition::Text(TerminalTextAction::new(
+                    TerminalActionText::try_new("hx").unwrap(),
                     true,
                 )),
             ),
         );
 
-        let presentation =
-            terminal_action_presentation(Locale::en, &TerminalActionSelection::Custom(action));
+        let presentation = terminal_action_presentation(Locale::en, &action);
 
         assert_eq!(presentation.label, "Terminal");
         assert_eq!(
@@ -400,33 +410,33 @@ mod tests {
     }
 
     #[test]
-    fn custom_action_details_present_shortcuts_and_text_macros() {
-        let shortcut = CmdPaletteActionDefinition::Keypress(
-            CmdPaletteKeypress::try_new(
-                CmdPaletteKeypressKey::try_new("g").unwrap(),
-                Some(CmdPaletteKeypressModifier::Control),
+    fn terminal_action_details_present_shortcuts_and_text_macros() {
+        let shortcut = TerminalActionDefinition::KeyCombination(
+            TerminalKeyCombination::try_new(
+                TerminalKeyCombinationKey::try_new("g").unwrap(),
+                Some(TerminalKeyCombinationModifier::Control),
             )
             .unwrap(),
         );
-        let text = CmdPaletteActionDefinition::Text(CmdPaletteTextAction::new(
-            CmdPaletteActionText::try_new("git status").unwrap(),
+        let text = TerminalActionDefinition::Text(TerminalTextAction::new(
+            TerminalActionText::try_new("git status").unwrap(),
             false,
         ));
-        let command = CmdPaletteActionDefinition::Text(CmdPaletteTextAction::new(
-            CmdPaletteActionText::try_new("git status").unwrap(),
+        let command = TerminalActionDefinition::Text(TerminalTextAction::new(
+            TerminalActionText::try_new("git status").unwrap(),
             true,
         ));
 
         assert_eq!(
-            custom_action_detail(Locale::en, &shortcut),
+            terminal_action_detail(Locale::en, &shortcut),
             "Shared / Ctrl + G"
         );
         assert_eq!(
-            custom_action_detail(Locale::pt_BR, &text),
+            terminal_action_detail(Locale::pt_BR, &text),
             "Compartilhada / texto"
         );
         assert_eq!(
-            custom_action_detail(Locale::en, &command),
+            terminal_action_detail(Locale::en, &command),
             "Shared / command"
         );
     }

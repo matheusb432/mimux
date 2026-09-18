@@ -7,7 +7,6 @@ use mimux_ui_contracts::test_ids;
 
 use super::{
     super::terminal_state::{TerminalSessionsContext, terminal_status_label},
-    terminal_command_palette::TerminalCommandPalette,
     terminal_selection_interaction::TerminalSelectionInteraction,
 };
 use crate::shared::ui::{
@@ -16,7 +15,7 @@ use crate::shared::ui::{
     lucide_icon::LucideIcon,
 };
 
-/// Renders the active terminal's palette or selection actions above the key tray.
+/// Keeps selection recovery reachable independently of the control arrangement.
 #[component]
 pub(in crate::views::terminal) fn TerminalFloatingActions() -> impl IntoView {
     let i18n = use_i18n();
@@ -50,12 +49,7 @@ pub(in crate::views::terminal) fn TerminalFloatingActions() -> impl IntoView {
                 }
                     .into_any()
             } else {
-                view! {
-                    <FloatingControl placement=FloatingControlPlacement::BottomEndAboveBar>
-                        <TerminalCommandPalette />
-                    </FloatingControl>
-                }
-                    .into_any()
+                ().into_any()
             }
         }}
     }

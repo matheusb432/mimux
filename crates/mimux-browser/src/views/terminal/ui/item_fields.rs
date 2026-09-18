@@ -1,13 +1,16 @@
 use leptos::prelude::*;
+use leptos_i18n::t_string;
+use mimux_i18n::use_i18n;
 use mimux_models::rgb_color::RgbColor;
 
 use crate::{
     shared::ui::{
         field_label::FieldLabel,
         icon_picker::{IconPicker, IconPickerOption},
+        lucide_icon::LucideIcon,
         text_input::{TextInput, TextInputSurface},
     },
-    views::projects::project_icon_catalog::PROJECT_ICON_OPTIONS,
+    views::projects::project_icon_catalog::{PROJECT_ICON_OPTIONS, project_icon_option},
 };
 
 #[component]
@@ -26,6 +29,8 @@ pub(crate) fn CommandPaletteItemFields(
     #[prop(optional, into)] disabled: Signal<bool>,
     #[prop(default = true)] label_required: bool,
 ) -> impl IntoView {
+    let i18n = use_i18n();
+    let icon = Signal::derive(move || project_icon_option(&icon_id.get()));
     let icon_options = PROJECT_ICON_OPTIONS
         .iter()
         .map(|option| IconPickerOption::new(option.id, option.label, option.data))
@@ -48,7 +53,17 @@ pub(crate) fn CommandPaletteItemFields(
             />
         </div>
 
-        <div class="mt-4">
+        <details class="ui-appearance-disclosure">
+            <summary>
+                {move || {
+                    icon.get()
+                        .map(|icon| {
+                            view! { <LucideIcon icon=icon.data color=color.get() size=20 /> }
+                        })
+                }} <span>{t_string!(i18n, command_palette.icon_label)}</span>
+                <small>{move || icon.get().map(|icon| icon.label)}</small>
+                <LucideIcon icon=icondata::LuChevronDown size=16 />
+            </summary>
             <IconPicker
                 options=icon_options
                 selected_id=icon_id
@@ -57,6 +72,6 @@ pub(crate) fn CommandPaletteItemFields(
                 search_test_id=icon_search_test_id
                 option_test_id=icon_option_test_id
             />
-        </div>
+        </details>
     }
 }

@@ -156,45 +156,7 @@ fn ship_missing_commands_reports_bootstrap_recovery() {
 }
 
 #[test]
-fn test_browser_list_uses_the_selected_cargo_harnesses_without_runtime_prerequisites() {
-    use std::{fs, os::unix::fs::PermissionsExt as _};
-
-    let temp = tempfile::tempdir().unwrap();
-    let bin = temp.path().join("bin");
-    let log = temp.path().join("cargo.log");
-    fs::create_dir(&bin).unwrap();
-    let cargo = bin.join("cargo");
-    fs::write(
-        &cargo,
-        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$MIMUX_AUTOMATION_TEST_LOG\"\nprintf '%s_journey: test\\n' \"$MIMUX_BROWSER\"\n",
-    )
-    .unwrap();
-    fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).unwrap();
-    let path = format!(
-        "{}:{}",
-        bin.display(),
-        std::env::var("PATH").unwrap_or_default()
-    );
-
-    Command::cargo_bin("xtask")
-        .unwrap()
-        .args(["test-browser", "--list"])
-        .env("PATH", path)
-        .env("XTASK_ROOT_OVERRIDE", temp.path())
-        .env("MIMUX_AUTOMATION_TEST_LOG", &log)
-        .assert()
-        .success()
-        .stdout("webkit_journey: test\nchromium_journey: test\n");
-
-    assert_eq!(
-        fs::read_to_string(log).unwrap(),
-        "test -p mimux-e2e --test browser -- --list --skip pwa_journey::\n\
-         test -p mimux-e2e --test browser -- --list pwa_journey::\n"
-    );
-}
-
-#[test]
-fn build_release_builds_frontend_before_backend() {
+fn build_release_preserves_identical_assets_and_promotes_changed_output() {
     use std::{fs, os::unix::fs::PermissionsExt as _};
 
     let dir = tempfile::TempDir::new().unwrap();
@@ -222,6 +184,24 @@ fn build_release_builds_frontend_before_backend() {
         .unwrap();
         fs::set_permissions(executable, fs::Permissions::from_mode(0o755)).unwrap();
     }
+    let staged = dir.path().join(".artifacts/client-dist");
+    let embedded = dir.path().join("crates/mimux-server/browser-dist");
+    fs::create_dir_all(staged.join("assets")).unwrap();
+    fs::write(staged.join("index.html"), "new index").unwrap();
+    fs::write(staged.join("assets/unchanged.css"), "same css").unwrap();
+    fs::create_dir_all(embedded.join("assets")).unwrap();
+    fs::create_dir_all(embedded.join("obsolete")).unwrap();
+    fs::write(embedded.join("index.html"), "old index").unwrap();
+    fs::write(embedded.join("assets/unchanged.css"), "same css").unwrap();
+    fs::write(embedded.join("obsolete/old.js"), "old asset").unwrap();
+    let unchanged = embedded.join("assets/unchanged.css");
+    let previous = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(100);
+    fs::File::options()
+        .write(true)
+        .open(&unchanged)
+        .unwrap()
+        .set_times(fs::FileTimes::new().set_modified(previous))
+        .unwrap();
     let path = format!(
         "{}:{}",
         bin.display(),
@@ -239,9 +219,20 @@ fn build_release_builds_frontend_before_backend() {
 
     assert_eq!(
         fs::read_to_string(log).unwrap(),
-        "trunk --config crates/mimux-browser/Trunk.toml build --release\n\
-         cargo build --release -p mimux\n"
+        format!(
+            "trunk --config crates/mimux-browser/Trunk.toml build --release --dist {}\ncargo build --release -p mimux\n",
+            staged.display()
+        )
     );
+    assert_eq!(
+        fs::read_to_string(embedded.join("index.html")).unwrap(),
+        "new index"
+    );
+    assert_eq!(
+        fs::metadata(unchanged).unwrap().modified().unwrap(),
+        previous
+    );
+    assert!(!embedded.join("obsolete").exists());
     assert!(
         dir.path()
             .join("crates/mimux-server/browser-dist/.gitkeep")

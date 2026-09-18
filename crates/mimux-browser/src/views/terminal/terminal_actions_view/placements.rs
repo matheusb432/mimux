@@ -1,14 +1,10 @@
 use leptos::prelude::*;
-use leptos_i18n::{t_string, td_string};
+use leptos_i18n::t_string;
 use mimux_i18n::{
-    get_command_palette_action_placements_error_message,
-    list_command_palette_actions_error_message,
-    replace_command_palette_action_placements_error_message, use_i18n,
+    get_terminal_action_placements_error_message, list_terminal_actions_error_message,
+    replace_terminal_action_placements_error_message, use_i18n,
 };
-use mimux_models::{
-    CmdPaletteAction, CmdPaletteActionId, CmdPaletteMenuPlacementOption, ProfileId,
-};
-use mimux_ui_contracts::test_ids;
+use mimux_models::{TerminalAction, TerminalActionId, TerminalActionPlacements};
 
 use super::{action_id_parameter, draft::ActionPlacementDraftState};
 use crate::{
@@ -21,27 +17,24 @@ use crate::{
             button::{Button, ButtonSize, ButtonVariant},
             card::Card,
             checkbox::Checkbox,
-            chevron::Chevron,
             eyebrow::Eyebrow,
             list_item_text::ListItemText,
-            note::Note,
             screen_body::{ScreenBody, ScreenBodyPresentation},
-            settings_row::SettingsRow,
             status_state::{StatusState, StatusStateVariant},
         },
+        unsaved_changes::use_unsaved_changes,
     },
-    views::terminal::{
-        cmd_pallete::api::{
+    views::terminal::terminal_actions::{
+        action_configuration_label,
+        api::{
             query::{
-                invalidate_command_palette_action_placement_query,
-                use_get_command_palette_action_placements, use_list_command_palette_actions,
+                invalidate_terminal_action_placement_query, use_get_terminal_action_placements,
+                use_list_terminal_actions,
             },
             replace_action_placements::{
-                ReplaceCommandPaletteActionPlacements,
-                use_replace_command_palette_action_placements,
+                ReplaceTerminalActionPlacements, use_replace_terminal_action_placements,
             },
         },
-        terminal_actions::custom_action_display_label,
     },
 };
 
@@ -75,10 +68,10 @@ pub(crate) fn TerminalActionPlacementsView() -> impl IntoView {
 }
 
 #[component]
-fn TerminalActionPlacementsRoute(action_id: CmdPaletteActionId) -> impl IntoView {
+fn TerminalActionPlacementsRoute(action_id: TerminalActionId) -> impl IntoView {
     let i18n = use_i18n();
-    let actions_resource = use_list_command_palette_actions();
-    let placements_resource = use_get_command_palette_action_placements(action_id);
+    let actions_resource = use_list_terminal_actions();
+    let placements_resource = use_get_terminal_action_placements(action_id);
 
     view! {
         <Transition fallback=move || {
@@ -97,10 +90,10 @@ fn TerminalActionPlacementsRoute(action_id: CmdPaletteActionId) -> impl IntoView
                 (_, Some(Err(error))) => {
                     view! { <PlacementLoadError action_id error action_error=false /> }.into_any()
                 }
-                (Some(Ok(actions)), Some(Ok(profiles))) => {
+                (Some(Ok(actions)), Some(Ok(placements))) => {
                     match actions.into_iter().find(|action| action.id() == action_id) {
                         Some(action) => {
-                            view! { <LoadedActionPlacements action profiles /> }.into_any()
+                            view! { <LoadedActionPlacements action placements /> }.into_any()
                         }
                         None => {
                             view! {
@@ -120,7 +113,7 @@ fn TerminalActionPlacementsRoute(action_id: CmdPaletteActionId) -> impl IntoView
 
 #[component]
 fn PlacementLoadError(
-    action_id: CmdPaletteActionId,
+    action_id: TerminalActionId,
     error: RequestError,
     action_error: bool,
 ) -> impl IntoView {
@@ -131,9 +124,9 @@ fn PlacementLoadError(
         &error,
         |locale, detail| {
             if action_error {
-                list_command_palette_actions_error_message(locale, detail)
+                list_terminal_actions_error_message(locale, detail)
             } else {
-                get_command_palette_action_placements_error_message(locale, detail)
+                get_terminal_action_placements_error_message(locale, detail)
             }
         },
     );
@@ -144,9 +137,9 @@ fn PlacementLoadError(
                 size=ButtonSize::Compact
                 on_click=Callback::new(move |()| {
                     if action_error {
-                        crate::views::terminal::cmd_pallete::api::query::invalidate_command_palette_action_queries();
+                        crate::views::terminal::terminal_actions::api::query::invalidate_terminal_action_queries();
                     } else {
-                        invalidate_command_palette_action_placement_query(action_id);
+                        invalidate_terminal_action_placement_query(action_id);
                     }
                 })
             >
@@ -168,281 +161,107 @@ fn PlacementLoadError(
 
 #[component]
 fn LoadedActionPlacements(
-    action: CmdPaletteAction,
-    profiles: Vec<mimux_models::CmdPaletteActionProfilePlacement>,
+    action: TerminalAction,
+    placements: TerminalActionPlacements,
 ) -> impl IntoView {
     let i18n = use_i18n();
-    let navigation = use_app_navigation();
     let toasts = expect_context::<ToastContext>();
+    let state = ActionPlacementDraftState::new(placements.placement().clone());
     let action_id = action.id();
-    let action_label = StoredValue::new(custom_action_display_label(
-        action.label(),
-        action.icon().as_ref(),
-    ));
-    let state = ActionPlacementDraftState::new();
-    state.load(&profiles);
-    let expanded_profile_id = RwSignal::new(None::<ProfileId>);
-    let replace = use_replace_command_palette_action_placements(move |result| match result {
+    let title = action_configuration_label(i18n.get_locale(), action.configuration());
+    use_unsaved_changes(move || state.dirty());
+    let status = RwSignal::new(None::<String>);
+    let save = use_replace_terminal_action_placements(move |result| match result {
         Ok(()) => {
-            state.commit();
-            let label = action_label.get_value();
-            toasts.success(td_string!(
-                i18n.get_locale_untracked(),
-                shared_actions.placements_saved,
-                label = label.as_str()
-            ));
+            state.mark_saved();
+            status.set(Some(t_string!(i18n, terminal_layouts.saved).to_owned()));
         }
-        Err(error) => {
-            let message = placement_save_error(i18n.get_locale_untracked(), state, &error);
-            toasts.error(message);
-        }
+        Err(error) => toasts.error(report_request_error(
+            "saving terminal action placements failed",
+            i18n.get_locale_untracked(),
+            &error,
+            replace_terminal_action_placements_error_message,
+        )),
     });
-    let save = Callback::new(move |()| {
-        replace.dispatch_local(ReplaceCommandPaletteActionPlacements {
-            action_id,
-            placements: state.placements(),
-        });
-    });
-    let save_disabled = Signal::derive(move || !state.dirty() || replace.pending().get());
-    let app_bar_action = ViewFn::from(move || {
-        view! {
-            <Button
-                size=ButtonSize::Compact
-                test_id=test_ids::TERMINAL_ACTION_PLACEMENTS_SAVE.value()
-                disabled=save_disabled
-                loading=replace.pending()
-                on_click=save
-            >
-                {move || t_string!(i18n, common.save)}
-            </Button>
-        }
-    });
-    RoutedAppBarController::expect().configure(
-        RoutedAppBarConfig::new(
-            t_string!(i18n, shared_actions.placements),
-            t_string!(i18n, shared_actions.back_to_action),
-            Callback::new(move |()| navigation.settings.terminal_action(action_id)),
-        )
-        .with_action(app_bar_action),
-    );
-
+    let pending = save.pending();
+    let menu_options = StoredValue::new(placements.menu_options().to_vec());
+    let keybar_options = StoredValue::new(placements.keybar_options().to_vec());
     view! {
         <ScreenBody presentation=ScreenBodyPresentation::Settings>
-            <Eyebrow>{move || t_string!(i18n, shared_actions.profiles)}</Eyebrow>
-            {move || {
-                let profiles = state.profiles();
-                if profiles.is_empty() {
-                    view! {
-                        <StatusState
-                            message=t_string!(i18n, shared_actions.no_profiles)
-                            detail=Some(t_string!(i18n, shared_actions.no_profiles_hint).to_owned())
-                            variant=StatusStateVariant::Empty
-                        />
-                    }
-                        .into_any()
-                } else {
-                    profiles
-                        .into_iter()
-                        .map(|profile| {
-                            let profile_id = profile.profile_id();
-                            let profile_name = profile.profile_name().to_string();
-                            let menu_options = profile.menu_options().to_vec();
-                            view! {
-                                <ProfilePlacementCard
-                                    state
-                                    profile_id
-                                    profile_name
-                                    menu_options
-                                    expanded_profile_id
-                                />
-                            }
-                        })
-                        .collect_view()
-                        .into_any()
-                }
-            }}
-            <Note>{move || t_string!(i18n, shared_actions.append_hint)}</Note>
-        </ScreenBody>
-    }
-}
-
-fn placement_save_error(
-    locale: mimux_i18n::Locale,
-    state: ActionPlacementDraftState,
-    error: &RequestError,
-) -> String {
-    if let RequestError::Api { detail } = error
-        && let Some(profile_id) = detail.profile_id
-        && let Ok(profile_id) = ProfileId::try_new(profile_id)
-        && let Some(profile_name) = state.profile_name(profile_id)
-    {
-        return td_string!(
-            locale,
-            shared_actions.placements_save_failed_profile,
-            profile_name = profile_name.as_str()
-        );
-    }
-    report_request_error(
-        "saving shared action placements failed",
-        locale,
-        error,
-        replace_command_palette_action_placements_error_message,
-    )
-}
-
-#[component]
-fn ProfilePlacementCard(
-    state: ActionPlacementDraftState,
-    profile_id: ProfileId,
-    profile_name: String,
-    menu_options: Vec<CmdPaletteMenuPlacementOption>,
-    expanded_profile_id: RwSignal<Option<ProfileId>>,
-) -> impl IntoView {
-    let i18n = use_i18n();
-    let profile_name = StoredValue::new(profile_name);
-    let menu_options = StoredValue::new(menu_options);
-    let expanded = Signal::derive(move || expanded_profile_id.get() == Some(profile_id));
-    let summary = Signal::derive(move || {
-        state.profile(profile_id).map_or_else(
-            || t_string!(i18n, shared_actions.unused).to_owned(),
-            |profile| placement_summary(i18n.get_locale(), &profile),
-        )
-    });
-
-    view! {
-        <div class="mb-2">
+            <Eyebrow>{title}</Eyebrow>
+            <Eyebrow>{t_string!(i18n, terminal_layouts.menus)}</Eyebrow>
             <Card>
-                <SettingsRow
-                    test_id=test_ids::terminal_action_placement_profile(*profile_id.as_ref())
-                    aria_pressed=expanded
-                    on_click=Callback::new(move |()| {
-                        expanded_profile_id
-                            .update(|expanded_id| {
-                                *expanded_id = if *expanded_id == Some(profile_id) {
-                                    None
-                                } else {
-                                    Some(profile_id)
-                                };
-                            });
-                    })
-                >
-                    <ListItemText>
-                        <span>{profile_name.get_value()}</span>
-                        <span>{move || summary.get()}</span>
-                    </ListItemText>
-                    <Chevron />
-                </SettingsRow>
-                <Show when=move || expanded.get()>
-                    <div class="terminal-action-placement-panel">
-                        <p class="mb-2 terminal-action-section-title">
-                            {move || t_string!(i18n, shared_actions.command_palette)}
-                        </p>
-                        <div class="space-y-2">
-                            {menu_options
-                                .get_value()
-                                .into_iter()
-                                .map(|option| {
-                                    view! { <MenuPlacementCheckbox state profile_id option /> }
-                                })
-                                .collect_view()}
-                        </div>
-                        <p class="mb-2 mt-4 terminal-action-section-title">
-                            {move || t_string!(i18n, shared_actions.keybar)}
-                        </p>
-                        <div data-testid=test_ids::terminal_action_placement_keybar(
-                            *profile_id.as_ref(),
-                        )>
-                            <Checkbox
-                                checked=Signal::derive(move || {
-                                    state
-                                        .profile(profile_id)
-                                        .is_some_and(|profile| profile.keybar())
-                                })
-                                aria_label=t_string!(i18n, shared_actions.place_in_keybar)
-                                on_change=Callback::new(move |selected| {
-                                    state.set_keybar(profile_id, selected);
-                                })
-                            >
-                                <ListItemText>
-                                    <span>{move || t_string!(i18n, shared_actions.keybar)}</span>
-                                    <span>
-                                        {move || {
-                                            t_string!(i18n, shared_actions.keybar_destination_hint)
-                                        }}
-                                    </span>
-                                </ListItemText>
-                            </Checkbox>
-                        </div>
-                    </div>
-                </Show>
+                <For each=move || menu_options.get_value() key=|menu| menu.menu_id() let:menu>
+                    {
+                        let id = menu.menu_id();
+                        let label = menu.label().to_string();
+                        let checkbox_label = label.clone();
+                        view! {
+                            <div data-testid=format!("terminal-action-menu-{id}")>
+                                <Checkbox
+                                    aria_label=checkbox_label
+                                    checked=Signal::derive(move || {
+                                        state.draft.get().command_palette_menu_ids().contains(&id)
+                                    })
+                                    disabled=pending
+                                    on_change=Callback::new(move |selected| {
+                                        state.set_menu(id, selected);
+                                    })
+                                >
+                                    <ListItemText>
+                                        <span>{label}</span>
+                                    </ListItemText>
+                                </Checkbox>
+                            </div>
+                        }
+                    }
+                </For>
             </Card>
-        </div>
-    }
-}
-
-#[component]
-fn MenuPlacementCheckbox(
-    state: ActionPlacementDraftState,
-    profile_id: ProfileId,
-    option: CmdPaletteMenuPlacementOption,
-) -> impl IntoView {
-    let i18n = use_i18n();
-    let menu_id = option.menu_id();
-    let test_id = if option.root() {
-        test_ids::terminal_action_placement_palette_root(*profile_id.as_ref())
-    } else {
-        test_ids::terminal_action_placement_menu(*profile_id.as_ref(), *menu_id.as_ref())
-    };
-    let selected = Signal::derive(move || {
-        state
-            .profile(profile_id)
-            .is_some_and(|profile| profile.selected_menu_ids().contains(&menu_id))
-    });
-    let label = option.label().to_string();
-    let hint = if option.root() {
-        t_string!(i18n, shared_actions.root_menu).to_owned()
-    } else {
-        t_string!(i18n, shared_actions.submenu).to_owned()
-    };
-
-    view! {
-        <div data-testid=test_id>
-            <Checkbox
-                checked=selected
-                aria_label=td_string!(
-                    i18n.get_locale(),
-                    shared_actions.place_in_menu,
-                    menu = label.as_str()
-                )
-                on_change=Callback::new(move |selected| {
-                    state.set_menu(profile_id, menu_id, selected);
+            <Eyebrow>{t_string!(i18n, terminal_layouts.keybars)}</Eyebrow>
+            <Card>
+                <For each=move || keybar_options.get_value() key=|keybar| keybar.id() let:keybar>
+                    {
+                        let id = keybar.id();
+                        let label = keybar.title().to_string();
+                        let checkbox_label = label.clone();
+                        view! {
+                            <div data-testid=format!("terminal-action-keybar-{id}")>
+                                <Checkbox
+                                    aria_label=checkbox_label
+                                    checked=Signal::derive(move || {
+                                        state.draft.get().keybar_ids().contains(&id)
+                                    })
+                                    disabled=pending
+                                    on_change=Callback::new(move |selected| {
+                                        state.set_keybar(id, selected);
+                                    })
+                                >
+                                    <ListItemText>
+                                        <span>{label}</span>
+                                    </ListItemText>
+                                </Checkbox>
+                            </div>
+                        }
+                    }
+                </For>
+            </Card>
+            <Button
+                test_id=mimux_ui_contracts::test_ids::TERMINAL_ACTION_PLACEMENTS_SAVE.value()
+                loading=pending
+                variant=ButtonVariant::AccentSubtle
+                disabled=Signal::derive(move || !state.dirty() || pending.get())
+                on_click=Callback::new(move |()| {
+                    save.dispatch_local(ReplaceTerminalActionPlacements {
+                        action_id,
+                        placement: state.draft.get_untracked(),
+                    });
                 })
             >
-                <ListItemText>
-                    <span>{label}</span>
-                    <span>{hint}</span>
-                </ListItemText>
-            </Checkbox>
-        </div>
-    }
-}
-
-fn placement_summary(
-    locale: mimux_i18n::Locale,
-    profile: &super::draft::ActionPlacementProfileDraft,
-) -> String {
-    let mut destinations = profile
-        .menu_options()
-        .iter()
-        .filter(|option| profile.selected_menu_ids().contains(&option.menu_id()))
-        .map(|option| option.label().to_string())
-        .collect::<Vec<_>>();
-    if profile.keybar() {
-        destinations.push(td_string!(locale, shared_actions.keybar).to_owned());
-    }
-    if destinations.is_empty() {
-        td_string!(locale, shared_actions.unused).to_owned()
-    } else {
-        destinations.join(" · ")
+                {t_string!(i18n, project_detail.save)}
+            </Button>
+            <p class="profile-editor-status" aria-live="polite">
+                {move || status.get()}
+            </p>
+        </ScreenBody>
     }
 }

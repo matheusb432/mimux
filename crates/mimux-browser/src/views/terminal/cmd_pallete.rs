@@ -1,19 +1,17 @@
-//! Active-profile command-palette state and actions.
-
-pub(crate) mod api;
+//! Project-selected command-palette state and actions.
 
 use leptos::prelude::*;
 use mimux_i18n::{Locale, use_i18n};
 use mimux_models::{
-    CmdPaletteAction, CmdPaletteActionId, CmdPaletteMenu, CmdPaletteMenuGraph, CmdPaletteMenuId,
-    CmdPaletteMenuTarget, TerminalActionTarget,
+    CmdPaletteMenu, CmdPaletteMenuGraph, CmdPaletteMenuId, CmdPaletteMenuTarget, TerminalAction,
+    TerminalActionId,
 };
 use thiserror::Error;
 
-use self::api::query::{use_active_profile_command_palette, use_list_command_palette_actions};
 use super::terminal_actions::{
-    TerminalActionHandlers, TerminalActionSelection, cmd_palette_menu_key, terminal_action_icon,
-    terminal_action_key, terminal_action_presentation,
+    TerminalActionHandlers,
+    api::query::{use_active_command_palette, use_list_terminal_actions},
+    cmd_palette_menu_key, terminal_action_icon, terminal_action_key, terminal_action_presentation,
 };
 use crate::shared::{
     error::log_error,
@@ -24,28 +22,23 @@ use crate::shared::{
     },
 };
 
-pub(crate) fn use_cmd_palette_actions_menu(
+pub(crate) fn use_terminal_actions_menu(
     action_handlers: TerminalActionHandlers,
 ) -> RadialMenuState {
     let i18n = use_i18n();
-    let active_profile_resource = crate::views::profiles::api::query::use_get_active_profile();
-    let graph_resource = use_active_profile_command_palette(active_profile_resource);
-    let actions_resource = use_list_command_palette_actions();
+    let graph_resource = use_active_command_palette();
+    let actions_resource = use_list_terminal_actions();
     let graph_result = Memo::new_with_compare(
         move |_| {
             let locale = i18n.get_locale();
-            match active_profile_resource.get() {
-                None | Some(Ok(None)) => Ok(None),
-                Some(Err(error)) => Err(CmdPaletteActionsMenuError::Load(error)),
-                Some(Ok(Some(_))) => match (graph_resource.get(), actions_resource.get()) {
-                    (Some(Some(Ok(graph))), Some(Ok(actions))) => {
-                        build_radial_menu_graph(&graph, &actions, locale, action_handlers).map(Some)
-                    }
-                    (Some(Some(Err(error))), _) | (_, Some(Err(error))) => {
-                        Err(CmdPaletteActionsMenuError::Load(error))
-                    }
-                    _ => Ok(None),
-                },
+            match (graph_resource.get(), actions_resource.get()) {
+                (Some(Some(Ok(graph))), Some(Ok(actions))) => {
+                    build_radial_menu_graph(&graph, &actions, locale, action_handlers).map(Some)
+                }
+                (Some(Some(Err(error))), _) | (_, Some(Err(error))) => {
+                    Err(TerminalActionsMenuError::Load(error))
+                }
+                _ => Ok(None),
             }
         },
         |_, _| true,
@@ -62,10 +55,10 @@ pub(crate) fn use_cmd_palette_actions_menu(
 
 fn build_radial_menu_graph(
     graph: &CmdPaletteMenuGraph,
-    actions: &[CmdPaletteAction],
+    actions: &[TerminalAction],
     locale: Locale,
     action_handlers: TerminalActionHandlers,
-) -> Result<RadialMenuGraph, CmdPaletteActionsMenuError> {
+) -> Result<RadialMenuGraph, TerminalActionsMenuError> {
     let wheels = graph
         .menus()
         .iter()
@@ -79,11 +72,11 @@ fn build_radial_menu_graph(
 
 fn build_radial_menu_wheel(
     graph: &CmdPaletteMenuGraph,
-    actions: &[CmdPaletteAction],
+    actions: &[TerminalAction],
     menu: &CmdPaletteMenu,
     locale: Locale,
     action_handlers: TerminalActionHandlers,
-) -> Result<RadialMenuWheel, CmdPaletteActionsMenuError> {
+) -> Result<RadialMenuWheel, TerminalActionsMenuError> {
     let items = menu
         .entries()
         .iter()
@@ -100,25 +93,20 @@ fn build_radial_menu_wheel(
 
 fn build_radial_menu_item(
     graph: &CmdPaletteMenuGraph,
-    actions: &[CmdPaletteAction],
+    actions: &[TerminalAction],
     target: &CmdPaletteMenuTarget,
     locale: Locale,
     action_handlers: TerminalActionHandlers,
-) -> Result<RadialMenuItem, CmdPaletteActionsMenuError> {
+) -> Result<RadialMenuItem, TerminalActionsMenuError> {
     match target {
         CmdPaletteMenuTarget::Action(target) => {
-            let selection = match target {
-                TerminalActionTarget::Custom(cmd_palette_action_id) => {
-                    let action = actions
-                        .iter()
-                        .find(|action| action.id() == *cmd_palette_action_id)
-                        .ok_or(CmdPaletteActionsMenuError::ActionNotFound {
-                            cmd_palette_action_id: *cmd_palette_action_id,
-                        })?;
-                    TerminalActionSelection::Custom(action.clone())
-                }
-                TerminalActionTarget::BuiltIn(action) => TerminalActionSelection::BuiltIn(*action),
-            };
+            let selection = actions
+                .iter()
+                .find(|action| action.id() == *target)
+                .cloned()
+                .ok_or(TerminalActionsMenuError::ActionNotFound {
+                    terminal_action_id: *target,
+                })?;
             let presentation = terminal_action_presentation(locale, &selection);
             let available_selection = selection.clone();
             let action = RadialMenuAction::new(
@@ -138,7 +126,7 @@ fn build_radial_menu_item(
                 .menus()
                 .iter()
                 .find(|menu| menu.id() == *cmd_palette_menu_id)
-                .ok_or(CmdPaletteActionsMenuError::MenuNotFound {
+                .ok_or(TerminalActionsMenuError::MenuNotFound {
                     cmd_palette_menu_id: *cmd_palette_menu_id,
                 })?;
             let key = cmd_palette_menu_key(*cmd_palette_menu_id);
@@ -153,12 +141,12 @@ fn build_radial_menu_item(
 }
 
 #[derive(Clone, Debug, Error, Eq, PartialEq)]
-enum CmdPaletteActionsMenuError {
+enum TerminalActionsMenuError {
     #[error(transparent)]
     Load(#[from] crate::shared::grpc::RequestError),
-    #[error("command palette action does not exist: {cmd_palette_action_id}")]
+    #[error("terminal action does not exist: {terminal_action_id}")]
     ActionNotFound {
-        cmd_palette_action_id: CmdPaletteActionId,
+        terminal_action_id: TerminalActionId,
     },
     #[error("command palette menu does not exist: {cmd_palette_menu_id}")]
     MenuNotFound {
@@ -173,9 +161,8 @@ enum CmdPaletteActionsMenuError {
 #[cfg(test)]
 mod tests {
     use mimux_models::{
-        CmdPaletteAction, CmdPaletteActionConfiguration, CmdPaletteActionDefinition,
-        CmdPaletteActionText, CmdPaletteIcon, CmdPaletteItemLabel, CmdPaletteTextAction,
-        TerminalBuiltInAction,
+        TerminalAction, TerminalActionConfiguration, TerminalActionDefinition, TerminalActionIcon,
+        TerminalActionLabel, TerminalActionText, TerminalBuiltInAction, TerminalTextAction,
     };
 
     use super::*;
@@ -184,16 +171,16 @@ mod tests {
         CmdPaletteMenuId::try_new(value).unwrap()
     }
 
-    fn action_id(value: i64) -> CmdPaletteActionId {
-        CmdPaletteActionId::try_new(value).unwrap()
+    fn action_id(value: i64) -> TerminalActionId {
+        TerminalActionId::try_new(value).unwrap()
     }
 
-    fn label(value: &str) -> CmdPaletteItemLabel {
-        CmdPaletteItemLabel::try_new(value).unwrap()
+    fn label(value: &str) -> TerminalActionLabel {
+        TerminalActionLabel::try_new(value).unwrap()
     }
 
-    fn icon(value: &str) -> CmdPaletteIcon {
-        CmdPaletteIcon::try_new(value).unwrap()
+    fn icon(value: &str) -> TerminalActionIcon {
+        TerminalActionIcon::try_new(value).unwrap()
     }
 
     fn accepting_action_handlers() -> TerminalActionHandlers {
@@ -202,13 +189,13 @@ mod tests {
 
     #[test]
     fn profile_graph_and_action_catalog_build_radial_menu_actions() {
-        let custom_action = CmdPaletteAction::new(
+        let custom_action = TerminalAction::new(
             action_id(7),
-            CmdPaletteActionConfiguration::new(
+            TerminalActionConfiguration::new(
                 Some(label("Clear")),
                 icon("eraser"),
-                CmdPaletteActionDefinition::Text(CmdPaletteTextAction::new(
-                    CmdPaletteActionText::try_new("clear").unwrap(),
+                TerminalActionDefinition::Text(TerminalTextAction::new(
+                    TerminalActionText::try_new("clear").unwrap(),
                     false,
                 )),
             ),
@@ -222,18 +209,19 @@ mod tests {
                     icon("circle-dot"),
                     vec![
                         CmdPaletteMenuTarget::Menu(menu_id(2)),
-                        CmdPaletteMenuTarget::Action(TerminalActionTarget::BuiltIn(
-                            TerminalBuiltInAction::PasteClipboard,
-                        )),
+                        CmdPaletteMenuTarget::Action(
+                            TerminalActionId::try_new(
+                                TerminalBuiltInAction::PasteClipboard as i64 + 100,
+                            )
+                            .unwrap(),
+                        ),
                     ],
                 ),
                 CmdPaletteMenu::new(
                     menu_id(2),
                     label("Tools"),
                     icon("wrench"),
-                    vec![CmdPaletteMenuTarget::Action(TerminalActionTarget::Custom(
-                        action_id(7),
-                    ))],
+                    vec![CmdPaletteMenuTarget::Action(action_id(7))],
                 ),
             ],
         )
@@ -241,7 +229,20 @@ mod tests {
         assert!(
             build_radial_menu_graph(
                 &graph,
-                &[custom_action],
+                &[
+                    custom_action,
+                    TerminalAction::new(
+                        TerminalActionId::try_new(
+                            TerminalBuiltInAction::PasteClipboard as i64 + 100
+                        )
+                        .unwrap(),
+                        TerminalActionConfiguration::with_default_appearance(
+                            TerminalActionDefinition::BuiltIn(
+                                TerminalBuiltInAction::PasteClipboard
+                            )
+                        )
+                    )
+                ],
                 Locale::en,
                 accepting_action_handlers(),
             )

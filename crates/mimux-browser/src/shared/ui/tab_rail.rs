@@ -201,14 +201,14 @@ pub fn TabRailItem(
     #[prop(optional)] custom_indicator: bool,
     #[prop(optional, into)] test_id: Option<String>,
     #[prop(optional, into)] data_name: Option<String>,
+    #[prop(optional)] node_ref: NodeRef<html::Div>,
 ) -> impl IntoView {
-    let item = NodeRef::<html::Div>::new();
     #[cfg(target_arch = "wasm32")]
-    install_active_tab_scroll(active, item);
+    install_active_tab_scroll(active, node_ref);
 
     view! {
         <div
-            node_ref=item
+            node_ref=node_ref
             data-testid=test_id
             data-tab-name=data_name
             class="ui-tab-rail-item"
@@ -303,11 +303,13 @@ pub fn TabRailItemTrigger(
     #[prop(into)] aria_label: Signal<String>,
     #[prop(into)] active: Signal<bool>,
     #[prop(into)] available: Signal<bool>,
+    #[prop(optional)] node_ref: NodeRef<html::Button>,
 ) -> impl IntoView {
     let class = format!("{TAB_RAIL_CONTROL_CLASS} ui-tab-rail-item-trigger");
 
     view! {
         <button
+            node_ref=node_ref
             type="button"
             aria-label=move || aria_label.get()
             aria-pressed=move || active.get().to_string()

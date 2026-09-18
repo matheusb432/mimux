@@ -36,7 +36,6 @@ use super::{
     terminal_state::{SessionGeneration, TerminalSessionsContext},
 };
 use crate::{
-    app::application_navigation::use_app_navigation,
     shared::{error::log_error, toast::toast_context::ToastContext},
     views::{
         profiles::api::query::use_get_active_profile,
@@ -145,17 +144,14 @@ pub(in crate::views::terminal) fn TerminalSessionRendererHost(
     }
 }
 
-fn use_terminal_touch_navigation() -> Callback<TerminalTouchNavigation, bool> {
+fn use_terminal_touch_navigation() -> Callback<TerminalTouchNavigation, Option<SessionName>> {
     let terminal_sessions_ctx = expect_context::<TerminalSessionsContext>();
-    let app_navigation = use_app_navigation();
     let active_profile_resource = use_get_active_profile();
     let projects_resource = use_list_projects();
     let available_terminal_sessions = expect_context::<AvailableTerminalSessionsContext>();
     let profile_tabs = expect_context::<super::profile_terminal_tabs::ProfileTerminalTabsContext>();
     Callback::new(move |navigation: TerminalTouchNavigation| {
-        let Some(active) = terminal_sessions_ctx.active_terminal.get_untracked() else {
-            return false;
-        };
+        let active = terminal_sessions_ctx.active_terminal.get_untracked()?;
         let active_profile = active_profile_resource
             .get_untracked()
             .and_then(Result::ok)
@@ -173,7 +169,7 @@ fn use_terminal_touch_navigation() -> Callback<TerminalTouchNavigation, bool> {
             .unwrap_or_default();
         let profile_tabs_snapshot = profile_tabs.tabs_untracked();
         let project_selections = profile_tabs.project_selections_untracked();
-        let next = terminal_sessions_ctx
+        terminal_sessions_ctx
             .sessions
             .with_untracked(|sessions| match navigation {
                 Project(direction) => {
@@ -194,12 +190,7 @@ fn use_terminal_touch_navigation() -> Callback<TerminalTouchNavigation, bool> {
                     &active,
                     direction,
                 ),
-            });
-        let Some(name) = next else {
-            return false;
-        };
-        app_navigation.terminal.terminal(name);
-        true
+            })
     })
 }
 

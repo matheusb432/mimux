@@ -17,6 +17,7 @@ use crate::{
             header_icon_button::HeaderIconButton,
             list_item_text::ListItemText,
             lucide_icon::LucideIcon,
+            page_title::PageTitle,
             screen::Screen,
             screen_body::{ScreenBody, ScreenBodyPresentation},
             search_input::{SearchInput, SearchInputTrigger, use_search_input},
@@ -55,9 +56,7 @@ pub(crate) fn ProjectOverview() -> impl IntoView {
                         attr:aria-hidden=move || search.is_open().then_some("true")
                         inert=move || search.is_open()
                     >
-                        <h1 class="min-w-0 flex-1 truncate text-xl font-bold tracking-tight">
-                            {t_string!(i18n, project_overview.title)}
-                        </h1>
+                        <PageTitle title=t_string!(i18n, project_overview.title) />
                         <SearchInputTrigger
                             controller=search
                             test_id=test_ids::PROJECT_SEARCH_BUTTON.value()

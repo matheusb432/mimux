@@ -4,6 +4,7 @@ pub(crate) mod api;
 pub(crate) mod project_appearance;
 pub(crate) mod project_icon_catalog;
 pub(crate) mod project_settings_view;
+pub(crate) mod project_terminal_tab_title;
 
 use mimux_models::{
     Project, ProjectChanges, ProjectFileIgnoreMode, ProjectMuxSessionName, ProjectName,
@@ -20,6 +21,7 @@ pub(crate) struct ProjectMetadata {
     pub(crate) viewable_extensions: ViewableFileExtensions,
     pub(crate) file_ignore_mode: ProjectFileIgnoreMode,
     pub(crate) upload_directory: ProjectUploadDirectory,
+    pub(crate) terminal_layout: mimux_models::terminal_layout::ProjectTerminalLayout,
     pub(crate) push_notifications: ProjectPushNotifications,
 }
 
@@ -27,6 +29,7 @@ impl ProjectMetadata {
     /// Selects every field whose submitted value differs from the stored project.
     pub(crate) fn changes_from(self, project: &Project) -> ProjectChanges {
         ProjectChanges {
+            terminal_layout: SetField::edit(&project.terminal_layout(), self.terminal_layout),
             display_name: SetField::edit(project.display_name(), self.display_name),
             directory: SetField::edit(project.path(), self.directory),
             mux_session_name: SetField::edit(project.mux_session_name(), self.mux_session_name),
@@ -46,6 +49,7 @@ impl ProjectMetadata {
 
     /// Returns the metadata as it will read once the changes are stored.
     pub(crate) fn with_changes(mut self, changes: ProjectChanges) -> Self {
+        changes.terminal_layout.apply(&mut self.terminal_layout);
         changes.display_name.apply(&mut self.display_name);
         changes.directory.apply(&mut self.directory);
         changes.mux_session_name.apply(&mut self.mux_session_name);
@@ -64,6 +68,7 @@ impl ProjectMetadata {
 impl From<&Project> for ProjectMetadata {
     fn from(project: &Project) -> Self {
         Self {
+            terminal_layout: project.terminal_layout(),
             display_name: project.display_name().clone(),
             directory: project.path().clone(),
             mux_session_name: project.mux_session_name().clone(),

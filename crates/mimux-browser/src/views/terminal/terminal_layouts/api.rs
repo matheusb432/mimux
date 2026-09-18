@@ -1,0 +1,280 @@
+use leptos::prelude::*;
+use leptos_fetch::{QueryClient, QueryScopeLocal};
+use mimux_client::{MimuxClient, request};
+use mimux_models::{
+    CmdPaletteMenuId, CmdPaletteMenuPlacementOption,
+    terminal_keybar::{TerminalKeybar, TerminalKeybarId},
+    terminal_layout::{TerminalLayout, TerminalLayoutCatalog, TerminalLayoutId},
+};
+use mimux_wire::pb;
+
+use crate::{
+    shared::grpc::RequestError,
+    views::{
+        projects::api::query::use_list_projects,
+        terminal::{
+            available_terminal_sessions::AvailableTerminalSessionsContext,
+            terminal_model::project_sessions::project_for_session,
+            terminal_state::TerminalSessionsContext,
+        },
+    },
+};
+
+pub(super) fn layouts_query() -> QueryScopeLocal<(), Result<TerminalLayoutCatalog, RequestError>> {
+    QueryScopeLocal::new(get_layouts)
+}
+pub(super) fn keybars_query() -> QueryScopeLocal<(), Result<Vec<TerminalKeybar>, RequestError>> {
+    QueryScopeLocal::new(list_keybars)
+}
+pub(super) fn menus_query()
+-> QueryScopeLocal<(), Result<Vec<CmdPaletteMenuPlacementOption>, RequestError>> {
+    QueryScopeLocal::new(list_menus)
+}
+
+pub(crate) fn use_terminal_layouts() -> LocalResource<Result<TerminalLayoutCatalog, RequestError>> {
+    expect_context::<QueryClient>().local_resource(layouts_query(), || ())
+}
+pub(crate) fn use_terminal_keybars() -> LocalResource<Result<Vec<TerminalKeybar>, RequestError>> {
+    expect_context::<QueryClient>().local_resource(keybars_query(), || ())
+}
+pub(crate) fn use_root_menus()
+-> LocalResource<Result<Vec<CmdPaletteMenuPlacementOption>, RequestError>> {
+    expect_context::<QueryClient>().local_resource(menus_query(), || ())
+}
+
+pub(crate) fn invalidate_terminal_setups() {
+    let client = expect_context::<QueryClient>();
+    client.invalidate_query_scope(layouts_query());
+    client.invalidate_query_scope(keybars_query());
+    client.invalidate_query_scope(menus_query());
+}
+pub(crate) fn use_keybar_metadata(
+    id: TerminalKeybarId,
+) -> Signal<Option<Result<TerminalKeybar, RequestError>>> {
+    let resource = use_terminal_keybars();
+    Signal::derive(move || {
+        resource.get().map(|result| {
+            result.and_then(|keybars| {
+                keybars
+                    .into_iter()
+                    .find(|keybar| keybar.id() == id)
+                    .ok_or(RequestError::InvalidResponse)
+            })
+        })
+    })
+}
+pub(crate) fn use_menu_metadata(
+    id: CmdPaletteMenuId,
+) -> Signal<Option<Result<CmdPaletteMenuPlacementOption, RequestError>>> {
+    let resource = use_root_menus();
+    Signal::derive(move || {
+        resource.get().map(|result| {
+            result.and_then(|menus| {
+                menus
+                    .into_iter()
+                    .find(|menu| menu.menu_id() == id)
+                    .ok_or(RequestError::InvalidResponse)
+            })
+        })
+    })
+}
+pub(crate) fn use_effective_terminal_layout() -> Signal<Option<TerminalLayout>> {
+    let layouts = use_terminal_layouts();
+    let projects = use_list_projects();
+    let sessions = expect_context::<TerminalSessionsContext>();
+    let available = expect_context::<AvailableTerminalSessionsContext>();
+    Signal::derive(move || {
+        let catalog = layouts.get()?.ok()?;
+        let projects = projects.get()?.ok()?;
+        let names = available.session_names()?.ok()?;
+        let selected = sessions
+            .active_terminal
+            .with(|name| {
+                name.as_ref()
+                    .and_then(|name| project_for_session(&projects, &names, name))
+                    .map(mimux_models::Project::terminal_layout)
+            })
+            .unwrap_or_default();
+        let id = selected.resolve(catalog.default_layout_id());
+        catalog
+            .layouts()
+            .iter()
+            .find(|layout| layout.id() == id)
+            .cloned()
+    })
+}
+async fn get_layouts() -> Result<TerminalLayoutCatalog, RequestError> {
+    let response = expect_context::<MimuxClient>()
+        .terminal_actions()
+        .get_terminal_layouts(request(pb::GetTerminalLayoutsRequest {}))
+        .await?
+        .into_inner();
+    let layouts = response
+        .layouts
+        .into_iter()
+        .map(TerminalLayout::try_from)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| RequestError::InvalidResponse)?;
+    let default = TerminalLayoutId::try_new(response.default_terminal_layout_id)
+        .map_err(|_| RequestError::InvalidResponse)?;
+    TerminalLayoutCatalog::try_new(layouts, default).map_err(|_| RequestError::InvalidResponse)
+}
+async fn list_keybars() -> Result<Vec<TerminalKeybar>, RequestError> {
+    expect_context::<MimuxClient>()
+        .terminal_actions()
+        .list_terminal_keybars(request(pb::ListTerminalKeybarsRequest {}))
+        .await?
+        .into_inner()
+        .keybars
+        .into_iter()
+        .map(TryInto::try_into)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| RequestError::InvalidResponse)
+}
+async fn list_menus() -> Result<Vec<CmdPaletteMenuPlacementOption>, RequestError> {
+    expect_context::<MimuxClient>()
+        .terminal_actions()
+        .list_command_palette_root_menus(request(pb::ListCommandPaletteRootMenusRequest {}))
+        .await?
+        .into_inner()
+        .menus
+        .into_iter()
+        .map(TryInto::try_into)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| RequestError::InvalidResponse)
+}
+
+pub(super) async fn create_layout(
+    client: &MimuxClient,
+    configuration: &mimux_models::terminal_layout::TerminalLayoutConfiguration,
+) -> Result<TerminalLayoutId, RequestError> {
+    let response = client
+        .terminal_actions()
+        .create_terminal_layout(request(pb::CreateTerminalLayoutRequest {
+            configuration: Some(configuration.into()),
+        }))
+        .await?
+        .into_inner();
+    invalidate_terminal_setups();
+    TerminalLayoutId::try_new(response.terminal_layout_id)
+        .map_err(|_| RequestError::InvalidResponse)
+}
+pub(super) async fn update_layout(
+    client: &MimuxClient,
+    id: TerminalLayoutId,
+    changes: &mimux_models::terminal_layout::TerminalLayoutChanges,
+) -> Result<(), RequestError> {
+    let result = client
+        .terminal_actions()
+        .update_terminal_layout(request(pb::UpdateTerminalLayoutRequest {
+            terminal_layout_id: *id.as_ref(),
+            changes: Some(changes.into()),
+        }))
+        .await
+        .map(|_| ())
+        .map_err(RequestError::from);
+    reconcile(&result);
+    result
+}
+pub(super) async fn delete_layout(
+    client: &MimuxClient,
+    id: TerminalLayoutId,
+) -> Result<(), RequestError> {
+    let result = client
+        .terminal_actions()
+        .delete_terminal_layout(request(pb::DeleteTerminalLayoutRequest {
+            terminal_layout_id: *id.as_ref(),
+        }))
+        .await
+        .map(|_| ())
+        .map_err(RequestError::from);
+    reconcile(&result);
+    if result.is_ok() {
+        crate::views::projects::api::query::invalidate_project_queries();
+    }
+    result
+}
+pub(super) async fn set_default_layout(
+    client: &MimuxClient,
+    id: TerminalLayoutId,
+) -> Result<(), RequestError> {
+    let result = client
+        .terminal_actions()
+        .set_default_terminal_layout(request(pb::SetDefaultTerminalLayoutRequest {
+            terminal_layout_id: *id.as_ref(),
+        }))
+        .await
+        .map(|_| ())
+        .map_err(RequestError::from);
+    reconcile(&result);
+    result
+}
+pub(super) async fn create_keybar(
+    client: &MimuxClient,
+    title: &mimux_models::terminal_keybar::TerminalKeybarTitle,
+    actions: &mimux_models::TerminalKeybarConfiguration,
+) -> Result<TerminalKeybarId, RequestError> {
+    let result = client
+        .terminal_actions()
+        .create_terminal_keybar(request(pb::CreateTerminalKeybarRequest {
+            title: title.to_string(),
+            actions: actions.placements().iter().map(|id| *id.as_ref()).collect(),
+        }))
+        .await?
+        .into_inner();
+    invalidate_terminal_setups();
+    TerminalKeybarId::try_new(result.terminal_keybar_id).map_err(|_| RequestError::InvalidResponse)
+}
+pub(super) async fn create_menu(
+    client: &MimuxClient,
+    graph: &mimux_models::CmdPaletteMenuGraph,
+) -> Result<CmdPaletteMenuId, RequestError> {
+    let result = client
+        .terminal_actions()
+        .create_command_palette_menu_graph(request(pb::CreateCommandPaletteMenuGraphRequest {
+            graph: Some(graph.into()),
+        }))
+        .await?
+        .into_inner();
+    invalidate_terminal_setups();
+    CmdPaletteMenuId::try_new(result.cmd_palette_menu_id).map_err(|_| RequestError::InvalidResponse)
+}
+pub(super) async fn delete_keybar(
+    client: &MimuxClient,
+    id: TerminalKeybarId,
+) -> Result<(), RequestError> {
+    let result = client
+        .terminal_actions()
+        .delete_terminal_keybar(request(pb::DeleteTerminalKeybarRequest {
+            terminal_keybar_id: *id.as_ref(),
+        }))
+        .await
+        .map(|_| ())
+        .map_err(RequestError::from);
+    reconcile(&result);
+    result
+}
+pub(super) async fn delete_menu(
+    client: &MimuxClient,
+    id: CmdPaletteMenuId,
+) -> Result<(), RequestError> {
+    let result = client
+        .terminal_actions()
+        .delete_command_palette_menu_graph(request(pb::DeleteCommandPaletteMenuGraphRequest {
+            cmd_palette_menu_id: *id.as_ref(),
+        }))
+        .await
+        .map(|_| ())
+        .map_err(RequestError::from);
+    reconcile(&result);
+    result
+}
+fn reconcile<T>(result: &Result<T, RequestError>) {
+    if result.is_ok()
+        || result
+            .as_ref()
+            .is_err_and(RequestError::requires_reconciliation)
+    {
+        invalidate_terminal_setups();
+    }
+}

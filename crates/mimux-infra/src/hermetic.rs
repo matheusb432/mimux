@@ -45,6 +45,13 @@ impl MuxClient for NullMuxClient {
 pub struct NullTerminalClient;
 
 impl TerminalClient for NullTerminalClient {
+    fn delete(
+        &self,
+        _session_name: &mimux_models::SessionName,
+    ) -> Result<bool, TerminalClientError> {
+        Ok(false)
+    }
+
     fn session_names(&self) -> Result<Vec<mimux_models::SessionName>, TerminalClientError> {
         Ok(Vec::new())
     }

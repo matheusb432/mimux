@@ -1,5 +1,7 @@
 use anyhow::Context;
-use mimux_models::{Profile, ProfileId, ProfileName, ProjectId};
+use mimux_models::{
+    Profile, ProfileId, ProfileName, ProjectId, profiles::appearance::ProfileAppearance,
+};
 use sqlx::Acquire as _;
 use thiserror::Error;
 
@@ -44,7 +46,8 @@ async fn load_profile(
         r#"
         SELECT
             name AS "profile_name!",
-            file_filter AS "file_filter!"
+            file_filter AS "file_filter!",
+            appearance_icon, appearance_color
         FROM profile
         WHERE profile_id = ?1
         "#,
@@ -82,7 +85,15 @@ async fn load_profile(
         .file_filter
         .parse()
         .context("validating stored profile file filter")?;
-    Profile::try_new(profile_id, profile_name, project_ids, file_filter)
-        .context("validating stored profile")
-        .map(Some)
+    let appearance = ProfileAppearance::try_new(&row.appearance_icon, &row.appearance_color)
+        .context("validating stored profile appearance")?;
+    Profile::try_new(
+        profile_id,
+        profile_name,
+        project_ids,
+        file_filter,
+        appearance,
+    )
+    .context("validating stored profile")
+    .map(Some)
 }

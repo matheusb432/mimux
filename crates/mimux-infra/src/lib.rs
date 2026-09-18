@@ -12,3 +12,9 @@ pub mod pty;
 pub mod shell;
 pub mod tmux;
 pub mod web_push;
+
+pub mod app_db;
+pub mod profile_terminal_tabs;
+pub mod profiles;
+pub mod projects;
+pub mod terminal_layouts;

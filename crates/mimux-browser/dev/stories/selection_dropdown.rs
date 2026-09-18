@@ -3,7 +3,7 @@ use leptos::prelude::*;
 
 use crate::{
     checkbox::Checkbox, icon_dropdown::IconDropdown, preview::ComponentPreview, radio::Radio,
-    selection_dropdown::SelectionDropdown,
+    selection_list::SelectionList,
 };
 
 #[component]
@@ -51,18 +51,10 @@ fn project_choices() -> AnyView {
     let loom_checked = RwSignal::new(false);
     let mimux_checked = RwSignal::new(true);
     let pwf_checked = RwSignal::new(false);
-    let selection_summary = Signal::derive(move || {
-        let count = [loom_checked, mimux_checked, pwf_checked]
-            .into_iter()
-            .filter(|checked| checked.get())
-            .count();
-        format!("{count} of 3 selected")
-    });
-
     view! {
         <ComponentPreview>
-            <div class="w-full max-w-sm p-4">
-                <SelectionDropdown label="Projects" selection_summary open_initial=true>
+            <div class="flex h-80 w-full max-w-sm flex-col p-4">
+                <SelectionList>
                     <div class="flex flex-col gap-1.5 p-2.5">
                         <PreviewCheckboxChoice
                             label="LOM"
@@ -80,7 +72,7 @@ fn project_choices() -> AnyView {
                             checked=pwf_checked
                         />
                     </div>
-                </SelectionDropdown>
+                </SelectionList>
             </div>
         </ComponentPreview>
     }
@@ -121,9 +113,9 @@ fn profile_choices() -> AnyView {
     .into_any()
 }
 
-/// Selection disclosure with multi-select content.
-#[story(id = "selection-dropdown", name = "Selection Dropdown")]
-const SELECTION_DROPDOWN: () = &[project_choices];
+/// Selection list with multi-select content.
+#[story(id = "selection-list", name = "Selection List")]
+const SELECTION_LIST: () = &[project_choices];
 
 /// Icon-only disclosure with single-select content.
 #[story(id = "icon-dropdown", name = "Icon Dropdown")]

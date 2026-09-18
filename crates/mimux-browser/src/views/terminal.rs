@@ -15,5 +15,10 @@ mod terminal_session_state;
 pub(crate) mod terminal_settings;
 pub(crate) mod terminal_settings_view;
 pub(crate) mod terminal_state;
+mod terminal_swipe_transition;
 pub(crate) mod terminal_view;
 pub(crate) mod ui;
+
+pub(crate) mod terminal_layouts;
+
+pub(crate) mod terminal_controls;

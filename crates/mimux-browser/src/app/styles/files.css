@@ -6,7 +6,6 @@
   .files-image-preview { @apply min-h-0 flex-1 overflow-auto px-3 py-2.5; }
   .files-html-preview { @apply block min-h-0 w-full flex-1 border-0 bg-document; }
   .files-source-preview { @apply min-h-0 flex-1 overflow-auto whitespace-pre px-4 pt-2 pb-3.5 font-mono text-xs leading-normal; }
-  .files-app-bar-title-text { @apply min-w-0 flex-1 truncate text-xl font-bold tracking-tight; }
   .files-app-bar-loading { @apply pointer-events-none absolute -bottom-3 left-1/2 z-(--z-content-overlay) flex -translate-x-1/2; }
   .files-app-bar-action { @apply h-11 w-11 flex-none; }
   .files-app-bar-action[aria-hidden="true"] { @apply pointer-events-none w-0; }

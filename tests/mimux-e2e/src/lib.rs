@@ -2,9 +2,7 @@
 //!
 //! The specs live in `tests/browser.rs` and drive a real `mimux-server` process
 //! through a real browser. This library owns everything they share: the server
-//! lifecycle, the browser session, the selector registry, and the bounded waits
-//! that stand in for the `wait_for_function` and `to_be_attached` primitives
-//! `playwright-rs` 0.15 does not provide.
+//! lifecycle, browser session, evidence, and bounded external-process waits.
 pub mod app;
 pub mod browser;
 pub mod console;
@@ -13,6 +11,7 @@ pub mod fixtures;
 pub mod handles;
 pub mod pointer;
 pub mod poll;
+pub mod spec;
 pub mod terminal;
 
 use std::path::{Path, PathBuf};

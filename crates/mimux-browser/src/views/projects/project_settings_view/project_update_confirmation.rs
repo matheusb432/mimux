@@ -111,7 +111,7 @@ pub(super) fn ProjectUpdateConfirmation(
                             .collect_view()
                     }}
                 </ul>
-                <DialogActions>
+                <DialogActions slot:actions>
                     <IconButton
                         variant=IconButtonVariant::Primary
                         aria_label=t_string!(i18n, project_detail.confirm_update)

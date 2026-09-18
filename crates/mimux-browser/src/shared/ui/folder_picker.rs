@@ -4,8 +4,8 @@ use leptos::prelude::*;
 
 use super::{
     dialog::{
-        DialogModal, DialogModalSize, DialogRoot, DialogTrigger, DialogTriggerPresentation,
-        use_dialog_control,
+        DialogActions, DialogModal, DialogModalSize, DialogRoot, DialogTrigger,
+        DialogTriggerPresentation, use_dialog_control,
     },
     file_system_browser::{
         DirectoryBreadcrumbs, DirectoryDestination, FileSystemEntryRow, FileSystemRowKind,
@@ -191,16 +191,18 @@ fn FolderPickerDialog(
                     }
                 }}
             </div>
-            <FolderPickerSelection
-                state
-                label=labels.with_value(|labels| labels.choose.clone())
-                on_select=Callback::new(move |path| {
-                    query.set(String::new());
-                    search.dismiss();
-                    on_select.run(path);
-                    dialog.close();
-                })
-            />
+            <DialogActions slot:actions>
+                <FolderPickerSelection
+                    state
+                    label=labels.with_value(|labels| labels.choose.clone())
+                    on_select=Callback::new(move |path| {
+                        query.set(String::new());
+                        search.dismiss();
+                        on_select.run(path);
+                        dialog.close();
+                    })
+                />
+            </DialogActions>
         </DialogModal>
     }
 }

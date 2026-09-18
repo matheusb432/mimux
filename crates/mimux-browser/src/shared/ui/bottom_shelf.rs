@@ -6,12 +6,12 @@ use leptos::{
         AnimationFrameRequestHandle, TimeoutHandle, request_animation_frame_with_handle,
         set_timeout_with_handle,
     },
-    portal::Portal,
     prelude::*,
 };
 use mimux_ui_contracts::test_ids;
 
 use super::{
+    dialog::{DialogBackdrop, DialogControl, DialogPresentation, DialogRoot, use_dialog_control},
     icon_button::IconButton,
     lucide_icon::LucideIcon,
     select::{Select, SelectOption, SelectPresentation},
@@ -23,8 +23,7 @@ const BOTTOM_SHELF_DRAG_MOVEMENT_PIXELS_MINIMUM: f64 = 6.0;
 const BOTTOM_SHELF_DRAG_PROJECTION_DURATION_MILLISECONDS: f64 = 160.0;
 const BOTTOM_SHELF_DRAG_UPWARD_OVERDRAG_PIXELS_MAXIMUM: f64 = 16.0;
 const BOTTOM_SHELF_DRAG_DOWNWARD_OVERDRAG_PIXELS_MAXIMUM: f64 = 24.0;
-const BOTTOM_SHELF_ENTER_DURATION_MILLISECONDS: u64 = 480;
-const BOTTOM_SHELF_EXIT_DURATION_MILLISECONDS: u64 = 380;
+const BOTTOM_SHELF_ENTER_DURATION_MILLISECONDS: u64 = 160;
 const BOTTOM_SHELF_VIEWPORT_SEAM_PIXELS: f64 = 1.0;
 const BOTTOM_SHELF_INTERACTIVE_SELECTOR: &str = "button, a[href], input, select, textarea, [role=\"button\"], [contenteditable=\"true\"], [data-bottom-shelf-drag-ignore]";
 const BOTTOM_SHELF_NATIVE_CONTROL_SELECTOR: &str =
@@ -64,42 +63,14 @@ impl BottomShelfState {
     }
 
     #[inline]
-    const fn layer_class(self) -> &'static str {
-        match self {
-            Self::Closed => "ui-bottom-shelf-layer ui-bottom-shelf-layer-closed",
-            Self::Preparing => "ui-bottom-shelf-layer",
-            Self::Opening | Self::Open | Self::Dragging(_) | Self::Closing => {
-                "ui-bottom-shelf-layer ui-bottom-shelf-layer-open"
-            }
-        }
-    }
-
-    #[inline]
     const fn shelf_class(self) -> &'static str {
         match self {
             Self::Closed | Self::Preparing | Self::Dragging(_) => {
-                "ui-bottom-shelf ui-bottom-shelf-no-transition"
+                "ui-dialog-surface ui-bottom-shelf ui-bottom-shelf-no-transition"
             }
-            Self::Closing => "ui-bottom-shelf ui-bottom-shelf-closing",
-            Self::Opening | Self::Open => "ui-bottom-shelf ui-bottom-shelf-opening",
-        }
-    }
-
-    #[inline]
-    const fn scrim_class(self) -> &'static str {
-        if matches!(self, Self::Closed | Self::Preparing | Self::Dragging(_)) {
-            "ui-bottom-shelf-scrim ui-bottom-shelf-scrim-no-transition"
-        } else {
-            "ui-bottom-shelf-scrim ui-bottom-shelf-scrim-transition"
-        }
-    }
-
-    fn open_progress(self) -> f64 {
-        match self {
-            Self::Closed | Self::Preparing | Self::Closing => 0.0,
-            Self::Opening | Self::Open => 1.0,
-            Self::Dragging(drag) => {
-                bottom_shelf_open_progress(drag.offset_pixels, drag.closed_offset_pixels)
+            Self::Closing => "ui-dialog-surface ui-bottom-shelf ui-bottom-shelf-closing",
+            Self::Opening | Self::Open => {
+                "ui-dialog-surface ui-bottom-shelf ui-bottom-shelf-opening"
             }
         }
     }
@@ -144,8 +115,7 @@ struct BottomShelfController {
     state: RwSignal<BottomShelfState>,
     shelf: NodeRef<html::Section>,
     opening_work: StoredValue<Option<BottomShelfOpeningWork>>,
-    closing_timeout: StoredValue<Option<TimeoutHandle>>,
-    focus_origin: StoredValue<Option<web_sys::HtmlElement>>,
+    dialog: DialogControl,
     on_dismiss: Callback<()>,
 }
 
@@ -159,52 +129,63 @@ pub fn BottomShelf(
     #[prop(optional)] header_start: Option<BottomShelfHeaderStart>,
     children: ChildrenFn,
 ) -> impl IntoView {
+    let dialog_open = RwSignal::new(false);
+    Effect::new(move |_| dialog_open.set(open.get()));
+    view! {
+        <DialogRoot open=dialog_open>
+            <BottomShelfContent
+                open=dialog_open.into()
+                title
+                close_label
+                on_dismiss
+                header_start=header_start.clone()
+                children=children.clone()
+            />
+        </DialogRoot>
+    }
+}
+
+#[component]
+fn BottomShelfContent(
+    open: Signal<bool>,
+    title: Signal<String>,
+    close_label: Signal<String>,
+    on_dismiss: Callback<()>,
+    header_start: Option<BottomShelfHeaderStart>,
+    children: ChildrenFn,
+) -> impl IntoView {
     let controller = BottomShelfController::new(open, on_dismiss);
     let dismiss = Callback::new(move |()| controller.dismiss());
     controller.install_lifecycle();
-
     view! {
-        <Portal>
-            <div
-                class=move || controller.state.get().layer_class()
+        <DialogBackdrop
+            aria_label=title
+            presentation=DialogPresentation::BottomShelf
+            on_close=Some(Callback::new(move |()| controller.finish_dismissal()))
+        >
+            <section
+                node_ref=controller.shelf
                 aria-hidden=move || controller.state.get().aria_hidden()
+                data-testid=test_ids::BOTTOM_SHELF.value()
+                data-state=move || controller.state.get().name()
+                class=move || controller.state.get().shelf_class()
+                style:transform=move || bottom_shelf_transform(controller.state.get())
+                on:pointerdown=move |event| controller.pointer_down(&event)
+                on:pointermove=move |event| controller.pointer_move(&event)
+                on:pointerup=move |event| controller.pointer_up(&event)
+                on:pointercancel=move |event| controller.cancel_drag(&event)
+                on:lostpointercapture=move |event| controller.cancel_drag(&event)
+                on:keydown=move |event| controller.key_down(&event)
             >
-                <div
-                    aria-hidden="true"
-                    class=move || controller.state.get().scrim_class()
-                    style:opacity=move || {
-                        format!("{:.3}", controller.state.get().open_progress() * 0.72)
-                    }
-                    on:click=move |_| dismiss.run(())
-                ></div>
-                <section
-                    node_ref=controller.shelf
-                    role="dialog"
-                    aria-modal="true"
-                    aria-label=move || title.get()
-                    aria-hidden=move || controller.state.get().aria_hidden()
-                    tabindex="-1"
-                    data-testid=test_ids::BOTTOM_SHELF.value()
-                    data-state=move || controller.state.get().name()
-                    class=move || controller.state.get().shelf_class()
-                    style:transform=move || bottom_shelf_transform(controller.state.get())
-                    on:pointerdown=move |event| controller.pointer_down(&event)
-                    on:pointermove=move |event| controller.pointer_move(&event)
-                    on:pointerup=move |event| controller.pointer_up(&event)
-                    on:pointercancel=move |event| controller.cancel_drag(&event)
-                    on:lostpointercapture=move |event| controller.cancel_drag(&event)
-                    on:keydown=move |event| controller.key_down(&event)
-                >
-                    <BottomShelfSurface
-                        title
-                        close_label
-                        on_close=dismiss
-                        header_start=header_start.clone()
-                        children=children.clone()
-                    />
-                </section>
-            </div>
-        </Portal>
+                <BottomShelfSurface
+                    title
+                    close_label
+                    on_close=dismiss
+                    header_start=header_start.clone()
+                    children=children.clone()
+                />
+            </section>
+        </DialogBackdrop>
     }
 }
 
@@ -264,8 +245,8 @@ fn BottomShelfSurface(
                 </div>
                 <h2 class="ui-bottom-shelf-title">{move || title.get()}</h2>
                 <div class="justify-self-end">
-                    <IconButton aria_label_signal=close_label on_click=on_close>
-                        <LucideIcon icon=icondata::LuX size=24 />
+                    <IconButton autofocus=true aria_label_signal=close_label on_click=on_close>
+                        <LucideIcon icon=icondata::LuX size=20 />
                     </IconButton>
                 </div>
             </header>
@@ -281,8 +262,7 @@ impl BottomShelfController {
             state: RwSignal::new(BottomShelfState::Closed),
             shelf: NodeRef::new(),
             opening_work: StoredValue::new(None),
-            closing_timeout: StoredValue::new(None),
-            focus_origin: StoredValue::new(None),
+            dialog: use_dialog_control(),
             on_dismiss,
         }
     }
@@ -291,8 +271,6 @@ impl BottomShelfController {
         Effect::new(move |_| self.synchronize());
         on_cleanup(move || {
             self.clear_opening_work();
-            self.clear_closing_timeout();
-            set_application_inert(false);
         });
     }
 
@@ -321,10 +299,7 @@ impl BottomShelfController {
 
     fn prepare_opening(self) {
         self.clear_opening_work();
-        self.clear_closing_timeout();
-        self.focus_origin.set_value(active_html_element());
         self.state.set(BottomShelfState::Preparing);
-        set_application_inert(true);
         self.schedule_opening_frame(2);
     }
 
@@ -359,9 +334,7 @@ impl BottomShelfController {
 
     fn begin_opening(self) {
         self.clear_opening_work();
-        self.clear_closing_timeout();
         self.state.set(BottomShelfState::Opening);
-        focus_first_bottom_shelf_element(self.shelf);
 
         if prefers_reduced_motion() {
             self.state.set(BottomShelfState::Open);
@@ -394,30 +367,13 @@ impl BottomShelfController {
         }
 
         self.clear_opening_work();
-        self.clear_closing_timeout();
         self.state.set(BottomShelfState::Closing);
-        let duration = bottom_shelf_exit_duration(prefers_reduced_motion());
-        match set_timeout_with_handle(move || self.finish_dismissal(), duration) {
-            Ok(handle) => self.closing_timeout.set_value(Some(handle)),
-            Err(_) => self.finish_dismissal(),
-        }
+        self.dialog.close();
     }
 
     fn finish_dismissal(self) {
-        self.closing_timeout.set_value(None);
         self.state.set(BottomShelfState::Closed);
-        set_application_inert(false);
-        if let Some(origin) = self.focus_origin.get_value() {
-            let _ = origin.focus();
-        }
         self.on_dismiss.run(());
-    }
-
-    fn clear_closing_timeout(self) {
-        if let Some(Some(handle)) = self.closing_timeout.try_get_value() {
-            handle.clear();
-            self.closing_timeout.set_value(None);
-        }
     }
 
     fn clear_opening_work(self) {
@@ -512,9 +468,8 @@ impl BottomShelfController {
 
     fn key_down(self, event: &web_sys::KeyboardEvent) {
         match event.key().as_str() {
-            "Tab" => trap_bottom_shelf_focus(self.shelf, event),
             _ if keyboard_event_starts_in_native_control(event) => {}
-            "ArrowDown" | "End" | "Escape" => {
+            "ArrowDown" | "End" => {
                 event.prevent_default();
                 self.dismiss();
             }
@@ -583,10 +538,6 @@ fn bottom_shelf_drag_offset_pixels(movement_pixels: f64, closed_offset_pixels: f
     movement_pixels.min(closed_offset_pixels + BOTTOM_SHELF_DRAG_DOWNWARD_OVERDRAG_PIXELS_MAXIMUM)
 }
 
-fn bottom_shelf_open_progress(offset_pixels: f64, closed_offset_pixels: f64) -> f64 {
-    1.0 - (offset_pixels / closed_offset_pixels).clamp(0.0, 1.0)
-}
-
 fn bottom_shelf_drag_target(
     closed_offset_pixels: f64,
     offset_pixels: f64,
@@ -620,14 +571,6 @@ fn bottom_shelf_transform(state: BottomShelfState) -> String {
     }
 }
 
-fn bottom_shelf_exit_duration(reduced_motion: bool) -> Duration {
-    if reduced_motion {
-        Duration::ZERO
-    } else {
-        Duration::from_millis(BOTTOM_SHELF_EXIT_DURATION_MILLISECONDS)
-    }
-}
-
 fn prefers_reduced_motion() -> bool {
     #[cfg(target_arch = "wasm32")]
     {
@@ -641,113 +584,6 @@ fn prefers_reduced_motion() -> bool {
     {
         false
     }
-}
-
-fn active_html_element() -> Option<web_sys::HtmlElement> {
-    #[cfg(target_arch = "wasm32")]
-    {
-        use wasm_bindgen::JsCast;
-
-        document().active_element()?.dyn_into().ok()
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        None
-    }
-}
-
-fn set_application_inert(inert: bool) {
-    #[cfg(target_arch = "wasm32")]
-    {
-        use wasm_bindgen::JsCast;
-
-        if let Some(application) = document()
-            .get_element_by_id("app")
-            .and_then(|element| element.dyn_into::<web_sys::HtmlElement>().ok())
-        {
-            application.set_inert(inert);
-        }
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let _ = inert;
-    }
-}
-
-fn focus_first_bottom_shelf_element(shelf: NodeRef<html::Section>) {
-    #[cfg(target_arch = "wasm32")]
-    if let Some(shelf) = shelf.get() {
-        let focusable = bottom_shelf_focusable_elements(&shelf);
-        if let Some(first) = focusable.first() {
-            let _ = first.focus();
-        } else {
-            let _ = shelf.focus();
-        }
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    let _ = shelf;
-}
-
-fn trap_bottom_shelf_focus(shelf: NodeRef<html::Section>, event: &web_sys::KeyboardEvent) {
-    #[cfg(target_arch = "wasm32")]
-    {
-        use wasm_bindgen::JsCast;
-
-        let Some(shelf) = shelf.get() else {
-            return;
-        };
-        let focusable = bottom_shelf_focusable_elements(&shelf);
-        if focusable.is_empty() {
-            event.prevent_default();
-            return;
-        }
-        let active = document().active_element();
-        let boundary = if event.shift_key() {
-            focusable.first()
-        } else {
-            focusable.last()
-        };
-        let at_boundary = active
-            .as_ref()
-            .and_then(|active| active.dyn_ref::<web_sys::HtmlElement>())
-            .is_none_or(|active| {
-                boundary.is_some_and(|boundary| {
-                    let active_node: &web_sys::Node = active.as_ref();
-                    let boundary_node: &web_sys::Node = boundary.as_ref();
-                    active_node.is_same_node(Some(boundary_node))
-                })
-            });
-        if at_boundary {
-            event.prevent_default();
-            let destination = if event.shift_key() {
-                focusable.last()
-            } else {
-                focusable.first()
-            };
-            if let Some(destination) = destination {
-                let _ = destination.focus();
-            }
-        }
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let _ = shelf;
-        let _ = event;
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-fn bottom_shelf_focusable_elements(shelf: &web_sys::HtmlElement) -> Vec<web_sys::HtmlElement> {
-    use wasm_bindgen::JsCast;
-
-    let selector = "a[href], button:not([disabled]), iframe, input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex=\"-1\"])";
-    let Ok(nodes) = shelf.query_selector_all(selector) else {
-        return Vec::new();
-    };
-    (0..nodes.length())
-        .filter_map(|index| nodes.get(index))
-        .filter_map(|node| node.dyn_into::<web_sys::HtmlElement>().ok())
-        .collect()
 }
 
 #[cfg(test)]
@@ -788,15 +624,6 @@ mod tests {
         assert_eq!(
             bottom_shelf_drag_target(800.0, 80.0, 0.1, 80.0),
             BottomShelfDragTarget::Open,
-        );
-    }
-
-    #[test]
-    fn reduced_motion_removes_the_exit_delay() {
-        assert_eq!(bottom_shelf_exit_duration(true), Duration::ZERO);
-        assert_eq!(
-            bottom_shelf_exit_duration(false),
-            Duration::from_millis(BOTTOM_SHELF_EXIT_DURATION_MILLISECONDS),
         );
     }
 

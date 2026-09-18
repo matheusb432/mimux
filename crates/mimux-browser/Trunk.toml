@@ -18,7 +18,7 @@ ws = true
 backend = "http://127.0.0.1:7683/mimux.v1.FileService"
 
 [[proxy]]
-backend = "http://127.0.0.1:7683/mimux.v1.CommandPaletteService"
+backend = "http://127.0.0.1:7683/mimux.v1.TerminalActionService"
 
 [[proxy]]
 backend = "http://127.0.0.1:7683/mimux.v1.ProfileService"

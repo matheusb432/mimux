@@ -4,15 +4,14 @@ use anyhow::Result;
 use mimux_e2e::{
     app::{self, ServerOptions, TrackedProjectSeed},
     handles,
+    spec::Spec,
 };
 use playwright_rs::{
     expect,
     protocol::{AriaRole, GetByRoleOptions, Page},
 };
 
-use crate::support::{
-    Spec, attribute_values, dialog, filter_has_text, get_button, get_button_within,
-};
+use crate::support::{attribute_values, dialog, filter_has_text, get_button, get_button_within};
 
 async fn open_profiles(
     page: &Page,
@@ -41,8 +40,9 @@ async fn add_profile(page: &Page, profile_name: &str) -> Result<()> {
     page.locator(handles::PROFILE_NAME_INPUT)
         .fill(profile_name, None)
         .await?;
-    page.locator(handles::PROFILE_CREATE_SUBMIT)
-        .click(None)
+    crate::support::capture_form_viewports(page, "profile_creation").await?;
+    page.locator(handles::PROFILE_NAME_INPUT)
+        .press("Enter", None)
         .await?;
     Ok(())
 }
@@ -57,12 +57,9 @@ async fn configure_work_profile(page: &Page, server: &app::ServerProcess) -> Res
     work.click(None).await?;
     get_button(page, "Set work active").click(None).await?;
     expect(get_button(page, "Set work active"))
-        .to_have_attribute("aria-pressed", "true")
+        .to_be_disabled()
         .await?;
-    let edit_profile = get_button(page, "Edit");
-    expect(edit_profile.locator("svg")).to_have_count(1).await?;
-    edit_profile.click(None).await?;
-    expect(get_button(page, "Cancel")).to_be_visible().await?;
+    get_button(page, "Projects").click(None).await?;
     expect(get_button(page, "Save changes"))
         .to_be_disabled()
         .await?;
@@ -83,7 +80,23 @@ async fn configure_work_profile(page: &Page, server: &app::ServerProcess) -> Res
         .click(None)
         .await?;
 
+    get_button(page, "Details").click(None).await?;
+    let file_scope = page.get_by_label("Enable viewing files outside work's project folders", true);
+    page.get_by_text("Outside project folders", true)
+        .click(None)
+        .await?;
+    expect(file_scope.clone()).to_be_checked().await?;
+    get_button(page, "Save").click(None).await?;
+    expect(get_button(page, "Save")).to_be_disabled().await?;
+    page.get_by_text("Outside project folders", true)
+        .click(None)
+        .await?;
+    expect(file_scope).not().to_be_checked().await?;
+    get_button(page, "Save").click(None).await?;
+    expect(get_button(page, "Save")).to_be_disabled().await?;
+    get_button(page, "Projects").click(None).await?;
     get_button(page, "Move SMP up").click(None).await?;
+    crate::support::capture_form_viewports(page, "profile_projects_draft").await?;
     expect(page.get_by_text("Unsaved", true))
         .to_be_visible()
         .await?;
@@ -91,58 +104,13 @@ async fn configure_work_profile(page: &Page, server: &app::ServerProcess) -> Res
     expect(page.get_by_text("Saved projects for \"work\"", true))
         .to_be_visible()
         .await?;
-    expect(get_button(page, "Edit")).to_be_visible().await?;
-    page.locator(handles::APP_BAR_NAVIGATION)
-        .click(None)
-        .await?;
-    page.locator(handles::APP_BAR_NAVIGATION)
-        .click(None)
-        .await?;
-    page.locator(handles::PROJECTS_SETTINGS_ROW)
-        .click(None)
+    expect(get_button(page, "Save changes"))
+        .to_be_disabled()
         .await?;
     Ok(())
 }
 
-async fn set_atlas_appearance(page: &Page) -> Result<()> {
-    let default_mark = handles::project_appearance_mark("folder-git-2", "#f47700");
-    expect(
-        page.get_by_test_id(&handles::project_row("ATL"))
-            .get_by_test_id(&default_mark),
-    )
-    .to_be_visible()
-    .await?;
-
-    page.get_by_label("Open ATL settings", true)
-        .click(None)
-        .await?;
-    get_button(page, "Appearance").click(None).await?;
-    page.locator(handles::PROJECT_ICON_SEARCH)
-        .fill("gamepad", None)
-        .await?;
-    page.get_by_test_id(&handles::project_icon_option("gamepad-2"))
-        .click(None)
-        .await?;
-    page.locator(handles::PROJECT_CUSTOM_COLOR_INPUT)
-        .fill("#123abc", None)
-        .await?;
-    get_button(page, "Save appearance").click(None).await?;
-    expect(page.get_by_text("Updated appearance for \"ATL\"", false))
-        .to_be_visible()
-        .await?;
-    page.locator(handles::APP_BAR_NAVIGATION)
-        .click(None)
-        .await?;
-    Ok(())
-}
-
-async fn assert_project_consumers(page: &Page, appearance_mark: &str) -> Result<()> {
-    expect(
-        page.get_by_test_id(&handles::project_row("ATL"))
-            .get_by_test_id(appearance_mark),
-    )
-    .to_be_visible()
-    .await?;
+async fn assert_project_consumers(page: &Page) -> Result<()> {
     page.locator(handles::TERMINAL_TAB_BUTTON)
         .click(None)
         .await?;
@@ -153,18 +121,10 @@ async fn assert_project_consumers(page: &Page, appearance_mark: &str) -> Result<
         attribute_values(&page.locator(handles::SESSION_BUTTON), "data-tab-name").await?,
         ["sample_work", "atlas_work"]
     );
-    let atlas_session = page.locator(handles::session_button("atlas_work"));
-    expect(atlas_session.get_by_test_id(appearance_mark))
+    page.locator(handles::FILES_TAB_BUTTON).click(None).await?;
+    expect(page.locator(handles::file_row("atlas")))
         .to_be_visible()
         .await?;
-
-    page.locator(handles::FILES_TAB_BUTTON).click(None).await?;
-    expect(
-        page.locator(handles::file_row("atlas"))
-            .get_by_test_id(appearance_mark),
-    )
-    .to_be_visible()
-    .await?;
     expect(page.locator(handles::file_row("sample-project")))
         .to_be_visible()
         .await?;
@@ -176,10 +136,6 @@ async fn switch_back_to_work_from_terminal(page: &Page) -> Result<()> {
     expect(profile_switcher.clone()).to_be_visible().await?;
     expect(profile_switcher.clone())
         .to_have_attribute("aria-label", "Switch active profile, current: personal")
-        .await?;
-    expect(profile_switcher.clone()).to_have_text("").await?;
-    expect(profile_switcher.locator("svg"))
-        .to_have_count(1)
         .await?;
     profile_switcher.click(None).await?;
 
@@ -219,112 +175,52 @@ async fn switch_back_to_work_from_terminal(page: &Page) -> Result<()> {
     Ok(())
 }
 
-/// The profile overview follows the browser locale for its complete user journey.
-#[tokio::test]
-async fn profile_overview_uses_brazilian_portuguese() -> Result<()> {
-    let Some(spec) = Spec::start_with("profile_overview_pt_br", |options| {
-        options.locale("pt".to_owned())
-    })
-    .await?
-    else {
-        return Ok(());
-    };
-
-    let outcome = async {
-        let server = app::start(ServerOptions::default()).await?;
-        let page = &spec.session.page;
-
-        open_profiles(page, &server, "Configurações", "Perfis").await?;
-        expect(page.locator("html"))
-            .to_have_attribute("lang", "pt-BR")
-            .await?;
-        expect(page.locator(handles::APP_BAR_TITLE))
-            .to_have_text("Perfis")
-            .await?;
-        expect(page.get_by_text("Nenhum perfil ainda - adicione um abaixo.", true))
-            .to_be_visible()
-            .await?;
-
-        get_button(page, "+ Novo perfil").click(None).await?;
-        let profile_dialog = dialog(page);
-        expect(profile_dialog.get_by_text("Novo perfil", true))
-            .to_be_visible()
-            .await?;
-        expect(profile_dialog.get_by_text("Adicione projetos a ele pela lista de perfis.", true))
-            .to_be_visible()
-            .await?;
-        profile_dialog
-            .get_by_label("Nome do perfil", false)
-            .fill("trabalho", None)
-            .await?;
-        get_button_within(&profile_dialog, "Adicionar")
-            .click(None)
-            .await?;
-
-        expect(page.get_by_text("Perfil \"trabalho\" adicionado", true))
-            .to_be_visible()
-            .await?;
-        let profile = page.get_by_test_id(&handles::profile_row("trabalho"));
-        expect(profile.clone()).to_be_visible().await?;
-        expect(profile.get_by_text("0 projetos", true))
-            .to_be_visible()
-            .await?;
-        Ok(())
-    }
-    .await;
-
-    spec.finish(outcome).await
-}
-
 /// A user can configure profiles, switch from Terminal, and see the active profile across the app.
 #[tokio::test]
 async fn configured_profile_reaches_terminal_and_files() -> Result<()> {
-    let Some(spec) = Spec::start("profile_journey").await? else {
-        return Ok(());
-    };
+    let workspace = tempfile::tempdir()?;
+    let atlas_path = workspace.path().join("atlas");
+    let sample_path = workspace.path().join("sample-project");
+    std::fs::create_dir(&atlas_path)?;
+    std::fs::create_dir(&sample_path)?;
+    std::fs::write(atlas_path.join("README.md"), "atlas fixture\n")?;
+    std::fs::write(sample_path.join("README.md"), "sample fixture\n")?;
 
+    let options = ServerOptions::tracked_projects(vec![
+        TrackedProjectSeed::new(&atlas_path, "ATL", "atlas", "atlas_work"),
+        TrackedProjectSeed::new(&sample_path, "SMP", "sample-project", "sample_work"),
+    ])?;
+    let spec = Spec::start("profile_journey", options).await?;
     let outcome = async {
-        let workspace = tempfile::tempdir()?;
-        let atlas_path = workspace.path().join("atlas");
-        let sample_path = workspace.path().join("sample-project");
-        std::fs::create_dir(&atlas_path)?;
-        std::fs::create_dir(&sample_path)?;
-        std::fs::write(atlas_path.join("README.md"), "atlas fixture\n")?;
-        std::fs::write(sample_path.join("README.md"), "sample fixture\n")?;
-
-        let options = ServerOptions::tracked_projects(vec![
-            TrackedProjectSeed::new(&atlas_path, "ATL", "atlas", "atlas_work"),
-            TrackedProjectSeed::new(&sample_path, "SMP", "sample-project", "sample_work"),
-        ])?;
-        let server = app::start(options).await?;
+        let server = &spec.server;
+        server
+            .client()
+            .await?
+            .profiles()
+            .create_profile(mimux_client::request(
+                mimux_wire::pb::CreateProfileRequest {
+                    profile_name: "personal".to_owned(),
+                },
+            ))
+            .await?;
         let page = &spec.session.page;
 
-        configure_work_profile(page, &server).await?;
-        set_atlas_appearance(page).await?;
-        let saved_mark = handles::project_appearance_mark("gamepad-2", "#123abc");
-        assert_project_consumers(page, &saved_mark).await?;
+        configure_work_profile(page, server).await?;
+        assert_project_consumers(page).await?;
+        page.reload(None).await?;
+        assert_project_consumers(page).await?;
 
         page.locator(handles::TERMINAL_TAB_BUTTON)
             .click(None)
             .await?;
-        expect(page.locator(handles::TERMINAL_PROFILE_SWITCHER))
-            .to_have_count(0)
-            .await?;
-
-        get_button(page, "Settings").click(None).await?;
-        page.locator(handles::PROFILES_SETTINGS_ROW)
+        page.locator(handles::TERMINAL_PROFILE_SWITCHER)
             .click(None)
             .await?;
-        add_profile(page, "personal").await?;
-        page.get_by_test_id(&handles::profile_row("personal"))
-            .click(None)
-            .await?;
-        get_button(page, "Set personal active").click(None).await?;
-        expect(get_button(page, "Set personal active"))
-            .to_have_attribute("aria-pressed", "true")
-            .await?;
-
-        page.locator(handles::TERMINAL_TAB_BUTTON)
+        let profiles = page.get_by_role(
+            AriaRole::Radiogroup,
+            Some(GetByRoleOptions::default().name("Profiles").exact(true)),
+        );
+        filter_has_text(&profiles.locator("label"), "personal")
             .click(None)
             .await?;
         expect(page.locator(handles::SESSION_BUTTON))

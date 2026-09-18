@@ -9,6 +9,10 @@ use thiserror::Error;
 
 use crate::ProjectId;
 
+pub mod appearance;
+
+use appearance::ProfileAppearance;
+
 /// Identifies a profile independently of its mutable name.
 #[nutype(
     validate(greater = 0),
@@ -123,6 +127,7 @@ pub struct Profile {
     name: ProfileName,
     projects: Vec<ProfileProject>,
     file_filter: ProfileFileFilter,
+    appearance: ProfileAppearance,
 }
 
 impl Profile {
@@ -131,6 +136,7 @@ impl Profile {
         name: ProfileName,
         projects: impl IntoIterator<Item = ProjectId>,
         file_filter: ProfileFileFilter,
+        appearance: ProfileAppearance,
     ) -> Result<Self, ProfileError> {
         let projects = projects
             .into_iter()
@@ -150,6 +156,7 @@ impl Profile {
             name,
             projects,
             file_filter,
+            appearance,
         })
     }
 
@@ -170,6 +177,11 @@ impl Profile {
     #[must_use]
     pub const fn file_filter(&self) -> ProfileFileFilter {
         self.file_filter
+    }
+
+    #[must_use]
+    pub const fn appearance(&self) -> ProfileAppearance {
+        self.appearance
     }
 }
 
@@ -227,6 +239,8 @@ mod tests {
             profile_name("work"),
             [project_id("ONE"), project_id("TWO")],
             ProfileFileFilter::ProfileProjects,
+            crate::profiles::appearance::ProfileAppearance::try_new("folder-git-2", "#f47700")
+                .unwrap(),
         )
         .unwrap();
 
@@ -269,6 +283,8 @@ mod tests {
             profile_name("work"),
             Vec::new(),
             ProfileFileFilter::AllFiles,
+            crate::profiles::appearance::ProfileAppearance::try_new("folder-git-2", "#f47700")
+                .unwrap(),
         )
         .unwrap();
 
@@ -283,6 +299,7 @@ mod tests {
                 profile_name("work"),
                 [project_id("ONE"), project_id("one")],
                 ProfileFileFilter::ProfileProjects,
+                crate::profiles::appearance::ProfileAppearance::try_new("folder-git-2", "#f47700").unwrap(),
             ),
             Err(ProfileError::DuplicateProject(project_id)) if project_id.as_ref() == "ONE"
         ));

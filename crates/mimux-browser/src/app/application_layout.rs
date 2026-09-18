@@ -25,7 +25,7 @@ fn TabBar() -> impl IntoView {
     let terminal_active =
         Signal::derive(move || location.pathname.get() == AppRoute::TerminalPicker.path());
     let files_active = Signal::derive(move || is_files_path(&location.pathname.get()));
-    let navigate = leptos_router::hooks::use_navigate();
+    let navigate = crate::shared::unsaved_changes::use_guarded_navigate();
     let files_navigation = navigate.clone();
     let files_history = expect_context::<FilesRouteHistory>();
 

@@ -1,6 +1,5 @@
 use std::path::PathBuf;
 
-use anyhow::Context as _;
 use mimux_models::{ProjectId, UploadDirectoryPath, UploadFileBytes, UploadFileName};
 
 use super::upload_file;
@@ -31,18 +30,16 @@ pub enum UploadProjectFileError {
 #[cqrsy::command]
 pub async fn execute(
     command: UploadProjectFile,
-    database: &sqlx::SqlitePool,
+    database: &impl crate::ports::app_db::AppDb,
     store: &impl FileUploadStore,
 ) -> Result<PathBuf, UploadProjectFileError> {
-    let mut connection = database.acquire().await.context("reading upload project")?;
     let project = get_project::execute(
         get_project::GetProject {
             project_id: command.project_id,
         },
-        &mut connection,
+        database,
     )
     .await?;
-    drop(connection);
     if !project.is_enabled() {
         return Err(UploadProjectFileError::ProjectDisabled);
     }

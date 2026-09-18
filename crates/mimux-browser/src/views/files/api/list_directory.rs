@@ -20,6 +20,7 @@ pub(in crate::views::files) enum DirectoryTarget {
 pub(in crate::views::files) struct ListDirectory {
     pub(in crate::views::files) target: DirectoryTarget,
     pub(in crate::views::files) generation: u64,
+    pub(in crate::views::files) show_hidden_files: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -88,23 +89,31 @@ pub(in crate::views::files) fn list_directory(
 
 pub(in crate::views::files) fn list_directory_page(
     target: DirectoryTarget,
+    show_hidden_files: bool,
     token: String,
 ) -> impl Future<Output = Result<DirectoryListing, RequestError>> {
     let grpc_client = expect_context::<MimuxClient>();
-    async move { list_directory_with_client(&grpc_client, target, Some(token)).await }
+    async move { list_directory_with_client(&grpc_client, target, show_hidden_files, Some(token)).await }
 }
 
 async fn list_directory_with_generation(
     query: ListDirectory,
 ) -> (ListDirectory, Result<Arc<DirectoryListing>, RequestError>) {
     let grpc_client = expect_context::<MimuxClient>();
-    let result = list_directory_with_client(&grpc_client, query.target.clone(), None).await;
+    let result = list_directory_with_client(
+        &grpc_client,
+        query.target.clone(),
+        query.show_hidden_files,
+        None,
+    )
+    .await;
     (query, result.map(Arc::new))
 }
 
 async fn list_directory_with_client(
     grpc_client: &MimuxClient,
     target: DirectoryTarget,
+    show_hidden_files: bool,
     page_token: Option<String>,
 ) -> Result<DirectoryListing, RequestError> {
     let target = match target {
@@ -128,6 +137,7 @@ async fn list_directory_with_client(
         .list_directory(request(ListDirectoryRequest {
             target: Some(target),
             page_token,
+            show_hidden_files,
             ..Default::default()
         }))
         .await?

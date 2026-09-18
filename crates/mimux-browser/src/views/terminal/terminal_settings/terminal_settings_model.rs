@@ -163,65 +163,11 @@ impl TerminalTheme {
     }
 }
 
-/// Selects the floating control used for terminal arrow-key input.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TerminalDirectionalControl {
-    Joystick,
-    Dpad,
-    None,
-}
-
-impl TerminalDirectionalControl {
-    pub const DEFAULT: Self = Self::Joystick;
-    pub const ALL: [Self; 3] = [Self::Joystick, Self::Dpad, Self::None];
-
-    pub const fn id(self) -> &'static str {
-        match self {
-            Self::Joystick => "joystick",
-            Self::Dpad => "dpad",
-            Self::None => "none",
-        }
-    }
-
-    /// Parses storage, treating empty input as unset and repairing unknown values.
-    pub fn repair(raw: &str) -> (Self, Option<TerminalSettingsIssue>) {
-        let raw = raw.trim();
-        if raw.is_empty() {
-            return (Self::DEFAULT, None);
-        }
-
-        match Self::try_from(raw) {
-            Ok(directional_control) => (directional_control, None),
-            Err(issue) => (Self::DEFAULT, Some(issue)),
-        }
-    }
-
-    pub fn to_storage(self) -> String {
-        self.id().to_owned()
-    }
-}
-
-impl TryFrom<&str> for TerminalDirectionalControl {
-    type Error = TerminalSettingsIssue;
-
-    fn try_from(raw: &str) -> Result<Self, Self::Error> {
-        match raw {
-            "joystick" => Ok(Self::Joystick),
-            "dpad" => Ok(Self::Dpad),
-            "none" => Ok(Self::None),
-            raw => Err(TerminalSettingsIssue::UnknownDirectionalControl {
-                raw: raw.to_owned(),
-            }),
-        }
-    }
-}
-
 /// Validated terminal preferences used by the renderer and settings UI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TerminalSettings {
     font_size: TerminalFontSize,
     terminal_theme: TerminalTheme,
-    directional_control: TerminalDirectionalControl,
 }
 
 impl TerminalSettings {
@@ -232,10 +178,6 @@ impl TerminalSettings {
     pub fn terminal_theme(&self) -> TerminalTheme {
         self.terminal_theme
     }
-
-    pub fn directional_control(&self) -> TerminalDirectionalControl {
-        self.directional_control
-    }
 }
 
 impl Default for TerminalSettings {
@@ -243,7 +185,6 @@ impl Default for TerminalSettings {
         Self {
             font_size: TerminalFontSize::DEFAULT,
             terminal_theme: TerminalTheme::DEFAULT,
-            directional_control: TerminalDirectionalControl::DEFAULT,
         }
     }
 }
@@ -259,16 +200,10 @@ pub enum TerminalSettingsLoad {
 }
 
 /// Loads all terminal preferences and reports repaired storage values.
-pub fn load_terminal_settings(
-    raw_font: &str,
-    raw_theme: &str,
-    raw_directional_control: &str,
-) -> TerminalSettingsLoad {
+pub fn load_terminal_settings(raw_font: &str, raw_theme: &str) -> TerminalSettingsLoad {
     let (font_size, font_issue) = TerminalFontSize::repair(raw_font);
     let mut issues = Vec::new();
     let (terminal_theme, theme_issue) = TerminalTheme::repair(raw_theme);
-    let (directional_control, directional_control_issue) =
-        TerminalDirectionalControl::repair(raw_directional_control);
 
     if let Some(issue) = font_issue {
         issues.insert(0, issue);
@@ -276,14 +211,10 @@ pub fn load_terminal_settings(
     if let Some(issue) = theme_issue {
         issues.push(issue);
     }
-    if let Some(issue) = directional_control_issue {
-        issues.push(issue);
-    }
 
     let settings = TerminalSettings {
         font_size,
         terminal_theme,
-        directional_control,
     };
     if issues.is_empty() {
         TerminalSettingsLoad::Valid(settings)
@@ -300,8 +231,6 @@ pub enum TerminalSettingsIssue {
     FontSizeOutOfRange { raw: String, min: u8, max: u8 },
     #[error("unknown terminal theme: {raw}")]
     UnknownTerminalTheme { raw: String },
-    #[error("unknown terminal directional control: {raw}")]
-    UnknownDirectionalControl { raw: String },
 }
 
 #[cfg(test)]
