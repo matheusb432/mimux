@@ -59,7 +59,7 @@ pub(crate) fn ProfileOverview() -> impl IntoView {
         <Screen>
             <AppBar
                 title=t_string!(i18n, profile_overview.title)
-                on_back=Callback::new(move |()| app_navigation.settings.application())
+                on_back=Callback::new(move |()| app_navigation.terminal.picker())
             />
             <ScreenBody presentation=ScreenBodyPresentation::Settings>
                 <Eyebrow>{move || t_string!(i18n, profile_overview.profiles_eyebrow)}</Eyebrow>

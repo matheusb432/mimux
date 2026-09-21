@@ -41,7 +41,7 @@ The CLI gathers local state without calling a Mimux application endpoint:
 
 Connection commands invoke the validated sibling `mimux-server connections` command. That executable reads the private host credential and consumes generated connection RPCs. `mimux connect` skips setup and service lifecycle calls when the configured server is healthy.
 
-The CLI must not call a Mimux gRPC or WebSocket endpoint. Keep network, process, filesystem, and environment reads in the imperative shell; keep version, prerequisite, health, ownership, and Serve-handler classification as local decisions over gathered values.
+The CLI must not call a Mimux gRPC or WebTransport endpoint. Keep network, process, filesystem, and environment reads in the imperative shell; keep version, prerequisite, health, ownership, and Serve-handler classification as local decisions over gathered values.
 
 ## Tailscale safety boundary
 
@@ -66,7 +66,7 @@ Status output is query data and belongs on stdout, including expected inactive, 
 
 Protect external behavior at the executable boundary with a temporary fake `tailscale` program and a real isolated listener process named `mimux-server`. Assert command arguments, exit codes, stdout and stderr routing, JSON states, idempotency, conflict refusal, server independence, and preserved unrelated handlers. Keep health and Serve classification unit tests effect-free.
 
-For live Tailscale verification, inspect the original handler first, use an explicit temporary path as the unrelated sentinel, and restore the exact original target. Never use a reset command. Runtime probes may exercise embedded HTTP assets, the gRPC file API, and terminal WebSocket access through the stable HTTPS URL; those probes verify deployment and must remain outside the product CLI.
+For live Tailscale verification, inspect the original handler first, use an explicit temporary path as the unrelated sentinel, and restore the exact original target. Never use a reset command. Runtime probes may exercise embedded HTTP assets, the gRPC file API, and terminal WebTransport access through the stable HTTPS URL; those probes verify deployment and must remain outside the product CLI.
 
 ## Lifecycle boundary
 

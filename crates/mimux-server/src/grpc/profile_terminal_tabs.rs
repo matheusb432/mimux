@@ -34,48 +34,44 @@ impl ProfileTerminalTabApi {
     }
 }
 
-type TabStream =
+pub(crate) type TabStream =
     Pin<Box<dyn Stream<Item = Result<WatchProfileTerminalTabsResponse, Status>> + Send + 'static>>;
+
+pub(crate) async fn watch(
+    state: &AppState,
+    request: WatchProfileTerminalTabsRequest,
+) -> Result<TabStream, Status> {
+    let profile_id = decode_profile_id(request.profile_id)?;
+    let receiver = state.profile_terminal_tab_changes.subscribe();
+    let initial = load_tabs(state, profile_id).await?;
+    let initial = stream::once(async move { Ok(encode_tabs(&initial)) });
+    let changes = stream::unfold(
+        (receiver, state.clone()),
+        move |(mut receiver, state)| async move {
+            loop {
+                match receiver.recv().await {
+                    Ok(ProfileTerminalTabChange::Profile(changed_profile_id))
+                        if changed_profile_id != profile_id =>
+                    {
+                        continue;
+                    }
+                    Ok(ProfileTerminalTabChange::Profile(_) | ProfileTerminalTabChange::All)
+                    | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+                }
+
+                let update = load_tabs(&state, profile_id)
+                    .await
+                    .map(|tabs| encode_tabs(&tabs));
+                return Some((update, (receiver, state)));
+            }
+        },
+    );
+    Ok(Box::pin(initial.chain(changes)))
+}
 
 #[tonic::async_trait]
 impl ProfileTerminalTabService for ProfileTerminalTabApi {
-    type WatchProfileTerminalTabsStream = TabStream;
-
-    async fn watch_profile_terminal_tabs(
-        &self,
-        request: Request<WatchProfileTerminalTabsRequest>,
-    ) -> Result<Response<Self::WatchProfileTerminalTabsStream>, Status> {
-        let profile_id = decode_profile_id(request.into_inner().profile_id)?;
-        let receiver = self.state.profile_terminal_tab_changes.subscribe();
-        let initial = load_tabs(&self.state, profile_id).await?;
-        let initial = stream::once(async move { Ok(encode_tabs(&initial)) });
-        let changes = stream::unfold(
-            (receiver, self.state.clone()),
-            move |(mut receiver, state)| async move {
-                loop {
-                    match receiver.recv().await {
-                        Ok(ProfileTerminalTabChange::Profile(changed_profile_id))
-                            if changed_profile_id != profile_id =>
-                        {
-                            continue;
-                        }
-                        Ok(
-                            ProfileTerminalTabChange::Profile(_) | ProfileTerminalTabChange::All,
-                        )
-                        | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-                        Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
-                    }
-
-                    let update = load_tabs(&state, profile_id)
-                        .await
-                        .map(|tabs| encode_tabs(&tabs));
-                    return Some((update, (receiver, state)));
-                }
-            },
-        );
-        Ok(Response::new(Box::pin(initial.chain(changes))))
-    }
-
     async fn open_profile_terminal_tab(
         &self,
         request: Request<OpenProfileTerminalTabRequest>,

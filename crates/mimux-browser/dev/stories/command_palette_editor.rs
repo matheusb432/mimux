@@ -157,7 +157,7 @@ fn initial_main_entries() -> Vec<PreviewMenuEntry> {
             icon_id: "terminal".to_owned(),
             target: PreviewMenuEntryTarget::Menu(PreviewMenuId::Terminal),
         },
-        built_in_entry(2, PreviewBuiltInAction::CreateProjectSession),
+        built_in_entry(2, PreviewBuiltInAction::OpenTerminalPicker),
         built_in_entry(3, PreviewBuiltInAction::OpenSettings),
     ]
 }

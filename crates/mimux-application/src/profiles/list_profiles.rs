@@ -41,7 +41,7 @@ async fn load_profiles(
             profile.profile_id AS "profile_id!",
             profile.name AS "profile_name!",
             profile.file_filter AS "file_filter!",
-            profile.appearance_icon, profile.appearance_color,
+            profile.appearance_icon, profile.appearance_color, profile.terminal_layout_id,
             project.project_id AS "project_id?"
         FROM profile
         LEFT JOIN profile_project
@@ -91,6 +91,10 @@ async fn load_profiles(
                 Vec::new(),
                 file_filter,
                 appearance,
+                row.terminal_layout_id
+                    .map(mimux_models::terminal_layout::TerminalLayoutId::try_new)
+                    .transpose()
+                    .context("validating stored profile terminal layout")?,
             ));
         }
         if let Some(project) = project {
@@ -105,8 +109,9 @@ async fn load_profiles(
     profiles
         .into_iter()
         .map(
-            |(profile_id, profile_name, projects, file_filter, appearance)| {
+            |(profile_id, profile_name, projects, file_filter, appearance, terminal_layout)| {
                 Profile::try_new(profile_id, profile_name, projects, file_filter, appearance)
+                    .map(|profile| profile.with_terminal_layout(terminal_layout))
             },
         )
         .collect::<Result<Vec<_>, _>>()

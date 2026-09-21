@@ -31,6 +31,7 @@ fn record_console_message(sink: &ConsoleErrors, message: &ConsoleMessage) {
     let text = message.text();
     let from_engine = ENGINE_NOTICES.iter().any(|notice| text.contains(notice));
     if message.type_() == "error" && !from_engine {
+        eprintln!("browser console error: {text}");
         sink.messages.lock().push(text.to_owned());
     }
 }

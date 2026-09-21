@@ -21,7 +21,7 @@ pub(in crate::views::terminal) fn project_session_names(
 }
 
 /// Resolves the managed project that owns a selectable session in the current projection.
-pub(in crate::views::terminal) fn project_for_session<'a>(
+pub(crate) fn project_for_session<'a>(
     projects: &'a [Project],
     available_session_names: &[SessionName],
     session_name: &SessionName,

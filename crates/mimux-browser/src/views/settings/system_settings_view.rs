@@ -23,6 +23,7 @@ use crate::{
             eyebrow::Eyebrow,
             field_label::FieldLabel,
             list_item_text::ListItemText,
+            loading_ping::LoadingPing,
             note::Note,
             radio_indicator::RadioIndicator,
             screen::Screen,
@@ -489,7 +490,7 @@ fn SystemSettingsNote(state: SystemSettingsContext) -> impl IntoView {
             };
             view! { <Note>{message}</Note> }.into_any()
         } else {
-            view! { <Note>{t_string!(i18n, system_settings.loading)}</Note> }.into_any()
+            view! { <LoadingPing label=t_string!(i18n, system_settings.loading) /> }.into_any()
         }
     }
 }

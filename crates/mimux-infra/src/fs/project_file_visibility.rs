@@ -651,7 +651,7 @@ mod tests {
     use std::os::unix::fs::symlink;
     use std::{collections::HashMap, process::Command};
 
-    use mimux_application::ports::{FileMetadata, FileSystemError, OpenedPath};
+    use mimux_application::ports::{FileMetadata, FileSystemError, FileSystemProbe, OpenedPath};
 
     use super::*;
     use crate::fs::LocalFileSystem;
@@ -672,7 +672,7 @@ mod tests {
         }
     }
 
-    impl FileSystem for CountingFileSystem {
+    impl FileSystemProbe for CountingFileSystem {
         fn home_dir(&self) -> Option<PathBuf> {
             LocalFileSystem.home_dir()
         }
@@ -683,7 +683,9 @@ mod tests {
                 .or_default() += 1;
             LocalFileSystem.metadata(path)
         }
+    }
 
+    impl FileSystem for CountingFileSystem {
         fn open(&self, path: &Path) -> Result<Box<dyn OpenedPath>, FileSystemError> {
             *lock(&self.opens).entry(path.to_path_buf()).or_default() += 1;
             LocalFileSystem.open(path)

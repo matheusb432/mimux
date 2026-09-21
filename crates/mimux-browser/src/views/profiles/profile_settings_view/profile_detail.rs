@@ -1,17 +1,13 @@
 mod details;
-mod project_draft;
-
+mod terminal_layout;
 use leptos::prelude::*;
 use leptos_i18n::{t_string, td_string};
 use leptos_router::hooks::use_params_map;
 use mimux_i18n::{list_profiles_error_message, update_profile_error_message, use_i18n};
-use mimux_models::{Profile, ProfileId, ProfileName, ProjectId, ProjectMoveDirection};
+use mimux_models::{Profile, ProfileId};
 use mimux_wire::pb::ErrorReason;
 
-use self::{
-    details::{ProfileDetailsEditor, ProfileDetailsEditorState, ProfileDetailsSave},
-    project_draft::{ProfileProjectsDraft, ProfileProjectsDraftError},
-};
+use self::details::{ProfileDetailsEditor, ProfileDetailsEditorState, ProfileDetailsSave};
 use super::profile_appearance_editor::{
     ProfileAppearanceEditor, ProfileAppearanceEditorState, ProfileAppearanceSave,
 };
@@ -22,16 +18,8 @@ use crate::{
         toast::toast_context::ToastContext,
         ui::{
             app_bar::{RoutedAppBarConfig, RoutedAppBarController},
-            badge::{Badge, BadgeTone},
-            card::{Card, CardPresentation},
-            eyebrow::Eyebrow,
             icon_button::{IconButton, IconButtonVariant},
-            list_item_text::{ListItemText, ListItemTextPresentation},
             lucide_icon::LucideIcon,
-            reorderable_list_item::{
-                ReorderableListItem, ReorderableListItemContent, ReorderableListItemControls,
-                ReorderableListPlacement,
-            },
             screen_body::{ScreenBody, ScreenBodyPresentation},
             status_state::{StatusState, StatusStateVariant},
             tab_rail::{
@@ -40,115 +28,18 @@ use crate::{
         },
         unsaved_changes::use_unsaved_changes,
     },
-    views::{
-        profiles::{
-            api::{
-                query::use_get_profile,
-                update_profile::{UpdateProfile, use_update_profile},
-            },
-            profile_projects::AddProjectDialog,
-        },
-        projects::{api::query::use_list_projects, project_appearance::ProjectAppearanceMark},
+    views::profiles::{
+        api::{query::use_get_profile, update_profile::use_update_profile},
+        profile_projects::{ProfileProjectsEditor, ProfileProjectsEditorState},
     },
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ProfileEditorTab {
+    Terminal,
     Details,
     Projects,
     Appearance,
-}
-
-#[derive(Clone, Copy)]
-struct ProfileProjectsEditorState {
-    draft: RwSignal<Option<ProfileProjectsDraft>>,
-    saved: RwSignal<Option<ProfileProjectsDraft>>,
-}
-
-impl ProfileProjectsEditorState {
-    fn reconcile(self, profile: &Profile) {
-        let projects = ProfileProjectsDraft::from_profile(profile);
-        if !self.dirty_untracked() {
-            self.draft.set(Some(projects.clone()));
-        }
-        self.saved.set(Some(projects));
-    }
-
-    fn dirty(self) -> bool {
-        self.draft.get() != self.saved.get()
-    }
-
-    fn dirty_untracked(self) -> bool {
-        self.draft.get_untracked() != self.saved.get_untracked()
-    }
-
-    fn project_ids(self) -> Vec<ProjectId> {
-        self.draft.with(|draft| {
-            draft
-                .as_ref()
-                .map_or_else(Vec::new, |draft| draft.project_ids().to_vec())
-        })
-    }
-
-    fn add(self, project_ids: Vec<ProjectId>) -> Result<(), ProfileProjectsDraftError> {
-        self.mutate(|draft| draft.add(project_ids))
-    }
-
-    fn remove(self, project_id: &ProjectId) -> Result<(), ProfileProjectsDraftError> {
-        self.mutate(|draft| draft.remove(project_id))
-    }
-
-    fn move_project(
-        self,
-        project_id: &ProjectId,
-        direction: ProjectMoveDirection,
-    ) -> Result<(), ProfileProjectsDraftError> {
-        self.mutate(|draft| draft.move_project(project_id, direction))
-    }
-
-    fn update(self, profile_id: ProfileId) -> Option<UpdateProfile> {
-        let project_ids = self
-            .draft
-            .with_untracked(|draft| draft.as_ref().map(|draft| draft.project_ids().to_vec()));
-        let project_ids_observed = self
-            .saved
-            .with_untracked(|saved| saved.as_ref().map(|saved| saved.project_ids().to_vec()));
-        match (project_ids, project_ids_observed) {
-            (Some(project_ids), Some(project_ids_observed))
-                if project_ids != project_ids_observed =>
-            {
-                Some(UpdateProfile {
-                    profile_id,
-                    project_ids,
-                    project_ids_observed,
-                })
-            }
-            _ => None,
-        }
-    }
-
-    fn discard(self) {
-        self.draft.set(self.saved.get_untracked());
-    }
-
-    fn commit(self) {
-        if let Some(draft) = self.draft.try_get_untracked() {
-            self.saved.try_set(draft);
-        }
-    }
-
-    fn mutate(
-        self,
-        change: impl FnOnce(&mut ProfileProjectsDraft) -> Result<(), ProfileProjectsDraftError>,
-    ) -> Result<(), ProfileProjectsDraftError> {
-        let mut result = Err(ProfileProjectsDraftError::NotLoaded);
-        self.draft.update(|draft| {
-            result = draft
-                .as_mut()
-                .map_or(Err(ProfileProjectsDraftError::NotLoaded), change);
-        });
-        result
-    }
 }
 
 #[component]
@@ -164,8 +55,8 @@ pub(crate) fn ProfileDetailView() -> impl IntoView {
     });
     RoutedAppBarController::expect().configure(RoutedAppBarConfig::new(
         t_string!(i18n, profile_overview.title),
-        t_string!(i18n, profile_detail.back_to_profiles),
-        Callback::new(move |()| app_navigation.settings.profiles()),
+        t_string!(i18n, common.back),
+        Callback::new(move |()| app_navigation.settings.back()),
     ));
 
     match profile_id {
@@ -184,14 +75,12 @@ pub(crate) fn ProfileDetailView() -> impl IntoView {
 fn ProfileDetail(profile_id: ProfileId) -> impl IntoView {
     let i18n = use_i18n();
     let profile_resource = use_get_profile(profile_id);
-    let active_tab = RwSignal::new(ProfileEditorTab::Details);
+    let active_tab = RwSignal::new(ProfileEditorTab::Terminal);
     let details_state = ProfileDetailsEditorState::new(profile_id);
     let appearance_state = ProfileAppearanceEditorState::new(profile_id);
-    let projects_state = ProfileProjectsEditorState {
-        draft: RwSignal::new(None),
-        saved: RwSignal::new(None),
-    };
-    use_unsaved_changes(move || projects_state.dirty());
+    let projects_state = ProfileProjectsEditorState::new();
+    let terminal_state = terminal_layout::ProfileTerminalLayoutState::new();
+    use_unsaved_changes(move || projects_state.dirty() || terminal_state.dirty());
     Effect::new(move |_| {
         let Some(Ok(profile)) = profile_resource.get() else {
             return;
@@ -199,6 +88,7 @@ fn ProfileDetail(profile_id: ProfileId) -> impl IntoView {
         projects_state.reconcile(&profile);
         details_state.reconcile(&profile);
         appearance_state.reconcile(&profile);
+        terminal_state.reconcile(&profile);
     });
     view! {
         <Transition fallback=move || {
@@ -242,6 +132,7 @@ fn ProfileDetail(profile_id: ProfileId) -> impl IntoView {
                             details_state
                             projects_state
                             appearance_state
+                            terminal_state
                         />
                     }
                         .into_any()
@@ -258,6 +149,7 @@ fn ProfileDetailContent(
     details_state: ProfileDetailsEditorState,
     projects_state: ProfileProjectsEditorState,
     appearance_state: ProfileAppearanceEditorState,
+    terminal_state: terminal_layout::ProfileTerminalLayoutState,
 ) -> impl IntoView {
     let navigation = use_app_navigation();
     let i18n = use_i18n();
@@ -292,6 +184,7 @@ fn ProfileDetailContent(
         }
     });
     let action = ViewFn::from(move || match active_tab.get() {
+        ProfileEditorTab::Terminal => ().into_any(),
         ProfileEditorTab::Details => {
             view! { <ProfileDetailsSave state=details_state /> }.into_any()
         }
@@ -314,8 +207,8 @@ fn ProfileDetailContent(
     RoutedAppBarController::expect().configure(
         RoutedAppBarConfig::new(
             profile_name.to_string(),
-            t_string!(i18n, profile_detail.back_to_profiles),
-            Callback::new(move |()| navigation.settings.profiles()),
+            t_string!(i18n, common.back),
+            Callback::new(move |()| navigation.settings.back()),
         )
         .with_action(action),
     );
@@ -324,6 +217,11 @@ fn ProfileDetailContent(
             presentation=TabRailPresentation::Embedded
             aria_label=t_string!(i18n, profile_detail.editor_tabs)
         >
+            <ProfileEditorTabItem
+                tab=ProfileEditorTab::Terminal
+                active_tab
+                label=t_string!(i18n, workspace.layout).to_owned()
+            />
             <ProfileEditorTabItem
                 tab=ProfileEditorTab::Details
                 active_tab
@@ -341,6 +239,9 @@ fn ProfileDetailContent(
             />
         </TabRail>
         <ScreenBody presentation=ScreenBodyPresentation::Settings>
+            <div class:hidden=move || active_tab.get() != ProfileEditorTab::Terminal>
+                <terminal_layout::ProfileTerminalLayout profile_id state=terminal_state />
+            </div>
             <div class:hidden=move || active_tab.get() != ProfileEditorTab::Details>
                 <ProfileDetailsEditor
                     profile_id
@@ -350,6 +251,7 @@ fn ProfileDetailContent(
                         details_state.discard();
                         projects_state.discard();
                         appearance_state.discard();
+                        terminal_state.discard();
                     })
                 />
             </div>
@@ -385,194 +287,5 @@ fn ProfileEditorTabItem(
                 <TabRailLabel>{label}</TabRailLabel>
             </TabRailItemTrigger>
         </TabRailItem>
-    }
-}
-
-#[component]
-fn ProfileProjectsEditor(
-    profile_name: ProfileName,
-    state: ProfileProjectsEditorState,
-    pending: Signal<bool>,
-) -> impl IntoView {
-    let i18n = use_i18n();
-    let catalog = use_list_projects();
-    let project_ids = Signal::derive(move || state.project_ids());
-    let row_name = StoredValue::new(profile_name.clone());
-    view! {
-        <div class="flex items-center justify-between gap-3 mb-4">
-            <Eyebrow>{t_string!(i18n, profile_detail.projects_eyebrow)}</Eyebrow>
-            <Show when=move || state.dirty()>
-                <Badge tone=BadgeTone::Accent>
-                    {t_string!(i18n, profile_detail.projects_unsaved)}
-                </Badge>
-            </Show>
-        </div>
-        <Show
-            when=move || !project_ids.with(Vec::is_empty)
-            fallback=move || {
-                view! {
-                    <StatusState
-                        message=t_string!(i18n, profile_detail.no_projects)
-                        variant=StatusStateVariant::Empty
-                    />
-                }
-            }
-        >
-            <Card
-                presentation=CardPresentation::List
-                role="list"
-                aria_label=t_string!(i18n, profile_detail.projects_eyebrow)
-            >
-                <For
-                    each=move || project_ids.get()
-                    key=ProjectId::clone
-                    children=move |project_id| {
-                        let path_id = project_id.clone();
-                        let path = Signal::derive(move || {
-                            catalog
-                                .with(|result| {
-                                    result
-                                        .as_ref()?
-                                        .as_ref()
-                                        .ok()?
-                                        .iter()
-                                        .find(|project| project.id() == &path_id)
-                                        .map(|project| project.path().to_string())
-                                })
-                        });
-                        view! {
-                            <ProfileProjectRow
-                                state
-                                profile_name=row_name.get_value()
-                                project_id
-                                path
-                                pending
-                            />
-                        }
-                    }
-                />
-            </Card>
-        </Show>
-        <fieldset disabled=move || pending.get() class="min-w-0 mt-4">
-            <AddProjectDialog
-                profile_name
-                profile_project_ids=project_ids
-                projects_resource=catalog
-                on_add=Callback::new(move |ids| {
-                    let _ = state.add(ids);
-                })
-            />
-        </fieldset>
-    }
-}
-
-#[component]
-fn ProfileProjectRow(
-    state: ProfileProjectsEditorState,
-    profile_name: ProfileName,
-    project_id: ProjectId,
-    path: Signal<Option<String>>,
-    pending: Signal<bool>,
-) -> impl IntoView {
-    let catalog = use_list_projects();
-    let i18n = use_i18n();
-    let appearance_project_id = project_id.clone();
-    let appearance = Signal::derive(move || {
-        catalog.with(|projects_result| {
-            projects_result
-                .as_ref()?
-                .as_ref()
-                .ok()?
-                .iter()
-                .find(|project| project.id() == &appearance_project_id)
-                .map(|project| project.appearance().clone())
-        })
-    });
-    let remove_project_id = project_id.clone();
-    let on_remove = Callback::new(move |()| {
-        let _ = state.remove(&remove_project_id);
-    });
-    let order_controls = profile_project_order_controls(state, project_id.clone());
-    let move_up_label = td_string!(
-        i18n.get_locale(),
-        profile_detail.move_up,
-        project_id = project_id.as_ref()
-    );
-    let move_down_label = td_string!(
-        i18n.get_locale(),
-        profile_detail.move_down,
-        project_id = project_id.as_ref()
-    );
-    let remove_label = td_string!(
-        i18n.get_locale(),
-        profile_detail.remove_from,
-        project_id = project_id.as_ref(),
-        profile_name = profile_name.as_str()
-    );
-
-    view! {
-        <ReorderableListItem placement=order_controls.placement>
-            <ReorderableListItemContent>
-                {move || {
-                    appearance
-                        .get()
-                        .map(|appearance| {
-                            view! { <ProjectAppearanceMark appearance=appearance size=20 /> }
-                                .into_any()
-                        })
-                }} <ListItemText presentation=ListItemTextPresentation::MonospaceDetail>
-                    <span>{project_id.to_string()}</span>
-                    <span>
-                        {move || {
-                            path.get()
-                                .unwrap_or_else(|| {
-                                    t_string!(i18n, profile_detail.project_tab).to_owned()
-                                })
-                        }}
-                    </span>
-                </ListItemText>
-            </ReorderableListItemContent>
-            <ReorderableListItemControls
-                placement=order_controls.placement
-                on_move_up=order_controls.move_up
-                on_move_down=order_controls.move_down
-                on_remove
-                move_up_label
-                move_down_label
-                remove_label
-                move_pending=pending
-                remove_pending=pending
-            />
-        </ReorderableListItem>
-    }
-}
-
-#[derive(Clone, Copy)]
-struct ProfileProjectOrderControls {
-    placement: Signal<Option<ReorderableListPlacement>>,
-    move_up: Callback<()>,
-    move_down: Callback<()>,
-}
-
-fn profile_project_order_controls(
-    state: ProfileProjectsEditorState,
-    project_id: ProjectId,
-) -> ProfileProjectOrderControls {
-    let placement_project_id = project_id.clone();
-    let placement = Signal::derive(move || {
-        let project_ids = state.project_ids();
-        let index = project_ids
-            .iter()
-            .position(|project_id| project_id == &placement_project_id)?;
-        ReorderableListPlacement::try_new(index, project_ids.len())
-    });
-    let move_direction = Callback::new(move |direction| {
-        let _ = state.move_project(&project_id, direction);
-    });
-
-    ProfileProjectOrderControls {
-        placement,
-        move_up: Callback::new(move |()| move_direction.run(ProjectMoveDirection::Up)),
-        move_down: Callback::new(move |()| move_direction.run(ProjectMoveDirection::Down)),
     }
 }

@@ -16,7 +16,7 @@ use crate::{
     views::profiles::{
         api::{
             query::{
-                ActiveProfileResource, ProfilesResource, active_profile_id, use_get_active_profile,
+                ActiveProfileMemo, ProfilesResource, active_profile_id, use_get_active_profile,
                 use_list_profiles,
             },
             set_active_profile::use_set_active_profile,
@@ -125,7 +125,7 @@ pub(in crate::views::terminal) fn ProfileSwitcher() -> impl IntoView {
 #[component]
 fn ProfileSwitcherDropdown(
     profiles_resource: ProfilesResource,
-    active_profile_resource: ActiveProfileResource,
+    active_profile_resource: ActiveProfileMemo,
     pending: Signal<bool>,
     selected_profile_id: Memo<Option<ProfileId>>,
     trigger_aria_label: Signal<String>,

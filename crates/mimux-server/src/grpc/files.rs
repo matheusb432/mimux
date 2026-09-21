@@ -241,11 +241,6 @@ impl FileService for FileApi {
     ) -> Result<Response<GetUploadFileConstraintsResponse>, Status> {
         let constraints = get_upload_file_constraints::execute(GetUploadFileConstraints);
         Ok(Response::new(GetUploadFileConstraintsResponse {
-            extensions_allowed: constraints
-                .extensions_allowed
-                .iter()
-                .map(|extension| (*extension).to_owned())
-                .collect(),
             size_bytes_max: constraints.size_bytes_max,
         }))
     }
@@ -665,14 +660,6 @@ fn file_name_status(error: UploadFileNameError) -> Status {
             ErrorDetail {
                 file_name: Some(file_name),
                 ..error_detail(ErrorReason::InvalidFileName)
-            },
-        ),
-        UploadFileNameError::ExtensionNotAllowed { extension } => status(
-            Code::InvalidArgument,
-            "upload filename extension is not allowed",
-            ErrorDetail {
-                extension,
-                ..error_detail(ErrorReason::ExtensionNotAllowed)
             },
         ),
     }

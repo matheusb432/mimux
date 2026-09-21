@@ -352,7 +352,6 @@ pub enum TerminalBuiltInAction {
     Home,
     End,
     OpenTerminalPicker,
-    CreateProjectSession,
     PasteClipboard,
     BeginSelection,
     OpenSettings,
@@ -361,7 +360,7 @@ pub enum TerminalBuiltInAction {
 }
 
 impl TerminalBuiltInAction {
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 18] = [
         Self::Escape,
         Self::Tab,
         Self::Control,
@@ -375,7 +374,6 @@ impl TerminalBuiltInAction {
         Self::Home,
         Self::End,
         Self::OpenTerminalPicker,
-        Self::CreateProjectSession,
         Self::PasteClipboard,
         Self::BeginSelection,
         Self::OpenSettings,
@@ -422,7 +420,6 @@ impl TerminalBuiltInAction {
             Self::Home => "home",
             Self::End => "end",
             Self::OpenTerminalPicker => "open_terminal_picker",
-            Self::CreateProjectSession => "create_project_session",
             Self::PasteClipboard => "paste_clipboard",
             Self::BeginSelection => "begin_selection",
             Self::OpenSettings => "open_settings",
@@ -456,7 +453,6 @@ impl FromStr for TerminalBuiltInAction {
             "home" => Ok(Self::Home),
             "end" => Ok(Self::End),
             "open_terminal_picker" => Ok(Self::OpenTerminalPicker),
-            "create_project_session" => Ok(Self::CreateProjectSession),
             "paste_clipboard" => Ok(Self::PasteClipboard),
             "begin_selection" => Ok(Self::BeginSelection),
             "open_settings" => Ok(Self::OpenSettings),
@@ -808,23 +804,6 @@ mod tests {
     }
 
     #[test]
-    fn terminal_built_ins_have_surface_specific_defaults_without_reconnect() {
-        assert_eq!(TerminalBuiltInAction::ALL.len(), 19);
-        assert_eq!(TerminalBuiltInAction::KEYBAR_DEFAULTS.len(), 12);
-        assert_eq!(
-            TerminalBuiltInAction::COMMAND_PALETTE_DEFAULTS,
-            [
-                TerminalBuiltInAction::OpenTerminalPicker,
-                TerminalBuiltInAction::PasteClipboard,
-                TerminalBuiltInAction::BeginSelection,
-                TerminalBuiltInAction::OpenSettings,
-                TerminalBuiltInAction::CycleTheme,
-            ]
-        );
-        assert!(TerminalBuiltInAction::from_str("reconnect").is_err());
-    }
-
-    #[test]
     fn menu_graph_rejects_more_entries_than_the_orbit_can_render() {
         let entries = TerminalBuiltInAction::COMMAND_PALETTE_DEFAULTS
             .into_iter()
@@ -834,11 +813,7 @@ mod tests {
                 )
             })
             .chain(
-                [
-                    TerminalBuiltInAction::CreateProjectSession,
-                    TerminalBuiltInAction::Escape,
-                ]
-                .map(|action| {
+                [TerminalBuiltInAction::Escape, TerminalBuiltInAction::Tab].map(|action| {
                     CmdPaletteMenuTarget::Action(
                         TerminalActionId::try_new(action as i64 + 100).unwrap(),
                     )

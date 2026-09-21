@@ -8,7 +8,7 @@ use mimux_wire::pb::{self, GetProfileFileScopeRequest, profile_file_scope};
 
 use crate::{
     shared::grpc::RequestError,
-    views::profiles::api::query::{ActiveProfileResource, active_profile_id},
+    views::profiles::api::query::{ActiveProfileMemo, active_profile_id, use_get_active_profile},
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -36,13 +36,14 @@ fn profile_file_scope_query()
 -> QueryScopeLocal<ProfileFileScopeQuery, Result<ProfileFileScope, RequestError>> {
     QueryScopeLocal::new(get_profile_file_scope).with_options(
         QueryOptions::new()
-            .with_stale_time(Duration::from_mins(5))
-            .with_gc_time(Duration::from_mins(5)),
+            .with_gc_time(Duration::from_mins(30))
+            .with_stale_time(Duration::from_mins(30))
+            .with_refetch_interval(Duration::from_mins(30)),
     )
 }
 
 pub(in crate::views::files) fn use_active_profile_file_scope(
-    active_profile_resource: ActiveProfileResource,
+    active_profile_resource: ActiveProfileMemo,
     generation: RwSignal<u64>,
 ) -> ProfileFileScopeResource {
     expect_context::<QueryClient>().local_resource(profile_file_scope_query(), move || {
@@ -51,6 +52,14 @@ pub(in crate::views::files) fn use_active_profile_file_scope(
             generation: generation.get(),
         })
     })
+}
+
+pub(in crate::views::files) fn preload_active_profile_file_scope(generation: RwSignal<u64>) {
+    let _ = use_active_profile_file_scope(use_get_active_profile(), generation);
+}
+
+pub(crate) fn invalidate_profile_file_scope(query_client: QueryClient) {
+    query_client.invalidate_query_scope(profile_file_scope_query());
 }
 
 async fn get_profile_file_scope(
@@ -69,7 +78,7 @@ async fn get_profile_file_scope(
 }
 
 pub(in crate::views::files) fn use_profile_scope_fetching(
-    active_profile_resource: ActiveProfileResource,
+    active_profile_resource: ActiveProfileMemo,
     generation: RwSignal<u64>,
 ) -> Signal<bool> {
     expect_context::<QueryClient>().subscribe_is_fetching_local(

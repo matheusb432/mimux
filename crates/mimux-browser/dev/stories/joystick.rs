@@ -2,7 +2,8 @@ use holt_book::{story, variant};
 use leptos::prelude::*;
 
 use crate::{
-    joystick::{Joystick, JoystickAxes, JoystickDirection},
+    cardinal_direction::CardinalDirection,
+    joystick::{Joystick, JoystickAxes},
     lucide_icon::LucideIcon,
     preview::ComponentPreview,
 };
@@ -13,7 +14,7 @@ fn axis_gate() -> AnyView {
 }
 
 fn joystick_pair() -> AnyView {
-    let keyboard_direction = RwSignal::new(None::<JoystickDirection>);
+    let keyboard_direction = RwSignal::new(None::<CardinalDirection>);
     let scroll_ticks = RwSignal::new(0_i32);
     let accepts_drive = Callback::new(|()| true);
     let end_drive = Callback::new(|()| {});
@@ -53,8 +54,8 @@ fn joystick_pair() -> AnyView {
                         on_drive_start=accepts_drive
                         on_drive=Callback::new(move |direction| {
                             let ticks = match direction {
-                                JoystickDirection::Up => -1,
-                                JoystickDirection::Down => 1,
+                                CardinalDirection::Up => -1,
+                                CardinalDirection::Down => 1,
                                 _ => return,
                             };
                             scroll_ticks.update(|total| *total = total.saturating_add(ticks));

@@ -110,7 +110,7 @@ pub mod test_ids {
     define_test_id!(TERMINAL_SESSION_SEGMENT, "terminal-session-segment");
     define_test_id!(TERMINAL_NOTICE_BADGE, "terminal-notice-badge");
     define_test_id!(MISSING_SESSION_CLOSE_TAB, "missing-session-close-tab");
-    define_test_id!(PROJECT_SESSION_CREATOR, "project-session-creator");
+    define_test_id!(PROJECT_SESSION_ACTIONS, "project-session-actions");
     define_test_id!(TERMINAL_PICKER_NAVIGATION, "terminal-picker-navigation");
     define_test_id!(TERMINAL_PROFILE_SWITCHER, "terminal-profile-switcher");
     define_test_id!(PROFILE_APPEARANCE_SAVE, "profile-appearance-save");
@@ -120,7 +120,10 @@ pub mod test_ids {
     define_test_id!(PROFILE_CREATE_TRIGGER, "profile-create-trigger");
     define_test_id!(PROFILE_NAME_INPUT, "profile-name-input");
     define_test_id!(PROFILE_CREATE_SUBMIT, "profile-create-submit");
-    define_test_id!(PROFILE_ADD_PROJECT_TRIGGER, "profile-add-project-trigger");
+    define_test_id!(
+        PROFILE_MANAGE_PROJECTS_TRIGGER,
+        "profile-manage-projects-trigger"
+    );
     define_test_id!(PROFILE_COMMAND_PALETTE_ROW, "profile-command-palette-row");
     define_test_id!(PROFILE_KEYBAR_ROW, "profile-keybar-row");
     define_test_id!(PROFILE_KEYBAR_PREVIEW, "profile-keybar-preview");

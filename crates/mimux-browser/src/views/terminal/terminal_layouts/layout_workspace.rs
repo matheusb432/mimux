@@ -1,4 +1,5 @@
 mod setup_chooser;
+mod setup_creator;
 
 use leptos::{html, prelude::*};
 use leptos_i18n::{t_string, td_string};
@@ -85,10 +86,14 @@ impl Workspace {
 }
 
 #[component]
-pub(super) fn LayoutWorkspace() -> impl IntoView {
+pub(super) fn LayoutWorkspace(
+    #[prop(optional)] initial_layout: Option<TerminalLayoutId>,
+    #[prop(optional)] on_back: Option<Callback<()>>,
+    #[prop(optional)] on_dirty: Option<Callback<bool>>,
+) -> impl IntoView {
     let i18n = use_i18n();
     let catalog = api::use_terminal_layouts();
-    let selected = RwSignal::new(None);
+    let selected = RwSignal::new(initial_layout);
     let layout = Signal::derive(move || {
         let catalog = catalog.get()?.ok()?;
         let id = selected.get().unwrap_or(catalog.default_layout_id());
@@ -112,6 +117,15 @@ pub(super) fn LayoutWorkspace() -> impl IntoView {
     };
     let visited = RwSignal::new(Vec::<Setup>::new());
     Effect::new(move |_| {
+        if let Some(on_dirty) = on_dirty {
+            on_dirty.run(
+                workspace
+                    .editors
+                    .with(|editors| editors.iter().any(|(_, editor)| editor.dirty.get())),
+            );
+        }
+    });
+    Effect::new(move |_| {
         if let Some(setup) = workspace.setup(workspace.section.get())
             && !visited.with_untracked(|visited| visited.contains(&setup))
         {
@@ -120,33 +134,35 @@ pub(super) fn LayoutWorkspace() -> impl IntoView {
     });
     view! {
         <Screen>
-            <WorkspaceHeader workspace />
+            <WorkspaceHeader workspace on_back />
             <div class="layout-workspace-container">
-                <div class="layout-workspace-main">
-                    <aside class="layout-workspace-sidebar">
-                        <div
-                            class="layout-workspace-choices"
-                            role="group"
-                            aria-label=t_string!(i18n, terminal_layouts.choose_layout)
-                        >
-                            <For
-                                each=move || {
-                                    catalog
-                                        .get()
-                                        .and_then(Result::ok)
-                                        .map(|catalog| catalog.layouts().to_vec())
-                                        .unwrap_or_default()
-                                }
-                                key=TerminalLayout::id
-                                let:option
+                <div class="layout-workspace-main" data-contextual=on_back.is_some()>
+                    <Show when=move || on_back.is_none()>
+                        <aside class="layout-workspace-sidebar">
+                            <div
+                                class="layout-workspace-choices"
+                                role="group"
+                                aria-label=t_string!(i18n, terminal_layouts.choose_layout)
                             >
-                                <LayoutChoice option workspace />
-                            </For>
-                        </div>
-                        <DialogRoot>
-                            <WorkspaceManagement />
-                        </DialogRoot>
-                    </aside>
+                                <For
+                                    each=move || {
+                                        catalog
+                                            .get()
+                                            .and_then(Result::ok)
+                                            .map(|catalog| catalog.layouts().to_vec())
+                                            .unwrap_or_default()
+                                    }
+                                    key=TerminalLayout::id
+                                    let:option
+                                >
+                                    <LayoutChoice option workspace />
+                                </For>
+                            </div>
+                            <DialogRoot>
+                                <WorkspaceManagement />
+                            </DialogRoot>
+                        </aside>
+                    </Show>
                     <div class="layout-workspace-workspace">
                         <WorkspaceTabs workspace />
                         <Show when=move || layout.with(Option::is_some)>
@@ -558,7 +574,10 @@ pub(super) fn ArrangeButton(active: RwSignal<bool>, disabled: Signal<bool>) -> i
 }
 
 #[component]
-fn WorkspaceHeader(workspace: Workspace) -> impl IntoView {
+fn WorkspaceHeader(
+    workspace: Workspace,
+    #[prop(optional_no_strip)] on_back: Option<Callback<()>>,
+) -> impl IntoView {
     let i18n = use_i18n();
     let navigation = use_app_navigation();
     let controls = Signal::derive(move || workspace.controls(workspace.section.get()));
@@ -569,16 +588,39 @@ fn WorkspaceHeader(workspace: Workspace) -> impl IntoView {
     });
     view! {
         <AppBar
-            title=t_string!(i18n, terminal_layouts.settings_title)
+            title=Signal::derive(move || {
+                if on_back.is_some() {
+                    workspace
+                        .layout
+                        .get()
+                        .map_or_else(
+                            || t_string!(i18n, terminal_layouts.settings_title).to_owned(),
+                            |layout| layout.configuration().title().to_string(),
+                        )
+                } else {
+                    t_string!(i18n, terminal_layouts.settings_title).to_owned()
+                }
+            })
             title_help=PageTitleHelp {
                 label: t_string!(i18n, terminal_layouts.about).into(),
                 text: t_string!(i18n, terminal_layouts.workspace_help).into(),
             }
-            back_label=t_string!(i18n, shared_actions.back_to_terminal)
-            on_back=Callback::new(move |()| navigation.settings.terminal())
+            back_label=if on_back.is_some() {
+                t_string!(i18n, common.back)
+            } else {
+                t_string!(i18n, shared_actions.back_to_terminal)
+            }
+            on_back=on_back.unwrap_or_else(|| Callback::new(move |()| navigation.settings.back()))
         >
             <div class="layout-workspace-header-actions">
-                <DefaultLayoutButton workspace />
+                <Show when=move || on_back.is_some()>
+                    <DialogRoot>
+                        <WorkspaceManagement />
+                    </DialogRoot>
+                </Show>
+                <Show when=move || on_back.is_none()>
+                    <DefaultLayoutButton workspace />
+                </Show>
                 <IconButton
                     variant=IconButtonVariant::Primary
                     aria_label_signal=Signal::derive(move || match workspace.section.get() {

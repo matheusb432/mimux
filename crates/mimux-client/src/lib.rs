@@ -113,12 +113,6 @@ pub fn request<T>(message: T) -> Request<T> {
     request_with_timeout(message, REQUEST_TIMEOUT)
 }
 
-/// Builds a request whose lifetime is controlled by its streaming consumer.
-#[must_use]
-pub fn stream_request<T>(message: T) -> Request<T> {
-    Request::new(message)
-}
-
 #[must_use]
 pub fn upload_request<T>(message: T) -> Request<T> {
     request_with_timeout(message, UPLOAD_REQUEST_TIMEOUT)

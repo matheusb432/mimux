@@ -5,18 +5,19 @@ pub(crate) mod application_navigation;
 mod application_router;
 mod files_route_view;
 mod keyboard_viewport;
+mod project_workspace;
 mod settings_detail_layout;
+mod workspace_resume;
+mod workspace_route;
 
 use leptos::prelude::*;
 use leptos_fetch::QueryClient;
 use leptos_i18n::t_string;
-use leptos_router::{
-    components::Router,
-    hooks::{use_location, use_query_map},
-};
+use leptos_router::{components::Router, hooks::use_location};
 use mimux_client::MimuxClient;
 use mimux_i18n::{mimux_i18n_provider, use_i18n};
 use mimux_models::SessionName;
+pub(crate) use project_workspace::WorkspaceRoutes;
 use thiserror::Error;
 
 use crate::{
@@ -33,6 +34,7 @@ use crate::{
     },
     views::{
         files::files_view_state::provide_files_state,
+        profiles::api::query::provide_active_profile,
         projects::api::query::provide_project_catalog,
         settings::system_settings::provide_system_settings,
         terminal::{
@@ -98,6 +100,7 @@ fn AppShell() -> impl IntoView {
 #[component]
 fn AuthenticatedAppShell() -> impl IntoView {
     let grpc_client = expect_context::<MimuxClient>();
+    provide_active_profile();
     provide_project_catalog();
     let system_settings = provide_system_settings(&grpc_client);
     crate::views::settings::push_device::provide_registration_refresh(&grpc_client);
@@ -108,26 +111,23 @@ fn AuthenticatedAppShell() -> impl IntoView {
     provide_files_state();
     files_route_view::provide_files_route_history();
     provide_terminal_state();
+    provide_available_terminal_sessions();
+    let workspace = project_workspace::provide_project_workspace();
     provide_profile_terminal_tabs();
     provide_terminal_navigation();
-    provide_available_terminal_sessions();
+    workspace_resume::provide_workspace_resume();
     let location = use_location();
     let route_location = location.clone();
-    let query = use_query_map();
-    let terminal_route = Memo::new(move |_| {
+    let workspace_route = Memo::new(move |_| {
         route_location.pathname.get() == application_router::AppRoute::TerminalSession.path()
+            || workspace.target.get().is_some()
     });
-    let route_target = Memo::new(move |_| {
-        if !terminal_route.get() {
-            return None;
-        }
-        let name = query.with(|query| {
-            query
-                .get_str("term")
-                .and_then(|name| SessionName::try_new(name.to_owned()).ok())
-        })?;
-        Some(name)
+    let terminal_route = Memo::new(move |_| {
+        workspace_route.get()
+            && workspace.section.get()
+                == crate::views::projects::workspace_navigation::ProjectSection::Terminal
     });
+    let route_target = workspace.target;
     let activity_enabled = Memo::new(move |_| {
         system_settings.snapshot.get().is_some_and(|settings| {
             settings.active_terminal_shell_lifecycle == mimux_models::TerminalShellLifecycle::Tmux
@@ -139,9 +139,22 @@ fn AuthenticatedAppShell() -> impl IntoView {
     );
     view! {
         <DialogNotificationProvider content=ViewFn::from(|| view! { <ToastLayer /> })>
-            <div id="app" data-testid=mimux_ui_contracts::test_ids::APPLICATION_ROOT.value()>
+            <div
+                id="app"
+                data-testid=mimux_ui_contracts::test_ids::APPLICATION_ROOT.value()
+                data-project-workspace=move || {
+                    (workspace_route.get() && workspace.project.get().is_some()).to_string()
+                }
+            >
                 <crate::views::connections::authentication_gate::ConnectionNotice />
-                <TerminalWorkspace terminal_route route_target />
+                <TerminalWorkspace
+                    workspace_route
+                    terminal_route
+                    route_target
+                    content=Callback::new(|name: SessionName| {
+                        view! { <project_workspace::ProjectWorkspaceContent name /> }.into_any()
+                    })
+                />
                 <application_router::AppRoutes />
             </div>
         </DialogNotificationProvider>

@@ -14,21 +14,21 @@ pub const PHONE_VIEWPORT: Viewport = Viewport {
     height: 896,
 };
 
-/// Browser engine for a run. `WebKit` is the primary platform.
+/// Browser engine for a run. `Chromium` exercises the complete WebTransport application.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Engine {
-    /// Explicit compatibility selection.
+    /// The default engine, including WebTransport.
     Chromium,
-    /// The default phone platform.
+    /// Available for isolated UI diagnostics; Linux `WebKit` has no WebTransport.
     Webkit,
 }
 
 impl Engine {
-    /// Reads `MIMUX_BROWSER`, defaulting to `WebKit` and rejecting unknown engines.
+    /// Reads `MIMUX_BROWSER`, defaulting to `Chromium` and rejecting unknown engines.
     pub fn from_env() -> Result<Self> {
         match std::env::var("MIMUX_BROWSER") {
             Ok(value) => value.parse(),
-            Err(std::env::VarError::NotPresent) => Ok(Self::Webkit),
+            Err(std::env::VarError::NotPresent) => Ok(Self::Chromium),
             Err(error) => Err(error).context("reading MIMUX_BROWSER"),
         }
     }

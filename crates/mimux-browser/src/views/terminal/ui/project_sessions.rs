@@ -17,238 +17,293 @@ use crate::{
     app::application_navigation::use_app_navigation,
     shared::{
         error::log_error,
+        toast::toast_context::ToastContext,
         ui::{
             disclosure::{Disclosure, use_disclosure_with_initial},
             lucide_icon::LucideIcon,
             settings_row::{SettingsRow, SettingsRowPresentation},
+            tab_rail::{TabRail, TabRailItem, TabRailItemTrigger, TabRailPresentation},
         },
     },
-    views::projects::api::query::use_list_projects,
+    views::projects::{
+        api::query::use_list_projects,
+        workspace_navigation::{ProjectSection, ProjectWorkspaceNavigation},
+    },
 };
 
 #[derive(Clone, Copy)]
-pub(in crate::views::terminal) struct ProjectSessionsContext {
+struct ProjectSessionActions {
     disclosure: Disclosure,
-    tab: NodeRef<html::Div>,
-    project: RwSignal<Option<Project>>,
-    pending: RwSignal<bool>,
+    selected: RwSignal<Option<SessionName>>,
 }
 
-impl ProjectSessionsContext {
-    pub(super) fn track_active_tab(
-        self,
-        active: Memo<bool>,
-        tab: NodeRef<html::Div>,
-        trigger: NodeRef<html::Button>,
-    ) {
-        Effect::new(move |_| {
-            if !active.get() {
-                return;
-            }
-            if let Some(tab) = tab.get() {
-                self.tab.load(&tab);
-            }
-            if let Some(trigger) = trigger.get() {
-                self.disclosure.trigger_ref().load(&trigger);
-            }
-        });
-    }
-
-    pub(in crate::views::terminal) fn can_open(self) -> bool {
-        !self.pending.get()
-    }
-
-    pub(in crate::views::terminal) fn open(self, project: Project) {
-        if self.can_open() {
-            self.project.set(Some(project));
-            self.disclosure.open();
+impl ProjectSessionActions {
+    fn open(self, name: SessionName, trigger: NodeRef<html::Button>) {
+        if let Some(trigger) = trigger.get_untracked() {
+            self.disclosure.trigger_ref().load(&trigger);
         }
-    }
-}
-
-pub(in crate::views::terminal) fn provide_project_sessions() {
-    provide_context(ProjectSessionsContext {
-        disclosure: use_disclosure_with_initial(false),
-        tab: NodeRef::new(),
-        project: RwSignal::new(None),
-        pending: RwSignal::new(false),
-    });
-}
-
-#[component]
-pub(in crate::views::terminal) fn ProjectSessions() -> impl IntoView {
-    let creator = expect_context::<ProjectSessionsContext>();
-    view! {
-        <Show when=move || {
-            creator.disclosure.is_open()
-        }>
-            {move || creator.project.get().map(|project| view! { <ProjectSessionsMenu project /> })}
-        </Show>
+        self.selected.set(Some(name));
+        self.disclosure.open();
     }
 }
 
 #[component]
-fn ProjectSessionsMenu(project: Project) -> impl IntoView {
+pub(in crate::views::terminal) fn ProjectContextTabs(
+    project: Project,
+    controls: Disclosure,
+) -> impl IntoView {
     let i18n = use_i18n();
-    let creator = expect_context::<ProjectSessionsContext>();
+    let pending = RwSignal::new(false);
+    let delete = session_deletion::use_delete_terminal_session(pending, controls);
     let projects = use_list_projects();
-    let delete = session_deletion::use_delete_terminal_session(creator.pending, creator.disclosure);
-    let candidates = StoredValue::new(project.mux_session_name().allowed_session_names());
+    let candidates = project.mux_session_name().allowed_session_names();
     let project = StoredValue::new(project);
-    let UseElementBoundingReturn { bottom, left, .. } = use_element_bounding(creator.tab);
-    let menu = creator.disclosure.container_ref();
-    menu.on_load(|menu| {
-        let _ = menu.focus();
-    });
+    let actions = ProjectSessionActions {
+        disclosure: use_disclosure_with_initial(false),
+        selected: RwSignal::new(None),
+    };
     view! {
         <div
-            node_ref=menu
-            class="terminal-sessions-menu"
-            style:top=move || format!("{}px", bottom.get())
-            style:left=move || format!("clamp(0.75rem, {}px, calc(100vw - 18.75rem))", left.get())
-            data-testid=test_ids::PROJECT_SESSION_CREATOR.value()
-            role="group"
-            tabindex="-1"
-            aria-label=t_string!(i18n, project_sessions.title)
-            aria-busy=move || creator.pending.get().to_string()
-            on:keydown=move |event| creator.disclosure.close_on_escape(&event)
+            node_ref=actions.disclosure.container_ref()
+            class="relative"
+            on:keydown=move |event| actions.disclosure.close_on_escape(&event)
         >
-            <For
-                each=move || {
-                    projects
-                        .get()
-                        .and_then(Result::ok)
-                        .map(|projects| {
-                            candidates
-                                .get_value()
-                                .into_iter()
-                                .filter(|name| {
-                                    !projects
-                                        .iter()
-                                        .any(|other| {
-                                            other.is_enabled() && other.id() != project.get_value().id()
-                                                && SessionName::from(other.mux_session_name().clone())
-                                                    == *name
-                                        })
-                                })
-                                .collect::<Vec<_>>()
-                        })
-                        .unwrap_or_default()
-                }
-                key=SessionName::clone
-                children=move |name| {
-                    view! { <ProjectSessionRow project=project.get_value() name delete /> }
-                }
-            />
+            <TabRail
+                presentation=TabRailPresentation::Embedded
+                aria_label=t_string!(i18n, project_sessions.title)
+            >
+                <For
+                    each=move || {
+                        let projects = projects.get().and_then(Result::ok).unwrap_or_default();
+                        candidates
+                            .clone()
+                            .into_iter()
+                            .enumerate()
+                            .filter(|(_, name)| {
+                                !projects
+                                    .iter()
+                                    .any(|other| {
+                                        other.is_enabled() && other.id() != project.get_value().id()
+                                            && SessionName::from(other.mux_session_name().clone())
+                                                == *name
+                                    })
+                            })
+                            .collect::<Vec<_>>()
+                    }
+                    key=|(_, name)| name.clone()
+                    children=move |(position, name)| {
+                        view! {
+                            <ProjectContextTab
+                                project=project.get_value()
+                                name
+                                position
+                                controls
+                                pending
+                                actions
+                            />
+                        }
+                    }
+                />
+            </TabRail>
+            <Show when=move || actions.disclosure.is_open()>
+                <ProjectSessionActionsMenu actions pending delete />
+            </Show>
         </div>
     }
 }
 
 #[component]
-fn ProjectSessionRow(
-    project: Project,
-    name: SessionName,
+fn ProjectSessionActionsMenu(
+    actions: ProjectSessionActions,
+    pending: RwSignal<bool>,
     delete: Callback<SessionName>,
 ) -> impl IntoView {
     let i18n = use_i18n();
-    let creator = expect_context::<ProjectSessionsContext>();
+    let menu = NodeRef::<html::Div>::new();
+    menu.on_load(|menu| {
+        let _ = menu.focus();
+    });
+    let UseElementBoundingReturn {
+        left: trigger_left,
+        width: trigger_width,
+        ..
+    } = use_element_bounding(actions.disclosure.trigger_ref());
+    let UseElementBoundingReturn {
+        left: container_left,
+        ..
+    } = use_element_bounding(actions.disclosure.container_ref());
+    let menu_left = move || {
+        let preferred =
+            trigger_left.get() - container_left.get() + trigger_width.get() / 2.0 - 128.0;
+        format!("clamp(0.25rem, {preferred}px, calc(100% - 16.25rem))")
+    };
+    let menu_label = Signal::derive(move || {
+        actions.selected.get().map(|name| {
+            td_string!(
+                i18n.get_locale(),
+                project_sessions.actions,
+                name = name.as_ref()
+            )
+            .to_owned()
+        })
+    });
+    let delete_label = Signal::derive(move || {
+        actions.selected.get().map(|name| {
+            td_string!(
+                i18n.get_locale(),
+                project_sessions.delete,
+                name = name.as_ref()
+            )
+            .to_owned()
+        })
+    });
+
+    view! {
+        <div
+            node_ref=menu
+            class="terminal-session-actions-menu"
+            style:left=menu_left
+            data-testid=test_ids::PROJECT_SESSION_ACTIONS.value()
+            role="menu"
+            tabindex="-1"
+            aria-label=move || menu_label.get()
+            aria-busy=move || pending.get().to_string()
+        >
+            <SettingsRow
+                presentation=SettingsRowPresentation::CompactMenu
+                role="menuitem"
+                disabled=Signal::derive(move || pending.get())
+                on_click=Callback::new(move |()| {
+                    let Some(name) = actions.selected.get_untracked() else {
+                        return;
+                    };
+                    actions.disclosure.close();
+                    delete.run(name);
+                })
+            >
+                <span class="flex min-w-0 items-center gap-3 text-danger">
+                    <span aria-hidden="true">
+                        <LucideIcon icon=icondata::LuTrash2 size=18 />
+                    </span>
+                    <span class="min-w-0 break-all">{move || delete_label.get()}</span>
+                </span>
+            </SettingsRow>
+        </div>
+    }
+}
+
+#[component]
+fn ProjectContextTab(
+    project: Project,
+    name: SessionName,
+    position: usize,
+    controls: Disclosure,
+    pending: RwSignal<bool>,
+    actions: ProjectSessionActions,
+) -> impl IntoView {
+    let i18n = use_i18n();
     let available = expect_context::<AvailableTerminalSessionsContext>();
     let sessions = expect_context::<TerminalSessionsContext>();
-    let grpc_client = expect_context::<MimuxClient>();
+    let workspace = expect_context::<ProjectWorkspaceNavigation>();
     let navigation = use_app_navigation();
-    let error = RwSignal::new(None::<String>);
+    let client = expect_context::<MimuxClient>();
+    let toasts = expect_context::<ToastContext>();
     let name = StoredValue::new(name);
+    let trigger = NodeRef::new();
     let exists = Signal::derive(move || available.contains(&name.get_value()));
-    let create = Callback::new(move |()| {
-        if creator.pending.get_untracked() {
+    let active = Signal::derive(move || {
+        sessions
+            .active_terminal
+            .with(|active| active.as_ref() == Some(&name.get_value()))
+    });
+    let label = Signal::derive(move || {
+        let session_name = name.get_value();
+        if exists.get() {
+            name.get_value().to_string()
+        } else {
+            td_string!(
+                i18n.get_locale(),
+                project_sessions.create,
+                name = session_name.as_ref()
+            )
+            .to_owned()
+        }
+    });
+    let select = Callback::new(move |()| {
+        if pending.get_untracked() {
             return;
         }
-        creator.pending.set(true);
-        error.set(None);
-        let grpc_client = grpc_client.clone();
+        if exists.get_untracked() {
+            controls.close();
+            navigation.terminal.terminal(name.get_value());
+            return;
+        }
+        pending.set(true);
+        let client = client.clone();
         let project_id = project.id().clone();
-        let session_name = name.get_value();
+        let name = name.get_value();
         spawn_local(async move {
-            let result = create_project_terminal_sessions(
-                &grpc_client,
-                &project_id,
-                std::slice::from_ref(&session_name),
-            )
-            .await;
-            creator.pending.try_set(false);
+            let result =
+                create_project_terminal_sessions(&client, &project_id, std::slice::from_ref(&name))
+                    .await;
+            pending.try_set(false);
             available.refetch();
-            if !creator.disclosure.is_open_untracked() {
-                return;
-            }
             match result {
                 Ok(()) => {
-                    sessions.retry_terminal(&session_name);
-                    navigation.terminal.terminal(session_name);
+                    if !controls.is_open_untracked()
+                        || !workspace.project.with_untracked(|project| {
+                            project
+                                .as_ref()
+                                .is_some_and(|project| project.id() == &project_id)
+                        })
+                    {
+                        return;
+                    }
+                    sessions.retry_terminal(&name);
+                    controls.close();
+                    navigation.terminal.terminal(name);
                 }
-                Err(cause) => {
-                    log_error("creating project terminal session failed", cause);
-                    error.try_set(Some(
-                        t_string!(i18n, terminal_errors.create_session_failed).to_owned(),
-                    ));
+                Err(error) => {
+                    log_error("creating project terminal session failed", error);
+                    toasts.error(t_string!(i18n, terminal_errors.create_session_failed).to_owned());
                 }
             }
         });
     });
     view! {
-        <SettingsRow
-            presentation=SettingsRowPresentation::CompactMenu
-            disabled=Signal::derive(move || {
-                creator.pending.get() || !matches!(available.session_names(), Some(Ok(_)))
-            })
-            on_click=Callback::new(move |()| {
-                if exists.get_untracked() {
-                    delete.run(name.get_value());
-                } else {
-                    create.run(());
-                }
-            })
-        >
-            <span class="flex items-center gap-3" class:text-danger=move || exists.get()>
-                <span aria-hidden="true">
-                    {move || {
-                        view! {
-                            <LucideIcon
-                                icon=if exists.get() {
-                                    icondata::LuTrash2
-                                } else {
-                                    icondata::LuPlus
-                                }
-                                size=18
-                            />
+        <TabRailItem active available=exists data_name=name.get_value().to_string()>
+            <TabRailItemTrigger
+                node_ref=trigger
+                active
+                available=exists
+                aria_label=label
+                on_click=select
+                on_long_press=Some(
+                    Callback::new(move |()| {
+                        if exists.get_untracked() && !pending.get_untracked() {
+                            actions.open(name.get_value(), trigger);
                         }
-                    }}
-                </span>
-                <span class="min-w-0 break-all">
-                    {move || {
-                        let name = name.get_value();
-                        if exists.get() {
-                            td_string!(
-                                i18n.get_locale(), project_sessions.delete, name=name.as_ref()
-                            )
-                        } else {
-                            td_string!(
-                                i18n.get_locale(), project_sessions.create, name=name.as_ref()
-                            )
-                        }
-                    }}
-                </span>
-            </span>
-        </SettingsRow>
-        {move || {
-            error
-                .get()
-                .map(|message| {
+                    }),
+                )
+            >
+                {move || {
                     view! {
-                        <p role="alert" class="text-sm text-danger">
-                            {message}
-                        </p>
+                        <LucideIcon
+                            size=16
+                            icon=if exists.get() {
+                                match workspace.section_for.run(name.get_value()) {
+                                    ProjectSection::Terminal => icondata::LuSquareTerminal,
+                                    ProjectSection::Files => icondata::LuFolder,
+                                    ProjectSection::Settings => icondata::LuSettings2,
+                                }
+                            } else {
+                                icondata::LuPlus
+                            }
+                        />
                     }
-                })
-        }}
+                }}
+                <span>{position + 1}</span>
+            </TabRailItemTrigger>
+        </TabRailItem>
     }
 }

@@ -1,5 +1,7 @@
 use leptos::{html, prelude::*};
 
+use super::loading_ping::LoadingPing;
+
 /// Selects the semantic emphasis of a [`Button`].
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum ButtonVariant {
@@ -114,11 +116,7 @@ pub fn Button(
                 }
             }
         >
-            <span
-                class="ui-button-spinner"
-                class:hidden=move || !loading.get()
-                aria-hidden="true"
-            ></span>
+            <LoadingPing active=loading inherit_color=true />
             {children()}
         </button>
     }

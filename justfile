@@ -93,7 +93,7 @@ up *args:
 [group('development')]
 down *args: (server::down args)
 
-# Install matching Playwright browsers; defaults to WebKit.
+# Install matching Playwright browsers; defaults to Chromium.
 [group('setup')]
 install-browsers *args:
     @PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --quiet --locked -p mimux-e2e --bin install-browsers -- "$@"
@@ -120,7 +120,7 @@ test *args:
 test-docs:
     @cargo test --doc --workspace --exclude mimux-e2e
 
-# Build release artifacts, then run the WebKit phone journeys.
+# Build release artifacts, then run the Chromium phone journeys.
 [group('quality')]
 test-e2e *args:
     @just build --release
@@ -181,11 +181,6 @@ coverage *args:
 bench benchmark="all" case="" update="--baseline local" quick="":
     CRITERION_HOME="{{ justfile_directory() }}/.artifacts/benchmarks/criterion" cargo bench --locked -p mimux-benchmarks {{ if benchmark == "all" { "--bench terminal_bridge --bench terminal_quick_read --bench terminal_transport --bench terminal_wire" } else { "--bench " + replace(benchmark, "-", "_") } }} -- {{ if case == "" { "" } else { quote(case) + " --exact" } }} {{ update }} {{ quick }}
 
-# Compare raw and Protobuf terminal WebSockets with fixed release workloads and reports.
-[group('performance')]
-bench-transport *args:
-    @cargo run --quiet --release -p mimux-benchmarks --bin terminal_transport_report -- {{ args }}
-
 # Measure project Git-ignore filtering through the release server's gRPC boundary.
 [group('performance')]
 bench-files *args:
@@ -204,7 +199,7 @@ bench-projects *args:
 bench-browser *args:
     @cargo run --quiet -p xtask -- bench-browser {{ args }}
 
-# Compare release-browser terminal swipes with the local baseline.
+# Compare release-browser Terminal, Files, and Settings swipes with local baselines.
 [group('performance')]
 bench-swipes *args:
     @just build --release
@@ -215,3 +210,21 @@ bench-swipes *args:
 bench-terminal-browser *args:
     @just build --release
     @MIMUX_BROWSER=chromium PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --quiet --locked --release -p mimux-e2e --bin terminal_browser_report -- {{ args }}
+
+# Compare visible TUI catch-up and simulated foreground recovery through isolated tmux.
+[group('performance')]
+bench-terminal-stream *args:
+    @just build --release
+    @MIMUX_BROWSER=chromium PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --quiet --locked --release -p mimux-e2e --bin terminal_stream_report -- {{ args }}
+
+# Compare profile workspace project-list rendering against the local baseline.
+[group('performance')]
+bench-terminal-picker *args:
+    @just build --release
+    @MIMUX_BROWSER=chromium PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --quiet --locked --release -p mimux-e2e --bin terminal_picker_report -- {{ args }}
+
+# Compare profile editor rendering with the local baseline, excluding setup and saving.
+[group('performance')]
+bench-profile-projects *args:
+    @just build --release
+    @MIMUX_BROWSER=chromium PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --quiet --locked --release -p mimux-e2e --bin profile_projects_report -- {{ args }}

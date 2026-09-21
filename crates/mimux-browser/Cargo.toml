@@ -48,6 +48,8 @@ tonic = { workspace = true }
 url = { workspace = true }
 leptos_icons = "0.7.1"
 icondata = { version = "0.7.0", default-features = false, features = ["lucide"] }
+futures-channel = "0.3"
+prost.workspace = true
 
 [dependencies.web-sys]
 workspace = true
@@ -55,7 +57,7 @@ features = [
   "Blob", "BlobPropertyBag", "File", "FileList", "HtmlInputElement", "Url",
   "Window", "Location", "History", "Document", "HtmlElement", "CssStyleDeclaration",
   "UrlSearchParams", "Element", "DomRect", "Performance",
-  "WebSocket", "MessageEvent", "BinaryType", "Event", "PageTransitionEvent",
+  "ReadableStream", "ReadableStreamDefaultReader", "WritableStream", "WritableStreamDefaultWriter", "Event", "PageTransitionEvent",
   "FontFaceSet", "HtmlDialogElement",
   "Navigator", "Response", "Screen", "Clipboard",
   "InputEvent", "KeyboardEvent", "MouseEvent", "PointerEvent", "HtmlTextAreaElement",

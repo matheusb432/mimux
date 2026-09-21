@@ -11,8 +11,10 @@ command_arguments = ["run", "-q", "-p", "xtask", "--", "tailwind"]
 
 # The Trunk dev server proxies same-origin client requests to local `mimux-server`.
 [[proxy]]
-backend = "ws://127.0.0.1:7683/ws"
-ws = true
+backend = "http://127.0.0.1:7683/mimux.v1.ConnectionService"
+
+[[proxy]]
+backend = "http://127.0.0.1:7683/mimux.v1.ProfileTerminalTabService"
 
 [[proxy]]
 backend = "http://127.0.0.1:7683/mimux.v1.FileService"

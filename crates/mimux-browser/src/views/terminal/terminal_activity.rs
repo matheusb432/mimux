@@ -8,10 +8,8 @@ use mimux_wire::{
     terminal::TerminalReconnectPolicy,
     terminal_activity::{self, TerminalActivityClientFrame, TerminalActivityServerFrame},
 };
-use wasm_bindgen::JsCast as _;
 
 use super::{
-    api::TerminalWebsocketUrl,
     terminal_model::terminal_activity_notices::TerminalActivityNotices,
     terminal_runtime::terminal_connection::{TerminalConnection, TerminalConnectionConfig},
     terminal_state::{TerminalSessions, TerminalSessionsContext, TerminalStatus},
@@ -107,7 +105,7 @@ pub(crate) fn provide_terminal_activity(enabled: Memo<bool>, terminal_route: Mem
             );
         });
         if let (Some(connection), Some(subscriptions)) = (connection.get(), subscriptions) {
-            (connection.binary_sink())(&terminal_activity::encode_client(
+            connection.send_encoded_frame(&terminal_activity::encode_client(
                 TerminalActivityClientFrame::Subscribe(subscriptions),
             ));
         }
@@ -127,7 +125,7 @@ pub(crate) fn provide_terminal_activity(enabled: Memo<bool>, terminal_route: Mem
             TerminalActivitySnapshot::Unsupported
         });
         if enabled {
-            connection.set(open_activity_connection(context, subscriptions));
+            connection.set(Some(open_activity_connection(context, subscriptions)));
         }
     });
     on_cleanup(move || {
@@ -140,20 +138,12 @@ pub(crate) fn provide_terminal_activity(enabled: Memo<bool>, terminal_route: Mem
 fn open_activity_connection(
     context: TerminalActivityContext,
     subscriptions: Memo<Option<TerminalActivitySubscriptions>>,
-) -> Option<TerminalConnection> {
+) -> TerminalConnection {
     let available_sessions =
         expect_context::<super::available_terminal_sessions::AvailableTerminalSessionsContext>();
-    let location = web_sys::window()?.location();
-    let scheme = if location.protocol().ok()? == "https:" {
-        "wss"
-    } else {
-        "ws"
-    };
-    let url =
-        TerminalWebsocketUrl::try_new(format!("{scheme}://{}/ws/activity", location.host().ok()?))
-            .ok()?;
-    Some(TerminalConnection::start(TerminalConnectionConfig {
-        url,
+    TerminalConnection::start(TerminalConnectionConfig {
+        client: expect_context::<mimux_client::MimuxClient>(),
+        request: mimux_wire::pb::stream_open::Request::Activity(true),
         reconnect_policy_initial: TerminalReconnectPolicy::Automatic,
         on_open: Box::new(move |connection| {
             if let Some(subscriptions) = subscriptions.get_untracked() {
@@ -179,12 +169,7 @@ fn open_activity_connection(
             }
         }),
         on_frame: Box::new(move |connection, event| {
-            let Ok(buffer) = event.data().dyn_into::<js_sys::ArrayBuffer>() else {
-                connection.close_protocol();
-                return;
-            };
-            let Ok(frame) = terminal_activity::decode(&js_sys::Uint8Array::new(&buffer).to_vec())
-            else {
+            let Ok(frame) = terminal_activity::decode(event) else {
                 context.snapshot.set(TerminalActivitySnapshot::Unavailable);
                 connection.close_protocol();
                 return;
@@ -225,5 +210,5 @@ fn open_activity_connection(
                 }
             }
         }),
-    }))
+    })
 }

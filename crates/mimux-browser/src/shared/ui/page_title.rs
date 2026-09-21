@@ -21,7 +21,7 @@ pub fn PageTitle(
                 .map(|icon| {
                     view! {
                         <span class="ui-page-title-icon" aria-hidden="true">
-                            {icon.run()}
+                            {move || icon.run()}
                         </span>
                     }
                 })} <div class="ui-page-title-label">

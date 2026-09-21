@@ -567,6 +567,7 @@ impl From<&Profile> for pb::Profile {
                 .collect(),
             file_filter: pb::ProfileFileFilter::from(profile.file_filter()).into(),
             appearance: Some(profile.appearance().into()),
+            terminal_layout_id: profile.terminal_layout().map(|id| *id.as_ref()),
         }
     }
 }
@@ -575,6 +576,11 @@ impl TryFrom<pb::Profile> for Profile {
     type Error = DecodeModelError;
 
     fn try_from(profile: pb::Profile) -> Result<Self, Self::Error> {
+        let terminal_layout = profile
+            .terminal_layout_id
+            .map(TerminalLayoutId::try_new)
+            .transpose()
+            .map_err(|_| DecodeModelError::InvalidField("profile.terminal_layout_id"))?;
         let projects = profile
             .projects
             .into_iter()
@@ -596,6 +602,7 @@ impl TryFrom<pb::Profile> for Profile {
                 .try_into()?,
         )
         .map_err(|_| DecodeModelError::InvalidField("profile.projects"))
+        .map(|profile| profile.with_terminal_layout(terminal_layout))
     }
 }
 
@@ -946,7 +953,6 @@ impl From<TerminalBuiltInAction> for pb::TerminalBuiltInAction {
             TerminalBuiltInAction::Home => Self::Home,
             TerminalBuiltInAction::End => Self::End,
             TerminalBuiltInAction::OpenTerminalPicker => Self::OpenTerminalPicker,
-            TerminalBuiltInAction::CreateProjectSession => Self::CreateProjectSession,
             TerminalBuiltInAction::PasteClipboard => Self::PasteClipboard,
             TerminalBuiltInAction::BeginSelection => Self::BeginSelection,
             TerminalBuiltInAction::OpenSettings => Self::OpenSettings,
@@ -978,9 +984,6 @@ fn decode_built_in_action(
         pb::TerminalBuiltInAction::End => Ok(TerminalBuiltInAction::End),
         pb::TerminalBuiltInAction::OpenTerminalPicker => {
             Ok(TerminalBuiltInAction::OpenTerminalPicker)
-        }
-        pb::TerminalBuiltInAction::CreateProjectSession => {
-            Ok(TerminalBuiltInAction::CreateProjectSession)
         }
         pb::TerminalBuiltInAction::PasteClipboard => Ok(TerminalBuiltInAction::PasteClipboard),
         pb::TerminalBuiltInAction::BeginSelection => Ok(TerminalBuiltInAction::BeginSelection),
@@ -1345,6 +1348,7 @@ mod tests {
     #[test]
     fn profile_response_rejects_an_unspecified_file_filter() {
         let profile = pb::Profile {
+            terminal_layout_id: None,
             appearance: Some(pb::ProfileAppearance {
                 icon: "folder-git-2".to_owned(),
                 color: "#f47700".to_owned(),

@@ -4,42 +4,16 @@ use leptos_use::{
     utils::Pausable,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Direction {
-    Up,
-    Right,
-    Down,
-    Left,
-}
-
-impl Direction {
-    pub(super) const fn data_value(self) -> &'static str {
-        match self {
-            Self::Up => "up",
-            Self::Right => "right",
-            Self::Down => "down",
-            Self::Left => "left",
-        }
-    }
-
-    pub(super) const fn icon(self) -> icondata::Icon {
-        match self {
-            Self::Up => icondata::LuChevronUp,
-            Self::Right => icondata::LuChevronRight,
-            Self::Down => icondata::LuChevronDown,
-            Self::Left => icondata::LuChevronLeft,
-        }
-    }
-}
+use super::cardinal_direction::CardinalDirection;
 
 #[derive(Clone, Copy)]
 pub(super) struct DirectionalInputInteraction {
-    active_direction: RwSignal<Option<Direction>>,
+    active_direction: RwSignal<Option<CardinalDirection>>,
     repeat_delay_ms: u32,
     repeat_interval_ms: u32,
     disabled: Signal<bool>,
     on_direction_start: Callback<(), bool>,
-    on_direction: Callback<Direction>,
+    on_direction: Callback<CardinalDirection>,
     on_direction_end: Callback<()>,
 }
 
@@ -49,7 +23,7 @@ impl DirectionalInputInteraction {
         repeat_interval_ms: u32,
         disabled: Signal<bool>,
         on_direction_start: Callback<(), bool>,
-        on_direction: Callback<Direction>,
+        on_direction: Callback<CardinalDirection>,
         on_direction_end: Callback<()>,
     ) -> Self {
         Self {
@@ -63,7 +37,7 @@ impl DirectionalInputInteraction {
         }
     }
 
-    pub(super) fn active_direction(self) -> Option<Direction> {
+    pub(super) fn active_direction(self) -> Option<CardinalDirection> {
         self.active_direction.get()
     }
 
@@ -73,14 +47,14 @@ impl DirectionalInputInteraction {
             && self.on_direction_start.run(())
     }
 
-    fn should_repeat(self, direction: Direction) -> bool {
+    fn should_repeat(self, direction: CardinalDirection) -> bool {
         self.active_direction.get_untracked() == Some(direction) && !self.disabled.get_untracked()
     }
 }
 
 #[component]
 pub(super) fn DirectionalInputButton(
-    direction: Direction,
+    direction: CardinalDirection,
     label: String,
     interaction: DirectionalInputInteraction,
     class: &'static str,

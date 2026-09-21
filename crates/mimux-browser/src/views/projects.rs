@@ -5,6 +5,7 @@ pub(crate) mod project_appearance;
 pub(crate) mod project_icon_catalog;
 pub(crate) mod project_settings_view;
 pub(crate) mod project_terminal_tab_title;
+pub(crate) mod workspace_navigation;
 
 use mimux_models::{
     Project, ProjectChanges, ProjectFileIgnoreMode, ProjectMuxSessionName, ProjectName,

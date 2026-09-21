@@ -27,6 +27,7 @@ use crate::{
             eyebrow::Eyebrow,
             icon_button::{IconButton, IconButtonTone, IconButtonVariant},
             list_item_text::ListItemText,
+            loading_ping::LoadingPing,
             lucide_icon::LucideIcon,
             note::Note,
             screen::Screen,
@@ -285,7 +286,7 @@ fn ActionManagement(action_id: TerminalActionId, built_in: bool) -> impl IntoVie
     let placement_hint = Signal::derive(move || match usage_count.get() {
         Some(0) => t_string!(i18n, shared_actions.unused).to_owned(),
         Some(count) => td_string!(i18n.get_locale(), shared_actions.usage_count, count = count),
-        None => t_string!(i18n, shared_actions.loading_placements).to_owned(),
+        None => String::new(),
     });
 
     view! {
@@ -300,7 +301,13 @@ fn ActionManagement(action_id: TerminalActionId, built_in: bool) -> impl IntoVie
                 >
                     <ListItemText>
                         <span>{move || t_string!(i18n, shared_actions.placements)}</span>
-                        <span>{move || placement_hint.get()}</span>
+                        <span>
+                            {move || placement_hint.get()}
+                            <LoadingPing
+                                active=Signal::derive(move || placements_resource.get().is_none())
+                                label=t_string!(i18n, shared_actions.loading_placements)
+                            />
+                        </span>
                     </ListItemText>
                     <Chevron />
                 </SettingsRow>

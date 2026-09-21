@@ -77,7 +77,8 @@ CREATE TABLE profile (
     position    INTEGER NOT NULL UNIQUE CHECK (position >= 0),
     file_filter TEXT NOT NULL DEFAULT 'profile_projects'
         CHECK (file_filter IN ('profile_projects', 'all_files'))
-, appearance_icon TEXT NOT NULL DEFAULT 'folder-git-2', appearance_color TEXT NOT NULL DEFAULT '#f47700') STRICT;
+, appearance_icon TEXT NOT NULL DEFAULT 'folder-git-2', appearance_color TEXT NOT NULL DEFAULT '#f47700', terminal_layout_id INTEGER
+    REFERENCES terminal_layout(terminal_layout_id) ON DELETE SET NULL) STRICT;
 
 CREATE TABLE profile_project (
     profile_project_id INTEGER PRIMARY KEY,

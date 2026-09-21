@@ -114,15 +114,36 @@ pub(crate) fn TerminalLayoutView() -> impl IntoView {
 }
 
 #[component]
-fn LayoutEditor(#[prop(optional)] layout: Option<TerminalLayout>) -> impl IntoView {
+#[expect(
+    clippy::too_many_lines,
+    reason = "the layout editor keeps its form, save action, and routed header in one reactive boundary"
+)]
+pub(super) fn LayoutEditor(
+    #[prop(optional)] layout: Option<TerminalLayout>,
+    #[prop(optional)] on_saved: Option<Callback<TerminalLayoutId>>,
+    #[prop(optional)] on_back: Option<Callback<()>>,
+    #[prop(optional)] on_dirty: Option<Callback<bool>>,
+) -> impl IntoView {
     let i18n = use_i18n();
     let navigation = use_app_navigation();
     let toasts = expect_context::<ToastContext>();
     let client = expect_context::<MimuxClient>();
     let id = layout.as_ref().map(TerminalLayout::id);
-    let state = LayoutFormState::new(layout.as_ref().map(|layout| layout.configuration().clone()));
+    let saved = on_saved.unwrap_or_else(|| {
+        Callback::new(move |saved_id| {
+            if id.is_none() {
+                navigation.settings.terminal_layout(saved_id);
+            }
+        })
+    });
+    let state = LayoutFormState::new(layout.map(|layout| layout.configuration().clone()));
     let tab = RwSignal::new(EditorTab::Details);
     use_unsaved_changes(move || state.metadata_dirty() || state.appearance_dirty());
+    Effect::new(move |_| {
+        if let Some(on_dirty) = on_dirty {
+            on_dirty.run(state.metadata_dirty() || state.appearance_dirty());
+        }
+    });
     let save = Action::new_local(move |input: &SaveLayout| {
         let input = input.clone();
         let client = client.clone();
@@ -137,9 +158,7 @@ fn LayoutEditor(#[prop(optional)] layout: Option<TerminalLayout>) -> impl IntoVi
                 Ok(saved_id) => {
                     state.saved.set(Some(input.configuration));
                     toasts.success(t_string!(i18n, terminal_layouts.saved));
-                    if id.is_none() {
-                        navigation.settings.terminal_layout(saved_id);
-                    }
+                    saved.run(saved_id);
                 }
                 Err(error) => toasts.error(report_request_error(
                     "saving terminal layout failed",
@@ -193,7 +212,8 @@ fn LayoutEditor(#[prop(optional)] layout: Option<TerminalLayout>) -> impl IntoVi
         RoutedAppBarConfig::new(
             title,
             t_string!(i18n, terminal_layouts.layouts),
-            Callback::new(move |()| navigation.settings.terminal_layouts()),
+            on_back
+                .unwrap_or_else(|| Callback::new(move |()| navigation.settings.terminal_layouts())),
         )
         .with_action(ViewFn::from(move || {
             view! {

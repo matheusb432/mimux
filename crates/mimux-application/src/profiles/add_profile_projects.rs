@@ -2,7 +2,7 @@ use anyhow::Context;
 use mimux_models::{ProfileId, ProjectId};
 use thiserror::Error;
 
-use crate::database;
+use crate::{database, profiles::profile_project_limit_reached_after_addition};
 
 #[derive(Debug)]
 pub struct AddProfileProjects {
@@ -14,6 +14,8 @@ pub struct AddProfileProjects {
 pub enum AddProfileProjectsError {
     #[error("profile not found: {0}")]
     ProfileNotFound(ProfileId),
+    #[error("profile project limit reached")]
+    ProjectLimitReached,
     #[error(transparent)]
     Unexpected(#[from] anyhow::Error),
 }
@@ -39,8 +41,9 @@ pub async fn execute(
         return Err(AddProfileProjectsError::ProfileNotFound(command.profile_id));
     }
 
+    let mut project_added = false;
     for project_id in &command.project_ids {
-        sqlx::query!(
+        let result = sqlx::query!(
             r#"
             INSERT INTO profile_project (profile_id, project_id, position)
             SELECT ?1, ?2, (
@@ -59,6 +62,17 @@ pub async fn execute(
         .execute(&mut *transaction)
         .await
         .context("appending project to profile")?;
+        project_added |= result.rows_affected() > 0;
+    }
+    let profile_project_count = sqlx::query_scalar!(
+        "SELECT COUNT(*) FROM profile_project WHERE profile_id = ?1",
+        profile_id,
+    )
+    .fetch_one(&mut *transaction)
+    .await
+    .context("counting profile projects after append")?;
+    if profile_project_limit_reached_after_addition(project_added, profile_project_count) {
+        return Err(AddProfileProjectsError::ProjectLimitReached);
     }
 
     transaction

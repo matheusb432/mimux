@@ -31,7 +31,7 @@ use crate::state::AppState;
 
 pub(crate) mod connections;
 mod files;
-mod profile_terminal_tabs;
+pub(crate) mod profile_terminal_tabs;
 mod profiles;
 mod projects;
 mod push_notifications;

@@ -260,13 +260,6 @@ fn UploadFileActionContent(
         }
     });
 
-    let accept = Signal::derive(move || {
-        constraints
-            .get()
-            .and_then(Result::ok)
-            .map(|constraints| constraints.accept())
-            .unwrap_or_default()
-    });
     let constraints_loading = Signal::derive(move || constraints.get().is_none());
     let close_copy_path_dialog = Callback::new(move |()| {
         dialog.close();
@@ -315,7 +308,6 @@ fn UploadFileActionContent(
         }}
         <FilePicker
             control=picker
-            accept=accept
             disabled=constraints_loading
             test_id=test_ids.input
             on_file=choose_file
@@ -427,7 +419,7 @@ impl UploadAttemptError {
             Self::Request(RequestError::Api { detail })
                 if matches!(
                     ErrorReason::try_from(detail.reason),
-                    Ok(ErrorReason::ExtensionNotAllowed | ErrorReason::FileTooLarge)
+                    Ok(ErrorReason::FileTooLarge)
                 )
         )
     }
@@ -452,10 +444,6 @@ fn upload_selection_error_message(locale: Locale, error: &UploadSelectionError) 
     match error {
         UploadSelectionError::FileName(UploadFileNameError::Invalid { .. }) => {
             td_string!(locale, files.upload_invalid_file_name).to_owned()
-        }
-        UploadSelectionError::FileName(UploadFileNameError::ExtensionNotAllowed { .. })
-        | UploadSelectionError::ExtensionNotAllowed { .. } => {
-            td_string!(locale, files.upload_extension_not_allowed).to_owned()
         }
         UploadSelectionError::TooLarge { size_bytes_max, .. } => {
             let size = format_file_size(*size_bytes_max);

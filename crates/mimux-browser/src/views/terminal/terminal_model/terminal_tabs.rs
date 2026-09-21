@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use mimux_models::{ProfileProject, ProfileTerminalTabs, Project, ProjectId, SessionName};
 
-use super::project_sessions::{project_for_session, project_session_names};
+use super::project_sessions::project_session_names;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(in crate::views::terminal) struct VisibleTerminalTab {
@@ -146,50 +146,26 @@ fn ungrouped_open_tab(name: SessionName) -> VisibleTerminalTab {
     }
 }
 
-pub(in crate::views::terminal) fn step_open_terminal_project(
+pub(in crate::views::terminal) fn step_workspace_context(
     tabs: &[VisibleTerminalTab],
     current: &SessionName,
     direction: TerminalTabDirection,
 ) -> Option<SessionName> {
-    let tabs = tabs.iter().filter(|tab| tab.is_open).collect::<Vec<_>>();
-    if tabs.len() < 2 {
-        return None;
-    }
-    let current_index = tabs.iter().position(|tab| tab.contains(current))?;
-    let next_index = match direction {
-        TerminalTabDirection::Previous => current_index.checked_sub(1)?,
-        TerminalTabDirection::Next => current_index + 1,
+    let project = tabs.iter().position(|tab| tab.contains(current))?;
+    let tab = &tabs[project];
+    let slot = tab.session_names.iter().position(|name| name == current)?;
+    let adjacent = match direction {
+        TerminalTabDirection::Previous => slot.checked_sub(1),
+        TerminalTabDirection::Next => Some(slot + 1),
     };
-    tabs.get(next_index).map(|tab| tab.activation_name.clone())
-}
-
-/// Selects a project-local neighbor without wrapping at either boundary.
-pub(in crate::views::terminal) fn step_project_session(
-    profile_tabs: Option<&ProfileTerminalTabs>,
-    projects: &[Project],
-    available_terminal_sessions: &[SessionName],
-    current: &SessionName,
-    direction: TerminalTabDirection,
-) -> Option<SessionName> {
-    let mut represented_session_names = available_terminal_sessions.to_vec();
-    for name in profile_tabs
-        .into_iter()
-        .flat_map(ProfileTerminalTabs::session_names)
-    {
-        if !represented_session_names.contains(name) {
-            represented_session_names.push(name.clone());
-        }
+    if let Some(name) = adjacent.and_then(|slot| tab.session_names.get(slot)) {
+        return Some(name.clone());
     }
-    let project = project_for_session(projects, &represented_session_names, current)?;
-    let session_names = project_session_names(project, projects, &represented_session_names);
-    let current_index = session_names
-        .iter()
-        .position(|session_name| session_name == current)?;
-    let next_index = match direction {
-        TerminalTabDirection::Previous => current_index.checked_sub(1)?,
-        TerminalTabDirection::Next => current_index.checked_add(1)?,
+    let project = match direction {
+        TerminalTabDirection::Previous => project.checked_sub(1)?,
+        TerminalTabDirection::Next => project + 1,
     };
-    session_names.get(next_index).cloned()
+    tabs.get(project).map(|tab| tab.activation_name.clone())
 }
 
 #[cfg(test)]
@@ -332,25 +308,25 @@ mod tests {
         let tabs = visible_tabs(Some(&profile_projects), None, None, &projects, &live, &open);
 
         assert_eq!(
-            step_open_terminal_project(&tabs, &name("mux-1"), TerminalTabDirection::Next,),
-            Some(name("loom"))
+            step_workspace_context(&tabs, &name("mux-1"), TerminalTabDirection::Next,),
+            Some(name("mux-2"))
         );
         assert_eq!(
-            step_open_terminal_project(&tabs, &name("loom"), TerminalTabDirection::Next,),
+            step_workspace_context(&tabs, &name("loom"), TerminalTabDirection::Next,),
             None
         );
         assert_eq!(
-            step_open_terminal_project(&tabs, &name("mux-1"), TerminalTabDirection::Previous,),
-            None
+            step_workspace_context(&tabs, &name("mux-1"), TerminalTabDirection::Previous,),
+            Some(name("mux"))
         );
         assert_eq!(
-            step_open_terminal_project(&tabs, &name("loom"), TerminalTabDirection::Previous,),
+            step_workspace_context(&tabs, &name("loom"), TerminalTabDirection::Previous,),
             Some(name("mux"))
         );
     }
 
     #[test]
-    fn horizontal_steps_skip_closed_projects_and_require_an_open_neighbor() {
+    fn horizontal_steps_reach_the_adjacent_project_even_before_it_is_open() {
         let projects = [
             tracked_project("AA", "first"),
             tracked_project("BB", "closed"),
@@ -361,65 +337,18 @@ mod tests {
         for open in [names(&[]), names(&["first"]), names(&["first", "last"])] {
             let tabs = visible_tabs(Some(&profile), None, None, &projects, &live, &open);
             assert_eq!(
-                step_open_terminal_project(&tabs, &name("first"), TerminalTabDirection::Next),
-                (open.len() == 2).then(|| name("last"))
+                step_workspace_context(&tabs, &name("first"), TerminalTabDirection::Next),
+                Some(name("closed"))
             );
             assert_eq!(
-                step_open_terminal_project(&tabs, &name("first"), TerminalTabDirection::Previous),
+                step_workspace_context(&tabs, &name("first"), TerminalTabDirection::Previous),
                 None
             );
             assert_eq!(
-                step_open_terminal_project(&tabs, &name("unknown"), TerminalTabDirection::Next),
+                step_workspace_context(&tabs, &name("unknown"), TerminalTabDirection::Next),
                 None
             );
         }
-    }
-
-    #[test]
-    fn vertical_steps_are_bounded_within_one_project() {
-        let projects = [tracked_project("MUX", "mux")];
-        let live = names(&["mux", "mux-1", "mux-2"]);
-
-        assert_eq!(
-            step_project_session(
-                None,
-                &projects,
-                &live,
-                &name("mux"),
-                TerminalTabDirection::Next,
-            ),
-            Some(name("mux-1"))
-        );
-        assert_eq!(
-            step_project_session(
-                None,
-                &projects,
-                &live,
-                &name("mux-1"),
-                TerminalTabDirection::Previous,
-            ),
-            Some(name("mux"))
-        );
-        assert_eq!(
-            step_project_session(
-                None,
-                &projects,
-                &live,
-                &name("mux"),
-                TerminalTabDirection::Previous,
-            ),
-            None
-        );
-        assert_eq!(
-            step_project_session(
-                None,
-                &projects,
-                &live,
-                &name("mux-2"),
-                TerminalTabDirection::Next,
-            ),
-            None
-        );
     }
 
     #[test]

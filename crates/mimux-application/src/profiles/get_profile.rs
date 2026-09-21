@@ -38,7 +38,7 @@ pub async fn execute(
     Ok(profile)
 }
 
-async fn load_profile(
+pub(super) async fn load_profile(
     transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     profile_id: ProfileId,
 ) -> anyhow::Result<Option<Profile>> {
@@ -47,7 +47,7 @@ async fn load_profile(
         SELECT
             name AS "profile_name!",
             file_filter AS "file_filter!",
-            appearance_icon, appearance_color
+            appearance_icon, appearance_color, terminal_layout_id
         FROM profile
         WHERE profile_id = ?1
         "#,
@@ -87,6 +87,11 @@ async fn load_profile(
         .context("validating stored profile file filter")?;
     let appearance = ProfileAppearance::try_new(&row.appearance_icon, &row.appearance_color)
         .context("validating stored profile appearance")?;
+    let terminal_layout = row
+        .terminal_layout_id
+        .map(mimux_models::terminal_layout::TerminalLayoutId::try_new)
+        .transpose()
+        .context("validating stored profile terminal layout")?;
     Profile::try_new(
         profile_id,
         profile_name,
@@ -95,5 +100,6 @@ async fn load_profile(
         appearance,
     )
     .context("validating stored profile")
+    .map(|profile| profile.with_terminal_layout(terminal_layout))
     .map(Some)
 }

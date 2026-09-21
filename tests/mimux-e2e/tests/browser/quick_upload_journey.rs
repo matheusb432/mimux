@@ -32,6 +32,7 @@ async fn place_quick_upload(page: &Page, server: &app::ServerProcess) -> Result<
 }
 
 async fn open_files_from_terminal(page: &Page) -> Result<()> {
+    mimux_e2e::terminal::open_controls(page).await?;
     page.locator(handles::TERMINAL_PICKER_NAVIGATION)
         .click(None)
         .await?;

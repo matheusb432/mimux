@@ -5,7 +5,8 @@ use mimux_application::profiles::{
 use mimux_models::{Profile, ProfileId};
 
 use crate::application::support::{
-    ProfileFixture, ProjectFixture, TestDatabase, profile_id, profile_project_ids, project_id,
+    ProfileFixture, ProjectFixture, TestDatabase, numbered_project_ids, profile_id,
+    profile_project_ids, project_id,
 };
 
 fn projects_update(observed: &[&str], replacement: &[&str]) -> ProfileProjectsUpdate {
@@ -196,4 +197,82 @@ async fn update_can_clear_every_project_membership() {
             .await
             .unwrap();
     assert_eq!(membership_count, 0);
+}
+
+#[tokio::test]
+async fn update_rejects_an_added_thirty_first_project_without_writing() {
+    let database = TestDatabase::new().await;
+    let profile_id = database
+        .insert_profile(ProfileFixture::new("work", 0))
+        .await;
+    let project_ids = numbered_project_ids(31);
+    for project_id in &project_ids {
+        database
+            .insert_project(ProjectFixture::new(project_id.as_ref()))
+            .await;
+    }
+    database
+        .insert_profile_projects(profile_id, &project_ids[..30])
+        .await;
+    let projects =
+        ProfileProjectsUpdate::try_new(project_ids[..30].to_vec(), project_ids[..31].to_vec())
+            .unwrap();
+
+    let mut connection = database.connection().await;
+    let error = update_profile::execute(
+        UpdateProfile {
+            profile_id,
+            projects,
+        },
+        &mut connection,
+    )
+    .await
+    .unwrap_err();
+
+    assert!(matches!(error, UpdateProfileError::ProjectLimitReached));
+    assert_eq!(
+        profile_project_ids(&get(&database, profile_id).await),
+        project_ids[..30]
+            .iter()
+            .map(AsRef::as_ref)
+            .collect::<Vec<_>>()
+    );
+}
+
+#[tokio::test]
+async fn update_can_remove_from_a_profile_created_above_the_limit() {
+    let database = TestDatabase::new().await;
+    let profile_id = database
+        .insert_profile(ProfileFixture::new("work", 0))
+        .await;
+    let project_ids = numbered_project_ids(31);
+    for project_id in &project_ids {
+        database
+            .insert_project(ProjectFixture::new(project_id.as_ref()))
+            .await;
+    }
+    database
+        .insert_profile_projects(profile_id, &project_ids)
+        .await;
+    let projects =
+        ProfileProjectsUpdate::try_new(project_ids.clone(), project_ids[..30].to_vec()).unwrap();
+
+    let mut connection = database.connection().await;
+    update_profile::execute(
+        UpdateProfile {
+            profile_id,
+            projects,
+        },
+        &mut connection,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        profile_project_ids(&get(&database, profile_id).await),
+        project_ids[..30]
+            .iter()
+            .map(AsRef::as_ref)
+            .collect::<Vec<_>>()
+    );
 }

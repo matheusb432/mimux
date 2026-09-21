@@ -1,37 +1,41 @@
 //! Browser adapter for the pure terminal connection state machine.
 //!
-//! It owns the current WebSocket, one reconnect timer, and browser lifecycle listeners. Browser
-//! closures hold weak references so [`TerminalConnection::shutdown`] can release the entire driver.
+//! It owns the current WebTransport stream, one reconnect timer, and browser lifecycle listeners.
+//! Browser closures hold weak references so [`TerminalConnection::shutdown`] can release the entire
+//! driver.
 
 use std::{
     cell::{Cell, RefCell},
     rc::{Rc, Weak},
 };
 
+use mimux_client::MimuxClient;
 use mimux_transport::{
     Millis,
     client::{ConnCore, ConnEffect, ConnInput, ConnState, ConnectionDeadline},
 };
-use mimux_wire::terminal::{
-    TerminalClientFrame, TerminalData, TerminalReconnectPolicy, encode_terminal_client_frame,
+use mimux_wire::{
+    pb,
+    terminal::{
+        TERMINAL_DATA_BYTES_MAX, TerminalClientFrame, TerminalData, TerminalReconnectPolicy,
+        encode_terminal_client_frame,
+    },
 };
-use wasm_bindgen::{JsCast, JsValue, prelude::Closure};
-use web_sys::{BinaryType, Event, EventTarget, MessageEvent, PageTransitionEvent, WebSocket};
+use wasm_bindgen::{JsCast, prelude::Closure};
+use web_sys::{Event, PageTransitionEvent};
 
-use super::super::api::TerminalWebsocketUrl;
+use crate::shared::streaming::{BrowserStream, StreamSender};
 
 type EventClosure = Closure<dyn FnMut(Event)>;
-type MessageClosure = Closure<dyn FnMut(MessageEvent)>;
 type PageTransitionClosure = Closure<dyn FnMut(PageTransitionEvent)>;
 type TickClosure = Closure<dyn FnMut()>;
 const RENDERER_RESUME_LAYOUT_SETTLE_MS: i32 = 120;
-const WEBSOCKET_BUFFER_BYTES_MAX: u32 = 1024 * 1024;
 
-/// Sends bytes through the current socket, including after reconnection.
+/// Sends bytes through the current stream, including after reconnection.
 pub type TerminalBinarySink = Rc<dyn Fn(&[u8])>;
 /// Handles an inbound frame after liveness has been refreshed.
-pub type TerminalFrameHandler = Box<dyn Fn(&TerminalConnectionHandle, &MessageEvent)>;
-/// Runs after each socket opens.
+pub type TerminalFrameHandler = Box<dyn Fn(&TerminalConnectionHandle, &[u8])>;
+/// Runs after each stream opens.
 pub type TerminalOpenHandler = Box<dyn Fn(&TerminalConnectionHandle)>;
 /// Reconciles browser renderer state after page resume layout settles.
 pub type TerminalResumeHandler = Box<dyn Fn(&TerminalConnectionHandle)>;
@@ -42,7 +46,8 @@ pub type ConnectionStateHandler = Box<dyn Fn(ConnState)>;
 
 /// Terminal-specific behavior supplied to the connection driver.
 struct TerminalConnectionHandlers {
-    url: TerminalWebsocketUrl,
+    client: MimuxClient,
+    request: pb::stream_open::Request,
     reconnect_policy_initial: TerminalReconnectPolicy,
     on_frame: TerminalFrameHandler,
     on_open: TerminalOpenHandler,
@@ -53,23 +58,41 @@ struct TerminalConnectionHandlers {
 
 struct TerminalConnectionInner {
     core: RefCell<ConnCore>,
-    web_socket: RefCell<Option<WebSocket>>,
+    stream: RefCell<Option<StreamSender>>,
+    stream_abort: RefCell<Option<futures_util::future::AbortHandle>>,
+    generation: Cell<u64>,
     timer: Cell<Option<i32>>,
     renderer_resume_timer: Cell<Option<i32>>,
     browser_resume_pending: Cell<bool>,
+    resume_input: RefCell<Option<ResumeInput>>,
     /// Set during shutdown so late browser events cannot reconnect.
     suspended: Cell<bool>,
     handlers: TerminalConnectionHandlers,
-    open_callback: RefCell<Option<EventClosure>>,
-    close_callback: RefCell<Option<EventClosure>>,
-    message_callback: RefCell<Option<MessageClosure>>,
     timeout_callback: RefCell<Option<TickClosure>>,
     renderer_resume_callback: RefCell<Option<TickClosure>>,
     on_visibility_change: RefCell<Option<EventClosure>>,
     on_page_show: RefCell<Option<PageTransitionClosure>>,
 }
 
-/// Lets hooks send control frames without owning the socket.
+/// Input remains unsent until the foreground probe or replacement handshake succeeds.
+#[derive(Default)]
+struct ResumeInput(Vec<u8>);
+
+impl ResumeInput {
+    fn append(&mut self, data: &TerminalData) -> bool {
+        if self.0.len().saturating_add(data.len()) > TERMINAL_DATA_BYTES_MAX {
+            return false;
+        }
+        self.0.extend_from_slice(data.as_bytes());
+        true
+    }
+
+    fn into_data(self) -> Option<TerminalData> {
+        TerminalData::try_new(self.0).ok()
+    }
+}
+
+/// Lets hooks send control frames without owning the stream.
 pub struct TerminalConnectionHandle {
     connection: Rc<TerminalConnectionInner>,
 }
@@ -83,7 +106,7 @@ impl TerminalConnectionHandle {
         send_encoded_frame(&self.connection, encoded);
     }
 
-    /// Sends a validated client frame on the current socket.
+    /// Sends a validated client frame on the current stream.
     pub fn send_frame(&self, frame: &TerminalClientFrame) {
         send_frame(&self.connection, frame);
     }
@@ -102,6 +125,24 @@ impl TerminalConnectionHandle {
             .core
             .borrow_mut()
             .handle_input(ConnInput::HandshakeAccepted(now_ms()));
+        flush_resume_input(&self.connection);
+    }
+
+    pub fn set_resume_probe_supported(&self, supported: bool) {
+        self.connection
+            .core
+            .borrow_mut()
+            .handle_input(ConnInput::ResumeProbeSupported(supported));
+    }
+
+    pub fn acknowledge_resume_probe(&self, nonce: u64) {
+        self.connection
+            .core
+            .borrow_mut()
+            .handle_input(ConnInput::ResumeProbeAcknowledged {
+                now: now_ms(),
+                nonce,
+            });
     }
 
     #[must_use]
@@ -109,12 +150,12 @@ impl TerminalConnectionHandle {
         self.connection.core.borrow().state()
     }
 
-    /// Closes the current socket with a protocol error.
+    /// Closes the current stream with a protocol error.
     pub fn close_protocol(&self) {
-        close_socket(&self.connection, 1002, "terminal protocol violation");
+        close_stream(&self.connection);
     }
 
-    /// Enables or disables reconnect after the current socket closes.
+    /// Enables or disables reconnect after the current stream closes.
     pub fn set_automatic_reconnect(&self, enabled: bool) {
         self.connection
             .core
@@ -139,7 +180,8 @@ pub struct TerminalConnection {
 
 /// Configuration for [`TerminalConnection::start`].
 pub struct TerminalConnectionConfig {
-    pub url: TerminalWebsocketUrl,
+    pub client: MimuxClient,
+    pub request: pb::stream_open::Request,
     pub reconnect_policy_initial: TerminalReconnectPolicy,
     pub on_frame: TerminalFrameHandler,
     pub on_open: TerminalOpenHandler,
@@ -163,11 +205,12 @@ fn start_connection_attempt(
 }
 
 impl TerminalConnection {
-    /// Installs browser listeners and opens the first socket.
+    /// Installs browser listeners and opens the first stream.
     #[must_use]
     pub fn start(config: TerminalConnectionConfig) -> Self {
         let TerminalConnectionConfig {
-            url,
+            client,
+            request,
             reconnect_policy_initial,
             on_frame,
             on_open,
@@ -184,13 +227,17 @@ impl TerminalConnection {
         );
         let connection = Rc::new(TerminalConnectionInner {
             core: RefCell::new(core),
-            web_socket: RefCell::new(None),
+            stream: RefCell::new(None),
+            stream_abort: RefCell::new(None),
+            generation: Cell::new(0),
             timer: Cell::new(None),
             renderer_resume_timer: Cell::new(None),
             browser_resume_pending: Cell::new(false),
+            resume_input: RefCell::new(None),
             suspended: Cell::new(false),
             handlers: TerminalConnectionHandlers {
-                url,
+                client,
+                request,
                 reconnect_policy_initial,
                 on_frame,
                 on_open,
@@ -198,9 +245,6 @@ impl TerminalConnection {
                 resume_eligibility,
                 on_state,
             },
-            open_callback: RefCell::new(None),
-            close_callback: RefCell::new(None),
-            message_callback: RefCell::new(None),
             timeout_callback: RefCell::new(None),
             renderer_resume_callback: RefCell::new(None),
             on_visibility_change: RefCell::new(None),
@@ -216,14 +260,19 @@ impl TerminalConnection {
         Self { connection }
     }
 
-    /// Returns a byte sink that follows the current socket across reconnections.
+    /// Encodes terminal input on the current stream across reconnections.
     #[must_use]
-    pub fn binary_sink(&self) -> TerminalBinarySink {
+    pub fn input_sink(&self) -> TerminalBinarySink {
         let connection = Rc::clone(&self.connection);
-        Rc::new(move |bytes: &[u8]| send_binary(&connection, bytes))
+        Rc::new(move |bytes: &[u8]| send_input(&connection, bytes))
     }
 
-    /// Sends a validated client frame on the current socket.
+    /// Sends an already encoded protocol frame without wrapping it as terminal input.
+    pub fn send_encoded_frame(&self, encoded: &[u8]) {
+        send_encoded_frame(&self.connection, encoded);
+    }
+
+    /// Sends a validated client frame on the current stream.
     pub fn send_frame(&self, frame: &TerminalClientFrame) {
         send_frame(&self.connection, frame);
     }
@@ -249,7 +298,7 @@ impl TerminalConnection {
         resume_browser_connection_if_eligible(&self.connection);
     }
 
-    /// Removes listeners and timers, closes the socket, and releases callbacks.
+    /// Removes listeners and timers, closes the stream, and releases callbacks.
     ///
     /// Listener removal precedes callback drops because browsers retain raw callback references.
     pub fn shutdown(&self) {
@@ -257,11 +306,8 @@ impl TerminalConnection {
         clear_timer(&self.connection);
         clear_renderer_resume_timer(&self.connection);
         remove_visibility_listeners(&self.connection);
-        detach_and_close(self.connection.web_socket.borrow_mut().take());
+        detach_and_close(&self.connection);
         // All browser references are detached before callback storage is dropped.
-        self.connection.open_callback.borrow_mut().take();
-        self.connection.close_callback.borrow_mut().take();
-        self.connection.message_callback.borrow_mut().take();
         self.connection.timeout_callback.borrow_mut().take();
         self.connection.renderer_resume_callback.borrow_mut().take();
         self.connection.on_visibility_change.borrow_mut().take();
@@ -274,16 +320,26 @@ fn apply_pending_effects(connection: &Rc<TerminalConnectionInner>) {
     loop {
         let effect = connection.core.borrow_mut().poll_effect();
         match effect {
-            ConnEffect::OpenSocket => open_socket(connection),
+            ConnEffect::OpenSocket => open_stream(connection),
             ConnEffect::CloseSocket => {
-                detach_and_close(connection.web_socket.borrow_mut().take());
+                detach_and_close(connection);
             }
             // The server initiates heartbeats; the client only acknowledges inbound probes.
             ConnEffect::SendHeartbeat => {}
+            ConnEffect::SendResumeProbe(nonce) => {
+                *connection.resume_input.borrow_mut() = Some(ResumeInput::default());
+                send_frame(connection, &TerminalClientFrame::ResumeProbe(nonce));
+            }
+            ConnEffect::ResumeVerified => flush_resume_input(connection),
             ConnEffect::ReconcileRendererAfterResume => {
                 schedule_renderer_resume(connection);
             }
-            ConnEffect::StateChanged(state) => (connection.handlers.on_state)(state),
+            ConnEffect::StateChanged(state) => {
+                if state == ConnState::Failed {
+                    connection.resume_input.borrow_mut().take();
+                }
+                (connection.handlers.on_state)(state);
+            }
             ConnEffect::Deadline(deadline) => {
                 set_connection_timer(connection, deadline);
                 return;
@@ -292,27 +348,81 @@ fn apply_pending_effects(connection: &Rc<TerminalConnectionInner>) {
     }
 }
 
-/// Replaces the current socket after detaching its callbacks.
-fn open_socket(connection: &Rc<TerminalConnectionInner>) {
-    let Ok(web_socket) = WebSocket::new(connection.handlers.url.as_ref()) else {
-        // Construction failures emit no close event, so synthesize one to schedule retry.
+/// Cancels the previous reader before opening its replacement.
+fn open_stream(connection: &Rc<TerminalConnectionInner>) {
+    detach_and_close(connection);
+    let generation = connection.generation.get();
+    let weak = Rc::downgrade(connection);
+    let client = connection.handlers.client.clone();
+    let request = connection.handlers.request.clone();
+    let (abort, registration) = futures_util::future::AbortHandle::new_pair();
+    *connection.stream_abort.borrow_mut() = Some(abort);
+    wasm_bindgen_futures::spawn_local(async move {
+        let _ = futures_util::future::Abortable::new(
+            run_stream(weak, generation, client, request),
+            registration,
+        )
+        .await;
+    });
+}
+
+async fn run_stream(
+    weak: Weak<TerminalConnectionInner>,
+    generation: u64,
+    client: MimuxClient,
+    request: pb::stream_open::Request,
+) {
+    if let Ok(mut stream) = BrowserStream::open(client, request).await {
+        consume_stream(&weak, generation, &mut stream).await;
+    }
+    if let Some(connection) = current_connection(&weak, generation) {
         connection
             .core
             .borrow_mut()
             .handle_input(ConnInput::SocketClosed(now_ms()));
+        apply_pending_effects(&connection);
+    }
+}
+
+async fn consume_stream(
+    weak: &Weak<TerminalConnectionInner>,
+    generation: u64,
+    stream: &mut BrowserStream,
+) {
+    let Some(connection) = current_connection(weak, generation) else {
         return;
     };
-    web_socket.set_binary_type(BinaryType::Arraybuffer);
-    if let Some(callback) = connection.open_callback.borrow().as_ref() {
-        web_socket.set_onopen(Some(callback.as_ref().unchecked_ref()));
+    *connection.stream.borrow_mut() = Some(stream.sender.clone());
+    connection
+        .core
+        .borrow_mut()
+        .handle_input(ConnInput::SocketOpen(now_ms()));
+    (connection.handlers.on_open)(&TerminalConnectionHandle {
+        connection: connection.clone(),
+    });
+    apply_pending_effects(&connection);
+    drop(connection);
+    while let Ok(Some(bytes)) = stream.next().await {
+        let Some(connection) = current_connection(weak, generation) else {
+            return;
+        };
+        (connection.handlers.on_frame)(
+            &TerminalConnectionHandle {
+                connection: connection.clone(),
+            },
+            &bytes,
+        );
+        apply_pending_effects(&connection);
     }
-    if let Some(callback) = connection.close_callback.borrow().as_ref() {
-        web_socket.set_onclose(Some(callback.as_ref().unchecked_ref()));
-    }
-    if let Some(callback) = connection.message_callback.borrow().as_ref() {
-        web_socket.set_onmessage(Some(callback.as_ref().unchecked_ref()));
-    }
-    detach_and_close(connection.web_socket.borrow_mut().replace(web_socket));
+}
+
+fn current_connection(
+    weak: &Weak<TerminalConnectionInner>,
+    generation: u64,
+) -> Option<Rc<TerminalConnectionInner>> {
+    weak.upgrade().filter(|connection| {
+        !connection.suspended.get() && connection.generation.get() == generation
+    })
 }
 
 fn set_connection_timer(connection: &Rc<TerminalConnectionInner>, deadline: ConnectionDeadline) {
@@ -379,22 +489,46 @@ fn reconcile_renderer_after_resume(connection: &Rc<TerminalConnectionInner>) {
     });
 }
 
-/// Detaches a superseded socket before closing it so late events are inert.
-fn detach_and_close(web_socket: Option<WebSocket>) {
-    if let Some(web_socket) = web_socket {
-        web_socket.set_onopen(None);
-        web_socket.set_onclose(None);
-        web_socket.set_onmessage(None);
-        web_socket.close().ok();
+/// Invalidates the stream generation before cancelling its reader.
+fn detach_and_close(connection: &TerminalConnectionInner) {
+    connection
+        .generation
+        .set(connection.generation.get().wrapping_add(1));
+    connection.stream.borrow_mut().take();
+    if let Some(abort) = connection.stream_abort.borrow_mut().take() {
+        abort.abort();
     }
 }
 
-fn send_binary(connection: &Rc<TerminalConnectionInner>, bytes: &[u8]) {
+fn send_input(connection: &Rc<TerminalConnectionInner>, bytes: &[u8]) {
     let Ok(data) = TerminalData::try_new(bytes.to_vec()) else {
-        close_socket(connection, 1009, "terminal input exceeds its message limit");
+        close_stream(connection);
         return;
     };
+    let buffered = connection
+        .resume_input
+        .borrow_mut()
+        .as_mut()
+        .map(|input| input.append(&data));
+    if let Some(accepted) = buffered {
+        if !accepted {
+            connection
+                .core
+                .borrow_mut()
+                .handle_input(ConnInput::Rejected);
+            close_stream(connection);
+            apply_pending_effects(connection);
+        }
+        return;
+    }
     send_frame(connection, &TerminalClientFrame::Input(data));
+}
+
+fn flush_resume_input(connection: &Rc<TerminalConnectionInner>) {
+    let input = connection.resume_input.borrow_mut().take();
+    if let Some(data) = input.and_then(ResumeInput::into_data) {
+        send_frame(connection, &TerminalClientFrame::Input(data));
+    }
 }
 
 fn send_frame(connection: &Rc<TerminalConnectionInner>, frame: &TerminalClientFrame) {
@@ -403,87 +537,23 @@ fn send_frame(connection: &Rc<TerminalConnectionInner>, frame: &TerminalClientFr
 }
 
 fn send_encoded_frame(connection: &Rc<TerminalConnectionInner>, encoded: &[u8]) {
-    let close = {
-        let web_socket = connection.web_socket.borrow();
-        let Some(web_socket) = web_socket.as_ref() else {
-            return;
-        };
-        if web_socket.ready_state() != WebSocket::OPEN {
-            return;
-        }
-        if !frame_fits_send_buffer(web_socket.buffered_amount(), encoded.len()) {
-            Some((1013, "terminal send buffer is saturated"))
-        } else if web_socket.send_with_u8_array(encoded).is_err() {
-            Some((1011, "terminal frame send failed"))
-        } else {
-            None
-        }
-    };
-    if let Some((code, reason)) = close {
-        close_socket(connection, code, reason);
+    let failed = connection
+        .stream
+        .borrow()
+        .as_ref()
+        .is_some_and(|stream| stream.send(encoded).is_err());
+    if failed {
+        close_stream(connection);
     }
 }
 
-fn close_socket(connection: &TerminalConnectionInner, code: u16, reason: &str) {
-    if let Some(web_socket) = connection.web_socket.borrow().as_ref()
-        && web_socket.ready_state() == WebSocket::OPEN
-    {
-        let _ = web_socket.close_with_code_and_reason(code, reason);
-    }
-}
-
-fn frame_fits_send_buffer(buffered_bytes: u32, frame_bytes: usize) -> bool {
-    u32::try_from(frame_bytes)
-        .ok()
-        .and_then(|frame_bytes| buffered_bytes.checked_add(frame_bytes))
-        .is_some_and(|total_bytes| total_bytes <= WEBSOCKET_BUFFER_BYTES_MAX)
-}
-
-fn handle_socket_open(weak_connection: &Weak<TerminalConnectionInner>, event: &Event) {
-    let Some(connection) = weak_connection.upgrade() else {
-        return;
-    };
-    if !is_current_socket(&connection, event.target()) {
-        return;
-    }
-    connection
-        .core
-        .borrow_mut()
-        .handle_input(ConnInput::SocketOpen(now_ms()));
-    (connection.handlers.on_open)(&TerminalConnectionHandle {
-        connection: Rc::clone(&connection),
-    });
-    apply_pending_effects(&connection);
-}
-
-fn handle_socket_close(weak_connection: &Weak<TerminalConnectionInner>, event: &Event) {
-    let Some(connection) = weak_connection.upgrade() else {
-        return;
-    };
-    if connection.suspended.get() || !is_current_socket(&connection, event.target()) {
-        return;
-    }
+fn close_stream(connection: &Rc<TerminalConnectionInner>) {
+    detach_and_close(connection);
     connection
         .core
         .borrow_mut()
         .handle_input(ConnInput::SocketClosed(now_ms()));
-    apply_pending_effects(&connection);
-}
-
-fn handle_socket_message(weak_connection: &Weak<TerminalConnectionInner>, event: &MessageEvent) {
-    let Some(connection) = weak_connection.upgrade() else {
-        return;
-    };
-    if !is_current_socket(&connection, event.target()) {
-        return;
-    }
-    (connection.handlers.on_frame)(
-        &TerminalConnectionHandle {
-            connection: Rc::clone(&connection),
-        },
-        event,
-    );
-    apply_pending_effects(&connection);
+    apply_pending_effects(connection);
 }
 
 fn handle_timeout(weak_connection: &Weak<TerminalConnectionInner>) {
@@ -509,27 +579,9 @@ fn handle_renderer_resume(weak_connection: &Weak<TerminalConnectionInner>) {
     reconcile_renderer_after_resume(&connection);
 }
 
-/// Installs reusable socket and timer callbacks with weak driver references.
+/// Timer callbacks borrow the driver weakly so shutdown releases it.
 fn install_callbacks(connection: &Rc<TerminalConnectionInner>) {
     let weak_connection = Rc::downgrade(connection);
-    let open_callback = EventClosure::new({
-        let weak_connection = weak_connection.clone();
-        move |event: Event| {
-            handle_socket_open(&weak_connection, &event);
-        }
-    });
-    let close_callback = EventClosure::new({
-        let weak_connection = weak_connection.clone();
-        move |event: Event| {
-            handle_socket_close(&weak_connection, &event);
-        }
-    });
-    let message_callback = MessageClosure::new({
-        let weak_connection = weak_connection.clone();
-        move |event: MessageEvent| {
-            handle_socket_message(&weak_connection, &event);
-        }
-    });
     let timeout_callback = TickClosure::new({
         let weak_connection = weak_connection.clone();
         move || {
@@ -543,32 +595,11 @@ fn install_callbacks(connection: &Rc<TerminalConnectionInner>) {
         }
     });
 
-    *connection.open_callback.borrow_mut() = Some(open_callback);
-    *connection.close_callback.borrow_mut() = Some(close_callback);
-    *connection.message_callback.borrow_mut() = Some(message_callback);
     *connection.timeout_callback.borrow_mut() = Some(timeout_callback);
     *connection.renderer_resume_callback.borrow_mut() = Some(renderer_resume_callback);
 }
 
-fn is_current_socket(
-    connection: &TerminalConnectionInner,
-    event_target: Option<EventTarget>,
-) -> bool {
-    let Some(event_target) = event_target else {
-        return false;
-    };
-    let event_target: &JsValue = event_target.as_ref();
-    connection
-        .web_socket
-        .borrow()
-        .as_ref()
-        .is_some_and(|socket| {
-            let socket: &JsValue = socket.as_ref();
-            event_target == socket
-        })
-}
-
-/// Feeds browser-resume events to the core for renderer repair and half-open socket recovery.
+/// Feeds browser-resume events to the core for renderer repair and unresponsive stream recovery.
 fn install_visibility_listeners(connection: &Rc<TerminalConnectionInner>) {
     let weak_connection: Weak<TerminalConnectionInner> = Rc::downgrade(connection);
     let on_visibility_change = EventClosure::new(move |_event: Event| {
@@ -617,10 +648,20 @@ fn resume_browser_connection_if_eligible(connection: &Rc<TerminalConnectionInner
         return;
     }
     connection.browser_resume_pending.set(false);
-    connection
-        .core
-        .borrow_mut()
-        .handle_input(ConnInput::VisibilityResumed(now_ms()));
+    let now = now_ms();
+    {
+        let mut core = connection.core.borrow_mut();
+        if matches!(core.state(), ConnState::Connected | ConnState::Degraded)
+            && connection
+                .stream
+                .borrow()
+                .as_ref()
+                .is_none_or(|socket| !socket.is_open())
+        {
+            core.handle_input(ConnInput::SocketClosed(now));
+        }
+        core.handle_input(ConnInput::VisibilityResumed(now));
+    }
     apply_pending_effects(connection);
 }
 
@@ -669,11 +710,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn send_buffer_accepts_only_frames_inside_the_total_cap() {
-        assert!(frame_fits_send_buffer(0, 1));
-        assert!(frame_fits_send_buffer(WEBSOCKET_BUFFER_BYTES_MAX - 1, 1));
-        assert!(!frame_fits_send_buffer(WEBSOCKET_BUFFER_BYTES_MAX, 1));
-        assert!(!frame_fits_send_buffer(0, usize::MAX));
+    fn resume_input_preserves_order_and_rejects_overflow_without_truncating() {
+        let mut input = ResumeInput::default();
+        assert!(input.append(&TerminalData::try_new(b"first".as_slice()).unwrap()));
+        assert!(input.append(&TerminalData::try_new(b"second".as_slice()).unwrap()));
+        assert!(
+            !input.append(&TerminalData::try_new(vec![b'x'; TERMINAL_DATA_BYTES_MAX]).unwrap())
+        );
+        assert_eq!(input.into_data().unwrap().as_bytes(), b"firstsecond");
+        assert!(ResumeInput::default().into_data().is_none());
     }
 
     #[test]

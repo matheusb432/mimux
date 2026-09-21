@@ -13,24 +13,15 @@ use super::{
     },
 };
 use crate::{
-    shared::ui::dpad::{Direction, Dpad, DpadLabels},
+    shared::ui::{cardinal_direction::DirectionalInputLabels, dpad::Dpad},
     views::terminal::{
         terminal_model::terminal_input::{
             TERMINAL_KEY_REPEAT_DELAY_MS, TERMINAL_KEY_REPEAT_INTERVAL_MS, TerminalInput,
-            TerminalKey,
+            terminal_arrow_key,
         },
         terminal_state::TerminalSessionsContext,
     },
 };
-
-pub(super) fn terminal_arrow_key(direction: Direction) -> TerminalKey {
-    match direction {
-        Direction::Up => TerminalKey::Up,
-        Direction::Right => TerminalKey::Right,
-        Direction::Down => TerminalKey::Down,
-        Direction::Left => TerminalKey::Left,
-    }
-}
 
 /// Connects the floating D-pad to the active terminal's arrow-key input.
 #[component]
@@ -39,7 +30,7 @@ pub fn TerminalKeyboardDpad(
 ) -> impl IntoView {
     let i18n = use_i18n();
     let terminal_sessions_ctx = expect_context::<TerminalSessionsContext>();
-    let labels = DpadLabels::new(
+    let labels = DirectionalInputLabels::new(
         t_string!(i18n, terminal_controls.keyboard_dpad),
         t_string!(i18n, terminal_controls.move_up),
         t_string!(i18n, terminal_controls.move_right),
@@ -80,24 +71,5 @@ pub fn TerminalKeyboardDpad(
                 })
             />
         </TerminalFloatingControlSurface>
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn dpad_directions_select_one_terminal_arrow() {
-        let cases = [
-            (Direction::Up, TerminalKey::Up),
-            (Direction::Right, TerminalKey::Right),
-            (Direction::Down, TerminalKey::Down),
-            (Direction::Left, TerminalKey::Left),
-        ];
-
-        for (direction, expected) in cases {
-            assert_eq!(terminal_arrow_key(direction), expected);
-        }
     }
 }

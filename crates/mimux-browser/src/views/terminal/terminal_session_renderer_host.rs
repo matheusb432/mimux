@@ -17,13 +17,7 @@ use send_wrapper::SendWrapper;
 use terminal_touch_interaction::use_terminal_touch_interaction;
 
 use super::{
-    terminal_model::{
-        terminal_tabs::{step_open_terminal_project, step_project_session, visible_tabs},
-        terminal_touch_gesture::{
-            TerminalTouchNavigation,
-            TerminalTouchNavigation::{Project, ProjectSession},
-        },
-    },
+    terminal_model::terminal_tabs::{TerminalTabDirection, step_workspace_context, visible_tabs},
     terminal_runtime::{
         terminal_renderer::terminal_renderer_contract::{
             TerminalRendererConfig, TerminalRendererTheme,
@@ -103,7 +97,7 @@ pub(in crate::views::terminal) fn TerminalSessionRendererHost(
     let terminal_host = NodeRef::<leptos::html::Div>::new();
     let terminal_session_name = session_name.to_string();
     let terminal_sessions_ctx = expect_context::<TerminalSessionsContext>();
-    use_terminal_touch_interaction(terminal_host, generation, use_terminal_touch_navigation());
+    use_terminal_touch_interaction(terminal_host, generation, use_terminal_project_navigation());
     synchronize_terminal_session_mount(
         terminal_host,
         session_name,
@@ -144,13 +138,13 @@ pub(in crate::views::terminal) fn TerminalSessionRendererHost(
     }
 }
 
-fn use_terminal_touch_navigation() -> Callback<TerminalTouchNavigation, Option<SessionName>> {
+fn use_terminal_project_navigation() -> Callback<TerminalTabDirection, Option<SessionName>> {
     let terminal_sessions_ctx = expect_context::<TerminalSessionsContext>();
     let active_profile_resource = use_get_active_profile();
     let projects_resource = use_list_projects();
     let available_terminal_sessions = expect_context::<AvailableTerminalSessionsContext>();
     let profile_tabs = expect_context::<super::profile_terminal_tabs::ProfileTerminalTabsContext>();
-    Callback::new(move |navigation: TerminalTouchNavigation| {
+    Callback::new(move |direction: TerminalTabDirection| {
         let active = terminal_sessions_ctx.active_terminal.get_untracked()?;
         let active_profile = active_profile_resource
             .get_untracked()
@@ -169,28 +163,17 @@ fn use_terminal_touch_navigation() -> Callback<TerminalTouchNavigation, Option<S
             .unwrap_or_default();
         let profile_tabs_snapshot = profile_tabs.tabs_untracked();
         let project_selections = profile_tabs.project_selections_untracked();
-        terminal_sessions_ctx
-            .sessions
-            .with_untracked(|sessions| match navigation {
-                Project(direction) => {
-                    let tabs = visible_tabs(
-                        profile_projects,
-                        profile_tabs_snapshot.as_ref(),
-                        Some(&project_selections),
-                        &projects,
-                        &available_session_names,
-                        &sessions.names(),
-                    );
-                    step_open_terminal_project(&tabs, &active, direction)
-                }
-                ProjectSession(direction) => step_project_session(
-                    profile_tabs_snapshot.as_ref(),
-                    &projects,
-                    &available_session_names,
-                    &active,
-                    direction,
-                ),
-            })
+        terminal_sessions_ctx.sessions.with_untracked(|sessions| {
+            let tabs = visible_tabs(
+                profile_projects,
+                profile_tabs_snapshot.as_ref(),
+                Some(&project_selections),
+                &projects,
+                &available_session_names,
+                &sessions.names(),
+            );
+            step_workspace_context(&tabs, &active, direction)
+        })
     })
 }
 
@@ -226,6 +209,7 @@ fn synchronize_terminal_session_mount(
     on_ended: Callback<()>,
     on_missing: Callback<SessionName>,
 ) {
+    let client = expect_context::<mimux_client::MimuxClient>();
     let terminal_settings = expect_context::<TerminalSettingsContext>();
     let terminal_sessions_ctx = expect_context::<TerminalSessionsContext>();
     let terminal_session_state = expect_context::<TerminalSessionState>();
@@ -248,6 +232,7 @@ fn synchronize_terminal_session_mount(
         let missing_handler =
             Rc::new(move |session_name| on_missing.run(session_name)) as Rc<dyn Fn(SessionName)>;
         let registration = TerminalRuntimeRegistration::new(
+            client.clone(),
             terminal_sessions_ctx,
             terminal_session_state,
             generation,

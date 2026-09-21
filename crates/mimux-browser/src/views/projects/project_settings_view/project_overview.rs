@@ -43,7 +43,7 @@ pub(crate) fn ProjectOverview() -> impl IntoView {
             <AppBar
                 title=t_string!(i18n, project_overview.title)
                 title_visually_hidden=true
-                on_back=Callback::new(move |()| app_navigation.settings.application())
+                on_back=Callback::new(move |()| app_navigation.terminal.picker())
             >
                 <div class="relative h-11 w-full">
                     <div

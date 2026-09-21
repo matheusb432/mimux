@@ -6,6 +6,26 @@ use crate::app_db::SqliteAppDbTransaction;
 
 pub struct SqliteProfileStore;
 impl ProfileProjectStore<SqliteAppDbTransaction> for SqliteProfileStore {
+    async fn project_count(
+        &self,
+        profile: ProfileId,
+        tx: &mut SqliteAppDbTransaction,
+    ) -> anyhow::Result<Option<i64>> {
+        sqlx::query_scalar!("SELECT (SELECT COUNT(*) FROM profile_project WHERE profile_id = ?1) AS `count!: i64` FROM profile WHERE profile_id = ?1", profile.as_ref())
+            .fetch_optional(tx.connection()).await.context("counting profile project memberships")
+    }
+
+    async fn append_project(
+        &self,
+        profile: ProfileId,
+        project: &ProjectId,
+        tx: &mut SqliteAppDbTransaction,
+    ) -> anyhow::Result<()> {
+        sqlx::query!("INSERT INTO profile_project (profile_id, project_id, position) SELECT ?1, ?2, COALESCE(MAX(position), -1) + 1 FROM profile_project WHERE profile_id = ?1", profile.as_ref(), project.as_ref())
+            .execute(tx.connection()).await.context("appending created project to profile")?;
+        Ok(())
+    }
+
     async fn project_memberships(
         &self,
         id: &ProjectId,

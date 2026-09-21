@@ -1,5 +1,6 @@
 @layer components {
-  .ui-dialog { @apply fixed inset-0 m-0 h-app-viewport max-h-keyboard-viewport w-full max-w-none overflow-hidden border-0 bg-transparent p-3 text-text; }
+  /* Focus on an entering surface must not scroll the backdrop; bodies own scrolling. */
+  .ui-dialog { @apply fixed inset-0 m-0 h-app-viewport max-h-keyboard-viewport w-full max-w-none overflow-clip border-0 bg-transparent p-3 text-text; }
   .ui-dialog[open] { @apply flex items-center justify-center; }
   .ui-dialog::backdrop { @apply bg-scrim; animation: dialog-scrim-in 160ms ease-out both; }
   .ui-dialog-surface { @apply flex min-h-0 max-h-full w-full max-w-md flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-dialog; animation: dialog-enter 160ms ease-out both; }

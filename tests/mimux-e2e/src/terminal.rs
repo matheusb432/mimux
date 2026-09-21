@@ -19,3 +19,19 @@ pub async fn expect_output_contains(page: &Page, expected: &str) -> Result<()> {
     playwright_rs::expect(output).to_be_visible().await?;
     Ok(())
 }
+
+/// Opens the terminal workspace's project controls.
+pub async fn open_controls(page: &Page) -> Result<()> {
+    let trigger = page.get_by_role(
+        playwright_rs::protocol::AriaRole::Button,
+        Some(
+            playwright_rs::protocol::GetByRoleOptions::default()
+                .name("Project controls")
+                .exact(true),
+        ),
+    );
+    if trigger.get_attribute("aria-expanded").await?.as_deref() != Some("true") {
+        trigger.click(None).await?;
+    }
+    Ok(())
+}

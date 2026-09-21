@@ -49,32 +49,13 @@ pub(crate) fn ApplicationSettingsView() -> impl IntoView {
                 <Eyebrow>{t_string!(i18n, application_settings.terminal_eyebrow)}</Eyebrow>
                 <Card>
                     <LinkRow
-                        label=t_string!(i18n, application_settings.terminal)
+                        label=t_string!(i18n, workspace.appearance)
                         hint=t_string!(i18n, application_settings.terminal_hint)
                         test_id=test_ids::TERMINAL_SETTINGS_ROW.value()
                         on_click=Callback::new(move |()| app_navigation.settings.terminal())
                     />
                 </Card>
 
-                <Eyebrow>{t_string!(i18n, application_settings.profiles_eyebrow)}</Eyebrow>
-                <Card>
-                    <LinkRow
-                        label=t_string!(i18n, application_settings.profiles)
-                        hint=t_string!(i18n, application_settings.profiles_hint)
-                        test_id=test_ids::PROFILES_SETTINGS_ROW.value()
-                        on_click=Callback::new(move |()| app_navigation.settings.profiles())
-                    />
-                </Card>
-
-                <Eyebrow>{t_string!(i18n, application_settings.projects_eyebrow)}</Eyebrow>
-                <Card>
-                    <LinkRow
-                        label=t_string!(i18n, application_settings.projects)
-                        hint=t_string!(i18n, application_settings.projects_hint)
-                        test_id=test_ids::PROJECTS_SETTINGS_ROW.value()
-                        on_click=Callback::new(move |()| app_navigation.settings.projects())
-                    />
-                </Card>
                 <Note>{t_string!(i18n, application_settings.saved_on_device)}</Note>
             </ScreenBody>
         </Screen>

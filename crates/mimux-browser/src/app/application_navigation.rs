@@ -16,8 +16,10 @@ use wasm_bindgen::JsValue;
 use super::application_router::AppRoute;
 use crate::{
     shared::{
-        error::log_error, grpc::RequestError, toast::toast_context::ToastContext,
-        unsaved_changes::use_guarded_navigate,
+        error::log_error,
+        grpc::RequestError,
+        toast::toast_context::ToastContext,
+        unsaved_changes::{UnsavedChanges, use_guarded_navigate},
     },
     views::terminal::{
         api::check_terminal_session::check_terminal_session,
@@ -38,11 +40,16 @@ pub(crate) struct AppNavigation {
 #[derive(Clone, Copy)]
 pub(crate) struct FilesNavigation {
     settings: Callback<()>,
+    browse: Callback<()>,
 }
 
 impl FilesNavigation {
     pub(crate) fn settings(self) {
         self.settings.run(());
+    }
+
+    pub(crate) fn browse(self) {
+        self.browse.run(());
     }
 }
 
@@ -165,6 +172,7 @@ impl SettingsNavigation {
 
 #[derive(Clone, Copy)]
 pub(crate) struct TerminalNavigation {
+    other_sessions: Callback<()>,
     cancel_pending: Callback<()>,
     picker: Callback<()>,
     settings: Callback<()>,
@@ -172,6 +180,9 @@ pub(crate) struct TerminalNavigation {
 }
 
 impl TerminalNavigation {
+    pub(crate) fn other_sessions(self) {
+        self.other_sessions.run(());
+    }
     pub(crate) fn cancel_pending(self) {
         self.cancel_pending.run(());
     }
@@ -197,6 +208,8 @@ struct TerminalNavigationRequest {
 
 #[derive(Clone)]
 struct TerminalNavigationCompletion<N> {
+    workspace: super::project_workspace::WorkspaceRoutes,
+    unsaved: UnsavedChanges,
     navigate: N,
     location: Location,
     terminal_sessions: TerminalSessionsContext,
@@ -255,12 +268,19 @@ where
         self.navigate_to_terminal(request);
     }
 
+    fn leaving_dirty_settings(&self, target: &SessionName) -> bool {
+        self.workspace.leaving_settings(target) && untrack(|| self.unsaved.is_dirty())
+    }
+
     fn navigate_to_terminal(&self, request: &TerminalNavigationRequest) {
-        let replace = self.location.pathname.get_untracked() == AppRoute::TerminalSession.path();
+        let target = self.workspace.url(&request.session_name);
+        let path = self.location.pathname.get_untracked();
+        let canonicalizing =
+            path == AppRoute::TerminalSession.path() && target != request.source_url;
         (self.navigate)(
-            &AppRoute::terminal_url(&request.session_name),
+            &target,
             NavigateOptions {
-                replace,
+                replace: canonicalizing,
                 ..NavigateOptions::default()
             },
         );
@@ -348,7 +368,14 @@ where
     N: Fn(&str, NavigateOptions) + Clone + Send + Sync + 'static,
 {
     let location = location.clone();
+    let history = expect_context::<super::files_route_view::FilesRouteHistory>();
     FilesNavigation {
+        browse: Callback::new({
+            let navigate = navigate.clone();
+            move |()| {
+                navigate(&history.0.get_untracked(), NavigateOptions::default());
+            }
+        }),
         settings: Callback::new({
             let navigate = navigate.clone();
             move |()| {
@@ -376,7 +403,7 @@ where
             AppRoute::ApplicationSettings,
         ),
         profiles: settings_route_navigation(navigate.clone(), &location, AppRoute::ProfileSettings),
-        profile: settings_entity_navigation(navigate.clone(), &location, AppRoute::profile_url),
+        profile: profile_settings_navigation(navigate.clone(), &location),
         project: settings_entity_navigation(navigate.clone(), &location, |id| {
             AppRoute::project_url(&id)
         }),
@@ -461,6 +488,22 @@ where
     }
 }
 
+fn profile_settings_navigation<N>(navigate: N, location: &Location) -> Callback<ProfileId>
+where
+    N: Fn(&str, NavigateOptions) + Clone + Send + Sync + 'static,
+{
+    let location = location.clone();
+    Callback::new(move |id| {
+        navigate(
+            &AppRoute::profile_url(id),
+            NavigateOptions {
+                state: State::new(Some(JsValue::from_str(&current_url(&location)))),
+                ..NavigateOptions::default()
+            },
+        );
+    })
+}
+
 fn settings_back_navigation<N>(navigate: N, location: &Location) -> Callback<()>
 where
     N: Fn(&str, NavigateOptions) + Clone + Send + Sync + 'static,
@@ -502,11 +545,15 @@ where
 {
     let location = location.clone();
     Callback::new(move |()| {
-        navigate_to(
-            &navigate,
-            route,
-            Some(&settings_return_path(&location.state.get_untracked())),
-        );
+        let path = location.pathname.get_untracked();
+        let return_to = if path == AppRoute::TerminalSession.path()
+            || path.starts_with("/settings/profiles/")
+        {
+            current_url(&location)
+        } else {
+            settings_return_path(&location.state.get_untracked())
+        };
+        navigate_to(&navigate, route, Some(&return_to));
     })
 }
 
@@ -559,6 +606,8 @@ where
     });
     let healthcheck_location = location.clone();
     let completion = TerminalNavigationCompletion {
+        workspace: expect_context(),
+        unsaved: UnsavedChanges::expect(),
         navigate: navigate.clone(),
         location: location.clone(),
         terminal_sessions: terminal_sessions_ctx,
@@ -584,26 +633,29 @@ where
         }
         healthcheck_completion.clone().handle(request, result);
     });
-    let picker_request = healthcheck_request;
-    let settings_request = healthcheck_request;
+    let settings_location = location.clone();
     let terminal_location = location.clone();
     TerminalNavigation {
+        other_sessions: Callback::new({
+            let navigate = navigate.clone();
+            move |()| navigate_to(&navigate, AppRoute::OtherSessions, None)
+        }),
         cancel_pending: Callback::new(move |()| healthcheck_request.set(None)),
         picker: Callback::new({
             let navigate = navigate.clone();
             move |()| {
-                picker_request.set(None);
+                healthcheck_request.set(None);
                 navigate_to(&navigate, AppRoute::TerminalPicker, None);
             }
         }),
         settings: Callback::new({
             let navigate = navigate.clone();
             move |()| {
-                settings_request.set(None);
+                healthcheck_request.set(None);
                 navigate_to(
                     &navigate,
                     AppRoute::ApplicationSettings,
-                    Some(AppRoute::TerminalPicker.path()),
+                    Some(&current_url(&settings_location)),
                 );
             }
         }),
@@ -613,6 +665,11 @@ where
                     source_url: current_url(&terminal_location),
                     session_name,
                 };
+                if completion.leaving_dirty_settings(&request.session_name) {
+                    // Let the form's navigation guard run before changing the active terminal.
+                    completion.navigate_to_terminal(&request);
+                    return;
+                }
                 match terminal_sessions_ctx.activate_open_terminal(request.session_name.clone()) {
                     TerminalOpenActivation::Activated => {
                         healthcheck_request.set(None);
@@ -653,7 +710,11 @@ fn settings_return_path(state: &State) -> String {
         .to_js_value()
         .as_string()
         .filter(|path| {
-            super::files_route_view::is_files_path(path.split('?').next().unwrap_or(path))
+            let route = path.split('?').next().unwrap_or(path);
+            super::files_route_view::is_files_path(route)
+                || route == AppRoute::TerminalSession.path()
+                || route == AppRoute::OtherSessions.path()
+                || route.starts_with("/settings/")
         })
         .unwrap_or_else(|| AppRoute::TerminalPicker.path().to_owned())
 }

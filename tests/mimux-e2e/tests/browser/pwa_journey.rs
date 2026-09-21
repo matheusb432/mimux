@@ -65,7 +65,6 @@ async fn installed_client_reads_fresh_server_profiles() -> Result<()> {
         server.authorize(page).await?;
         page.goto(&server.origin(), None).await?;
 
-        get_button(page, "Settings").click(None).await?;
         page.locator(handles::PROFILES_SETTINGS_ROW)
             .click(None)
             .await?;
@@ -107,6 +106,7 @@ async fn installed_client_reads_fresh_server_profiles() -> Result<()> {
         expect(page.get_by_text("Connect phone", true))
             .to_be_visible()
             .await?;
+        get_button(page, "Back").click(None).await?;
         page.locator(handles::PROFILES_SETTINGS_ROW)
             .click(None)
             .await?;

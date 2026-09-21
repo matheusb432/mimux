@@ -11,6 +11,7 @@ use mimux_application::profiles::{
     set_profile_file_filter::{self, SetProfileFileFilterError},
     update_profile::{self, UpdateProfileError},
     update_profile_appearance::{self, UpdateProfileAppearanceError},
+    update_profile_terminal_layout::{self, UpdateProfileTerminalLayoutError},
 };
 use mimux_models::{ProfileName, ProjectId};
 use mimux_wire::{
@@ -50,6 +51,55 @@ impl ProfileApi {
 
 #[tonic::async_trait]
 impl ProfileService for ProfileApi {
+    async fn ensure_active_profile(
+        &self,
+        _request: Request<mimux_wire::pb::EnsureActiveProfileRequest>,
+    ) -> Result<Response<mimux_wire::pb::EnsureActiveProfileResponse>, Status> {
+        use mimux_application::profiles::ensure_active_profile::{self, EnsureActiveProfile};
+        let mut connection = acquire_database_connection(&self.state.database).await?;
+        let profile_id = ensure_active_profile::execute(EnsureActiveProfile, &mut connection)
+            .await
+            .map_err(|error| {
+                logged_status(
+                    "initializing workspace failed",
+                    &error,
+                    Code::Internal,
+                    "workspace could not be initialized",
+                    error_detail(ErrorReason::Unexpected),
+                )
+            })?;
+        Ok(Response::new(mimux_wire::pb::EnsureActiveProfileResponse {
+            profile_id: *profile_id.as_ref(),
+        }))
+    }
+
+    async fn update_profile_terminal_layout(
+        &self,
+        request: Request<mimux_wire::pb::UpdateProfileTerminalLayoutRequest>,
+    ) -> Result<Response<mimux_wire::pb::UpdateProfileTerminalLayoutResponse>, Status> {
+        let request = request.into_inner();
+        let decode = |value: Option<mimux_wire::pb::ProfileTerminalLayout>, field| {
+            value
+                .ok_or_else(|| invalid_argument(field))?
+                .terminal_layout_id
+                .map(mimux_models::terminal_layout::TerminalLayoutId::try_new)
+                .transpose()
+                .map_err(|_| invalid_argument(field))
+        };
+        let command = update_profile_terminal_layout::UpdateProfileTerminalLayout {
+            profile_id: decode_profile_id(request.profile_id)?,
+            layout: decode(request.terminal_layout, "terminal_layout")?,
+            observed: decode(request.terminal_layout_observed, "terminal_layout_observed")?,
+        };
+        let mut connection = acquire_database_connection(&self.state.database).await?;
+        update_profile_terminal_layout::execute(command, &mut connection)
+            .await
+            .map_err(update_profile_terminal_layout_status)?;
+        Ok(Response::new(
+            mimux_wire::pb::UpdateProfileTerminalLayoutResponse {},
+        ))
+    }
+
     async fn update_profile_appearance(
         &self,
         request: Request<UpdateProfileAppearanceRequest>,
@@ -403,6 +453,29 @@ fn update_profile_appearance_status(error: UpdateProfileAppearanceError) -> Stat
     }
 }
 
+fn update_profile_terminal_layout_status(error: UpdateProfileTerminalLayoutError) -> Status {
+    match error {
+        UpdateProfileTerminalLayoutError::ProfileNotFound(id) => profile_not_found(id),
+        UpdateProfileTerminalLayoutError::LayoutNotFound => status(
+            Code::NotFound,
+            "terminal layout was not found",
+            error_detail(ErrorReason::NotFound),
+        ),
+        UpdateProfileTerminalLayoutError::Conflict => status(
+            Code::Aborted,
+            "profile layout changed",
+            error_detail(ErrorReason::ProfileLayoutConflict),
+        ),
+        UpdateProfileTerminalLayoutError::Unexpected(error) => logged_status(
+            "updating profile layout failed",
+            &error,
+            Code::Internal,
+            "profile layout could not be updated",
+            error_detail(ErrorReason::Unexpected),
+        ),
+    }
+}
+
 fn update_profile_status(error: UpdateProfileError) -> Status {
     match error {
         UpdateProfileError::ProfileNotFound(profile_id) => profile_not_found(profile_id),
@@ -418,6 +491,11 @@ fn update_profile_status(error: UpdateProfileError) -> Status {
             Code::Aborted,
             "profile projects changed",
             error_detail(ErrorReason::ProjectOrderConflict),
+        ),
+        UpdateProfileError::ProjectLimitReached => status(
+            Code::ResourceExhausted,
+            "profile project limit reached",
+            error_detail(ErrorReason::ProfileProjectLimitReached),
         ),
         UpdateProfileError::Unexpected(error) => logged_status(
             "updating profile failed",
@@ -511,6 +589,11 @@ fn delete_profile_project_status(error: DeleteProfileProjectError) -> Status {
 fn add_profile_projects_status(error: AddProfileProjectsError) -> Status {
     match error {
         AddProfileProjectsError::ProfileNotFound(profile_id) => profile_not_found(profile_id),
+        AddProfileProjectsError::ProjectLimitReached => status(
+            Code::ResourceExhausted,
+            "profile project limit reached",
+            error_detail(ErrorReason::ProfileProjectLimitReached),
+        ),
         AddProfileProjectsError::Unexpected(error) => logged_status(
             "adding profile projects failed",
             &error,

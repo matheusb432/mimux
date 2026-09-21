@@ -84,6 +84,8 @@ service TerminalActionService {
 }
 
 service ProfileService {
+  rpc EnsureActiveProfile(EnsureActiveProfileRequest) returns (EnsureActiveProfileResponse);
+  rpc UpdateProfileTerminalLayout(UpdateProfileTerminalLayoutRequest) returns (UpdateProfileTerminalLayoutResponse);
   rpc UpdateProfileAppearance(UpdateProfileAppearanceRequest) returns (UpdateProfileAppearanceResponse);
   rpc ListProfiles(ListProfilesRequest) returns (ListProfilesResponse);
   rpc GetProfile(GetProfileRequest) returns (GetProfileResponse);
@@ -99,7 +101,6 @@ service ProfileService {
 }
 
 service ProfileTerminalTabService {
-  rpc WatchProfileTerminalTabs(WatchProfileTerminalTabsRequest) returns (stream WatchProfileTerminalTabsResponse);
   rpc OpenProfileTerminalTab(OpenProfileTerminalTabRequest) returns (OpenProfileTerminalTabResponse);
   rpc CloseProfileTerminalTabs(CloseProfileTerminalTabsRequest) returns (CloseProfileTerminalTabsResponse);
 }
@@ -263,7 +264,8 @@ message ReadFileResponse {
 message GetUploadFileConstraintsRequest {}
 
 message GetUploadFileConstraintsResponse {
-  repeated string extensions_allowed = 1;
+  reserved 1;
+  reserved "extensions_allowed";
   uint64 size_bytes_max = 2;
 }
 
@@ -449,7 +451,8 @@ message CommandPaletteMenuTarget {
 enum TerminalBuiltInAction {
   TERMINAL_BUILT_IN_ACTION_UNSPECIFIED = 0;
   TERMINAL_BUILT_IN_ACTION_OPEN_TERMINAL_PICKER = 1;
-  TERMINAL_BUILT_IN_ACTION_CREATE_PROJECT_SESSION = 2;
+  reserved 2;
+  reserved "TERMINAL_BUILT_IN_ACTION_CREATE_PROJECT_SESSION";
   TERMINAL_BUILT_IN_ACTION_PASTE_CLIPBOARD = 3;
   TERMINAL_BUILT_IN_ACTION_BEGIN_SELECTION = 4;
   TERMINAL_BUILT_IN_ACTION_OPEN_SETTINGS = 5;
@@ -496,6 +499,9 @@ message GetProfileResponse {
 }
 
 message GetActiveProfileRequest {}
+
+message EnsureActiveProfileRequest {}
+message EnsureActiveProfileResponse { int64 profile_id = 1; }
 
 message GetActiveProfileResponse {
   Profile profile = 1;
@@ -603,7 +609,21 @@ message Profile {
   ProfileFileFilter file_filter = 3;
   int64 profile_id = 4;
   ProfileAppearance appearance = 5;
+  optional int64 terminal_layout_id = 6;
 }
+
+message ProfileTerminalLayout {
+  // Unset inherits the application default.
+  optional int64 terminal_layout_id = 1;
+}
+
+message UpdateProfileTerminalLayoutRequest {
+  int64 profile_id = 1;
+  ProfileTerminalLayout terminal_layout = 2;
+  ProfileTerminalLayout terminal_layout_observed = 3;
+}
+
+message UpdateProfileTerminalLayoutResponse {}
 
 message ProfileAppearance {
   string icon = 1;
@@ -698,6 +718,8 @@ message CreateProjectRequest {
   // Omitted follows the device push setting.
   optional ProjectPushNotifications push_notifications = 9;
   ProjectTerminalLayout terminal_layout = 10;
+  // When supplied, creation also appends the project to this profile atomically.
+  optional int64 profile_id = 11;
 }
 
 message CreateProjectResponse {}
@@ -911,13 +933,14 @@ enum FileIconTheme {
 }
 
 message ErrorDetail {
+  reserved 7;
+  reserved "extension";
   ErrorReason reason = 1;
   optional string path = 2;
   optional string profile_name = 3;
   optional string project_id = 4;
   optional int64 terminal_action_id = 5;
   optional string label = 6;
-  optional string extension = 7;
   optional uint64 size_bytes = 8;
   optional uint64 max_size_bytes = 9;
   optional string file_name = 10;
@@ -928,6 +951,8 @@ message ErrorDetail {
 }
 
 enum ErrorReason {
+  reserved 11;
+  reserved "ERROR_REASON_EXTENSION_NOT_ALLOWED";
   ERROR_REASON_UNSPECIFIED = 0;
   ERROR_REASON_INVALID_ARGUMENT = 1;
   ERROR_REASON_PATH_MUST_BE_ABSOLUTE = 2;
@@ -939,7 +964,6 @@ enum ErrorReason {
   ERROR_REASON_BUSY = 8;
   ERROR_REASON_FILE_TOO_LARGE = 9;
   ERROR_REASON_INVALID_FILE_NAME = 10;
-  ERROR_REASON_EXTENSION_NOT_ALLOWED = 11;
   ERROR_REASON_ALREADY_EXISTS = 12;
   ERROR_REASON_PROFILE_ALREADY_EXISTS = 13;
   ERROR_REASON_PROFILE_NOT_FOUND = 14;
@@ -975,6 +999,8 @@ enum ErrorReason {
   ERROR_REASON_TERMINAL_SETUP_IN_USE = 43;
   ERROR_REASON_TERMINAL_SETUP_LIMIT_REACHED = 44;
   ERROR_REASON_TERMINAL_CONTROLS_CONFLICT = 45;
+  ERROR_REASON_PROFILE_PROJECT_LIMIT_REACHED = 46;
+  ERROR_REASON_PROFILE_LAYOUT_CONFLICT = 47;
 }
 
 message TerminalClientFrame {
@@ -983,6 +1009,7 @@ message TerminalClientFrame {
     TerminalInput input = 2;
     TerminalResize resize = 3;
     TerminalHeartbeatAck heartbeat_ack = 4;
+    TerminalResumeProbe resume_probe = 5;
   }
 }
 
@@ -1007,6 +1034,10 @@ message TerminalResize {
 
 message TerminalHeartbeatAck {}
 
+message TerminalResumeProbe {
+  uint64 nonce = 1;
+}
+
 message TerminalServerFrame {
   oneof payload {
     TerminalServerHello hello = 1;
@@ -1015,12 +1046,14 @@ message TerminalServerFrame {
     TerminalRejected rejected = 4;
     TerminalEnded ended = 5;
     TerminalRecentFiles recent_files = 6;
+    TerminalResumeProbe resume_probe_ack = 7;
   }
 }
 
 message TerminalServerHello {
   TerminalReconnectPolicy reconnect_policy = 1;
   bool fresh_screen = 2;
+  bool resume_probe_supported = 3;
 }
 
 enum TerminalReconnectPolicy {
@@ -1071,13 +1104,47 @@ service ConnectionService {
   rpc DisableLanAccess(DisableLanAccessRequest) returns (DisableLanAccessResponse);
   rpc GetConnectionAuthentication(GetConnectionAuthenticationRequest) returns (GetConnectionAuthenticationResponse);
   rpc IssuePairingCredential(IssuePairingCredentialRequest) returns (IssuePairingCredentialResponse);
-  rpc WatchPairing(WatchPairingRequest) returns (stream WatchPairingResponse);
+  rpc OpenStreamConnection(OpenStreamConnectionRequest) returns (OpenStreamConnectionResponse);
   rpc PairDevice(PairDeviceRequest) returns (PairDeviceResponse);
   rpc ListPairedDevices(ListPairedDevicesRequest) returns (ListPairedDevicesResponse);
   rpc RevokePairedDevice(RevokePairedDeviceRequest) returns (RevokePairedDeviceResponse);
 }
 
 message GetConnectionAuthenticationRequest {}
+
+// Authenticated bootstrap for one WebTransport session carrying independent streams.
+message OpenStreamConnectionRequest {}
+message OpenStreamConnectionResponse {
+  string url = 1;
+  repeated bytes certificate_hashes = 2;
+}
+
+message StreamOpen {
+  oneof request {
+    bool terminal = 1;
+    bool activity = 2;
+    WatchProfileTerminalTabsRequest profile_tabs = 3;
+    WatchPairingRequest pairing = 4;
+  }
+}
+
+// Each packet is preceded by its unsigned 32-bit big-endian encoded byte length.
+message StreamPacket {
+  oneof payload {
+    bytes data = 1;
+    StreamClose close = 2;
+    StreamError error = 3;
+  }
+}
+message StreamClose {
+  uint32 code = 1;
+  string reason = 2;
+}
+message StreamError {
+  int32 code = 1;
+  string message = 2;
+  bytes details = 3;
+}
 message GetConnectionAuthenticationResponse {
   bool authenticated = 1;
   optional string device_id = 2;

@@ -1,6 +1,6 @@
 //! File browsing, previews, uploads, and browser preferences.
 
-mod api;
+pub(crate) mod api;
 mod directory_pages;
 pub(crate) mod files_route;
 pub(crate) mod files_view;

@@ -13,6 +13,7 @@ use crate::{
 
 #[component]
 pub(super) fn FilesRouteView() -> impl IntoView {
+    let app_navigation = super::application_navigation::use_app_navigation();
     let url = use_url();
     let route = Memo::new(move |_| {
         url.with(|url| {
@@ -48,15 +49,18 @@ pub(super) fn FilesRouteView() -> impl IntoView {
     });
     view! {
         <Show when=move || route.get().is_some() fallback=NotFoundView>
-            <FilesView navigation=FilesRouteContext {
-                current: route.into(),
-                navigate: navigation,
-            } />
+            <FilesView
+                on_back=Callback::new(move |()| app_navigation.terminal.picker())
+                navigation=FilesRouteContext {
+                    current: route.into(),
+                    navigate: navigation,
+                }
+            />
         </Show>
     }
 }
 
-fn files_url(route: &FilesRoute) -> String {
+pub(super) fn files_url(route: &FilesRoute) -> String {
     let FilesRoute::Directory(directory) = route else {
         return AppRoute::Files.path().to_owned();
     };

@@ -115,7 +115,7 @@ pub(super) fn TerminalSessionSegments(
         <span
             aria-hidden="true"
             class="terminal-session-segments"
-            class:hidden=move || !active.get()
+            data-active=move || active.get().to_string()
         >
             {names
                 .into_iter()
@@ -126,6 +126,7 @@ pub(super) fn TerminalSessionSegments(
                             class="terminal-session-segment"
                             data-testid=test_ids::TERMINAL_SESSION_SEGMENT.value()
                             data-session-name=name.to_string()
+                            data-rail-target=name.to_string()
                             data-selected=move || {
                                 terminal
                                     .active_terminal

@@ -6,8 +6,9 @@ use mimux_models::terminal_controls::{TerminalControlProjection, TerminalControl
 use super::{super::state::Workspace, move_control, preview::PreviewControl};
 use crate::{
     shared::ui::{
-        arrow_keys::{ArrowKeys, ArrowKeysLabels, Direction},
+        arrow_keys::ArrowKeys,
         card::Card,
+        cardinal_direction::{CardinalDirection, DirectionalInputLabels},
         chevron::Chevron,
         dialog::{DialogModal, DialogRoot},
         icon_button::{IconButton, IconButtonTone},
@@ -56,7 +57,7 @@ fn SelectedControl(
 ) -> impl IntoView {
     let i18n = use_i18n();
     let item = workspace.presentation(target);
-    let arrow_keys_labels = ArrowKeysLabels::new(
+    let arrow_keys_labels = DirectionalInputLabels::new(
         td_string!(
             i18n.get_locale(),
             floating_controls.move_control,
@@ -143,10 +144,10 @@ fn SelectedControl(
             on_direction=Callback::new(move |direction| {
                 if let Some(point) = position.get_untracked() {
                     let (x, y) = match direction {
-                        Direction::Left => (point.x() - 4.0, point.y()),
-                        Direction::Down => (point.x(), point.y() + 4.0),
-                        Direction::Up => (point.x(), point.y() - 4.0),
-                        Direction::Right => (point.x() + 4.0, point.y()),
+                        CardinalDirection::Left => (point.x() - 4.0, point.y()),
+                        CardinalDirection::Down => (point.x(), point.y() + 4.0),
+                        CardinalDirection::Up => (point.x(), point.y() - 4.0),
+                        CardinalDirection::Right => (point.x() + 4.0, point.y()),
                     };
                     move_control(workspace, target, x, y);
                 }

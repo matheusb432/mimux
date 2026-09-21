@@ -23,7 +23,6 @@ harness = false
 
 [dependencies]
 anyhow = { workspace = true }
-axum = { workspace = true }
 bytes = { workspace = true }
 clap = { workspace = true }
 futures-util = "0.3"
@@ -41,7 +40,6 @@ tokio = { workspace = true, features = [
     "rt-multi-thread",
     "time",
 ] }
-tokio-tungstenite = "0.29"
 tonic = { workspace = true, features = ["transport"] }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "env-filter", "json"] }
 

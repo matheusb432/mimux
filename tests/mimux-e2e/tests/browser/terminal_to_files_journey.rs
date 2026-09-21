@@ -92,6 +92,7 @@ async fn copied_terminal_path_opens_in_files() -> Result<()> {
         .to_be_visible()
         .await?;
 
+        terminal::open_controls(page).await?;
         page.locator(handles::TERMINAL_PICKER_NAVIGATION)
             .click(None)
             .await?;

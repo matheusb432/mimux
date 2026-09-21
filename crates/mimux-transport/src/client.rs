@@ -4,7 +4,10 @@ use mimux_wire::terminal::{HEARTBEAT_PERIOD_MS, LIVENESS_TIMEOUT_MS};
 
 use crate::{
     Millis,
-    limits::{BACKOFF_BASE_MS, BACKOFF_MAX_MS, CONNECTION_READY_TIMEOUT_MS, ReconnectAttempt},
+    limits::{
+        BACKOFF_BASE_MS, BACKOFF_MAX_MS, CONNECTION_READY_TIMEOUT_MS, RESUME_PROBE_TIMEOUT_MS,
+        ReconnectAttempt,
+    },
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,6 +28,8 @@ pub enum ConnInput {
     HandshakeAccepted(Millis),
     SocketClosed(Millis),
     FrameReceived(Millis),
+    ResumeProbeSupported(bool),
+    ResumeProbeAcknowledged { now: Millis, nonce: u64 },
     AutomaticReconnectChanged(bool),
     Rejected,
     VisibilityResumed(Millis),
@@ -42,6 +47,8 @@ pub enum ConnEffect {
     OpenSocket,
     CloseSocket,
     SendHeartbeat,
+    SendResumeProbe(u64),
+    ResumeVerified,
     ReconcileRendererAfterResume,
     Deadline(ConnectionDeadline),
     StateChanged(ConnState),
@@ -55,7 +62,15 @@ pub struct ConnCore {
     reconnect_at: Option<Millis>,
     connection_ready_deadline: Option<Millis>,
     automatic_reconnect: bool,
+    resume_probe_supported: bool,
+    resume_probe_sequence: u64,
+    resume_probe: Option<ResumeProbe>,
     pending: VecDeque<ConnEffect>,
+}
+
+struct ResumeProbe {
+    nonce: u64,
+    deadline: Millis,
 }
 
 impl ConnCore {
@@ -69,6 +84,9 @@ impl ConnCore {
             reconnect_at: None,
             connection_ready_deadline: None,
             automatic_reconnect: true,
+            resume_probe_supported: false,
+            resume_probe_sequence: 0,
+            resume_probe: None,
             pending: VecDeque::new(),
         }
     }
@@ -110,11 +128,31 @@ impl ConnCore {
             }
             ConnInput::SocketClosed(now) => {
                 self.connection_ready_deadline = None;
-                self.schedule_reconnect(now);
+                if self.resume_probe.take().is_some() {
+                    self.reopen_after_resume(now);
+                } else {
+                    self.schedule_reconnect(now);
+                }
             }
             ConnInput::FrameReceived(now) => self.record_frame(now),
+            ConnInput::ResumeProbeSupported(supported) => self.resume_probe_supported = supported,
+            ConnInput::ResumeProbeAcknowledged { now, nonce } => {
+                if self
+                    .resume_probe
+                    .as_ref()
+                    .is_some_and(|probe| probe.nonce == nonce)
+                {
+                    self.resume_probe = None;
+                    self.last_heartbeat = now;
+                    self.record_frame(now);
+                    self.pending.push_back(ConnEffect::ResumeVerified);
+                }
+            }
             ConnInput::AutomaticReconnectChanged(enabled) => {
                 self.automatic_reconnect = enabled;
+                if !enabled {
+                    self.resume_probe = None;
+                }
             }
             ConnInput::Rejected => {
                 self.automatic_reconnect = false;
@@ -137,6 +175,24 @@ impl ConnCore {
         if !self.automatic_reconnect || matches!(self.state, ConnState::New | ConnState::Failed) {
             return;
         }
+        if self.resume_probe_supported
+            && matches!(self.state, ConnState::Connected | ConnState::Degraded)
+        {
+            if self.resume_probe.is_none() {
+                self.resume_probe_sequence = self.resume_probe_sequence.wrapping_add(1);
+                self.resume_probe = Some(ResumeProbe {
+                    nonce: self.resume_probe_sequence,
+                    deadline: now.saturating_add(RESUME_PROBE_TIMEOUT_MS),
+                });
+                self.pending
+                    .push_back(ConnEffect::SendResumeProbe(self.resume_probe_sequence));
+            }
+            return;
+        }
+        self.reopen_after_resume(now);
+    }
+
+    fn reopen_after_resume(&mut self, now: Millis) {
         self.reconnect_at = None;
         self.transition(ConnState::Connecting);
         self.last_seen = now;
@@ -151,6 +207,12 @@ impl ConnCore {
     }
 
     fn on_tick(&mut self, now: Millis) {
+        if let Some(probe) = &self.resume_probe {
+            if now >= probe.deadline {
+                self.reopen_after_resume(now);
+            }
+            return;
+        }
         if let Some(at) = self.reconnect_at
             && now >= at
         {
@@ -207,11 +269,14 @@ impl ConnCore {
     }
 
     fn request_socket_open(&mut self, now: Millis) {
+        self.resume_probe = None;
+        self.resume_probe_supported = false;
         self.connection_ready_deadline = Some(now.saturating_add(CONNECTION_READY_TIMEOUT_MS));
         self.pending.push_back(ConnEffect::OpenSocket);
     }
 
     fn fail_connection(&mut self) {
+        self.resume_probe = None;
         self.reconnect_at = None;
         self.connection_ready_deadline = None;
         self.transition(ConnState::Failed);
@@ -225,6 +290,9 @@ impl ConnCore {
     }
 
     fn next_deadline(&self) -> ConnectionDeadline {
+        if let Some(probe) = &self.resume_probe {
+            return ConnectionDeadline::At(probe.deadline);
+        }
         let connection_health_deadline =
             matches!(self.state, ConnState::Connected | ConnState::Degraded).then(|| {
                 self.last_heartbeat

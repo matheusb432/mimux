@@ -46,18 +46,12 @@ async fn create_setups(page: &Page, server: &app::ServerProcess) -> Result<()> {
         }))
         .await?;
     server.authorize(page).await?;
-    page.goto(&server.origin(), None).await?;
-    get_button(page, "Settings").click(None).await?;
+    page.goto(&server.url("/settings/terminal/layout"), None)
+        .await?;
     Ok(())
 }
 
 async fn open_shared_actions(page: &Page) -> Result<()> {
-    page.locator(handles::TERMINAL_SETTINGS_ROW)
-        .click(None)
-        .await?;
-    page.get_by_test_id("terminal-layout-settings-row")
-        .click(None)
-        .await?;
     page.get_by_test_id("layout-workspace-manage")
         .click(None)
         .await?;

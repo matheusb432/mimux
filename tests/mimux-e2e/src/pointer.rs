@@ -1,4 +1,4 @@
-//! Playwright drags over visible xterm cells.
+//! Browser pointer gestures for project lists and visible terminal cells.
 
 use anyhow::{Context as _, Result, ensure};
 use playwright_rs::{
@@ -7,6 +7,69 @@ use playwright_rs::{
 };
 
 use crate::handles;
+
+/// Swipes across a fraction of an element's width using a captured browser pointer.
+///
+/// # Errors
+///
+/// Returns an error when the target is not visible or browser input fails.
+pub async fn swipe_horizontal(page: &Page, target: &Locator, fraction: f64) -> Result<()> {
+    target.scroll_into_view_if_needed().await?;
+    let bounds = target
+        .bounding_box()
+        .await?
+        .context("swipe target has no layout box")?;
+    let start_x = bounds.x + bounds.width * if fraction < 0.0 { 0.95 } else { 0.05 };
+    let y = bounds.y + bounds.height / 2.0;
+    let mouse = page.mouse();
+    mouse.move_to(start_x, y, None).await?;
+    mouse.down(None).await?;
+    mouse
+        .move_to(start_x + bounds.width * fraction, y, None)
+        .await?;
+    mouse.up(None).await?;
+    Ok(())
+}
+
+/// Drags a project row by its grip.
+///
+/// # Errors
+///
+/// Returns an error when the grip does not activate or browser input fails.
+pub async fn drag_vertical(page: &Page, target: &Locator, delta_y: f64) -> Result<()> {
+    // Reordering schedules its transition over two frames; Playwright cannot await that animation.
+    target
+        .evaluate::<(), _>(
+            r"async row => {
+                await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+                await Promise.all(row.parentElement.getAnimations({ subtree: true }).map(animation => animation.finished.catch(() => {})));
+            }",
+            None::<()>,
+        )
+        .await?;
+    let handle = target.locator(".profile-project-drag-handle");
+    handle.hover(None).await?;
+    let mouse = page.mouse();
+    mouse.down(None).await?;
+    let bounds = target
+        .bounding_box()
+        .await?
+        .context("drag target has no layout box")?;
+    let grip = handle
+        .bounding_box()
+        .await?
+        .context("drag grip has no layout box")?;
+    let y = grip.y + grip.height / 2.0;
+    expect(target.clone())
+        .to_have_attribute("data-dragging", "true")
+        .await?;
+    // Move outside the row horizontally too: capture must retain the held gesture.
+    mouse
+        .move_to(bounds.x + bounds.width + 8.0, y + delta_y, None)
+        .await?;
+    mouse.up(None).await?;
+    Ok(())
+}
 
 /// Drags between the centers of two one-based visible terminal cells.
 ///
@@ -140,4 +203,79 @@ async fn dispatch_touch_pointer(
         )
         .await?;
     Ok(())
+}
+
+/// A prepared input path; geometry discovery stays outside rendering measurements.
+pub struct PointerPath {
+    target: Locator,
+    start: Position,
+    end: Position,
+}
+
+impl PointerPath {
+    /// Prepares a left swipe or a grip drag across two rows.
+    ///
+    /// # Errors
+    /// Returns an error when the requested row has no layout.
+    pub async fn project(row: &Locator, drag: bool, reverse: bool) -> Result<Self> {
+        row.scroll_into_view_if_needed().await?;
+        let bounds = row.bounding_box().await?.context("project has no layout")?;
+        let target = row.locator(if drag {
+            ".profile-project-drag-handle"
+        } else {
+            ".profile-project-row-surface"
+        });
+        let target_bounds = target
+            .bounding_box()
+            .await?
+            .context("input target has no layout")?;
+        let start = Position {
+            x: if drag {
+                target_bounds.x + target_bounds.width / 2.0
+            } else {
+                bounds.x + bounds.width * 0.95
+            },
+            y: bounds.y + bounds.height / 2.0,
+        };
+        let end = Position {
+            x: if drag {
+                start.x
+            } else {
+                start.x - bounds.width * 0.9
+            },
+            y: if drag {
+                start.y + bounds.height * if reverse { -2.0 } else { 2.0 }
+            } else {
+                start.y
+            },
+        };
+        Ok(Self { target, start, end })
+    }
+
+    /// Dispatches a touch pointer path through production event handlers at 60 Hz.
+    ///
+    /// # Errors
+    /// Returns an error if browser input fails.
+    pub async fn run(&self) -> Result<()> {
+        dispatch_touch_pointer(&self.target, "pointerdown", self.start, 1).await?;
+        let started = tokio::time::Instant::now();
+        for step in 1..=12_u32 {
+            tokio::time::sleep_until(
+                started + std::time::Duration::from_millis(u64::from(step) * 16),
+            )
+            .await;
+            let fraction = f64::from(step) / 12.0;
+            dispatch_touch_pointer(
+                &self.target,
+                "pointermove",
+                Position {
+                    x: self.start.x + (self.end.x - self.start.x) * fraction,
+                    y: self.start.y + (self.end.y - self.start.y) * fraction,
+                },
+                1,
+            )
+            .await?;
+        }
+        dispatch_touch_pointer(&self.target, "pointerup", self.end, 0).await
+    }
 }

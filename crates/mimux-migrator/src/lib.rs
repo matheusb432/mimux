@@ -16,8 +16,6 @@ static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!();
 const MIGRATION_WAIT_MAX: Duration = Duration::from_secs(10);
 const MIGRATION_LOCK_WAIT_MAX: Duration = Duration::from_secs(10);
 const MIGRATION_LOCK_RETRY: Duration = Duration::from_millis(50);
-const SYSTEM_SETTINGS_MIGRATION_VERSION: i64 = 4;
-const AUTOSTART_MIGRATION_VERSION: i64 = 10;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct MigrationRecord {
@@ -30,7 +28,6 @@ struct MigrationRecord {
 /// Applies every pending migration while holding the per-database migration lock.
 pub async fn migrate(path: &Path, pool: &SqlitePool) -> anyhow::Result<()> {
     let _lock = acquire_migration_lock(path).await?;
-    prepare_autostart_migration_context(pool).await?;
     tokio::time::timeout(MIGRATION_WAIT_MAX, MIGRATOR.run(pool))
         .await
         .context("database migration window elapsed")?
@@ -130,61 +127,6 @@ fn migration_lock_path(path: &Path) -> PathBuf {
     let mut lock_name = path.as_os_str().to_owned();
     lock_name.push(OsString::from(".migration.lock"));
     PathBuf::from(lock_name)
-}
-
-async fn prepare_autostart_migration_context(pool: &SqlitePool) -> anyhow::Result<()> {
-    let ledger_exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS(\
-            SELECT 1 FROM sqlite_schema \
-            WHERE type = 'table' AND name = '_sqlx_migrations'\
-        )",
-    )
-    .fetch_one(pool)
-    .await
-    .context("checking for the SQLx migration table before migration")?;
-    let (system_settings_applied, autostart_applied) = if ledger_exists {
-        let versions: Vec<i64> = sqlx::query_scalar(
-            "SELECT version FROM _sqlx_migrations \
-             WHERE success = TRUE AND version IN (?1, ?2)",
-        )
-        .bind(SYSTEM_SETTINGS_MIGRATION_VERSION)
-        .bind(AUTOSTART_MIGRATION_VERSION)
-        .fetch_all(pool)
-        .await
-        .context("reading the system-settings migration baseline")?;
-        (
-            versions.contains(&SYSTEM_SETTINGS_MIGRATION_VERSION),
-            versions.contains(&AUTOSTART_MIGRATION_VERSION),
-        )
-    } else {
-        (false, false)
-    };
-    if autostart_applied {
-        return Ok(());
-    }
-
-    sqlx::query(
-        "CREATE TABLE IF NOT EXISTS _mimux_migration_context (\
-            migration_context_id INTEGER PRIMARY KEY \
-                CHECK (migration_context_id = 1),\
-            preserve_existing_terminal_shell_lifecycle INTEGER NOT NULL \
-                CHECK (preserve_existing_terminal_shell_lifecycle IN (0, 1))\
-        ) STRICT",
-    )
-    .execute(pool)
-    .await
-    .context("creating the system-settings migration context")?;
-    sqlx::query(
-        "INSERT INTO _mimux_migration_context (\
-            migration_context_id, preserve_existing_terminal_shell_lifecycle\
-        ) VALUES (1, ?1) \
-        ON CONFLICT (migration_context_id) DO NOTHING",
-    )
-    .bind(system_settings_applied)
-    .execute(pool)
-    .await
-    .context("recording the system-settings migration baseline")?;
-    Ok(())
 }
 
 fn validate_migrations(

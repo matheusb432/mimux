@@ -3,7 +3,7 @@
 use anyhow::Result;
 use mimux_e2e::{
     app::{self, ServerOptions, TrackedProjectSeed},
-    handles,
+    handles, pointer,
     spec::Spec,
 };
 use playwright_rs::{
@@ -11,17 +11,16 @@ use playwright_rs::{
     protocol::{AriaRole, GetByRoleOptions, Page},
 };
 
-use crate::support::{attribute_values, dialog, filter_has_text, get_button, get_button_within};
+use crate::support::{attribute_values, dialog, filter_has_text, get_button};
 
 async fn open_profiles(
     page: &Page,
     server: &app::ServerProcess,
-    settings_label: &str,
+    _settings_label: &str,
     profiles_label: &str,
 ) -> Result<()> {
     server.authorize(page).await?;
     page.goto(&server.origin(), None).await?;
-    get_button(page, settings_label).click(None).await?;
     let profiles = page.locator(handles::PROFILES_SETTINGS_ROW);
     expect(filter_has_text(&profiles, profiles_label))
         .to_be_visible()
@@ -47,6 +46,99 @@ async fn add_profile(page: &Page, profile_name: &str) -> Result<()> {
     Ok(())
 }
 
+async fn manage_work_projects(page: &Page) -> Result<()> {
+    let gesture_help = get_button(page, "About project gestures");
+    expect(gesture_help.clone()).to_be_visible().await?;
+    gesture_help.click(None).await?;
+    expect(page.get_by_text(
+        "Drag a selected project by its grip to reorder. Swipe left to add or remove. Swipe past 50% to confirm on release, or swipe partway and tap the revealed action. The row menu offers the same actions without gestures.",
+        true,
+    ))
+    .to_be_visible()
+    .await?;
+    gesture_help.click(None).await?;
+    let atlas = page.get_by_test_id(&handles::profile_project_option("ATL"));
+    let atlas_surface = atlas.locator(".profile-project-row-surface");
+    pointer::swipe_horizontal(page, &atlas_surface, -0.9).await?;
+    expect(atlas.locator(".profile-project-row"))
+        .to_have_attribute("data-membership", "selected")
+        .await?;
+    pointer::swipe_horizontal(page, &atlas_surface, -0.3).await?;
+    get_button(page, "Remove ATL from work").click(None).await?;
+    expect(atlas.locator(".profile-project-row"))
+        .to_have_attribute("data-membership", "available")
+        .await?;
+    pointer::swipe_horizontal(page, &atlas_surface, -0.9).await?;
+
+    let sample = page.get_by_test_id(&handles::profile_project_option("SMP"));
+    pointer::swipe_horizontal(page, &sample.locator(".profile-project-row-surface"), -0.9).await?;
+    get_button(page, "Project actions for SMP")
+        .click(None)
+        .await?;
+    let menu = page.get_by_role(AriaRole::Menu, None);
+    let menu_items = menu.get_by_role(AriaRole::Menuitem, None);
+    expect(menu_items.clone()).to_have_count(3).await?;
+    expect(menu_items.nth(0))
+        .to_have_text("Move to end")
+        .await?;
+    expect(menu_items.nth(1))
+        .to_have_text("Move to start")
+        .await?;
+    expect(menu_items.nth(2)).to_have_text("Remove").await?;
+    menu.get_by_role(
+        AriaRole::Menuitem,
+        Some(
+            GetByRoleOptions::default()
+                .name("Move to start")
+                .exact(true),
+        ),
+    )
+    .click(None)
+    .await?;
+    expect(sample.locator(".profile-project-position"))
+        .to_have_text("1")
+        .await?;
+    let sample_drag = sample.locator(".profile-project-row");
+    pointer::drag_vertical(page, &sample_drag, 80.0).await?;
+    expect(sample.locator(".profile-project-position"))
+        .to_have_text("2")
+        .await?;
+    pointer::drag_vertical(page, &sample_drag, -80.0).await?;
+    expect(sample.locator(".profile-project-position"))
+        .to_have_text("1")
+        .await?;
+    // The first row's menu overlaps its successor and must remain clickable.
+    get_button(page, "Project actions for SMP")
+        .click(None)
+        .await?;
+    page.get_by_role(
+        AriaRole::Menuitem,
+        Some(GetByRoleOptions::default().name("Move to end").exact(true)),
+    )
+    .click(None)
+    .await?;
+    expect(sample.locator(".profile-project-position"))
+        .to_have_text("2")
+        .await?;
+    get_button(page, "Project actions for SMP")
+        .click(None)
+        .await?;
+    page.get_by_role(
+        AriaRole::Menuitem,
+        Some(
+            GetByRoleOptions::default()
+                .name("Move to start")
+                .exact(true),
+        ),
+    )
+    .click(None)
+    .await?;
+    expect(sample.locator(".profile-project-position"))
+        .to_have_text("1")
+        .await?;
+    Ok(())
+}
+
 async fn configure_work_profile(page: &Page, server: &app::ServerProcess) -> Result<()> {
     open_profiles(page, server, "Settings", "Profiles").await?;
     add_profile(page, "work").await?;
@@ -55,6 +147,7 @@ async fn configure_work_profile(page: &Page, server: &app::ServerProcess) -> Res
     expect(dialog(page)).to_have_count(0).await?;
 
     work.click(None).await?;
+    get_button(page, "Details").click(None).await?;
     get_button(page, "Set work active").click(None).await?;
     expect(get_button(page, "Set work active"))
         .to_be_disabled()
@@ -64,21 +157,7 @@ async fn configure_work_profile(page: &Page, server: &app::ServerProcess) -> Res
         .to_be_disabled()
         .await?;
 
-    page.locator(handles::PROFILE_ADD_PROJECT_TRIGGER)
-        .click(None)
-        .await?;
-    let picker = filter_has_text(&dialog(page), "Add projects to \"work\"");
-    picker
-        .get_by_test_id(&handles::profile_project_option("ATL"))
-        .click(None)
-        .await?;
-    picker
-        .get_by_test_id(&handles::profile_project_option("SMP"))
-        .click(None)
-        .await?;
-    get_button_within(&picker, "Add 2 projects")
-        .click(None)
-        .await?;
+    manage_work_projects(page).await?;
 
     get_button(page, "Details").click(None).await?;
     let file_scope = page.get_by_label("Enable viewing files outside work's project folders", true);
@@ -95,7 +174,6 @@ async fn configure_work_profile(page: &Page, server: &app::ServerProcess) -> Res
     get_button(page, "Save").click(None).await?;
     expect(get_button(page, "Save")).to_be_disabled().await?;
     get_button(page, "Projects").click(None).await?;
-    get_button(page, "Move SMP up").click(None).await?;
     crate::support::capture_form_viewports(page, "profile_projects_draft").await?;
     expect(page.get_by_text("Unsaved", true))
         .to_be_visible()
@@ -111,9 +189,18 @@ async fn configure_work_profile(page: &Page, server: &app::ServerProcess) -> Res
 }
 
 async fn assert_project_consumers(page: &Page) -> Result<()> {
-    page.locator(handles::TERMINAL_TAB_BUTTON)
-        .click(None)
-        .await?;
+    if page.url().contains("/files") {
+        page.locator(handles::TERMINAL_TAB_BUTTON)
+            .click(None)
+            .await?;
+    } else {
+        page.locator(handles::APP_BAR_NAVIGATION)
+            .click(None)
+            .await?;
+        page.locator(handles::APP_BAR_NAVIGATION)
+            .click(None)
+            .await?;
+    }
     expect(page.locator(handles::SESSION_BUTTON))
         .to_have_count(2)
         .await?;

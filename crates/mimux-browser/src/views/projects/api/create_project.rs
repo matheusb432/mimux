@@ -11,6 +11,7 @@ use crate::{shared::grpc::RequestError, views::projects::ProjectMetadata};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct CreateProject {
+    pub(crate) profile_id: Option<mimux_models::ProfileId>,
     pub(crate) project_id: ProjectId,
     pub(crate) metadata: ProjectMetadata,
 }
@@ -22,6 +23,7 @@ async fn create_project(
     grpc_client
         .projects()
         .create_project(request(CreateProjectRequest {
+            profile_id: input.profile_id.map(|id| *id.as_ref()),
             project_id: input.project_id.to_string(),
             display_name: input.metadata.display_name.to_string(),
             directory: input.metadata.directory.to_string(),
@@ -63,8 +65,15 @@ pub(crate) fn use_create_project(
         let on_result = Rc::clone(&on_result);
         async move {
             let result = create_project(&grpc_client, &input).await;
-            on_result(result.clone());
             reconcile_project_queries_after_mutation(query_client, &result).await;
+            if input.profile_id.is_some() {
+                crate::views::profiles::api::query::reconcile_profile_queries_after_mutation(
+                    query_client,
+                    &result,
+                )
+                .await;
+            }
+            on_result(result);
         }
     })
 }

@@ -11,6 +11,7 @@ pub mod fixtures;
 pub mod handles;
 pub mod pointer;
 pub mod poll;
+pub mod profile_projects;
 pub mod spec;
 pub mod terminal;
 
@@ -33,3 +34,5 @@ pub fn client_dir() -> PathBuf {
 pub fn dist_dir() -> PathBuf {
     repo_root().join("crates/mimux-server/browser-dist")
 }
+
+mod stream_network;

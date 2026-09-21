@@ -251,6 +251,7 @@ fn bench_server_controls(c: &mut Criterion, session_name: &SessionName) {
         BenchmarkCase::WireServerHelloEncode,
         BenchmarkCase::WireServerHelloDecode,
         &TerminalServerFrame::Hello {
+            resume_probe_supported: true,
             reconnect_policy: TerminalReconnectPolicy::Explicit,
             stream_state: mimux_wire::terminal::TerminalStreamState::Fresh,
         },

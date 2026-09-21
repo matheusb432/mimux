@@ -5,7 +5,7 @@ use mimux_models::{ProfileId, ProjectId};
 use sqlx::{QueryBuilder, Sqlite};
 use thiserror::Error;
 
-use crate::database;
+use crate::{database, profiles::profile_project_limit_reached_after_addition};
 
 const PROFILE_PROJECT_IDS_PER_UPDATE_MAX: usize = 256;
 
@@ -61,6 +61,8 @@ pub enum UpdateProfileError {
     ProjectNotFound(ProjectId),
     #[error("profile projects changed")]
     Conflict,
+    #[error("profile project limit reached")]
+    ProjectLimitReached,
     #[error(transparent)]
     Unexpected(#[from] anyhow::Error),
 }
@@ -123,6 +125,11 @@ pub async fn execute(
         UpdateState::Apply => {}
     }
 
+    let project_added = command
+        .projects
+        .project_ids_replacement()
+        .iter()
+        .any(|project_id| !project_ids_current.contains(project_id));
     replace_profile_projects(
         &mut transaction,
         profile_id,
@@ -130,6 +137,16 @@ pub async fn execute(
         command.projects.project_ids_replacement(),
     )
     .await?;
+    let profile_project_count = sqlx::query_scalar!(
+        "SELECT COUNT(*) FROM profile_project WHERE profile_id = ?1",
+        profile_id,
+    )
+    .fetch_one(&mut *transaction)
+    .await
+    .context("counting profile projects after update")?;
+    if profile_project_limit_reached_after_addition(project_added, profile_project_count) {
+        return Err(UpdateProfileError::ProjectLimitReached);
+    }
 
     transaction
         .commit()

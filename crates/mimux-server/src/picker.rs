@@ -1,4 +1,4 @@
-//! Interactive multiplexer picker used by sessionless WebSocket connections.
+//! Interactive multiplexer picker used by sessionless WebTransport connections.
 //!
 //! [`resolve_choice`] parses input; [`run_pick`] owns terminal and process I/O.
 

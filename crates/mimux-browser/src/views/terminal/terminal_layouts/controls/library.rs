@@ -10,7 +10,6 @@ use mimux_ui_contracts::test_ids;
 use super::state::Workspace;
 use crate::{
     shared::ui::{
-        arrow_keys::ArrowKeysPreview,
         card::Card,
         chevron::Chevron,
         dialog::{DialogRoot, DialogSheet, DialogSheetPresentation},
@@ -118,17 +117,6 @@ fn ControlWidgetChoices(workspace: Workspace, open: RwSignal<bool>) -> impl Into
                 let item = workspace.presentation(target);
                 let label = StoredValue::new(item.label);
                 let detail = StoredValue::new(item.detail);
-                let preview = match widget {
-                    TerminalControlWidget::ArrowKeys => view! { <ArrowKeysPreview /> }.into_any(),
-                    _ => {
-                        view! {
-                            <IconTile size=IconTileSize::Compact>
-                                <LucideIcon icon=item.icon color=item.color size=18 />
-                            </IconTile>
-                        }
-                            .into_any()
-                    }
-                };
                 view! {
                     <SettingsRow
                         aria_label=label.get_value()
@@ -138,7 +126,9 @@ fn ControlWidgetChoices(workspace: Workspace, open: RwSignal<bool>) -> impl Into
                             open.set(false);
                         })
                     >
-                        {preview}
+                        <IconTile size=IconTileSize::Compact>
+                            <LucideIcon icon=item.icon color=item.color size=18 />
+                        </IconTile>
                         <ListItemText>
                             <span>{label.get_value()}</span>
                             <Show when=move || !detail.get_value().is_empty()>

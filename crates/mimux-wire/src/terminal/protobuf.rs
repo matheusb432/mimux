@@ -74,6 +74,7 @@ pub enum TerminalClientFrame {
     Input(TerminalData),
     Resize(TerminalDimensions),
     HeartbeatAck,
+    ResumeProbe(u64),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -100,10 +101,12 @@ pub enum TerminalServerFrame {
     Hello {
         reconnect_policy: TerminalReconnectPolicy,
         stream_state: TerminalStreamState,
+        resume_probe_supported: bool,
     },
     Output(TerminalData),
     RecentFiles(RecentFiles),
     Heartbeat,
+    ResumeProbeAck(u64),
     Rejected {
         error: TerminalRejection,
     },
@@ -163,6 +166,9 @@ pub fn decode_terminal_client_frame(
         pb::terminal_client_frame::Payload::HeartbeatAck(_) => {
             Ok(TerminalClientFrame::HeartbeatAck)
         }
+        pb::terminal_client_frame::Payload::ResumeProbe(probe) => {
+            Ok(TerminalClientFrame::ResumeProbe(probe.nonce))
+        }
     }
 }
 
@@ -181,6 +187,7 @@ pub fn decode_terminal_server_frame(
     match payload {
         pb::terminal_server_frame::Payload::Hello(hello) => Ok(TerminalServerFrame::Hello {
             reconnect_policy: decode_reconnect_policy(hello.reconnect_policy)?,
+            resume_probe_supported: hello.resume_probe_supported,
             stream_state: if hello.fresh_screen {
                 TerminalStreamState::Fresh
             } else {
@@ -205,6 +212,9 @@ pub fn decode_terminal_server_frame(
             ))
         }
         pb::terminal_server_frame::Payload::Heartbeat(_) => Ok(TerminalServerFrame::Heartbeat),
+        pb::terminal_server_frame::Payload::ResumeProbeAck(probe) => {
+            Ok(TerminalServerFrame::ResumeProbeAck(probe.nonce))
+        }
         pb::terminal_server_frame::Payload::Rejected(rejected) => {
             Ok(TerminalServerFrame::Rejected {
                 error: decode_rejection(rejected)?,
@@ -240,6 +250,9 @@ fn client_frame_to_proto(frame: &TerminalClientFrame) -> pb::TerminalClientFrame
             dimensions: Some(dimensions_to_proto(*dimensions)),
         }),
         TerminalClientFrame::HeartbeatAck => Payload::HeartbeatAck(pb::TerminalHeartbeatAck {}),
+        TerminalClientFrame::ResumeProbe(nonce) => {
+            Payload::ResumeProbe(pb::TerminalResumeProbe { nonce: *nonce })
+        }
     };
     pb::TerminalClientFrame {
         payload: Some(payload),
@@ -253,9 +266,11 @@ fn server_frame_to_proto(frame: &TerminalServerFrame) -> pb::TerminalServerFrame
         TerminalServerFrame::Hello {
             reconnect_policy,
             stream_state,
+            resume_probe_supported,
         } => Payload::Hello(pb::TerminalServerHello {
             reconnect_policy: encode_reconnect_policy(*reconnect_policy).into(),
             fresh_screen: *stream_state == TerminalStreamState::Fresh,
+            resume_probe_supported: *resume_probe_supported,
         }),
         TerminalServerFrame::Output(data) => Payload::Output(pb::TerminalOutput {
             data: data.0.clone(),
@@ -266,6 +281,9 @@ fn server_frame_to_proto(frame: &TerminalServerFrame) -> pb::TerminalServerFrame
             })
         }
         TerminalServerFrame::Heartbeat => Payload::Heartbeat(pb::TerminalHeartbeat {}),
+        TerminalServerFrame::ResumeProbeAck(nonce) => {
+            Payload::ResumeProbeAck(pb::TerminalResumeProbe { nonce: *nonce })
+        }
         TerminalServerFrame::Rejected { error } => Payload::Rejected(rejection_to_proto(error)),
         TerminalServerFrame::Ended => Payload::Ended(pb::TerminalEnded {}),
     };
@@ -445,6 +463,7 @@ mod tests {
             TerminalClientFrame::Input(TerminalData::try_new(b"input".as_slice()).unwrap()),
             TerminalClientFrame::Resize(dimensions()),
             TerminalClientFrame::HeartbeatAck,
+            TerminalClientFrame::ResumeProbe(u64::MAX),
         ];
         for frame in client_frames {
             assert_eq!(
@@ -458,6 +477,7 @@ mod tests {
             TerminalServerFrame::Hello {
                 reconnect_policy: TerminalReconnectPolicy::Automatic,
                 stream_state: TerminalStreamState::Fresh,
+                resume_probe_supported: true,
             },
             TerminalServerFrame::Output(TerminalData::try_new(b"output".as_slice()).unwrap()),
             TerminalServerFrame::RecentFiles(
@@ -468,6 +488,7 @@ mod tests {
                 .unwrap(),
             ),
             TerminalServerFrame::Heartbeat,
+            TerminalServerFrame::ResumeProbeAck(u64::MAX),
             TerminalServerFrame::Rejected {
                 error: TerminalRejection::SessionNotFound {
                     session_name: session_name(),
@@ -516,6 +537,7 @@ mod tests {
                 pb::TerminalServerHello {
                     reconnect_policy: pb::TerminalReconnectPolicy::Unspecified.into(),
                     fresh_screen: false,
+                    resume_probe_supported: false,
                 },
             )),
         }
@@ -524,6 +546,20 @@ mod tests {
             decode_terminal_server_frame(unspecified_reconnect_policy.as_slice()),
             Err(DecodeTerminalFrameError::UnknownReconnectPolicy)
         ));
+    }
+
+    #[test]
+    fn older_server_hello_does_not_enable_resume_probes() {
+        // Hello { reconnect_policy: Automatic, fresh_screen: true }, before field 3 existed.
+        let frame = decode_terminal_server_frame([10, 4, 8, 1, 16, 1].as_slice()).unwrap();
+        assert_eq!(
+            frame,
+            TerminalServerFrame::Hello {
+                reconnect_policy: TerminalReconnectPolicy::Automatic,
+                stream_state: TerminalStreamState::Fresh,
+                resume_probe_supported: false,
+            }
+        );
     }
 
     #[test]

@@ -14,7 +14,8 @@ use super::{
     },
 };
 use crate::shared::ui::{
-    joystick::{Joystick, JoystickAxes, JoystickDirection},
+    cardinal_direction::CardinalDirection,
+    joystick::{Joystick, JoystickAxes},
     lucide_icon::LucideIcon,
 };
 
@@ -46,8 +47,8 @@ pub fn TerminalScrollJoystick(
     });
     let on_drive = Callback::new(move |direction| {
         let ticks = match direction {
-            JoystickDirection::Up => -1,
-            JoystickDirection::Down => 1,
+            CardinalDirection::Up => -1,
+            CardinalDirection::Down => 1,
             _ => return,
         };
         active_wheel_gesture.with_untracked(|wheel_gesture| {

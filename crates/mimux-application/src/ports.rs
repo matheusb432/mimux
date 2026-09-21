@@ -13,7 +13,7 @@ pub mod terminal_client;
 pub use autostart_manager::{AutostartManager, AutostartManagerError};
 pub use file_system::{
     BoundedFileDirectoryEntries, FileDirectoryEntry, FileMetadata, FileSystem, FileSystemError,
-    FileSystemErrorKind, OpenedPath,
+    FileSystemErrorKind, FileSystemProbe, OpenedPath,
 };
 pub use file_upload_store::{FileUploadStore, FileUploadStoreError, FileUploadStoreErrorKind};
 pub use mux_client::{MuxClient, MuxClientError};

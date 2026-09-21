@@ -15,6 +15,7 @@ mod recent_files;
 pub mod state;
 pub mod stream;
 mod terminal_activity;
+mod webtransport;
 
 use std::net::IpAddr;
 

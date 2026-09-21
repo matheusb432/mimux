@@ -26,9 +26,6 @@
   .ui-button[data-variant="accent-subtle"] {
     @apply border-accent/30 bg-accent/10 text-accent hover:bg-accent/20 disabled:hover:bg-accent/10 focus-visible:ring-accent;
   }
-  .ui-button-spinner {
-    @apply h-4 w-4 shrink-0 rounded-full border-2 border-current border-r-transparent motion-safe:animate-spin motion-reduce:animate-none;
-  }
 
   .ui-icon-button { @apply isolate grid h-touch-target w-touch-target flex-none touch-manipulation place-items-center rounded-full border-0 bg-transparent p-0 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-offset-surface data-[subdued]:enabled:opacity-80 disabled:cursor-default disabled:opacity-35; }
   .ui-icon-button-standard-accent { @apply border border-faint/40 text-text group-enabled/icon-button:group-hover/icon-button:border-faint/70; }
@@ -39,7 +36,6 @@
   .ui-icon-button-feedback-danger { @apply group-enabled/icon-button:group-active/icon-button:text-danger group-aria-pressed/icon-button:text-danger group-aria-expanded/icon-button:text-danger group-data-[feedback]/icon-button:text-danger; }
   .ui-icon-button-surface { @apply motion-safe:group-data-[feedback]/icon-button:animate-icon-button-release pointer-events-none relative grid size-full place-items-center rounded-full bg-icon-button motion-safe:transition-transform motion-safe:duration-icon-button-release motion-safe:ease-icon-button-release motion-safe:group-enabled/icon-button:group-active/icon-button:animate-none motion-safe:group-enabled/icon-button:group-active/icon-button:scale-90 motion-safe:group-enabled/icon-button:group-active/icon-button:duration-icon-button-press motion-safe:group-enabled/icon-button:group-active/icon-button:ease-out; }
   .ui-icon-button-wash { @apply motion-safe:group-data-[feedback]/icon-button:animate-icon-button-wash absolute inset-1 rounded-full opacity-0 motion-safe:transition-opacity motion-safe:duration-icon-button-wash group-enabled/icon-button:group-active/icon-button:opacity-100 group-aria-pressed/icon-button:opacity-100 group-aria-expanded/icon-button:opacity-100 group-enabled/icon-button:group-active/icon-button:duration-0; }
-  .ui-icon-button-spinner { @apply size-5 rounded-full border-2 border-current border-t-transparent motion-safe:animate-spin; }
   .ui-icon-button[data-shape="square"],
   .ui-icon-button[data-shape="square"] .ui-icon-button-surface,
   .ui-icon-button[data-shape="square"] .ui-icon-button-wash { @apply rounded-lg; }
@@ -53,8 +49,8 @@
   .ui-card { @apply overflow-hidden rounded-lg border border-line bg-surface; }
   .ui-highlight { @apply rounded-sm bg-accent/20 font-semibold text-inherit; }
   .ui-loading-ping { @apply pointer-events-none relative inline-flex size-2.5; }
-  .ui-loading-ping-pulse { @apply absolute inline-flex size-full rounded-full bg-accent opacity-60 motion-safe:animate-ping motion-reduce:animate-none; }
-  .ui-loading-ping-dot { @apply relative inline-flex size-full rounded-full bg-accent; }
+  .ui-loading-ping-pulse { @apply absolute inline-flex size-full rounded-full bg-current opacity-60 motion-safe:animate-ping motion-reduce:animate-none; }
+  .ui-loading-ping-dot { @apply relative inline-flex size-full rounded-full bg-current; }
   .ui-field-error { @apply mt-1 h-4 px-3 text-caption font-medium text-danger opacity-0 duration-150 motion-safe:transition-opacity motion-reduce:transition-none; }
   .ui-field-label { @apply flex min-w-0 flex-1 flex-col gap-0.5 text-sm font-semibold text-text; }
   .ui-field-hint { @apply text-xs font-normal text-faint; }

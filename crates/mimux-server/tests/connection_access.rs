@@ -16,10 +16,12 @@ async fn unpaired_clients_cannot_open_terminal_connections() {
             .spawn()
             .unwrap()
     });
-    let response = reqwest::get(format!("http://127.0.0.1:{}/ws", server.port()))
+    let error = anonymous_client(server.port())
         .await
-        .unwrap();
-    assert_eq!(response.status(), reqwest::StatusCode::UNAUTHORIZED);
+        .open_stream_connection(mimux_wire::pb::OpenStreamConnectionRequest {})
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), tonic::Code::Unauthenticated);
 }
 
 #[tokio::test]
@@ -234,7 +236,6 @@ async fn lan_changes_preserve_loopback_and_refuse_occupied_ports() {
 async fn concurrent_pairing_consumes_one_grant_and_closes_revoked_sockets() {
     use futures_util::StreamExt as _;
     use mimux_wire::pb::{connection_service_client::ConnectionServiceClient, *};
-    use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
     let workspace = tempfile::tempdir().unwrap();
     let data_home = workspace.path().join(".run/dev-state/data");
     support::migrate_data_home(&data_home);
@@ -301,16 +302,7 @@ async fn concurrent_pairing_consumes_one_grant_and_closes_revoked_sockets() {
         .split(';')
         .next()
         .unwrap();
-    let mut upgrade = format!("ws://127.0.0.1:{}/ws", server.port())
-        .into_client_request()
-        .unwrap();
-    upgrade
-        .headers_mut()
-        .insert("origin", origin.parse().unwrap());
-    upgrade
-        .headers_mut()
-        .insert("cookie", cookie.parse().unwrap());
-    let (mut socket, _) = tokio_tungstenite::connect_async(upgrade).await.unwrap();
+    let mut socket = paired_terminal_stream(server.port(), &origin, cookie).await;
     host.revoke_paired_device(RevokePairedDeviceRequest {
         device_id: paired.into_inner().device_id,
     })
@@ -321,7 +313,7 @@ async fn concurrent_pairing_consumes_one_grant_and_closes_revoked_sockets() {
         .unwrap();
     assert!(!matches!(
         closed,
-        Some(Ok(tokio_tungstenite::tungstenite::Message::Binary(_)))
+        Some(Ok(mimux_wire::streaming::StreamMessage::Binary(_)))
     ));
     assert_eq!(
         reqwest::get(format!("{origin}/manifest.webmanifest"))
@@ -551,16 +543,29 @@ async fn pairing_watch_reports_expiry_and_releases_its_slot() {
         .execute(&database)
         .await
         .unwrap();
+    let mut bootstrap_request = tonic::Request::new(OpenStreamConnectionRequest {});
+    bootstrap_request
+        .metadata_mut()
+        .insert("authorization", authorization.clone());
+    let bootstrap = client
+        .open_stream_connection(bootstrap_request)
+        .await
+        .unwrap()
+        .into_inner();
+    let transport = support::streaming::StreamConnection::connect(
+        bootstrap,
+        &format!("http://127.0.0.1:{}", server.port()),
+    )
+    .await
+    .unwrap();
     let watch = || {
-        let mut request = tonic::Request::new(WatchPairingRequest {
+        stream_open::Request::Pairing(WatchPairingRequest {
             credential: code.clone(),
-        });
-        request
-            .metadata_mut()
-            .insert("authorization", authorization.clone());
-        request
+        })
     };
-    let mut updates = client.watch_pairing(watch()).await.unwrap().into_inner();
+    let mut updates = support::streaming::Updates::<WatchPairingResponse>::new(
+        transport.open(watch()).await.unwrap(),
+    );
     let first = updates.message().await.unwrap().unwrap();
     let expired = match first.state {
         Some(watch_pairing_response::State::ExpiresAtUnixSeconds(_)) => {
@@ -578,7 +583,9 @@ async fn pairing_watch_reports_expiry_and_releases_its_slot() {
     );
     assert!(updates.message().await.unwrap().is_none());
     for _ in 0..12 {
-        let mut updates = client.watch_pairing(watch()).await.unwrap().into_inner();
+        let mut updates = support::streaming::Updates::<WatchPairingResponse>::new(
+            transport.open(watch()).await.unwrap(),
+        );
         assert_eq!(
             updates.message().await.unwrap().unwrap().state,
             Some(watch_pairing_response::State::Expired(true))
@@ -618,28 +625,29 @@ async fn pairing_watch_reports_completion_and_recovers_after_restart() {
     .unwrap();
     assert!((895..=900).contains(&(grant.expires_at_unix_seconds - now)));
     let watch_request = || {
-        host_request(
-            WatchPairingRequest {
-                credential: credential.clone(),
-            },
-            &host,
-        )
+        stream_open::Request::Pairing(WatchPairingRequest {
+            credential: credential.clone(),
+        })
     };
     assert_eq!(
         client
-            .watch_pairing(WatchPairingRequest {
-                credential: credential.clone()
-            })
+            .open_stream_connection(OpenStreamConnectionRequest {})
             .await
             .unwrap_err()
             .code(),
         tonic::Code::Unauthenticated
     );
-    let mut updates = client
-        .watch_pairing(watch_request())
+    let bootstrap = client
+        .open_stream_connection(host_request(OpenStreamConnectionRequest {}, &host))
         .await
         .unwrap()
         .into_inner();
+    let transport = support::streaming::StreamConnection::connect(bootstrap, &origin)
+        .await
+        .unwrap();
+    let mut updates = support::streaming::Updates::<WatchPairingResponse>::new(
+        transport.open(watch_request()).await.unwrap(),
+    );
     assert!(matches!(
         updates.message().await.unwrap().unwrap().state,
         Some(watch_pairing_response::State::ExpiresAtUnixSeconds(_))
@@ -667,11 +675,20 @@ async fn pairing_watch_reports_completion_and_recovers_after_restart() {
     assert!(updates.message().await.unwrap().is_none());
     let server = restart_hermetic(server, workspace.path());
     let mut client = anonymous_client(server.port()).await;
-    let mut restored = client
-        .watch_pairing(watch_request())
+    let bootstrap = client
+        .open_stream_connection(host_request(OpenStreamConnectionRequest {}, &host))
         .await
         .unwrap()
         .into_inner();
+    let transport = support::streaming::StreamConnection::connect(
+        bootstrap,
+        &format!("http://127.0.0.1:{}", server.port()),
+    )
+    .await
+    .unwrap();
+    let mut restored = support::streaming::Updates::<WatchPairingResponse>::new(
+        transport.open(watch_request()).await.unwrap(),
+    );
     assert_eq!(
         restored.message().await.unwrap().unwrap().state,
         completion.state
@@ -689,4 +706,100 @@ fn host_request<T>(
         format!("Bearer {}", credential.expose()).parse().unwrap(),
     );
     request
+}
+
+#[tokio::test]
+async fn stream_tickets_reject_reuse_wrong_origin_and_wrong_certificate() {
+    use futures_util::StreamExt as _;
+    use mimux_wire::pb::*;
+    use support::streaming::StreamConnection;
+    let workspace = tempfile::tempdir().unwrap();
+    support::migrate_data_home(&workspace.path().join(".run/dev-state/data"));
+    let server = spawn_hermetic(workspace.path());
+    let origin = format!("http://127.0.0.1:{}", server.port());
+    let mut client = connection_service_client::ConnectionServiceClient::new(
+        support::connect(server.port()).await,
+    );
+    let bootstrap = client
+        .open_stream_connection(OpenStreamConnectionRequest {})
+        .await
+        .unwrap()
+        .into_inner();
+    let connection = StreamConnection::connect(bootstrap.clone(), &origin)
+        .await
+        .unwrap();
+    assert!(StreamConnection::connect(bootstrap, &origin).await.is_err());
+    let wrong_origin = client
+        .open_stream_connection(OpenStreamConnectionRequest {})
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(
+        StreamConnection::connect(wrong_origin, "https://attacker.invalid")
+            .await
+            .is_err()
+    );
+    let mut wrong_certificate = client
+        .open_stream_connection(OpenStreamConnectionRequest {})
+        .await
+        .unwrap()
+        .into_inner();
+    wrong_certificate.certificate_hashes = vec![vec![0; 32]];
+    assert!(
+        StreamConnection::connect(wrong_certificate, &origin)
+            .await
+            .is_err()
+    );
+    let mut ipv6 = client
+        .open_stream_connection(OpenStreamConnectionRequest {})
+        .await
+        .unwrap()
+        .into_inner();
+    let mut url = url::Url::parse(&ipv6.url).unwrap();
+    url.set_host(Some("[::1]")).unwrap();
+    ipv6.url = url.into();
+    let ipv6_connection = StreamConnection::connect(ipv6, &origin).await.unwrap();
+    let mut ipv6_activity = ipv6_connection
+        .open(stream_open::Request::Activity(true))
+        .await
+        .unwrap();
+    assert!(matches!(
+        ipv6_activity.next().await,
+        Some(Ok(mimux_wire::streaming::StreamMessage::Binary(_)))
+    ));
+    // A failed second connection must not interrupt streams on the authenticated session.
+    let mut activity = connection
+        .open(stream_open::Request::Activity(true))
+        .await
+        .unwrap();
+    assert!(matches!(
+        activity.next().await,
+        Some(Ok(mimux_wire::streaming::StreamMessage::Binary(_)))
+    ));
+}
+
+async fn paired_terminal_stream(
+    port: u16,
+    origin: &str,
+    cookie: &str,
+) -> support::streaming::ClientStream {
+    let mut request = tonic::Request::new(mimux_wire::pb::OpenStreamConnectionRequest {});
+    request
+        .metadata_mut()
+        .insert("origin", origin.parse().unwrap());
+    request
+        .metadata_mut()
+        .insert("cookie", cookie.parse().unwrap());
+    let bootstrap = anonymous_client(port)
+        .await
+        .open_stream_connection(request)
+        .await
+        .unwrap()
+        .into_inner();
+    support::streaming::StreamConnection::connect(bootstrap, origin)
+        .await
+        .unwrap()
+        .open(mimux_wire::pb::stream_open::Request::Terminal(true))
+        .await
+        .unwrap()
 }

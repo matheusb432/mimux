@@ -1,6 +1,9 @@
 use leptos::{html, prelude::*};
 
-use super::analog_drive::{AnalogDriveOptions, AnalogOffsetPixels, use_analog_drive};
+use super::{
+    analog_drive::{AnalogDriveOptions, AnalogOffsetPixels, use_analog_drive},
+    cardinal_direction::CardinalDirection,
+};
 
 const HOUSING_RADIUS_PIXELS: f64 = 32.0;
 const HANDLE_RADIUS_PIXELS: f64 = 22.0;
@@ -60,21 +63,13 @@ impl JoystickAxes {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum JoystickDirection {
-    Up,
-    Right,
-    Down,
-    Left,
-}
-
 #[component]
 pub fn Joystick(
     children: Children,
     axes: JoystickAxes,
     #[prop(into)] aria_label: Signal<String>,
     on_drive_start: Callback<(), bool>,
-    on_drive: Callback<JoystickDirection>,
+    on_drive: Callback<CardinalDirection>,
     on_drive_end: Callback<()>,
     #[prop(optional, into)] disabled: Signal<bool>,
     #[prop(optional)] initial_tick_on_engage: bool,

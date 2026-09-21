@@ -9,6 +9,7 @@ use mimux_models::{
 use crate::{
     shared::ui::{
         button::{Button, ButtonSize},
+        loading_ping::LoadingPing,
         lucide_icon::LucideIcon,
     },
     views::terminal::{
@@ -52,8 +53,12 @@ pub(super) fn ActionUsages(action_id: TerminalActionId) -> impl IntoView {
                     Some(Err(_)) => {
                         t_string!(i18n, shared_actions.placements_load_failed).to_owned()
                     }
-                    None => t_string!(i18n, shared_actions.loading_placements).to_owned(),
+                    None => String::new(),
                 }}
+                <LoadingPing
+                    active=Signal::derive(move || usages.get().is_none())
+                    label=t_string!(i18n, shared_actions.loading_placements)
+                />
             </summary>
             {move || {
                 usages

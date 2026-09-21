@@ -13,6 +13,8 @@ pub mod appearance;
 
 use appearance::ProfileAppearance;
 
+use crate::terminal_layout::TerminalLayoutId;
+
 /// Identifies a profile independently of its mutable name.
 #[nutype(
     validate(greater = 0),
@@ -128,6 +130,7 @@ pub struct Profile {
     projects: Vec<ProfileProject>,
     file_filter: ProfileFileFilter,
     appearance: ProfileAppearance,
+    terminal_layout: Option<TerminalLayoutId>,
 }
 
 impl Profile {
@@ -157,7 +160,19 @@ impl Profile {
             projects,
             file_filter,
             appearance,
+            terminal_layout: None,
         })
+    }
+
+    #[must_use]
+    pub const fn with_terminal_layout(mut self, layout: Option<TerminalLayoutId>) -> Self {
+        self.terminal_layout = layout;
+        self
+    }
+
+    #[must_use]
+    pub const fn terminal_layout(&self) -> Option<TerminalLayoutId> {
+        self.terminal_layout
     }
 
     #[must_use]

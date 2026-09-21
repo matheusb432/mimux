@@ -421,10 +421,6 @@ fn the_service_worker_keeps_dynamic_server_data_off_the_static_cache() {
         "the Mimux service-worker cache version must be bumped"
     );
     assert!(
-        worker.contains("event.request.url.includes('/ws')"),
-        "the worker must never intercept the PTY socket"
-    );
-    assert!(
         worker.contains("event.request.mode === 'navigate'"),
         "the worker must special-case navigations to serve the offline shell"
     );

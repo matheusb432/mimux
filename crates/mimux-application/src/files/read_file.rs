@@ -133,7 +133,7 @@ mod tests {
     use super::*;
     use crate::{
         files::{read_file, test_support::TempFileSystem},
-        ports::{FileDirectoryEntry, FileMetadata, OpenedPath},
+        ports::{BoundedFileDirectoryEntries, FileMetadata, FileSystemProbe, OpenedPath},
     };
 
     struct BoundaryFileSystem {
@@ -160,7 +160,7 @@ mod tests {
         }
     }
 
-    impl FileSystem for BoundaryFileSystem {
+    impl FileSystemProbe for BoundaryFileSystem {
         fn home_dir(&self) -> Option<PathBuf> {
             self.home_dir_called.store(true, Ordering::SeqCst);
             None
@@ -174,7 +174,9 @@ mod tests {
                 modified: None,
             })
         }
+    }
 
+    impl FileSystem for BoundaryFileSystem {
         fn open(&self, path: &Path) -> Result<Box<dyn OpenedPath>, FileSystemError> {
             assert!(path.is_absolute(), "read_file passed a relative path");
             Ok(Box::new(BoundaryOpenedPath {
@@ -207,20 +209,19 @@ mod tests {
             &self.metadata
         }
 
-        fn read_dir(&self) -> Result<Vec<FileDirectoryEntry>, FileSystemError> {
+        fn read_dir_bounded(
+            &self,
+            _entries_max: usize,
+        ) -> Result<BoundedFileDirectoryEntries, FileSystemError> {
             Err(FileSystemError::new(
                 FileSystemErrorKind::Unexpected,
                 "read_dir is not used by read_file boundary tests",
             ))
         }
 
-        fn read(&mut self) -> Result<Vec<u8>, FileSystemError> {
+        fn read_bounded(&mut self, _bytes_max: u64) -> Result<Vec<u8>, FileSystemError> {
             self.read_called.store(true, Ordering::SeqCst);
             Ok(self.bytes.clone())
-        }
-
-        fn read_bounded(&mut self, _bytes_max: u64) -> Result<Vec<u8>, FileSystemError> {
-            self.read()
         }
     }
 

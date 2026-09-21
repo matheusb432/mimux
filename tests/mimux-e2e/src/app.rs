@@ -34,6 +34,7 @@ const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 /// How a spec wants its `mimux-server` configured.
 #[derive(Default)]
 pub struct ServerOptions {
+    pub stream_network: bool,
     /// Captures server output for process-boundary measurements when supplied.
     pub log_path: Option<PathBuf>,
     /// Working directory for the child, which seeds the terminal's start directory.
@@ -123,6 +124,7 @@ impl TrackedProjectSeed {
 
     fn create_request(&self) -> Result<CreateProjectRequest> {
         Ok(CreateProjectRequest {
+            profile_id: None,
             terminal_layout: None,
             upload_directory: None,
             project_id: self.project_id.clone(),
@@ -208,6 +210,7 @@ impl ProfileFileFilterSeed {
 
 /// A running `mimux-server`, reaped on drop.
 pub struct ServerProcess {
+    stream_network: Option<crate::stream_network::StreamNetwork>,
     child: Option<Child>,
     port: u16,
     browser_cookie: tokio::sync::OnceCell<playwright_rs::protocol::Cookie>,
@@ -220,6 +223,14 @@ pub struct ServerProcess {
 }
 
 impl ServerProcess {
+    pub fn pause_streams(&self, duration: Duration) -> Result<()> {
+        self.stream_network
+            .as_ref()
+            .context("stream network fixture is not enabled")?
+            .pause(duration);
+        Ok(())
+    }
+
     pub async fn client(&self) -> Result<MimuxClient> {
         let credential =
             mimux_infra::connections::read_host_credential(&self.data_home.path().join("mimux"))?;
@@ -382,7 +393,15 @@ pub async fn start(options: ServerOptions) -> Result<ServerProcess> {
     migration_pool.close().await;
     let port = free_port()?;
 
+    let stream_network = if options.stream_network {
+        Some(crate::stream_network::StreamNetwork::start(port).await?)
+    } else {
+        None
+    };
     let mut command = Command::new(exe);
+    if stream_network.is_some() {
+        command.args(["--webtransport-interface", "127.0.0.2"]);
+    }
     command
         .args(["--interface", "127.0.0.1", "--port", &port.to_string()])
         .env("XDG_DATA_HOME", data_home.path())
@@ -415,6 +434,7 @@ pub async fn start(options: ServerOptions) -> Result<ServerProcess> {
 
     let child = command.spawn().context("spawning mimux-server")?;
     let mut server = ServerProcess {
+        stream_network,
         child: Some(child),
         port,
         browser_cookie: tokio::sync::OnceCell::new(),

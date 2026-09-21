@@ -10,7 +10,7 @@ use mimux_application::ports::{
     FileUploadStore, FileUploadStoreError, FileUploadStoreErrorKind,
     file_system::{
         BoundedFileDirectoryEntries, FileDirectoryEntry, FileMetadata, FileSystem, FileSystemError,
-        FileSystemErrorKind, OpenedPath,
+        FileSystemErrorKind, FileSystemProbe, OpenedPath,
     },
 };
 use rustix::{
@@ -21,7 +21,7 @@ use rustix::{
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LocalFileSystem;
 
-impl FileSystem for LocalFileSystem {
+impl FileSystemProbe for LocalFileSystem {
     fn home_dir(&self) -> Option<PathBuf> {
         dirs::home_dir()
     }
@@ -31,7 +31,9 @@ impl FileSystem for LocalFileSystem {
             .map(|metadata| file_metadata(&metadata))
             .map_err(|error| io_error(&error))
     }
+}
 
+impl FileSystem for LocalFileSystem {
     fn open(&self, path: &Path) -> Result<Box<dyn OpenedPath>, FileSystemError> {
         let descriptor = fs::openat(fs::CWD, path, OFlags::PATH | OFlags::CLOEXEC, Mode::empty())
             .map_err(open_error)?;
@@ -116,10 +118,6 @@ impl OpenedPath for LocalOpenedPath {
         &self.metadata
     }
 
-    fn read_dir(&self) -> Result<Vec<FileDirectoryEntry>, FileSystemError> {
-        Ok(self.read_dir_bounded(usize::MAX)?.entries)
-    }
-
     fn read_dir_bounded(
         &self,
         entries_max: usize,
@@ -149,15 +147,6 @@ impl OpenedPath for LocalOpenedPath {
             entries,
             has_more: false,
         })
-    }
-
-    fn read(&mut self) -> Result<Vec<u8>, FileSystemError> {
-        let mut readable = self.reopen_for_read()?;
-        let mut bytes = Vec::new();
-        readable
-            .read_to_end(&mut bytes)
-            .map_err(|error| io_error(&error))?;
-        Ok(bytes)
     }
 
     fn read_bounded(&mut self, bytes_max: u64) -> Result<Vec<u8>, FileSystemError> {

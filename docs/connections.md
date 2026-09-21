@@ -8,13 +8,13 @@ mimux connect
 
 This prepares and starts the current-user service when necessary. When network access is enabled, it prints a working six-digit pairing code, its phone link, and a QR code, then opens Connections with that same code. Repeating it on a healthy installation preserves the server and terminals. Use `--no-open` to print the computer management link instead of opening a browser. Terminal output uses color when attached to a terminal; redirected output and `NO_COLOR` stay plain.
 
-In Connections, enable network access if needed and choose Pair a device. One address selector groups the available connections. Tailscale HTTPS is preferred when configured; otherwise Mimux uses the LAN IP. Connect the phone and computer to the same router for LAN access.
+For phone terminals, use the Tailscale HTTPS address. Follow [Tailscale setup](tailscale-access.md), then choose Pair a device in Connections. Allow the WebTransport UDP port on the computer as described [below](#webtransport-streams). Plain LAN HTTP supports files and ordinary requests, but cannot open terminal streams.
 
-On a phone, add Mimux to the Home Screen before pairing, then open the new icon and enter the code. The mobile browser presents installation instructions first, with an option to continue in the browser. Browser and installed-app sessions pair separately. [Apple documents the Share, Add to Home Screen, and Open as Web App controls](https://support.apple.com/guide/iphone/iphea86e5236/ios). Scanning the QR fills the browser code; the installed app can use the same code while it remains unused. The phone needs no Mimux binary or Tailscale account for LAN access.
+On a phone, add Mimux to the Home Screen before pairing, then open the new icon and enter the code. The mobile browser presents installation instructions first, with an option to continue in the browser. Browser and installed-app sessions pair separately. [Apple documents the Share, Add to Home Screen, and Open as Web App controls](https://support.apple.com/guide/iphone/iphea86e5236/ios). Scanning the QR fills the browser code; the installed app can use the same code while it remains unused. The phone needs no Mimux binary. LAN file access needs no Tailscale account; connect both devices to the same router.
 
 ## Addresses and trust
 
-LAN is opt-in, unencrypted HTTP on private IPv4 networks. Paired browsers can use the computer user's terminals and files. Use a network you trust. The application requires a credential even when a caller reaches it through loopback or a Tailscale proxy.
+LAN is opt-in, unencrypted HTTP on private IPv4 networks. Paired browsers have access to the computer user's files; terminal streams also require a secure page, such as the Tailscale HTTPS address. Use a network you trust. The application requires a credential even when a caller reaches it through loopback or a Tailscale proxy.
 
 Mimux saves a separate LAN port and reports the computer's LAN IP addresses. On Linux, address selection uses the default-route interface so container bridges and secondary VPN interfaces do not become phone addresses. Automatic local hostname discovery is deferred to MUX-0224.
 
@@ -22,7 +22,7 @@ Enabling or disabling LAN preserves the loopback listener, Tailscale target, and
 
 Pairing codes expire after 15 minutes and work once. Their hashes, origin, and expiry are committed to SQLite before the CLI or browser receives them. Generating a new code replaces the pending code for that address. The server allows five pairing attempts per minute across clients. The browser removes the code from a QR URL before exchanging it. Device credentials remain long random values stored in HttpOnly cookies; the server stores their hashes. Pairing persists across server restarts until revoked or browser storage is lost or cleared. Browser cookie retention limits still apply.
 
-The authenticated `WatchPairing` server stream sends the current pending, paired, expired, or unavailable state. Pairing commits the device and completion record in one transaction before notifying watchers. The issuing view displays the device name and refreshes the device list on completion. Completion records survive restarts until expired grants are cleaned up; stream state itself is not persisted. Watchers are limited to eight concurrent streams and 15 minutes, and disconnecting releases the subscription.
+The authenticated WebTransport pairing stream sends the current pending, paired, expired, or unavailable state. Pairing commits the device and completion record in one transaction before notifying watchers. The issuing view displays the device name and refreshes the device list on completion. Completion records survive restarts until expired grants are cleaned up; stream state itself is not persisted. Watchers are limited to eight concurrent streams and 15 minutes, and disconnecting releases the subscription.
 
 The browser stores a paired marker in localStorage to open an existing client immediately while its cookie is checked. The marker grants no access. A disconnected or unpaired client retains application navigation, with pairing and recovery available under Settings > Connections. After pairing or an explicit successful reconnect, the browser reloads application data.
 
@@ -59,7 +59,7 @@ Connection JSON output uses `schema_version: 1`. LAN status distinguishes the ru
 
 ## Tailscale and installation
 
-[Tailscale HTTPS](tailscale-access.md) remains optional and user-provided. Connections detects an already usable installation and can configure its Mimux Serve mapping. It does not install Tailscale, sign in, manage accounts, or overwrite unrelated mappings.
+[Tailscale HTTPS](tailscale-access.md) provides the secure page required for phone terminal streams. Connections detects an already usable installation and can configure its Mimux Serve mapping. It does not install Tailscale, sign in, manage accounts, or overwrite unrelated mappings.
 
 ```sh
 mimux tailscale status
@@ -69,6 +69,25 @@ mimux pair --via tailscale
 
 Pair separately at the HTTPS origin. LAN and Tailscale have separate browser storage and home-screen installations.
 
-LAN HTTP supports browser access and, where the phone browser offers it, Home Screen web apps. Secure-context clipboard APIs, push notifications, and service-worker caching require HTTPS or a browser-trusted local development origin. At the Tailscale HTTPS address, use the browser's Add to Home Screen or Install action. After successful caching, Mimux can open a disconnected screen when the server is down or the proxy fails; terminal and file operations still require the computer.
+LAN HTTP still serves files and ordinary requests. Terminal, activity, profile-tab, and pairing updates now use WebTransport, which requires the page to use HTTPS or a browser-trusted loopback origin. Use the Tailscale HTTPS address for the phone PWA. Clipboard APIs, push notifications, and service-worker caching also require a secure page. At the Tailscale HTTPS address, use the browser's Add to Home Screen or Install action. After successful caching, Mimux can open a disconnected screen when the server is down or the proxy fails; terminal and file operations still require the computer.
 
 MUX-0218 is verified through isolated CLI, server, and browser automation. Independent-computer and physical-phone verification is tracked in MUX-0221; it has not been established by the development machine's Tailscale setup. An independent phone client managing several computers is MUX-0220.
+
+## WebTransport streams
+
+One WebTransport connection carries independent reliable streams for terminals, terminal activity, profile tabs, and pairing updates. Ordinary RPCs still use HTTP. There is no WebSocket fallback.
+
+The server listens on UDP at its main HTTP port, normally 7681, on IPv4 and IPv6 interfaces. `mimux-server --webtransport-interface <ip> --webtransport-port <port>` overrides that listener. The browser discovers the stream address through authenticated `OpenStreamConnection`; it connects directly to the computer's hostname and UDP port. Tailscale Serve continues to serve the HTTPS page and RPCs; it does not proxy this UDP connection.
+
+The server generates short-lived certificates and rotates them daily. The authenticated bootstrap supplies certificate hashes and a single-use ticket bound to the paired browser's origin. No certificate files or browser trust installation are needed. Revoking a device or disabling its LAN listener closes its streams.
+
+To test an installed iPhone PWA:
+
+1. Run `just ship` to build, verify, and restart the installed server.
+2. Keep Tailscale connected on the computer and phone. Permit the stream UDP port through the computer firewall on `tailscale0`; with UFW and the default port, use `sudo ufw allow in on tailscale0 to any port 7681 proto udp`.
+3. Fully close and reopen the existing HTTPS PWA. The new service-worker cache version updates the client; reinstalling and pairing again are unnecessary.
+4. Open several terminals, type, run a screen-redrawing program, switch tabs, and check that activity markers and shared profile tabs update.
+5. Switch apps and return, lock and unlock the phone, then briefly disconnect and reconnect Tailscale. Confirm output resumes and input is neither lost nor duplicated.
+6. Open Pair a device and pair another browser to check that completion appears immediately. Revoke that test device and confirm its streams stop.
+
+The startup log includes `WebTransport UDP listener ready`. `ss -lunp` should show the configured UDP port. If the page loads but every stream fails, check that direct UDP route first. Desktop browser automation uses Chromium because Linux Playwright WebKit does not implement WebTransport; the installed iOS PWA check is separate.

@@ -208,6 +208,7 @@ impl FilesViewState {
 
 pub(crate) fn provide_files_state() {
     let state = FilesViewState::new();
+    super::api::get_profile_file_scope::preload_active_profile_file_scope(state.listing_generation);
     Effect::new(move |previous: Option<bool>| {
         let show_hidden_files = state.show_hidden_files();
         if previous.is_some_and(|previous| previous != show_hidden_files) {

@@ -1,42 +1,31 @@
 //! Terminal-owned execution for actions shared by the command palette and keybar.
 
 use leptos::prelude::*;
-use mimux_models::{Project, TerminalAction, TerminalActionDefinition, TerminalBuiltInAction};
+use mimux_models::{TerminalAction, TerminalActionDefinition, TerminalBuiltInAction};
 
 use super::{
     super::{
-        available_terminal_sessions::AvailableTerminalSessionsContext,
-        terminal_model::{
-            project_sessions::project_for_session,
-            terminal_input::{
-                TerminalInput, TerminalKey, TerminalModifier, encode_terminal_input,
-                terminal_action_bytes,
-            },
+        terminal_model::terminal_input::{
+            TerminalInput, TerminalKey, TerminalModifier, encode_terminal_input,
+            terminal_action_bytes,
         },
         terminal_state::TerminalSessionsContext,
     },
-    project_sessions::ProjectSessionsContext,
     terminal_paste_interaction::TerminalPasteInteraction,
     terminal_selection_interaction::TerminalSelectionInteraction,
 };
 use crate::{
     app::application_navigation::{AppNavigation, use_app_navigation},
     shared::toast::toast_context::ToastContext,
-    views::{
-        projects::{api::query::use_list_projects, enabled_projects},
-        terminal::{
-            terminal_actions::TerminalActionHandlers,
-            terminal_settings::terminal_settings_storage::TerminalSettingsContext,
-        },
+    views::terminal::{
+        terminal_actions::TerminalActionHandlers,
+        terminal_settings::terminal_settings_storage::TerminalSettingsContext,
     },
 };
 
 #[derive(Clone, Copy)]
 struct TerminalActionExecution {
     terminal_sessions: TerminalSessionsContext,
-    available_terminal_sessions: AvailableTerminalSessionsContext,
-    projects: LocalResource<Result<Vec<Project>, crate::shared::grpc::RequestError>>,
-    project_sessions: ProjectSessionsContext,
     terminal_settings: TerminalSettingsContext,
     quick_upload: super::terminal_quick_upload::QuickUploadContext,
     app_navigation: AppNavigation,
@@ -50,9 +39,6 @@ impl TerminalActionExecution {
         let terminal_sessions = expect_context::<TerminalSessionsContext>();
         Self {
             terminal_sessions,
-            available_terminal_sessions: expect_context::<AvailableTerminalSessionsContext>(),
-            projects: use_list_projects(),
-            project_sessions: expect_context::<ProjectSessionsContext>(),
             terminal_settings: expect_context::<TerminalSettingsContext>(),
             quick_upload: expect_context::<super::terminal_quick_upload::QuickUploadContext>(),
             app_navigation: use_app_navigation(),
@@ -89,12 +75,6 @@ impl TerminalActionExecution {
             TerminalBuiltInAction::OpenTerminalPicker
             | TerminalBuiltInAction::OpenSettings
             | TerminalBuiltInAction::CycleTheme => true,
-            TerminalBuiltInAction::CreateProjectSession => project_sessions_available(
-                self.terminal_sessions,
-                self.available_terminal_sessions,
-                self.projects,
-                self.project_sessions,
-            ),
             TerminalBuiltInAction::PasteClipboard => {
                 self.terminal_sessions.active_terminal_is_interactive()
                     && self
@@ -190,12 +170,6 @@ impl TerminalActionExecution {
                 self.app_navigation.terminal.picker();
                 true
             }
-            TerminalBuiltInAction::CreateProjectSession => open_project_sessions(
-                self.terminal_sessions,
-                self.available_terminal_sessions,
-                self.projects,
-                self.project_sessions,
-            ),
             TerminalBuiltInAction::PasteClipboard => self
                 .paste_interaction
                 .with_value(TerminalPasteInteraction::paste_clipboard),
@@ -273,56 +247,6 @@ fn send_interrupt(terminal_sessions: TerminalSessionsContext) -> bool {
         haptic();
     }
     activated
-}
-
-fn project_sessions_available(
-    terminal_sessions: TerminalSessionsContext,
-    available_terminal_sessions: AvailableTerminalSessionsContext,
-    projects_resource: LocalResource<Result<Vec<Project>, crate::shared::grpc::RequestError>>,
-    creator: ProjectSessionsContext,
-) -> bool {
-    let projects = enabled_projects(
-        projects_resource
-            .get()
-            .and_then(Result::ok)
-            .unwrap_or_default(),
-    );
-    let Some(Ok(available_session_names)) = available_terminal_sessions.session_names() else {
-        return false;
-    };
-    terminal_sessions.active_terminal.with(|active| {
-        active
-            .as_ref()
-            .and_then(|name| project_for_session(&projects, &available_session_names, name))
-            .is_some_and(|_| creator.can_open())
-    })
-}
-
-fn open_project_sessions(
-    terminal_sessions: TerminalSessionsContext,
-    available_terminal_sessions: AvailableTerminalSessionsContext,
-    projects_resource: LocalResource<Result<Vec<Project>, crate::shared::grpc::RequestError>>,
-    creator: ProjectSessionsContext,
-) -> bool {
-    let Some(active_session) = terminal_sessions.active_terminal.get_untracked() else {
-        return false;
-    };
-    let projects = enabled_projects(
-        projects_resource
-            .get_untracked()
-            .and_then(Result::ok)
-            .unwrap_or_default(),
-    );
-    let Some(Ok(available_session_names)) = available_terminal_sessions.session_names_untracked()
-    else {
-        return false;
-    };
-    let Some(project) = project_for_session(&projects, &available_session_names, &active_session)
-    else {
-        return false;
-    };
-    creator.open(project.clone());
-    true
 }
 
 fn haptic() {

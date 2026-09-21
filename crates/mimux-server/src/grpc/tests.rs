@@ -5,8 +5,8 @@ use mimux_wire::pb::{
     CreateProjectRequest, DisableAutostartRequest, EnableAutostartRequest, ErrorDetail,
     ErrorReason, FileIconTheme, GetSystemSettingsRequest, GetUploadFileConstraintsRequest,
     GetUploadFileConstraintsResponse, OpenProfileTerminalTabRequest, SetFileIconThemeRequest,
-    WatchProfileTerminalTabsRequest, WatchProfileTerminalTabsResponse,
-    file_service_client::FileServiceClient, profile_service_client::ProfileServiceClient,
+    WatchProfileTerminalTabsRequest, file_service_client::FileServiceClient,
+    profile_service_client::ProfileServiceClient,
     profile_terminal_tab_service_client::ProfileTerminalTabServiceClient,
     project_service_client::ProjectServiceClient,
     system_settings_service_client::SystemSettingsServiceClient,
@@ -50,6 +50,7 @@ async fn wait_for_shutdown(shutdown: oneshot::Receiver<()>) {
 }
 
 struct TestServer {
+    state: AppState,
     address: std::net::SocketAddr,
     channel: Channel,
     shutdown: oneshot::Sender<()>,
@@ -97,7 +98,7 @@ impl TestServer {
         );
         let lan = crate::connections::lan::LanRuntime::new(state.database.clone()).await?;
         let db = state.db.clone();
-        let grpc_api = GrpcApi::build(state)
+        let grpc_api = GrpcApi::build(state.clone())
             .await?
             .with_connections(security, lan)
             .await;
@@ -120,6 +121,7 @@ impl TestServer {
             .await?;
 
         Ok(Self {
+            state,
             address,
             channel,
             shutdown,
@@ -145,7 +147,6 @@ async fn serves_application_health_reflection_and_grpc_web() -> TestResult {
         .get_upload_file_constraints(GetUploadFileConstraintsRequest {})
         .await?
         .into_inner();
-    assert!(!response.extensions_allowed.is_empty());
     assert!(response.size_bytes_max > 0);
     assert_health_serving(server.channel.clone()).await?;
     assert_reflection_describes_application_services(server.channel.clone()).await?;
@@ -228,6 +229,7 @@ async fn profile_terminal_tabs_stream_initial_and_mutated_snapshots() -> TestRes
     let server = TestServer::start().await?;
     ProjectServiceClient::new(server.channel.clone())
         .create_project(CreateProjectRequest {
+            profile_id: None,
             terminal_layout: None,
             upload_directory: None,
             project_id: "MUX".to_owned(),
@@ -255,10 +257,11 @@ async fn profile_terminal_tabs_stream_initial_and_mutated_snapshots() -> TestRes
         .await?;
 
     let mut client = ProfileTerminalTabServiceClient::new(server.channel.clone());
-    let mut updates = client
-        .watch_profile_terminal_tabs(WatchProfileTerminalTabsRequest { profile_id })
-        .await?
-        .into_inner();
+    let mut updates = super::profile_terminal_tabs::watch(
+        &server.state,
+        WatchProfileTerminalTabsRequest { profile_id },
+    )
+    .await?;
     let initial = next_tabs(&mut updates).await?;
     assert!(initial.tabs.is_empty());
 
@@ -317,12 +320,12 @@ async fn profile_terminal_tabs_stream_initial_and_mutated_snapshots() -> TestRes
 }
 
 async fn next_tabs(
-    updates: &mut tonic::Streaming<WatchProfileTerminalTabsResponse>,
+    updates: &mut super::profile_terminal_tabs::TabStream,
 ) -> TestResult<mimux_wire::pb::ProfileTerminalTabs> {
-    tokio::time::timeout(Duration::from_secs(1), updates.message())
+    tokio::time::timeout(Duration::from_secs(1), updates.next())
         .await
-        .map_err(|_| "profile terminal tab update timed out")??
-        .ok_or("profile terminal tab stream ended")?
+        .map_err(|_| "profile terminal tab update timed out")?
+        .ok_or("profile terminal tab stream ended")??
         .tabs
         .ok_or_else(|| "profile terminal tab response was empty".into())
 }
@@ -357,7 +360,6 @@ async fn assert_grpc_web_file_constraints(address: std::net::SocketAddr) -> Test
         .get(5..message_end)
         .ok_or("gRPC-Web response data frame was truncated")?;
     let response = GetUploadFileConstraintsResponse::decode(message)?;
-    assert!(!response.extensions_allowed.is_empty());
     assert!(response.size_bytes_max > 0);
     Ok(())
 }

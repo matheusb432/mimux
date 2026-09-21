@@ -20,6 +20,24 @@ Keep component state private to its owner; shared feature code must not depend o
 Pass actions and navigation through callbacks instead of importing the caller or `app`.
 The app router owns route paths, and `app` composes providers at the required lifetime.
 
+## Workspace navigation
+
+Project workspace URLs identify the project, a stable context slot (1 through 3), and
+Terminal, Files, or Settings. Keep route segments, parameter names, and query keys
+in constants shared by route declarations, parsing, and URL construction. Use
+`const fn` for parsing fixed slot and section values; project validation and URL
+decoding remain runtime operations.
+
+Each context retains its own selected view and Files state. Project settings and
+referenced layouts remain shared configuration. Horizontal content swipes preview
+the adjacent existing context in the tab rail, then the adjacent project at the
+boundary. Content stays stationary until release. Rail drags preview the centered
+project and select it only on pointer release; a pause while holding must neither
+navigate nor recenter. Pending underlines keep their geometry fixed and map
+gesture progress linearly to opacity, with exactly one selection underline or
+session segment visible at a time and without mounting destination views. The
+drawer exposes context selection; Home is the leading project-rail item.
+
 ## Modules
 
 Modules with children use sibling module roots: `foo.rs` declares modules from `foo/` with the narrowest useful visibility.

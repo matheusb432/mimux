@@ -11,12 +11,6 @@ const AXIS_DOMINANCE_NUMERATOR: i64 = 5;
 const AXIS_DOMINANCE_DENOMINATOR: i64 = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::views::terminal) enum TerminalTouchNavigation {
-    Project(TerminalTabDirection),
-    ProjectSession(TerminalTabDirection),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::views::terminal) struct TerminalTouchPoint {
     pointer_id: i32,
     x_px: i32,
@@ -53,7 +47,7 @@ pub(in crate::views::terminal) enum TerminalTouchGestureAction {
     FocusKeyboard,
     Scroll(i32),
     EndScroll,
-    Navigate(TerminalTouchNavigation),
+    Navigate(TerminalTabDirection),
     StartSwipe(i32),
     UpdateSwipe(i32),
     FinishSwipe(i32),
@@ -94,23 +88,10 @@ impl TerminalTouchGesture {
             TerminalTouchState::One(one) if one.pointer_id() == point.pointer_id => {
                 (TerminalTouchState::One(one), None)
             }
-            TerminalTouchState::One(one) if one.accepts_second_pointer() => (
-                TerminalTouchState::Two(TwoTouchGesture::new(one.current, point)),
-                None,
-            ),
             TerminalTouchState::One(one) => (
                 TerminalTouchState::Suppressed { pointers_active: 2 },
                 one.cancel_action(),
             ),
-            TerminalTouchState::Two(two) if two.contains(point.pointer_id) => {
-                (TerminalTouchState::Two(two), None)
-            }
-            TerminalTouchState::Two(_) => {
-                (TerminalTouchState::Suppressed { pointers_active: 3 }, None)
-            }
-            TerminalTouchState::CompletingTwo { .. } => {
-                (TerminalTouchState::Suppressed { pointers_active: 2 }, None)
-            }
             TerminalTouchState::Suppressed { pointers_active } => (
                 TerminalTouchState::Suppressed {
                     pointers_active: pointers_active.saturating_add(1),
@@ -128,14 +109,6 @@ impl TerminalTouchGesture {
     ) -> Option<TerminalTouchGestureAction> {
         match &mut self.state {
             TerminalTouchState::One(one) => one.move_to(point),
-            TerminalTouchState::Two(two) => {
-                two.move_to(point);
-                None
-            }
-            TerminalTouchState::CompletingTwo { gesture, .. } => {
-                gesture.move_to(point);
-                None
-            }
             TerminalTouchState::Idle | TerminalTouchState::Suppressed { .. } => None,
         }
     }
@@ -150,34 +123,6 @@ impl TerminalTouchGesture {
                 (TerminalTouchState::Idle, one.finish(point))
             }
             TerminalTouchState::One(one) => (TerminalTouchState::One(one), None),
-            TerminalTouchState::Two(mut two) if two.contains(point.pointer_id) => {
-                two.move_to(point);
-                let remaining_pointer_id = two.other_pointer_id(point.pointer_id);
-                (
-                    TerminalTouchState::CompletingTwo {
-                        gesture: two,
-                        remaining_pointer_id,
-                    },
-                    None,
-                )
-            }
-            TerminalTouchState::Two(two) => (TerminalTouchState::Two(two), None),
-            TerminalTouchState::CompletingTwo {
-                gesture,
-                remaining_pointer_id,
-            } if remaining_pointer_id == point.pointer_id => {
-                (TerminalTouchState::Idle, gesture.finish(point))
-            }
-            TerminalTouchState::CompletingTwo {
-                gesture,
-                remaining_pointer_id,
-            } => (
-                TerminalTouchState::CompletingTwo {
-                    gesture,
-                    remaining_pointer_id,
-                },
-                None,
-            ),
             TerminalTouchState::Suppressed { pointers_active } => {
                 (suppressed_after_pointer_release(pointers_active), None)
             }
@@ -197,24 +142,6 @@ impl TerminalTouchGesture {
                 (TerminalTouchState::Idle, one.cancel_action())
             }
             TerminalTouchState::One(one) => (TerminalTouchState::One(one), None),
-            TerminalTouchState::Two(two) if two.contains(pointer_id) => {
-                (TerminalTouchState::Suppressed { pointers_active: 1 }, None)
-            }
-            TerminalTouchState::Two(two) => (TerminalTouchState::Two(two), None),
-            TerminalTouchState::CompletingTwo {
-                remaining_pointer_id,
-                ..
-            } if remaining_pointer_id == pointer_id => (TerminalTouchState::Idle, None),
-            TerminalTouchState::CompletingTwo {
-                gesture,
-                remaining_pointer_id,
-            } => (
-                TerminalTouchState::CompletingTwo {
-                    gesture,
-                    remaining_pointer_id,
-                },
-                None,
-            ),
             TerminalTouchState::Suppressed { pointers_active } => {
                 (suppressed_after_pointer_release(pointers_active), None)
             }
@@ -244,10 +171,7 @@ impl TerminalTouchGesture {
     pub(in crate::views::terminal) fn cancel_all(&mut self) -> Option<TerminalTouchGestureAction> {
         match mem::take(&mut self.state) {
             TerminalTouchState::One(one) => one.cancel_action(),
-            TerminalTouchState::Idle
-            | TerminalTouchState::Two(_)
-            | TerminalTouchState::CompletingTwo { .. }
-            | TerminalTouchState::Suppressed { .. } => None,
+            TerminalTouchState::Idle | TerminalTouchState::Suppressed { .. } => None,
         }
     }
 }
@@ -257,11 +181,6 @@ enum TerminalTouchState {
     #[default]
     Idle,
     One(OneTouchGesture),
-    Two(TwoTouchGesture),
-    CompletingTwo {
-        gesture: TwoTouchGesture,
-        remaining_pointer_id: i32,
-    },
     Suppressed {
         pointers_active: u8,
     },
@@ -295,16 +214,6 @@ impl OneTouchGesture {
 
     fn pointer_id(&self) -> i32 {
         self.current.pointer_id
-    }
-
-    fn accepts_second_pointer(&self) -> bool {
-        matches!(
-            self.mode,
-            OneTouchMode::Pending {
-                selection_active: false,
-                hold_eligible: true,
-            }
-        )
     }
 
     fn move_to(&mut self, point: TerminalTouchPoint) -> Option<TerminalTouchGestureAction> {
@@ -477,116 +386,6 @@ enum OneTouchMode {
     Selecting,
 }
 
-#[derive(Debug)]
-struct TwoTouchGesture {
-    first: TrackedTouch,
-    second: TrackedTouch,
-    axis: Option<TerminalTouchAxis>,
-}
-
-impl TwoTouchGesture {
-    fn new(first: TerminalTouchPoint, second: TerminalTouchPoint) -> Self {
-        Self {
-            first: TrackedTouch::new(first),
-            second: TrackedTouch::new(second),
-            axis: None,
-        }
-    }
-
-    fn contains(&self, pointer_id: i32) -> bool {
-        self.first.pointer_id() == pointer_id || self.second.pointer_id() == pointer_id
-    }
-
-    fn other_pointer_id(&self, pointer_id: i32) -> i32 {
-        if self.first.pointer_id() == pointer_id {
-            self.second.pointer_id()
-        } else {
-            self.first.pointer_id()
-        }
-    }
-
-    fn update_point(&mut self, point: TerminalTouchPoint) -> bool {
-        match (
-            self.first.pointer_id() == point.pointer_id,
-            self.second.pointer_id() == point.pointer_id,
-        ) {
-            (true, _) => self.first.current = point,
-            (_, true) => self.second.current = point,
-            (false, false) => return false,
-        }
-        true
-    }
-
-    fn lock_axis_if_moved(&mut self) {
-        if self.axis.is_some() {
-            return;
-        }
-        let delta = self.centroid_delta_twice();
-        if movement_exceeds_tolerance(delta, TOUCH_MOVEMENT_PX_MAX * 2) {
-            self.axis = dominant_axis(delta);
-        }
-    }
-
-    fn move_to(&mut self, point: TerminalTouchPoint) {
-        if !self.update_point(point) {
-            return;
-        }
-        self.lock_axis_if_moved();
-    }
-
-    fn finish(mut self, point: TerminalTouchPoint) -> Option<TerminalTouchGestureAction> {
-        self.move_to(point);
-        if self.axis != Some(TerminalTouchAxis::Vertical) {
-            return None;
-        }
-        let first_delta = self.first.delta();
-        let second_delta = self.second.delta();
-        if !is_complete_vertical_swipe(first_delta)
-            || !is_complete_vertical_swipe(second_delta)
-            || first_delta.y_px.signum() != second_delta.y_px.signum()
-        {
-            return None;
-        }
-        Some(TerminalTouchGestureAction::Navigate(
-            TerminalTouchNavigation::ProjectSession(direction_for_delta(
-                first_delta.y_px + second_delta.y_px,
-            )),
-        ))
-    }
-
-    fn centroid_delta_twice(&self) -> TerminalTouchDelta {
-        let first = self.first.delta();
-        let second = self.second.delta();
-        TerminalTouchDelta {
-            x_px: first.x_px + second.x_px,
-            y_px: first.y_px + second.y_px,
-        }
-    }
-}
-
-#[derive(Debug)]
-struct TrackedTouch {
-    start: TerminalTouchPoint,
-    current: TerminalTouchPoint,
-}
-
-impl TrackedTouch {
-    fn new(point: TerminalTouchPoint) -> Self {
-        Self {
-            start: point,
-            current: point,
-        }
-    }
-
-    fn pointer_id(&self) -> i32 {
-        self.current.pointer_id
-    }
-
-    fn delta(&self) -> TerminalTouchDelta {
-        self.current.delta_from(self.start)
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct TerminalTouchDelta {
     x_px: i64,
@@ -631,14 +430,7 @@ fn project_navigation(
 }
 
 fn project_navigation_action(horizontal_delta_px: i64) -> TerminalTouchGestureAction {
-    TerminalTouchGestureAction::Navigate(TerminalTouchNavigation::Project(direction_for_delta(
-        horizontal_delta_px,
-    )))
-}
-
-fn is_complete_vertical_swipe(delta: TerminalTouchDelta) -> bool {
-    dominant_axis(delta) == Some(TerminalTouchAxis::Vertical)
-        && delta.y_px.abs() >= SWIPE_DISTANCE_PX_MIN
+    TerminalTouchGestureAction::Navigate(direction_for_delta(horizontal_delta_px))
 }
 
 fn direction_for_delta(delta_px: i64) -> TerminalTabDirection {
@@ -752,55 +544,6 @@ mod tests {
             gesture.pointer_up(point(1, 40, 200)),
             Some(TerminalTouchGestureAction::FinishSwipe(-80))
         );
-    }
-
-    #[test]
-    fn two_vertical_fingers_switch_project_sessions() {
-        let mut gesture = TerminalTouchGesture::default();
-        gesture.pointer_down(point(1, 80, 140), false);
-        gesture.pointer_down(point(2, 120, 140), false);
-        assert_eq!(gesture.hold_pointer_id(), None);
-        assert_eq!(gesture.pointer_move(point(1, 82, 70)), None);
-        assert_eq!(gesture.pointer_move(point(2, 118, 70)), None);
-        assert_eq!(gesture.pointer_up(point(1, 82, 70)), None);
-        assert_eq!(
-            gesture.pointer_up(point(2, 118, 70)),
-            Some(TerminalTouchGestureAction::Navigate(
-                TerminalTouchNavigation::ProjectSession(TerminalTabDirection::Next)
-            ))
-        );
-    }
-
-    #[test]
-    fn two_finger_navigation_requires_both_fingers_to_move_together() {
-        let mut gesture = TerminalTouchGesture::default();
-        gesture.pointer_down(point(1, 80, 140), false);
-        gesture.pointer_down(point(2, 120, 140), false);
-        gesture.pointer_move(point(1, 80, 40));
-        assert_eq!(gesture.pointer_up(point(1, 80, 40)), None);
-        assert_eq!(gesture.pointer_up(point(2, 120, 140)), None);
-
-        let mut gesture = TerminalTouchGesture::default();
-        gesture.pointer_down(point(1, 80, 140), false);
-        gesture.pointer_down(point(2, 120, 140), false);
-        gesture.pointer_move(point(1, 80, 70));
-        gesture.pointer_move(point(2, 120, 210));
-        assert_eq!(gesture.pointer_up(point(1, 80, 70)), None);
-        assert_eq!(gesture.pointer_up(point(2, 120, 210)), None);
-    }
-
-    #[test]
-    fn a_third_finger_suppresses_project_session_navigation() {
-        let mut gesture = TerminalTouchGesture::default();
-        gesture.pointer_down(point(1, 80, 140), false);
-        gesture.pointer_down(point(2, 120, 140), false);
-        gesture.pointer_down(point(3, 160, 140), false);
-        gesture.pointer_move(point(1, 80, 70));
-        gesture.pointer_move(point(2, 120, 70));
-        gesture.pointer_move(point(3, 160, 70));
-        assert_eq!(gesture.pointer_up(point(1, 80, 70)), None);
-        assert_eq!(gesture.pointer_up(point(2, 120, 70)), None);
-        assert_eq!(gesture.pointer_up(point(3, 160, 70)), None);
     }
 
     #[test]

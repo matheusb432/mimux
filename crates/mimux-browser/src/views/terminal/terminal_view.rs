@@ -12,6 +12,7 @@ use super::{
     api::create_project_terminal_sessions,
     available_terminal_sessions::AvailableTerminalSessionsContext,
     profile_terminal_tabs::{ProfileTerminalTabsContext, persist_closed_terminals},
+    terminal_rail_gesture::TerminalRailGesture,
     terminal_session_renderer_host::TerminalSessionRendererHost,
     terminal_session_state::TerminalSessionState,
     terminal_state::{
@@ -19,9 +20,7 @@ use super::{
         TerminalSessions, TerminalSessionsContext, TerminalStatus, terminal_failure_message,
         terminal_status_label,
     },
-    terminal_swipe_transition::TerminalSwipeTransition,
     ui::{
-        project_sessions::{ProjectSessions, provide_project_sessions},
         terminal_action_execution::provide_terminal_action_handlers,
         terminal_command_palette::{
             TerminalCommandPaletteSurface, provide_terminal_command_palette,
@@ -43,6 +42,7 @@ use crate::{
             button::{Button, ButtonSize, ButtonVariant},
             dialog::{ConfirmationDialog, ConfirmationDialogContent, DialogActions},
             icon_button::{IconButton, IconButtonTone, IconButtonVariant},
+            loading_ping::LoadingPing,
             lucide_icon::LucideIcon,
             screen::TerminalScreen,
             status_state::StatusState,
@@ -79,20 +79,26 @@ fn use_terminal_workspace(route_target: Memo<Option<SessionName>>) {
 /// Owns every open terminal renderer and socket for the lifetime of the page process.
 #[component]
 pub(crate) fn TerminalWorkspace(
+    workspace_route: Memo<bool>,
     terminal_route: Memo<bool>,
     route_target: Memo<Option<SessionName>>,
+    content: Callback<SessionName, AnyView>,
 ) -> impl IntoView {
     use_terminal_workspace(route_target);
+    provide_context(TerminalVisibility(terminal_route));
 
     view! {
         <>
-            <div class="flex min-h-0 flex-1 flex-col" class:hidden=move || !terminal_route.get()>
-                <TerminalLayout />
+            <div class="flex min-h-0 flex-1 flex-col" class:hidden=move || !workspace_route.get()>
+                <TerminalLayout content />
             </div>
             <MissingMuxSessionDialog />
         </>
     }
 }
+
+#[derive(Clone, Copy)]
+struct TerminalVisibility(Memo<bool>);
 
 #[component]
 fn MissingMuxSessionDialog() -> impl IntoView {
@@ -145,8 +151,9 @@ fn MissingMuxSessionDialog() -> impl IntoView {
                     }
                         .into_any()
                 } else {
-                    let description = if projects_resource.get().is_none() {
-                        t_string!(i18n, terminal.missing_session_project_loading).to_owned()
+                    let loading = projects_resource.get().is_none();
+                    let description = if loading {
+                        String::new()
                     } else {
                         terminal_rejection_message(
                             i18n.get_locale(),
@@ -165,6 +172,10 @@ fn MissingMuxSessionDialog() -> impl IntoView {
                             description
                             close_disabled=Signal::derive(move || busy.get())
                         >
+                            <LoadingPing
+                                active=loading
+                                label=t_string!(i18n, terminal.missing_session_project_loading)
+                            />
                             <DialogActions slot:actions>
                                 <MissingSessionCloseAction
                                     session_name=close_name.get_value()
@@ -332,7 +343,8 @@ fn MissingSessionCloseAction(
 
 /// Keeps terminal navigation and interaction chrome mounted while route focus changes.
 #[component]
-fn TerminalLayout() -> impl IntoView {
+fn TerminalLayout(content: Callback<SessionName, AnyView>) -> impl IntoView {
+    let visible = expect_context::<TerminalVisibility>().0;
     let i18n = use_i18n();
     let terminal_sessions_ctx = expect_context::<TerminalSessionsContext>();
     let terminal_sessions = terminal_sessions_ctx.sessions;
@@ -361,16 +373,16 @@ fn TerminalLayout() -> impl IntoView {
     provide_context(selection_interaction);
     let viewport = NodeRef::<leptos::html::Div>::new();
     let navigation = use_app_navigation();
-    TerminalSwipeTransition::provide(
+    TerminalRailGesture::provide(
         viewport,
         Callback::new(move |name: SessionName| {
-            navigation.terminal.terminal(name.clone());
-            terminal_sessions_ctx
-                .active_terminal
-                .with_untracked(|active| active.as_ref() == Some(&name))
+            navigation.terminal.terminal(name);
         }),
     );
-    provide_project_sessions();
+    let workspace_tabs = super::ui::terminal_tabs::use_visible_terminal_tabs();
+    provide_context(super::ui::terminal_tabs::WorkspaceDrawer(
+        crate::shared::ui::disclosure::use_disclosure_with_initial(false),
+    ));
     super::ui::terminal_quick_upload::provide_quick_upload();
     provide_terminal_action_handlers();
     provide_terminal_command_palette();
@@ -394,12 +406,12 @@ fn TerminalLayout() -> impl IntoView {
                     })
             }}
             <Show when=move || terminal_sessions_ctx.active_terminal.get().is_some() fallback=|| ()>
-                <TerminalTabs />
-            </Show> <ProjectSessions /> <super::ui::terminal_quick_upload::TerminalQuickUpload />
+                <TerminalTabs visible_terminal_tabs=workspace_tabs />
+            </Show> <super::ui::terminal_quick_upload::TerminalQuickUpload />
             <div
                 node_ref=viewport
                 class="terminal-session-viewport"
-                class:hidden=move || terminal_sessions_ctx.active_terminal.get().is_none()
+                class:hidden=move || { terminal_sessions_ctx.active_terminal.get().is_none() }
             >
                 <For
                     each=persistent_terminal_sessions
@@ -413,13 +425,19 @@ fn TerminalLayout() -> impl IntoView {
                     }
                     let:mount
                 >
-                    <PersistentTerminalSession session=mount.session />
+                    <PersistentTerminalSession session=mount.session content tabs=workspace_tabs />
                 </For>
-                <super::terminal_controls::TerminalFloatingControls />
+                <Show when=move || visible.get()>
+                    <super::terminal_controls::TerminalFloatingControls />
+                </Show>
             </div>
-            <Show when=move || terminal_sessions_ctx.active_terminal.get().is_some() fallback=|| ()>
+            <Show
+                when=move || visible.get() && terminal_sessions_ctx.active_terminal.get().is_some()
+                fallback=|| ()
+            >
                 <ActiveTerminalChrome />
             </Show>
+
         </TerminalScreen>
     }
 }
@@ -448,7 +466,6 @@ struct PersistentTerminalSessionMount {
 struct PersistentTerminalSessionBindings {
     name: SessionName,
     generation: SessionGeneration,
-    is_active: Memo<bool>,
     on_ended: Callback<()>,
     on_missing: Callback<SessionName>,
 }
@@ -514,11 +531,13 @@ fn use_persistent_terminal_session(session: TerminalSession) -> PersistentTermin
     let name = session.name;
     let generation = session.generation;
     let active_name = name.clone();
+    let visible = expect_context::<TerminalVisibility>().0;
 
     let is_active = Memo::new(move |_| {
-        terminal_sessions_ctx
-            .active_terminal
-            .with(|active| active.as_ref() == Some(&active_name))
+        visible.get()
+            && terminal_sessions_ctx
+                .active_terminal
+                .with(|active| active.as_ref() == Some(&active_name))
     });
 
     let activation_selection = selection_interaction.clone();
@@ -581,7 +600,6 @@ fn use_persistent_terminal_session(session: TerminalSession) -> PersistentTermin
     PersistentTerminalSessionBindings {
         name,
         generation,
-        is_active,
         on_ended,
         on_missing,
     }
@@ -589,35 +607,54 @@ fn use_persistent_terminal_session(session: TerminalSession) -> PersistentTermin
 
 /// Keeps one renderer host mounted while route focus changes.
 #[component]
-fn PersistentTerminalSession(session: TerminalSession) -> impl IntoView {
+fn PersistentTerminalSession(
+    session: TerminalSession,
+    content: Callback<SessionName, AnyView>,
+    tabs: Memo<Vec<super::terminal_model::terminal_tabs::VisibleTerminalTab>>,
+) -> impl IntoView {
     let bindings = use_persistent_terminal_session(session);
     let name = bindings.name;
-    let is_active = bindings.is_active;
-    let transition = expect_context::<TerminalSwipeTransition>();
-    let panel = transition.panel(name.clone(), is_active);
-    let panel_node = NodeRef::<leptos::html::Div>::new();
-    transition.register(name.clone(), bindings.generation, panel_node);
+    let terminals = expect_context::<TerminalSessionsContext>();
+    let workspace = expect_context::<
+        crate::views::projects::workspace_navigation::ProjectWorkspaceNavigation,
+    >();
+    let selected_name = name.clone();
+    let selected = Memo::new(move |_| {
+        terminals
+            .active_terminal
+            .with(|active| active.as_ref() == Some(&selected_name))
+    });
+    let section_name = name.clone();
+    let terminal_visible = Memo::new(move |_| {
+        workspace.section_for.run(section_name.clone())
+            == crate::views::projects::workspace_navigation::ProjectSection::Terminal
+    });
+    provide_context(crate::views::projects::workspace_navigation::WorkspacePanelVisible(selected));
+    let content_name = name.clone();
     view! {
         <div
-            node_ref=panel_node
             class="terminal-session-panel"
-            data-swipe=move || panel.get().attribute()
-            aria-hidden=move || (!is_active.get()).to_string()
-            inert=move || !is_active.get()
-            on:transitionend=move |event| {
-                if is_active.get_untracked() && event.target() == event.current_target()
-                    && event.property_name() == "transform"
-                {
-                    transition.finish();
-                }
-            }
+            data-context-name=name.to_string()
+            class:hidden=move || !selected.get()
+            aria-hidden=move || (!selected.get()).to_string()
+            inert=move || !selected.get()
         >
-            <TerminalSessionRendererHost
-                session_name=name
+
+            <div class="flex min-h-0 flex-1 flex-col" class:hidden=move || !terminal_visible.get()>
+                <TerminalSessionRendererHost
+                    session_name=name.clone()
+                    generation=bindings.generation
+                    on_ended=bindings.on_ended
+                    on_missing=bindings.on_missing
+                />
+            </div>
+            <super::ui::workspace_content::WorkspaceContent
+                tabs
                 generation=bindings.generation
-                on_ended=bindings.on_ended
-                on_missing=bindings.on_missing
-            />
+                visible=Signal::derive(move || !terminal_visible.get())
+            >
+                {content.run(content_name)}
+            </super::ui::workspace_content::WorkspaceContent>
         </div>
     }
 }

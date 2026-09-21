@@ -11,6 +11,7 @@ mod icon_button;
 mod joystick;
 mod keybar_editor;
 mod layout_workspace;
+mod loading_ping;
 mod page_headers;
 mod radial_menu;
 mod select;

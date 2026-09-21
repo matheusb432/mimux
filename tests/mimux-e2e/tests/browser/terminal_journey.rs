@@ -1,6 +1,6 @@
 //! Persistent terminal sessions across tab and application navigation.
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use mimux_e2e::{
     app::{ProfileFileFilterSeed, ServerOptions, TrackedProjectSeed},
     console, handles,
@@ -10,12 +10,45 @@ use mimux_e2e::{
 use playwright_rs::{expect, expect_page};
 
 use crate::support::{
-    TerminalSwipeDirection, attribute_values, focus_terminal_session, swipe_terminal,
+    TerminalSwipeDirection, attribute_values, focus_terminal_session, get_button_within,
+    swipe_terminal,
 };
 
 const ALPHA_SESSION: &str = "alpha_work";
 const BETA_SESSION: &str = "beta_work";
 const GAMMA_SESSION: &str = "gamma_work";
+
+async fn expect_tracked_project_tabs(page: &playwright_rs::protocol::Page) -> Result<()> {
+    let tabs = page.locator(handles::TERMINAL_TAB_ITEM);
+    expect(tabs.clone()).to_have_count(3).await?;
+    assert_eq!(
+        attribute_values(&tabs, "data-tab-name").await?,
+        [ALPHA_SESSION, BETA_SESSION, GAMMA_SESSION]
+    );
+    Ok(())
+}
+
+async fn close_project_tab_without_deleting_session(
+    page: &playwright_rs::protocol::Page,
+    session_name: &str,
+    replacement_url: &str,
+) -> Result<()> {
+    let tab = page.locator(handles::terminal_tab(session_name));
+    get_button_within(&tab, "Close terminal tab")
+        .click(None)
+        .await?;
+    expect(get_button_within(&tab, "Close terminal tab"))
+        .to_have_count(0)
+        .await?;
+    expect_page(page).to_have_url(replacement_url).await?;
+    page.locator(handles::TERMINAL_PICKER_NAVIGATION)
+        .click(None)
+        .await?;
+    expect(page.locator(handles::session_button(session_name)))
+        .to_be_visible()
+        .await?;
+    Ok(())
+}
 
 /// A user can keep multiple tracked terminals interactive while navigating through the app.
 #[tokio::test]
@@ -52,13 +85,7 @@ async fn tracked_terminals_survive_tab_and_application_navigation() -> Result<()
         expect(page.locator(handles::TERM_HOST))
             .to_be_visible()
             .await?;
-        expect(page.locator(handles::TERMINAL_TAB_ITEM))
-            .to_have_count(3)
-            .await?;
-        assert_eq!(
-            attribute_values(&page.locator(handles::TERMINAL_TAB_ITEM), "data-tab-name").await?,
-            [ALPHA_SESSION, BETA_SESSION, GAMMA_SESSION]
-        );
+        expect_tracked_project_tabs(page).await?;
 
         focus_terminal_session(page, ALPHA_SESSION).await?;
         page.keyboard().type_text("alpha-kept", None).await?;
@@ -85,45 +112,56 @@ async fn tracked_terminals_survive_tab_and_application_navigation() -> Result<()
 
         swipe_terminal(page, TerminalSwipeDirection::Right).await?;
         expect_page(page)
-            .to_have_url(&server.url(&format!("/terminal?term={BETA_SESSION}")))
+            .to_have_url(&server.url("/workspaces/projects/bet/1/terminal"))
             .await?;
         terminal::expect_output_contains(page, "beta-kept").await?;
 
         swipe_terminal(page, TerminalSwipeDirection::Left).await?;
         expect_page(page)
-            .to_have_url(&server.url(&format!("/terminal?term={GAMMA_SESSION}")))
+            .to_have_url(&server.url("/workspaces/projects/gam/1/terminal"))
             .await?;
         terminal::expect_output_contains(page, "gamma-kept").await?;
 
         swipe_terminal(page, TerminalSwipeDirection::Right).await?;
         expect_page(page)
-            .to_have_url(&server.url(&format!("/terminal?term={BETA_SESSION}")))
+            .to_have_url(&server.url("/workspaces/projects/bet/1/terminal"))
             .await?;
         terminal::expect_output_contains(page, "beta-kept").await?;
 
-        page.locator(handles::TERMINAL_PICKER_NAVIGATION)
+        errors
+            .assert_silent()
+            .context("before changing workspace section")?;
+        terminal::open_controls(page).await?;
+        crate::support::get_button(page, "Files")
             .click(None)
             .await?;
-        page.locator(handles::FILES_TAB_BUTTON).click(None).await?;
-        expect(page.locator(handles::file_row("alpha")))
-            .to_be_visible()
-            .await?;
-        expect(page.locator(handles::file_row("beta")))
+        expect(page.locator(handles::file_row("beta.txt")))
             .to_be_visible()
             .await?;
 
-        page.locator(handles::TERMINAL_TAB_BUTTON)
-            .click(None)
-            .await?;
-        page.locator(handles::session_button(BETA_SESSION))
+        errors
+            .assert_silent()
+            .context("before changing workspace section")?;
+        terminal::open_controls(page).await?;
+        crate::support::get_button(page, "Terminal")
             .click(None)
             .await?;
         terminal::expect_output_contains(page, "beta-kept").await?;
+        errors
+            .assert_silent()
+            .context("after returning to Terminal")?;
         focus_terminal_session(page, BETA_SESSION).await?;
         page.keyboard()
             .type_text("beta-after-navigation", None)
             .await?;
         terminal::expect_output_contains(page, "beta-after-navigation").await?;
+
+        close_project_tab_without_deleting_session(
+            page,
+            BETA_SESSION,
+            &server.url("/workspaces/projects/gam/1/terminal"),
+        )
+        .await?;
         errors.assert_silent()
     }
     .await;

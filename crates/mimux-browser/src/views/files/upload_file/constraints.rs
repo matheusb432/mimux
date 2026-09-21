@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, time::Duration};
+use std::time::Duration;
 
 use leptos::prelude::*;
 use leptos_fetch::{QueryClient, QueryOptions, QueryScopeLocal};
@@ -9,56 +9,24 @@ use crate::shared::grpc::RequestError;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct UploadFileConstraints {
-    extensions_allowed: Vec<String>,
     size_bytes_max: u64,
 }
 
 impl UploadFileConstraints {
-    pub(crate) fn accept(&self) -> String {
-        self.extensions_allowed
-            .iter()
-            .map(|extension| format!(".{extension}"))
-            .collect::<Vec<_>>()
-            .join(",")
-    }
-
-    pub(crate) fn allows_extension(&self, extension: &str) -> bool {
-        self.extensions_allowed
-            .iter()
-            .any(|allowed| extension.eq_ignore_ascii_case(allowed))
-    }
-
     pub(crate) const fn size_bytes_max(&self) -> u64 {
         self.size_bytes_max
     }
-}
-
-fn is_valid_extension_character(character: char) -> bool {
-    character.is_ascii_lowercase() || character.is_ascii_digit()
-}
-
-fn is_valid_extension<'a>(extension: &'a str, unique: &mut BTreeSet<&'a str>) -> bool {
-    !extension.is_empty()
-        && extension.chars().all(is_valid_extension_character)
-        && unique.insert(extension)
 }
 
 impl TryFrom<GetUploadFileConstraintsResponse> for UploadFileConstraints {
     type Error = RequestError;
 
     fn try_from(value: GetUploadFileConstraintsResponse) -> Result<Self, Self::Error> {
-        let mut unique = BTreeSet::new();
-        let extensions_are_valid = !value.extensions_allowed.is_empty()
-            && value
-                .extensions_allowed
-                .iter()
-                .all(|extension| is_valid_extension(extension, &mut unique));
-        if !extensions_are_valid || value.size_bytes_max == 0 {
+        if value.size_bytes_max == 0 {
             return Err(RequestError::InvalidResponse);
         }
 
         Ok(Self {
-            extensions_allowed: value.extensions_allowed,
             size_bytes_max: value.size_bytes_max,
         })
     }
@@ -110,33 +78,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn constraints_build_a_native_accept_filter() {
+    fn constraints_accept_a_positive_upload_size_limit() {
         let constraints = UploadFileConstraints::try_from(GetUploadFileConstraintsResponse {
-            extensions_allowed: vec!["txt".into(), "md".into()],
             size_bytes_max: 2048,
         })
         .unwrap();
 
-        assert_eq!(constraints.accept(), ".txt,.md");
-        assert!(constraints.allows_extension("MD"));
         assert_eq!(constraints.size_bytes_max(), 2048);
     }
 
     #[test]
-    fn constraints_reject_malformed_server_values() {
-        for extensions_allowed in [
-            Vec::new(),
-            vec![".txt".into()],
-            vec!["TXT".into()],
-            vec!["txt".into(), "txt".into()],
-        ] {
-            assert_eq!(
-                UploadFileConstraints::try_from(GetUploadFileConstraintsResponse {
-                    extensions_allowed,
-                    size_bytes_max: 2048,
-                }),
-                Err(RequestError::InvalidResponse),
-            );
-        }
+    fn constraints_reject_a_zero_upload_size_limit() {
+        assert_eq!(
+            UploadFileConstraints::try_from(GetUploadFileConstraintsResponse { size_bytes_max: 0 }),
+            Err(RequestError::InvalidResponse),
+        );
     }
 }

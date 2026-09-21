@@ -3,7 +3,7 @@ use std::path::{Component, Path, PathBuf};
 use mimux_models::RecentFilePath;
 
 use super::{TerminalQuickReadBatch, TerminalQuickReadCandidate, TerminalQuickReadSessionState};
-use crate::ports::{FileSystem, TerminalWorkingDirectory};
+use crate::ports::{FileSystemProbe, TerminalWorkingDirectory};
 
 #[derive(Debug)]
 pub struct RecordTerminalQuickRead {
@@ -21,7 +21,7 @@ pub fn execute(
     command: RecordTerminalQuickRead,
     session: &mut TerminalQuickReadSessionState,
     working_directory: &dyn TerminalWorkingDirectory,
-    file_system: &impl FileSystem,
+    file_system: &impl FileSystemProbe,
 ) -> RecordTerminalQuickReadOk {
     let needs_working_directory = command.candidates.candidates.iter().any(|candidate| {
         !Path::new(&candidate.0).is_absolute() && home_relative(&candidate.0).is_none()
@@ -52,7 +52,7 @@ pub fn execute(
 fn resolve_recent_file(
     candidate: &str,
     working_directory: Option<&Path>,
-    file_system: &impl FileSystem,
+    file_system: &impl FileSystemProbe,
     home_directory: &mut Option<PathBuf>,
 ) -> Option<RecentFilePath> {
     let candidate_path = Path::new(candidate);
@@ -142,7 +142,7 @@ mod tests {
         metadata_calls: AtomicUsize,
     }
 
-    impl FileSystem for TestFileSystem {
+    impl FileSystemProbe for TestFileSystem {
         fn home_dir(&self) -> Option<PathBuf> {
             self.home_directory_calls.fetch_add(1, Ordering::Relaxed);
             self.home_directory.clone()
@@ -194,7 +194,7 @@ mod tests {
         candidate_path: &str,
         session: &mut TerminalQuickReadSessionState,
         working_directory: &dyn TerminalWorkingDirectory,
-        file_system: &impl FileSystem,
+        file_system: &impl FileSystemProbe,
     ) -> RecordTerminalQuickReadOk {
         let mut candidates = TerminalQuickReadBatch::default();
         candidates.push(candidate(candidate_path));

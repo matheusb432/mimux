@@ -1,6 +1,6 @@
 use futures_util::future::{AbortHandle, Abortable};
 use leptos::{prelude::*, task::spawn_local};
-use mimux_client::{MimuxClient, stream_request};
+use mimux_client::MimuxClient;
 use mimux_wire::{pb, pb::IssuePairingCredentialResponse};
 
 #[component]
@@ -128,14 +128,15 @@ async fn watch_pairing(
         u32::try_from(expires_at.saturating_sub(now_seconds()).clamp(0, 900) * 1000).unwrap_or(0);
     let operation = async {
         loop {
-            let mut client = client.connections();
-            let response = client
-                .watch_pairing(stream_request(pb::WatchPairingRequest {
+            let response = crate::shared::streaming::Updates::open(
+                client.clone(),
+                pb::stream_open::Request::Pairing(pb::WatchPairingRequest {
                     credential: credential.clone(),
-                }))
-                .await;
+                }),
+            )
+            .await;
             if let Ok(response) = response
-                && consume_pairing(response.into_inner(), progress, on_paired).await
+                && consume_pairing(response, progress, on_paired).await
             {
                 return;
             }
@@ -180,7 +181,7 @@ fn subscribe_pairing(
 }
 
 async fn consume_pairing(
-    mut updates: tonic::Streaming<pb::WatchPairingResponse>,
+    mut updates: crate::shared::streaming::Updates<pb::WatchPairingResponse>,
     progress: RwSignal<PairingProgress>,
     on_paired: Callback<()>,
 ) -> bool {

@@ -2,10 +2,14 @@ use anyhow::{Context as _, Result, ensure};
 use mimux_e2e::{
     app::{ServerOptions, TrackedProjectSeed},
     browser::PHONE_VIEWPORT,
-    handles, poll,
+    evidence::Recording,
+    handles, pointer, poll, profile_projects,
     spec::Spec,
 };
-use playwright_rs::expect;
+use playwright_rs::{
+    expect,
+    protocol::{AriaRole, GetByRoleOptions, Viewport},
+};
 
 #[tokio::test]
 async fn touch_terminal_uses_available_width_after_rotation() -> Result<()> {
@@ -59,7 +63,7 @@ async fn touch_terminal_fills_width(page: &playwright_rs::Page) -> Result<bool> 
 }
 
 #[tokio::test]
-async fn screen_and_navigation_share_the_phone_viewport() -> Result<()> {
+async fn settings_screen_uses_the_full_phone_viewport() -> Result<()> {
     let server_options = ServerOptions::default();
     let spec = Spec::start("phone_viewport_layout", server_options).await?;
     let outcome = async {
@@ -68,28 +72,19 @@ async fn screen_and_navigation_share_the_phone_viewport() -> Result<()> {
         server.authorize(page).await?;
         page.goto(&server.url("/settings/projects/MISS"), None)
             .await?;
-        let navigation = page.locator(".application-tab-bar");
-        expect(navigation.clone()).to_be_visible().await?;
+        expect(page.locator(".ui-screen")).to_be_visible().await?;
         let screen = page
             .locator(".ui-screen")
             .bounding_box()
             .await?
             .context("screen bounds")?;
-        let navigation = navigation
-            .bounding_box()
-            .await?
-            .context("navigation bounds")?;
         ensure!(
             screen.y.abs() <= 1.0,
             "screen starts outside the viewport: {screen:?}"
         );
         ensure!(
-            (screen.y + screen.height - navigation.y).abs() <= 1.0,
-            "screen and navigation must meet without a gap or overlap: {screen:?}, {navigation:?}"
-        );
-        ensure!(
-            (navigation.y + navigation.height - f64::from(PHONE_VIEWPORT.height)).abs() <= 1.0,
-            "navigation must reach the bottom of the viewport: {navigation:?}"
+            (screen.y + screen.height - f64::from(PHONE_VIEWPORT.height)).abs() <= 1.0,
+            "screen must use the available viewport: {screen:?}"
         );
         Ok(())
     }
@@ -98,105 +93,20 @@ async fn screen_and_navigation_share_the_phone_viewport() -> Result<()> {
 }
 
 #[tokio::test]
-async fn project_picker_keeps_its_viewport_size_while_filtering_and_scrolling() -> Result<()> {
-    use mimux_e2e::evidence::Recording;
-    use playwright_rs::protocol::{AriaRole, GetByRoleOptions, Viewport};
-
+async fn project_manager_keeps_its_viewport_size_while_filtering_and_scrolling() -> Result<()> {
     let workspace = tempfile::tempdir()?;
-    let options = dense_project_picker_options(workspace.path())?;
-    let spec = Spec::start("project_picker_layout", options).await?;
+    let options = profile_projects::server_options(workspace.path(), 40, 0)?;
+    let spec = Spec::start("project_manager_layout", options).await?;
     let outcome = async {
         let page = &spec.session.page;
         spec.server.authorize(page).await?;
         page.goto(&spec.server.origin(), None).await?;
-        let add_project = page.get_by_role(
-            AriaRole::Button,
-            Some(
-                GetByRoleOptions::default()
-                    .name("+ Add project")
-                    .exact(true),
-            ),
-        );
         for (width, height, evidence) in [
-            (414, 896, "project-picker-phone"),
-            (320, 480, "project-picker-short-phone"),
-            (1280, 900, "project-picker-desktop"),
+            (390, 844, "profile-projects-manager-phone"),
+            (320, 480, "profile-projects-manager-short-phone"),
+            (1280, 900, "profile-projects-manager-desktop"),
         ] {
-            page.set_viewport_size(Viewport { width, height }).await?;
-            add_project.click(None).await?;
-            let dialog = page.get_by_role(
-                AriaRole::Dialog,
-                Some(
-                    GetByRoleOptions::default()
-                        .name("Add projects to \"work\"")
-                        .exact(true),
-                ),
-            );
-            let filter = dialog.get_by_placeholder("Filter projects", true);
-            expect(filter.clone()).to_be_visible().await?;
-            // playwright-rs 0.18 resolves focus assertions as CSS selectors.
-            expect(page.locator("dialog[open] input[autofocus]"))
-                .to_be_focused()
-                .await?;
-            filter.fill("", None).await?;
-            let surface = dialog.locator(".ui-dialog-surface");
-            // Hover waits for the entrance animation to settle before measuring.
-            filter.hover(None).await?;
-            let before = surface
-                .bounding_box()
-                .await?
-                .context("project picker bounds")?;
-            ensure!(
-                before.height > f64::from(height) * 0.85,
-                "picker does not fill the screen: {before:?}"
-            );
-            dialog
-                .get_by_test_id(&handles::profile_project_option("PBN"))
-                .click(None)
-                .await?;
-            let scrolled = surface
-                .bounding_box()
-                .await?
-                .context("scrolled picker bounds")?;
-            ensure!(
-                (before.y - scrolled.y).abs() < 1.0,
-                "scrolling moved the dialog"
-            );
-            expect(filter.clone()).to_be_visible().await?;
-            let add = dialog.get_by_role(
-                AriaRole::Button,
-                Some(
-                    GetByRoleOptions::default()
-                        .name("Add 1 project")
-                        .exact(true),
-                ),
-            );
-            expect(add.clone()).to_be_visible().await?;
-            let action_bounds = add.bounding_box().await?.context("picker action bounds")?;
-            ensure!(
-                action_bounds.y >= before.y
-                    && action_bounds.y + action_bounds.height <= before.y + before.height,
-                "picker action is outside its fixed surface: {action_bounds:?}"
-            );
-            assert_picker_filter_geometry(&dialog, before.height).await?;
-            Recording::new(spec.session.engine, evidence)?
-                .finish(page, true)
-                .await?;
-            dialog
-                .get_by_test_id(&handles::profile_project_option("PBN"))
-                .click(None)
-                .await?;
-            dialog
-                .get_by_role(
-                    AriaRole::Button,
-                    Some(GetByRoleOptions::default().name("Close").exact(true)),
-                )
-                .click(None)
-                .await?;
-            expect(dialog).not().to_be_visible().await?;
-            expect(page.locator(":focus"))
-                .to_have_attribute("aria-label", "+ Add project")
-                .await?;
+            assert_project_manager_viewport(&spec, width, height, evidence).await?;
         }
         Ok(())
     }
@@ -204,34 +114,332 @@ async fn project_picker_keeps_its_viewport_size_while_filtering_and_scrolling() 
     spec.finish(outcome).await
 }
 
-fn dense_project_picker_options(workspace: &std::path::Path) -> Result<ServerOptions> {
-    use mimux_e2e::app::{ProfileFileFilterSeed, ProfileSeed};
-
-    let mut projects = Vec::new();
-    for index in 0_u8..40 {
-        let directory = workspace.join(format!("project-{index:02}"));
-        std::fs::create_dir(&directory)?;
-        projects.push(TrackedProjectSeed::new(
-            &directory,
-            format!(
-                "P{}{}",
-                char::from(b'A' + index / 26),
-                char::from(b'A' + index % 26)
-            ),
-            format!("project-{index:02}"),
-            format!("project-{index:02}"),
-        ));
+async fn assert_project_manager_viewport(
+    spec: &Spec,
+    width: u32,
+    height: u32,
+    evidence: &str,
+) -> Result<()> {
+    let page = &spec.session.page;
+    page.set_viewport_size(Viewport { width, height }).await?;
+    page.locator(handles::PROFILE_MANAGE_PROJECTS_TRIGGER)
+        .click(None)
+        .await?;
+    let dialog = page.get_by_role(
+        AriaRole::Dialog,
+        Some(
+            GetByRoleOptions::default()
+                .name("Manage projects in work")
+                .exact(true),
+        ),
+    );
+    let filter = dialog.get_by_placeholder("Filter projects", true);
+    expect(filter.clone()).not().to_be_visible().await?;
+    expect(page.locator("dialog[open] input:focus"))
+        .to_have_count(0)
+        .await?;
+    let search = dialog.get_by_role(
+        AriaRole::Button,
+        Some(
+            GetByRoleOptions::default()
+                .name("Search projects")
+                .exact(true),
+        ),
+    );
+    let surface = dialog.locator(".ui-dialog-surface");
+    search.hover(None).await?;
+    let before = surface
+        .bounding_box()
+        .await?
+        .context("project manager bounds")?;
+    ensure!(
+        before.height > f64::from(height) * 0.85,
+        "project manager does not fill the screen: {before:?}"
+    );
+    let project = dialog.get_by_test_id(&handles::profile_project_option("PBN"));
+    pointer::swipe_horizontal(page, &project.locator(".profile-project-row-surface"), -0.9).await?;
+    expect(project.locator(".profile-project-row"))
+        .to_have_attribute("data-membership", "selected")
+        .await?;
+    if width == 390 {
+        assert_project_swipe_states(spec, &project).await?;
+        if spec.session.engine == mimux_e2e::browser::Engine::Chromium {
+            assert_project_touch_capture(spec, &project).await?;
+        }
     }
-    let mut options = ServerOptions::tracked_projects(projects)?;
-    options.profile = Some(ProfileSeed {
-        profile_name: "work".to_owned(),
-        project_ids: vec![],
-        file_filter: ProfileFileFilterSeed::ProfileProjects,
-    });
-    Ok(options)
+    let scrolled = surface
+        .bounding_box()
+        .await?
+        .context("scrolled project manager bounds")?;
+    ensure!(
+        (before.y - scrolled.y).abs() < 1.0,
+        "scrolling moved the dialog"
+    );
+    expect(search.clone()).to_be_visible().await?;
+    expect(
+        dialog.get_by_role(
+            AriaRole::Button,
+            Some(
+                GetByRoleOptions::default()
+                    .name("About project gestures")
+                    .exact(true),
+            ),
+        ),
+    )
+    .to_be_visible()
+    .await?;
+    let save = dialog.get_by_role(
+        AriaRole::Button,
+        Some(GetByRoleOptions::default().name("Save changes").exact(true)),
+    );
+    expect(save.clone()).to_be_enabled().await?;
+    let action_bounds = save
+        .bounding_box()
+        .await?
+        .context("project manager action bounds")?;
+    ensure!(
+        action_bounds.y >= before.y
+            && action_bounds.y + action_bounds.height <= before.y + before.height,
+        "project manager action is outside its fixed surface: {action_bounds:?}"
+    );
+    assert_project_manager_search(spec, &dialog, before.height, evidence).await?;
+    Recording::new(spec.session.engine, evidence)?
+        .finish(page, true)
+        .await?;
+    dialog
+        .get_by_role(
+            AriaRole::Button,
+            Some(GetByRoleOptions::default().name("Close").exact(true)),
+        )
+        .click(None)
+        .await?;
+    expect(dialog).not().to_be_visible().await?;
+    expect(page.locator(":focus"))
+        .to_have_attribute("aria-label", "Manage projects")
+        .await?;
+    Ok(())
 }
 
-async fn assert_picker_filter_geometry(dialog: &playwright_rs::Locator, height: f64) -> Result<()> {
+async fn assert_project_manager_search(
+    spec: &Spec,
+    dialog: &playwright_rs::Locator,
+    height: f64,
+    evidence: &str,
+) -> Result<()> {
+    let page = &spec.session.page;
+    let filter = dialog.get_by_placeholder("Filter projects", true);
+    let search = dialog.get_by_role(
+        AriaRole::Button,
+        Some(
+            GetByRoleOptions::default()
+                .name("Search projects")
+                .exact(true),
+        ),
+    );
+    let results = dialog.locator(".profile-projects-results");
+    let results_before = results
+        .bounding_box()
+        .await?
+        .context("project list bounds")?;
+    search.click(None).await?;
+    expect(filter.clone()).to_be_visible().await?;
+    // playwright-rs 0.18 resolves focus assertions as CSS selectors.
+    expect(page.locator("dialog[open] input[type=search]"))
+        .to_be_focused()
+        .await?;
+    let results_after = results
+        .bounding_box()
+        .await?
+        .context("search overlay list bounds")?;
+    ensure!(
+        (results_before.y - results_after.y).abs() < 1.0
+            && (results_before.height - results_after.height).abs() < 1.0,
+        "opening floating search displaced the list"
+    );
+    let search_bounds = dialog
+        .locator("[data-search-input-surface]")
+        .bounding_box()
+        .await?
+        .context("floating search bounds")?;
+    ensure!(
+        search_bounds.y + search_bounds.height <= results_after.y + 1.0,
+        "floating search covers the first results"
+    );
+    assert_project_manager_filter_geometry(dialog, height).await?;
+    Recording::new(spec.session.engine, &format!("{evidence}-search"))?
+        .finish(page, true)
+        .await?;
+    filter.fill("PAB", None).await?;
+    page.keyboard().press("Escape", None).await?;
+    expect(dialog.clone()).to_be_visible().await?;
+    expect(filter.clone()).not().to_be_visible().await?;
+    expect(page.locator("dialog[open] [data-testid=profile-projects-search-trigger]"))
+        .to_be_focused()
+        .await?;
+    expect(dialog.locator(".profile-project-row"))
+        .to_have_count(40)
+        .await?;
+    search.click(None).await?;
+    filter.fill("PAB", None).await?;
+    dialog
+        .get_by_role(
+            AriaRole::Button,
+            Some(
+                GetByRoleOptions::default()
+                    .name("Close project search")
+                    .exact(true),
+            ),
+        )
+        .click(None)
+        .await?;
+    expect(filter).not().to_be_visible().await?;
+    expect(dialog.locator(".profile-project-row"))
+        .to_have_count(40)
+        .await?;
+    Ok(())
+}
+
+async fn assert_project_swipe_states(spec: &Spec, project: &playwright_rs::Locator) -> Result<()> {
+    let page = &spec.session.page;
+    let row = project.locator(".profile-project-row");
+    row.scroll_into_view_if_needed().await?;
+    let bounds = row.bounding_box().await?.context("swipe row bounds")?;
+    let start_x = bounds.x + bounds.width * 0.95;
+    let y = bounds.y + bounds.height / 2.0;
+    let action = project.get_by_role(
+        AriaRole::Button,
+        Some(
+            GetByRoleOptions::default()
+                .name("Remove PBN from work")
+                .exact(true),
+        ),
+    );
+    let mouse = page.mouse();
+    mouse.move_to(start_x, y, None).await?;
+    mouse.down(None).await?;
+    mouse.move_to(start_x - bounds.width * 0.3, y, None).await?;
+    expect(action.clone()).to_be_visible().await?;
+    Recording::new(spec.session.engine, "profile-project-swipe-partial")?
+        .finish(page, true)
+        .await?;
+    let partial = visible_action_width(&action).await?;
+    mouse.move_to(start_x - bounds.width * 0.4, y, None).await?;
+    let growing = visible_action_width(&action).await?;
+    ensure!(growing > partial, "swipe action must grow with the pointer");
+    // Leaving the row vertically must not cancel a horizontally locked gesture.
+    mouse
+        .move_to(start_x - bounds.width * 0.51, y + bounds.height * 1.5, None)
+        .await?;
+    expect(action.clone())
+        .to_have_attribute("data-armed", "true")
+        .await?;
+    expect(row.clone())
+        .to_have_attribute("data-membership", "selected")
+        .await?;
+    let armed = action
+        .bounding_box()
+        .await?
+        .context("armed action bounds")?;
+    ensure!(
+        armed.width > bounds.width * 0.9,
+        "armed pill must span the row"
+    );
+    Recording::new(spec.session.engine, "profile-project-swipe-armed")?
+        .finish(page, true)
+        .await?;
+    mouse
+        .move_to(start_x - bounds.width * 0.3, y + bounds.height * 1.5, None)
+        .await?;
+    mouse.up(None).await?;
+    expect(row.clone())
+        .to_have_attribute("data-membership", "selected")
+        .await?;
+    expect(action.clone()).to_be_visible().await?;
+    Recording::new(spec.session.engine, "profile-project-swipe-revealed")?
+        .finish(page, true)
+        .await?;
+    action.click(None).await?;
+    expect(row)
+        .to_have_attribute("data-membership", "available")
+        .await?;
+    pointer::swipe_horizontal(page, &project.locator(".profile-project-row-surface"), -0.9).await?;
+    expect(project.locator(".profile-project-row"))
+        .to_have_attribute("data-membership", "selected")
+        .await?;
+    Ok(())
+}
+
+async fn assert_project_touch_capture(spec: &Spec, project: &playwright_rs::Locator) -> Result<()> {
+    let page = &spec.session.page;
+    let row = project.locator(".profile-project-row");
+    row.scroll_into_view_if_needed().await?;
+    let bounds = row.bounding_box().await?.context("touch row bounds")?;
+    let x = bounds.x + bounds.width * 0.9;
+    let y = bounds.y + bounds.height / 2.0;
+    // Playwright's touchscreen binding only exposes tap. Native CDP touch input
+    // exercises scroll arbitration and pointercancel, unlike dispatched DOM events.
+    let cdp = spec.session.context.new_cdp_session(page).await?;
+    let grip = row
+        .locator(".profile-project-drag-handle")
+        .bounding_box()
+        .await?
+        .context("touch grip bounds")?;
+    let grip_x = grip.x + grip.width / 2.0;
+    send_touch(&cdp, "touchStart", Some((grip_x, y))).await?;
+    expect(row.clone())
+        .to_have_attribute("data-dragging", "true")
+        .await?;
+    send_touch(&cdp, "touchMove", Some((grip_x, y + bounds.height * 1.5))).await?;
+    expect(row.clone())
+        .to_have_attribute("data-dragging", "true")
+        .await?;
+    send_touch(&cdp, "touchEnd", None).await?;
+    row.hover(None).await?;
+    // Begin horizontally, then move outside the row without releasing.
+    send_touch(&cdp, "touchStart", Some((x, y))).await?;
+    send_touch(&cdp, "touchMove", Some((x - bounds.width * 0.2, y))).await?;
+    send_touch(
+        &cdp,
+        "touchMove",
+        Some((x - bounds.width * 0.85, y + bounds.height * 1.5)),
+    )
+    .await?;
+    expect(project.locator(".profile-project-row-action"))
+        .to_have_attribute("data-armed", "true")
+        .await?;
+    send_touch(&cdp, "touchEnd", None).await?;
+    expect(row)
+        .to_have_attribute("data-membership", "available")
+        .await?;
+    cdp.detach().await?;
+    pointer::swipe_horizontal(page, &project.locator(".profile-project-row-surface"), -0.9).await?;
+    expect(project.locator(".profile-project-row"))
+        .to_have_attribute("data-membership", "selected")
+        .await?;
+    Ok(())
+}
+
+async fn send_touch(
+    cdp: &playwright_rs::protocol::CDPSession,
+    kind: &str,
+    point: Option<(f64, f64)>,
+) -> Result<()> {
+    let points: Vec<_> = point
+        .into_iter()
+        .map(|(x, y)| serde_json::json!({ "x": x, "y": y, "id": 1 }))
+        .collect();
+    cdp.send(
+        "Input.dispatchTouchEvent",
+        Some(serde_json::json!({ "type": kind, "touchPoints": points })),
+    )
+    .await?;
+    Ok(())
+}
+
+async fn assert_project_manager_filter_geometry(
+    dialog: &playwright_rs::Locator,
+    height: f64,
+) -> Result<()> {
     let filter = dialog.get_by_placeholder("Filter projects", true);
     for query in ["PAB", "no-match", ""] {
         filter.fill(query, None).await?;
@@ -239,11 +447,34 @@ async fn assert_picker_filter_geometry(dialog: &playwright_rs::Locator, height: 
             .locator(".ui-dialog-surface")
             .bounding_box()
             .await?
-            .context("filtered picker bounds")?;
+            .context("filtered project manager bounds")?;
         ensure!(
             (height - after.height).abs() < 1.0,
-            "filtering resized the picker"
+            "filtering resized the project manager"
         );
     }
     Ok(())
+}
+
+async fn visible_action_width(action: &playwright_rs::Locator) -> Result<f64> {
+    // playwright-rs has no hit-test binding; clipping changes the visible target, not its layout
+    // box.
+    Ok(action
+        .evaluate(
+            r"element => {
+        const bounds = element.getBoundingClientRect();
+        const y = bounds.y + bounds.height / 2;
+        let left = bounds.left;
+        let right = bounds.right;
+        for (let step = 0; step < 12; step++) {
+            const middle = (left + right) / 2;
+            const hit = document.elementFromPoint(middle, y);
+            if (hit && element.contains(hit)) right = middle;
+            else left = middle;
+        }
+        return bounds.right - right;
+    }",
+            None::<()>,
+        )
+        .await?)
 }

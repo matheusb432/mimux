@@ -1,9 +1,8 @@
 //! Files app-bar profile state and interaction controls.
 use leptos::{prelude::*, task::spawn_local};
 use leptos_i18n::t_string;
-use leptos_use::{UseTimeoutFnReturn, use_timeout_fn};
 use mimux_i18n::use_i18n;
-use mimux_models::{FILE_SEARCH_QUERY_CHARACTERS_MAX, ProjectId};
+use mimux_models::{FILE_SEARCH_QUERY_CHARACTERS_MAX, ProfileFileFilter, ProjectId};
 use mimux_ui_contracts::test_ids;
 
 use crate::{
@@ -23,7 +22,7 @@ use crate::{
             api::{
                 file_search,
                 get_profile_file_scope::{
-                    ProfileFileScope, use_active_profile_file_scope, use_profile_scope_fetching,
+                    use_active_profile_file_scope, use_profile_scope_fetching,
                 },
                 list_directory,
                 list_directory::DirectoryTarget,
@@ -59,7 +58,8 @@ impl ProfileFetchState {
 
 #[component]
 pub(in crate::views::files) fn FilesAppBar(
-    profile_fetch_state: RwSignal<ProfileFetchState>,
+    profile_fetch_state: Memo<ProfileFetchState>,
+    #[prop(optional_no_strip)] on_back: Option<Callback<()>>,
 ) -> impl IntoView {
     let i18n = use_i18n();
     let profiles_ready = move || profile_fetch_state.get().is_ready();
@@ -75,7 +75,7 @@ pub(in crate::views::files) fn FilesAppBar(
     view! {
         <AppBar title=t_string!(i18n, files.title) title_visually_hidden=true>
             <div class="relative h-11 w-full">
-                <FilesAppBarContent profile_fetch_state search />
+                <FilesAppBarContent profile_fetch_state search on_back />
 
                 <Show when=profiles_ready>
                     <FilesSearchForm search />
@@ -87,8 +87,9 @@ pub(in crate::views::files) fn FilesAppBar(
 
 #[component]
 fn FilesAppBarContent(
-    profile_fetch_state: RwSignal<ProfileFetchState>,
+    profile_fetch_state: Memo<ProfileFetchState>,
     search: SearchInputController,
+    #[prop(optional_no_strip)] on_back: Option<Callback<()>>,
 ) -> impl IntoView {
     let i18n = use_i18n();
     let files_state = expect_context::<FilesViewState>();
@@ -126,10 +127,12 @@ fn FilesAppBarContent(
         if let Some(directory) = directory.get() {
             return Some(directory.path);
         }
-        if matches!(
-            profile_file_scope.get(),
-            Some(Some(Ok(ProfileFileScope::ProjectDirectories { .. })))
-        ) {
+        let Some(Ok(profile)) = active_profile_resource.get() else {
+            return None;
+        };
+        if profile
+            .is_some_and(|profile| profile.file_filter() == ProfileFileFilter::ProfileProjects)
+        {
             return None;
         }
         listing.get().and_then(|(request, result)| {
@@ -155,6 +158,13 @@ fn FilesAppBarContent(
             return false;
         }
         let profile_scope_pending = profile_file_scope.get().is_none();
+        let project_roots = current_directory.get().is_none()
+            && active_profile_resource.with(|result| {
+                matches!(result, Some(Ok(Some(profile))) if profile.file_filter() == ProfileFileFilter::ProfileProjects)
+            });
+        if project_roots {
+            return profile_scope_pending || profile_scope_fetching.get() || file_fetching.get();
+        }
         let listing_pending = match listing.get() {
             Some((request, _)) => {
                 request.generation != listing_generation.get()
@@ -180,20 +190,12 @@ fn FilesAppBarContent(
                 })
             })
     });
-    let loading_delayed = RwSignal::new(false);
-    let UseTimeoutFnReturn { start, stop, .. } =
-        use_timeout_fn(move |()| loading_delayed.set(true), 300.0);
-    Effect::new(move |_| {
-        let pending = loading.get();
+    let loading = Signal::derive(move || {
         current_directory.get();
         listing_generation.get();
         files_state.query().get();
         files_state.viewing().get();
-        stop();
-        loading_delayed.set(false);
-        if pending {
-            start(());
-        }
+        loading.get()
     });
 
     view! {
@@ -202,6 +204,18 @@ fn FilesAppBarContent(
             class:invisible=move || search.is_open()
             inert=move || search.is_open()
         >
+            {on_back
+                .map(|on_click| {
+                    view! {
+                        <HeaderIconButton
+                            aria_label=t_string!(i18n, workspace.overview)
+                            test_id=test_ids::TERMINAL_TAB_BUTTON.value()
+                            on_click
+                        >
+                            <LucideIcon icon=icondata::LuArrowLeft size=20 />
+                        </HeaderIconButton>
+                    }
+                })}
             <crate::shared::ui::page_title::PageTitle
                 test_id=test_ids::FILES_TITLE.value()
                 title=Signal::derive(move || {
@@ -246,11 +260,12 @@ fn FilesAppBarContent(
                 />
             </FilesAppBarAction>
         </div>
-        <Show when=move || loading.get() && loading_delayed.get()>
-            <span data-testid=test_ids::FILES_LOADING_PING.value() class="files-app-bar-loading">
-                <LoadingPing />
-            </span>
-        </Show>
+        <LoadingPing
+            active=loading
+            label=t_string!(i18n, files.loading)
+            test_id=test_ids::FILES_LOADING_PING.value()
+            class="files-app-bar-loading"
+        />
     }
 }
 

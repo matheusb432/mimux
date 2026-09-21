@@ -14,23 +14,14 @@ use super::{
 };
 use crate::{
     shared::ui::{
-        joystick::{Joystick, JoystickAxes, JoystickDirection},
+        joystick::{Joystick, JoystickAxes},
         lucide_icon::LucideIcon,
     },
     views::terminal::{
-        terminal_model::terminal_input::{TerminalInput, TerminalKey},
+        terminal_model::terminal_input::{TerminalInput, terminal_arrow_key},
         terminal_state::TerminalSessionsContext,
     },
 };
-
-fn terminal_arrow_key(direction: JoystickDirection) -> TerminalKey {
-    match direction {
-        JoystickDirection::Up => TerminalKey::Up,
-        JoystickDirection::Right => TerminalKey::Right,
-        JoystickDirection::Down => TerminalKey::Down,
-        JoystickDirection::Left => TerminalKey::Left,
-    }
-}
 
 /// Renders a cardinal-direction terminal keyboard joystick.
 #[component]
@@ -75,24 +66,5 @@ pub fn TerminalKeyboardJoystick(
                 <LucideIcon icon=icondata::LuKeyboard size=20 />
             </Joystick>
         </TerminalFloatingControlSurface>
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn joystick_directions_select_one_terminal_arrow() {
-        let cases = [
-            (JoystickDirection::Up, TerminalKey::Up),
-            (JoystickDirection::Right, TerminalKey::Right),
-            (JoystickDirection::Down, TerminalKey::Down),
-            (JoystickDirection::Left, TerminalKey::Left),
-        ];
-
-        for (direction, expected) in cases {
-            assert_eq!(terminal_arrow_key(direction), expected);
-        }
     }
 }

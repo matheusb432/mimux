@@ -6,9 +6,10 @@ use mimux_models::terminal_controls::{TerminalControlTarget, TerminalControlWidg
 use super::super::state::Workspace;
 use crate::{
     shared::ui::{
-        arrow_keys::{ArrowKeys, ArrowKeysLabels},
-        dpad::{Direction, Dpad, DpadLabels},
-        joystick::{Joystick, JoystickAxes, JoystickDirection},
+        arrow_keys::ArrowKeys,
+        cardinal_direction::{CardinalDirection, DirectionalInputLabels},
+        dpad::Dpad,
+        joystick::{Joystick, JoystickAxes},
         lucide_icon::LucideIcon,
     },
     views::terminal::{
@@ -33,7 +34,7 @@ pub(super) fn PreviewControl(workspace: Workspace, target: TerminalControlTarget
         }
         TerminalControlTarget::Widget(TerminalControlWidget::KeyboardDpad)=>view! {
             <Dpad
-                labels=DpadLabels::new(
+                labels=DirectionalInputLabels::new(
                     item.label,
                     t_string!(i18n,terminal_controls.move_up),
                     t_string!(i18n,terminal_controls.move_right),
@@ -48,7 +49,7 @@ pub(super) fn PreviewControl(workspace: Workspace, target: TerminalControlTarget
                 })
                 on_direction_end=Callback::new(move |()| interaction.finish_interaction())
                 on_direction=Callback::new(move |direction| {
-                    let direction = dpad_direction_label(i18n.get_locale(), direction);
+                    let direction = cardinal_direction_label(i18n.get_locale(), direction);
                     workspace
                         .status
                         .set(
@@ -75,7 +76,7 @@ pub(super) fn PreviewControl(workspace: Workspace, target: TerminalControlTarget
                 })
                 on_drive_end=Callback::new(move |()| interaction.finish_interaction())
                 on_drive=Callback::new(move |direction| {
-                    let direction = joystick_direction_label(i18n.get_locale(), direction);
+                    let direction = cardinal_direction_label(i18n.get_locale(), direction);
                     workspace
                         .status
                         .set(
@@ -116,22 +117,12 @@ pub(super) fn PreviewControl(workspace: Workspace, target: TerminalControlTarget
     }
 }
 
-fn dpad_direction_label(locale: Locale, direction: Direction) -> String {
+fn cardinal_direction_label(locale: Locale, direction: CardinalDirection) -> String {
     match direction {
-        Direction::Up => td_string!(locale, terminal_controls.move_up),
-        Direction::Right => td_string!(locale, terminal_controls.move_right),
-        Direction::Down => td_string!(locale, terminal_controls.move_down),
-        Direction::Left => td_string!(locale, terminal_controls.move_left),
-    }
-    .to_owned()
-}
-
-fn joystick_direction_label(locale: Locale, direction: JoystickDirection) -> String {
-    match direction {
-        JoystickDirection::Up => td_string!(locale, terminal_controls.move_up),
-        JoystickDirection::Right => td_string!(locale, terminal_controls.move_right),
-        JoystickDirection::Down => td_string!(locale, terminal_controls.move_down),
-        JoystickDirection::Left => td_string!(locale, terminal_controls.move_left),
+        CardinalDirection::Up => td_string!(locale, terminal_controls.move_up),
+        CardinalDirection::Right => td_string!(locale, terminal_controls.move_right),
+        CardinalDirection::Down => td_string!(locale, terminal_controls.move_down),
+        CardinalDirection::Left => td_string!(locale, terminal_controls.move_left),
     }
     .to_owned()
 }
@@ -146,7 +137,7 @@ fn ArrowKeysPreview(
 
     view! {
         <ArrowKeys
-            labels=ArrowKeysLabels::new(
+            labels=DirectionalInputLabels::new(
                 label,
                 t_string!(i18n,terminal_controls.move_up),
                 t_string!(i18n,terminal_controls.move_right),
@@ -161,12 +152,7 @@ fn ArrowKeysPreview(
             })
             on_direction_end=Callback::new(move |()| interaction.finish_interaction())
             on_direction=Callback::new(move |direction| {
-                let direction = match direction {
-                    Direction::Left => t_string!(i18n,terminal_controls.move_left),
-                    Direction::Down => t_string!(i18n,terminal_controls.move_down),
-                    Direction::Up => t_string!(i18n,terminal_controls.move_up),
-                    Direction::Right => t_string!(i18n,terminal_controls.move_right),
-                };
+                let direction = cardinal_direction_label(i18n.get_locale(), direction);
                 workspace
                     .status
                     .set(

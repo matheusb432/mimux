@@ -18,10 +18,7 @@ use crate::{
         },
         unsaved_changes::use_unsaved_changes,
     },
-    views::{
-        profiles::api::query::invalidate_profile_queries,
-        projects::api::{CreateProject, use_create_project},
-    },
+    views::projects::api::{CreateProject, use_create_project},
 };
 
 fn report_create_project_result(
@@ -43,7 +40,7 @@ fn report_create_project_result(
                 project_create.created,
                 project_id = project_id.as_ref()
             ));
-            app_navigation.settings.projects();
+            app_navigation.terminal.picker();
         }
         Err(error) => {
             submitted_project_id.set(None);
@@ -63,10 +60,10 @@ pub(crate) fn ProjectCreateView() -> impl IntoView {
     let app_navigation = use_app_navigation();
     let toasts = expect_context::<ToastContext>();
     let submitted_project_id = RwSignal::new(None::<ProjectId>);
+    let profile = crate::views::profiles::api::query::use_get_active_profile();
     let dirty = RwSignal::new(false);
     use_unsaved_changes(move || dirty.get());
     let create_project = use_create_project(move |result| {
-        invalidate_profile_queries();
         report_create_project_result(
             result,
             submitted_project_id,
@@ -82,24 +79,33 @@ pub(crate) fn ProjectCreateView() -> impl IntoView {
         <Screen>
             <AppBar
                 title=t_string!(i18n, project_create.title)
-                on_back=Callback::new(move |()| app_navigation.settings.projects())
+                on_back=Callback::new(move |()| app_navigation.terminal.picker())
                 back_label=t_string!(i18n, project_create.back_to_projects)
             />
             <ScreenBody presentation=ScreenBodyPresentation::Settings>
                 <Eyebrow>{t_string!(i18n, project_create.details)}</Eyebrow>
-                <Note>{t_string!(i18n, project_create.description)}</Note>
+                <Note>{t_string!(i18n, workspace.project_added)}</Note>
                 <ProjectForm
                     mode=ProjectFormMode::Create {
                         on_submit: Callback::new(move |values: ValidatedProjectForm| {
+                            let Some(profile) = profile
+                                .get_untracked()
+                                .and_then(Result::ok)
+                                .flatten() else {
+                                return;
+                            };
                             submitted_project_id.set(Some(values.project_id.clone()));
                             create_project
                                 .dispatch_local(CreateProject {
+                                    profile_id: Some(profile.id()),
                                     project_id: values.project_id,
                                     metadata: values.metadata,
                                 });
                         }),
                     }
-                    pending=pending.into()
+                    pending=Signal::derive(move || {
+                        pending.get() || !matches!(profile.get(), Some(Ok(Some(_))))
+                    })
                     dirty
                     submit_label=t_string!(i18n, project_create.create)
                 />

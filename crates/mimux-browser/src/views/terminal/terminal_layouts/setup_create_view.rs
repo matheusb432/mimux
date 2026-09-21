@@ -29,7 +29,7 @@ use crate::{
 };
 
 #[derive(Clone, Copy)]
-enum SetupKind {
+pub(super) enum SetupKind {
     Menu,
     Keybar,
 }
@@ -139,11 +139,11 @@ fn SetupCreate(kind: SetupKind) -> impl IntoView {
         </ScreenBody>
     }
 }
-enum CreatedSetup {
+pub(super) enum CreatedSetup {
     Menu(CmdPaletteMenuId),
     Keybar(mimux_models::terminal_keybar::TerminalKeybarId),
 }
-async fn create_setup(
+pub(super) async fn create_setup(
     client: &MimuxClient,
     kind: SetupKind,
     title: String,

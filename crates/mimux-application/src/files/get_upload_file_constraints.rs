@@ -1,11 +1,10 @@
-use mimux_models::{UploadFileBytes, UploadFileName};
+use mimux_models::UploadFileBytes;
 
 #[derive(Clone, Copy, Debug)]
 pub struct GetUploadFileConstraints;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct GetUploadFileConstraintsOk {
-    pub extensions_allowed: &'static [&'static str],
     pub size_bytes_max: u64,
 }
 
@@ -13,7 +12,6 @@ pub struct GetUploadFileConstraintsOk {
 #[must_use]
 pub fn execute(_: GetUploadFileConstraints) -> GetUploadFileConstraintsOk {
     GetUploadFileConstraintsOk {
-        extensions_allowed: UploadFileName::EXTENSIONS_ALLOWED,
         size_bytes_max: UploadFileBytes::SIZE_BYTES_MAX_U64,
     }
 }

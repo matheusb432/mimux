@@ -71,7 +71,6 @@ pub(in crate::views::terminal) struct MountedTerminalCapabilities {
     pub clear_selection: Rc<dyn Fn()>,
     pub resume: Rc<dyn Fn()>,
     pub refit: Rc<dyn Fn()>,
-    pub preview: Rc<dyn Fn()>,
     pub retry: Rc<dyn Fn()>,
 }
 
@@ -651,14 +650,6 @@ impl TerminalSessionsContext {
         used
     }
 
-    pub(in crate::views::terminal) fn preview(self, generation: SessionGeneration) {
-        self.mounted_capabilities.with_untracked(|mounted| {
-            use_generation_capabilities(mounted, generation, |capabilities| {
-                (capabilities.preview)();
-            });
-        });
-    }
-
     pub(in crate::views::terminal) fn refit_and_restore_keyboard_focus(
         self,
         generation: SessionGeneration,
@@ -792,7 +783,6 @@ mod tests {
             clear_selection: inert_action(),
             resume: recorded_action(events, "resume"),
             refit: recorded_action(events, refit_event),
-            preview: recorded_action(events, "preview"),
             retry: inert_action(),
         }
     }

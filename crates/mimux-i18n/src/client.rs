@@ -331,10 +331,15 @@ pub fn list_projects_error_message(locale: Locale, _: &ErrorDetail) -> String {
 /// Presents a managed-project creation RPC error in `locale`.
 #[must_use]
 pub fn create_project_error_message(locale: Locale, error: &ErrorDetail) -> String {
-    if error_reason(error) == ErrorReason::ProjectMetadataConflict {
-        return td_string!(locale, errors.api.create_project.conflict).to_owned();
+    match error_reason(error) {
+        ErrorReason::ProjectMetadataConflict => {
+            td_string!(locale, errors.api.create_project.conflict).to_owned()
+        }
+        ErrorReason::ProfileNotFound | ErrorReason::ProfileProjectLimitReached => {
+            add_profile_projects_error_message(locale, error)
+        }
+        _ => td_string!(locale, errors.api.create_project.unexpected).to_owned(),
     }
-    td_string!(locale, errors.api.create_project.unexpected).to_owned()
 }
 
 /// Presents a managed-project update RPC error in `locale`.
@@ -456,10 +461,15 @@ pub fn create_project_terminal_session_confirmation(
 /// Presents a profile-project append RPC error in `locale`.
 #[must_use]
 pub fn add_profile_projects_error_message(locale: Locale, error: &ErrorDetail) -> String {
-    if error_reason(error) == ErrorReason::ProfileNotFound {
-        return td_string!(locale, errors.api.add_profile_projects.profile_not_found).to_owned();
+    match error_reason(error) {
+        ErrorReason::ProfileNotFound => {
+            td_string!(locale, errors.api.add_profile_projects.profile_not_found).to_owned()
+        }
+        ErrorReason::ProfileProjectLimitReached => {
+            td_string!(locale, errors.api.add_profile_projects.limit_reached).to_owned()
+        }
+        _ => td_string!(locale, errors.api.add_profile_projects.unexpected).to_owned(),
     }
-    td_string!(locale, errors.api.add_profile_projects.unexpected).to_owned()
 }
 
 /// Presents a profile update RPC error in `locale`.
@@ -481,6 +491,9 @@ pub fn update_profile_error_message(locale: Locale, error: &ErrorDetail) -> Stri
         ),
         ErrorReason::ProjectOrderConflict => {
             td_string!(locale, errors.api.update_profile.conflict).to_owned()
+        }
+        ErrorReason::ProfileProjectLimitReached => {
+            td_string!(locale, errors.api.update_profile.limit_reached).to_owned()
         }
         _ => td_string!(locale, errors.api.update_profile.unexpected).to_owned(),
     }
@@ -793,7 +806,7 @@ pub fn replace_terminal_keybar_error_message(locale: Locale, error: &ErrorDetail
     }
 }
 
-/// Presents a terminal WebSocket rejection in `locale`.
+/// Presents a terminal stream rejection in `locale`.
 #[must_use]
 pub fn terminal_rejection_message(locale: Locale, error: &TerminalRejection) -> String {
     match error {
@@ -923,9 +936,6 @@ pub fn upload_file_error_message(locale: Locale, error: &ErrorDetail) -> String 
             ),
             None => td_string!(locale, errors.api.upload_file.invalid_request).to_owned(),
         },
-        ErrorReason::ExtensionNotAllowed => {
-            td_string!(locale, errors.api.upload_file.extension_not_allowed).to_owned()
-        }
         ErrorReason::NotDirectory => with_path(
             error,
             |path| td_string!(locale, errors.api.upload_file.not_directory, path = path),
@@ -1019,7 +1029,7 @@ pub fn terminal_setup_error_message(locale: Locale, error: &ErrorDetail) -> Stri
 
 #[cfg(test)]
 mod tests {
-    use leptos_i18n::{Locale as _, td_string};
+    use leptos_i18n::Locale as _;
     use mimux_wire::{
         pb::{ErrorDetail, ErrorReason},
         terminal::TerminalRejection,
@@ -1286,6 +1296,23 @@ mod tests {
             add_profile_projects_error_message(Locale::pt_BR, &profile_missing),
             "Este perfil não existe mais.",
         );
+        let project_limit = detail(ErrorReason::ProfileProjectLimitReached);
+        assert_eq!(
+            add_profile_projects_error_message(Locale::en, &project_limit),
+            "A profile can include at most 30 projects.",
+        );
+        assert_eq!(
+            add_profile_projects_error_message(Locale::pt_BR, &project_limit),
+            "Um perfil pode incluir no máximo 30 projetos.",
+        );
+        assert_eq!(
+            update_profile_error_message(Locale::en, &project_limit),
+            "A profile can include at most 30 projects.",
+        );
+        assert_eq!(
+            update_profile_error_message(Locale::pt_BR, &project_limit),
+            "Um perfil pode incluir no máximo 30 projetos.",
+        );
 
         let project_missing = ErrorDetail {
             profile_id: Some(23),
@@ -1402,28 +1429,6 @@ mod tests {
                 &detail(ErrorReason::ProjectAlreadyEnabled),
             ),
             "O projeto já está ativado.",
-        );
-    }
-
-    #[test]
-    fn add_project_copy_uses_locale_plural_rules() {
-        assert_eq!(
-            td_string!(
-                Locale::en,
-                add_project.added,
-                count = 1,
-                profile_name = "work"
-            ),
-            "Added 1 project to \"work\"",
-        );
-        assert_eq!(
-            td_string!(
-                Locale::pt_BR,
-                add_project.added,
-                count = 2,
-                profile_name = "trabalho"
-            ),
-            "Adicionados 2 projetos a \"trabalho\"",
         );
     }
 

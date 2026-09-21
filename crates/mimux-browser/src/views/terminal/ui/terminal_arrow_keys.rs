@@ -11,13 +11,13 @@ use super::{
     terminal_floating_control_visibility::{
         TerminalFloatingControlInteraction, TerminalFloatingControlSurface,
     },
-    terminal_keyboard_dpad::terminal_arrow_key,
 };
 use crate::{
-    shared::ui::arrow_keys::{ArrowKeys, ArrowKeysLabels},
+    shared::ui::{arrow_keys::ArrowKeys, cardinal_direction::DirectionalInputLabels},
     views::terminal::{
         terminal_model::terminal_input::{
             TERMINAL_KEY_REPEAT_DELAY_MS, TERMINAL_KEY_REPEAT_INTERVAL_MS, TerminalInput,
+            terminal_arrow_key,
         },
         terminal_state::TerminalSessionsContext,
     },
@@ -30,7 +30,7 @@ pub fn TerminalArrowKeys(
 ) -> impl IntoView {
     let i18n = use_i18n();
     let terminal_sessions_ctx = expect_context::<TerminalSessionsContext>();
-    let labels = ArrowKeysLabels::new(
+    let labels = DirectionalInputLabels::new(
         t_string!(i18n, terminal_controls.arrow_keys),
         t_string!(i18n, terminal_controls.move_up),
         t_string!(i18n, terminal_controls.move_right),

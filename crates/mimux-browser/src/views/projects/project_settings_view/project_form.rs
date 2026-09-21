@@ -257,6 +257,7 @@ pub(super) fn ProjectForm(
     mode: ProjectFormMode,
     pending: Signal<bool>,
     dirty: RwSignal<bool>,
+    #[prop(optional)] terminal_only: Signal<bool>,
     #[prop(into)] submit_label: String,
 ) -> impl IntoView {
     let i18n = use_i18n();
@@ -445,7 +446,10 @@ pub(super) fn ProjectForm(
                 submit.run(());
             }
         >
-            <div class="ui-form-panel">
+            <div class="ui-form-panel" class:hidden=move || !terminal_only.get()>
+                <crate::views::terminal::terminal_layouts::layout_selector::ProjectTerminalLayoutField value=terminal_layout />
+            </div>
+            <div class="ui-form-panel" class:hidden=move || terminal_only.get()>
                 <fieldset class="flex min-w-0 flex-col gap-1.5" disabled=move || pending.get()>
                     <FieldLabel
                         for_id=DIRECTORY_INPUT_ID
@@ -498,9 +502,6 @@ pub(super) fn ProjectForm(
                         set_form_field(&project_id_form, PROJECT_ID_FIELD, value);
                     })
                 />
-                <div class="flex min-w-0 flex-col gap-1.5">
-                    <crate::views::terminal::terminal_layouts::layout_selector::ProjectTerminalLayoutField value=terminal_layout />
-                </div>
                 <ProjectTextField
                     id=DISPLAY_NAME_INPUT_ID
                     name=DISPLAY_NAME_FIELD

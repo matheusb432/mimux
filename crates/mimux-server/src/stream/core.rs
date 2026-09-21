@@ -11,7 +11,7 @@ type Millis = u64;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BridgeStopReason {
-    WebSocketInputEnded,
+    PeerInputEnded,
     PtyReaderExited,
     LivenessTimeout,
     ProtocolViolation,
@@ -22,6 +22,7 @@ pub enum PeerFrame {
     Input(Vec<u8>),
     Resize { cols: u16, rows: u16 },
     HeartbeatAck,
+    ResumeProbe(u64),
     ProtocolViolation,
     Closed,
 }
@@ -134,11 +135,17 @@ impl BridgeCore {
                 self.pending.push_back(BridgeOutput::Resize { cols, rows });
             }
             PeerFrame::HeartbeatAck => {}
+            PeerFrame::ResumeProbe(nonce) => {
+                self.pending
+                    .push_back(BridgeOutput::ToPeer(TerminalServerFrame::ResumeProbeAck(
+                        nonce,
+                    )));
+            }
             PeerFrame::ProtocolViolation => {
                 self.pending.push_back(BridgeOutput::CloseProtocol);
                 self.stop(BridgeStopReason::ProtocolViolation);
             }
-            PeerFrame::Closed => self.stop(BridgeStopReason::WebSocketInputEnded),
+            PeerFrame::Closed => self.stop(BridgeStopReason::PeerInputEnded),
         }
     }
 

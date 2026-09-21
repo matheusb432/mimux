@@ -6,6 +6,8 @@ pub mod search_files;
 pub mod upload_file;
 pub mod upload_project_file;
 
+mod profile_file_scope;
+
 #[cfg(test)]
 mod test_support;
 

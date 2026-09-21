@@ -7,12 +7,12 @@ The root `Cargo.toml` owns current workspace membership. This document owns the 
 | Role | Responsibility |
 | -- | -- |
 | Models | Validated domain vocabulary, entities, value objects, and local invariants |
-| Wire | Protobuf gRPC and WebSocket boundary types |
+| Wire | Protobuf gRPC and WebTransport boundary types |
 | Application | Feature operations, business decisions, transaction boundaries, and external capability ports |
 | Infrastructure | Concrete database, filesystem, project-source, multiplexer, and PTY adapters |
 | Native service | Platform-specific current-user registration and lifecycle shared by installed process roots |
 | Migration library | Embedded migration catalog, serialized application, and ledger validation |
-| Server | gRPC, embedded assets, WebSocket, server-process CLI, process composition, and long-lived stream lifecycles |
+| Server | gRPC, embedded assets, WebTransport, server-process CLI, process composition, and long-lived stream lifecycles |
 | Installed CLI | TOML configuration, native user-service lifecycle, local health, and explicit Tailscale Serve management through executable boundaries |
 | Distribution | The single Cargo package that exposes the CLI and server process roots as installed binaries |
 | Frontend transport | Sans-I/O client connection state |

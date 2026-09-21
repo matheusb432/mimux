@@ -11,8 +11,13 @@ use mimux_models::{
 };
 
 use super::{
-    application_layout::AppLayout, files_route_view::FilesRouteView,
+    application_layout::AppLayout,
+    files_route_view::FilesRouteView,
     settings_detail_layout::SettingsDetailLayout,
+    workspace_route::{
+        PROJECT_PARAMETER, PROJECTS_SEGMENT, SECTION_PARAMETER, SLOT_PARAMETER, TERMINAL_QUERY,
+        WORKSPACES_SEGMENT,
+    },
 };
 use crate::{
     shared::ui::{screen::Screen, status_state::StatusState},
@@ -42,7 +47,7 @@ use crate::{
                 setup_create_view::{CommandPaletteMenuCreateView, TerminalKeybarCreateView},
                 terminal_keybar_view::TerminalKeybarView,
             },
-            terminal_picker_view::TerminalPickerView,
+            terminal_picker_view::{OtherSessionsView, TerminalPickerView},
             terminal_settings_view::TerminalSettingsView,
         },
     },
@@ -51,6 +56,7 @@ use crate::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum AppRoute {
     TerminalPicker,
+    OtherSessions,
     TerminalSession,
     Files,
     ApplicationSettings,
@@ -77,6 +83,7 @@ impl AppRoute {
     pub(super) const fn path(self) -> &'static str {
         match self {
             Self::TerminalPicker => "/",
+            Self::OtherSessions => "/sessions",
             Self::TerminalSession => "/terminal",
             Self::Files => "/files",
             Self::ApplicationSettings => "/settings",
@@ -99,7 +106,7 @@ impl AppRoute {
     }
 
     pub(super) fn terminal_url(name: &SessionName) -> String {
-        format!("{}?term={name}", Self::TerminalSession.path())
+        format!("{}?{TERMINAL_QUERY}={name}", Self::TerminalSession.path())
     }
 
     pub(super) fn terminal_action_url(action_id: TerminalActionId) -> String {
@@ -150,6 +157,7 @@ pub(super) fn AppRoutes() -> impl IntoView {
         <Routes fallback=NotFoundView>
             <ParentRoute path=StaticSegment(AppRoute::TerminalPicker) view=AppLayout>
                 <Route path=() view=TerminalPickerView />
+                <Route path=StaticSegment(AppRoute::OtherSessions) view=OtherSessionsView />
                 <Route path=StaticSegment(AppRoute::Files) view=FilesRouteView />
                 <Route
                     path=(
@@ -199,7 +207,35 @@ pub(super) fn AppRoutes() -> impl IntoView {
                 </ParentRoute>
             </ParentRoute>
             <Route path=StaticSegment(AppRoute::TerminalSession) view=|| () />
+            <Route
+                path=(
+                    StaticSegment(WORKSPACES_SEGMENT),
+                    StaticSegment(PROJECTS_SEGMENT),
+                    ParamSegment(PROJECT_PARAMETER),
+                    ParamSegment(SLOT_PARAMETER),
+                    ParamSegment(SECTION_PARAMETER),
+                )
+                view=WorkspaceRouteView
+            />
         </Routes>
+    }
+}
+
+#[component]
+fn WorkspaceRouteView() -> impl IntoView {
+    let workspace = expect_context::<
+        crate::views::projects::workspace_navigation::ProjectWorkspaceNavigation,
+    >();
+    let projects = crate::views::projects::api::query::use_list_projects();
+    view! {
+        <Show
+            when=move || projects.get().is_some()
+            fallback=|| view! { <crate::shared::ui::loading_ping::LoadingPing /> }
+        >
+            <Show when=move || workspace.target.get().is_none()>
+                <NotFoundView />
+            </Show>
+        </Show>
     }
 }
 
@@ -260,7 +296,7 @@ pub(super) fn canonicalize_legacy_terminal_route() {
         return;
     };
     let Some(name) = parameters
-        .get("term")
+        .get(TERMINAL_QUERY)
         .and_then(|name| SessionName::try_new(name).ok())
     else {
         return;

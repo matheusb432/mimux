@@ -330,23 +330,20 @@ impl UploadDirectoryPathError {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct UploadFileName {
     file_name: String,
-    extension_start: usize,
+    extension_start_bytes: Option<usize>,
 }
 
 impl UploadFileName {
-    pub const EXTENSIONS_ALLOWED: &'static [&'static str] = &[
-        "txt", "md", "pdf", "png", "jpg", "jpeg", "webp", "zip", "tar", "gz", "gzip", "tgz", "rs",
-        "toml", "json", "yaml", "yml",
-    ];
-
     pub fn try_new(file_name: impl Into<String>) -> Result<Self, UploadFileNameError> {
         let file_name = file_name.into();
         validate_upload_file_name(&file_name)?;
-        let extension_start = validate_upload_file_extension(&file_name)?;
+        let extension_start_bytes = file_name
+            .rfind('.')
+            .filter(|index| *index > 0 && *index + 1 < file_name.len());
 
         Ok(Self {
             file_name,
-            extension_start,
+            extension_start_bytes,
         })
     }
 
@@ -355,13 +352,23 @@ impl UploadFileName {
         if number == 0 {
             return self.file_name.clone();
         }
-        let (stem, extension) = self.file_name.split_at(self.extension_start);
-        let suffix = format!(" ({number}){extension}");
-        let mut end = stem.len().min(255 - suffix.len());
+        let suffix = format!(" ({number})");
+        let (stem, extension) = self
+            .extension_start_bytes
+            .filter(|extension_start_bytes| {
+                self.file_name.len() - extension_start_bytes + suffix.len()
+                    <= UPLOAD_FILE_NAME_BYTES_MAX
+            })
+            .map_or((self.file_name.as_str(), ""), |extension_start_bytes| {
+                self.file_name.split_at(extension_start_bytes)
+            });
+        let mut end = stem
+            .len()
+            .min(UPLOAD_FILE_NAME_BYTES_MAX - suffix.len() - extension.len());
         while !stem.is_char_boundary(end) {
             end -= 1;
         }
-        format!("{}{suffix}", &stem[..end])
+        format!("{}{suffix}{extension}", &stem[..end])
     }
 
     #[must_use]
@@ -374,8 +381,6 @@ impl UploadFileName {
 pub enum UploadFileNameError {
     #[error("the upload filename is invalid: {file_name}")]
     Invalid { file_name: String },
-    #[error("the upload filename extension is not allowed")]
-    ExtensionNotAllowed { extension: Option<String> },
 }
 
 #[derive(Eq, PartialEq)]
@@ -466,23 +471,6 @@ fn validate_upload_file_name(file_name: &str) -> Result<(), UploadFileNameError>
     Ok(())
 }
 
-fn validate_upload_file_extension(file_name: &str) -> Result<usize, UploadFileNameError> {
-    let extension = Path::new(file_name)
-        .extension()
-        .and_then(|extension| extension.to_str());
-    if let Some(extension) = extension
-        && UploadFileName::EXTENSIONS_ALLOWED
-            .iter()
-            .any(|allowed| extension.eq_ignore_ascii_case(allowed))
-    {
-        return Ok(file_name.len() - extension.len() - 1);
-    }
-
-    Err(UploadFileNameError::ExtensionNotAllowed {
-        extension: extension.map(str::to_owned),
-    })
-}
-
 fn validate_upload_file_size(size: usize) -> Result<(), UploadFileBytesError> {
     if size > UploadFileBytes::SIZE_BYTES_MAX {
         return Err(upload_file_bytes_error());
@@ -528,35 +516,20 @@ mod tests {
     }
 
     #[test]
-    fn upload_filename_accepts_every_configured_extension_case_insensitively() {
-        for extension in UploadFileName::EXTENSIONS_ALLOWED {
-            assert!(UploadFileName::try_new(format!("upload.{extension}")).is_ok());
-            assert!(
-                UploadFileName::try_new(format!("upload.{}", extension.to_ascii_uppercase()))
-                    .is_ok()
+    fn upload_filename_accepts_any_safe_file_type() {
+        for file_name in [
+            "video.MOV",
+            "video.mp4",
+            "script.sh",
+            "Makefile",
+            ".env",
+            "notes.",
+            "archive.tar.gz",
+        ] {
+            assert_eq!(
+                UploadFileName::try_new(file_name).unwrap().as_str(),
+                file_name
             );
-        }
-        assert!(UploadFileName::try_new("archive.tar.gz").is_ok());
-    }
-
-    #[test]
-    fn upload_filename_exposes_the_enforced_extensions() {
-        assert_eq!(
-            UploadFileName::EXTENSIONS_ALLOWED,
-            &[
-                "txt", "md", "pdf", "png", "jpg", "jpeg", "webp", "zip", "tar", "gz", "gzip",
-                "tgz", "rs", "toml", "json", "yaml", "yml",
-            ],
-        );
-    }
-
-    #[test]
-    fn upload_filename_rejects_unlisted_and_extensionless_names() {
-        for file_name in ["script.sh", "Makefile", ".env", "notes."] {
-            assert!(matches!(
-                UploadFileName::try_new(file_name),
-                Err(UploadFileNameError::ExtensionNotAllowed { .. })
-            ));
         }
     }
 
@@ -601,6 +574,19 @@ mod tests {
                 .numbered(1),
             "archive.tar (1).gz"
         );
+        assert_eq!(
+            UploadFileName::try_new("Makefile").unwrap().numbered(1),
+            "Makefile (1)"
+        );
+        assert_eq!(
+            UploadFileName::try_new(".env").unwrap().numbered(1),
+            ".env (1)"
+        );
+        let long_extension = UploadFileName::try_new(format!("a.{}", "é".repeat(126))).unwrap();
+        let numbered = long_extension.numbered(999);
+        assert!(numbered.len() <= UPLOAD_FILE_NAME_BYTES_MAX);
+        assert!(numbered.ends_with(" (999)"));
+        assert!(UploadFileName::try_new(numbered).is_ok());
     }
 
     #[test]

@@ -41,3 +41,5 @@ mod connections_journey;
 mod terminal_controls_journey;
 #[path = "browser/terminal_layout_journey.rs"]
 mod terminal_layout_journey;
+#[path = "browser/workspace_journey.rs"]
+mod workspace_journey;

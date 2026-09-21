@@ -19,6 +19,7 @@ use crate::{
             color_picker::{ColorPicker, ColorPickerMode},
             icon_button::{IconButton, IconButtonVariant},
             icon_picker::{IconPicker, IconPickerOption},
+            loading_ping::LoadingPing,
             lucide_icon::LucideIcon,
         },
         unsaved_changes::use_unsaved_changes,
@@ -217,9 +218,7 @@ fn ProfileAppearanceFeedback(
     });
     view! {
         <Show when=move || profiles.with(Option::is_none)>
-            <p role="status" class="mt-2 text-sm text-dim">
-                {move || t_string!(i18n, profile_overview.loading)}
-            </p>
+            <LoadingPing label=t_string!(i18n, profile_overview.loading) />
         </Show>
         <Show when=move || profiles.with(|result| matches!(result, Some(Err(_))))>
             <p role="alert" class="mt-2 text-sm text-danger">

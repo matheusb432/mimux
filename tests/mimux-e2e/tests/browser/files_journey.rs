@@ -1,6 +1,6 @@
 //! Files browsing, search, and preview through the served application.
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, ensure};
 use mimux_e2e::{
     app::{ProfileFileFilterSeed, ProfileSeed, ServerOptions, TrackedProjectSeed},
     browser::PHONE_VIEWPORT,
@@ -165,9 +165,6 @@ async fn verify_project_file_shelf(
     assert_eq!(breadcrumbs.all_text_contents().await?, ["files", "docs"]);
     expect(page.locator(handles::FILES_TITLE))
         .to_have_text("docs")
-        .await?;
-    expect(page.locator(handles::APPLICATION_TAB_BAR))
-        .to_be_visible()
         .await?;
     get_button_within(&file_dialog, "Close: project.txt")
         .click(None)
@@ -445,7 +442,15 @@ async fn uploads_a_browser_file_after_destination_confirmation() -> Result<()> {
         get_button(page, "Upload to current folder")
             .click(None)
             .await?;
-        page.locator(handles::FILES_UPLOAD_INPUT)
+        let upload_input = page.locator(handles::FILES_UPLOAD_INPUT);
+        ensure!(
+            upload_input
+                .get_attribute("accept")
+                .await?
+                .is_none_or(|accept| accept.is_empty()),
+            "the native file picker must allow every file type"
+        );
+        upload_input
             .set_input_files_payload(
                 FilePayload::new(
                     "browser-note.md",

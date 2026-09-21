@@ -105,8 +105,6 @@ pub trait TerminalRenderer {
     fn on_resize(&self, handler: std::rc::Rc<dyn Fn(u16, u16)>);
     /// Coalesces layout requests until queued output has been parsed, then fits and repaints.
     fn fit(&self);
-    /// Repaints the negotiated grid without resizing, scrolling, or taking input focus.
-    fn refresh(&self);
     /// Keeps the negotiated size stable while a replacement stream is opening.
     fn cancel_pending_fit(&self);
     /// Scrolls local history by signed line count.

@@ -160,7 +160,8 @@ fn session_working_directory(executable: &str, name: &SessionName) -> anyhow::Re
             target.as_str(),
             "#{pane_current_path}",
         ]),
-        ChildProcessVerbosity::Info,
+        // At info, viewing the server log feeds each lookup back into quick-read detection.
+        ChildProcessVerbosity::Debug,
     )
     .map_err(|error| anyhow::anyhow!("failed to start tmux: {error}"))?;
     anyhow::ensure!(

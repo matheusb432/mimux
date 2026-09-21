@@ -127,9 +127,7 @@ pub(in crate::views::files) fn FileBrowser() -> impl IntoView {
 
     view! {
         <ScreenBody presentation=ScreenBodyPresentation::Files on_scroll>
-            <Transition fallback=move || {
-                view! { <FileListLoading /> }
-            }>
+            <Transition fallback=|| ()>
                 {move || {
                     if let Some(request) = search.request.get() {
                         if let Some((failed_request, error)) = search.failure.get()
@@ -155,7 +153,7 @@ pub(in crate::views::files) fn FileBrowser() -> impl IntoView {
                             return view! { <ServerSearchRows completed disabled=pending.get() /> }
                                 .into_any();
                         }
-                        return view! { <FileListLoading /> }.into_any();
+                        return ().into_any();
                     }
                     view! {
                         <FileBrowserDirectory
@@ -192,61 +190,59 @@ fn FileBrowserDirectory(
                 .cloned()
         })
     });
-    move || match (profile_file_scope.get(), listing.get()) {
-        (Some(Some(Err(error))), _) => view! {
-            <FileBrowserRequestError
-                error
-                context="loading a profile file scope failed"
-                action_label=t_string!(i18n, common.retry).to_owned()
-                on_action=Callback::new(move |()| profile_file_scope.refetch())
-            />
-        }
-        .into_any(),
-        (Some(Some(Ok(ProfileFileScope::ProjectDirectories { roots }))), _)
-            if current_directory.get().is_none() =>
-        {
-            view! { <ProfileFilterRows roots disabled=false /> }.into_any()
-        }
-        (_, Some((request, Err(error)))) if request == directory_request.get() => view! {
-            <FileBrowserRequestError
-                error
-                context="loading a file directory failed"
-                action_label=t_string!(i18n, common.retry).to_owned()
-                on_action=Callback::new(move |()| listing.refetch())
-            />
-        }
-        .into_any(),
-        (Some(_), _) => {
-            let Some(directory) = directory.get() else {
-                return view! { <FileListLoading /> }.into_any();
-            };
-            let DirectoryListing {
-                path,
-                parent,
-                entries,
-                next_page_token,
-            } = directory;
-            let filter_root = match navigation.current.get() {
-                Some(FilesRoute::Directory(directory)) => directory.project_root(),
-                Some(FilesRoute::Root) | None => None,
-            };
-            view! {
-                <DirectoryRows path parent filter_root entries disabled=false />
-                <DirectoryPageStatus pages has_more=next_page_token.is_some() retry=load_more />
+    move || {
+        // A Transition may finish a queued render while its workspace section is closing.
+        let (Some(scope), Some(current_listing)) =
+            (profile_file_scope.try_get(), listing.try_get())
+        else {
+            return ().into_any();
+        };
+        match (scope, current_listing) {
+            (Some(Some(Err(error))), _) => view! {
+                <FileBrowserRequestError
+                    error
+                    context="loading a profile file scope failed"
+                    action_label=t_string!(i18n, common.retry).to_owned()
+                    on_action=Callback::new(move |()| profile_file_scope.refetch())
+                />
             }
-            .into_any()
+            .into_any(),
+            (Some(Some(Ok(ProfileFileScope::ProjectDirectories { roots }))), _)
+                if current_directory.get().is_none() =>
+            {
+                view! { <ProfileFilterRows roots disabled=false /> }.into_any()
+            }
+            (_, Some((request, Err(error)))) if request == directory_request.get() => view! {
+                <FileBrowserRequestError
+                    error
+                    context="loading a file directory failed"
+                    action_label=t_string!(i18n, common.retry).to_owned()
+                    on_action=Callback::new(move |()| listing.refetch())
+                />
+            }
+            .into_any(),
+            (Some(_), _) => {
+                let Some(directory) = directory.get() else {
+                    return ().into_any();
+                };
+                let DirectoryListing {
+                    path,
+                    parent,
+                    entries,
+                    next_page_token,
+                } = directory;
+                let filter_root = match navigation.current.get() {
+                    Some(FilesRoute::Directory(directory)) => directory.project_root(),
+                    Some(FilesRoute::Root) | None => None,
+                };
+                view! {
+                    <DirectoryRows path parent filter_root entries disabled=false />
+                    <DirectoryPageStatus pages has_more=next_page_token.is_some() retry=load_more />
+                }
+                .into_any()
+            }
+            _ => ().into_any(),
         }
-        _ => view! { <FileListLoading /> }.into_any(),
-    }
-}
-
-#[component]
-fn FileListLoading() -> impl IntoView {
-    let i18n = use_i18n();
-    view! {
-        <p class="sr-only" role="status">
-            {t_string!(i18n, files.loading)}
-        </p>
     }
 }
 
@@ -258,7 +254,6 @@ fn DirectoryPageStatus(
 ) -> impl IntoView {
     let i18n = use_i18n();
     move || match pages.with(|pages| pages.as_ref().map(|pages| pages.load_state().clone())) {
-        Some(PageLoadState::Loading) => view! { <FileListLoading /> }.into_any(),
         Some(PageLoadState::Failed(_)) => view! {
             <div class="flex flex-col items-center gap-2 py-4" role="status">
                 <p class="text-caption text-dim">{t_string!(i18n, files.page_failed)}</p>
@@ -274,13 +269,13 @@ fn DirectoryPageStatus(
             </p>
         }
         .into_any(),
-        Some(PageLoadState::Ready) | None => ().into_any(),
+        Some(PageLoadState::Loading | PageLoadState::Ready) | None => ().into_any(),
     }
 }
 
 fn use_server_search(
     files_state: FilesViewState,
-    active_profile_resource: crate::views::profiles::api::query::ActiveProfileResource,
+    active_profile_resource: crate::views::profiles::api::query::ActiveProfileMemo,
     folder_incomplete: Memo<bool>,
 ) -> ServerSearch {
     let current_directory = expect_context::<FilesRouteContext>().current_directory();
@@ -347,7 +342,7 @@ fn use_server_search(
 
 fn server_search_query(
     files_state: FilesViewState,
-    active_profile_resource: crate::views::profiles::api::query::ActiveProfileResource,
+    active_profile_resource: crate::views::profiles::api::query::ActiveProfileMemo,
     current_directory: Option<DirectoryTarget>,
     folder_incomplete: bool,
 ) -> Option<SearchFilesQuery> {

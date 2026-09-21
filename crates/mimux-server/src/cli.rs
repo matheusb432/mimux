@@ -36,7 +36,7 @@ impl MultiplexerKind {
 #[command(
     name = "mimux-server",
     version,
-    about = "Loopback gRPC and terminal WebSocket server for Mimux"
+    about = "Loopback gRPC and terminal WebTransport server for Mimux"
 )]
 pub struct Cli {
     #[command(subcommand)]
@@ -54,6 +54,12 @@ pub struct ServeArgs {
     /// Interface to bind. Only loopback addresses are accepted.
     #[arg(long, default_value = "127.0.0.1")]
     pub interface: IpAddr,
+    /// UDP interface for WebTransport. Defaults to IPv4 and IPv6 on all interfaces.
+    #[arg(long, default_value = "::")]
+    pub webtransport_interface: IpAddr,
+    /// UDP port for WebTransport. Defaults to the HTTP listener port.
+    #[arg(long)]
+    pub webtransport_port: Option<u16>,
     /// Multiplexer override. Without it, the persisted global terminal setting is used.
     #[arg(long, value_enum, global = true, conflicts_with = "hermetic")]
     pub mux: Option<MultiplexerKind>,

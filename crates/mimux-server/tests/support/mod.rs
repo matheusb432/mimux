@@ -195,17 +195,29 @@ pub async fn connect(port: u16) -> Channel {
     Channel::new(channel, TestAuthorization)
 }
 
-pub fn websocket_request(
-    port: u16,
-    path: &str,
-) -> tokio_tungstenite::tungstenite::handshake::client::Request {
-    use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
-    let mut request = format!("ws://127.0.0.1:{port}{path}")
-        .into_client_request()
-        .unwrap();
-    request.headers_mut().insert(
-        "authorization",
-        format!("Bearer {}", test_credential()).parse().unwrap(),
+pub async fn stream_connection(port: u16) -> streaming::StreamConnection {
+    let mut request = tonic::Request::new(mimux_wire::pb::OpenStreamConnectionRequest {});
+    request.metadata_mut().insert(
+        "origin",
+        format!("http://127.0.0.1:{port}").parse().unwrap(),
     );
-    request
+    let bootstrap = mimux_wire::pb::connection_service_client::ConnectionServiceClient::new(
+        connect(port).await,
+    )
+    .open_stream_connection(request)
+    .await
+    .unwrap()
+    .into_inner();
+    streaming::StreamConnection::connect(bootstrap, &format!("http://127.0.0.1:{port}"))
+        .await
+        .unwrap()
 }
+
+pub async fn open_stream(
+    port: u16,
+    request: mimux_wire::pb::stream_open::Request,
+) -> streaming::ClientStream {
+    stream_connection(port).await.open(request).await.unwrap()
+}
+
+pub mod streaming;

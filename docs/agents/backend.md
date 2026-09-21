@@ -4,7 +4,7 @@ Read [Project architecture](architecture.md) before changing backend ownership o
 
 ## Server boundary
 
-The server is the process shell. Keep gRPC and WebSocket translation, status and protocol mapping, `mimux-server` argument parsing, dependency composition, and process lifetime there. Put feature decisions in application operations and concrete external I/O in infrastructure adapters.
+The server is the process shell. Keep gRPC and WebTransport translation, status and protocol mapping, `mimux-server` argument parsing, dependency composition, and process lifetime there. Put feature decisions in application operations and concrete external I/O in infrastructure adapters.
 
 Endpoint adapters may validate transport shape and translate application values to wire responses. They call exactly one application operation. Endpoint-local filtering, ordering, access policy, or feature validation belongs in the owning application slice.
 
@@ -14,7 +14,7 @@ Keep application operations local to their feature. Add a shared helper or port 
 
 The server process root installs the only `tracing` subscriber. It writes JSONL records to `mimux-server.jsonl` under the log directory selected by `paths::resolve_log_directory`: `~/.local/state/mimux/logs` for an installed release server, `$XDG_STATE_HOME/mimux/logs` when that variable is set, and `.run/dev-state/logs` for hermetic and debug runs. The same records reach stderr, so the systemd journal keeps a copy. `MIMUX_LOG` accepts a `tracing` env-filter directive such as `debug` or `mimux_infra=debug` and defaults to `info`.
 
-Emit diagnostics as structured `tracing` events with named fields. Log every external child process at the adapter boundary: the spawned command, its pid, each signal Mimux sends, and its exit status. The periodic tmux pane scan logs at debug level and its failures at warn.
+Emit diagnostics as structured `tracing` events with named fields. Log every external child process at the adapter boundary: the spawned command, its pid, each signal Mimux sends, and its exit status. Routine tmux pane scans and quick-read directory lookups log at debug level and their process failures at warn. Directory lookup diagnostics at info would feed back into quick-read when a terminal follows the server log.
 
 ## Database lifecycle
 

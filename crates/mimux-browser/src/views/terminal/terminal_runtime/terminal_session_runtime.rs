@@ -15,11 +15,9 @@ use mimux_wire::terminal::{
 use send_wrapper::SendWrapper;
 use thiserror::Error;
 use wasm_bindgen::{JsCast, prelude::Closure};
-use web_sys::MessageEvent;
 
 use super::{
     super::{
-        api::{TerminalWebsocketUrlError, terminal_websocket_url},
         terminal_model::{
             terminal_input::{TerminalInput, TerminalModifier, encode_terminal_input},
             terminal_pointer_input::{WheelAction, WheelGesture, WheelTicks, wheel_report_bytes},
@@ -150,18 +148,13 @@ fn send_wheel_reports(
 pub(in crate::views::terminal) enum TerminalMountError {
     #[error("the terminal renderer requires a browser window")]
     MissingWindow,
-    #[error("the browser location did not expose its protocol")]
-    MissingProtocol(#[source] anyhow::Error),
-    #[error("the browser location did not expose its host")]
-    MissingHost(#[source] anyhow::Error),
-    #[error("the browser location did not produce a valid terminal WebSocket URL")]
-    InvalidTerminalWebsocketUrl(#[from] TerminalWebsocketUrlError),
     #[error("the terminal renderer could not observe browser resizes")]
     ResizeListener(#[source] anyhow::Error),
 }
 
 /// State and completion callback for one mounted terminal runtime.
 pub(in crate::views::terminal) struct TerminalRuntimeRegistration {
+    client: mimux_client::MimuxClient,
     terminal_sessions_ctx: TerminalSessionsContext,
     terminal_session_state: TerminalSessionState,
     generation: SessionGeneration,
@@ -260,6 +253,7 @@ fn send_if_active(
 
 impl TerminalRuntimeRegistration {
     pub(in crate::views::terminal) fn new(
+        client: mimux_client::MimuxClient,
         terminal_sessions_ctx: TerminalSessionsContext,
         terminal_session_state: TerminalSessionState,
         generation: SessionGeneration,
@@ -267,6 +261,7 @@ impl TerminalRuntimeRegistration {
         on_missing: Rc<dyn Fn(SessionName)>,
     ) -> Self {
         Self {
+            client,
             terminal_sessions_ctx,
             terminal_session_state,
             generation,
@@ -289,6 +284,7 @@ pub(in crate::views::terminal) fn mount_terminal_session(
 ) -> Result<Box<dyn FnOnce()>, TerminalMountError> {
     const SETTLE_MS: i32 = 120;
     let TerminalRuntimeRegistration {
+        client,
         terminal_sessions_ctx,
         terminal_session_state,
         generation,
@@ -298,15 +294,6 @@ pub(in crate::views::terminal) fn mount_terminal_session(
     let terminal_sessions = terminal_sessions_ctx.sessions;
 
     let resize_window = web_sys::window().ok_or(TerminalMountError::MissingWindow)?;
-    let location = resize_window.location();
-    let protocol = location
-        .protocol()
-        .map_err(|error| TerminalMountError::MissingProtocol(opaque_diagnostic(&error)))?;
-    let host = location
-        .host()
-        .map_err(|error| TerminalMountError::MissingHost(opaque_diagnostic(&error)))?;
-    let url = terminal_websocket_url(&protocol, &host)?;
-
     let renderer: Rc<dyn TerminalRenderer> = Rc::from(create_terminal_renderer(configuration));
     renderer.mount(host_element);
 
@@ -314,17 +301,11 @@ pub(in crate::views::terminal) fn mount_terminal_session(
     let ended_received = Rc::new(Cell::new(false));
     let frame_ended_received = Rc::clone(&ended_received);
 
-    // Application heartbeats require explicit acknowledgements; WebSocket Pong frames do not count
-    // for liveness.
     let frame_renderer = Rc::clone(&renderer);
     let received_stream = Cell::new(false);
     let frame_handler = Box::new(
-        move |connection: &TerminalConnectionHandle, event: &MessageEvent| {
-            let Ok(buffer) = event.data().dyn_into::<js_sys::ArrayBuffer>() else {
-                connection.close_protocol();
-                return;
-            };
-            let encoded = Bytes::from(Uint8Array::new(&buffer).to_vec());
+        move |connection: &TerminalConnectionHandle, encoded: &[u8]| {
+            let encoded = Bytes::copy_from_slice(encoded);
             let Ok(frame) = decode_terminal_server_frame(encoded) else {
                 connection.close_protocol();
                 return;
@@ -337,6 +318,7 @@ pub(in crate::views::terminal) fn mount_terminal_session(
                 TerminalServerFrame::Hello {
                     reconnect_policy,
                     stream_state,
+                    resume_probe_supported,
                 } if !ready => {
                     if received_stream.replace(true) && stream_state == TerminalStreamState::Fresh {
                         frame_renderer.start_fresh_stream();
@@ -346,6 +328,7 @@ pub(in crate::views::terminal) fn mount_terminal_session(
                         TerminalReconnectPolicy::Automatic
                     ));
                     connection.accept_handshake();
+                    connection.set_resume_probe_supported(resume_probe_supported);
                     connection.reconcile_renderer();
                 }
                 TerminalServerFrame::Rejected {
@@ -384,6 +367,9 @@ pub(in crate::views::terminal) fn mount_terminal_session(
                     connection.record_valid_frame();
                     connection.send_frame(&TerminalClientFrame::HeartbeatAck);
                 }
+                TerminalServerFrame::ResumeProbeAck(nonce) => {
+                    connection.acknowledge_resume_probe(nonce);
+                }
                 TerminalServerFrame::Ended => {
                     connection.record_valid_frame();
                     connection.set_automatic_reconnect(false);
@@ -391,7 +377,7 @@ pub(in crate::views::terminal) fn mount_terminal_session(
                 }
             }
         },
-    ) as Box<dyn Fn(&TerminalConnectionHandle, &MessageEvent)>;
+    ) as Box<dyn Fn(&TerminalConnectionHandle, &[u8])>;
 
     let open_renderer = Rc::clone(&renderer);
     let open_session_name = session_name.clone();
@@ -423,7 +409,8 @@ pub(in crate::views::terminal) fn mount_terminal_session(
         resume_renderer.fit();
     }) as Box<dyn Fn(&TerminalConnectionHandle)>;
     let connection = TerminalConnection::start(TerminalConnectionConfig {
-        url,
+        client,
+        request: mimux_wire::pb::stream_open::Request::Terminal(true),
         reconnect_policy_initial: mimux_wire::terminal::TerminalReconnectPolicy::Explicit,
         on_frame: frame_handler,
         on_open: open_handler,
@@ -446,7 +433,7 @@ pub(in crate::views::terminal) fn mount_terminal_session(
 
     {
         // The byte sink follows socket replacement, so input survives reconnects and resume.
-        let send_input = connection.binary_sink();
+        let send_input = connection.input_sink();
         let connection_state = terminal_session_state.connection;
         let armed_modifier = terminal_sessions_ctx.armed_modifier;
         renderer.on_input(Box::new(move |input| {
@@ -560,7 +547,7 @@ pub(in crate::views::terminal) fn mount_terminal_session(
     let clear_selection =
         Rc::new(move || clear_selection_renderer.clear_selection()) as Rc<dyn Fn()>;
     let guarded_send = {
-        let send = connection.binary_sink();
+        let send = connection.input_sink();
         let connection_state = terminal_session_state.connection;
         Rc::new(move |bytes: &[u8]| {
             send_if_active(
@@ -577,7 +564,6 @@ pub(in crate::views::terminal) fn mount_terminal_session(
             as Rc<dyn Fn() -> bool>;
     let retry_connection = connection.clone();
     let resume_connection = connection.clone();
-    let preview_renderer = Rc::clone(&renderer);
     let mounted_capabilities = MountedTerminalCapabilities {
         send: Rc::clone(&guarded_send),
         focus,
@@ -594,7 +580,6 @@ pub(in crate::views::terminal) fn mount_terminal_session(
         clear_selection,
         resume: Rc::new(move || resume_connection.resume_if_pending()),
         refit: Rc::clone(&fit_now),
-        preview: Rc::new(move || preview_renderer.refresh()),
         retry: Rc::new(move || retry_connection.retry()),
     };
     terminal_sessions_ctx.register_mounted_capabilities(generation, mounted_capabilities);

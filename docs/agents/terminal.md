@@ -5,14 +5,17 @@ Follow the source links for the affected behavior, then read [Backend work](back
 
 ## Feature flow
 
-The terminal picker and profile tabs select a logical session name.
-The browser runtime opens `/ws`, sends a typed handshake with the target and dimensions, and connects terminal frames to the renderer and input controls.
+Home shows the active profile's projects, with project creation, profile settings, and secondary Browse files and Other sessions entries. Workspace initialization selects an existing profile or creates Default, including existing enabled projects up to the profile capacity. Creating a project from Home registers it and adds it to the active profile atomically.
+The project overview and profile tabs select a logical session name.
+The browser runtime opens a terminal stream on the shared WebTransport connection, sends a typed handshake with the target and dimensions, and connects terminal frames to the renderer and input controls.
 The server invokes the application open operation to resolve that name under the configured lifecycle: an existing tmux session or a project shell target.
-Infrastructure supplies the terminal session; the server owns the long-lived bridge between its I/O and the WebSocket.
+Infrastructure supplies the terminal session; the server owns the long-lived bridge between its I/O and the WebTransport.
 
 Persisted profile tabs express which sessions the user wants open.
 Missing tmux sessions keep their open tabs until the user closes them.
-The active project tab cycles through its sessions and uses one underline segment per session; the Terminal navigation badge counts unviewed activity and failed sessions.
+The active project tab cycles through its sessions and uses one underline segment per session; the Home activity badge counts unviewed activity and failed sessions.
+The terminal rail centers the active project in three equal-width slots, with Home in the leading slot. Horizontal drags move the rail and preview a candidate with one underline; the current underline yields instead of duplicating the preview, and selection happens on release without a debounce or navigation while held. Content gestures use the same rail feedback for the adjacent existing context, then the adjacent project. They do not move or preview full content panels. The drawer opens by its handle or a vertical swipe and exposes Terminal, Files, Settings, and three context slots. Each context retains its view and Files state. Holding an existing context slot opens its compact action menu; deletion starts only after choosing its Delete action. The active open project or standalone tab exposes an X that closes the browser tab without deleting its tmux session.
+The rail remains available across the project's sections. Files starts in the project directory and Settings opens its terminal layout. Section changes retain terminal runtimes and file location. The drawer overlays content without reducing terminal height. Standalone sessions expose terminal controls only. Launching Home resumes the previous project's Terminal or Files section unless the user last returned Home.
 Each project's Appearance settings select its grouped terminal tab title: icon and base session name (the default), icon and project name, either name alone, or icon alone. The editor previews drafts and applies them on save. Standalone session tabs keep their terminal icon and actual session name; pickers and session menus keep their existing labels.
 Browser session state owns mounted runtimes and connection generations, while transport state owns connection and reconnect decisions.
 Keep these lifetimes distinct when changing navigation or reconnect behavior.
@@ -25,7 +28,7 @@ Read [Project architecture](architecture.md) for the cross-crate boundaries.
 | Session availability or target resolution | [Terminal application slice](../../crates/mimux-application/src/terminal.rs), [list sessions](../../crates/mimux-application/src/terminal/list_terminal_sessions.rs), and [open terminal](../../crates/mimux-application/src/terminal/open_terminal.rs) |
 | Picker, profile tabs, or mounted sessions | [Picker view](../../crates/mimux-browser/src/views/terminal/terminal_picker_view.rs), [profile tab reconciliation](../../crates/mimux-browser/src/views/terminal/profile_terminal_tabs.rs), and [session state](../../crates/mimux-browser/src/views/terminal/terminal_state.rs) |
 | Keyboard, selection, touch, or renderer integration | [Pure terminal model](../../crates/mimux-browser/src/views/terminal/terminal_model.rs), [browser runtime](../../crates/mimux-browser/src/views/terminal/terminal_runtime.rs), and [renderer host](../../crates/mimux-browser/src/views/terminal/terminal_session_renderer_host.rs) |
-| Handshake, protocol, or reconnect | [WebSocket adapter](../../crates/mimux-server/src/http/ws.rs), [wire contract](../../crates/mimux-wire/src/terminal.rs), and [transport client state](../../crates/mimux-transport/src/client.rs) |
+| Handshake, protocol, or reconnect | [WebTransport adapter](../../crates/mimux-server/src/webtransport/terminal.rs), [wire contract](../../crates/mimux-wire/src/terminal.rs), and [transport client state](../../crates/mimux-transport/src/client.rs) |
 | PTY I/O, backpressure, or shutdown | [Server bridge](../../crates/mimux-server/src/stream.rs), [bridge decisions](../../crates/mimux-server/src/stream/core.rs), and [PTY adapter](../../crates/mimux-infra/src/pty.rs) |
 | tmux or shell process behavior | [tmux adapter](../../crates/mimux-infra/src/tmux.rs) and [shell adapter](../../crates/mimux-infra/src/shell.rs) |
 
@@ -39,7 +42,7 @@ All action kinds use the [shared editor](../../crates/mimux-browser/src/views/te
 
 ## Activity and quick-read
 
-Attention notices use a separate `/ws/activity` connection and shared server monitoring of tmux sessions.
+Attention notices use a separate activity stream on the shared WebTransport connection and shared server monitoring of tmux sessions.
 The [server monitor](../../crates/mimux-server/src/terminal_activity.rs) owns workers and subscriptions; the [attention tracker](../../crates/mimux-server/src/terminal_activity/attention.rs) decides when a session's attention version advances.
 A version advances when a bell arrives, when the number of panes running a non-shell command drops, or when output stays quiet long enough to settle; output alone never advances it.
 The per-pane foreground process comes from the periodic `list-panes` scan, and the [tmux adapter](../../crates/mimux-infra/src/tmux/activity.rs) reports it without hooks or shell integration.
@@ -65,6 +68,19 @@ Give each bridge one cancellation owner, join spawned work, and keep blocking I/
 Keep queues, admission, waits, and shutdown bounded; use [stream limits](../../crates/mimux-server/src/stream/limits.rs) and the wire types as the authority for current values.
 In the browser, retain session generation checks so an obsolete runtime cannot update a replacement session.
 
+Keep current terminal and subscription frames on reliable streams.
+Terminal bytes require ordered delivery, and resume probes must test the stream that carries those bytes.
+Activity snapshots are the only datagram candidate identified by MUX-0197: intermediate snapshots can be skipped, but the latest state must arrive.
+Any future activity datagram path must sequence whole snapshots, repair lost final updates through a reliable stream, and send oversized snapshots through that stream.
+The existing attention versions do not order whole snapshots, and the server does not periodically resend unchanged state.
+
+Foreground recovery remains scoped to the active terminal generation.
+When the server hello advertises resume-probe support, a nonce acknowledgement keeps the existing stream and renderer; a missing reply reaches the bounded deadline in [transport limits](../../crates/mimux-transport/src/limits.rs) and opens a replacement.
+Closed or stalled opening sockets reconnect immediately on resume.
+Older servers retain the reconnect path.
+The browser holds input during the probe and releases it after acknowledgement or a successful replacement handshake, with one terminal-message limit on retained input.
+A fresh tmux stream still replaces the renderer so obsolete pending writes cannot reach it.
+
 ## Verify the affected behavior
 
 Use `just test -p mimux-application terminal::` for application feedback.
@@ -73,7 +89,7 @@ Follow [Verification](verification.md) for browser interaction checks and the re
 
 ## Terminal layouts
 
-The workspace at `/settings/terminal/layout` selects a layout and edits its Keybar, Menu, and Controls in place. Mobile layout choices share one horizontal row. The star beside Save changes the default immediately; it is separate from the layout being edited. Each layout choice reserves its star position.
+Profile and project settings select a terminal layout and open its Keybar, Menu, and Controls editor in a contextual dialog. New layout creates and selects a layout without leaving the parent draft. Saving that draft assigns the selection. Setup choosers also create shared keybars, menus, and control arrangements in this context. The legacy workspace at `/settings/terminal/layout` remains directly addressable for library management and the application fallback; its star changes the application fallback immediately.
 
 The named setup chooser changes only that layout's keybar, menu, or control-arrangement reference. Its options use the stored titles without suffixes. Visited setup editors retain their arrangement drafts and scroll positions while switching tabs or layouts. Save applies to the visible setup. Shared-action dialogs save the definition everywhere it is used without saving the surrounding arrangement. Leaving the workspace checks all retained drafts.
 
@@ -81,9 +97,9 @@ The management dialog links to layout, keybar, menu, and shared-action catalogs 
 
 `terminal_layout` composes one root command palette menu, one `terminal_keybar`, and one `terminal_controls` arrangement, with a title, icon, and color. Titles are unique; setup combinations and appearance are reusable. Menus and keybars belong to the user and have independent editors under `/settings/terminal/layout/menus` and `/settings/terminal/layout/keybars`. The layout catalog and Details/Appearance forms live under `/settings/terminal/layout/layouts` and reuse the project form components.
 
-`system_settings.default_terminal_layout_id` is required. `ProjectTerminalLayout` represents a project's nullable selection: NULL inherits the current default, while an explicit selection remains selected even if it was the default when saved. Runtime resolution uses the active terminal's project; standalone terminals inherit the default. Deleting a nondefault layout clears project selections and invalidates the project catalog. Referenced menus, keybars, controls, and the default layout cannot be deleted.
+`system_settings.default_terminal_layout_id` is required. Runtime resolution uses the project's nullable override, then the active profile's nullable default, then the application fallback. A project's override applies in every profile. Standalone terminals inherit the active profile's default. Deleting a nondefault layout clears project and profile selections and invalidates both catalogs. Referenced menus, keybars, controls, and the application fallback cannot be deleted. Editing a shared keybar, menu, or controls arrangement still changes every layout referencing it.
 
-Migration 27 retains the existing profile setups as independent menus, keybars, and layouts. The `fun` setup becomes `personal`, and `personal` becomes the default. Existing projects inherit it. Profile creation and deletion no longer create or remove terminal setups.
+The initial schema seeds `personal` as the default layout. Projects inherit it unless they select another layout. Profile creation and deletion do not create or remove terminal setups.
 
 ## Floating controls
 
@@ -93,4 +109,4 @@ The Controls tab owns all floating input widgets and shared-action shortcuts. Th
 
 The editor measures the device terminal area using the shared safe-area, tab, and keybar tokens, independently of its own tool panels. Full-size and fitted previews share those logical coordinates. Keyboard calibration reads the settled application VisualViewport inset and stores the corresponding hidden/shown reference frames on Save; it needs no separate keyboard-height preference.
 
-Migration 28 attaches existing layouts to a safe Default arrangement. SQLite retains each variant's terminal viewport and screen dimensions plus its placements; `terminal_layout_controls` binds arrangements to layouts. Shared action and arrangement references restrict deletion. The command-menu and quick-read surfaces remain mounted independently of their movable triggers so keyboard transitions do not dismiss active content.
+The initial schema attaches `personal` to a safe Default arrangement. SQLite retains each variant's terminal viewport and screen dimensions plus its placements; `terminal_layout_controls` binds arrangements to layouts. Shared action and arrangement references restrict deletion. The command-menu and quick-read surfaces remain mounted independently of their movable triggers so keyboard transitions do not dismiss active content.

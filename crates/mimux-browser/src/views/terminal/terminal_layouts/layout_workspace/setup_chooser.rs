@@ -186,6 +186,16 @@ fn SetupChooserContent(workspace: Workspace) -> impl IntoView {
                     <Show when=move || workspace.section.get() == Section::Controls>
                         <super::super::controls::management::ControlsManagement />
                     </Show>
+                    <Show when=move || workspace.section.get() != Section::Controls>
+                        <super::setup_creator::SetupCreator
+                            section=workspace.section.into()
+                            on_created=Callback::new(move |setup| {
+                                if let Some(layout) = workspace.layout.get_untracked() {
+                                    assign.dispatch_local((layout.id(), setup));
+                                }
+                            })
+                        />
+                    </Show>
                     {move || match choices.get() {
                         None => {
                             view! {

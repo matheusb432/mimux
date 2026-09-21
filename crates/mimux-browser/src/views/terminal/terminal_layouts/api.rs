@@ -80,6 +80,7 @@ pub(crate) fn use_menu_metadata(
 }
 pub(crate) fn use_effective_terminal_layout() -> Signal<Option<TerminalLayout>> {
     let layouts = use_terminal_layouts();
+    let profile = crate::views::profiles::api::query::use_get_active_profile();
     let projects = use_list_projects();
     let sessions = expect_context::<TerminalSessionsContext>();
     let available = expect_context::<AvailableTerminalSessionsContext>();
@@ -95,11 +96,22 @@ pub(crate) fn use_effective_terminal_layout() -> Signal<Option<TerminalLayout>> 
                     .map(mimux_models::Project::terminal_layout)
             })
             .unwrap_or_default();
-        let id = selected.resolve(catalog.default_layout_id());
+        let profile_layout = profile
+            .get()
+            .and_then(Result::ok)
+            .flatten()
+            .and_then(|profile| profile.terminal_layout());
+        let id = selected.resolve(profile_layout.unwrap_or(catalog.default_layout_id()));
         catalog
             .layouts()
             .iter()
             .find(|layout| layout.id() == id)
+            .or_else(|| {
+                catalog
+                    .layouts()
+                    .iter()
+                    .find(|layout| layout.id() == catalog.default_layout_id())
+            })
             .cloned()
     })
 }
@@ -191,6 +203,7 @@ pub(super) async fn delete_layout(
     reconcile(&result);
     if result.is_ok() {
         crate::views::projects::api::query::invalidate_project_queries();
+        crate::views::profiles::api::query::invalidate_profile_queries();
     }
     result
 }

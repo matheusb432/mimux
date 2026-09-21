@@ -10,8 +10,9 @@ use super::{
 };
 use crate::{
     button::{Button, ButtonSize, ButtonVariant},
+    cardinal_direction::DirectionalInputLabels,
     dialog::{DialogModal, DialogRoot},
-    dpad::{Dpad, DpadLabels},
+    dpad::Dpad,
     icon_button::{IconButton, IconButtonTone},
     joystick::{Joystick, JoystickAxes},
     lucide_icon::LucideIcon,
@@ -486,7 +487,7 @@ fn PreviewControl(workspace: Workspace, control: Control) -> impl IntoView {
     if control == Control::Dpad {
         view! {
             <Dpad
-                labels=DpadLabels::new(
+                labels=DirectionalInputLabels::new(
                     control.label(),
                     "Move up",
                     "Move right",

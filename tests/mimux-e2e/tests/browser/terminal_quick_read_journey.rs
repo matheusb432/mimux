@@ -45,7 +45,7 @@ async fn detected_file_opens_in_the_shared_file_viewer_shelf() -> Result<()> {
 
         page.goto(&server.url("/?term=quick_read"), None).await?;
         expect_page(page)
-            .to_have_url(&server.url("/terminal?term=quick_read"))
+            .to_have_url(&server.url("/workspaces/projects/trm/1/terminal"))
             .await?;
         expect(page.locator(handles::TERMINAL_SCREEN))
             .to_be_visible()

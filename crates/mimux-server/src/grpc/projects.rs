@@ -78,6 +78,10 @@ impl ProjectService for ProjectApi {
     ) -> Result<Response<CreateProjectResponse>, Status> {
         let request = request.into_inner();
         let command = create_project::CreateProject {
+            profile_id: request
+                .profile_id
+                .map(super::decode_profile_id)
+                .transpose()?,
             terminal_layout: request
                 .terminal_layout
                 .map(TryInto::try_into)
@@ -112,9 +116,15 @@ impl ProjectService for ProjectApi {
                 .map_err(decode_error_status)?
                 .unwrap_or_default(),
         };
+        let profile_id = command.profile_id;
         create_project::execute(command, &self.state.db)
             .await
             .map_err(create_project_status)?;
+        if let Some(profile_id) = profile_id {
+            self.state
+                .profile_terminal_tab_changes
+                .notify_profile(profile_id);
+        }
         Ok(Response::new(CreateProjectResponse {}))
     }
 
@@ -306,6 +316,12 @@ fn list_projects_status(error: ListProjectsError) -> Status {
 
 fn create_project_status(error: CreateProjectError) -> Status {
     match error {
+        CreateProjectError::ProfileNotFound(id) => super::profile_not_found(id),
+        CreateProjectError::ProfileProjectLimitReached => status(
+            Code::ResourceExhausted,
+            "profile project limit reached",
+            error_detail(ErrorReason::ProfileProjectLimitReached),
+        ),
         CreateProjectError::AlreadyExists => status(
             Code::AlreadyExists,
             "project identity or metadata already exists",

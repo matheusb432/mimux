@@ -5,11 +5,11 @@ use mimux_application::connections::get_pairing::{self, GetPairing, PairingState
 use mimux_infra::connections::pairing_credential_hash;
 use mimux_models::connections::PairingCredential;
 use mimux_wire::pb;
-use tonic::{Response, Status};
+use tonic::Status;
 
 use crate::connections::ConnectionSecurity;
 
-pub(super) type PairingStream =
+pub(crate) type PairingStream =
     Pin<Box<dyn Stream<Item = Result<pb::WatchPairingResponse, Status>> + Send>>;
 
 struct WatchState {
@@ -22,10 +22,10 @@ struct WatchState {
     _permit: tokio::sync::OwnedSemaphorePermit,
 }
 
-pub(super) fn watch(
+pub(crate) fn watch(
     security: &ConnectionSecurity,
     request: pb::WatchPairingRequest,
-) -> Result<Response<PairingStream>, Status> {
+) -> Result<PairingStream, Status> {
     let credential = PairingCredential::parse(request.credential)
         .map_err(|_| Status::invalid_argument("The pairing code is invalid."))?;
     let permit = security
@@ -110,5 +110,5 @@ pub(super) fn watch(
         .map(|state| pb::WatchPairingResponse { state: Some(state) });
         Some((update, state))
     });
-    Ok(Response::new(Box::pin(updates)))
+    Ok(Box::pin(updates))
 }

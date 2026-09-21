@@ -2,6 +2,7 @@ pub mod add_profile_projects;
 pub mod create_profile;
 pub mod delete_profile;
 pub mod delete_profile_project;
+pub mod ensure_active_profile;
 pub mod get_active_profile;
 pub mod get_profile;
 pub mod list_profiles;
@@ -11,8 +12,18 @@ pub mod set_active_profile;
 pub mod set_profile_file_filter;
 pub mod update_profile;
 pub mod update_profile_appearance;
+pub mod update_profile_terminal_layout;
 
 use anyhow::Context as _;
+
+const PROFILE_PROJECTS_MAX: i64 = 30;
+
+pub(crate) fn profile_project_limit_reached_after_addition(
+    project_added: bool,
+    profile_project_count: i64,
+) -> bool {
+    project_added && profile_project_count > PROFILE_PROJECTS_MAX
+}
 
 pub(crate) async fn compact_project_positions_after(
     transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,

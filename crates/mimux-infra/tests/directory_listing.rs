@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use mimux_application::{
     files::list_directory::{self, *},
     ports::{
-        FileDirectoryEntry, FileMetadata, FileSystem, FileSystemError, OpenedPath,
+        FileDirectoryEntry, FileMetadata, FileSystem, FileSystemError, FileSystemProbe, OpenedPath,
         ProjectFileVisibility,
     },
     projects::create_project,
@@ -37,6 +37,7 @@ impl TestDatabase {
         for project in projects {
             create_project::execute(
                 create_project::CreateProject {
+                    profile_id: None,
                     project_id: project.id().clone(),
                     display_name: project.display_name().clone(),
                     directory: project.path().clone(),
@@ -66,13 +67,15 @@ impl TempFileSystem {
         }
     }
 }
-impl FileSystem for TempFileSystem {
+impl FileSystemProbe for TempFileSystem {
     fn home_dir(&self) -> Option<PathBuf> {
         Some(self.home.clone())
     }
     fn metadata(&self, path: &Path) -> Result<FileMetadata, FileSystemError> {
         LocalFileSystem.metadata(path)
     }
+}
+impl FileSystem for TempFileSystem {
     fn open(&self, path: &Path) -> Result<Box<dyn OpenedPath>, FileSystemError> {
         LocalFileSystem.open(path)
     }

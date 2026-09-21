@@ -1,63 +1,26 @@
 use leptos::prelude::*;
 
-pub(crate) use super::directional_input::Direction;
 use super::{
+    cardinal_direction::{CardinalDirection, DirectionalInputLabels},
     directional_input::{DirectionalInputButton, DirectionalInputInteraction},
     lucide_icon::LucideIcon,
 };
 
-const DPAD_DIRECTION_ORDER: [Direction; 4] = [
-    Direction::Up,
-    Direction::Right,
-    Direction::Down,
-    Direction::Left,
+const DPAD_DIRECTION_ORDER: [CardinalDirection; 4] = [
+    CardinalDirection::Up,
+    CardinalDirection::Right,
+    CardinalDirection::Down,
+    CardinalDirection::Left,
 ];
-
-/// Accessible labels for a [`Dpad`] and its direction buttons.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DpadLabels {
-    group: String,
-    up: String,
-    right: String,
-    down: String,
-    left: String,
-}
-
-impl DpadLabels {
-    pub fn new(
-        group: impl Into<String>,
-        up: impl Into<String>,
-        right: impl Into<String>,
-        down: impl Into<String>,
-        left: impl Into<String>,
-    ) -> Self {
-        Self {
-            group: group.into(),
-            up: up.into(),
-            right: right.into(),
-            down: down.into(),
-            left: left.into(),
-        }
-    }
-
-    fn direction(&self, direction: Direction) -> String {
-        match direction {
-            Direction::Up => self.up.clone(),
-            Direction::Right => self.right.clone(),
-            Direction::Down => self.down.clone(),
-            Direction::Left => self.left.clone(),
-        }
-    }
-}
 
 /// Renders a compact directional disc with contiguous wedge hit areas and hold repetition.
 #[component]
 pub fn Dpad(
-    labels: DpadLabels,
+    labels: DirectionalInputLabels,
     repeat_delay_ms: u32,
     repeat_interval_ms: u32,
     on_direction_start: Callback<(), bool>,
-    on_direction: Callback<Direction>,
+    on_direction: Callback<CardinalDirection>,
     on_direction_end: Callback<()>,
     #[prop(optional, into)] disabled: Signal<bool>,
 ) -> impl IntoView {

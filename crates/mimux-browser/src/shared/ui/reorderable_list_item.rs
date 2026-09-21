@@ -50,10 +50,13 @@ pub fn ReorderableListItem(
     children: Children,
     #[prop(into)] placement: Signal<Option<ReorderableListPlacement>>,
     #[prop(optional, into)] test_id: Option<String>,
+    #[prop(default = true.into(), into)] animate: Signal<bool>,
 ) -> impl IntoView {
     let item = NodeRef::<html::Div>::new();
     #[cfg(target_arch = "wasm32")]
-    install_reorder_motion(placement, item);
+    install_reorder_motion(placement, animate, item);
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = animate;
 
     view! {
         <div
@@ -159,6 +162,7 @@ pub fn ReorderableListItemControls(
 #[cfg(target_arch = "wasm32")]
 fn install_reorder_motion(
     placement: Signal<Option<ReorderableListPlacement>>,
+    animate: Signal<bool>,
     item: NodeRef<html::Div>,
 ) {
     let top_pixels_previous = StoredValue::new(None::<f64>);
@@ -167,7 +171,8 @@ fn install_reorder_motion(
     Effect::new(move |_| {
         let revision = animation_revision.get_untracked().wrapping_add(1);
         animation_revision.set(revision);
-        if placement.get().is_none() {
+        let current = placement.get();
+        if !animate.get() || current.is_none() {
             top_pixels_previous.set_value(None);
             return;
         }

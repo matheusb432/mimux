@@ -1,5 +1,11 @@
 #[path = "../src/shared/ui/analog_drive.rs"]
 mod analog_drive;
+#[allow(
+    dead_code,
+    reason = "the dialog preview uses AppBar without route ownership"
+)]
+#[path = "../src/shared/ui/app_bar.rs"]
+mod app_bar;
 #[path = "../src/shared/theme/application_theme_context.rs"]
 mod application_theme_context;
 #[path = "../src/shared/theme/application_theme_palette.rs"]
@@ -12,6 +18,8 @@ mod bottom_shelf;
 mod button;
 #[path = "../src/shared/ui/card.rs"]
 mod card;
+#[path = "../src/shared/ui/cardinal_direction.rs"]
+mod cardinal_direction;
 #[path = "../src/shared/ui/checkbox.rs"]
 mod checkbox;
 #[path = "../src/shared/ui/chevron.rs"]
@@ -77,6 +85,8 @@ mod keycap;
 mod list_item_text;
 #[path = "../src/shared/ui/list_row.rs"]
 mod list_row;
+#[path = "../src/shared/ui/loading_ping.rs"]
+mod loading_ping;
 #[path = "../src/shared/ui/lucide_icon.rs"]
 mod lucide_icon;
 #[path = "../src/shared/ui/notice_panel.rs"]

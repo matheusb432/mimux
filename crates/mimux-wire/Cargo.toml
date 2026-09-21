@@ -2,7 +2,7 @@
 name = "mimux-wire"
 version.workspace = true
 edition.workspace = true
-description = "Shared gRPC and terminal WebSocket contracts for Mimux."
+description = "Shared gRPC and terminal WebTransport contracts for Mimux."
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
@@ -17,6 +17,7 @@ grpc = [
     "dep:tonic",
     "dep:tonic-prost",
     "dep:tonic-prost-build",
+    "dep:tokio-util",
 ]
 
 [dependencies]
@@ -33,3 +34,6 @@ tonic-prost-build = { workspace = true, optional = true }
 
 [lints]
 workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tokio-util = { workspace = true, features = ["codec"], optional = true }

@@ -18,7 +18,7 @@ use session::ManagedShell;
 
 const ADAPTER: &str = "shell";
 
-/// Owns named login shells independently from their WebSocket attachments.
+/// Owns named login shells independently from their terminal stream attachments.
 #[derive(Clone, Default)]
 pub struct LocalShellTerminalClient {
     sessions: Arc<Mutex<HashMap<SessionName, Arc<ManagedShell>>>>,

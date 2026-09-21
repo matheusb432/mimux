@@ -1,4 +1,4 @@
-const CACHE_VERSION = '2026-09-11-mobile-viewport-terminal-width';
+const CACHE_VERSION = '2026-09-22-webtransport-streams';
 const SHELL_CACHE = `mimux-shell-${CACHE_VERSION}`;
 const FILE_ICON_CACHE_VERSION = 'catppuccin-1.26.0-material-5.38.1-catalog-1';
 const FILE_ICON_CACHE = `mimux-file-icons-${FILE_ICON_CACHE_VERSION}`;
@@ -109,7 +109,6 @@ async function navigateWithOfflineFallback(request) {
 
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
-  if (event.request.url.includes('/ws')) return;
 
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin) return;

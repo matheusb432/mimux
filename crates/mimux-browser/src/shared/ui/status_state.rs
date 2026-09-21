@@ -1,5 +1,7 @@
 use leptos::prelude::*;
 
+use super::loading_ping::LoadingPing;
+
 /// Selects the semantic state announced by [`StatusState`].
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum StatusStateVariant {
@@ -14,7 +16,7 @@ pub enum StatusStateVariant {
     Neutral,
 }
 
-/// Renders a centered status message with optional detail and action content.
+/// Renders a delayed loading ping or a centered status message with optional detail and actions.
 #[component]
 pub fn StatusState(
     #[prop(into)] message: String,
@@ -22,6 +24,9 @@ pub fn StatusState(
     #[prop(optional_no_strip)] action: Option<Children>,
     #[prop(optional)] variant: StatusStateVariant,
 ) -> impl IntoView {
+    if variant == StatusStateVariant::Loading {
+        return view! { <LoadingPing label=message class="flex justify-center p-6" /> }.into_any();
+    }
     let error = variant == StatusStateVariant::Error;
     let (role, aria_live) = match variant {
         StatusStateVariant::Error => (Some("alert"), Some("assertive")),
@@ -39,4 +44,5 @@ pub fn StatusState(
             {action.map(|action| view! { <div class="mx-auto mt-3 w-fit">{action()}</div> })}
         </div>
     }
+    .into_any()
 }

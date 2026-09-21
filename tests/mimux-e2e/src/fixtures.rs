@@ -121,7 +121,9 @@ list-sessions)
   ;;
 list-panes)
   [ -f "$root/activity-failed" ] && exit 2
-  cat "$sessions"
+  while IFS= read -r name; do
+    [ -n "$name" ] && printf '%s\tzsh\n' "$name"
+  done < "$sessions"
   ;;
 has-session)
   target=${3#=}

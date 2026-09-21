@@ -35,7 +35,6 @@ impl Default for FilePickerControl {
 pub fn FilePicker(
     control: FilePickerControl,
     on_file: Callback<web_sys::File>,
-    #[prop(optional, into)] accept: Signal<String>,
     #[prop(optional, into)] disabled: Signal<bool>,
     #[prop(optional, into)] test_id: Option<String>,
 ) -> impl IntoView {
@@ -45,7 +44,6 @@ pub fn FilePicker(
             type="file"
             class="hidden"
             data-testid=test_id
-            accept=move || accept.get()
             prop:disabled=move || disabled.get()
             on:change=move |event| {
                 let input = event_target::<web_sys::HtmlInputElement>(&event);

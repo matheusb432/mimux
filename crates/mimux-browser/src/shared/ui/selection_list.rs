@@ -1,3 +1,8 @@
+#![allow(
+    dead_code,
+    reason = "the production picker was retired, but the component gallery still exercises this layout primitive"
+)]
+
 use leptos::prelude::*;
 
 #[component]

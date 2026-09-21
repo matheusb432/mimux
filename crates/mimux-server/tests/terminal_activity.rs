@@ -15,14 +15,14 @@ use mimux_models::{
         TerminalSessionActivities,
     },
 };
-use mimux_wire::terminal_activity::{
-    self, TerminalActivityClientFrame, TerminalActivityServerFrame,
+use mimux_wire::{
+    streaming::StreamMessage,
+    terminal_activity::{self, TerminalActivityClientFrame, TerminalActivityServerFrame},
 };
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite::Message};
 
 mod support;
 
-type ActivitySocket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+type ActivitySocket = support::streaming::ClientStream;
 
 fn fixture() -> tempfile::TempDir {
     let directory = tempfile::tempdir().unwrap();
@@ -80,10 +80,7 @@ fn spawn_server(port: u16, root: &Path, executable_directory: &Path, tmux: bool)
 }
 
 async fn connect(port: u16) -> ActivitySocket {
-    tokio_tungstenite::connect_async(support::websocket_request(port, "/ws/activity"))
-        .await
-        .unwrap()
-        .0
+    support::open_stream(port, mimux_wire::pb::stream_open::Request::Activity(true)).await
 }
 
 async fn snapshot(socket: &mut ActivitySocket) -> TerminalActivitySnapshot {
@@ -94,14 +91,14 @@ async fn snapshot_within(socket: &mut ActivitySocket, limit: Duration) -> Termin
     tokio::time::timeout(limit, async {
         loop {
             let message = socket.next().await.unwrap().unwrap();
-            let Message::Binary(bytes) = message else {
+            let StreamMessage::Binary(bytes) = message else {
                 continue;
             };
             match terminal_activity::decode(&bytes).unwrap() {
                 TerminalActivityServerFrame::Snapshot(snapshot) => return snapshot,
                 TerminalActivityServerFrame::Heartbeat => {
                     socket
-                        .send(Message::binary(terminal_activity::encode_client(
+                        .send(StreamMessage::binary(terminal_activity::encode_client(
                             TerminalActivityClientFrame::HeartbeatAck,
                         )))
                         .await
@@ -125,7 +122,7 @@ async fn subscribe_viewing(socket: &mut ActivitySocket, names: &[&str], viewed: 
         .collect();
     let viewed = viewed.map(|name| SessionName::try_new(name).unwrap());
     socket
-        .send(Message::binary(terminal_activity::encode_client(
+        .send(StreamMessage::binary(terminal_activity::encode_client(
             TerminalActivityClientFrame::Subscribe(
                 TerminalActivitySubscriptions::try_new(names, viewed).unwrap(),
             ),
@@ -150,7 +147,7 @@ async fn observed(socket: &mut ActivitySocket, name: &str) -> Option<TerminalAtt
 async fn refreshed(socket: &mut ActivitySocket, name: &str) -> Option<TerminalAttentionVersion> {
     tokio::time::sleep(Duration::from_millis(1100)).await;
     socket
-        .send(Message::binary(terminal_activity::encode_client(
+        .send(StreamMessage::binary(terminal_activity::encode_client(
             TerminalActivityClientFrame::Refresh,
         )))
         .await
@@ -259,7 +256,7 @@ async fn subscribers_share_observers_and_scans_and_reconnect_with_a_new_baseline
     );
     assert_eq!(observed(&mut second, "work").await.unwrap(), finished);
 
-    first.close(None).await.unwrap();
+    first.close().await.unwrap();
     emit_output(
         fixture.path(),
         "work",
@@ -271,7 +268,7 @@ async fn subscribers_share_observers_and_scans_and_reconnect_with_a_new_baseline
             .unwrap()
             .follows(finished)
     );
-    second.close(None).await.unwrap();
+    second.close().await.unwrap();
     tokio::time::sleep(Duration::from_millis(800)).await;
     let stopped = scan_count(fixture.path());
     tokio::time::sleep(Duration::from_millis(2200)).await;
@@ -406,6 +403,7 @@ async fn enable_project_push(port: u16, directory: &Path) {
     let mut projects = ProjectServiceClient::new(channel);
     projects
         .create_project(CreateProjectRequest {
+            profile_id: None,
             project_id: "WRK".to_owned(),
             display_name: "Work".to_owned(),
             directory: directory.to_string_lossy().into_owned(),

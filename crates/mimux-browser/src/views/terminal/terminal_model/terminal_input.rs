@@ -5,6 +5,8 @@ use mimux_models::{
     terminal_control_byte,
 };
 
+use crate::shared::ui::cardinal_direction::CardinalDirection;
+
 /// Delay before a held terminal key starts repetition.
 pub(in crate::views::terminal) const TERMINAL_KEY_REPEAT_DELAY_MS: u32 = 150;
 /// Interval between held terminal-key repetitions.
@@ -41,6 +43,17 @@ pub enum TerminalKey {
     Right,
     Home,
     End,
+}
+
+pub(in crate::views::terminal) const fn terminal_arrow_key(
+    direction: CardinalDirection,
+) -> TerminalKey {
+    match direction {
+        CardinalDirection::Up => TerminalKey::Up,
+        CardinalDirection::Right => TerminalKey::Right,
+        CardinalDirection::Down => TerminalKey::Down,
+        CardinalDirection::Left => TerminalKey::Left,
+    }
 }
 
 /// A sticky modifier armed on the keybar, applied to one supported following input.
@@ -275,6 +288,18 @@ mod tests {
     fn terminal_key_repeat_uses_the_phone_keybar_timing() {
         assert_eq!(TERMINAL_KEY_REPEAT_DELAY_MS, 150);
         assert_eq!(TERMINAL_KEY_REPEAT_INTERVAL_MS, 50);
+    }
+
+    #[test]
+    fn cardinal_directions_select_terminal_arrow_keys() {
+        for (direction, expected) in [
+            (CardinalDirection::Up, TerminalKey::Up),
+            (CardinalDirection::Right, TerminalKey::Right),
+            (CardinalDirection::Down, TerminalKey::Down),
+            (CardinalDirection::Left, TerminalKey::Left),
+        ] {
+            assert_eq!(terminal_arrow_key(direction), expected);
+        }
     }
 
     #[test]

@@ -66,6 +66,109 @@ fn detail(status: &Status) -> ErrorDetail {
     ErrorDetail::decode(status.details()).unwrap()
 }
 
+fn numbered_project_id(index: usize) -> String {
+    let first = char::from(b'A' + u8::try_from(index / 26).unwrap());
+    let second = char::from(b'A' + u8::try_from(index % 26).unwrap());
+    format!("P{first}{second}")
+}
+
+#[tokio::test]
+async fn profile_project_addition_rpcs_report_the_profile_capacity() {
+    let home = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let server = support::spawn_on_free_port(|port| {
+        spawn_hermetic_server(port, home.path(), workspace.path())
+    });
+    let channel = connect(server.port()).await;
+    let mut projects = ProjectServiceClient::new(channel.clone());
+    let project_ids = (0..31).map(numbered_project_id).collect::<Vec<_>>();
+    for (index, project_id) in project_ids.iter().enumerate() {
+        projects
+            .create_project(CreateProjectRequest {
+                profile_id: None,
+                terminal_layout: None,
+                upload_directory: None,
+                project_id: project_id.clone(),
+                display_name: format!("project {index}"),
+                directory: home
+                    .path()
+                    .join(format!("project-{index}"))
+                    .to_string_lossy()
+                    .into_owned(),
+                mux_session_name: format!("project-{index}"),
+                color: None,
+                viewable_extensions: Vec::new(),
+                file_ignore_mode: mimux_wire::pb::ProjectFileIgnoreMode::GitIgnore.into(),
+                push_notifications: None,
+            })
+            .await
+            .unwrap();
+    }
+    let mut profiles = ProfileServiceClient::new(channel);
+    let profile_id = profiles
+        .create_profile(CreateProfileRequest {
+            profile_name: "work".to_owned(),
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .profile_id;
+    profiles
+        .add_profile_projects(AddProfileProjectsRequest {
+            profile_id,
+            project_ids: project_ids[..30].to_vec(),
+        })
+        .await
+        .unwrap();
+
+    let append_error = profiles
+        .add_profile_projects(AddProfileProjectsRequest {
+            profile_id,
+            project_ids: vec![project_ids[30].clone()],
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(append_error.code(), Code::ResourceExhausted);
+    assert_eq!(
+        detail(&append_error).reason(),
+        ErrorReason::ProfileProjectLimitReached
+    );
+
+    let update_error = profiles
+        .update_profile(UpdateProfileRequest {
+            profile_id,
+            changes: Some(ProfileChanges {
+                projects: Some(ProfileProjectIds {
+                    project_ids: project_ids.clone(),
+                }),
+            }),
+            update_mask: Some(FieldMask {
+                paths: vec!["projects".to_owned()],
+            }),
+            preconditions: Some(ProfilePreconditions {
+                projects: Some(ProfileProjectIds {
+                    project_ids: project_ids[..30].to_vec(),
+                }),
+            }),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(update_error.code(), Code::ResourceExhausted);
+    assert_eq!(
+        detail(&update_error).reason(),
+        ErrorReason::ProfileProjectLimitReached
+    );
+
+    let stored = profiles
+        .get_profile(GetProfileRequest { profile_id })
+        .await
+        .unwrap()
+        .into_inner()
+        .profile
+        .unwrap();
+    assert_eq!(stored.projects.len(), 30);
+}
+
 #[tokio::test]
 async fn profile_appearance_rpc_validates_choices_and_reports_pair_and_edit_conflicts() {
     use mimux_wire::pb::{ProfileAppearance, UpdateProfileAppearanceRequest};
@@ -580,16 +683,11 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
         .await
         .unwrap()
         .into_inner();
-    assert!(
-        constraints
-            .extensions_allowed
-            .iter()
-            .any(|value| value == "txt")
-    );
+    assert!(constraints.size_bytes_max > 0);
     let uploaded = files
         .upload_file(UploadFileRequest {
             directory_path: upload_directory.to_string_lossy().into_owned(),
-            file_name: "notes.txt".to_owned(),
+            file_name: "video.MOV".to_owned(),
             data: b"gRPC file body".to_vec(),
         })
         .await
@@ -650,6 +748,7 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
     ] {
         projects
             .create_project(CreateProjectRequest {
+                profile_id: None,
                 terminal_layout: None,
                 upload_directory: None,
                 project_id: project_id.to_owned(),
@@ -765,6 +864,7 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
     );
     let duplicate = projects
         .create_project(CreateProjectRequest {
+            profile_id: None,
             terminal_layout: None,
             upload_directory: None,
             project_id: "ONE".to_owned(),
@@ -1360,6 +1460,7 @@ async fn list_directory_hides_directories_with_only_git_ignored_descendants() {
     let channel = connect(server.port()).await;
     ProjectServiceClient::new(channel.clone())
         .create_project(CreateProjectRequest {
+            profile_id: None,
             terminal_layout: None,
             upload_directory: None,
             project_id: "IGN".to_owned(),
@@ -1414,6 +1515,7 @@ async fn create_persisted_projects(home: &Path, workspace: &Path) {
     ] {
         projects
             .create_project(CreateProjectRequest {
+                profile_id: None,
                 terminal_layout: None,
                 upload_directory: None,
                 project_id: project_id.to_owned(),
@@ -1558,6 +1660,7 @@ async fn project_catalog_stays_fresh_after_each_mutation() {
     for id in ["ZED", "LOM"] {
         projects
             .create_project(CreateProjectRequest {
+                profile_id: None,
                 terminal_layout: None,
                 upload_directory: None,
                 project_id: id.to_owned(),
@@ -1658,6 +1761,7 @@ async fn project_uploads_create_ignored_directories_and_number_collisions() {
     let mut projects = ProjectServiceClient::new(channel.clone());
     projects
         .create_project(CreateProjectRequest {
+            profile_id: None,
             project_id: "UP".into(),
             display_name: "Uploads".into(),
             directory: root.to_string_lossy().into_owned(),
@@ -1766,6 +1870,7 @@ async fn project_upload_settings_round_trip_and_reject_an_outdated_confirmation(
     let mut projects = ProjectServiceClient::new(channel.clone());
     projects
         .create_project(CreateProjectRequest {
+            profile_id: None,
             project_id: "UP".into(),
             display_name: "Uploads".into(),
             directory: home.path().to_string_lossy().into_owned(),
@@ -2270,6 +2375,8 @@ async fn terminal_action_kind_changes_replace_the_payload_without_changing_ident
         .unwrap();
 }
 
+#[path = "grpc_endpoints/profile_workspace.rs"]
+mod profile_workspace;
 #[path = "grpc_endpoints/terminal_controls.rs"]
 mod terminal_controls;
 #[path = "grpc_endpoints/terminal_layouts.rs"]

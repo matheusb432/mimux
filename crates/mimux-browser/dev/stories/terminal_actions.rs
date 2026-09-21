@@ -15,7 +15,6 @@ pub(super) enum PreviewBuiltInAction {
     Home,
     End,
     OpenTerminalPicker,
-    CreateProjectSession,
     PasteClipboard,
     BeginSelection,
     OpenSettings,
@@ -23,7 +22,7 @@ pub(super) enum PreviewBuiltInAction {
 }
 
 impl PreviewBuiltInAction {
-    pub(super) const ALL: [Self; 18] = [
+    pub(super) const ALL: [Self; 17] = [
         Self::Escape,
         Self::Tab,
         Self::Control,
@@ -37,7 +36,6 @@ impl PreviewBuiltInAction {
         Self::Home,
         Self::End,
         Self::OpenTerminalPicker,
-        Self::CreateProjectSession,
         Self::PasteClipboard,
         Self::BeginSelection,
         Self::OpenSettings,
@@ -74,7 +72,6 @@ impl PreviewBuiltInAction {
             Self::Home => "Home",
             Self::End => "End",
             Self::OpenTerminalPicker => "Open terminal picker",
-            Self::CreateProjectSession => "Sessions",
             Self::PasteClipboard => "Paste clipboard",
             Self::BeginSelection => "Select text",
             Self::OpenSettings => "Settings",
@@ -97,7 +94,6 @@ impl PreviewBuiltInAction {
             Self::Home => Some("Home"),
             Self::End => Some("End"),
             Self::OpenTerminalPicker
-            | Self::CreateProjectSession
             | Self::PasteClipboard
             | Self::BeginSelection
             | Self::OpenSettings
@@ -117,7 +113,6 @@ impl PreviewBuiltInAction {
             Self::Home => "arrow-left-to-line",
             Self::End => "arrow-right-to-line",
             Self::OpenTerminalPicker => "terminal",
-            Self::CreateProjectSession => "circle-plus",
             Self::PasteClipboard => "clipboard-paste",
             Self::BeginSelection => "text-select",
             Self::OpenSettings => "settings-2",
@@ -139,7 +134,6 @@ impl PreviewBuiltInAction {
             | Self::Home
             | Self::End => "Terminal key",
             Self::OpenTerminalPicker
-            | Self::CreateProjectSession
             | Self::PasteClipboard
             | Self::BeginSelection
             | Self::OpenSettings

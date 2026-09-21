@@ -3,6 +3,8 @@
 pub const BACKOFF_BASE_MS: u64 = 500;
 pub const BACKOFF_MAX_MS: u64 = 8_000;
 pub const CONNECTION_READY_TIMEOUT_MS: u64 = 10_000;
+/// Limits the extra wait before replacing a socket that silently died while backgrounded.
+pub const RESUME_PROBE_TIMEOUT_MS: u64 = 250;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReconnectAttempt {

@@ -1,62 +1,26 @@
 use leptos::prelude::*;
 
-pub(crate) use super::directional_input::Direction;
 use super::{
+    cardinal_direction::{CardinalDirection, DirectionalInputLabels},
     directional_input::{DirectionalInputButton, DirectionalInputInteraction},
     lucide_icon::LucideIcon,
 };
 
-const VIM_DIRECTION_ORDER: [Direction; 4] = [
-    Direction::Left,
-    Direction::Down,
-    Direction::Up,
-    Direction::Right,
+const ARROW_KEY_DIRECTION_ORDER: [CardinalDirection; 4] = [
+    CardinalDirection::Left,
+    CardinalDirection::Up,
+    CardinalDirection::Down,
+    CardinalDirection::Right,
 ];
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ArrowKeysLabels {
-    group: String,
-    up: String,
-    right: String,
-    down: String,
-    left: String,
-}
-
-impl ArrowKeysLabels {
-    pub fn new(
-        group: impl Into<String>,
-        up: impl Into<String>,
-        right: impl Into<String>,
-        down: impl Into<String>,
-        left: impl Into<String>,
-    ) -> Self {
-        Self {
-            group: group.into(),
-            up: up.into(),
-            right: right.into(),
-            down: down.into(),
-            left: left.into(),
-        }
-    }
-
-    fn direction(&self, direction: Direction) -> String {
-        match direction {
-            Direction::Up => self.up.clone(),
-            Direction::Right => self.right.clone(),
-            Direction::Down => self.down.clone(),
-            Direction::Left => self.left.clone(),
-        }
-    }
-}
-
-/// Renders four repeatable arrow keys in left, down, up, right order.
+/// Renders four repeatable arrow keys in left, up, down, right order.
 #[component]
 pub fn ArrowKeys(
-    labels: ArrowKeysLabels,
+    labels: DirectionalInputLabels,
     repeat_delay_ms: u32,
     repeat_interval_ms: u32,
     on_direction_start: Callback<(), bool>,
-    on_direction: Callback<Direction>,
+    on_direction: Callback<CardinalDirection>,
     on_direction_end: Callback<()>,
     #[prop(optional, into)] disabled: Signal<bool>,
 ) -> impl IntoView {
@@ -85,7 +49,7 @@ pub fn ArrowKeys(
             }
             on:click=|event| event.stop_propagation()
         >
-            {VIM_DIRECTION_ORDER
+            {ARROW_KEY_DIRECTION_ORDER
                 .into_iter()
                 .map(|direction| {
                     view! {
@@ -111,7 +75,7 @@ pub fn ArrowKeys(
 pub fn ArrowKeysPreview() -> impl IntoView {
     view! {
         <span class="ui-arrow-keys" data-presentation="preview" aria-hidden="true">
-            {VIM_DIRECTION_ORDER
+            {ARROW_KEY_DIRECTION_ORDER
                 .into_iter()
                 .map(|direction| {
                     view! {
@@ -132,14 +96,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn arrow_keys_follow_vim_direction_order() {
+    fn arrow_keys_follow_directional_layout_order() {
         assert_eq!(
-            VIM_DIRECTION_ORDER,
+            ARROW_KEY_DIRECTION_ORDER,
             [
-                Direction::Left,
-                Direction::Down,
-                Direction::Up,
-                Direction::Right,
+                CardinalDirection::Left,
+                CardinalDirection::Up,
+                CardinalDirection::Down,
+                CardinalDirection::Right,
             ]
         );
     }

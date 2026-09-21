@@ -2,7 +2,7 @@
 name = "mimux-server"
 version.workspace = true
 edition.workspace = true
-description = "Loopback gRPC and terminal WebSocket server for Mimux."
+description = "Loopback gRPC and terminal WebTransport server for Mimux."
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
@@ -22,13 +22,12 @@ path = "src/lib.rs"
 [dependencies]
 open = { workspace = true }
 url = { workspace = true }
-http-body-util = { workspace = true }
 qrcode = { workspace = true }
 mimux-application = { workspace = true }
 mimux-models = { workspace = true }
 mimux-infra = { workspace = true }
 mimux-wire = { workspace = true, features = ["grpc"] }
-axum = { workspace = true, features = ["ws"] }
+axum = { workspace = true, features = [] }
 bytes = { workspace = true }
 prost = { workspace = true }
 tokio = { workspace = true, features = [
@@ -39,7 +38,7 @@ tokio = { workspace = true, features = [
     "signal",
     "time",
 ] }
-tokio-util = "0.7.18"
+tokio-util = { workspace = true, features = ["codec"] }
 rust-embed = { version = "8", features = ["compression"] }
 http_encoding_headers = { version = "0.2", default-features = false }
 mime_guess = "2"
@@ -60,12 +59,12 @@ rolling-file = { workspace = true }
 tracing = { workspace = true }
 tracing-appender = { workspace = true }
 tracing-subscriber = { workspace = true }
+wtransport = "0.7.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 nix = { version = "0.31.3", features = ["signal"] }
 
 [dev-dependencies]
-tokio-tungstenite = "0.29"
 tempfile = { workspace = true }
 reqwest = { workspace = true, features = ["blocking"] }
 prost = { workspace = true }

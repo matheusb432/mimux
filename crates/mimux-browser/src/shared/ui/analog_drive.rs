@@ -7,7 +7,7 @@ use leptos::{html, prelude::*};
 use send_wrapper::SendWrapper;
 use wasm_bindgen::prelude::*;
 
-use super::joystick::{JoystickAxes, JoystickDirection};
+use super::{cardinal_direction::CardinalDirection, joystick::JoystickAxes};
 
 const ANIMATION_FRAME_DURATION_MS: f64 = 16.0;
 
@@ -73,7 +73,7 @@ struct PointerDriveState {
     interaction_surface: NodeRef<html::Div>,
     options: AnalogDriveOptions,
     on_drive_start: Callback<(), bool>,
-    on_drive: Callback<JoystickDirection>,
+    on_drive: Callback<CardinalDirection>,
     on_drive_end: Callback<()>,
     component_alive: Rc<Cell<bool>>,
 }
@@ -111,7 +111,7 @@ pub(super) fn use_analog_drive(
     options: AnalogDriveOptions,
     interaction_surface: NodeRef<html::Div>,
     on_drive_start: Callback<(), bool>,
-    on_drive: Callback<JoystickDirection>,
+    on_drive: Callback<CardinalDirection>,
     on_drive_end: Callback<()>,
 ) -> AnalogDrive {
     let active = RwSignal::new(false);
@@ -253,7 +253,7 @@ fn start_analog_drive(
     offset_pixels: RwSignal<AnalogOffsetPixels>,
     active: RwSignal<bool>,
     options: AnalogDriveOptions,
-    on_drive: Callback<JoystickDirection>,
+    on_drive: Callback<CardinalDirection>,
     component_alive: Rc<Cell<bool>>,
 ) {
     let tick_remainder = Rc::new(Cell::new(0.0_f64));
@@ -347,7 +347,7 @@ fn analog_direction(
     axes: JoystickAxes,
     offset_pixels: AnalogOffsetPixels,
     dead_zone_pixels: f64,
-) -> Option<JoystickDirection> {
+) -> Option<CardinalDirection> {
     if offset_pixels.magnitude() <= dead_zone_pixels {
         return None;
     }
@@ -355,16 +355,16 @@ fn analog_direction(
     let vertical_magnitude = offset_pixels.vertical.abs();
     if axes == JoystickAxes::Vertical || vertical_magnitude >= horizontal_magnitude {
         return Some(if offset_pixels.vertical.is_sign_negative() {
-            JoystickDirection::Up
+            CardinalDirection::Up
         } else {
-            JoystickDirection::Down
+            CardinalDirection::Down
         });
     }
 
     Some(if offset_pixels.horizontal.is_sign_negative() {
-        JoystickDirection::Left
+        CardinalDirection::Left
     } else {
-        JoystickDirection::Right
+        CardinalDirection::Right
     })
 }
 
@@ -384,12 +384,12 @@ fn advance_tick_remainder(
     true
 }
 
-fn keyboard_drive_direction(axes: JoystickAxes, key: &str) -> Option<JoystickDirection> {
+fn keyboard_drive_direction(axes: JoystickAxes, key: &str) -> Option<CardinalDirection> {
     match key {
-        "ArrowLeft" if axes.includes_horizontal() => Some(JoystickDirection::Left),
-        "ArrowRight" if axes.includes_horizontal() => Some(JoystickDirection::Right),
-        "ArrowUp" => Some(JoystickDirection::Up),
-        "ArrowDown" => Some(JoystickDirection::Down),
+        "ArrowLeft" if axes.includes_horizontal() => Some(CardinalDirection::Left),
+        "ArrowRight" if axes.includes_horizontal() => Some(CardinalDirection::Right),
+        "ArrowUp" => Some(CardinalDirection::Up),
+        "ArrowDown" => Some(CardinalDirection::Down),
         _ => None,
     }
 }
@@ -504,30 +504,30 @@ mod tests {
         );
         assert_eq!(
             keyboard_drive_direction(JoystickAxes::Vertical, "ArrowDown"),
-            Some(JoystickDirection::Down)
+            Some(CardinalDirection::Down)
         );
         assert_eq!(
             keyboard_drive_direction(JoystickAxes::HorizontalAndVertical, "ArrowUp"),
-            Some(JoystickDirection::Up)
+            Some(CardinalDirection::Up)
         );
         assert_eq!(
             keyboard_drive_direction(JoystickAxes::HorizontalAndVertical, "ArrowRight"),
-            Some(JoystickDirection::Right)
+            Some(CardinalDirection::Right)
         );
     }
 
     #[test]
     fn two_axis_offsets_select_one_dominant_cardinal_direction() {
         let cases = [
-            ((-40.0, -30.0), JoystickDirection::Left),
-            ((-30.0, -40.0), JoystickDirection::Up),
-            ((30.0, -40.0), JoystickDirection::Up),
-            ((40.0, -30.0), JoystickDirection::Right),
-            ((40.0, 30.0), JoystickDirection::Right),
-            ((30.0, 40.0), JoystickDirection::Down),
-            ((-30.0, 40.0), JoystickDirection::Down),
-            ((-40.0, 30.0), JoystickDirection::Left),
-            ((-40.0, -40.0), JoystickDirection::Up),
+            ((-40.0, -30.0), CardinalDirection::Left),
+            ((-30.0, -40.0), CardinalDirection::Up),
+            ((30.0, -40.0), CardinalDirection::Up),
+            ((40.0, -30.0), CardinalDirection::Right),
+            ((40.0, 30.0), CardinalDirection::Right),
+            ((30.0, 40.0), CardinalDirection::Down),
+            ((-30.0, 40.0), CardinalDirection::Down),
+            ((-40.0, 30.0), CardinalDirection::Left),
+            ((-40.0, -40.0), CardinalDirection::Up),
         ];
 
         for ((horizontal_pixels, vertical_pixels), expected) in cases {

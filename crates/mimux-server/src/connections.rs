@@ -2,9 +2,9 @@ use std::{collections::HashMap, sync::Arc, time::Instant};
 
 use axum::{
     extract::{Request, State},
-    http::{StatusCode, header},
+    http::header,
     middleware::Next,
-    response::{IntoResponse as _, Response},
+    response::Response,
 };
 use mimux_application::connections::{authenticate, revoke_device};
 use mimux_infra::connections::credential_hash;
@@ -15,6 +15,8 @@ use tokio_util::sync::CancellationToken;
 #[derive(Clone)]
 pub(crate) struct ConnectionSecurity {
     host_hash: [u8; 32],
+    pub(crate) transport:
+        Arc<std::sync::OnceLock<std::sync::Weak<crate::webtransport::TransportRuntime>>>,
     admission: Arc<tokio::sync::Semaphore>,
     pub(crate) database: sqlx::SqlitePool,
     pub(crate) local_origin: ConnectionOrigin,
@@ -38,6 +40,10 @@ pub(crate) struct ConnectionCancellation {
 }
 
 impl ConnectionCancellation {
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.device.is_cancelled() || self.listener.is_cancelled()
+    }
+
     pub(crate) async fn cancelled(&self) {
         tokio::select! {
             () = self.device.cancelled() => {},
@@ -61,6 +67,7 @@ impl ConnectionSecurity {
     ) -> Self {
         Self {
             host_hash: credential_hash(credential),
+            transport: Arc::default(),
             admission: Arc::new(tokio::sync::Semaphore::new(16)),
             database,
             local_origin,
@@ -155,10 +162,8 @@ pub(crate) async fn protect(
     next: Next,
 ) -> Response {
     let path = request.uri().path();
-    let protected = path.starts_with("/ws")
-        || path.starts_with("/api/")
-        || path.starts_with("/mimux.")
-        || path.starts_with("/grpc.");
+    let protected =
+        path.starts_with("/api/") || path.starts_with("/mimux.") || path.starts_with("/grpc.");
     if !protected {
         return next.run(request).await;
     }
@@ -171,7 +176,6 @@ pub(crate) async fn protect(
         "/mimux.v1.ConnectionService/GetConnectionAuthentication"
             | "/mimux.v1.ConnectionService/PairDevice"
     );
-    let websocket = path.starts_with("/ws");
     let authority = request
         .uri()
         .authority()
@@ -203,37 +207,19 @@ pub(crate) async fn protect(
         Ok(access) => access,
         Err(status) => return status.into_http(),
     };
-    let mut cancellation = None;
     match access {
         Some(mut access) => {
             if let Some(listener) = request.extensions().get::<ListenerCancellation>() {
                 access.cancellation.listener = listener.0.clone();
             }
-            cancellation = Some(access.cancellation.clone());
             request.extensions_mut().insert(access);
         }
         None if !public => {
-            return if websocket {
-                (StatusCode::UNAUTHORIZED, "Pair this browser to continue.").into_response()
-            } else {
-                tonic::Status::unauthenticated("Pair this browser to continue.").into_http()
-            };
+            return tonic::Status::unauthenticated("Pair this browser to continue.").into_http();
         }
         None => {}
     }
-    let cancel_response = request.uri().path().contains("/Watch");
-    let response = next.run(request).await;
-    if let Some(cancellation) = cancellation.filter(|_| cancel_response) {
-        use futures_util::StreamExt as _;
-        let (parts, body) = response.into_parts();
-        let frames = http_body_util::BodyStream::new(body)
-            .take_until(async move { cancellation.cancelled().await });
-        return Response::from_parts(
-            parts,
-            axum::body::Body::new(http_body_util::StreamBody::new(frames)),
-        );
-    }
-    response
+    next.run(request).await
 }
 
 pub mod command;

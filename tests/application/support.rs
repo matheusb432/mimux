@@ -16,3 +16,13 @@ pub(crate) fn profile_name(value: &str) -> ProfileName {
 pub(crate) fn project_id(value: &str) -> ProjectId {
     ProjectId::try_new(value).unwrap()
 }
+
+pub(crate) fn numbered_project_ids(count: usize) -> Vec<ProjectId> {
+    (0..count)
+        .map(|index| {
+            let first = char::from(b'A' + u8::try_from(index / 26).unwrap());
+            let second = char::from(b'A' + u8::try_from(index % 26).unwrap());
+            project_id(&format!("P{first}{second}"))
+        })
+        .collect()
+}

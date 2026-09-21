@@ -2,7 +2,8 @@ use holt_book::{story, variant};
 use leptos::prelude::*;
 
 use crate::{
-    dpad::{Direction, Dpad, DpadLabels},
+    cardinal_direction::{CardinalDirection, DirectionalInputLabels},
+    dpad::Dpad,
     preview::ComponentPreview,
 };
 
@@ -12,12 +13,12 @@ const DIRECTION_REPEAT_INTERVAL_MS: u32 = 50;
 #[derive(Clone, Copy, Default)]
 struct DpadTelemetry {
     emission_count: u32,
-    last_direction: Option<Direction>,
+    last_direction: Option<CardinalDirection>,
 }
 
 #[derive(Clone, Copy)]
 struct DpadPreviewSignals {
-    active_direction: RwSignal<Option<Direction>>,
+    active_direction: RwSignal<Option<CardinalDirection>>,
     repeat_active: RwSignal<bool>,
     telemetry: RwSignal<DpadTelemetry>,
 }
@@ -31,7 +32,7 @@ impl DpadPreviewSignals {
         }
     }
 
-    fn record(self, direction: Direction) {
+    fn record(self, direction: CardinalDirection) {
         self.repeat_active
             .set(self.active_direction.get_untracked() == Some(direction));
         self.active_direction.set(Some(direction));
@@ -47,12 +48,12 @@ impl DpadPreviewSignals {
     }
 }
 
-const fn direction_label(direction: Direction) -> &'static str {
+const fn direction_label(direction: CardinalDirection) -> &'static str {
     match direction {
-        Direction::Up => "Up",
-        Direction::Right => "Right",
-        Direction::Down => "Down",
-        Direction::Left => "Left",
+        CardinalDirection::Up => "Up",
+        CardinalDirection::Right => "Right",
+        CardinalDirection::Down => "Down",
+        CardinalDirection::Left => "Left",
     }
 }
 
@@ -99,7 +100,7 @@ fn DpadPreview(disabled: bool) -> impl IntoView {
 
                     <div class="relative z-10">
                         <Dpad
-                            labels=DpadLabels::new(
+                            labels=DirectionalInputLabels::new(
                                 "Unified disc directional pad",
                                 "Move up",
                                 "Move right",

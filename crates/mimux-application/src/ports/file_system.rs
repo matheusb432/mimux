@@ -3,39 +3,32 @@ use std::{
     time::SystemTime,
 };
 
-pub trait FileSystem: Send + Sync + 'static {
+/// Resolves the home directory and probes path metadata without opening contents.
+pub trait FileSystemProbe: Send + Sync + 'static {
     fn home_dir(&self) -> Option<PathBuf>;
     fn metadata(&self, path: &Path) -> Result<FileMetadata, FileSystemError>;
-    #[doc(hidden)]
-    fn open(&self, _path: &Path) -> Result<Box<dyn OpenedPath>, FileSystemError> {
-        Err(FileSystemError::new(
-            FileSystemErrorKind::Unexpected,
-            "pinned path opening is not supported",
-        ))
-    }
+}
+
+/// Opens paths for pinned, bounded directory and file reads.
+pub trait FileSystem: FileSystemProbe {
+    fn open(&self, path: &Path) -> Result<Box<dyn OpenedPath>, FileSystemError>;
 }
 
 #[doc(hidden)]
 pub trait OpenedPath: Send {
     fn path(&self) -> &Path;
     fn metadata(&self) -> &FileMetadata;
-    fn read_dir(&self) -> Result<Vec<FileDirectoryEntry>, FileSystemError>;
+    fn read_dir(&self) -> Result<Vec<FileDirectoryEntry>, FileSystemError> {
+        Ok(self.read_dir_bounded(usize::MAX)?.entries)
+    }
     fn read_dir_bounded(
         &self,
         entries_max: usize,
-    ) -> Result<BoundedFileDirectoryEntries, FileSystemError> {
-        let mut entries = self.read_dir()?;
-        let has_more = entries.len() > entries_max;
-        entries.truncate(entries_max);
-        Ok(BoundedFileDirectoryEntries { entries, has_more })
+    ) -> Result<BoundedFileDirectoryEntries, FileSystemError>;
+    fn read(&mut self) -> Result<Vec<u8>, FileSystemError> {
+        self.read_bounded(u64::MAX)
     }
-    fn read(&mut self) -> Result<Vec<u8>, FileSystemError>;
-    fn read_bounded(&mut self, _bytes_max: u64) -> Result<Vec<u8>, FileSystemError> {
-        Err(FileSystemError::new(
-            FileSystemErrorKind::Unexpected,
-            "bounded reading is not supported",
-        ))
-    }
+    fn read_bounded(&mut self, bytes_max: u64) -> Result<Vec<u8>, FileSystemError>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,7 +37,7 @@ pub struct BoundedFileDirectoryEntries {
     pub has_more: bool,
 }
 
-impl<T: FileSystem + ?Sized> FileSystem for std::sync::Arc<T> {
+impl<T: FileSystemProbe + ?Sized> FileSystemProbe for std::sync::Arc<T> {
     fn home_dir(&self) -> Option<PathBuf> {
         (**self).home_dir()
     }
@@ -52,7 +45,9 @@ impl<T: FileSystem + ?Sized> FileSystem for std::sync::Arc<T> {
     fn metadata(&self, path: &Path) -> Result<FileMetadata, FileSystemError> {
         (**self).metadata(path)
     }
+}
 
+impl<T: FileSystem + ?Sized> FileSystem for std::sync::Arc<T> {
     fn open(&self, path: &Path) -> Result<Box<dyn OpenedPath>, FileSystemError> {
         (**self).open(path)
     }

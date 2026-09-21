@@ -7,11 +7,11 @@ use std::{
 
 use anyhow::Context as _;
 use mimux_models::{
-    FileSearchMatch, FileSearchMatcher, FileSearchQuery, ProfileFileFilter, ProfileId,
-    ProjectFileIgnoreMode, ProjectId, ProjectPath,
+    FileSearchMatch, FileSearchMatcher, FileSearchQuery, ProfileId, ProjectFileIgnoreMode,
+    ProjectId, ProjectPath,
 };
 
-use super::{FileEntryKind, list_directory::AbsoluteDirectoryPath};
+use super::{FileEntryKind, list_directory::AbsoluteDirectoryPath, profile_file_scope};
 use crate::ports::{
     FileDirectoryEntry, FileSystem, FileSystemError, FileSystemErrorKind, ProjectFileVisibility,
 };
@@ -280,52 +280,31 @@ async fn profile_root_specs(
     file_system: &dyn FileSystem,
     database: &sqlx::SqlitePool,
 ) -> Result<Vec<RootSpec>, SearchFilesError> {
-    let rows = sqlx::query!(
-        r#"
-        SELECT
-            profile.file_filter AS "file_filter!",
-            project.project_id AS "project_id?",
-            project.directory AS "directory?",
-            project.file_ignore_mode AS "file_ignore_mode?"
-        FROM profile
-        LEFT JOIN profile_project
-          ON profile_project.profile_id = profile.profile_id
-         AND profile_project.position IS NOT NULL
-        LEFT JOIN project
-          ON project.project_id = profile_project.project_id
-         AND project.disabled_at IS NULL
-        WHERE profile.profile_id = ?1
-        ORDER BY profile_project.position
-        "#,
-        profile_id.as_ref(),
-    )
-    .fetch_all(database)
-    .await
-    .context("reading profile file-search scope")
-    .map_err(|error| unexpected_database_error(error, Path::new("")))?;
-    let Some(first) = rows.first() else {
-        return Err(SearchFilesError::ProfileNotFound { profile_id });
-    };
-    let file_filter = first
-        .file_filter
-        .parse::<ProfileFileFilter>()
+    let mut connection = database
+        .acquire()
+        .await
+        .context("acquiring profile file-search database connection")
         .map_err(|error| unexpected_database_error(error, Path::new("")))?;
-    if file_filter == ProfileFileFilter::AllFiles {
+    let scope = profile_file_scope::load(profile_id, &mut connection)
+        .await
+        .map_err(|error| unexpected_database_error(error, Path::new("")))?;
+    let scope = scope.ok_or(SearchFilesError::ProfileNotFound { profile_id })?;
+    if scope.file_filter == mimux_models::ProfileFileFilter::AllFiles {
         return Ok(vec![home_root(file_system)?]);
     }
 
-    rows.into_iter()
+    scope
+        .projects
+        .into_iter()
         .enumerate()
-        .filter_map(|(order, row)| {
-            let (project_id, directory) = row.project_id.zip(row.directory)?;
-            Some((order, project_id, directory, row.file_ignore_mode?))
-        })
-        .map(|(order, project_id, directory, mode)| {
-            let project_id = ProjectId::try_new(project_id)
-                .map_err(|error| unexpected_database_error(error, Path::new(&directory)))?;
-            let project = decode_project_settings(project_id, &directory, &mode)?;
+        .map(|(order, stored_project)| {
+            let project = ProjectSearchSettings {
+                project_id: stored_project.project_id,
+                configured_root: stored_project.configured_root,
+                mode: stored_project.file_ignore_mode,
+            };
             Ok(RootSpec {
-                requested_path: PathBuf::from(directory),
+                requested_path: project.configured_root.as_path().to_path_buf(),
                 project: Some(project),
                 order,
                 required: false,

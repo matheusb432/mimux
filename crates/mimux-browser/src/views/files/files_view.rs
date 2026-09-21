@@ -29,7 +29,10 @@ use crate::{
 };
 
 #[component]
-pub(crate) fn FilesView(navigation: FilesRouteContext) -> impl IntoView {
+pub(crate) fn FilesView(
+    navigation: FilesRouteContext,
+    #[prop(optional)] on_back: Option<Callback<()>>,
+) -> impl IntoView {
     provide_context(navigation);
     let i18n = use_i18n();
     let files_state = expect_context::<FilesViewState>();
@@ -40,15 +43,16 @@ pub(crate) fn FilesView(navigation: FilesRouteContext) -> impl IntoView {
         files_state.clear_search();
     });
     let active_profile_query = use_get_active_profile();
-    let profile_fetch_state = RwSignal::new(ProfileFetchState::Loading);
-
-    Effect::new(move |_| {
-        let active_profile = active_profile_query.get();
-        profile_fetch_state.set(match &active_profile {
+    let profile_fetch_state = Memo::new(move |_| {
+        active_profile_query.with(|profile| match profile {
             None => ProfileFetchState::Loading,
             Some(Err(_)) => ProfileFetchState::Failed,
             Some(Ok(_)) => ProfileFetchState::Ready,
-        });
+        })
+    });
+
+    Effect::new(move |_| {
+        let active_profile = active_profile_query.get();
         let Some(Ok(active_profile)) = active_profile else {
             return;
         };
@@ -61,7 +65,7 @@ pub(crate) fn FilesView(navigation: FilesRouteContext) -> impl IntoView {
 
     view! {
         <Screen>
-            <FilesAppBar profile_fetch_state />
+            <FilesAppBar profile_fetch_state on_back />
             <div class="px-3">
                 <FilesBreadcrumbs />
             </div>

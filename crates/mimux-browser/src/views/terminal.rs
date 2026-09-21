@@ -7,15 +7,15 @@ pub(crate) mod profile_terminal_tabs;
 pub(crate) mod terminal_actions;
 pub(crate) mod terminal_actions_view;
 pub(crate) mod terminal_activity;
-mod terminal_model;
+pub(crate) mod terminal_model;
 pub(crate) mod terminal_picker_view;
+mod terminal_rail_gesture;
 mod terminal_runtime;
 mod terminal_session_renderer_host;
 mod terminal_session_state;
 pub(crate) mod terminal_settings;
 pub(crate) mod terminal_settings_view;
 pub(crate) mod terminal_state;
-mod terminal_swipe_transition;
 pub(crate) mod terminal_view;
 pub(crate) mod ui;
 

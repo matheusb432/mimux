@@ -95,7 +95,7 @@ impl AutostartManager for ConfiguredAutostartManager {
     }
 }
 
-/// Holds dependencies shared by terminal WebSocket handlers.
+/// Holds dependencies shared by terminal WebTransport handlers.
 #[derive(Clone)]
 pub struct StreamState {
     pub(crate) spec: ChildSpec,

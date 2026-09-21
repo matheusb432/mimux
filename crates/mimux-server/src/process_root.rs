@@ -2,7 +2,7 @@ use std::{net::SocketAddr, path::PathBuf, time::Duration};
 
 use anyhow::Context as _;
 use clap::Parser as _;
-use mimux_application::{ports::FileSystem as _, system_settings::get_system_settings};
+use mimux_application::{ports::FileSystemProbe as _, system_settings::get_system_settings};
 use mimux_models::TerminalShellLifecycle;
 
 use crate::{
@@ -191,38 +191,55 @@ async fn serve(
     let bound_address = listener
         .local_addr()
         .context("reading the mimux-server listener address")?;
-    let (application, grpc_health, lan) =
-        compose_connections(&state, &database_path, bound_address).await?;
+    let transport = crate::webtransport::TransportRuntime::bind(SocketAddr::new(
+        arguments.webtransport_interface,
+        arguments.webtransport_port.unwrap_or(bound_address.port()),
+    ))?;
+    let (application, grpc_health, lan, security) =
+        compose_connections(&state, &database_path, bound_address, &transport).await?;
+    let transport_shutdown = tokio_util::sync::CancellationToken::new();
+    let transport_worker =
+        tokio::spawn(transport.run(state.clone(), security, transport_shutdown.clone()));
+    report_ready(bound_address, data_root.as_path(), arguments.hermetic);
+    let db = state.db.clone();
+    let result = serve_application(state, listener, (*application).clone(), grpc_health).await;
+    transport_shutdown.cancel();
+    transport_worker
+        .await
+        .context("joining WebTransport listener")?;
+    lan.shutdown().await;
+    db.shutdown().await?;
+    result
+}
+
+fn report_ready(bound_address: SocketAddr, data_root: &std::path::Path, hermetic: bool) {
     println!("mimux-server up: http://{bound_address} (session picker)");
-    if arguments.hermetic {
+    if hermetic {
         eprintln!(
             "mimux-server hermetic: data={} port={}",
-            data_root.as_path().display(),
+            data_root.display(),
             bound_address.port()
         );
     }
     tracing::info!(
         event = "ready",
         address = %bound_address,
-        data_root = %data_root.as_path().display(),
-        hermetic = arguments.hermetic,
+        data_root = %data_root.display(),
+        hermetic = hermetic,
         "mimux-server lifecycle"
     );
-    let db = state.db.clone();
-    let result = serve_application(state, listener, (*application).clone(), grpc_health).await;
-    lan.shutdown().await;
-    db.shutdown().await?;
-    result
 }
 
 async fn compose_connections(
     state: &AppState,
     database_path: &std::path::Path,
     bound_address: SocketAddr,
+    transport: &std::sync::Arc<crate::webtransport::TransportRuntime>,
 ) -> anyhow::Result<(
     std::sync::Arc<axum::Router>,
     crate::grpc::GrpcHealth,
     std::sync::Arc<crate::connections::lan::LanRuntime>,
+    crate::connections::ConnectionSecurity,
 )> {
     let credential_directory = database_path
         .parent()
@@ -242,6 +259,7 @@ async fn compose_connections(
         origin,
         tailscale,
     );
+    let _ = security.transport.set(std::sync::Arc::downgrade(transport));
     let lan = crate::connections::lan::LanRuntime::new(state.database.clone()).await?;
     let grpc_api = crate::grpc::GrpcApi::build(state.clone())
         .await?
@@ -249,11 +267,11 @@ async fn compose_connections(
         .await;
     let (grpc_router, grpc_health) = grpc_api.into_parts();
     let application = crate::http::router(state.clone()).merge(grpc_router).layer(
-        axum::middleware::from_fn_with_state(security, crate::connections::protect),
+        axum::middleware::from_fn_with_state(security.clone(), crate::connections::protect),
     );
     let application = std::sync::Arc::new(application);
     lan.initialize(&application).await?;
-    Ok((application, grpc_health, lan))
+    Ok((application, grpc_health, lan, security))
 }
 
 async fn serve_application(

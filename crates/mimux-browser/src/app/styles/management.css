@@ -19,7 +19,59 @@
   .settings-sort-tooltip-trigger { @apply grid h-touch-target w-touch-target shrink-0 cursor-pointer place-items-center rounded-full text-dim hover:bg-surface2 active:bg-surface2 focus-visible:outline-2 focus-visible:outline-accent; }
   .settings-sort-tooltip { @apply absolute right-0 top-full z-10 max-w-full rounded-lg border border-line bg-surface2 px-3 py-2 text-xs text-text shadow-dialog; }
   .settings-sort-editor { @apply max-h-[55dvh] overflow-y-auto; }
+
+  .profile-projects-editor { @apply flex min-h-0 min-w-0 flex-col border-0 p-0; }
+  .profile-projects-editor[data-presentation="dialog"] { @apply h-full; }
+  .profile-projects-toolbar { @apply relative flex min-h-touch-target shrink-0 items-center gap-2 border-b border-line px-3; }
+  .profile-projects-capacity { @apply ml-auto text-xs font-semibold tabular-nums text-dim; }
+  .profile-projects-search { @apply pointer-events-none absolute inset-0 z-(--z-popover); }
+  .profile-projects-search .ui-search-input-surface { @apply rounded-xl border border-line bg-surface2 px-3 shadow-popover; }
+  .profile-projects-results { @apply flex min-h-0 min-w-0 flex-col gap-5 pt-3; }
+  .profile-projects-editor[data-presentation="dialog"] .profile-projects-results { @apply flex-1 overflow-y-auto overscroll-contain px-3 pb-4; }
+  .profile-projects-editor[data-presentation="embedded"] .profile-projects-results { @apply pb-4; }
+  .profile-projects-message { @apply flex min-h-32 items-center justify-center gap-2 px-3; }
+  .profile-projects-section { @apply min-w-0; }
+  .profile-projects-section-label { @apply mb-2 text-xs font-bold uppercase tracking-overline text-faint; }
+  .profile-projects-section-empty { @apply min-h-touch-target content-center rounded-xl border border-dashed border-line px-3 text-sm text-dim; }
+  .profile-projects-list { @apply min-w-0 rounded-xl border border-line bg-surface; }
+  .profile-projects-list:empty { @apply hidden; }
+  .profile-projects-list > .ui-reorderable-list-item { @apply relative; }
+  .profile-projects-list > .ui-reorderable-list-item:has([data-menu-open="true"]) { @apply z-(--z-popover); }
+  .profile-projects-list > .ui-reorderable-list-item:has([data-dragging="true"]) { @apply z-10; }
+  .profile-project-row { @apply relative z-0 min-w-0 flex-1 bg-surface; }
+  .profile-project-row[data-reordering="true"] { @apply motion-safe:transition-transform motion-safe:duration-150 motion-reduce:transition-none; }
+  .profile-project-row[data-dragging="true"] { @apply z-10 shadow-popover transition-none; }
+  .profile-project-swipe-viewport { @apply relative overflow-hidden; contain: layout paint; }
+  .profile-project-row-action { @apply invisible pointer-events-none absolute top-1/2 h-11 -translate-y-1/2 cursor-pointer rounded-full border-0 p-0 opacity-0 disabled:opacity-35 focus-visible:outline-2 focus-visible:outline-accent; }
+  .profile-project-row-action { --profile-project-action-width: 44px; width: var(--profile-project-action-width); clip-path: inset(0 0 0 max(0px, calc(100% - var(--profile-project-action-width))) round 999px); }
+  .profile-project-row-action[data-swiping="true"], .profile-project-row-action[data-armed="true"] { width: calc(100% - 8px); }
+  .profile-project-row-action[data-visible="true"] { @apply visible pointer-events-auto opacity-100; }
+  .profile-project-row-action[data-action="add"] { @apply right-1 bg-accent text-bg2; }
+  .profile-project-row-action[data-action="remove"] { @apply right-1 bg-danger text-bg2; }
+  .profile-project-action-icon { @apply absolute right-0 top-1/2 grid size-11 place-items-center; transform: translate3d(calc((44px - var(--profile-project-action-width)) / 2), -50%, 0); }
+  .profile-project-row-action[data-armed="true"] .profile-project-action-icon { transform: translate3d(calc(44px - var(--profile-project-action-width)), -50%, 0); }
+  .profile-project-row-surface { @apply relative z-1 flex min-h-16 min-w-0 touch-pan-y items-center gap-2 bg-surface px-1 motion-safe:transition-transform motion-safe:duration-150 motion-reduce:transition-none; }
+  .profile-project-row-surface { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+  .profile-project-row-action[data-armed="true"] { @apply motion-safe:transition-[clip-path] motion-safe:duration-200 motion-safe:ease-out; }
+  .profile-project-action-icon { @apply motion-safe:transition-transform motion-safe:duration-200 motion-safe:ease-out; }
+  .profile-project-row-surface { @apply motion-safe:duration-200 motion-safe:ease-out; }
+  .profile-project-row-action[data-swiping="true"]:not([data-armed="true"]),
+  .profile-project-row-action[data-swiping="true"]:not([data-armed="true"]) .profile-project-action-icon,
+  .profile-project-row-surface[data-swiping="true"]:not([data-armed="true"]) { @apply motion-safe:transition-none; }
+  .profile-project-drag-handle { @apply grid h-touch-target w-touch-target flex-none touch-none cursor-grab place-items-center rounded-lg border-0 bg-transparent p-0 text-faint active:cursor-grabbing focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent disabled:cursor-default disabled:opacity-35; }
+  .profile-project-drag-placeholder { @apply grid h-touch-target w-touch-target flex-none place-items-center text-faint opacity-30; }
+  .profile-project-position { @apply w-5 flex-none text-center text-sm font-semibold tabular-nums text-faint; }
+  .profile-project-row[data-membership="available"] .profile-project-position { @apply invisible; }
+  .profile-project-menu-trigger { @apply ml-auto flex-none; }
+  .profile-project-menu { @apply absolute right-1 top-[calc(100%-0.25rem)] z-(--z-popover) flex w-64 max-w-[calc(100%-0.5rem)] flex-col overflow-hidden rounded-xl border border-line bg-surface2 p-1 shadow-popover; }
+  .profile-project-menu .ui-settings-row { @apply rounded-lg border-b-0; }
+  .profile-projects-save-label { @apply mr-auto min-w-0 truncate text-xs font-semibold text-dim; }
+  .profile-projects-help { @apply relative flex-none; }
+  .profile-projects-help-trigger { @apply grid h-touch-target w-touch-target cursor-pointer place-items-center rounded-full border-0 bg-transparent p-0 text-dim hover:bg-surface2 hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-accent; }
+  .profile-projects-help-content { @apply absolute right-0 top-full z-(--z-popover) w-72 max-w-[calc(100vw-1.5rem)] rounded-xl border border-line bg-surface2 px-3 py-2.5 text-xs leading-relaxed text-text shadow-popover; }
 }
+
+.ui-dialog-body:has(> .profile-projects-editor[data-presentation="dialog"]) { @apply overflow-hidden p-0; }
 
 @layer components {
   .ui-appearance-disclosure { @apply mt-3 min-w-0 border-t border-line text-sm; }

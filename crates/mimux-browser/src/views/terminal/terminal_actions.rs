@@ -152,9 +152,6 @@ fn built_in_label(locale: Locale, action: TerminalBuiltInAction) -> String {
         TerminalBuiltInAction::OpenTerminalPicker => {
             td_string!(locale, terminal_actions.open_terminal_picker)
         }
-        TerminalBuiltInAction::CreateProjectSession => {
-            td_string!(locale, terminal_actions.create_project_session)
-        }
         TerminalBuiltInAction::PasteClipboard => {
             td_string!(locale, terminal_actions.paste_clipboard)
         }
@@ -184,7 +181,6 @@ fn built_in_detail(locale: Locale, action: TerminalBuiltInAction) -> String {
         | TerminalBuiltInAction::Home
         | TerminalBuiltInAction::End => td_string!(locale, terminal_actions.terminal_key),
         TerminalBuiltInAction::OpenTerminalPicker
-        | TerminalBuiltInAction::CreateProjectSession
         | TerminalBuiltInAction::PasteClipboard
         | TerminalBuiltInAction::BeginSelection
         | TerminalBuiltInAction::OpenSettings
@@ -211,7 +207,6 @@ pub(crate) fn built_in_icon_id(action: TerminalBuiltInAction) -> &'static str {
         TerminalBuiltInAction::Home => "arrow-left-to-line",
         TerminalBuiltInAction::End => "arrow-right-to-line",
         TerminalBuiltInAction::OpenTerminalPicker => "terminal",
-        TerminalBuiltInAction::CreateProjectSession => "plus",
         TerminalBuiltInAction::PasteClipboard => "clipboard-paste",
         TerminalBuiltInAction::BeginSelection => "text-select",
         TerminalBuiltInAction::OpenSettings => "settings-2",
@@ -235,7 +230,6 @@ fn built_in_keybar_label(action: TerminalBuiltInAction) -> Option<&'static str> 
         TerminalBuiltInAction::Home => Some("Home"),
         TerminalBuiltInAction::End => Some("End"),
         TerminalBuiltInAction::OpenTerminalPicker
-        | TerminalBuiltInAction::CreateProjectSession
         | TerminalBuiltInAction::PasteClipboard
         | TerminalBuiltInAction::BeginSelection
         | TerminalBuiltInAction::OpenSettings

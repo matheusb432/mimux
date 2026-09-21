@@ -46,3 +46,10 @@
     .layout-workspace-choice { @apply shrink-0; }
   }
 }
+.workspace-layout-dialog {
+    @apply flex h-full min-h-0 w-full max-w-7xl flex-col overflow-hidden rounded-xl bg-bg text-text;
+}
+.layout-workspace-main[data-contextual="true"] {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+}

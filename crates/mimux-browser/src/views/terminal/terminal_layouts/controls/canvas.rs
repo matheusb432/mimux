@@ -10,6 +10,7 @@ use leptos_use::{
 use mimux_i18n::use_i18n;
 use mimux_models::terminal_controls::{
     TerminalControlFrame, TerminalControlPoint, TerminalControlProjection, TerminalControlTarget,
+    TerminalControlWidget,
 };
 
 use super::{
@@ -17,6 +18,7 @@ use super::{
     state::{Workspace, screen_frame},
 };
 use crate::shared::ui::{
+    arrow_keys::ArrowKeysPreview,
     button::{Button, ButtonSize, ButtonVariant},
     icon_button::IconButton,
     lucide_icon::LucideIcon,
@@ -348,6 +350,9 @@ fn CanvasControl(
                     data-invalid=move || invalid.get().to_string()
                     data-widget=(footprint.width() > 48.0 || footprint.height() > 48.0)
                         .then_some("true")
+                    data-appearance=(target
+                        == TerminalControlTarget::Widget(TerminalControlWidget::ArrowKeys))
+                        .then_some("arrow-keys")
                     title=move || workspace.label(target)
                     on:click=move |_| workspace.selected.set(Some(target))
                     on:pointerdown=move |event| {
@@ -430,7 +435,15 @@ fn CanvasControl(
                 >
                     {move || {
                         let item = workspace.presentation(target);
-                        view! { <LucideIcon icon=item.icon color=item.color size=22 /> }
+                        match target {
+                            TerminalControlTarget::Widget(TerminalControlWidget::ArrowKeys) => {
+                                view! { <ArrowKeysPreview /> }.into_any()
+                            }
+                            _ => {
+                                view! { <LucideIcon icon=item.icon color=item.color size=22 /> }
+                                    .into_any()
+                            }
+                        }
                     }}
                     <span class="controls-control-label">{move || workspace.label(target)}</span>
                 </button>

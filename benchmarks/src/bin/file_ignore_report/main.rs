@@ -199,6 +199,7 @@ async fn collect_launch(
     let channel = server.connect().await?;
     ProjectServiceClient::new(channel.clone())
         .create_project(CreateProjectRequest {
+            profile_id: None,
             terminal_layout: None,
             upload_directory: None,
             project_id: "BNCH".to_owned(),

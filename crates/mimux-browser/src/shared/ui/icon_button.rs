@@ -2,7 +2,7 @@ use leptos::{html, prelude::*};
 use leptos_use::{UseTimeoutFnReturn, use_timeout_fn};
 use mimux_models::rgb_color::RgbColor;
 
-use super::button::ButtonType;
+use super::{button::ButtonType, loading_ping::LoadingPing};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum IconButtonShape {
@@ -135,10 +135,9 @@ pub fn IconButton(
             }
         >
             <IconButtonSurface tone variant>
-                <span class:hidden=move || aria_busy.get()>{children()}</span>
-                <Show when=move || aria_busy.get()>
-                    <span aria-hidden="true" class="ui-icon-button-spinner"></span>
-                </Show>
+                <LoadingPing active=aria_busy inherit_color=true>
+                    {children()}
+                </LoadingPing>
             </IconButtonSurface>
         </button>
     }

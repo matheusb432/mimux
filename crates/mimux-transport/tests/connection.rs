@@ -3,7 +3,7 @@
 use mimux_transport::{
     Millis,
     client::{ConnCore, ConnEffect, ConnInput, ConnState, ConnectionDeadline},
-    limits::{BACKOFF_MAX_MS, ReconnectAttempt},
+    limits::{BACKOFF_MAX_MS, RESUME_PROBE_TIMEOUT_MS, ReconnectAttempt},
 };
 
 const RECONNECT_ATTEMPTS: [ReconnectAttempt; 5] = [
@@ -255,7 +255,7 @@ fn server_rejection_stays_failed_until_manual_retry() {
 }
 
 #[test]
-fn visibility_resume_reconciles_renderer_and_reopens_a_connected_connection() {
+fn visibility_resume_reopens_without_negotiated_probe_support() {
     let mut client = ConnCore::new(0, 0);
     client.handle_input(ConnInput::Connect(0));
     let _ = drain_client(&mut client);
@@ -270,6 +270,106 @@ fn visibility_resume_reconciles_renderer_and_reopens_a_connected_connection() {
     assert!(effects.contains(&ConnEffect::ReconcileRendererAfterResume));
     assert!(effects.contains(&ConnEffect::StateChanged(ConnState::Connecting)));
     assert!(effects.contains(&ConnEffect::OpenSocket));
+}
+
+fn connected_with_resume_probe() -> ConnCore {
+    let mut client = ConnCore::new(0, 0);
+    client.handle_input(ConnInput::Connect(0));
+    client.handle_input(ConnInput::HandshakeAccepted(1));
+    client.handle_input(ConnInput::ResumeProbeSupported(true));
+    let _ = drain_client(&mut client);
+    client
+}
+
+fn resume_probe(client: &mut ConnCore, now: Millis) -> u64 {
+    client.handle_input(ConnInput::VisibilityResumed(now));
+    let effects = drain_client(client);
+    assert!(effects.contains(&ConnEffect::ReconcileRendererAfterResume));
+    assert!(!effects.contains(&ConnEffect::OpenSocket));
+    effects
+        .iter()
+        .find_map(|effect| match effect {
+            ConnEffect::SendResumeProbe(nonce) => Some(*nonce),
+            _ => None,
+        })
+        .unwrap()
+}
+
+#[test]
+fn acknowledged_foreground_probe_keeps_the_stream_after_short_or_long_backgrounding() {
+    for resumed_at in [2, 60_000] {
+        let mut client = connected_with_resume_probe();
+        let nonce = resume_probe(&mut client, resumed_at);
+        client.handle_input(ConnInput::ResumeProbeAcknowledged {
+            now: resumed_at + 10,
+            nonce,
+        });
+        client.handle_input(ConnInput::Timeout(resumed_at + RESUME_PROBE_TIMEOUT_MS));
+        let effects = drain_client(&mut client);
+        assert_eq!(client.state(), ConnState::Connected);
+        assert!(!effects.contains(&ConnEffect::OpenSocket));
+        assert_eq!(
+            effects
+                .iter()
+                .filter(|effect| **effect == ConnEffect::ResumeVerified)
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn queued_frames_old_acknowledgements_and_duplicate_resume_do_not_extend_the_probe() {
+    let mut client = connected_with_resume_probe();
+    let old_nonce = resume_probe(&mut client, 10);
+    client.handle_input(ConnInput::ResumeProbeAcknowledged {
+        now: 11,
+        nonce: old_nonce,
+    });
+    let nonce = resume_probe(&mut client, 100);
+    assert_ne!(nonce, old_nonce);
+    client.handle_input(ConnInput::FrameReceived(150));
+    client.handle_input(ConnInput::ResumeProbeAcknowledged {
+        now: 160,
+        nonce: old_nonce,
+    });
+    client.handle_input(ConnInput::VisibilityResumed(200));
+    assert!(
+        !drain_client(&mut client)
+            .iter()
+            .any(|effect| matches!(effect, ConnEffect::SendResumeProbe(_)))
+    );
+    let deadline = 100 + RESUME_PROBE_TIMEOUT_MS;
+    assert_eq!(active_deadline(&client.poll_effect()), deadline);
+    client.handle_input(ConnInput::Timeout(deadline));
+    assert!(drain_client(&mut client).contains(&ConnEffect::OpenSocket));
+    assert_eq!(client.state(), ConnState::Connecting);
+    client.handle_input(ConnInput::ResumeProbeAcknowledged {
+        now: deadline + 1,
+        nonce,
+    });
+    assert_eq!(client.state(), ConnState::Connecting);
+    assert!(!drain_client(&mut client).contains(&ConnEffect::ResumeVerified));
+}
+
+#[test]
+fn socket_closed_during_foreground_probe_reconnects_without_waiting_for_its_deadline() {
+    let mut client = connected_with_resume_probe();
+    let _ = resume_probe(&mut client, 10);
+    client.handle_input(ConnInput::SocketClosed(11));
+    assert!(drain_client(&mut client).contains(&ConnEffect::OpenSocket));
+    assert_eq!(client.state(), ConnState::Connecting);
+}
+
+#[test]
+fn ending_the_terminal_during_a_probe_does_not_reopen_it() {
+    let mut client = connected_with_resume_probe();
+    let _ = resume_probe(&mut client, 10);
+    client.handle_input(ConnInput::AutomaticReconnectChanged(false));
+    client.handle_input(ConnInput::SocketClosed(11));
+    client.handle_input(ConnInput::Timeout(10 + RESUME_PROBE_TIMEOUT_MS));
+    assert!(!drain_client(&mut client).contains(&ConnEffect::OpenSocket));
+    assert_eq!(client.state(), ConnState::Failed);
 }
 
 #[test]
@@ -312,6 +412,7 @@ fn visibility_resume_reconciles_renderer_without_replacing_a_nonresumable_connec
     let _ = drain_client(&mut client);
     client.handle_input(ConnInput::SocketOpen(1));
     client.handle_input(ConnInput::HandshakeAccepted(1));
+    client.handle_input(ConnInput::ResumeProbeSupported(true));
     let _ = drain_client(&mut client);
     client.handle_input(ConnInput::AutomaticReconnectChanged(false));
 

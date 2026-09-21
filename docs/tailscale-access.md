@@ -1,6 +1,6 @@
 # Private Mimux access with Tailscale
 
-Mimux keeps its primary listener on loopback. Tailscale Serve can publish that listener as a private HTTPS address for devices in the same tailnet. Optional [LAN access](connections.md) uses a separate listener. Both routes require browser pairing.
+Mimux keeps its primary HTTP listener on loopback. Tailscale Serve can publish that listener as a private HTTPS address for devices in the same tailnet. Optional [LAN access](connections.md) uses a separate listener. Both routes require browser pairing.
 
 Mimux does not install, authenticate, or administer Tailscale. It never enables Tailscale Funnel. The `mimux` CLI manages only the node-level HTTPS root handler that targets the configured Mimux port.
 
@@ -36,7 +36,7 @@ mimux tailscale status
 mimux status
 ```
 
-The root Serve mapping carries the embedded browser client, RPCs, and terminal WebSocket. Run `mimux pair --via tailscale` or choose Pair through Tailscale in Connections, scan the five-minute QR code, and confirm on the phone. Paired browsers use secure WebSocket transport for `/ws`. LAN and HTTPS origins pair separately.
+The root Serve mapping carries the embedded browser client and ordinary RPCs. Terminals, activity, profile tabs, and pairing updates use a shared WebTransport connection directly to the computer over UDP, normally port 7681. Permit that port on `tailscale0`; Tailscale Serve does not proxy it. The application supplies its certificate hashes and one-use connection ticket automatically. Run `mimux pair --via tailscale` or choose Pair through Tailscale in Connections and enter the pairing code in the phone PWA. LAN and HTTPS origins pair separately. See [the WebTransport phone test steps](connections.md#webtransport-streams).
 
 Disable only the Mimux mapping explicitly:
 
@@ -75,7 +75,7 @@ Each JSON object has `"schema_version": 1` and a typed `state`. Expected inactiv
 | 4 | Unhealthy server or conflicting Serve configuration |
 | 5 | Required executable, Tailscale state, capability, or permission unavailable |
 
-`mimux status` reads process and TCP listener state locally. Healthy means one `mimux-server` process owns every loopback listener on the configured port. Linux uses `/proc`; macOS and Windows use the platform socket tables through `listeners`. The command does not execute `mimux-server` or call an HTTP or WebSocket endpoint.
+`mimux status` reads process and TCP listener state locally. Healthy means one `mimux-server` process owns every loopback listener on the configured port. Linux uses `/proc`; macOS and Windows use the platform socket tables through `listeners`. The command does not execute `mimux-server` or call an HTTP or WebTransport endpoint.
 
 ## Equivalent manual Serve commands
 

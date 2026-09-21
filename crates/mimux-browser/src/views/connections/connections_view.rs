@@ -11,6 +11,7 @@ use crate::shared::ui::{
     button::{Button, ButtonVariant},
     card::Card,
     eyebrow::Eyebrow,
+    loading_ping::LoadingPing,
     screen::Screen,
     screen_body::{ScreenBody, ScreenBodyPresentation},
     select::{Select, SelectOption},
@@ -144,9 +145,7 @@ fn ConnectionSettings(controls: ConnectionControls) -> impl IntoView {
                 }
                     .into_any()
             }
-            None => {
-                view! { <p class="connection-description">"Loading connections..."</p> }.into_any()
-            }
+            None => view! { <LoadingPing label="Loading connections" /> }.into_any(),
         }}
     }
 }
@@ -436,10 +435,7 @@ fn PairedBrowsers(controls: ConnectionControls) -> impl IntoView {
                         }
                             .into_any()
                     }
-                    None => {
-                        view! { <p class="connection-description">"Loading paired browsers..."</p> }
-                            .into_any()
-                    }
+                    None => view! { <LoadingPing label="Loading paired browsers" /> }.into_any(),
                 }}
             </div>
         </Card>

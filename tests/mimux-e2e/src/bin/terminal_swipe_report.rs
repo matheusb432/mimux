@@ -1,5 +1,8 @@
 //! Release-browser swipe latency, frame pacing, and process resource measurements.
 
+#[path = "terminal_swipe_report/workspace.rs"]
+mod workspace;
+
 use std::{fs, path::Path, time::Duration};
 
 use anyhow::{Context as _, Result, ensure};
@@ -11,7 +14,7 @@ use mimux_e2e::{
     app::{self, ProfileFileFilterSeed, ServerOptions, TrackedProjectSeed},
     browser, handles,
 };
-use playwright_rs::{expect, protocol::Page};
+use playwright_rs::{expect, protocol::Locator};
 use serde::{Deserialize, Serialize};
 
 const ARTIFACTS: &str = ".artifacts/benchmarks/terminal-drag";
@@ -95,6 +98,7 @@ async fn main() -> Result<()> {
     let compatibility = ReportCompatibility::release(WORKLOAD.to_owned())?;
     let baseline_path = directory.join("baseline.json");
     let baseline = read_baseline(&baseline_path, &compatibility, update)?;
+    let workspace = workspace::Baselines::read(&root, update)?;
     fs::create_dir_all(&directory)?;
     let mut samples = Vec::new();
     for launch in 1..=3 {
@@ -119,6 +123,7 @@ async fn main() -> Result<()> {
     };
     custom_report::write_json_atomic(&directory.join("current.json"), &report, "swipe report")?;
     summarize(&report, baseline.as_ref())?;
+    workspace.measure(update).await?;
     if update {
         custom_report::write_json_atomic(&baseline_path, &report, "swipe baseline")?;
     }
@@ -191,8 +196,7 @@ async fn measure(projects: usize, output: bool) -> Result<Sample> {
         host.evaluate::<(), ()>(OBSERVE_SWIPE, None).await?;
         let cpu_start = tree.cpu_time_ns()?;
         swipe(
-            page,
-            from,
+            &host,
             bounds.x + bounds.width * if left { 0.8 } else { 0.2 },
             bounds.x + bounds.width * if left { 0.2 } else { 0.8 },
             bounds.y + bounds.height / 2.0,
@@ -278,8 +282,7 @@ while time.monotonic() < deadline:
     Ok(())
 }
 
-async fn swipe(page: &Page, name: &str, start_x: f64, end_x: f64, y: f64, kind: u32) -> Result<()> {
-    let host = page.locator(handles::terminal_host(name));
+async fn swipe(host: &Locator, start_x: f64, end_x: f64, y: f64, kind: u32) -> Result<()> {
     let started = tokio::time::Instant::now();
     let distance = end_x - start_x;
     let mut points = vec![(0, "pointerdown", start_x)];
@@ -420,36 +423,46 @@ fn summarize(report: &Report, baseline: Option<&Report>) -> Result<()> {
         };
         let before = metrics(baseline, projects, output)?;
         print_metrics("baseline", &before);
-        let budgets = [
-            ("move p95", after.move_p95_ms, before.move_p95_ms + 1.0),
-            (
-                "release p95",
-                after.release_p95_ms,
-                before.release_p95_ms + 1.0,
-            ),
-            ("frame p95", after.frame_p95_ms, before.frame_p95_ms + 2.0),
-            ("peak RSS", after.peak_rss_mib, before.peak_rss_mib + 32.0),
-            (
-                "CPU/gesture",
-                after.cpu_gesture_ms,
-                (before.cpu_gesture_ms * 1.2).max(before.cpu_gesture_ms + 10.0),
-            ),
-            (
-                "delayed frames",
-                after.delayed_frames_percent,
-                before.delayed_frames_percent + 1.0,
-            ),
-        ];
-        for (metric, value, budget) in budgets {
-            if value > budget {
-                println!("budget exceeded for {metric}: {value:.3} > {budget:.3}");
-                within_budget = false;
-            }
-        }
+        within_budget &= check_budget(&after, &before).is_ok();
     }
     ensure!(
         within_budget,
         "terminal drag exceeded a declared performance budget"
+    );
+    Ok(())
+}
+
+fn check_budget(after: &SwipeMetrics, before: &SwipeMetrics) -> Result<()> {
+    let mut within_budget = true;
+    let budgets = [
+        ("move p95", after.move_p95_ms, before.move_p95_ms + 1.0),
+        (
+            "release p95",
+            after.release_p95_ms,
+            before.release_p95_ms + 1.0,
+        ),
+        ("frame p95", after.frame_p95_ms, before.frame_p95_ms + 2.0),
+        ("peak RSS", after.peak_rss_mib, before.peak_rss_mib + 32.0),
+        (
+            "CPU/gesture",
+            after.cpu_gesture_ms,
+            (before.cpu_gesture_ms * 1.2).max(before.cpu_gesture_ms + 10.0),
+        ),
+        (
+            "delayed frames",
+            after.delayed_frames_percent,
+            before.delayed_frames_percent + 1.0,
+        ),
+    ];
+    for (metric, value, budget) in budgets {
+        if value > budget {
+            println!("budget exceeded for {metric}: {value:.3} > {budget:.3}");
+            within_budget = false;
+        }
+    }
+    ensure!(
+        within_budget,
+        "swipe exceeded a declared performance budget"
     );
     Ok(())
 }

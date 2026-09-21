@@ -1,6 +1,8 @@
 use holt_book::{story, variant};
 use leptos::prelude::*;
 
+mod centered;
+
 use crate::{
     bottom_shelf::BottomShelf,
     button::{Button, ButtonSize, ButtonVariant},
@@ -610,14 +612,13 @@ fn ProjectTab(demo: RailDemo, index: usize, affordance: SessionAffordance) -> im
                 .then(|| view! { <SessionChips demo index /> })}
             {(affordance == SessionAffordance::SegmentedUnderline)
                 .then(|| view! { <SessionSegments demo index /> })}
-            <Show when=move || is_active.get()>
-                <TabRailDismissButton
-                    aria_label=format!("Close {name} tab")
-                    on_click=Callback::new(move |()| demo.close_project(index))
-                >
-                    <LucideIcon icon=icondata::LuX size=15 />
-                </TabRailDismissButton>
-            </Show>
+            <TabRailDismissButton
+                visible=is_active
+                aria_label=format!("Close {name} tab")
+                on_click=Callback::new(move |()| demo.close_project(index))
+            >
+                <LucideIcon icon=icondata::LuX size=15 />
+            </TabRailDismissButton>
             {(affordance == SessionAffordance::Sheet)
                 .then(|| view! { <SessionSheet demo index open=sheet_open /> })}
         </TabRailItem>

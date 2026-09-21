@@ -16,16 +16,6 @@ impl UploadSelection {
         constraints: &UploadFileConstraints,
     ) -> Result<Self, UploadSelectionError> {
         let file_name = UploadFileName::try_new(file_name)?;
-        let extension = file_name
-            .as_str()
-            .rsplit_once('.')
-            .map(|(_, extension)| extension)
-            .filter(|extension| !extension.is_empty());
-        if !extension.is_some_and(|extension| constraints.allows_extension(extension)) {
-            return Err(UploadSelectionError::ExtensionNotAllowed {
-                extension: extension.map(str::to_owned),
-            });
-        }
         if size_bytes > constraints.size_bytes_max() {
             return Err(UploadSelectionError::TooLarge {
                 size_bytes,
@@ -52,8 +42,6 @@ impl UploadSelection {
 pub(super) enum UploadSelectionError {
     #[error(transparent)]
     FileName(#[from] UploadFileNameError),
-    #[error("the upload filename extension is not allowed")]
-    ExtensionNotAllowed { extension: Option<String> },
     #[error("the upload has {size_bytes} bytes; the maximum is {size_bytes_max}")]
     TooLarge {
         size_bytes: u64,
@@ -69,26 +57,17 @@ mod tests {
 
     fn constraints() -> UploadFileConstraints {
         UploadFileConstraints::try_from(GetUploadFileConstraintsResponse {
-            extensions_allowed: vec!["txt".into(), "md".into()],
             size_bytes_max: 1024,
         })
         .unwrap()
     }
 
     #[test]
-    fn selection_validates_name_extension_and_size_before_upload() {
-        let selection = UploadSelection::validate("notes.MD", 1024, &constraints()).unwrap();
+    fn selection_validates_a_safe_name_and_size_before_upload() {
+        let selection = UploadSelection::validate("video.MOV", 1024, &constraints()).unwrap();
 
-        assert_eq!(selection.file_name(), "notes.MD");
+        assert_eq!(selection.file_name(), "video.MOV");
         assert_eq!(selection.size_bytes(), 1024);
-        assert_eq!(
-            UploadSelection::validate("notes.exe", 12, &constraints()),
-            Err(UploadSelectionError::FileName(
-                UploadFileNameError::ExtensionNotAllowed {
-                    extension: Some("exe".into()),
-                }
-            )),
-        );
         assert_eq!(
             UploadSelection::validate("notes.md", 1025, &constraints()),
             Err(UploadSelectionError::TooLarge {

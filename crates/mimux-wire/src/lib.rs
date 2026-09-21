@@ -1,8 +1,10 @@
-//! Shared gRPC and terminal WebSocket contracts.
+//! Shared gRPC and WebTransport stream contracts.
 
 #[cfg(feature = "grpc")]
 mod grpc;
 
+#[cfg(feature = "grpc")]
+pub mod streaming;
 pub mod terminal;
 #[cfg(feature = "grpc")]
 pub mod terminal_activity;

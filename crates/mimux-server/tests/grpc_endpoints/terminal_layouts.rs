@@ -34,6 +34,7 @@ async fn create_project_with_layout(
     std::fs::create_dir(&directory).unwrap();
     client
         .create_project(pb::CreateProjectRequest {
+            profile_id: None,
             project_id: id.into(),
             display_name: id.into(),
             directory: directory.to_string_lossy().into(),

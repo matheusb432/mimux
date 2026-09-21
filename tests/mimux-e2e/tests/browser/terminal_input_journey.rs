@@ -19,8 +19,8 @@ use mimux_wire::pb::{
 use playwright_rs::{expect, protocol::Page};
 
 use crate::support::{
-    TerminalSwipeDirection, dialog, filter_has_text, focus_terminal, get_button, get_button_within,
-    get_group, swipe_terminal, tap_terminal,
+    TerminalSwipeDirection, dialog, focus_terminal, get_button, get_button_within, get_group,
+    swipe_terminal, tap_terminal,
 };
 
 const PALETTE_COMMAND: &str = "printf 'palette-action-marker\\n'";
@@ -144,17 +144,9 @@ async fn use_keyboard_joystick(page: &Page) -> Result<()> {
 }
 
 async fn configure_directional_controls(page: &Page) -> Result<()> {
-    page.locator(handles::TERMINAL_COMMAND_PALETTE)
-        .tap(None)
-        .await?;
-    get_button(page, "Terminal actions").tap(None).await?;
-    get_button(page, "Settings").tap(None).await?;
-    page.locator(handles::TERMINAL_SETTINGS_ROW)
-        .click(None)
-        .await?;
-    page.get_by_test_id("terminal-layout-settings-row")
-        .click(None)
-        .await?;
+    terminal::open_controls(page).await?;
+    get_button(page, "Settings").click(None).await?;
+    get_button(page, "Edit layout").click(None).await?;
     crate::support::get_tab(page, "Controls")
         .click(None)
         .await?;
@@ -170,19 +162,16 @@ async fn configure_directional_controls(page: &Page) -> Result<()> {
     get_button(page, "Add control").click(None).await?;
     get_button(page, "Arrow keys").click(None).await?;
     get_button(page, "Restore positions").click(None).await?;
-    let save = get_button_within(&dialog(page), "Save both keyboard variants");
+    let arranger = crate::support::get_dialog(page, "Default controls");
+    let save = get_button_within(&arranger, "Save both keyboard variants");
     save.click(None).await?;
     expect(save).to_be_disabled().await?;
-    get_button_within(&dialog(page), "Back").click(None).await?;
-    expect(dialog(page)).to_have_count(0).await?;
-    get_button(page, "Back to Terminal settings")
+    get_button_within(&arranger, "Back").click(None).await?;
+    get_button_within(&crate::support::get_dialog(page, "Terminal layout"), "Back")
         .click(None)
         .await?;
-    get_button(page, "Settings").click(None).await?;
-    get_button(page, "Back").click(None).await?;
-    page.locator(handles::session_button(MOBILE_SESSION_NAME))
-        .click(None)
-        .await?;
+    terminal::open_controls(page).await?;
+    get_button(page, "Terminal").click(None).await?;
     expect(page.locator(handles::TERM_HOST))
         .to_be_visible()
         .await?;
@@ -491,7 +480,7 @@ async fn user_operates_and_closes_a_mobile_tmux_session() -> Result<()> {
         server.authorize(page).await?;
 
         page.goto(&server.origin(), None).await?;
-        expect(filter_has_text(&page.locator(handles::EYEBROW), "Projects"))
+        expect(get_button(page, "New project"))
             .to_be_visible()
             .await?;
 
@@ -534,13 +523,31 @@ async fn user_operates_and_closes_a_mobile_tmux_session() -> Result<()> {
         ] {
             page.set_viewport_size(viewport).await?;
             focus_terminal(page).await?;
-            expect(get_button(page, "Close terminal tab"))
+            terminal::open_controls(page).await?;
+            expect(get_button(page, MOBILE_SESSION_NAME))
                 .to_be_visible()
                 .await?;
         }
-        get_button(page, "Close terminal tab").click(None).await?;
+        get_button(page, MOBILE_SESSION_NAME).hover(None).await?;
+        page.mouse().down(None).await?;
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        page.mouse().up(None).await?;
         expect(dialog(page)).to_have_count(0).await?;
-        expect(filter_has_text(&page.locator(handles::EYEBROW), "Projects"))
+        let actions = page.locator(handles::PROJECT_SESSION_ACTIONS.selector());
+        expect(actions.clone()).to_be_visible().await?;
+        expect(actions.clone()).to_be_focused().await?;
+        expect(actions.clone())
+            .to_have_attribute("aria-label", "Session mobile_work actions")
+            .await?;
+        expect(page.locator(handles::TERM_HOST))
+            .to_be_visible()
+            .await?;
+        let delete = actions.locator("button[role=\"menuitem\"]");
+        expect(delete.clone())
+            .to_have_text("Delete mobile_work")
+            .await?;
+        delete.click(None).await?;
+        expect(get_button(page, "New project"))
             .to_be_visible()
             .await?;
         errors.assert_silent()

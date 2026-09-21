@@ -333,10 +333,7 @@ mod tests {
             CMD_PALETTE_MENU_ENTRIES_MAX
         );
         assert_eq!(
-            full.add_target(
-                menu_id(1),
-                built_in(TerminalBuiltInAction::CreateProjectSession),
-            ),
+            full.add_target(menu_id(1), built_in(TerminalBuiltInAction::Tab),),
             Err(CommandPaletteDraftError::MenuFull)
         );
     }

@@ -310,20 +310,11 @@ pub async fn capture_form_viewports(page: &Page, name: &str) -> Result<()> {
                 .bounding_box()
                 .await?
                 .context("form header bounds")?;
-            let navigation = page
-                .locator(".application-tab-bar")
-                .bounding_box()
-                .await?
-                .context("navigation bounds")?;
             ensure!(
                 header.y >= 0.0
                     && header.x >= 0.0
                     && header.x + header.width <= f64::from(viewport.width) + 1.0,
                 "form header left the viewport: {header:?}"
-            );
-            ensure!(
-                (navigation.y + navigation.height - f64::from(viewport.height)).abs() <= 1.0,
-                "navigation left the viewport: {navigation:?}"
             );
             Recording::new(Engine::from_env()?, &format!("{name}_{size}"))?
                 .finish(page, true)
@@ -334,19 +325,13 @@ pub async fn capture_form_viewports(page: &Page, name: &str) -> Result<()> {
     Ok(())
 }
 
-/// Opens the layout workspace through application settings.
+/// Opens the shared layout library; contextual entry is covered by the workspace journey.
 pub async fn open_layout_workspace(
     page: &Page,
     server: &mimux_e2e::app::ServerProcess,
 ) -> Result<()> {
     server.authorize(page).await?;
-    page.goto(&server.origin(), None).await?;
-    get_button(page, "Settings").click(None).await?;
-    page.locator(handles::TERMINAL_SETTINGS_ROW)
-        .click(None)
-        .await?;
-    page.get_by_test_id("terminal-layout-settings-row")
-        .click(None)
+    page.goto(&server.url("/settings/terminal/layout"), None)
         .await?;
     Ok(())
 }

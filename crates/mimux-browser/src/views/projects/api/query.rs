@@ -34,8 +34,9 @@ fn list_projects_query() -> QueryScopeLocal<(), Result<Vec<Project>, RequestErro
     })
     .with_options(
         QueryOptions::new()
-            .with_stale_time(Duration::from_secs(30))
-            .with_gc_time(Duration::from_mins(5)),
+            .with_gc_time(Duration::from_mins(30))
+            .with_stale_time(Duration::from_mins(30))
+            .with_refetch_interval(Duration::from_mins(30)),
     )
 }
 
@@ -75,6 +76,7 @@ pub(crate) fn invalidate_project_queries() {
     let query_client = expect_context::<QueryClient>();
     query_client.invalidate_query_scope(list_projects_query());
     query_client.invalidate_query_scope(project_query());
+    crate::views::files::api::get_profile_file_scope::invalidate_profile_file_scope(query_client);
 }
 
 pub(crate) async fn reconcile_project_queries_after_mutation(
@@ -91,6 +93,7 @@ pub(crate) async fn reconcile_project_queries_after_mutation(
 
     query_client.invalidate_query_scope(list_projects_query());
     query_client.invalidate_query_scope(project_query());
+    crate::views::files::api::get_profile_file_scope::invalidate_profile_file_scope(query_client);
     let _ = query_client
         .fetch_query_local(list_projects_query(), ())
         .await;

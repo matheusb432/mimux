@@ -26,7 +26,7 @@ impl UnsavedChanges {
         expect_context()
     }
 
-    fn is_dirty(self) -> bool {
+    pub(crate) fn is_dirty(self) -> bool {
         self.drafts
             .with(|drafts| drafts.iter().any(|draft| draft.try_get().unwrap_or(false)))
     }

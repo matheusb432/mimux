@@ -5,6 +5,7 @@ mod delete_project;
 mod disable_project;
 mod enable_project;
 mod list_directory;
+mod project_mutation;
 pub(crate) mod query;
 mod set_project_appearance;
 mod update_project;

@@ -13,7 +13,8 @@ use sqlx::{
 };
 
 use crate::ports::{
-    FileDirectoryEntry, FileMetadata, FileSystem, FileSystemError, FileSystemErrorKind, OpenedPath,
+    BoundedFileDirectoryEntries, FileDirectoryEntry, FileMetadata, FileSystem, FileSystemError,
+    FileSystemErrorKind, FileSystemProbe, OpenedPath,
 };
 
 #[derive(Clone)]
@@ -180,7 +181,7 @@ impl TempFileSystem {
     }
 }
 
-impl FileSystem for TempFileSystem {
+impl FileSystemProbe for TempFileSystem {
     fn home_dir(&self) -> Option<PathBuf> {
         Some(self.home.clone())
     }
@@ -190,7 +191,9 @@ impl FileSystem for TempFileSystem {
             .map(|metadata| file_metadata(&metadata))
             .map_err(|error| file_system_error(&error))
     }
+}
 
+impl FileSystem for TempFileSystem {
     fn open(&self, path: &Path) -> Result<Box<dyn OpenedPath>, FileSystemError> {
         TempOpenedPath::open(path).map(|opened| Box::new(opened) as Box<dyn OpenedPath>)
     }
@@ -233,9 +236,12 @@ impl OpenedPath for TempOpenedPath {
         &self.metadata
     }
 
-    fn read_dir(&self) -> Result<Vec<FileDirectoryEntry>, FileSystemError> {
+    fn read_dir_bounded(
+        &self,
+        entries_max: usize,
+    ) -> Result<BoundedFileDirectoryEntries, FileSystemError> {
         let entries = std::fs::read_dir(&self.path).map_err(|error| file_system_error(&error))?;
-        Ok(entries
+        let mut entries = entries
             .filter_map(Result::ok)
             .filter_map(|entry| {
                 let file_type = entry.file_type().ok()?;
@@ -248,17 +254,10 @@ impl OpenedPath for TempOpenedPath {
                     metadata,
                 })
             })
-            .collect())
-    }
-
-    fn read(&mut self) -> Result<Vec<u8>, FileSystemError> {
-        let mut bytes = Vec::new();
-        self.file
-            .as_mut()
-            .ok_or_else(not_a_file)?
-            .read_to_end(&mut bytes)
-            .map_err(|error| file_system_error(&error))?;
-        Ok(bytes)
+            .collect::<Vec<_>>();
+        let has_more = entries.len() > entries_max;
+        entries.truncate(entries_max);
+        Ok(BoundedFileDirectoryEntries { entries, has_more })
     }
 
     fn read_bounded(&mut self, bytes_max: u64) -> Result<Vec<u8>, FileSystemError> {

@@ -11,6 +11,9 @@ The browser calls the gRPC file service, whose adapter decodes requests and invo
 Application operations own listing, search, read, and upload decisions; infrastructure opens filesystem paths, applies project visibility, and stores uploads.
 
 Profiles select the initial browsing scope, while projects supply configured roots, ignore settings, and upload destinations.
+The authenticated app shell preloads and retains the active profile, project catalog, and active profile's file scope.
+These queries refresh every 30 minutes; profile and project mutations invalidate the affected queries immediately.
+Files derives header actions from the resolved profile, so an unresolved root never offers home-directory uploads.
 Ordinary reads and uploads carry absolute paths. Project uploads carry the project ID and the confirmed destination; the application resolves the current setting and rejects a changed destination.
 For the dependency rules behind this flow, read [Project architecture](architecture.md).
 

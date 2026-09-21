@@ -4,6 +4,14 @@ use leptos::{html, prelude::*};
 #[cfg(target_arch = "wasm32")]
 use leptos_use::{UseEventListenerOptions, use_event_listener_with_options};
 
+#[path = "tab_rail/drawer.rs"]
+pub mod drawer;
+#[cfg(target_arch = "wasm32")]
+#[path = "tab_rail/long_press.rs"]
+mod long_press;
+#[path = "tab_rail/scrub.rs"]
+pub(crate) mod scrub;
+
 #[cfg(target_arch = "wasm32")]
 const TAB_RAIL_WHEEL_LINE_HEIGHT_PIXELS: f64 = 16.0;
 
@@ -18,6 +26,8 @@ pub enum TabRailPresentation {
     TopLevel,
     /// Fits inside another surface without safe-area padding.
     Embedded,
+    /// Centers the active tab in one of three equal-width slots, with empty end slots.
+    Centered,
 }
 
 impl TabRailPresentation {
@@ -26,9 +36,13 @@ impl TabRailPresentation {
         match self {
             Self::TopLevel => "ui-tab-rail-top-level",
             Self::Embedded => "ui-tab-rail-embedded",
+            Self::Centered => "ui-tab-rail-centered",
         }
     }
 }
+
+#[derive(Clone, Copy)]
+struct TabRailLayout(TabRailPresentation);
 
 /// Selects the semantic color of a [`TabRailAction`].
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -52,47 +66,102 @@ impl TabRailActionTone {
 
 /// Renders a compact, horizontally scrollable tab rail.
 ///
-/// `start_el` scrolls with the tabs in every display mode.
+/// Centered rails contain only tab items; their actions belong in the optional drawer.
+/// Other presentations keep `start_el` in the scrolling track.
 #[component]
 pub fn TabRail(
     children: Children,
     #[prop(optional, into)] start_el: ViewFnOnce,
     #[prop(optional)] presentation: TabRailPresentation,
+    #[prop(optional)] drawer: Option<drawer::TabRailDrawer>,
+    #[prop(optional)] leading: Option<ViewFn>,
+    /// Receives the centered tab index when the user releases a drag.
+    #[prop(optional)]
+    on_centered_change: Option<Callback<usize>>,
     #[prop(optional, into)] aria_label: Option<String>,
     #[prop(optional, into)] test_id: Option<String>,
 ) -> impl IntoView {
+    provide_context(TabRailLayout(presentation));
     let embedded = presentation == TabRailPresentation::Embedded;
+    #[cfg(target_arch = "wasm32")]
+    let interaction = (presentation == TabRailPresentation::Centered)
+        .then(|| use_context::<scrub::TabRailScrub>().unwrap_or_else(scrub::TabRailScrub::new));
+    #[cfg(target_arch = "wasm32")]
+    let scrolling = interaction.map_or_else(NodeRef::new, |interaction| interaction.scrolling);
+    #[cfg(not(target_arch = "wasm32"))]
     let scrolling = NodeRef::<html::Div>::new();
     #[cfg(target_arch = "wasm32")]
-    install_tab_rail_wheel_scroll(scrolling);
-    let start_el = view! { <div class="flex flex-none items-stretch">{start_el.run()}</div> };
+    {
+        if let Some(interaction) = interaction {
+            provide_context(interaction);
+            interaction.install(on_centered_change);
+        }
+        install_tab_rail_wheel_scroll(scrolling, interaction);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = on_centered_change;
+    let start_el = (presentation != TabRailPresentation::Centered)
+        .then(|| view! { <div class="flex flex-none items-stretch">{start_el.run()}</div> });
+    let has_leading = leading.is_some();
+    let leading =
+        leading.map(|leading| view! { <div class="ui-tab-rail-leading">{leading.run()}</div> });
     let scrolling_content = view! {
-        <div node_ref=scrolling class="ui-tab-rail-scrolling">
+        <div node_ref=scrolling class="ui-tab-rail-scrolling" data-leading=has_leading.to_string()>
+            {leading}
             {start_el}
             {children()}
         </div>
     };
+    if let Some(drawer) = &drawer {
+        drawer::install_drawer_gesture(scrolling, drawer.disclosure);
+    }
+    let disclosure_container = drawer
+        .as_ref()
+        .map(|drawer| drawer.disclosure.container_ref());
+    let has_drawer = drawer.is_some();
+    let drawer = drawer.map(|drawer| view! { <drawer::TabRailDrawerSurface drawer /> });
     let class = format!("ui-tab-rail {}", presentation.as_class());
 
-    if embedded {
+    let view = if embedded {
         view! {
-            <div data-testid=test_id role="group" aria-label=aria_label class=class>
+            <div
+                data-testid=test_id
+                role="group"
+                aria-label=aria_label
+                class=class
+                class:relative=has_drawer
+            >
                 {scrolling_content}
+                {drawer}
             </div>
         }
         .into_any()
     } else {
         view! {
-            <nav data-testid=test_id aria-label=aria_label class=class>
+            <nav data-testid=test_id aria-label=aria_label class=class class:relative=has_drawer>
                 {scrolling_content}
+                {drawer}
             </nav>
         }
         .into_any()
+    };
+    if let Some(container) = disclosure_container {
+        view! {
+            <div class="contents" node_ref=container>
+                {view}
+            </div>
+        }
+        .into_any()
+    } else {
+        view
     }
 }
 
 #[cfg(target_arch = "wasm32")]
-fn install_tab_rail_wheel_scroll(scrolling: NodeRef<html::Div>) {
+fn install_tab_rail_wheel_scroll(
+    scrolling: NodeRef<html::Div>,
+    interaction: Option<scrub::TabRailScrub>,
+) {
     let _remove_wheel_listener = use_event_listener_with_options(
         scrolling,
         leptos::ev::wheel,
@@ -121,6 +190,10 @@ fn install_tab_rail_wheel_scroll(scrolling: NodeRef<html::Div>) {
             }
 
             event.prevent_default();
+            if let Some(interaction) = interaction {
+                interaction.wheel(scroll_delta_pixels);
+                return;
+            }
             let options = web_sys::ScrollToOptions::new();
             options.set_left(scroll_delta_pixels);
             options.set_behavior(web_sys::ScrollBehavior::Auto);
@@ -199,23 +272,34 @@ pub fn TabRailItem(
     #[prop(into)] available: Signal<bool>,
     #[prop(optional, into)] fit_content: Signal<bool>,
     #[prop(optional)] custom_indicator: bool,
+    #[prop(optional, into)] preview_target: Option<String>,
     #[prop(optional, into)] test_id: Option<String>,
     #[prop(optional, into)] data_name: Option<String>,
     #[prop(optional)] node_ref: NodeRef<html::Div>,
 ) -> impl IntoView {
+    let presentation =
+        use_context::<TabRailLayout>().map_or(TabRailPresentation::TopLevel, |layout| layout.0);
     #[cfg(target_arch = "wasm32")]
-    install_active_tab_scroll(active, node_ref);
+    install_active_tab_scroll(active, node_ref, presentation);
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = presentation;
 
     view! {
         <div
             node_ref=node_ref
             data-testid=test_id
             data-tab-name=data_name
+            data-rail-default-target=preview_target
             class="ui-tab-rail-item"
             class:opacity-60=move || !available.get()
             class:min-w-fit=move || fit_content.get()
+            data-active=move || active.get().to_string()
         >
             {children()}
+            {(!custom_indicator)
+                .then(|| {
+                    view! { <span aria-hidden="true" class="ui-tab-rail-pending-indicator"></span> }
+                })}
             <span
                 aria-hidden="true"
                 class="ui-tab-rail-active-indicator"
@@ -226,23 +310,42 @@ pub fn TabRailItem(
 }
 
 #[cfg(target_arch = "wasm32")]
-fn install_active_tab_scroll(active: Signal<bool>, item: NodeRef<html::Div>) {
+fn install_active_tab_scroll(
+    active: Signal<bool>,
+    item: NodeRef<html::Div>,
+    presentation: TabRailPresentation,
+) {
+    let width = (presentation == TabRailPresentation::Centered)
+        .then(|| leptos_use::use_element_size(item).width);
+    let centered_active_item = (presentation == TabRailPresentation::Centered)
+        .then(|| use_context::<scrub::TabRailScrub>())
+        .flatten();
     Effect::new(move |_| {
+        if let Some(width) = width {
+            let _ = width.get();
+        }
         if !active.get() {
             return;
         }
-
-        request_animation_frame(move || {
-            if active.try_get_untracked() != Some(true) {
+        if let Some(active_item) = centered_active_item {
+            active_item.active_item.set(Some(item));
+            if active_item.is_dragging() {
                 return;
             }
-            scroll_active_tab_into_view(item);
+        }
+
+        request_animation_frame(move || {
+            if active.try_get_untracked() != Some(true)
+                || centered_active_item.is_some_and(|rail| rail.is_dragging())
+            {
+                return;
+            }
+            scroll_active_tab_into_view(item, presentation);
         });
     });
 }
 
-#[cfg(target_arch = "wasm32")]
-fn scroll_active_tab_into_view(item: NodeRef<html::Div>) {
+fn scroll_active_tab_into_view(item: NodeRef<html::Div>, presentation: TabRailPresentation) {
     let Some(item) = item.get_untracked() else {
         return;
     };
@@ -252,6 +355,7 @@ fn scroll_active_tab_into_view(item: NodeRef<html::Div>) {
     let rail_bounds = rail.get_bounding_client_rect();
     let item_bounds = item.get_bounding_client_rect();
     let Some(scroll_delta_pixels) = active_tab_scroll_delta_pixels(
+        presentation,
         rail_bounds.left(),
         rail_bounds.right(),
         item_bounds.left(),
@@ -270,14 +374,18 @@ fn scroll_active_tab_into_view(item: NodeRef<html::Div>) {
     rail.scroll_to_with_scroll_to_options(&options);
 }
 
-#[cfg(any(target_arch = "wasm32", test))]
 fn active_tab_scroll_delta_pixels(
+    presentation: TabRailPresentation,
     rail_left_pixels: f64,
     rail_right_pixels: f64,
     tab_left_pixels: f64,
     tab_right_pixels: f64,
 ) -> Option<f64> {
-    if tab_left_pixels < rail_left_pixels {
+    if presentation == TabRailPresentation::Centered {
+        let delta =
+            (tab_left_pixels + tab_right_pixels - rail_left_pixels - rail_right_pixels) / 2.0;
+        (delta.abs() > 0.5).then_some(delta)
+    } else if tab_left_pixels < rail_left_pixels {
         Some(tab_left_pixels - rail_left_pixels)
     } else if tab_right_pixels > rail_right_pixels {
         Some(tab_right_pixels - rail_right_pixels)
@@ -286,7 +394,6 @@ fn active_tab_scroll_delta_pixels(
     }
 }
 
-#[cfg(target_arch = "wasm32")]
 fn prefers_reduced_motion() -> bool {
     window()
         .match_media("(prefers-reduced-motion: reduce)")
@@ -304,8 +411,13 @@ pub fn TabRailItemTrigger(
     #[prop(into)] active: Signal<bool>,
     #[prop(into)] available: Signal<bool>,
     #[prop(optional)] node_ref: NodeRef<html::Button>,
+    #[prop(optional_no_strip)] on_long_press: Option<Callback<()>>,
 ) -> impl IntoView {
     let class = format!("{TAB_RAIL_CONTROL_CLASS} ui-tab-rail-item-trigger");
+    #[cfg(target_arch = "wasm32")]
+    long_press::install(node_ref, on_long_press);
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = on_long_press;
 
     view! {
         <button
@@ -337,11 +449,20 @@ pub fn TabRailDismissButton(
     children: Children,
     on_click: Callback<()>,
     #[prop(into)] aria_label: String,
+    #[prop(default = true.into(), into)] visible: Signal<bool>,
 ) -> impl IntoView {
     let class = format!("{TAB_RAIL_CONTROL_CLASS} ui-tab-rail-dismiss");
 
     view! {
-        <button type="button" aria-label=aria_label class=class on:click=move |_| on_click.run(())>
+        <button
+            type="button"
+            aria-label=aria_label
+            aria-hidden=move || (!visible.get()).to_string()
+            prop:disabled=move || !visible.get()
+            data-visible=move || visible.get().to_string()
+            class=class
+            on:click=move |_| on_click.run(())
+        >
             {children()}
         </button>
     }
@@ -349,16 +470,22 @@ pub fn TabRailDismissButton(
 
 #[cfg(test)]
 mod tests {
-    use super::active_tab_scroll_delta_pixels;
+    use super::{TabRailPresentation, active_tab_scroll_delta_pixels};
 
     #[test]
     fn visible_active_tab_keeps_the_rail_stationary() {
         assert_eq!(
-            active_tab_scroll_delta_pixels(40.0, 440.0, 40.0, 140.0),
+            active_tab_scroll_delta_pixels(TabRailPresentation::TopLevel, 40.0, 440.0, 40.0, 140.0),
             None
         );
         assert_eq!(
-            active_tab_scroll_delta_pixels(40.0, 440.0, 340.0, 440.0),
+            active_tab_scroll_delta_pixels(
+                TabRailPresentation::TopLevel,
+                40.0,
+                440.0,
+                340.0,
+                440.0
+            ),
             None
         );
     }
@@ -366,12 +493,34 @@ mod tests {
     #[test]
     fn clipped_active_tab_moves_the_nearest_edge_into_view() {
         assert_eq!(
-            active_tab_scroll_delta_pixels(40.0, 440.0, 16.0, 116.0),
+            active_tab_scroll_delta_pixels(TabRailPresentation::TopLevel, 40.0, 440.0, 16.0, 116.0),
             Some(-24.0)
         );
         assert_eq!(
-            active_tab_scroll_delta_pixels(40.0, 440.0, 370.0, 470.0),
+            active_tab_scroll_delta_pixels(
+                TabRailPresentation::TopLevel,
+                40.0,
+                440.0,
+                370.0,
+                470.0
+            ),
             Some(30.0)
+        );
+    }
+
+    #[test]
+    fn centered_tabs_align_even_when_fully_visible() {
+        assert_eq!(
+            active_tab_scroll_delta_pixels(TabRailPresentation::Centered, 0.0, 390.0, 0.0, 130.0),
+            Some(-130.0)
+        );
+        assert_eq!(
+            active_tab_scroll_delta_pixels(TabRailPresentation::Centered, 0.0, 390.0, 130.0, 260.0),
+            None
+        );
+        assert_eq!(
+            active_tab_scroll_delta_pixels(TabRailPresentation::Centered, 0.0, 390.0, 260.0, 390.0),
+            Some(130.0)
         );
     }
 }

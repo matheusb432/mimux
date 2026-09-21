@@ -23,8 +23,7 @@ pub enum DialogModalHeader {
 }
 
 pub use actions::DialogActions;
-pub use backdrop::DialogBackdrop;
-pub(super) use backdrop::DialogPresentation;
+pub use backdrop::{DialogBackdrop, DialogPresentation};
 pub use confirmation_dialog::{
     ConfirmationDialog, ConfirmationDialogContent, ConfirmationDialogTrigger,
     ConfirmationDialogTriggerPresentation,
@@ -32,7 +31,6 @@ pub use confirmation_dialog::{
 pub use modal::{DialogModal, DialogModalSize};
 pub use notifications::DialogNotificationProvider;
 pub use root::{
-    DialogControl, DialogRoot, DialogRootPresentation, DialogTrigger, DialogTriggerPresentation,
-    use_dialog_control,
+    DialogControl, DialogRoot, DialogTrigger, DialogTriggerPresentation, use_dialog_control,
 };
 pub use sheet::{DialogSheet, DialogSheetPresentation};

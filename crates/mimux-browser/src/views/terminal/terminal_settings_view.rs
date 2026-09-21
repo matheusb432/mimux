@@ -47,7 +47,6 @@ pub(crate) fn TerminalSettingsView() -> impl IntoView {
                 on_back=Callback::new(move |()| app_navigation.settings.application())
             />
             <ScreenBody presentation=ScreenBodyPresentation::Settings>
-                <super::terminal_layouts::layout_settings_view::TerminalLayoutSettingsLink />
                 <Eyebrow>{t_string!(i18n, terminal_settings.theme)}</Eyebrow>
                 <Card role="radiogroup" aria_label=t_string!(i18n, terminal_settings.theme_group)>
                     <For each=move || TerminalTheme::ALL.to_vec() key=|theme| theme.id() let:theme>

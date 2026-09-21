@@ -184,6 +184,7 @@ async fn add_projects(database: &TestDatabase, profile_name: &str, project_ids: 
         let normalized = project_id.as_ref().to_ascii_lowercase();
         let result = create_project::execute(
             create_project::CreateProject {
+                profile_id: None,
                 terminal_layout: mimux_models::terminal_layout::ProjectTerminalLayout::default(),
                 upload_directory:
                     mimux_models::project::upload_directory::ProjectUploadDirectory::default(),

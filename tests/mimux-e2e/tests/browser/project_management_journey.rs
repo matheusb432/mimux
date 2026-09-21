@@ -271,7 +271,7 @@ async fn project_edits_and_availability_reconcile_profile_views() -> Result<()> 
         expect(page.get_by_text("Deleted project \"MX\"", true))
             .to_be_visible()
             .await?;
-        expect(page.get_by_text("No projects yet.", true))
+        expect(page.get_by_text("Add your first project to start working.", true))
             .to_be_visible()
             .await?;
 

@@ -56,6 +56,7 @@ use crate::{
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ProjectEditorTab {
+    Terminal,
     Details,
     Appearance,
 }
@@ -77,7 +78,7 @@ pub(crate) fn ProjectDetailView() -> impl IntoView {
     RoutedAppBarController::expect().configure(RoutedAppBarConfig::new(
         title,
         t_string!(i18n, project_detail.back_to_projects),
-        Callback::new(move |()| app_navigation.settings.projects()),
+        Callback::new(move |()| app_navigation.terminal.picker()),
     ));
 
     match project_id {
@@ -87,10 +88,17 @@ pub(crate) fn ProjectDetailView() -> impl IntoView {
 }
 
 #[component]
-fn ProjectDetail(project_id: ProjectId) -> impl IntoView {
+pub(crate) fn ProjectDetail(
+    project_id: ProjectId,
+    #[prop(optional)] initial_terminal: bool,
+) -> impl IntoView {
     let i18n = use_i18n();
     let project_resource = use_get_project(project_id);
-    let active_tab = RwSignal::new(ProjectEditorTab::Details);
+    let active_tab = RwSignal::new(if initial_terminal {
+        ProjectEditorTab::Terminal
+    } else {
+        ProjectEditorTab::Details
+    });
 
     view! {
         <Transition fallback=move || {
@@ -263,7 +271,7 @@ fn ProjectDetailContent(project: Project, active_tab: RwSignal<ProjectEditorTab>
                     project_detail.deleted,
                     project_id = deleted_project_id.as_str()
                 ));
-                app_navigation.settings.projects();
+                app_navigation.terminal.picker();
             }
             Err(error) => {
                 toasts.error(report_request_error(
@@ -290,7 +298,7 @@ fn ProjectDetailContent(project: Project, active_tab: RwSignal<ProjectEditorTab>
     } else {
         t_string!(i18n, project_detail.disabled_hint).to_owned()
     });
-    let app_bar_project_id = project_id_label.clone();
+    let app_bar_title = project.display_name().to_string();
     let disable_dialog_project_id = project_id_label.clone();
     let delete_dialog_project_id = project_id_label;
     let disable_confirmation_open = RwSignal::new(false);
@@ -308,7 +316,7 @@ fn ProjectDetailContent(project: Project, active_tab: RwSignal<ProjectEditorTab>
         });
     });
     let app_bar_action = ViewFn::from(move || match active_tab.get() {
-        ProjectEditorTab::Details => view! {
+        ProjectEditorTab::Terminal | ProjectEditorTab::Details => view! {
             <IconButton
                 variant=IconButtonVariant::Primary
                 button_type=ButtonType::Submit
@@ -338,9 +346,9 @@ fn ProjectDetailContent(project: Project, active_tab: RwSignal<ProjectEditorTab>
     });
     RoutedAppBarController::expect().configure(
         RoutedAppBarConfig::new(
-            app_bar_project_id,
+            app_bar_title,
             t_string!(i18n, project_detail.back_to_projects),
-            Callback::new(move |()| app_navigation.settings.projects()),
+            Callback::new(move |()| app_navigation.terminal.picker()),
         )
         .with_action(app_bar_action),
     );
@@ -350,6 +358,11 @@ fn ProjectDetailContent(project: Project, active_tab: RwSignal<ProjectEditorTab>
             presentation=TabRailPresentation::Embedded
             aria_label=t_string!(i18n, project_detail.editor_tabs).to_owned()
         >
+            <ProjectEditorTabItem
+                tab=ProjectEditorTab::Terminal
+                active_tab
+                label=t_string!(i18n, workspace.layout).to_owned()
+            />
             <ProjectEditorTabItem
                 tab=ProjectEditorTab::Details
                 active_tab
@@ -362,9 +375,11 @@ fn ProjectDetailContent(project: Project, active_tab: RwSignal<ProjectEditorTab>
             />
         </TabRail>
         <ScreenBody presentation=ScreenBodyPresentation::Settings>
-            <div class:hidden=move || active_tab.get() != ProjectEditorTab::Details>
+            <div class:hidden=move || active_tab.get() == ProjectEditorTab::Appearance>
                 <div class="flex items-center justify-between gap-3">
-                    <Eyebrow>{t_string!(i18n, project_detail.metadata)}</Eyebrow>
+                    <Show when=move || active_tab.get() == ProjectEditorTab::Details>
+                        <Eyebrow>{t_string!(i18n, project_detail.metadata)}</Eyebrow>
+                    </Show>
                     <Show when=move || metadata_dirty.get()>
                         <Badge tone=BadgeTone::Accent>
                             {t_string!(i18n, project_detail.unsaved)}
@@ -372,6 +387,9 @@ fn ProjectDetailContent(project: Project, active_tab: RwSignal<ProjectEditorTab>
                     </Show>
                 </div>
                 <ProjectForm
+                    terminal_only=Signal::derive(move || {
+                        active_tab.get() == ProjectEditorTab::Terminal
+                    })
                     mode=ProjectFormMode::Update {
                         project: project.clone(),
                         on_submit: Callback::new(move |changes: ProjectChanges| {
@@ -403,96 +421,98 @@ fn ProjectDetailContent(project: Project, active_tab: RwSignal<ProjectEditorTab>
                     on_confirm=confirm_update
                 />
 
-                <Eyebrow>{t_string!(i18n, project_detail.danger_zone)}</Eyebrow>
-                <div class="ui-danger-zone">
-                    <ConfirmationDialog
-                        open=disable_confirmation_open
-                        trigger_test_id=test_ids::PROJECT_ACTIVE.value()
-                    >
-                        <div class="flex min-h-touch-target items-center gap-3">
-                            <ListItemText>
-                                <span>{t_string!(i18n, project_detail.active)}</span>
-                                <span>{active_hint.get_value()}</span>
-                            </ListItemText>
-                            <Toggle
-                                checked=Signal::derive(move || enabled)
-                                disabled=active_pending
-                                aria_busy=active_pending
-                                aria_label=t_string!(i18n, project_detail.active)
-                                test_id=test_ids::PROJECT_ACTIVE.value()
-                                on_change=Callback::new(move |active| {
-                                    if active {
-                                        enable_project
-                                            .dispatch_local(project_id_for_enable.get_untracked());
-                                    } else {
-                                        disable_confirmation_open.set(true);
-                                    }
-                                })
-                            />
-                        </div>
-                        <ConfirmationDialogContent
-                            close_label=t_string!(i18n, common.close)
-                            close_disabled=disable_project.pending()
-                            title=td_string!(
-                                i18n.get_locale(),
-                                   project_detail.disable_title,
-                                   project_id = disable_dialog_project_id.as_str()
-                            )
-                            description=t_string!(i18n, project_detail.disable_description)
+                <div class:hidden=move || active_tab.get() != ProjectEditorTab::Details>
+                    <Eyebrow>{t_string!(i18n, project_detail.danger_zone)}</Eyebrow>
+                    <div class="ui-danger-zone">
+                        <ConfirmationDialog
+                            open=disable_confirmation_open
+                            trigger_test_id=test_ids::PROJECT_ACTIVE.value()
                         >
-                            <DialogActions slot:actions>
-                                <IconButton
-                                    variant=IconButtonVariant::Primary
-                                    aria_label=t_string!(i18n, project_detail.disable)
-                                    tone=IconButtonTone::Danger
-                                    aria_busy=disable_project.pending()
-                                    on_click=Callback::new(move |()| {
-                                        disable_project
-                                            .dispatch_local(project_id_for_disable.get_untracked());
+                            <div class="flex min-h-touch-target items-center gap-3">
+                                <ListItemText>
+                                    <span>{t_string!(i18n, project_detail.active)}</span>
+                                    <span>{active_hint.get_value()}</span>
+                                </ListItemText>
+                                <Toggle
+                                    checked=Signal::derive(move || enabled)
+                                    disabled=active_pending
+                                    aria_busy=active_pending
+                                    aria_label=t_string!(i18n, project_detail.active)
+                                    test_id=test_ids::PROJECT_ACTIVE.value()
+                                    on_change=Callback::new(move |active| {
+                                        if active {
+                                            enable_project
+                                                .dispatch_local(project_id_for_enable.get_untracked());
+                                        } else {
+                                            disable_confirmation_open.set(true);
+                                        }
                                     })
-                                >
-                                    <LucideIcon icon=icondata::LuPower size=24 />
-                                </IconButton>
-                            </DialogActions>
-                        </ConfirmationDialogContent>
-                    </ConfirmationDialog>
-                    <div class="ui-delete-section mt-4">
-                        <p class="text-sm font-semibold text-text">
-                            {t_string!(i18n, project_detail.delete)}
-                        </p>
-                        <p class="mt-1 mb-3 text-xs leading-relaxed text-dim">
-                            {t_string!(i18n, project_detail.delete_hint)}
-                        </p>
-                        <ConfirmationDialog>
-                            <ConfirmationDialogTrigger presentation=ConfirmationDialogTriggerPresentation::DangerAction>
-                                {t_string!(i18n, project_detail.delete)}
-                            </ConfirmationDialogTrigger>
+                                />
+                            </div>
                             <ConfirmationDialogContent
                                 close_label=t_string!(i18n, common.close)
-                                close_disabled=delete_project.pending()
+                                close_disabled=disable_project.pending()
                                 title=td_string!(
                                     i18n.get_locale(),
-                                       project_detail.delete_title,
-                                       project_id = delete_dialog_project_id.as_str()
+                                   project_detail.disable_title,
+                                   project_id = disable_dialog_project_id.as_str()
                                 )
-                                description=t_string!(i18n, project_detail.delete_description)
+                                description=t_string!(i18n, project_detail.disable_description)
                             >
                                 <DialogActions slot:actions>
                                     <IconButton
                                         variant=IconButtonVariant::Primary
-                                        aria_label=t_string!(i18n, common.delete)
+                                        aria_label=t_string!(i18n, project_detail.disable)
                                         tone=IconButtonTone::Danger
-                                        aria_busy=delete_project.pending()
+                                        aria_busy=disable_project.pending()
                                         on_click=Callback::new(move |()| {
-                                            delete_project
-                                                .dispatch_local(project_id_for_delete.get_untracked());
+                                            disable_project
+                                                .dispatch_local(project_id_for_disable.get_untracked());
                                         })
                                     >
-                                        <LucideIcon icon=icondata::LuTrash2 size=24 />
+                                        <LucideIcon icon=icondata::LuPower size=24 />
                                     </IconButton>
                                 </DialogActions>
                             </ConfirmationDialogContent>
                         </ConfirmationDialog>
+                        <div class="ui-delete-section mt-4">
+                            <p class="text-sm font-semibold text-text">
+                                {t_string!(i18n, project_detail.delete)}
+                            </p>
+                            <p class="mt-1 mb-3 text-xs leading-relaxed text-dim">
+                                {t_string!(i18n, project_detail.delete_hint)}
+                            </p>
+                            <ConfirmationDialog>
+                                <ConfirmationDialogTrigger presentation=ConfirmationDialogTriggerPresentation::DangerAction>
+                                    {t_string!(i18n, project_detail.delete)}
+                                </ConfirmationDialogTrigger>
+                                <ConfirmationDialogContent
+                                    close_label=t_string!(i18n, common.close)
+                                    close_disabled=delete_project.pending()
+                                    title=td_string!(
+                                        i18n.get_locale(),
+                                       project_detail.delete_title,
+                                       project_id = delete_dialog_project_id.as_str()
+                                    )
+                                    description=t_string!(i18n, project_detail.delete_description)
+                                >
+                                    <DialogActions slot:actions>
+                                        <IconButton
+                                            variant=IconButtonVariant::Primary
+                                            aria_label=t_string!(i18n, common.delete)
+                                            tone=IconButtonTone::Danger
+                                            aria_busy=delete_project.pending()
+                                            on_click=Callback::new(move |()| {
+                                                delete_project
+                                                    .dispatch_local(project_id_for_delete.get_untracked());
+                                            })
+                                        >
+                                            <LucideIcon icon=icondata::LuTrash2 size=24 />
+                                        </IconButton>
+                                    </DialogActions>
+                                </ConfirmationDialogContent>
+                            </ConfirmationDialog>
+                        </div>
                     </div>
                 </div>
             </div>

@@ -1,10 +1,9 @@
-use std::path::Path;
-
 use anyhow::Context as _;
 use mimux_models::{ProfileFileFilter, ProfileId, ProjectId};
 use sqlx::Acquire as _;
 use thiserror::Error;
 
+use super::profile_file_scope;
 use crate::ports::FileSystem;
 
 #[derive(Debug)]
@@ -42,59 +41,25 @@ pub async fn execute(
         .begin()
         .await
         .context("starting profile file scope read transaction")?;
-    let rows = sqlx::query!(
-        r#"
-        SELECT
-            profile.file_filter AS "file_filter!",
-            project.project_id AS "project_id?",
-            project.directory AS "directory?"
-        FROM profile
-        LEFT JOIN profile_project
-          ON profile_project.profile_id = profile.profile_id
-         AND profile_project.position IS NOT NULL
-        LEFT JOIN project
-          ON project.project_id = profile_project.project_id
-         AND project.disabled_at IS NULL
-        WHERE profile.profile_id = ?1
-        ORDER BY profile_project.position
-        "#,
-        query.profile_id.as_ref(),
-    )
-    .fetch_all(&mut *transaction)
-    .await
-    .context("reading profile file scope")?;
-    let Some(first) = rows.first() else {
-        return Err(GetProfileFileScopeError::ProfileNotFound(query.profile_id));
-    };
-    let file_filter = first
-        .file_filter
-        .parse::<ProfileFileFilter>()
-        .context("validating stored profile file filter")?;
-    let project_directories = rows
-        .into_iter()
-        .filter_map(|row| row.project_id.zip(row.directory))
-        .map(|(project_id, directory)| {
-            Ok((
-                ProjectId::try_new(project_id).context("validating stored project ID")?,
-                directory,
-            ))
-        })
-        .collect::<anyhow::Result<Vec<_>>>()?;
+    let scope = profile_file_scope::load(query.profile_id, &mut transaction)
+        .await?
+        .ok_or(GetProfileFileScopeError::ProfileNotFound(query.profile_id))?;
     transaction
         .commit()
         .await
         .context("committing profile file scope read transaction")?;
 
-    if file_filter == ProfileFileFilter::AllFiles {
+    if scope.file_filter == ProfileFileFilter::AllFiles {
         return Ok(ProfileFileScope::AllFiles);
     }
 
-    let roots = project_directories
+    let roots = scope
+        .projects
         .into_iter()
-        .filter_map(|(project_id, directory)| {
-            let opened = file_system.open(Path::new(&directory)).ok()?;
+        .filter_map(|project| {
+            let opened = file_system.open(project.configured_root.as_path()).ok()?;
             opened.metadata().is_dir.then(|| ProfileFileRoot {
-                project_id,
+                project_id: project.project_id,
                 path: opened.path().to_path_buf(),
             })
         })

@@ -9,6 +9,11 @@ use mimux_models::{
 };
 use mimux_ui_contracts::test_ids;
 
+mod drawer;
+
+#[derive(Clone, Copy)]
+pub(in crate::views::terminal) struct WorkspaceDrawer(pub(in crate::views::terminal) Disclosure);
+
 use super::{
     super::{
         available_terminal_sessions::AvailableTerminalSessionsContext,
@@ -19,8 +24,6 @@ use super::{
             SessionGeneration, TerminalSessions, TerminalSessionsContext, terminal_status_label,
         },
     },
-    add_project_action::{AddProjectAction, AddProjectActionPresentation},
-    project_sessions::ProjectSessionsContext,
     terminal_tab_status::{
         TerminalSessionSegments, TerminalTabNotice, TerminalTabStatus, session_health,
     },
@@ -31,10 +34,11 @@ use crate::{
         error::log_error,
         toast::toast_context::ToastContext,
         ui::{
+            disclosure::Disclosure,
             lucide_icon::LucideIcon,
             tab_rail::{
                 TabRail, TabRailAction, TabRailActionTone, TabRailDismissButton, TabRailItem,
-                TabRailItemTrigger, TabRailLabel,
+                TabRailItemTrigger, TabRailLabel, TabRailPresentation, drawer::TabRailDrawer,
             },
         },
     },
@@ -47,17 +51,13 @@ use crate::{
     },
 };
 
-/// Renders one tab per profile project and groups its available terminal sessions.
-#[component]
-pub(in crate::views::terminal) fn TerminalTabs() -> impl IntoView {
-    let i18n = use_i18n();
-    let app_navigation = use_app_navigation();
+pub(in crate::views::terminal) fn use_visible_terminal_tabs() -> Memo<Vec<VisibleTerminalTab>> {
     let terminal_sessions = expect_context::<TerminalSessionsContext>().sessions;
     let available_terminal_sessions = expect_context::<AvailableTerminalSessionsContext>();
     let active_profile_resource = use_get_active_profile();
     let projects_resource = use_list_projects();
     let profile_tabs = expect_context::<ProfileTerminalTabsContext>();
-    let visible_terminal_tabs = move || {
+    Memo::new(move |_| {
         let active_profile = active_profile_resource.get().and_then(Result::ok).flatten();
         let projects = enabled_projects(
             projects_resource
@@ -78,30 +78,69 @@ pub(in crate::views::terminal) fn TerminalTabs() -> impl IntoView {
             &available_session_names,
             &open,
         )
-    };
-    let open_picker = Callback::new(move |()| app_navigation.terminal.picker());
+    })
+}
+
+/// Renders one tab per profile project and groups its available terminal sessions.
+#[component]
+pub(in crate::views::terminal) fn TerminalTabs(
+    visible_terminal_tabs: Memo<Vec<VisibleTerminalTab>>,
+) -> impl IntoView {
+    let i18n = use_i18n();
+    let app_navigation = use_app_navigation();
+    let terminal = expect_context::<TerminalSessionsContext>();
+    let active_tab = Memo::new(move |_| {
+        let active = terminal.active_terminal.get()?;
+        visible_terminal_tabs.with(|tabs| tabs.iter().find(|tab| tab.contains(&active)).cloned())
+    });
+    let controls = expect_context::<WorkspaceDrawer>().0;
+    Effect::new(move |_| {
+        terminal.active_terminal.track();
+        controls.close();
+    });
 
     view! {
         <TabRail
             test_id=test_ids::TERMINAL_TABS.value()
             aria_label=t_string!(i18n, terminal.open_tabs)
-            start_el=move || {
+            presentation=TabRailPresentation::Centered
+            leading=ViewFn::from(move || {
                 view! {
                     <TabRailAction
                         tone=TabRailActionTone::Accent
-                        aria_label=t_string!(i18n, terminal.sessions)
+                        aria_label=t_string!(i18n, workspace.overview)
                         test_id=test_ids::TERMINAL_PICKER_NAVIGATION.value()
-                        on_click=open_picker
+                        on_click=Callback::new(move |()| app_navigation.terminal.picker())
                     >
-                        <LucideIcon icon=icondata::LuArrowLeft size=18 />
+                        <LucideIcon icon=icondata::LuHouse size=18 />
                     </TabRailAction>
                 }
-            }
+            })
+            on_centered_change=Callback::new(move |index: usize| {
+                if let Some(tab) = visible_terminal_tabs
+                    .with_untracked(|tabs| tabs.get(index).cloned())
+                    && !terminal
+                        .active_terminal
+                        .with_untracked(|active| {
+                            active.as_ref().is_some_and(|active| tab.contains(active))
+                        })
+                {
+                    app_navigation.terminal.terminal(tab.activation_name);
+                }
+            })
         >
-            <For each=visible_terminal_tabs key=VisibleTerminalTab::clone let:tab>
+            <For each=move || visible_terminal_tabs.get() key=VisibleTerminalTab::clone let:tab>
                 <TerminalTab tab />
             </For>
-            <AddProjectAction presentation=AddProjectActionPresentation::TabRail />
+            <TabRailDrawer
+                slot:drawer
+                disclosure=controls
+                label=Signal::derive(move || {
+                    t_string!(i18n, terminal.workspace_controls).to_owned()
+                })
+            >
+                <drawer::TerminalDrawer active_tab controls />
+            </TabRailDrawer>
         </TabRail>
     }
 }
@@ -142,10 +181,10 @@ fn TerminalTab(tab: VisibleTerminalTab) -> impl IntoView {
     let is_active = bindings.is_active;
     let tab_ref = NodeRef::new();
     let trigger_ref = NodeRef::new();
-    expect_context::<ProjectSessionsContext>().track_active_tab(is_active, tab_ref, trigger_ref);
     let status_names = tab.session_names.clone();
     let terminal = expect_context::<TerminalSessionsContext>();
     let activity = expect_context::<TerminalActivityContext>();
+    let preview_target = tab.activation_name.to_string();
     let health = Signal::derive(move || {
         terminal.active_terminal.with(|active| {
             active
@@ -172,6 +211,7 @@ fn TerminalTab(tab: VisibleTerminalTab) -> impl IntoView {
             active=is_active
             available=is_open
             custom_indicator=true
+            preview_target
         >
             <TerminalTabStatus health />
             <TerminalTabTrigger tab=tab.clone() bindings health trigger_ref />
@@ -319,8 +359,7 @@ fn TerminalTabTrigger(
                     position = position,
                     count = status_names.len()
                 );
-                let hint = t_string!(i18n, terminal.cycle_session);
-                format!("{label}. {session}. {hint}")
+                format!("{label}. {session}")
             },
         )
     });
@@ -334,9 +373,7 @@ fn TerminalTabTrigger(
             on_click=Callback::new(move |()| {
                 let target = terminal_sessions_ctx
                     .active_terminal
-                    .with_untracked(|active| {
-                        cycle_tab_session(&activation_tab, active.as_ref())
-                    });
+                    .with_untracked(|active| cycle_tab_session(&activation_tab, active.as_ref()));
                 app_navigation.terminal.terminal(target);
             })
         >
@@ -358,6 +395,7 @@ fn TerminalTabClose(session_names: Vec<SessionName>) -> impl IntoView {
     let bindings = use_terminal_tab(&session_names);
     let is_open = bindings.is_open;
     let is_active = bindings.is_active;
+    let visible = Signal::derive(move || is_active.get() && is_open.get());
     let close_terminal_tab = Callback::new(move |terminal_names: Vec<SessionName>| {
         let active = terminal_sessions_ctx.active_terminal.get_untracked();
         let closed_active_terminal = active
@@ -402,25 +440,16 @@ fn TerminalTabClose(session_names: Vec<SessionName>) -> impl IntoView {
     });
 
     view! {
-        {move || {
-            let session_names = session_names.clone();
-            if !is_active.get() || !is_open.get() {
-                return ().into_any();
-            }
-            view! {
-                <TabRailDismissButton
-                    aria_label=t_string!(i18n, terminal.close_tab)
-                    on_click=Callback::new(move |()| {
-                        close_terminal_tab.run(session_names.clone());
-                    })
-                >
-                    <LucideIcon icon=icondata::LuX size=15 />
-                </TabRailDismissButton>
-            }
-                .into_any()
-        }}
+        <TabRailDismissButton
+            visible
+            aria_label=t_string!(i18n, terminal.close_tab)
+            on_click=Callback::new(move |()| {
+                close_terminal_tab.run(session_names.clone());
+            })
+        >
+            <LucideIcon icon=icondata::LuX size=15 />
+        </TabRailDismissButton>
     }
-    .into_any()
 }
 
 struct CloseTerminalTabRequest {

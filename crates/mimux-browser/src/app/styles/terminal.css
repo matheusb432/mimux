@@ -1,27 +1,32 @@
 @layer components {
+  .workspace-swipe-content { @apply flex min-h-0 flex-1 flex-col touch-pan-y; }
+  .workspace-swipe-content .ui-screen-body { @apply touch-pan-y; }
+  .terminal-drawer-modes { @apply grid grid-cols-3; }
+  .terminal-drawer-mode { @apply flex min-h-touch-target items-center justify-center gap-2 text-caption font-semibold text-dim hover:text-text disabled:cursor-default disabled:opacity-35; }
+  .terminal-drawer-mode[data-selected="true"] { @apply text-accent; }
+  .terminal-session-actions-menu { @apply absolute top-full z-(--z-popover) mt-1.5 w-64 max-w-[calc(100%-0.5rem)] overflow-hidden rounded-lg border border-line bg-surface shadow-popover outline-none; }
   .terminal-tab-status { @apply pointer-events-none absolute inset-x-1 inset-y-1.5 rounded-md border; }
   .terminal-tab-status[data-health="ready"], .terminal-tab-status[data-health="connected"], .terminal-tab-status[data-health="attention"], .terminal-tab-status[data-health="failed"] { @apply hidden; }
   .terminal-tab-status[data-health="connecting"] { @apply border-dashed border-faint motion-safe:animate-pulse; }
   .terminal-tab-status[data-health="reconnecting"], .terminal-tab-status[data-health="degraded"] { @apply border-dashed border-warning; }
   .terminal-tab-attention { @apply h-1.5 w-1.5 flex-none rounded-full bg-accent; }
-  .terminal-session-segments { @apply pointer-events-none absolute inset-x-1 bottom-0 flex h-0.5 items-end gap-0.5; }
-  .terminal-session-segment { @apply flex-1 rounded-full h-px bg-line; }
+  .terminal-session-segments { @apply opacity-0 motion-safe:transition-opacity motion-safe:ease-linear duration-150 pointer-events-none absolute inset-x-1 bottom-0 flex h-0.5 items-end gap-0.5; }
+  .terminal-session-segments[data-active="true"], .ui-tab-rail-item[data-pending="true"] > .terminal-session-segments { @apply opacity-100; }
+  .terminal-session-segment[data-pending="true"] { @apply h-0.5 bg-accent opacity-55; }
+  .terminal-session-segment { @apply motion-safe:transition-opacity motion-safe:ease-linear duration-150 motion-reduce:transition-none flex-1 rounded-full h-px bg-line; }
   .terminal-session-segment[data-health="attention"] { @apply h-0.5 bg-text; }
   .terminal-session-segment[data-health="connecting"] { @apply bg-faint motion-safe:animate-pulse; }
   .terminal-session-segment[data-health="reconnecting"], .terminal-session-segment[data-health="degraded"] { @apply h-0.5 bg-warning; }
   .terminal-session-segment[data-health="failed"] { @apply h-0.5 bg-terminal-failure; }
   .terminal-session-segment[data-selected="true"] { @apply h-0.5 bg-accent animate-none; }
+  .ui-tab-rail-scrolling[data-scrubbing="true"] > .ui-tab-rail-item:not([data-pending="true"]) > .terminal-session-segments { @apply opacity-0; }
+  .ui-tab-rail-scrolling[data-scrubbing="true"] .terminal-session-segments, .ui-tab-rail-scrolling[data-scrubbing="true"] .terminal-session-segment { @apply transition-none; }
+  .ui-tab-rail-scrolling[data-scrubbing="true"] .terminal-session-segment[data-selected="true"]:not([data-pending="true"]) { @apply h-px bg-line; }
   .terminal-notice-badge { @apply absolute -right-2.5 -top-1.5 min-w-4 rounded-full px-1 text-center text-micro font-bold normal-case tracking-normal leading-4 text-bg; }
 
   .terminal-renderer-host { @apply order-2 flex-1 min-h-0 overflow-hidden touch-none; }
   .terminal-session-viewport { @apply relative order-2 min-h-0 flex-1 overflow-hidden; }
   .terminal-session-panel { @apply absolute inset-0 flex min-h-0 flex-col; }
-  .terminal-session-panel[data-swipe="hidden"] { @apply hidden; }
-  .terminal-session-panel[data-swipe="moving"] {
-    @apply motion-safe:transition-transform motion-safe:will-change-transform;
-    transition-duration: var(--terminal-swipe-duration, 0ms);
-    transition-timing-function: var(--ease-terminal-swipe);
-  }
   .terminal-connection-recovery { @apply flex min-h-touch-target items-center gap-2 border-t border-line bg-surface px-3 py-2; }
   .terminal-connection-error { @apply min-w-0 flex-1 text-xs font-semibold text-danger; }
   .terminal-connection-progress { @apply flex min-h-touch-target items-center justify-center gap-2 border-t border-line bg-surface px-3 py-2 text-xs font-semibold text-dim; }
@@ -51,5 +56,4 @@
   .terminal-action-keycap-content { @apply flex max-w-24 min-w-0 items-center gap-1.5 px-1; }
 }
 @layer components {
-  .terminal-sessions-menu { @apply fixed z-(--z-popover) mt-1.5 max-h-72 w-72 max-w-[calc(100vw-1.5rem)] overflow-auto rounded-xl border border-line bg-surface p-2 shadow-popover outline-none; }
 }

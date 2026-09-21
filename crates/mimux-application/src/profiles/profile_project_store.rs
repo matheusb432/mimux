@@ -7,6 +7,13 @@ pub struct ProjectMembership {
 
 #[allow(async_fn_in_trait)]
 pub trait ProfileProjectStore<T>: Send + Sync {
+    async fn project_count(&self, profile: ProfileId, tx: &mut T) -> anyhow::Result<Option<i64>>;
+    async fn append_project(
+        &self,
+        profile: ProfileId,
+        project: &ProjectId,
+        tx: &mut T,
+    ) -> anyhow::Result<()>;
     async fn project_memberships(
         &self,
         id: &ProjectId,

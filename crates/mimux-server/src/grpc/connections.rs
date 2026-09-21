@@ -17,7 +17,7 @@ use tonic::{Request, Response, Status};
 
 use crate::connections::{ConnectionAccess, ConnectionRequestOrigin, ConnectionSecurity};
 
-mod pairing_watch;
+pub(crate) mod pairing_watch;
 
 #[derive(Clone)]
 pub(crate) struct ConnectionApi {
@@ -27,14 +27,31 @@ pub(crate) struct ConnectionApi {
 
 #[tonic::async_trait]
 impl ConnectionService for ConnectionApi {
-    type WatchPairingStream = pairing_watch::PairingStream;
-
-    async fn watch_pairing(
+    async fn open_stream_connection(
         &self,
-        request: Request<pb::WatchPairingRequest>,
-    ) -> Result<Response<Self::WatchPairingStream>, Status> {
-        pairing_watch::watch(&self.security, request.into_inner())
+        request: Request<pb::OpenStreamConnectionRequest>,
+    ) -> Result<Response<pb::OpenStreamConnectionResponse>, Status> {
+        let access = request
+            .extensions()
+            .get::<ConnectionAccess>()
+            .cloned()
+            .ok_or_else(|| Status::unauthenticated("Pair this browser to continue."))?;
+        let origin = request
+            .extensions()
+            .get::<ConnectionRequestOrigin>()
+            .map_or_else(
+                || self.security.local_origin.clone(),
+                |origin| origin.0.clone(),
+            );
+        let transport = self
+            .security
+            .transport
+            .get()
+            .and_then(std::sync::Weak::upgrade)
+            .ok_or_else(|| Status::unavailable("Streaming is starting."))?;
+        transport.bootstrap(access, origin).await.map(Response::new)
     }
+
     async fn get_tailscale_access(
         &self,
         _: Request<pb::GetTailscaleAccessRequest>,

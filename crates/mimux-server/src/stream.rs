@@ -7,7 +7,6 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use axum::extract::ws::{CloseFrame, Message, WebSocket};
 use futures_util::{SinkExt, StreamExt, stream::SplitSink};
 use mimux_application::{
     ports::{TerminalSession, TerminalWorkingDirectory},
@@ -15,9 +14,13 @@ use mimux_application::{
 };
 use mimux_infra::pty::{ChildSpec, PtyProcess};
 use mimux_models::RecentFiles;
-use mimux_wire::terminal::{
-    DecodeTerminalFrameError, TerminalClientFrame, TerminalData, TerminalServerFrame,
-    decode_terminal_client_frame, encode_terminal_server_frame,
+use mimux_wire::{
+    pb::StreamClose,
+    streaming::StreamMessage,
+    terminal::{
+        DecodeTerminalFrameError, TerminalClientFrame, TerminalData, TerminalServerFrame,
+        decode_terminal_client_frame, encode_terminal_server_frame,
+    },
 };
 use thiserror::Error;
 use tokio::sync::mpsc::{Receiver, Sender, error::TrySendError};
@@ -29,6 +32,7 @@ use self::{
 use crate::{
     recent_files::{DetectionCandidates, DetectionWorker, RecentFileBridge},
     state::StreamState,
+    webtransport::StreamSocket,
 };
 
 pub(crate) mod cancellation;
@@ -187,30 +191,12 @@ fn spawn_output_reader(
 
 #[derive(Debug, Error)]
 enum PeerFrameError {
-    #[error("terminal WebSocket requires binary application frames")]
-    TextFrame,
+    #[error("terminal stream requires binary application frames")]
+    UnexpectedErrorFrame,
     #[error("terminal hello is only valid as the opening frame")]
     UnexpectedHello,
     #[error(transparent)]
     Decode(#[from] DecodeTerminalFrameError),
-    #[cfg(feature = "benchmark-support")]
-    #[error("raw terminal control frame is invalid")]
-    InvalidRawControl(#[from] serde_json::Error),
-}
-
-#[derive(Clone, Copy)]
-enum WireProtocol {
-    Protobuf,
-    #[cfg(feature = "benchmark-support")]
-    RawBaseline,
-}
-
-#[cfg(feature = "benchmark-support")]
-#[derive(serde::Deserialize)]
-#[serde(tag = "type")]
-enum RawClientControl {
-    Resize { cols: u16, rows: u16 },
-    HeartbeatAck,
 }
 
 fn protobuf_peer_frame(data: bytes::Bytes) -> Result<PeerFrame, PeerFrameError> {
@@ -222,68 +208,33 @@ fn protobuf_peer_frame(data: bytes::Bytes) -> Result<PeerFrame, PeerFrameError> 
             rows: dimensions.rows(),
         }),
         TerminalClientFrame::HeartbeatAck => Ok(PeerFrame::HeartbeatAck),
+        TerminalClientFrame::ResumeProbe(nonce) => Ok(PeerFrame::ResumeProbe(nonce)),
     }
 }
 
-fn peer_frame<E>(
-    message: Result<Message, E>,
-    protocol: WireProtocol,
-) -> Result<Option<PeerFrame>, PeerFrameError> {
+fn peer_frame<E>(message: Result<StreamMessage, E>) -> Result<PeerFrame, PeerFrameError> {
     match message {
-        Ok(Message::Binary(data)) => match protocol {
-            WireProtocol::Protobuf => protobuf_peer_frame(data).map(Some),
-            #[cfg(feature = "benchmark-support")]
-            WireProtocol::RawBaseline => Ok(Some(PeerFrame::Input(data.to_vec()))),
-        },
-        Ok(Message::Text(text)) => match protocol {
-            WireProtocol::Protobuf => {
-                drop(text);
-                Err(PeerFrameError::TextFrame)
-            }
-            #[cfg(feature = "benchmark-support")]
-            WireProtocol::RawBaseline => {
-                let control = serde_json::from_str::<RawClientControl>(&text)?;
-                Ok(Some(match control {
-                    RawClientControl::Resize { cols, rows } => PeerFrame::Resize { cols, rows },
-                    RawClientControl::HeartbeatAck => PeerFrame::HeartbeatAck,
-                }))
-            }
-        },
-        Ok(Message::Ping(_) | Message::Pong(_)) => Ok(None),
-        Ok(Message::Close(_)) | Err(_) => Ok(Some(PeerFrame::Closed)),
+        Ok(StreamMessage::Binary(data)) => protobuf_peer_frame(data),
+        Ok(StreamMessage::Error(_)) => Err(PeerFrameError::UnexpectedErrorFrame),
+        Ok(StreamMessage::Close(_)) | Err(_) => Ok(PeerFrame::Closed),
     }
 }
 
-fn peer_message(frame: TerminalServerFrame, protocol: WireProtocol) -> Message {
-    match protocol {
-        WireProtocol::Protobuf => {
-            let encoded = encode_terminal_server_frame(&frame);
-            drop(frame);
-            Message::binary(encoded)
-        }
-        #[cfg(feature = "benchmark-support")]
-        WireProtocol::RawBaseline => match frame {
-            TerminalServerFrame::Output(data) => Message::Binary(data.into_bytes()),
-            TerminalServerFrame::RecentFiles(_) => Message::text(r#"{"type":"RecentFiles"}"#),
-            TerminalServerFrame::Heartbeat => Message::text(r#"{"type":"Heartbeat"}"#),
-            TerminalServerFrame::Ended => Message::text(r#"{"type":"Ended"}"#),
-            TerminalServerFrame::Hello { .. } => Message::text(r#"{"type":"Hello"}"#),
-            TerminalServerFrame::Rejected { .. } => Message::text(r#"{"type":"Rejected"}"#),
-        },
-    }
+fn peer_message(frame: &TerminalServerFrame) -> StreamMessage {
+    StreamMessage::binary(encode_terminal_server_frame(frame))
 }
 
-pub(crate) fn protocol_close_message(reason: &'static str) -> Message {
-    Message::Close(Some(CloseFrame {
+pub(crate) fn protocol_close_message(reason: &'static str) -> StreamMessage {
+    StreamMessage::Close(Some(StreamClose {
         code: 1002,
         reason: reason.into(),
     }))
 }
 
 fn forward_send(
-    output_sender: &Sender<Message>,
+    output_sender: &Sender<StreamMessage>,
     cancellation: &BridgeCancellation,
-    message: Message,
+    message: StreamMessage,
 ) -> bool {
     match output_sender.try_send(message) {
         Ok(()) => false,
@@ -303,11 +254,10 @@ enum DriveOutcome {
 
 fn drive_outputs(
     core: &mut BridgeCore,
-    output_sender: &Sender<Message>,
+    output_sender: &Sender<StreamMessage>,
     cancellation: &BridgeCancellation,
     session: &mut dyn TerminalSession,
     input: &std::sync::mpsc::Sender<Vec<u8>>,
-    protocol: WireProtocol,
 ) -> DriveOutcome {
     loop {
         if let Some(outcome) = drive_output(
@@ -316,7 +266,6 @@ fn drive_outputs(
             cancellation,
             session,
             input,
-            protocol,
         ) {
             return outcome;
         }
@@ -325,16 +274,15 @@ fn drive_outputs(
 
 fn drive_output(
     output: BridgeOutput,
-    output_sender: &Sender<Message>,
+    output_sender: &Sender<StreamMessage>,
     cancellation: &BridgeCancellation,
     session: &mut dyn TerminalSession,
     input: &std::sync::mpsc::Sender<Vec<u8>>,
-    protocol: WireProtocol,
 ) -> Option<DriveOutcome> {
     match output {
         BridgeOutput::Timeout(deadline) => Some(DriveOutcome::WaitUntil(deadline)),
         BridgeOutput::ToPeer(frame) => {
-            forward_send(output_sender, cancellation, peer_message(frame, protocol))
+            forward_send(output_sender, cancellation, peer_message(&frame))
                 .then_some(DriveOutcome::Aborted)
         }
         BridgeOutput::CloseProtocol => forward_send(
@@ -391,8 +339,8 @@ fn bridge_wake_at(
 }
 
 fn spawn_forward(
-    mut output_receiver: Receiver<Message>,
-    mut socket_sender: SplitSink<WebSocket, Message>,
+    mut output_receiver: Receiver<StreamMessage>,
+    mut socket_sender: SplitSink<StreamSocket, StreamMessage>,
     cancellation: BridgeCancellation,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
@@ -403,7 +351,7 @@ fn spawn_forward(
                 message = output_receiver.recv() => {
                     let Some(message) = message else { break };
 
-                    if matches!(message, Message::Close(_)) {
+                    if matches!(message, StreamMessage::Close(_)) {
                         let _ = tokio::time::timeout(
                             Duration::from_millis(limits::CLOSE_GRACE_MS),
                             socket_sender.send(message),
@@ -427,28 +375,10 @@ fn spawn_forward(
         }
         let _ = tokio::time::timeout(
             Duration::from_millis(limits::CLOSE_GRACE_MS),
-            socket_sender.send(Message::Close(None)),
+            socket_sender.send(StreamMessage::Close(None)),
         )
         .await;
     })
-}
-
-pub(crate) async fn bridge(
-    socket: WebSocket,
-    session: Box<dyn TerminalSession>,
-    capture_label: String,
-    recent_files: Option<RecentFileBridge>,
-    access_cancellation: crate::connections::ConnectionCancellation,
-) {
-    bridge_with_protocol(
-        socket,
-        session,
-        capture_label,
-        WireProtocol::Protobuf,
-        recent_files,
-        access_cancellation,
-    )
-    .await;
 }
 
 fn drains_queued_close(stop_reason: Option<BridgeStopReason>) -> bool {
@@ -461,7 +391,7 @@ fn drains_queued_close(stop_reason: Option<BridgeStopReason>) -> bool {
 fn begin_bridge_teardown(
     stop_reason: Option<BridgeStopReason>,
     cancellation: &BridgeCancellation,
-    output_sender: Sender<Message>,
+    output_sender: Sender<StreamMessage>,
     input: std::sync::mpsc::Sender<Vec<u8>>,
 ) -> bool {
     let drain_queued_close = drains_queued_close(stop_reason);
@@ -510,11 +440,10 @@ fn start_recent_file_detection(
     (worker, ingestor, candidates, updates)
 }
 
-async fn bridge_with_protocol(
-    socket: WebSocket,
+pub(crate) async fn bridge(
+    socket: StreamSocket,
     mut session: Box<dyn TerminalSession>,
     capture_label: String,
-    protocol: WireProtocol,
     recent_files: Option<RecentFileBridge>,
     access_cancellation: crate::connections::ConnectionCancellation,
 ) {
@@ -547,7 +476,7 @@ async fn bridge_with_protocol(
     );
 
     let (output_sender, output_receiver) =
-        tokio::sync::mpsc::channel::<Message>(limits::OUTPUT_CHANNEL_DEPTH);
+        tokio::sync::mpsc::channel::<StreamMessage>(limits::OUTPUT_CHANNEL_DEPTH);
     let forward_handle = spawn_forward(output_receiver, socket_sender, cancellation.clone());
 
     let mut core = BridgeCore::new(0);
@@ -562,7 +491,6 @@ async fn bridge_with_protocol(
             &cancellation,
             session.as_mut(),
             &input,
-            protocol,
         ) {
             DriveOutcome::WaitUntil(deadline) => deadline,
             DriveOutcome::Stop(reason) => break 'drive Some(reason),
@@ -580,11 +508,10 @@ async fn bridge_with_protocol(
             message = socket_receiver.next() => {
                 match message {
                     Some(message) => {
-                        match peer_frame(message, protocol) {
-                            Ok(Some(frame)) => {
+                        match peer_frame(message) {
+                            Ok(frame) => {
                                 core.handle_input(BridgeInput::FromPeer(now_ms(), frame));
                             }
-                            Ok(None) => {}
                             Err(error) => {
                                 tracing::warn!(%error, "terminal peer protocol error");
                                 core.handle_input(BridgeInput::FromPeer(
