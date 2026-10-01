@@ -155,6 +155,16 @@ impl Fixture {
         Ok(())
     }
 
+    fn project_command(&self, port: u16, arguments: &[&str]) -> TestResult<Output> {
+        Ok(self
+            .command(Path::new(env!("CARGO_BIN_EXE_mimux")))?
+            .env("MIMUX_DATABASE_PATH", self.database_path())
+            .env("NO_COLOR", "1")
+            .args(["--port", &port.to_string(), "project"])
+            .args(arguments)
+            .output()?)
+    }
+
     fn write_executable(&self, name: &str, body: &str) -> std::io::Result<()> {
         write_executable(&self.bin_directory.join(name), body)
     }
@@ -164,6 +174,133 @@ impl Fixture {
             std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
         ))
     }
+}
+
+#[test]
+fn project_commands_drive_the_authenticated_catalog_and_state_changes() -> TestResult {
+    let fixture = Fixture::new()?;
+    let directory = fixture.directory.path().join("project");
+    fs::create_dir_all(&directory)?;
+    let server = fixture.start_server()?;
+
+    let payload = serde_json::json!({
+        "id": " mux ",
+        "display_name": " Mimux ",
+        "directory": directory,
+        "mux_session_name": "mimux",
+    })
+    .to_string();
+    let added = fixture.project_command(server.port, &["add", &payload])?;
+    assert!(added.status.success(), "{}", stderr(&added));
+    assert_eq!(String::from_utf8(added.stdout)?, "Added project: MUX\n");
+    assert!(added.stderr.is_empty());
+    assert!(!fixture.systemctl_log.exists());
+
+    let duplicate = fixture.project_command(server.port, &["add", &payload, "--json"])?;
+    assert_eq!(duplicate.status.code(), Some(4), "{}", stderr(&duplicate));
+    assert!(duplicate.stdout.is_empty());
+    assert!(!duplicate.stderr.is_empty());
+
+    let missing = fixture.project_command(server.port, &["get", "ZZZ"])?;
+    assert_eq!(missing.status.code(), Some(6), "{}", stderr(&missing));
+    assert!(missing.stdout.is_empty());
+
+    let listed = fixture.project_command(server.port, &["list"])?;
+    assert!(listed.status.success(), "{}", stderr(&listed));
+    assert_eq!(String::from_utf8(listed.stdout)?, "MUX :: Mimux (active)\n");
+
+    let got = fixture.project_command(server.port, &["get", "MUX"])?;
+    assert!(got.status.success(), "{}", stderr(&got));
+    let project: serde_json::Value = serde_json::from_slice(&got.stdout)?;
+    assert_eq!(project["id"], "MUX");
+    assert_eq!(project["status"], "active");
+    assert_eq!(project["directory"], directory.to_string_lossy().as_ref());
+    assert_eq!(project["display_name"], "Mimux");
+    assert_eq!(project["mux_session_name"], "mimux");
+    assert_eq!(project["color"], serde_json::Value::Null);
+    assert_eq!(project["viewable_extensions"], serde_json::json!(["md"]));
+    assert_eq!(project["file_ignore_mode"], "gitignore");
+    assert_eq!(
+        project["upload_directory"],
+        serde_json::json!({"kind": "relative", "path": ".mimux/uploaded"})
+    );
+    assert_eq!(project["push_notifications"], "follows_device");
+    assert_eq!(
+        project["terminal_layout"]["terminal_layout_id"],
+        serde_json::Value::Null
+    );
+
+    let paused = fixture.project_command(server.port, &["pause", "MUX", "--json"])?;
+    assert!(paused.status.success(), "{}", stderr(&paused));
+    let state: serde_json::Value = serde_json::from_slice(&paused.stdout)?;
+    assert_eq!(state, serde_json::json!({"id": "MUX", "status": "paused"}));
+    let listed = fixture.project_command(server.port, &["list", "--json"])?;
+    assert!(listed.status.success(), "{}", stderr(&listed));
+    let projects: serde_json::Value = serde_json::from_slice(&listed.stdout)?;
+    assert_eq!(projects[0]["status"], "paused");
+
+    let repeated = fixture.project_command(server.port, &["pause", "MUX"])?;
+    assert_eq!(repeated.status.code(), Some(4), "{}", stderr(&repeated));
+    assert!(repeated.stdout.is_empty());
+    assert!(!repeated.stderr.is_empty());
+
+    let resumed = fixture.project_command(server.port, &["resume", "MUX"])?;
+    assert!(resumed.status.success(), "{}", stderr(&resumed));
+    assert_eq!(String::from_utf8(resumed.stdout)?, "Resumed project: MUX\n");
+    Ok(())
+}
+
+#[test]
+fn project_add_sends_optional_settings_and_reports_rpc_failures() -> TestResult {
+    let fixture = Fixture::new()?;
+    let directory = fixture.directory.path().join("project");
+    fs::create_dir_all(&directory)?;
+    let server = fixture.start_server()?;
+    let uploads = fixture.directory.path().join("uploads");
+    let payload = serde_json::json!({
+        "id": "TEST",
+        "display_name": "Custom project",
+        "directory": directory,
+        "mux_session_name": "custom",
+        "color": "#A0DD72",
+        "viewable_extensions": ["RS", ".md", "rs"],
+        "file_ignore_mode": "show_all",
+        "upload_directory": {"kind": "absolute", "path": uploads},
+        "push_notifications": "disabled",
+        "terminal_layout": {"terminal_layout_id": 1},
+    });
+    let mut missing_profile = payload.clone();
+    missing_profile["profile_id"] = serde_json::json!(999);
+    let rejected = fixture.project_command(server.port, &["add", &missing_profile.to_string()])?;
+    assert_eq!(rejected.status.code(), Some(6), "{}", stderr(&rejected));
+    assert!(rejected.stdout.is_empty());
+    assert!(!rejected.stderr.is_empty());
+
+    let added = fixture.project_command(server.port, &["add", &payload.to_string(), "--json"])?;
+    assert!(added.status.success(), "{}", stderr(&added));
+    assert!(added.stderr.is_empty());
+    let state: serde_json::Value = serde_json::from_slice(&added.stdout)?;
+    assert_eq!(state, serde_json::json!({"id": "TEST", "status": "active"}));
+
+    let got = fixture.project_command(server.port, &["get", "TEST"])?;
+    assert!(got.status.success(), "{}", stderr(&got));
+    let project: serde_json::Value = serde_json::from_slice(&got.stdout)?;
+    assert_eq!(project["display_name"], "Custom project");
+    assert_eq!(project["mux_session_name"], "custom");
+    assert_eq!(project["color"], "#a0dd72");
+    assert_eq!(
+        project["viewable_extensions"],
+        serde_json::json!(["rs", "md"])
+    );
+    assert_eq!(project["file_ignore_mode"], "show_all");
+    assert_eq!(
+        project["upload_directory"],
+        serde_json::json!({"kind": "absolute", "path": uploads})
+    );
+    assert_eq!(project["push_notifications"], "disabled");
+    assert_eq!(project["terminal_layout"]["terminal_layout_id"], 1);
+    assert!(!fixture.systemctl_log.exists());
+    Ok(())
 }
 
 #[test]
@@ -231,19 +368,21 @@ fn lifecycle_and_autostart_are_explicit_independent_commands() -> TestResult {
 }
 
 #[test]
-fn setup_requires_tmux_only_when_the_existing_database_selects_it() -> TestResult {
-    let fixture = Fixture::new()?;
-    let mimux = Path::new(env!("CARGO_BIN_EXE_mimux"));
-    assert!(fixture.run(mimux, &["setup"])?.status.success());
-    fixture.migrate_database()?;
-    fixture.set_terminal_shell_lifecycle("tmux")?;
-    fixture.write_executable("tmux", "#!/bin/sh\nexit 64\n")?;
+fn setup_requires_a_multiplexer_only_when_the_existing_database_selects_it() -> TestResult {
+    for (lifecycle, version_command) in [("tmux", "tmux -V"), ("zellij", "zellij --version")] {
+        let fixture = Fixture::new()?;
+        let mimux = Path::new(env!("CARGO_BIN_EXE_mimux"));
+        assert!(fixture.run(mimux, &["setup"])?.status.success());
+        fixture.migrate_database()?;
+        fixture.set_terminal_shell_lifecycle(lifecycle)?;
+        fixture.write_executable(lifecycle, "#!/bin/sh\nexit 64\n")?;
 
-    let output = fixture.run(mimux, &["setup"])?;
+        let output = fixture.run(mimux, &["setup"])?;
 
-    assert_eq!(output.status.code(), Some(5), "{}", stderr(&output));
-    assert!(stderr(&output).contains("tmux -V"));
-    assert_eq!(fixture.system_settings()?, ("tmux".to_owned(), false));
+        assert_eq!(output.status.code(), Some(5), "{}", stderr(&output));
+        assert!(stderr(&output).contains(version_command));
+        assert_eq!(fixture.system_settings()?, (lifecycle.to_owned(), false));
+    }
     Ok(())
 }
 

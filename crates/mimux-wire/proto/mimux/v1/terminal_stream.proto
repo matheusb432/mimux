@@ -1,0 +1,96 @@
+syntax = "proto3";
+
+package mimux.v1;
+
+message TerminalClientFrame {
+  reserved 1, 4;
+  reserved "hello", "heartbeat_ack";
+
+  oneof payload {
+    TerminalInput input = 2;
+    TerminalResize resize = 3;
+    TerminalResumeProbe resume_probe = 5;
+  }
+}
+
+message TerminalClientHello {
+  oneof target {
+    string session_name = 1;
+    TerminalPickerTarget picker = 2;
+  }
+
+  TerminalDimensions dimensions = 3;
+}
+
+message TerminalPickerTarget {}
+
+message TerminalInput {
+  bytes data = 1;
+}
+
+message TerminalResize {
+  TerminalDimensions dimensions = 1;
+}
+
+message TerminalResumeProbe {
+  uint64 nonce = 1;
+}
+
+message TerminalServerFrame {
+  reserved 3;
+  reserved "heartbeat";
+
+  oneof payload {
+    TerminalServerHello hello = 1;
+    TerminalOutput output = 2;
+    TerminalRejected rejected = 4;
+    TerminalEnded ended = 5;
+    TerminalRecentFiles recent_files = 6;
+    TerminalResumeProbe resume_probe_ack = 7;
+  }
+}
+
+message TerminalServerHello {
+  reserved 3;
+  reserved "resume_probe_supported";
+
+  TerminalReconnectPolicy reconnect_policy = 1;
+  bool fresh_screen = 2;
+}
+
+enum TerminalReconnectPolicy {
+  TERMINAL_RECONNECT_POLICY_UNSPECIFIED = 0;
+  TERMINAL_RECONNECT_POLICY_AUTOMATIC = 1;
+  TERMINAL_RECONNECT_POLICY_EXPLICIT = 2;
+}
+
+message TerminalOutput {
+  bytes data = 1;
+}
+
+message TerminalRecentFiles {
+  repeated string paths = 1;
+}
+
+message TerminalRejected {
+  oneof reason {
+    TerminalSessionNotFound session_not_found = 1;
+    TerminalSessionInspectionFailed session_inspection_failed = 2;
+    TerminalOpenFailed open_failed = 3;
+  }
+}
+
+message TerminalSessionNotFound {
+  string session_name = 1;
+}
+
+message TerminalSessionInspectionFailed {}
+
+message TerminalOpenFailed {}
+
+message TerminalEnded {}
+
+message TerminalDimensions {
+  uint32 columns = 1;
+  uint32 rows = 2;
+}

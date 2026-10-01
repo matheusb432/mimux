@@ -1,10 +1,11 @@
 use leptos::prelude::*;
 
-use crate::{
-    application_theme_context::provide_theme,
-    application_theme_palette::{BUILTINS, resolve_theme_id},
-    file_icon::provide_file_icon_assets,
-    lucide_icon::LucideIcon,
+use crate::shared::{
+    theme::{
+        application_theme_context::provide_theme,
+        application_theme_palette::{ApplicationThemeId, BUILTINS},
+    },
+    ui::{file_icon::provide_file_icon_assets, lucide_icon::LucideIcon},
 };
 
 #[component]
@@ -27,14 +28,17 @@ pub fn ComponentPreview(children: Children, #[prop(optional)] wide: bool) -> imp
                 <span data-component-preview-theme-select>
                     <select
                         aria-label="Preview theme"
-                        prop:value=move || resolve_theme_id(&theme_name.get())
-                        on:change=move |event| set_theme_name.set(event_target_value(&event))
+                        prop:value=move || theme_name.get().as_str()
+                        on:change=move |event| {
+                            set_theme_name
+                                .set(ApplicationThemeId::from_storage(&event_target_value(&event)));
+                        }
                     >
                         {BUILTINS
                             .iter()
                             .copied()
                             .map(|option| {
-                                view! { <option value=option.id>{option.label}</option> }
+                                view! { <option value=option.id.as_str()>{option.label}</option> }
                             })
                             .collect_view()}
                     </select>
@@ -43,7 +47,7 @@ pub fn ComponentPreview(children: Children, #[prop(optional)] wide: bool) -> imp
                     </span>
                 </span>
             </label>
-            <div data-component-preview-stage>{children()}</div>
+            <div data-component-preview-stage>{mimux_i18n::mimux_i18n_provider(children)}</div>
         </div>
     }
 }

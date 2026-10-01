@@ -2,18 +2,24 @@ use std::{
     io,
     process::{ExitStatus, Stdio},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use wait_timeout::ChildExt as _;
 
+/// Runs child commands that share one total time budget.
 pub struct CommandRunner {
-    timeout: Duration,
+    budget: Duration,
+    deadline: Instant,
 }
 
 impl CommandRunner {
-    pub const fn new(timeout: Duration) -> Self {
-        Self { timeout }
+    /// Starts a `budget` that every later [`Self::run`] call draws from.
+    pub fn new(budget: Duration) -> Self {
+        Self {
+            budget,
+            deadline: Instant::now() + budget,
+        }
     }
 
     pub fn run(
@@ -46,7 +52,7 @@ impl CommandRunner {
         let stderr_reader = read_in_background(stderr);
 
         let Some(status) = child
-            .wait_timeout(self.timeout)
+            .wait_timeout(self.deadline.saturating_duration_since(Instant::now()))
             .map_err(|source| Error::Wait {
                 command: command_display.clone(),
                 source,
@@ -58,7 +64,7 @@ impl CommandRunner {
             join_reader(stderr_reader, &command_display, "stderr")?;
             return Err(Error::Timeout {
                 command: command_display,
-                seconds: self.timeout.as_secs(),
+                seconds: self.budget.as_secs(),
             });
         };
 
@@ -106,7 +112,7 @@ pub enum Error {
         #[source]
         source: io::Error,
     },
-    #[error("`{command}` did not return within {seconds} seconds")]
+    #[error("`{command}` did not return within the {seconds}-second command budget")]
     Timeout { command: String, seconds: u64 },
     #[error("could not capture {stream} from `{command}")]
     Capture {

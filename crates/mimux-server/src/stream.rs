@@ -7,40 +7,27 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use futures_util::{SinkExt, StreamExt, stream::SplitSink};
+use futures_util::{SinkExt, StreamExt};
 use mimux_application::{
-    ports::{TerminalSession, TerminalWorkingDirectory},
+    ports::{TerminalInput, TerminalSession, TerminalWorkingDirectory},
     terminal::quick_read::{TerminalQuickReadIngestor, TerminalQuickReadUpdates},
 };
 use mimux_infra::pty::{ChildSpec, PtyProcess};
 use mimux_models::RecentFiles;
-use mimux_wire::{
-    pb::StreamClose,
-    streaming::StreamMessage,
-    terminal::{
-        DecodeTerminalFrameError, TerminalClientFrame, TerminalData, TerminalServerFrame,
-        decode_terminal_client_frame, encode_terminal_server_frame,
-    },
+use mimux_wire::terminal::{
+    DecodeTerminalFrameError, TerminalClientFrame, TerminalData, TerminalServerFrame,
+    decode_terminal_client_frame, encode_terminal_server_frame,
 };
-use thiserror::Error;
-use tokio::sync::mpsc::{Receiver, Sender, error::TrySendError};
+use tokio::sync::mpsc::{Receiver, Sender};
+use tokio_util::sync::CancellationToken;
 
-use self::{
-    cancellation::BridgeCancellation,
-    core::{BridgeCore, BridgeInput, BridgeOutput, BridgeStopReason, PeerFrame},
-};
 use crate::{
     recent_files::{DetectionCandidates, DetectionWorker, RecentFileBridge},
     state::StreamState,
-    webtransport::StreamSocket,
+    webtransport::{StreamSocket, StreamWriter, reset_stream},
 };
 
-pub(crate) mod cancellation;
-pub(crate) mod core;
 pub(crate) mod limits;
-
-#[cfg(feature = "benchmark-support")]
-pub mod benchmark_support;
 
 pub const ECHO_TERM: &str = "__mimux_echo__";
 
@@ -102,71 +89,53 @@ fn create_output_capture(directory: &Path, label: &str, millis: u128) -> Option<
     }
 }
 
-enum ReaderFlow {
-    Continue,
-    Stop,
+/// Terminal output read by the PTY reader thread. Closing the channel without `Failed` means EOF.
+enum PtyOutput {
+    Data(TerminalData),
+    Failed,
 }
 
-fn forward_output_chunk(
-    buffer: &[u8],
-    output_sender: &Sender<TerminalData>,
-    cancellation: &BridgeCancellation,
-    capture: &mut OutputCapture,
-    quick_read_ingestor: &mut Option<TerminalQuickReadIngestor>,
-    candidate_sender: Option<&DetectionCandidates>,
-) -> ReaderFlow {
-    capture.tee(buffer);
-    if let (Some(ingestor), Some(candidate_sender)) =
-        (quick_read_ingestor.as_mut(), candidate_sender)
-    {
-        candidate_sender.enqueue(ingestor.ingest(buffer));
-    }
-    let Ok(data) = TerminalData::try_new(buffer.to_vec()) else {
-        cancellation.cancel();
-        return ReaderFlow::Stop;
-    };
-    match output_sender.try_send(data) {
-        Ok(()) => ReaderFlow::Continue,
-        Err(TrySendError::Full(_)) => {
-            cancellation.cancel();
-            ReaderFlow::Stop
-        }
-        Err(TrySendError::Closed(_)) => ReaderFlow::Stop,
-    }
-}
-
+/// Forwards PTY output until EOF, a read failure, or the bridge dropping its receiver.
+///
+/// A full channel blocks this thread, so the PTY stops draining and backpressures the terminal
+/// program instead of buffering without limit.
 fn read_output(
     mut reader: Box<dyn Read + Send>,
-    output_sender: &Sender<TerminalData>,
-    cancellation: &BridgeCancellation,
+    output_sender: &Sender<PtyOutput>,
     capture: &mut OutputCapture,
     mut quick_read_ingestor: Option<TerminalQuickReadIngestor>,
     candidate_sender: Option<&DetectionCandidates>,
 ) {
     let mut buffer = [0u8; limits::READ_BUFFER_BYTES];
     loop {
-        let flow = match reader.read(&mut buffer) {
-            Ok(0) | Err(_) => ReaderFlow::Stop,
-            Ok(count) => forward_output_chunk(
-                &buffer[..count],
-                output_sender,
-                cancellation,
-                capture,
-                &mut quick_read_ingestor,
-                candidate_sender,
-            ),
+        let chunk = match reader.read(&mut buffer) {
+            Ok(0) => return,
+            Ok(count) => &buffer[..count],
+            Err(error) => {
+                tracing::info!(%error, "terminal output ended without EOF");
+                let _ = output_sender.blocking_send(PtyOutput::Failed);
+                return;
+            }
         };
-        match flow {
-            ReaderFlow::Continue => {}
-            ReaderFlow::Stop => return,
+        capture.tee(chunk);
+        if let (Some(ingestor), Some(candidate_sender)) =
+            (quick_read_ingestor.as_mut(), candidate_sender)
+        {
+            candidate_sender.enqueue(ingestor.ingest(chunk));
+        }
+        let Ok(data) = TerminalData::try_new(chunk.to_vec()) else {
+            let _ = output_sender.blocking_send(PtyOutput::Failed);
+            return;
+        };
+        if output_sender.blocking_send(PtyOutput::Data(data)).is_err() {
+            return;
         }
     }
 }
 
 fn spawn_output_reader(
     reader: Box<dyn Read + Send>,
-    output_sender: Sender<TerminalData>,
-    cancellation: BridgeCancellation,
+    output_sender: Sender<PtyOutput>,
     capture_label: String,
     quick_read_ingestor: Option<TerminalQuickReadIngestor>,
     candidate_sender: Option<DetectionCandidates>,
@@ -181,7 +150,6 @@ fn spawn_output_reader(
         read_output(
             reader,
             &output_sender,
-            &cancellation,
             &mut capture,
             quick_read_ingestor,
             candidate_sender.as_ref(),
@@ -189,218 +157,62 @@ fn spawn_output_reader(
     })
 }
 
-#[derive(Debug, Error)]
-enum PeerFrameError {
-    #[error("terminal stream requires binary application frames")]
-    UnexpectedErrorFrame,
-    #[error("terminal hello is only valid as the opening frame")]
-    UnexpectedHello,
-    #[error(transparent)]
-    Decode(#[from] DecodeTerminalFrameError),
+pub(crate) fn server_frame(frame: &TerminalServerFrame) -> bytes::Bytes {
+    encode_terminal_server_frame(frame).into()
 }
 
-fn protobuf_peer_frame(data: bytes::Bytes) -> Result<PeerFrame, PeerFrameError> {
-    match decode_terminal_client_frame(data)? {
-        TerminalClientFrame::Hello { .. } => Err(PeerFrameError::UnexpectedHello),
-        TerminalClientFrame::Input(data) => Ok(PeerFrame::Input(data.into_bytes().to_vec())),
-        TerminalClientFrame::Resize(dimensions) => Ok(PeerFrame::Resize {
-            cols: dimensions.columns(),
-            rows: dimensions.rows(),
-        }),
-        TerminalClientFrame::HeartbeatAck => Ok(PeerFrame::HeartbeatAck),
-        TerminalClientFrame::ResumeProbe(nonce) => Ok(PeerFrame::ResumeProbe(nonce)),
-    }
-}
-
-fn peer_frame<E>(message: Result<StreamMessage, E>) -> Result<PeerFrame, PeerFrameError> {
-    match message {
-        Ok(StreamMessage::Binary(data)) => protobuf_peer_frame(data),
-        Ok(StreamMessage::Error(_)) => Err(PeerFrameError::UnexpectedErrorFrame),
-        Ok(StreamMessage::Close(_)) | Err(_) => Ok(PeerFrame::Closed),
-    }
-}
-
-fn peer_message(frame: &TerminalServerFrame) -> StreamMessage {
-    StreamMessage::binary(encode_terminal_server_frame(frame))
-}
-
-pub(crate) fn protocol_close_message(reason: &'static str) -> StreamMessage {
-    StreamMessage::Close(Some(StreamClose {
-        code: 1002,
-        reason: reason.into(),
-    }))
-}
-
-fn forward_send(
-    output_sender: &Sender<StreamMessage>,
-    cancellation: &BridgeCancellation,
-    message: StreamMessage,
-) -> bool {
-    match output_sender.try_send(message) {
-        Ok(()) => false,
-        Err(TrySendError::Full(_)) => {
-            cancellation.cancel();
-            true
-        }
-        Err(TrySendError::Closed(_)) => true,
-    }
-}
-
-enum DriveOutcome {
-    WaitUntil(u64),
-    Stop(BridgeStopReason),
-    Aborted,
-}
-
-fn drive_outputs(
-    core: &mut BridgeCore,
-    output_sender: &Sender<StreamMessage>,
-    cancellation: &BridgeCancellation,
-    session: &mut dyn TerminalSession,
-    input: &std::sync::mpsc::Sender<Vec<u8>>,
-) -> DriveOutcome {
+/// Writes control frames ahead of PTY output until the PTY ends, the peer stops reading, or the
+/// bridge stops.
+///
+/// Announces `Ended` only at PTY EOF, so a failed read leaves the peer free to reconnect.
+/// Returns the writer when the bridge stops first, so teardown decides how the stream ends.
+async fn forward_output(
+    mut pty_output: Receiver<PtyOutput>,
+    mut control: Receiver<TerminalServerFrame>,
+    mut writer: StreamWriter,
+    stop: CancellationToken,
+) -> Option<StreamWriter> {
     loop {
-        if let Some(outcome) = drive_output(
-            core.poll_output(),
-            output_sender,
-            cancellation,
-            session,
-            input,
-        ) {
-            return outcome;
-        }
-    }
-}
-
-fn drive_output(
-    output: BridgeOutput,
-    output_sender: &Sender<StreamMessage>,
-    cancellation: &BridgeCancellation,
-    session: &mut dyn TerminalSession,
-    input: &std::sync::mpsc::Sender<Vec<u8>>,
-) -> Option<DriveOutcome> {
-    match output {
-        BridgeOutput::Timeout(deadline) => Some(DriveOutcome::WaitUntil(deadline)),
-        BridgeOutput::ToPeer(frame) => {
-            forward_send(output_sender, cancellation, peer_message(&frame))
-                .then_some(DriveOutcome::Aborted)
-        }
-        BridgeOutput::CloseProtocol => forward_send(
-            output_sender,
-            cancellation,
-            protocol_close_message("terminal protocol violation"),
-        )
-        .then_some(DriveOutcome::Aborted),
-        BridgeOutput::ToPty(bytes) => {
-            forward_input(input, cancellation, bytes).then_some(DriveOutcome::Aborted)
-        }
-        BridgeOutput::Resize { cols, rows } => {
-            if let Err(error) = session.resize(cols, rows) {
-                tracing::warn!(
-                    cols,
-                    rows,
-                    error = format!("{error:#}"),
-                    "terminal resize failed"
-                );
-                return Some(DriveOutcome::Aborted);
-            }
-            None
-        }
-        BridgeOutput::Stop(reason) => {
-            tracing::info!(reason = ?reason, "terminal bridge stopped");
-            Some(DriveOutcome::Stop(reason))
-        }
-    }
-}
-
-fn forward_input(
-    input: &std::sync::mpsc::Sender<Vec<u8>>,
-    cancellation: &BridgeCancellation,
-    bytes: Vec<u8>,
-) -> bool {
-    if input.send(bytes).is_err() {
-        cancellation.cancel();
-        return true;
-    }
-    false
-}
-
-fn bridge_wake_at(
-    core: &BridgeCore,
-    clock_base: tokio::time::Instant,
-    deadline: u64,
-) -> tokio::time::Instant {
-    let deadline_at = clock_base + Duration::from_millis(deadline);
-    if core.is_degraded() {
-        return deadline_at
-            .min(tokio::time::Instant::now() + Duration::from_millis(limits::DEGRADED_POLL_MS));
-    }
-    deadline_at
-}
-
-fn spawn_forward(
-    mut output_receiver: Receiver<StreamMessage>,
-    mut socket_sender: SplitSink<StreamSocket, StreamMessage>,
-    cancellation: BridgeCancellation,
-) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        let token = cancellation.child_token();
-        loop {
-            tokio::select! {
-                biased;
-                message = output_receiver.recv() => {
-                    let Some(message) = message else { break };
-
-                    if matches!(message, StreamMessage::Close(_)) {
-                        let _ = tokio::time::timeout(
-                            Duration::from_millis(limits::CLOSE_GRACE_MS),
-                            socket_sender.send(message),
-                        )
-                        .await;
-                        return;
-                    }
-
-                    tokio::select! {
-                        () = token.cancelled() => break,
-                        result = socket_sender.send(message) => {
-                            if result.is_err() {
-                                cancellation.cancel();
-                                break;
-                            }
-                        }
-                    }
+        let frame = tokio::select! {
+            biased;
+            () = stop.cancelled() => return Some(writer),
+            // Wakes teardown even while input backpressure keeps the bridge from reading the peer.
+            _ = writer.get_mut().stopped() => return None,
+            Some(frame) = control.recv() => frame,
+            output = pty_output.recv() => match output {
+                Some(PtyOutput::Data(data)) => TerminalServerFrame::Output(data),
+                Some(PtyOutput::Failed) => return None,
+                None => break,
+            },
+        };
+        tokio::select! {
+            () = stop.cancelled() => return Some(writer),
+            sent = writer.send(server_frame(&frame)) => {
+                if sent.is_err() {
+                    return None;
                 }
-                () = token.cancelled() => break,
             }
         }
-        let _ = tokio::time::timeout(
-            Duration::from_millis(limits::CLOSE_GRACE_MS),
-            socket_sender.send(StreamMessage::Close(None)),
-        )
-        .await;
-    })
-}
-
-fn drains_queued_close(stop_reason: Option<BridgeStopReason>) -> bool {
-    matches!(
-        stop_reason,
-        Some(BridgeStopReason::PtyReaderExited | BridgeStopReason::ProtocolViolation)
-    )
-}
-
-fn begin_bridge_teardown(
-    stop_reason: Option<BridgeStopReason>,
-    cancellation: &BridgeCancellation,
-    output_sender: Sender<StreamMessage>,
-    input: std::sync::mpsc::Sender<Vec<u8>>,
-) -> bool {
-    let drain_queued_close = drains_queued_close(stop_reason);
-    if !drain_queued_close {
-        cancellation.cancel();
     }
-    drop(output_sender);
-    drop(input);
-    drain_queued_close
+    let _ = tokio::time::timeout(Duration::from_millis(limits::CLOSE_GRACE_MS), async {
+        writer
+            .send(server_frame(&TerminalServerFrame::Ended))
+            .await?;
+        writer.close().await
+    })
+    .await;
+    None
+}
+
+#[derive(Debug)]
+enum BridgeStop {
+    PeerClosed,
+    ProtocolViolation,
+    OutputEnded,
+    AccessEnded,
+    InputClosed,
+    ResizeFailed,
+    ControlSaturated,
 }
 
 async fn shutdown_terminal_and_reader(
@@ -417,7 +229,7 @@ async fn shutdown_terminal_and_reader(
 fn start_recent_file_detection(
     recent_files: Option<RecentFileBridge>,
     working_directory: Option<Arc<dyn TerminalWorkingDirectory>>,
-    cancellation: &BridgeCancellation,
+    stop: &CancellationToken,
 ) -> (
     Option<DetectionWorker>,
     Option<TerminalQuickReadIngestor>,
@@ -430,7 +242,7 @@ fn start_recent_file_detection(
     let (worker, updates) = match (recent_files, working_directory) {
         (Some(recent_files), Some(working_directory)) => {
             let (worker, updates) =
-                recent_files.start_worker(working_directory, cancellation.child_token());
+                recent_files.start_worker(working_directory, stop.child_token());
             (Some(worker), Some(updates))
         }
         (Some(recent_files), None) => (None, Some(recent_files.updates)),
@@ -447,10 +259,6 @@ pub(crate) async fn bridge(
     recent_files: Option<RecentFileBridge>,
     access_cancellation: crate::connections::ConnectionCancellation,
 ) {
-    let clock_base = tokio::time::Instant::now();
-    let close_grace = Duration::from_millis(limits::CLOSE_GRACE_MS);
-    let now_ms = move || u64::try_from(clock_base.elapsed().as_millis()).unwrap_or(u64::MAX);
-
     let working_directory = recent_files.as_ref().map(|_| session.working_directory());
     let Some(io) = session.take_io() else {
         tracing::error!("terminal byte streams were already transferred");
@@ -458,98 +266,132 @@ pub(crate) async fn bridge(
         return;
     };
     let (reader, input) = io.into_parts();
-    let (socket_sender, mut socket_receiver) = socket.split();
-    let cancellation = BridgeCancellation::new();
+    let StreamSocket {
+        reader: mut peer,
+        writer,
+    } = socket;
+    let stop = CancellationToken::new();
 
     let (detection_worker, quick_read_ingestor, candidate_sender, mut recent_file_updates) =
-        start_recent_file_detection(recent_files, working_directory, &cancellation);
+        start_recent_file_detection(recent_files, working_directory, &stop);
 
-    let (pty_sender, mut pty_receiver) =
-        tokio::sync::mpsc::channel::<TerminalData>(limits::OUTPUT_CHANNEL_DEPTH);
+    let (pty_sender, pty_receiver) = tokio::sync::mpsc::channel(limits::OUTPUT_CHANNEL_DEPTH);
     let reader_handle = spawn_output_reader(
         reader,
         pty_sender,
-        cancellation.clone(),
         capture_label,
         quick_read_ingestor,
         candidate_sender,
     );
+    let (control_sender, control_receiver) =
+        tokio::sync::mpsc::channel(limits::CONTROL_CHANNEL_DEPTH);
+    let mut output = tokio::spawn(forward_output(
+        pty_receiver,
+        control_receiver,
+        writer,
+        stop.clone(),
+    ));
 
-    let (output_sender, output_receiver) =
-        tokio::sync::mpsc::channel::<StreamMessage>(limits::OUTPUT_CHANNEL_DEPTH);
-    let forward_handle = spawn_forward(output_receiver, socket_sender, cancellation.clone());
-
-    let mut core = BridgeCore::new(0);
-
-    let stop_reason = 'drive: loop {
-        let depth = output_sender.max_capacity() - output_sender.capacity();
-        core.handle_input(BridgeInput::OutputDepth(now_ms(), depth));
-
-        let deadline = match drive_outputs(
-            &mut core,
-            &output_sender,
-            &cancellation,
-            session.as_mut(),
-            &input,
-        ) {
-            DriveOutcome::WaitUntil(deadline) => deadline,
-            DriveOutcome::Stop(reason) => break 'drive Some(reason),
-            DriveOutcome::Aborted => break 'drive None,
-        };
-
-        let wake = bridge_wake_at(&core, clock_base, deadline);
-
+    let reason = loop {
         tokio::select! {
-            () = cancellation.cancelled() => break 'drive None,
-            () = access_cancellation.cancelled() => break 'drive None,
-            () = tokio::time::sleep_until(wake) => {
-                core.handle_input(BridgeInput::Timeout(now_ms()));
-            }
-            message = socket_receiver.next() => {
-                match message {
-                    Some(message) => {
-                        match peer_frame(message) {
-                            Ok(frame) => {
-                                core.handle_input(BridgeInput::FromPeer(now_ms(), frame));
-                            }
-                            Err(error) => {
-                                tracing::warn!(%error, "terminal peer protocol error");
-                                core.handle_input(BridgeInput::FromPeer(
-                                    now_ms(),
-                                    PeerFrame::ProtocolViolation,
-                                ));
-                            }
-                        }
-                    }
-                    None => {
-                        core.handle_input(BridgeInput::FromPeer(now_ms(), PeerFrame::Closed));
-                    }
-                }
-            }
-            bytes = pty_receiver.recv(), if !core.is_degraded() => {
-                match bytes {
-                    Some(bytes) => core.handle_input(BridgeInput::FromPty(now_ms(), bytes)),
-                    None => core.handle_input(BridgeInput::PtyEof(now_ms())),
+            () = access_cancellation.cancelled() => break BridgeStop::AccessEnded,
+            _ = &mut output => break BridgeStop::OutputEnded,
+            message = peer.next() => {
+                let Some(Ok(encoded)) = message else {
+                    break BridgeStop::PeerClosed;
+                };
+                let frame = decode_terminal_client_frame(encoded);
+                let mut peer_state = PeerState {
+                    session: session.as_mut(),
+                    input: &input,
+                    control: &control_sender,
+                    access_cancellation: &access_cancellation,
+                };
+                if let Some(reason) = peer_state.apply(frame, &mut output).await {
+                    break reason;
                 }
             }
             files = receive_recent_file_update(&mut recent_file_updates), if recent_file_updates.is_some() => {
                 match files {
-                    Some(files) => core.handle_input(BridgeInput::RecentFiles(now_ms(), files)),
+                    Some(files) => {
+                        let files = TerminalServerFrame::RecentFiles(files);
+                        if control_sender.try_send(files).is_err() {
+                            break BridgeStop::ControlSaturated;
+                        }
+                    }
                     None => recent_file_updates = None,
                 }
             }
         }
     };
+    tracing::info!(?reason, "terminal bridge stopped");
 
-    let drain_queued_close =
-        begin_bridge_teardown(stop_reason, &cancellation, output_sender, input);
+    stop.cancel();
+    drop(control_sender);
+    drop(input);
+    // A finished output task has already dropped its writer, and its handle cannot be polled again.
+    if !matches!(reason, BridgeStop::OutputEnded)
+        && let Ok(Some(mut writer)) = output.await
+        && matches!(reason, BridgeStop::ProtocolViolation)
+    {
+        reset_stream(&mut writer);
+    }
     shutdown_terminal_and_reader(session, reader_handle).await;
     finish_detection_worker(detection_worker).await;
-    let _ = forward_handle.await;
-    if drain_queued_close {
-        let _ = tokio::time::timeout(close_grace, socket_receiver.next()).await;
+}
+
+/// The bridge resources that peer frames act on.
+///
+/// The session is borrowed mutably because `TerminalSession` is `Send` but not `Sync`.
+struct PeerState<'bridge> {
+    session: &'bridge mut dyn TerminalSession,
+    input: &'bridge TerminalInput,
+    control: &'bridge Sender<TerminalServerFrame>,
+    access_cancellation: &'bridge crate::connections::ConnectionCancellation,
+}
+
+impl PeerState<'_> {
+    /// Applies one peer frame and returns why the bridge stops, if it must.
+    async fn apply(
+        &mut self,
+        frame: Result<TerminalClientFrame, DecodeTerminalFrameError>,
+        output: &mut tokio::task::JoinHandle<Option<StreamWriter>>,
+    ) -> Option<BridgeStop> {
+        match frame {
+            Ok(TerminalClientFrame::Input(data)) => {
+                // A full input queue stops peer reads, so QUIC flow control reaches the client.
+                tokio::select! {
+                    sent = self.input.send(data.into_bytes().to_vec()) => {
+                        sent.is_err().then_some(BridgeStop::InputClosed)
+                    }
+                    () = self.access_cancellation.cancelled() => Some(BridgeStop::AccessEnded),
+                    _ = output => Some(BridgeStop::OutputEnded),
+                }
+            }
+            Ok(TerminalClientFrame::Resize(dimensions)) => {
+                let (cols, rows) = (dimensions.columns(), dimensions.rows());
+                let error = self.session.resize(cols, rows).err()?;
+                tracing::warn!(
+                    cols,
+                    rows,
+                    error = format!("{error:#}"),
+                    "terminal resize failed"
+                );
+                Some(BridgeStop::ResizeFailed)
+            }
+            Ok(TerminalClientFrame::ResumeProbe(nonce)) => {
+                let ack = TerminalServerFrame::ResumeProbeAck(nonce);
+                self.control
+                    .try_send(ack)
+                    .is_err()
+                    .then_some(BridgeStop::ControlSaturated)
+            }
+            Err(error) => {
+                tracing::warn!(%error, "terminal peer protocol error");
+                Some(BridgeStop::ProtocolViolation)
+            }
+        }
     }
-    cancellation.cancel();
 }
 
 async fn receive_recent_file_update(
@@ -570,9 +412,17 @@ async fn finish_detection_worker(worker: Option<DetectionWorker>) {
 mod tests {
     use std::{io::Read, path::Path};
 
-    use super::{BridgeCancellation, OutputCapture, capture_path, spawn_output_reader};
+    use super::{OutputCapture, PtyOutput, capture_path, spawn_output_reader};
 
     struct EndlessRead;
+
+    struct FailedRead;
+
+    impl Read for FailedRead {
+        fn read(&mut self, _buffer: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::ConnectionAborted.into())
+        }
+    }
 
     impl Read for EndlessRead {
         fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
@@ -582,63 +432,78 @@ mod tests {
     }
 
     #[test]
-    fn output_reader_pushes_and_cancels_on_backpressure() {
+    fn output_reader_waits_for_capacity_and_exits_when_the_bridge_stops() {
         let (output_sender, mut output_receiver) = tokio::sync::mpsc::channel(1);
-        let cancellation = BridgeCancellation::new();
 
         let handle = spawn_output_reader(
             Box::new(EndlessRead),
             output_sender,
-            cancellation.clone(),
             "t".to_owned(),
             None,
             None,
         );
-        handle.join().unwrap();
 
-        assert!(output_receiver.try_recv().is_ok());
-        assert!(cancellation.child_token().is_cancelled());
+        assert!(matches!(
+            output_receiver.blocking_recv(),
+            Some(PtyOutput::Data(_))
+        ));
+        assert!(matches!(
+            output_receiver.blocking_recv(),
+            Some(PtyOutput::Data(_))
+        ));
+        drop(output_receiver);
+        handle.join().unwrap();
     }
 
     #[test]
-    fn output_reader_exits_on_eof_without_cancelling() {
+    fn output_reader_closes_the_channel_on_eof() {
         let (output_sender, mut output_receiver) = tokio::sync::mpsc::channel(4);
-        let cancellation = BridgeCancellation::new();
 
         let handle = spawn_output_reader(
             Box::new(std::io::empty()),
             output_sender,
-            cancellation.clone(),
             "t".to_owned(),
             None,
             None,
         );
         handle.join().unwrap();
 
-        assert!(!cancellation.child_token().is_cancelled());
+        assert!(output_receiver.blocking_recv().is_none());
+    }
+
+    #[test]
+    fn output_reader_reports_a_failed_read_before_closing_the_channel() {
+        let (output_sender, mut output_receiver) = tokio::sync::mpsc::channel(4);
+
+        let handle = spawn_output_reader(
+            Box::new(FailedRead),
+            output_sender,
+            "t".to_owned(),
+            None,
+            None,
+        );
+        handle.join().unwrap();
+
         assert!(matches!(
-            output_receiver.try_recv(),
-            Err(tokio::sync::mpsc::error::TryRecvError::Disconnected)
+            output_receiver.blocking_recv(),
+            Some(PtyOutput::Failed)
         ));
+        assert!(output_receiver.blocking_recv().is_none());
     }
 
     #[test]
     fn output_reader_exits_when_peer_channel_closes() {
         let (output_sender, output_receiver) = tokio::sync::mpsc::channel(1);
         drop(output_receiver);
-        let cancellation = BridgeCancellation::new();
 
         let handle = spawn_output_reader(
             Box::new(EndlessRead),
             output_sender,
-            cancellation.clone(),
             "t".to_owned(),
             None,
             None,
         );
         handle.join().unwrap();
-
-        assert!(!cancellation.child_token().is_cancelled());
     }
 
     #[test]

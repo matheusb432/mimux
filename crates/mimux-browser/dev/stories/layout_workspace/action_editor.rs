@@ -2,8 +2,8 @@ use leptos::prelude::*;
 use leptos_use::use_timeout_fn;
 use mimux_models::rgb_color::RgbColor;
 
-use super::state::{ActionConfiguration, ActionIcon, ActionId, Workspace};
-use crate::{
+use super::state::{ActionConfiguration, ActionIcon};
+use crate::shared::ui::{
     button::ButtonType,
     color_input::ColorInput,
     dialog::{DialogActions, DialogModal, use_dialog_control},
@@ -15,9 +15,12 @@ use crate::{
 };
 
 #[component]
-pub(super) fn ActionEditor(workspace: Workspace, id: ActionId) -> impl IntoView {
+pub(super) fn ActionEditor(
+    saved: RwSignal<ActionConfiguration>,
+    status: RwSignal<String>,
+    usages: Signal<Vec<String>>,
+) -> impl IntoView {
     let dialog = use_dialog_control();
-    let saved = workspace.action(id);
     let draft = RwSignal::new(saved.get_untracked());
     let pending = RwSignal::new(false);
     let save = use_timeout_fn(
@@ -28,7 +31,7 @@ pub(super) fn ActionEditor(workspace: Workspace, id: ActionId) -> impl IntoView 
                 command: current.command.trim().to_owned(),
                 ..current
             };
-            workspace.status.set(format!(
+            status.set(format!(
                 "{} saved everywhere it is used.",
                 configuration.label
             ));
@@ -64,7 +67,7 @@ pub(super) fn ActionEditor(workspace: Workspace, id: ActionId) -> impl IntoView 
                 <fieldset disabled=move || pending.get()>
                     <ActionFields draft />
                     <ActionAppearance draft />
-                    <ActionUsage workspace id />
+                    <ActionUsage usages />
                 </fieldset>
             </form>
             <DialogActions slot:actions>
@@ -176,17 +179,13 @@ fn ActionAppearance(draft: RwSignal<ActionConfiguration>) -> impl IntoView {
 }
 
 #[component]
-fn ActionUsage(workspace: Workspace, id: ActionId) -> impl IntoView {
+fn ActionUsage(usages: Signal<Vec<String>>) -> impl IntoView {
     view! {
         <details class="layout-story-usages">
-            <summary>{move || format!("Used in {} places", workspace.usages(id).len())}</summary>
+            <summary>{move || format!("Used in {} places", usages.with(Vec::len))}</summary>
             <ul>
                 {move || {
-                    workspace
-                        .usages(id)
-                        .into_iter()
-                        .map(|usage| view! { <li>{usage}</li> })
-                        .collect_view()
+                    usages.get().into_iter().map(|usage| view! { <li>{usage}</li> }).collect_view()
                 }}
             </ul>
         </details>

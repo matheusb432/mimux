@@ -102,7 +102,12 @@ impl CliFixture {
         )
     }
 
-    fn write_executable(&self, name: &str, body: &str) -> std::io::Result<()> {
+    pub fn write_node_status(&self, status: &serde_json::Value) -> TestResult<()> {
+        fs::write(&self.tailscale_status, serde_json::to_vec(status)?)?;
+        Ok(())
+    }
+
+    pub fn write_executable(&self, name: &str, body: &str) -> std::io::Result<()> {
         let path = self.bin_directory.join(name);
         fs::write(&path, body)?;
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755))

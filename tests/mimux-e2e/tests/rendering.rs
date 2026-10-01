@@ -27,3 +27,9 @@ mod terminal_drawer;
 
 #[path = "rendering/workspace_swipes.rs"]
 mod workspace_swipes;
+
+#[path = "rendering/form_saves.rs"]
+mod form_saves;
+
+#[path = "rendering/guided_tour.rs"]
+mod guided_tour;

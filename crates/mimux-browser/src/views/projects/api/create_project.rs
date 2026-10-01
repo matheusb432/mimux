@@ -3,17 +3,16 @@ use std::rc::Rc;
 use leptos::prelude::*;
 use leptos_fetch::QueryClient;
 use mimux_client::{MimuxClient, request};
-use mimux_models::ProjectId;
+use mimux_models::{NewProject, ProfileId};
 use mimux_wire::pb::CreateProjectRequest;
 
 use super::query::reconcile_project_queries_after_mutation;
-use crate::{shared::grpc::RequestError, views::projects::ProjectMetadata};
+use crate::shared::grpc::RequestError;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct CreateProject {
-    pub(crate) profile_id: Option<mimux_models::ProfileId>,
-    pub(crate) project_id: ProjectId,
-    pub(crate) metadata: ProjectMetadata,
+    pub(crate) profile_id: Option<ProfileId>,
+    pub(crate) project: NewProject,
 }
 
 async fn create_project(
@@ -23,29 +22,8 @@ async fn create_project(
     grpc_client
         .projects()
         .create_project(request(CreateProjectRequest {
+            project: Some((&input.project).into()),
             profile_id: input.profile_id.map(|id| *id.as_ref()),
-            project_id: input.project_id.to_string(),
-            display_name: input.metadata.display_name.to_string(),
-            directory: input.metadata.directory.to_string(),
-            mux_session_name: input.metadata.mux_session_name.to_string(),
-            color: None,
-            upload_directory: Some((&input.metadata.upload_directory).into()),
-            viewable_extensions: input
-                .metadata
-                .viewable_extensions
-                .as_slice()
-                .iter()
-                .map(ToString::to_string)
-                .collect(),
-            file_ignore_mode: mimux_wire::pb::ProjectFileIgnoreMode::from(
-                input.metadata.file_ignore_mode,
-            )
-            .into(),
-            terminal_layout: Some(input.metadata.terminal_layout.into()),
-            push_notifications: Some(
-                mimux_wire::pb::ProjectPushNotifications::from(input.metadata.push_notifications)
-                    .into(),
-            ),
         }))
         .await?;
     Ok(())

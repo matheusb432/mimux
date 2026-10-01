@@ -142,7 +142,7 @@ mod tests {
             ProjectMuxSessionName::try_new("mimux").unwrap(),
             ProjectPath::try_new("/srv/mimux").unwrap(),
             None,
-            ProjectStatus::Enabled,
+            ProjectStatus::Active,
         ))
     }
 

@@ -1,0 +1,383 @@
+syntax = "proto3";
+
+package mimux.v1;
+
+service TerminalActionService {
+  rpc ListTerminalControlAppearances(ListTerminalControlAppearancesRequest) returns (ListTerminalControlAppearancesResponse);
+  rpc UpdateTerminalControlAppearance(UpdateTerminalControlAppearanceRequest) returns (UpdateTerminalControlAppearanceResponse);
+  rpc ListTerminalControls(ListTerminalControlsRequest) returns (ListTerminalControlsResponse);
+  rpc CreateTerminalControls(CreateTerminalControlsRequest) returns (CreateTerminalControlsResponse);
+  rpc UpdateTerminalControls(UpdateTerminalControlsRequest) returns (UpdateTerminalControlsResponse);
+  rpc DeleteTerminalControls(DeleteTerminalControlsRequest) returns (DeleteTerminalControlsResponse);
+  rpc GetTerminalLayouts(GetTerminalLayoutsRequest) returns (GetTerminalLayoutsResponse);
+  rpc CreateTerminalLayout(CreateTerminalLayoutRequest) returns (CreateTerminalLayoutResponse);
+  rpc UpdateTerminalLayout(UpdateTerminalLayoutRequest) returns (UpdateTerminalLayoutResponse);
+  rpc DeleteTerminalLayout(DeleteTerminalLayoutRequest) returns (DeleteTerminalLayoutResponse);
+  rpc SetDefaultTerminalLayout(SetDefaultTerminalLayoutRequest) returns (SetDefaultTerminalLayoutResponse);
+  rpc ListTerminalKeybars(ListTerminalKeybarsRequest) returns (ListTerminalKeybarsResponse);
+  rpc ListCommandPaletteRootMenus(ListCommandPaletteRootMenusRequest) returns (ListCommandPaletteRootMenusResponse);
+  rpc CreateTerminalKeybar(CreateTerminalKeybarRequest) returns (CreateTerminalKeybarResponse);
+  rpc DeleteTerminalKeybar(DeleteTerminalKeybarRequest) returns (DeleteTerminalKeybarResponse);
+  rpc CreateCommandPaletteMenuGraph(CreateCommandPaletteMenuGraphRequest) returns (CreateCommandPaletteMenuGraphResponse);
+  rpc DeleteCommandPaletteMenuGraph(DeleteCommandPaletteMenuGraphRequest) returns (DeleteCommandPaletteMenuGraphResponse);
+
+  rpc ListTerminalActions(ListTerminalActionsRequest) returns (ListTerminalActionsResponse);
+  rpc CreateTerminalAction(CreateTerminalActionRequest) returns (CreateTerminalActionResponse);
+  rpc UpdateTerminalAction(UpdateTerminalActionRequest) returns (UpdateTerminalActionResponse);
+  rpc DeleteTerminalAction(DeleteTerminalActionRequest) returns (DeleteTerminalActionResponse);
+  rpc GetTerminalActionPlacements(GetTerminalActionPlacementsRequest) returns (GetTerminalActionPlacementsResponse);
+  rpc ReplaceTerminalActionPlacements(ReplaceTerminalActionPlacementsRequest) returns (ReplaceTerminalActionPlacementsResponse);
+  rpc GetCommandPaletteMenuGraph(GetCommandPaletteMenuGraphRequest) returns (GetCommandPaletteMenuGraphResponse);
+  rpc ReplaceCommandPaletteMenuGraph(ReplaceCommandPaletteMenuGraphRequest) returns (ReplaceCommandPaletteMenuGraphResponse);
+  rpc GetTerminalKeybar(GetTerminalKeybarRequest) returns (GetTerminalKeybarResponse);
+  rpc ReplaceTerminalKeybar(ReplaceTerminalKeybarRequest) returns (ReplaceTerminalKeybarResponse);
+}
+
+message ListTerminalActionsRequest {}
+
+message ListTerminalActionsResponse {
+  repeated TerminalAction actions = 1;
+}
+
+message CreateTerminalActionRequest {
+  TerminalActionConfiguration configuration = 1;
+}
+
+message CreateTerminalActionResponse {
+  int64 terminal_action_id = 1;
+}
+
+message UpdateTerminalActionRequest {
+  int64 terminal_action_id = 1;
+  TerminalActionConfiguration configuration = 2;
+  TerminalActionConfiguration configuration_observed = 3;
+}
+
+message UpdateTerminalActionResponse {
+  reserved 1;
+  reserved "action";
+}
+
+message DeleteTerminalActionRequest {
+  int64 terminal_action_id = 1;
+}
+
+message DeleteTerminalActionResponse {}
+
+message GetTerminalActionPlacementsRequest {
+  int64 terminal_action_id = 1;
+}
+
+message GetTerminalActionPlacementsResponse {
+  TerminalActionPlacements placements = 1;
+}
+
+message ReplaceTerminalActionPlacementsRequest {
+  int64 terminal_action_id = 1;
+  TerminalActionPlacement placement = 2;
+}
+
+message ReplaceTerminalActionPlacementsResponse {}
+
+message GetCommandPaletteMenuGraphRequest {
+  int64 cmd_palette_menu_id = 1;
+}
+
+message GetCommandPaletteMenuGraphResponse {
+  CommandPaletteMenuGraph command_palette = 1;
+}
+
+message ReplaceCommandPaletteMenuGraphRequest {
+  int64 root_command_palette_menu_id = 2;
+  repeated CommandPaletteMenu menus = 3;
+  int64 cmd_palette_menu_id = 4;
+}
+
+message ReplaceCommandPaletteMenuGraphResponse {
+  reserved 1;
+  reserved "command_palette";
+}
+
+message GetTerminalKeybarRequest {
+  int64 terminal_keybar_id = 1;
+}
+
+message GetTerminalKeybarResponse {
+  TerminalKeybarConfiguration keybar = 1;
+}
+
+message ReplaceTerminalKeybarRequest {
+  repeated int64 actions = 2;
+  int64 terminal_keybar_id = 3;
+  optional string title = 4;
+}
+
+message ReplaceTerminalKeybarResponse {
+  reserved 1;
+  reserved "keybar";
+}
+
+message TerminalActionAppearance {
+  optional string label = 1;
+  string icon = 2;
+  optional string color = 3;
+}
+
+message TerminalActionConfiguration {
+  // Absent uses defaults; an explicit appearance without a label shows only its icon.
+  TerminalActionAppearance appearance = 1;
+  TerminalActionDefinition definition = 2;
+}
+
+message TerminalAction {
+  int64 terminal_action_id = 1;
+  TerminalActionConfiguration configuration = 2;
+}
+
+message CommandPaletteMenuPlacementOption {
+  int64 command_palette_menu_id = 1;
+  string label = 2;
+  bool root = 3;
+}
+
+message TerminalActionPlacement {
+  repeated int64 command_palette_menu_ids = 1;
+  repeated int64 terminal_keybar_ids = 2;
+}
+
+message TerminalActionPlacements {
+  repeated CommandPaletteMenuPlacementOption command_palette_menus = 1;
+  repeated TerminalKeybar keybars = 2;
+  TerminalActionPlacement placement = 3;
+}
+
+message TerminalActionDefinition {
+  oneof value {
+    TerminalKeyCombination key_combination = 1;
+    TerminalTextAction text = 2;
+    TerminalBuiltInAction built_in = 3;
+  }
+}
+
+message TerminalTextAction {
+  string text = 1;
+  bool submit = 2;
+}
+
+message TerminalKeyCombination {
+  string key = 1;
+  optional TerminalKeyCombinationModifier modifier = 2;
+}
+
+enum TerminalKeyCombinationModifier {
+  TERMINAL_KEY_COMBINATION_MODIFIER_UNSPECIFIED = 0;
+  TERMINAL_KEY_COMBINATION_MODIFIER_CONTROL = 1;
+  TERMINAL_KEY_COMBINATION_MODIFIER_ALT = 2;
+}
+
+message CommandPaletteMenu {
+  int64 command_palette_menu_id = 1;
+  string label = 2;
+  string icon = 3;
+  repeated CommandPaletteMenuTarget entries = 4;
+}
+
+message CommandPaletteMenuTarget {
+  oneof value {
+    int64 terminal_action_id = 1;
+    int64 command_palette_menu_id = 3;
+  }
+}
+
+enum TerminalBuiltInAction {
+  TERMINAL_BUILT_IN_ACTION_UNSPECIFIED = 0;
+  TERMINAL_BUILT_IN_ACTION_OPEN_TERMINAL_PICKER = 1;
+  reserved 2;
+  reserved "TERMINAL_BUILT_IN_ACTION_CREATE_PROJECT_SESSION";
+  TERMINAL_BUILT_IN_ACTION_PASTE_CLIPBOARD = 3;
+  TERMINAL_BUILT_IN_ACTION_BEGIN_SELECTION = 4;
+  TERMINAL_BUILT_IN_ACTION_OPEN_SETTINGS = 5;
+  TERMINAL_BUILT_IN_ACTION_CYCLE_THEME = 6;
+  reserved 7;
+  TERMINAL_BUILT_IN_ACTION_ESCAPE = 8;
+  TERMINAL_BUILT_IN_ACTION_TAB = 9;
+  TERMINAL_BUILT_IN_ACTION_CONTROL = 10;
+  TERMINAL_BUILT_IN_ACTION_ALT = 11;
+  TERMINAL_BUILT_IN_ACTION_INTERRUPT = 12;
+  TERMINAL_BUILT_IN_ACTION_BACKSPACE = 13;
+  TERMINAL_BUILT_IN_ACTION_LEFT = 14;
+  TERMINAL_BUILT_IN_ACTION_UP = 15;
+  TERMINAL_BUILT_IN_ACTION_DOWN = 16;
+  TERMINAL_BUILT_IN_ACTION_RIGHT = 17;
+  TERMINAL_BUILT_IN_ACTION_HOME = 18;
+  TERMINAL_BUILT_IN_ACTION_END = 19;
+  TERMINAL_BUILT_IN_ACTION_QUICK_UPLOAD = 20;
+}
+
+message CommandPaletteMenuGraph {
+  int64 root_command_palette_menu_id = 1;
+  repeated CommandPaletteMenu menus = 2;
+}
+
+message TerminalKeybarConfiguration {
+  repeated int64 actions = 1;
+}
+
+message TerminalLayoutConfiguration {
+  string title = 1;
+  string icon = 2;
+  string color = 3;
+  int64 cmd_palette_menu_id = 4;
+  int64 terminal_keybar_id = 5;
+  int64 terminal_controls_id = 6;
+}
+message TerminalLayout {
+  int64 terminal_layout_id = 1;
+  TerminalLayoutConfiguration configuration = 2;
+}
+message GetTerminalLayoutsRequest {}
+message GetTerminalLayoutsResponse {
+  repeated TerminalLayout layouts = 1;
+  int64 default_terminal_layout_id = 2;
+}
+message CreateTerminalLayoutRequest {
+  TerminalLayoutConfiguration configuration = 1;
+}
+message CreateTerminalLayoutResponse {
+  int64 terminal_layout_id = 1;
+}
+message TerminalLayoutChanges {
+  optional string title = 1;
+  optional string icon = 2;
+  optional string color = 3;
+  optional int64 cmd_palette_menu_id = 4;
+  optional int64 terminal_keybar_id = 5;
+  optional int64 terminal_controls_id = 6;
+}
+message UpdateTerminalLayoutRequest {
+  int64 terminal_layout_id = 1;
+  TerminalLayoutChanges changes = 2;
+}
+message UpdateTerminalLayoutResponse {}
+message DeleteTerminalLayoutRequest {
+  int64 terminal_layout_id = 1;
+}
+message DeleteTerminalLayoutResponse {}
+message SetDefaultTerminalLayoutRequest {
+  int64 terminal_layout_id = 1;
+}
+message SetDefaultTerminalLayoutResponse {}
+message TerminalKeybar {
+  int64 terminal_keybar_id = 1;
+  string title = 2;
+}
+message ListTerminalKeybarsRequest {}
+message ListTerminalKeybarsResponse {
+  repeated TerminalKeybar keybars = 1;
+}
+message ListCommandPaletteRootMenusRequest {}
+message ListCommandPaletteRootMenusResponse {
+  repeated CommandPaletteMenuPlacementOption menus = 1;
+}
+message CreateTerminalKeybarRequest {
+  string title = 1;
+  repeated int64 actions = 2;
+}
+message CreateTerminalKeybarResponse {
+  int64 terminal_keybar_id = 1;
+}
+message DeleteTerminalKeybarRequest {
+  int64 terminal_keybar_id = 1;
+}
+message DeleteTerminalKeybarResponse {}
+message CreateCommandPaletteMenuGraphRequest {
+  CommandPaletteMenuGraph graph = 1;
+}
+message CreateCommandPaletteMenuGraphResponse {
+  int64 cmd_palette_menu_id = 1;
+}
+message DeleteCommandPaletteMenuGraphRequest {
+  int64 cmd_palette_menu_id = 1;
+}
+message DeleteCommandPaletteMenuGraphResponse {}
+
+message TerminalControlFrame {
+  double width = 1;
+  double height = 2;
+}
+message TerminalControlPlacement {
+  oneof target {
+    string widget = 1;
+    int64 terminal_action_id = 2;
+  }
+  double x = 3;
+  double y = 4;
+}
+message TerminalControlVariant {
+  TerminalControlFrame viewport = 1;
+  TerminalControlFrame screen = 2;
+  repeated TerminalControlPlacement placements = 3;
+}
+message TerminalControlVariants {
+  TerminalControlVariant keyboard_hidden = 1;
+  TerminalControlVariant keyboard_shown = 2;
+}
+enum TerminalControlOpacityBehavior {
+  TERMINAL_CONTROL_OPACITY_BEHAVIOR_UNSPECIFIED = 0;
+  TERMINAL_CONTROL_OPACITY_BEHAVIOR_OPAQUE = 1;
+  TERMINAL_CONTROL_OPACITY_BEHAVIOR_TRANSLUCENT_UNTIL_INTERACTION = 2;
+  TERMINAL_CONTROL_OPACITY_BEHAVIOR_TRANSLUCENT = 3;
+}
+message TerminalControlAppearance {
+  oneof target {
+    string widget = 1;
+    int64 terminal_action_id = 2;
+  }
+  TerminalControlOpacityBehavior opacity_behavior = 3;
+  int64 revision = 4;
+}
+message ListTerminalControlAppearancesRequest {}
+message ListTerminalControlAppearancesResponse {
+  repeated TerminalControlAppearance appearances = 1;
+}
+message UpdateTerminalControlAppearanceRequest {
+  oneof target {
+    string widget = 1;
+    int64 terminal_action_id = 2;
+  }
+  int64 expected_revision = 3;
+  TerminalControlOpacityBehavior opacity_behavior = 4;
+}
+message UpdateTerminalControlAppearanceResponse {}
+message TerminalControls {
+  int64 terminal_controls_id = 1;
+  string title = 2;
+  int64 revision = 3;
+  TerminalControlVariants variants = 4;
+}
+message ListTerminalControlsRequest {}
+message ListTerminalControlsResponse {
+  repeated TerminalControls controls = 1;
+}
+message CreateTerminalControlsRequest {
+  string title = 1;
+  TerminalControlVariants variants = 2;
+}
+message CreateTerminalControlsResponse {
+  int64 terminal_controls_id = 1;
+}
+message TerminalControlsChanges {
+  optional string title = 1;
+  TerminalControlVariants variants = 2;
+}
+message UpdateTerminalControlsRequest {
+  int64 terminal_controls_id = 1;
+  int64 expected_revision = 2;
+  TerminalControlsChanges changes = 3;
+}
+message UpdateTerminalControlsResponse {}
+message DeleteTerminalControlsRequest {
+  int64 terminal_controls_id = 1;
+  int64 expected_revision = 2;
+}
+message DeleteTerminalControlsResponse {}

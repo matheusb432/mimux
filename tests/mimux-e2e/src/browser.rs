@@ -2,7 +2,7 @@
 //!
 //! Each journey runs in its own Nextest process with an isolated driver and context.
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result, bail, ensure};
 use playwright_rs::{
     Playwright,
     protocol::{Browser, BrowserContext, Page, Viewport},
@@ -95,6 +95,22 @@ where
     ) -> playwright_rs::protocol::BrowserContextOptionsBuilder,
 {
     open_with_engine(Engine::from_env()?, configure).await
+}
+
+/// Reads the Chromium version a browser benchmark report records for baseline compatibility.
+///
+/// # Errors
+///
+/// Returns an error when `MIMUX_BROWSER` selects another engine or Chromium cannot launch.
+pub async fn chromium_version() -> Result<String> {
+    ensure!(
+        Engine::from_env()? == Engine::Chromium,
+        "browser benchmark reports require MIMUX_BROWSER=chromium"
+    );
+    let probe = open_with_engine(Engine::Chromium, |options| options).await?;
+    let version = probe.browser.version().to_owned();
+    probe.close().await?;
+    Ok(version)
 }
 
 pub(crate) async fn open_with_engine<F>(engine: Engine, configure: F) -> Result<Session>

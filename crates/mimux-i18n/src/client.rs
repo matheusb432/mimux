@@ -274,26 +274,26 @@ where
 
 /// Presents the number of projects using `locale`'s plural rules.
 #[must_use]
-pub fn profile_overview_project_count(locale: Locale, count: usize) -> String {
+pub fn profile_picker_project_count(locale: Locale, count: usize) -> String {
     if count == 0 {
-        td_string!(locale, profile_overview.project_count_empty, count = count)
+        td_string!(locale, profile_picker.project_count_empty, count = count)
     } else {
-        td_string!(locale, profile_overview.project_count, count = count)
+        td_string!(locale, profile_picker.project_count, count = count)
     }
 }
 
 /// Presents a successful profile creation.
 #[must_use]
-pub fn profile_overview_added(locale: Locale, profile_name: &str) -> String {
-    td_string!(locale, profile_overview.added, profile_name = profile_name)
+pub fn profile_create_added(locale: Locale, profile_name: &str) -> String {
+    td_string!(locale, profile_create.added, profile_name = profile_name)
 }
 
 /// Presents client-side duplicate-name validation.
 #[must_use]
-pub fn profile_overview_duplicate_name(locale: Locale, profile_name: &str) -> String {
+pub fn profile_create_duplicate_name(locale: Locale, profile_name: &str) -> String {
     td_string!(
         locale,
-        profile_overview.duplicate_name,
+        profile_create.duplicate_name,
         profile_name = profile_name
     )
 }
@@ -383,41 +383,41 @@ pub fn delete_project_error_message(locale: Locale, error: &ErrorDetail) -> Stri
     )
 }
 
-/// Presents a managed-project disable RPC error in `locale`.
+/// Presents a managed-project pause RPC error in `locale`.
 #[must_use]
-pub fn disable_project_error_message(locale: Locale, error: &ErrorDetail) -> String {
-    if error_reason(error) == ErrorReason::ProjectAlreadyDisabled {
-        return td_string!(locale, errors.api.disable_project.already_disabled).to_owned();
+pub fn pause_project_error_message(locale: Locale, error: &ErrorDetail) -> String {
+    if error_reason(error) == ErrorReason::ProjectAlreadyPaused {
+        return td_string!(locale, errors.api.pause_project.already_paused).to_owned();
     }
     project_not_found_or_unexpected(
         error,
         |project_id| {
             td_string!(
                 locale,
-                errors.api.disable_project.not_found,
+                errors.api.pause_project.not_found,
                 project_id = project_id
             )
         },
-        || td_string!(locale, errors.api.disable_project.unexpected).to_owned(),
+        || td_string!(locale, errors.api.pause_project.unexpected).to_owned(),
     )
 }
 
-/// Presents a managed-project enable RPC error in `locale`.
+/// Presents a managed-project resume RPC error in `locale`.
 #[must_use]
-pub fn enable_project_error_message(locale: Locale, error: &ErrorDetail) -> String {
-    if error_reason(error) == ErrorReason::ProjectAlreadyEnabled {
-        return td_string!(locale, errors.api.enable_project.already_enabled).to_owned();
+pub fn resume_project_error_message(locale: Locale, error: &ErrorDetail) -> String {
+    if error_reason(error) == ErrorReason::ProjectAlreadyActive {
+        return td_string!(locale, errors.api.resume_project.already_active).to_owned();
     }
     project_not_found_or_unexpected(
         error,
         |project_id| {
             td_string!(
                 locale,
-                errors.api.enable_project.not_found,
+                errors.api.resume_project.not_found,
                 project_id = project_id
             )
         },
-        || td_string!(locale, errors.api.enable_project.unexpected).to_owned(),
+        || td_string!(locale, errors.api.resume_project.unexpected).to_owned(),
     )
 }
 
@@ -468,6 +468,11 @@ pub fn add_profile_projects_error_message(locale: Locale, error: &ErrorDetail) -
         ErrorReason::ProfileProjectLimitReached => {
             td_string!(locale, errors.api.add_profile_projects.limit_reached).to_owned()
         }
+        ErrorReason::ProfileTerminalCapacityReached => td_string!(
+            locale,
+            errors.api.add_profile_projects.terminal_tab_limit_reached
+        )
+        .to_owned(),
         _ => td_string!(locale, errors.api.add_profile_projects.unexpected).to_owned(),
     }
 }
@@ -494,6 +499,9 @@ pub fn update_profile_error_message(locale: Locale, error: &ErrorDetail) -> Stri
         }
         ErrorReason::ProfileProjectLimitReached => {
             td_string!(locale, errors.api.update_profile.limit_reached).to_owned()
+        }
+        ErrorReason::ProfileTerminalCapacityReached => {
+            td_string!(locale, errors.api.update_profile.terminal_tab_limit_reached).to_owned()
         }
         _ => td_string!(locale, errors.api.update_profile.unexpected).to_owned(),
     }
@@ -1041,14 +1049,14 @@ mod tests {
         create_project_error_message, create_project_terminal_session_confirmation,
         create_terminal_action_error_message, delete_profile_error_message,
         delete_profile_project_error_message, delete_project_error_message,
-        disable_project_error_message, enable_project_error_message,
         get_command_palette_menu_graph_error_message, list_files_error_message,
         list_profiles_error_message, list_projects_error_message,
-        move_profile_project_error_message, profile_overview_project_count,
-        read_file_error_message, replace_command_palette_menu_graph_error_message, resolve_locale,
-        set_active_profile_error_message, set_profile_file_filter_error_message,
-        set_project_appearance_error_message, terminal_rejection_message,
-        update_profile_error_message, update_project_error_message,
+        move_profile_project_error_message, pause_project_error_message,
+        profile_picker_project_count, read_file_error_message,
+        replace_command_palette_menu_graph_error_message, resolve_locale,
+        resume_project_error_message, set_active_profile_error_message,
+        set_profile_file_filter_error_message, set_project_appearance_error_message,
+        terminal_rejection_message, update_profile_error_message, update_project_error_message,
         update_terminal_action_error_message, upload_file_error_message,
     };
 
@@ -1313,7 +1321,6 @@ mod tests {
             update_profile_error_message(Locale::pt_BR, &project_limit),
             "Um perfil pode incluir no máximo 30 projetos.",
         );
-
         let project_missing = ErrorDetail {
             profile_id: Some(23),
             project_id: Some("MUX".to_owned()),
@@ -1388,6 +1395,19 @@ mod tests {
     }
 
     #[test]
+    fn profile_terminal_tab_capacity_errors_are_localized() {
+        let tab_limit = detail(ErrorReason::ProfileTerminalCapacityReached);
+        assert_eq!(
+            add_profile_projects_error_message(Locale::en, &tab_limit),
+            "Close some terminal tabs before adding these projects (maximum 16 per profile).",
+        );
+        assert_eq!(
+            update_profile_error_message(Locale::pt_BR, &tab_limit),
+            "Feche algumas abas de terminal antes de adicionar estes projetos (máximo de 16 por perfil).",
+        );
+    }
+
+    #[test]
     fn project_management_errors_preserve_semantic_details() {
         let missing = ErrorDetail {
             project_id: Some("MUX".to_owned()),
@@ -1420,34 +1440,22 @@ mod tests {
         );
 
         assert_eq!(
-            disable_project_error_message(Locale::en, &detail(ErrorReason::ProjectAlreadyDisabled),),
-            "The project is already disabled.",
+            pause_project_error_message(Locale::en, &detail(ErrorReason::ProjectAlreadyPaused),),
+            "The project is already paused.",
         );
         assert_eq!(
-            enable_project_error_message(
-                Locale::pt_BR,
-                &detail(ErrorReason::ProjectAlreadyEnabled),
-            ),
-            "O projeto já está ativado.",
+            resume_project_error_message(Locale::pt_BR, &detail(ErrorReason::ProjectAlreadyActive),),
+            "O projeto já está ativo.",
         );
     }
 
     #[test]
     fn project_count_uses_each_locales_plural_forms() {
-        assert_eq!(profile_overview_project_count(Locale::en, 0), "0 projects",);
-        assert_eq!(profile_overview_project_count(Locale::en, 1), "1 project",);
-        assert_eq!(profile_overview_project_count(Locale::en, 2), "2 projects",);
-        assert_eq!(
-            profile_overview_project_count(Locale::pt_BR, 0),
-            "0 projetos",
-        );
-        assert_eq!(
-            profile_overview_project_count(Locale::pt_BR, 1),
-            "1 projeto",
-        );
-        assert_eq!(
-            profile_overview_project_count(Locale::pt_BR, 2),
-            "2 projetos",
-        );
+        assert_eq!(profile_picker_project_count(Locale::en, 0), "0 projects",);
+        assert_eq!(profile_picker_project_count(Locale::en, 1), "1 project",);
+        assert_eq!(profile_picker_project_count(Locale::en, 2), "2 projects",);
+        assert_eq!(profile_picker_project_count(Locale::pt_BR, 0), "0 projetos",);
+        assert_eq!(profile_picker_project_count(Locale::pt_BR, 1), "1 projeto",);
+        assert_eq!(profile_picker_project_count(Locale::pt_BR, 2), "2 projetos",);
     }
 }

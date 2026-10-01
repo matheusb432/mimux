@@ -1,11 +1,9 @@
 use std::sync::Arc;
 
-use mimux_models::{Project, ProjectChanges, ProjectId, ProjectStatus};
+use mimux_models::{NewProject, Project, ProjectChanges, ProjectId, ProjectStatus};
 use thiserror::Error;
 
-use crate::projects::{
-    create_project::CreateProject, set_project_appearance::SetProjectAppearance,
-};
+use crate::projects::set_project_appearance::SetProjectAppearance;
 
 #[derive(Debug, Error)]
 pub enum ProjectWriteError {
@@ -27,7 +25,7 @@ pub trait ProjectReadStore<Database>: Send + Sync {
 #[allow(async_fn_in_trait)]
 pub trait ProjectWriteStore<T>: Send + Sync {
     async fn status(&self, id: &ProjectId, tx: &mut T) -> anyhow::Result<Option<ProjectStatus>>;
-    async fn insert(&self, project: &CreateProject, tx: &mut T) -> Result<(), ProjectWriteError>;
+    async fn insert(&self, project: &NewProject, tx: &mut T) -> Result<(), ProjectWriteError>;
     async fn update(
         &self,
         id: &ProjectId,
@@ -39,6 +37,11 @@ pub trait ProjectWriteStore<T>: Send + Sync {
         appearance: &SetProjectAppearance,
         tx: &mut T,
     ) -> anyhow::Result<bool>;
-    async fn set_disabled(&self, id: &ProjectId, disabled: bool, tx: &mut T) -> anyhow::Result<()>;
+    async fn set_status(
+        &self,
+        id: &ProjectId,
+        status: ProjectStatus,
+        tx: &mut T,
+    ) -> anyhow::Result<()>;
     async fn delete(&self, id: &ProjectId, tx: &mut T) -> anyhow::Result<bool>;
 }

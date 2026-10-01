@@ -15,10 +15,7 @@ use mimux_models::{
         TerminalSessionActivities,
     },
 };
-use mimux_wire::{
-    streaming::StreamMessage,
-    terminal_activity::{self, TerminalActivityClientFrame, TerminalActivityServerFrame},
-};
+use mimux_wire::terminal_activity::{self, TerminalActivityClientFrame};
 
 mod support;
 
@@ -48,7 +45,10 @@ cat "$root/panes"
 "#,
     )
     .unwrap();
-    write_panes(directory.path(), "work\tzsh\nwork\tcargo\nwork-1\tzsh\n");
+    write_panes(
+        directory.path(),
+        "%0\twork\tzsh\n%1\twork\tcargo\n%2\twork-1\tzsh\n",
+    );
     directory
 }
 
@@ -88,27 +88,12 @@ async fn snapshot(socket: &mut ActivitySocket) -> TerminalActivitySnapshot {
 }
 
 async fn snapshot_within(socket: &mut ActivitySocket, limit: Duration) -> TerminalActivitySnapshot {
-    tokio::time::timeout(limit, async {
-        loop {
-            let message = socket.next().await.unwrap().unwrap();
-            let StreamMessage::Binary(bytes) = message else {
-                continue;
-            };
-            match terminal_activity::decode(&bytes).unwrap() {
-                TerminalActivityServerFrame::Snapshot(snapshot) => return snapshot,
-                TerminalActivityServerFrame::Heartbeat => {
-                    socket
-                        .send(StreamMessage::binary(terminal_activity::encode_client(
-                            TerminalActivityClientFrame::HeartbeatAck,
-                        )))
-                        .await
-                        .unwrap();
-                }
-            }
-        }
-    })
-    .await
-    .unwrap()
+    let bytes = tokio::time::timeout(limit, socket.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    terminal_activity::decode(&bytes).unwrap()
 }
 
 async fn subscribe(socket: &mut ActivitySocket, names: &[&str]) {
@@ -122,7 +107,7 @@ async fn subscribe_viewing(socket: &mut ActivitySocket, names: &[&str], viewed: 
         .collect();
     let viewed = viewed.map(|name| SessionName::try_new(name).unwrap());
     socket
-        .send(StreamMessage::binary(terminal_activity::encode_client(
+        .send(bytes::Bytes::from(terminal_activity::encode_client(
             TerminalActivityClientFrame::Subscribe(
                 TerminalActivitySubscriptions::try_new(names, viewed).unwrap(),
             ),
@@ -147,7 +132,7 @@ async fn observed(socket: &mut ActivitySocket, name: &str) -> Option<TerminalAtt
 async fn refreshed(socket: &mut ActivitySocket, name: &str) -> Option<TerminalAttentionVersion> {
     tokio::time::sleep(Duration::from_millis(1100)).await;
     socket
-        .send(StreamMessage::binary(terminal_activity::encode_client(
+        .send(bytes::Bytes::from(terminal_activity::encode_client(
             TerminalActivityClientFrame::Refresh,
         )))
         .await
@@ -198,11 +183,48 @@ async fn wait_for_scans(directory: &Path, count: usize) {
     }
 }
 
+async fn wait_for_observer_starts(directory: &Path, name: &str, starts: usize) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+    while std::fs::read_to_string(directory.join("observers"))
+        .unwrap_or_default()
+        .lines()
+        .filter(|observer| *observer == name)
+        .count()
+        < starts
+    {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the {name} observer never started {starts} times"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    // The fixture starts following its output file just after it records the observer.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+}
+
 fn scan_count(directory: &Path) -> usize {
     std::fs::read_to_string(directory.join("scans"))
         .unwrap_or_default()
         .lines()
         .count()
+}
+
+/// Waits until the monitor stops scanning, which it does once no subscriber or push target
+/// needs any session.
+async fn wait_for_scans_to_stop(directory: &Path) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let scanned = scan_count(directory);
+        // Longer than the monitor's two-second scan interval.
+        tokio::time::sleep(Duration::from_millis(2200)).await;
+        if scan_count(directory) == scanned {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "tmux scans never stopped"
+        );
+    }
 }
 
 #[tokio::test]
@@ -225,12 +247,11 @@ async fn subscribers_share_observers_and_scans_and_reconnect_with_a_new_baseline
     );
 
     emit_output(fixture.path(), "work", "%window-renamed @1 tmux-clock");
-    assert_eq!(refreshed(&mut first, "work").await.unwrap(), initial);
     emit_output(fixture.path(), "work", "%output %0 real-output");
     assert_eq!(refreshed(&mut first, "work").await.unwrap(), initial);
-    write_panes(fixture.path(), "work\tzsh\nwork\tzsh\nwork-1\tzsh\n");
-    let finished = advanced_within(&mut first, "work", initial, Duration::from_secs(4)).await;
-    assert_eq!(observed(&mut second, "work").await.unwrap(), finished);
+    emit_output(fixture.path(), "work", "%output %1 ring\\007");
+    let rang = advanced_within(&mut first, "work", initial, Duration::from_secs(4)).await;
+    assert_eq!(observed(&mut second, "work").await.unwrap(), rang);
 
     std::fs::write(fixture.path().join("fail"), "").unwrap();
     assert_eq!(
@@ -242,19 +263,19 @@ async fn subscribers_share_observers_and_scans_and_reconnect_with_a_new_baseline
         TerminalActivitySnapshot::Unavailable
     );
     std::fs::remove_file(fixture.path().join("fail")).unwrap();
-    write_panes(fixture.path(), "work\tzsh\n");
+    write_panes(fixture.path(), "%0\twork\tzsh\n");
     let recovered = snapshot(&mut first).await;
     assert_eq!(
         recovered,
         TerminalActivitySnapshot::Known(
             TerminalSessionActivities::try_new([(
                 SessionName::try_new("work").unwrap(),
-                Some(finished)
+                Some(rang)
             )])
             .unwrap()
         )
     );
-    assert_eq!(observed(&mut second, "work").await.unwrap(), finished);
+    assert_eq!(observed(&mut second, "work").await.unwrap(), rang);
 
     first.close().await.unwrap();
     emit_output(
@@ -262,12 +283,7 @@ async fn subscribers_share_observers_and_scans_and_reconnect_with_a_new_baseline
         "work",
         "%extended-output %0 0 : more-output\\007",
     );
-    assert!(
-        observed(&mut second, "work")
-            .await
-            .unwrap()
-            .follows(finished)
-    );
+    assert!(observed(&mut second, "work").await.unwrap().follows(rang));
     second.close().await.unwrap();
     tokio::time::sleep(Duration::from_millis(800)).await;
     let stopped = scan_count(fixture.path());
@@ -281,7 +297,7 @@ async fn subscribers_share_observers_and_scans_and_reconnect_with_a_new_baseline
 }
 
 #[tokio::test]
-async fn quiet_output_settles_unless_the_command_finishes_first() {
+async fn notification_requests_advance_attention_but_titles_and_short_commands_do_not() {
     let root = tempfile::tempdir().unwrap();
     let fixture = fixture();
     let server =
@@ -290,15 +306,21 @@ async fn quiet_output_settles_unless_the_command_finishes_first() {
     subscribe(&mut socket, &["work"]).await;
     let initial = observed(&mut socket, "work").await.unwrap();
 
-    emit_output(fixture.path(), "work", "%output %0 progress");
+    emit_output(fixture.path(), "work", "%output %0 \\033]0;title\\007");
+    write_panes(
+        fixture.path(),
+        "%0\twork\tzsh\n%1\twork\tzsh\n%2\twork-1\tzsh\n",
+    );
+    let scanned = scan_count(fixture.path());
+    wait_for_scans(fixture.path(), scanned + 1).await;
     assert_eq!(refreshed(&mut socket, "work").await.unwrap(), initial);
-    let settled = advanced_within(&mut socket, "work", initial, Duration::from_secs(12)).await;
 
-    emit_output(fixture.path(), "work", "%output %0 final-lines");
-    write_panes(fixture.path(), "work\tzsh\nwork\tzsh\nwork-1\tzsh\n");
-    let finished = advanced_within(&mut socket, "work", settled, Duration::from_secs(4)).await;
-    tokio::time::sleep(Duration::from_secs(9)).await;
-    assert_eq!(refreshed(&mut socket, "work").await.unwrap(), finished);
+    emit_output(
+        fixture.path(),
+        "work",
+        "%output %0 \\033]777;notify;Build;\n%output %0 done\\007",
+    );
+    advanced_within(&mut socket, "work", initial, Duration::from_secs(4)).await;
 }
 
 #[tokio::test]
@@ -396,21 +418,14 @@ impl Drop for FakePushService {
 
 async fn enable_project_push(port: u16, directory: &Path) {
     use mimux_wire::pb::{
-        CreateProjectRequest, ProjectChanges, UpdateProjectRequest,
-        project_service_client::ProjectServiceClient,
+        ProjectChanges, UpdateProjectRequest, project_service_client::ProjectServiceClient,
     };
     let channel = support::connect(port).await;
     let mut projects = ProjectServiceClient::new(channel);
     projects
-        .create_project(CreateProjectRequest {
-            profile_id: None,
-            project_id: "WRK".to_owned(),
-            display_name: "Work".to_owned(),
-            directory: directory.to_string_lossy().into_owned(),
-            mux_session_name: "work".to_owned(),
-            file_ignore_mode: mimux_wire::pb::ProjectFileIgnoreMode::GitIgnore as i32,
-            ..Default::default()
-        })
+        .create_project(support::create_project_request(&support::new_project(
+            "WRK", "Work", directory, "work",
+        )))
         .await
         .unwrap();
     projects
@@ -451,7 +466,7 @@ async fn register_device(port: u16, push_port: u16) -> web_push_native::p256::Se
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn push_enabled_projects_notify_unviewed_attention_once_until_viewed() {
+async fn push_active_projects_notify_unviewed_attention_once_until_viewed() {
     let root = tempfile::tempdir().unwrap();
     let fixture = fixture();
     let push_service = FakePushService::start().await;
@@ -460,15 +475,18 @@ async fn push_enabled_projects_notify_unviewed_attention_once_until_viewed() {
     let device_secret = register_device(server.port(), push_service.port).await;
     assert_eq!(scan_count(fixture.path()), 0);
     enable_project_push(server.port(), root.path()).await;
-    wait_for_scans(fixture.path(), 1).await;
-    tokio::time::sleep(Duration::from_millis(500)).await;
 
-    write_panes(fixture.path(), "work\tzsh\nwork\tzsh\nwork-1\tzsh\n");
+    wait_for_observer_starts(fixture.path(), "work", 1).await;
+    emit_output(
+        fixture.path(),
+        "work",
+        "%output %0 \\033Ptmux;\\033\\033]777;notify;Build;Tests passed\\007\\033\\134",
+    );
     assert!(push_service.wait_for(1, Duration::from_secs(8)).await);
     let payload = push_service.payload(0, &device_secret);
     assert_eq!(payload["web_push"], 8030);
     assert_eq!(payload["notification"]["title"], "Work");
-    assert_eq!(payload["notification"]["body"], "Command finished");
+    assert_eq!(payload["notification"]["body"], "Build: Tests passed");
     assert_eq!(
         payload["notification"]["navigate"],
         "https://mimux.example/terminal?term=work"
@@ -504,4 +522,38 @@ async fn push_enabled_projects_notify_unviewed_attention_once_until_viewed() {
         push_service.payload(1, &device_secret)["notification"]["body"],
         "Bell"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn resuming_a_paused_project_restores_its_pushes() {
+    use mimux_wire::pb::{
+        PauseProjectRequest, ResumeProjectRequest, project_service_client::ProjectServiceClient,
+    };
+    let root = tempfile::tempdir().unwrap();
+    let fixture = fixture();
+    let push_service = FakePushService::start().await;
+    let server =
+        support::spawn_on_free_port(|port| spawn_server(port, root.path(), fixture.path(), true));
+    register_device(server.port(), push_service.port).await;
+    enable_project_push(server.port(), root.path()).await;
+    wait_for_observer_starts(fixture.path(), "work", 1).await;
+    let mut projects = ProjectServiceClient::new(support::connect(server.port()).await);
+
+    projects
+        .pause_project(PauseProjectRequest {
+            project_id: "WRK".to_owned(),
+        })
+        .await
+        .unwrap();
+    wait_for_scans_to_stop(fixture.path()).await;
+    projects
+        .resume_project(ResumeProjectRequest {
+            project_id: "WRK".to_owned(),
+        })
+        .await
+        .unwrap();
+
+    wait_for_observer_starts(fixture.path(), "work", 2).await;
+    emit_output(fixture.path(), "work", "%output %0 ring\\007");
+    assert!(push_service.wait_for(1, Duration::from_secs(8)).await);
 }

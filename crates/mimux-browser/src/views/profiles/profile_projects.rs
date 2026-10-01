@@ -259,15 +259,6 @@ pub(crate) fn ManageProfileProjectsDialogContent(profile: Profile) -> impl IntoV
                 >
                     {t_string!(i18n, project_overview.title)}
                 </Button>
-                <span class="profile-projects-save-label">
-                    {move || {
-                        if state.dirty() {
-                            t_string!(i18n, profile_detail.projects_unsaved).to_owned()
-                        } else {
-                            t_string!(i18n, profile_projects.no_changes).to_owned()
-                        }
-                    }}
-                </span>
                 <IconButton
                     variant=IconButtonVariant::Primary
                     aria_label=t_string!(i18n, profile_detail.save_projects)

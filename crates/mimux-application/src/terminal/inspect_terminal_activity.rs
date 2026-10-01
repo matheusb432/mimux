@@ -15,6 +15,7 @@ pub async fn execute(
     TerminalSessionForegrounds::try_new(client.inspect_panes().await?.into_iter().map(|pane| {
         (
             pane.session_name,
+            pane.pane_id,
             TerminalForeground::from_process_name(&pane.foreground_process_name),
         )
     }))

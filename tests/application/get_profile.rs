@@ -17,7 +17,7 @@ async fn get_reconstructs_the_profile_with_visible_ordered_projects() {
     for project in [
         ProjectFixture::new("ONE"),
         ProjectFixture::new("TWO"),
-        ProjectFixture::new("OFF").disabled(),
+        ProjectFixture::new("OFF").paused(),
         ProjectFixture::new("HID"),
     ] {
         database.insert_project(project).await;

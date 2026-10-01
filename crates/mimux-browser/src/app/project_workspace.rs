@@ -1,3 +1,5 @@
+use std::{convert::Infallible, fmt, str::FromStr};
+
 use leptos::prelude::*;
 use leptos_router::{
     NavigateOptions,
@@ -14,6 +16,7 @@ use super::{
 };
 use crate::{
     shared::{
+        browser_storage::BrowserStorageKey,
         ui::app_bar::{AppBar, RoutedAppBarController},
         unsaved_changes::use_guarded_navigate,
     },
@@ -31,8 +34,46 @@ use crate::{
     },
 };
 
-const CONTEXTS_STORAGE_KEY: &str = "mimux.workspace.contexts.v1";
+const CONTEXTS_STORAGE_KEY: BrowserStorageKey<SavedWorkspaceContexts> =
+    BrowserStorageKey::new("mimux.workspace.contexts.v1");
 const CONTEXTS_MAX: usize = 64;
+
+struct SavedWorkspaceContexts(Vec<WorkspaceRoute>);
+
+impl SavedWorkspaceContexts {
+    fn from_routes(routes: &[WorkspaceRoute]) -> Self {
+        Self(routes.iter().take(CONTEXTS_MAX).cloned().collect())
+    }
+}
+
+impl FromStr for SavedWorkspaceContexts {
+    type Err = Infallible;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Ok(Self(
+            value
+                .lines()
+                .take(CONTEXTS_MAX)
+                .filter_map(|url| {
+                    let (path, query) = url.split_once('?').unwrap_or((url, ""));
+                    WorkspaceRoute::parse(path, query)
+                })
+                .collect(),
+        ))
+    }
+}
+
+impl fmt::Display for SavedWorkspaceContexts {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (index, route) in self.0.iter().enumerate() {
+            if index > 0 {
+                formatter.write_str("\n")?;
+            }
+            formatter.write_str(&route.url())?;
+        }
+        Ok(())
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct WorkspaceRoutes {
@@ -118,10 +159,9 @@ pub(super) fn provide_project_workspace() -> ProjectWorkspaceNavigation {
             query.with(|query| query.get(UPLOADS_QUERY)).as_deref() == Some(ENABLED_QUERY_VALUE);
         Some((name, route))
     });
-    let restored = restore_contexts();
     let routes = WorkspaceRoutes {
         current,
-        saved: RwSignal::new(restored),
+        saved: RwSignal::new(restore_contexts()),
         projects,
     };
     provide_context(routes);
@@ -135,14 +175,10 @@ pub(super) fn provide_project_workspace() -> ProjectWorkspaceNavigation {
             saved.truncate(CONTEXTS_MAX);
         });
         if let Some(storage) = window().local_storage().ok().flatten() {
-            let saved = routes.saved.with_untracked(|saved| {
-                saved
-                    .iter()
-                    .map(WorkspaceRoute::url)
-                    .collect::<Vec<_>>()
-                    .join("\n")
+            routes.saved.with_untracked(|saved| {
+                let _ = CONTEXTS_STORAGE_KEY
+                    .write(&storage, &SavedWorkspaceContexts::from_routes(saved));
             });
-            let _ = storage.set_item(CONTEXTS_STORAGE_KEY, &saved);
         }
     });
     let route_location = use_location();
@@ -167,7 +203,13 @@ pub(super) fn provide_project_workspace() -> ProjectWorkspaceNavigation {
     let select = Callback::new(move |section| {
         if let Some((_, mut route)) = current.get_untracked() {
             route.section = section;
-            navigate(&route.url(), NavigateOptions::default());
+            navigate(
+                &route.url(),
+                NavigateOptions {
+                    replace: true,
+                    ..NavigateOptions::default()
+                },
+            );
         }
     });
     let context = ProjectWorkspaceNavigation {
@@ -199,6 +241,9 @@ pub(super) fn ProjectWorkspaceContent(name: SessionName) -> impl IntoView {
             .ok()?
             .into_iter()
             .find(|project| project.id() == &id)
+    });
+    let project_id = Memo::new(move |_| {
+        project.with(|project| project.as_ref().map(|project| project.id().clone()))
     });
     let section = Memo::new(move |_| {
         route.with(|route| {
@@ -261,9 +306,7 @@ pub(super) fn ProjectWorkspaceContent(name: SessionName) -> impl IntoView {
             shown.get() && section.get() == ProjectSection::Settings
         }>
             {move || {
-                project
-                    .get()
-                    .map(|project| view! { <ProjectSettings project_id=project.id().clone() /> })
+                project_id.get().map(|project_id| view! { <ProjectSettings project_id /> })
             }}
         </Show>
     }
@@ -281,7 +324,7 @@ fn ProjectSettings(project_id: ProjectId) -> impl IntoView {
     view! {
         <div class="flex min-h-0 flex-1 flex-col pt-3">
             <AppBar title=app_bar.title()>{move || app_bar.action()}</AppBar>
-            <ProjectDetail project_id initial_terminal=true />
+            <ProjectDetail project_id />
         </div>
     }
 }
@@ -291,16 +334,25 @@ fn restore_contexts() -> Vec<WorkspaceRoute> {
         .local_storage()
         .ok()
         .flatten()
-        .and_then(|storage| storage.get_item(CONTEXTS_STORAGE_KEY).ok().flatten())
-        .map(|saved| {
-            saved
-                .lines()
-                .take(CONTEXTS_MAX)
-                .filter_map(|url| {
-                    let (path, query) = url.split_once('?').unwrap_or((url, ""));
-                    WorkspaceRoute::parse(path, query)
-                })
-                .collect()
-        })
+        .and_then(|storage| CONTEXTS_STORAGE_KEY.read(&storage).ok().flatten())
+        .map(|saved| saved.0)
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saved_workspace_contexts_preserve_valid_routes_and_bound_recovery() {
+        let route = "/workspaces/projects/mux/2/files?directory=%2Fwork";
+        let stored = std::iter::repeat_n(route, CONTEXTS_MAX + 1)
+            .chain(std::iter::once("invalid"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let decoded = stored.parse::<SavedWorkspaceContexts>().unwrap();
+        assert_eq!(decoded.0.len(), CONTEXTS_MAX);
+        assert_eq!(decoded.0[0].project.as_ref(), "MUX");
+        assert_eq!(decoded.to_string().lines().count(), CONTEXTS_MAX);
+    }
 }

@@ -1,0 +1,30 @@
+syntax = "proto3";
+
+package mimux.v1;
+
+message TailscaleAccess {
+  oneof state {
+    string https_origin = 1;
+    bool available = 2;
+    string conflict = 3;
+    TailscaleUnavailable unavailable = 4;
+  }
+}
+
+message TailscaleUnavailable {
+  TailscaleUnavailableReason reason = 1;
+  string message = 2;
+}
+
+enum TailscaleUnavailableReason {
+  TAILSCALE_UNAVAILABLE_REASON_UNSPECIFIED = 0;
+  TAILSCALE_UNAVAILABLE_REASON_NOT_INSTALLED = 1;
+  TAILSCALE_UNAVAILABLE_REASON_NOT_CONNECTED = 2;
+  TAILSCALE_UNAVAILABLE_REASON_NODE_MISSING = 3;
+  TAILSCALE_UNAVAILABLE_REASON_DNS_UNAVAILABLE = 4;
+  TAILSCALE_UNAVAILABLE_REASON_HTTPS_UNAVAILABLE = 5;
+  TAILSCALE_UNAVAILABLE_REASON_VERSION_UNSUPPORTED = 6;
+  TAILSCALE_UNAVAILABLE_REASON_COMMAND_FAILED = 7;
+  TAILSCALE_UNAVAILABLE_REASON_COMMAND_TIMED_OUT = 8;
+  TAILSCALE_UNAVAILABLE_REASON_CLI_INCOMPATIBLE = 9;
+}

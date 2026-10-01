@@ -1,7 +1,5 @@
 use clap::{Parser, Subcommand};
 
-use crate::verbs::{bench::BenchArguments, bench_browser::BenchBrowserArguments};
-
 /// Repository automation.
 #[derive(Parser)]
 #[command(version, about = "repository automation")]
@@ -33,12 +31,6 @@ pub enum Command {
     },
     /// Create and migrate the disposable database used by online SQL compilation.
     DatabaseSetup,
-    /// Apply migrations to the platform application database.
-    Migrate,
-    /// Run named Rust Criterion terminal benchmarks.
-    Bench(BenchArguments),
-    /// Measure the vendored xterm renderer in a Playwright browser.
-    BenchBrowser(BenchBrowserArguments),
     /// Run the release gate, rebuild, and deploy the loopback server.
     Ship(ShipArgs),
     /// Run the hot-reloading hermetic development server.

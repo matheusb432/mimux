@@ -1,9 +1,18 @@
 use leptos::{prelude::*, task::spawn_local};
-use leptos_router::hooks::use_location;
+use leptos_i18n::t_string;
+use leptos_router::{NavigateOptions, hooks::use_location};
 use mimux_client::{MimuxClient, request};
-use mimux_wire::pb;
+use mimux_i18n::use_i18n;
+use mimux_models::connections::{
+    PAIRING_URL_FRAGMENT_PARAMETER, PairedDeviceId, PairingGrant, parse_pairing_url,
+};
+use mimux_ui_contracts::test_ids;
+use mimux_wire::pb::{self, ErrorReason};
 
+use super::computers::ComputerSelection;
 use crate::shared::{
+    browser_storage::BrowserStorageKey,
+    grpc::RequestError,
     ui::{
         button::{Button, ButtonType, ButtonVariant},
         field_label::FieldLabel,
@@ -12,7 +21,24 @@ use crate::shared::{
     unsaved_changes::use_guarded_navigate,
 };
 
-const PAIRED_STORAGE_KEY: &str = "mimux.paired";
+const PAIRED_STORAGE_KEY: BrowserStorageKey<PairedMarker> = BrowserStorageKey::new("mimux.paired");
+
+/// Presence of a previous pairing; the marker is not a credential.
+struct PairedMarker;
+
+impl std::str::FromStr for PairedMarker {
+    type Err = ();
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        (value == "true").then_some(Self).ok_or(())
+    }
+}
+
+impl std::fmt::Display for PairedMarker {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("true")
+    }
+}
 
 #[derive(Clone)]
 struct PairingEntry {
@@ -28,11 +54,26 @@ pub(super) enum AuthenticationState {
     Disconnected,
 }
 
+impl AuthenticationState {
+    /// Names the state for browser tests, independent of the displayed copy.
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Checking => "checking",
+            Self::Paired => "paired",
+            Self::Unpaired => "unpaired",
+            Self::Disconnected => "disconnected",
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct ConnectionSession {
     pub state: RwSignal<AuthenticationState>,
-    pub initial_grant: RwSignal<Option<pb::IssuePairingCredentialResponse>>,
-    refresh: RwSignal<u32>,
+    pub device_id: RwSignal<Option<PairedDeviceId>>,
+    pub initial_grant: RwSignal<Option<PairingGrant>>,
+    pub refresh: RwSignal<u32>,
+    checking: Signal<bool>,
+    install_first: RwSignal<bool>,
     credential: RwSignal<String>,
     label: RwSignal<String>,
     pending: RwSignal<bool>,
@@ -40,10 +81,7 @@ pub(super) struct ConnectionSession {
     pair: Callback<()>,
 }
 
-fn take_connection_entry() -> (
-    Option<PairingEntry>,
-    Option<pb::IssuePairingCredentialResponse>,
-) {
+fn take_connection_entry() -> (Option<PairingEntry>, Option<PairingGrant>) {
     let Some(window) = web_sys::window() else {
         return (None, None);
     };
@@ -58,20 +96,21 @@ fn take_connection_entry() -> (
             setup: true,
         })
         .or_else(|| {
-            parameters.get("pair").map(|credential| PairingEntry {
-                credential: credential.to_string(),
-                setup: false,
-            })
+            parameters
+                .get(PAIRING_URL_FRAGMENT_PARAMETER)
+                .map(|credential| PairingEntry {
+                    credential: credential.to_string(),
+                    setup: false,
+                })
         });
     let grant = parameters
         .get("grant_url")
         .zip(parameters.get("grant_expires"))
         .and_then(|(url, expires)| {
-            let (origin, credential) = url.split_once("/#pair=")?;
-            mimux_models::connections::ConnectionOrigin::parse(origin).ok()?;
-            mimux_models::connections::PairingCredential::parse(credential.to_owned()).ok()?;
-            Some(pb::IssuePairingCredentialResponse {
-                url: url.to_string(),
+            let (origin, credential) = parse_pairing_url(url).ok()?;
+            Some(PairingGrant {
+                origin,
+                credential,
                 expires_at_unix_seconds: expires.parse().ok()?,
             })
         });
@@ -88,22 +127,26 @@ fn take_connection_entry() -> (
     (entry, grant)
 }
 
-fn paired_before() -> bool {
-    web_sys::window()
-        .and_then(|window| window.local_storage().ok().flatten())
-        .and_then(|storage| storage.get_item(PAIRED_STORAGE_KEY).ok().flatten())
-        .as_deref()
-        == Some("true")
+/// Saved computers were paired before they were saved; the marker covers the page's server.
+fn paired_before(computer: &ComputerSelection) -> bool {
+    !computer.is_page_computer()
+        || web_sys::window()
+            .and_then(|window| window.local_storage().ok().flatten())
+            .and_then(|storage| PAIRED_STORAGE_KEY.read(&storage).ok().flatten())
+            .is_some()
 }
 
-fn remember_pairing(paired: bool) {
+fn remember_pairing(computer: &ComputerSelection, paired: bool) {
+    if !computer.is_page_computer() {
+        return;
+    }
     if let Some(storage) =
         web_sys::window().and_then(|window| window.local_storage().ok().flatten())
     {
         if paired {
-            let _ = storage.set_item(PAIRED_STORAGE_KEY, "true");
+            let _ = PAIRED_STORAGE_KEY.write(&storage, &PairedMarker);
         } else {
-            let _ = storage.remove_item(PAIRED_STORAGE_KEY);
+            let _ = PAIRED_STORAGE_KEY.remove(&storage);
         }
     }
 }
@@ -125,20 +168,24 @@ fn restore_application(previous: AuthenticationState) {
 
 #[component]
 pub(crate) fn AuthenticationGate(children: ChildrenFn) -> impl IntoView {
+    let i18n = use_i18n();
     let client = expect_context::<MimuxClient>();
     let (entry, grant) = take_connection_entry();
     let entry = StoredValue::new(entry);
     let initial_grant = RwSignal::new(grant);
-    let remembered = paired_before();
+    let computer = StoredValue::new(expect_context::<ComputerSelection>());
+    let remembered = computer.with_value(paired_before);
+    let install_first = RwSignal::new(!remembered && phone_browser());
     let ready = RwSignal::new(remembered);
     let state = RwSignal::new(AuthenticationState::Checking);
+    let device_id = RwSignal::new(None);
     let refresh = RwSignal::new(0_u32);
-    let credential = RwSignal::new(
-        entry
-            .get_value()
-            .map_or_else(String::new, |entry| entry.credential),
-    );
-    let label = RwSignal::new("My phone".to_owned());
+    let checked_generation = RwSignal::new(None);
+    let initial_credential = entry
+        .get_value()
+        .map_or_else(String::new, |entry| entry.credential);
+    let credential = RwSignal::new(initial_credential);
+    let label = RwSignal::new(t_string!(i18n, connections.my_phone).to_owned());
     let pending = RwSignal::new(false);
     let error = RwSignal::new(None::<String>);
     let navigate = use_guarded_navigate();
@@ -146,43 +193,51 @@ pub(crate) fn AuthenticationGate(children: ChildrenFn) -> impl IntoView {
     let authentication = LocalResource::new({
         let client = client.clone();
         move || {
-            refresh.get();
-            authenticate(client.connections(), entry.get_value())
+            let generation = refresh.get();
+            let authentication = authenticate(client.connections(), entry.get_value());
+            async move { (generation, authentication.await) }
         }
     });
     Effect::new(move || {
-        let Some(result) = authentication.get() else {
+        let Some((generation, result)) = authentication.get() else {
             return;
         };
+        if generation != refresh.get_untracked() {
+            return;
+        }
+        checked_generation.set(Some(generation));
         let first = first_check.get_value();
         first_check.set_value(false);
         match result {
-            Ok(true) => {
-                remember_pairing(true);
+            Ok(Some(device)) => {
+                install_first.set(false);
+                credential.set(String::new());
+                device_id.set(Some(device));
+                error.set(None);
+                computer.with_value(|computer| remember_pairing(computer, true));
                 entry.set_value(None);
                 let previous = state.get_untracked();
                 state.set(AuthenticationState::Paired);
                 restore_application(previous);
             }
-            Ok(false) => {
-                remember_pairing(false);
+            Ok(None) => {
+                device_id.set(None);
+                error.set(None);
+                computer.with_value(|computer| remember_pairing(computer, false));
                 state.set(AuthenticationState::Unpaired);
                 if first && (!remembered || entry.get_value().is_some()) {
-                    navigate(
-                        "/settings/connections",
-                        leptos_router::NavigateOptions::default(),
-                    );
+                    navigate("/settings/connections", NavigateOptions::default());
                 }
             }
             Err(failure) => {
-                let next = if failure.code() == tonic::Code::Unauthenticated {
-                    entry.set_value(None);
-                    AuthenticationState::Unpaired
-                } else {
-                    AuthenticationState::Disconnected
-                };
-                state.set(next);
-                error.set(Some(super::connection_error_message(&failure)));
+                state.set(computer.with_value(|computer| {
+                    authentication_failed(&failure, computer, entry, device_id)
+                }));
+                error.set(Some(super::report_connection_error(
+                    "checking browser pairing failed",
+                    i18n.get_locale(),
+                    &failure,
+                )));
             }
         }
         ready.set(true);
@@ -190,8 +245,11 @@ pub(crate) fn AuthenticationGate(children: ChildrenFn) -> impl IntoView {
     let pair = pairing_callback(client, entry, credential, label, pending, error, refresh);
     provide_context(ConnectionSession {
         state,
+        device_id,
         initial_grant,
         refresh,
+        checking: Signal::derive(move || checked_generation.get() != Some(refresh.get())),
+        install_first,
         credential,
         label,
         pending,
@@ -210,6 +268,25 @@ pub(crate) fn AuthenticationGate(children: ChildrenFn) -> impl IntoView {
     }
 }
 
+/// Forgets a pairing the server rejected and returns the state `failure` proves.
+fn authentication_failed(
+    failure: &RequestError,
+    computer: &ComputerSelection,
+    entry: StoredValue<Option<PairingEntry>>,
+    device_id: RwSignal<Option<PairedDeviceId>>,
+) -> AuthenticationState {
+    if *failure == RequestError::Unauthenticated
+        || failure.has_api_reason(ErrorReason::PairingInvalid)
+    {
+        entry.set_value(None);
+        device_id.set(None);
+        remember_pairing(computer, false);
+        AuthenticationState::Unpaired
+    } else {
+        AuthenticationState::Disconnected
+    }
+}
+
 fn pairing_callback(
     client: MimuxClient,
     entry: StoredValue<Option<PairingEntry>>,
@@ -219,6 +296,7 @@ fn pairing_callback(
     error: RwSignal<Option<String>>,
     refresh: RwSignal<u32>,
 ) -> Callback<()> {
+    let i18n = use_i18n();
     Callback::new(move |()| {
         if pending.get_untracked() {
             return;
@@ -234,10 +312,10 @@ fn pairing_callback(
             let timeout = gloo_timers::future::TimeoutFuture::new(8_000);
             futures_util::pin_mut!(operation, timeout);
             let result = match futures_util::future::select(operation, timeout).await {
-                futures_util::future::Either::Left((result, _)) => result,
-                futures_util::future::Either::Right(_) => Err(tonic::Status::unavailable(
-                    "The computer did not respond. Reconnect and try again.",
-                )),
+                futures_util::future::Either::Left((result, _)) => {
+                    result.map_err(RequestError::from)
+                }
+                futures_util::future::Either::Right(_) => Err(RequestError::Timeout),
             };
             if pending.is_disposed() {
                 return;
@@ -248,7 +326,11 @@ fn pairing_callback(
                     entry.set_value(None);
                     refresh.update(|value| *value = value.wrapping_add(1));
                 }
-                Err(failure) => error.set(Some(super::connection_error_message(&failure))),
+                Err(failure) => error.set(Some(super::report_connection_error(
+                    "pairing this browser failed",
+                    i18n.get_locale(),
+                    &failure,
+                ))),
             }
         });
     })
@@ -259,36 +341,43 @@ async fn authenticate(
         mimux_client::ClientTransport,
     >,
     entry: Option<PairingEntry>,
-) -> Result<bool, tonic::Status> {
+) -> Result<Option<PairedDeviceId>, RequestError> {
     let operation = async {
-        let authenticated = client
+        let authentication = client
             .get_connection_authentication(request(pb::GetConnectionAuthenticationRequest {}))
             .await?
-            .into_inner()
-            .authenticated;
-        if !authenticated && let Some(entry) = entry.filter(|entry| entry.setup) {
+            .into_inner();
+        let device_id = if authentication.authenticated {
+            authentication
+                .device_id
+                .ok_or(RequestError::InvalidResponse)?
+        } else if let Some(entry) = entry.filter(|entry| entry.setup) {
             client
                 .pair_device(request(pb::PairDeviceRequest {
                     credential: entry.credential,
                     label: "Local browser".to_owned(),
                 }))
-                .await?;
-            return Ok(true);
-        }
-        Ok(authenticated)
+                .await?
+                .into_inner()
+                .device_id
+        } else {
+            return Ok(None);
+        };
+        PairedDeviceId::parse(device_id)
+            .map(Some)
+            .map_err(|_| RequestError::InvalidResponse)
     };
     let timeout = gloo_timers::future::TimeoutFuture::new(4_000);
     futures_util::pin_mut!(operation, timeout);
     match futures_util::future::select(operation, timeout).await {
         futures_util::future::Either::Left((result, _)) => result,
-        futures_util::future::Either::Right(_) => {
-            Err(tonic::Status::unavailable("The computer is disconnected."))
-        }
+        futures_util::future::Either::Right(_) => Err(RequestError::Timeout),
     }
 }
 
 #[component]
 pub(crate) fn ConnectionNotice() -> impl IntoView {
+    let i18n = use_i18n();
     let session = expect_context::<ConnectionSession>();
     let location = use_location();
     let navigate = use_guarded_navigate();
@@ -306,27 +395,33 @@ pub(crate) fn ConnectionNotice() -> impl IntoView {
                     AuthenticationState::Unpaired | AuthenticationState::Disconnected
                 )
         }>
-            <aside class="connection-notice" role="status">
+            <aside
+                class="connection-notice"
+                role="status"
+                data-connection-state=move || session.state.get().as_str()
+            >
                 <span>
                     {move || {
                         if session.state.get() == AuthenticationState::Unpaired {
-                            "Pair this browser to connect."
+                            t_string!(i18n, connections.pair_notice)
                         } else {
-                            "Your computer is disconnected"
+                            t_string!(i18n, connections.disconnected)
                         }
                     }}
                 </span>
                 <button type="button" class="underline" on:click=move |_| open_connections.run(())>
-                    "Connections"
+                    {t_string!(i18n, connections.title)}
                 </button>
                 <button
                     type="button"
                     class="underline"
+                    disabled=move || session.checking.get()
+                    aria-busy=move || session.checking.get().to_string()
                     on:click=move |_| {
                         session.refresh.update(|value| *value = value.wrapping_add(1));
                     }
                 >
-                    "Reconnect"
+                    {t_string!(i18n, connections.reconnect)}
                 </button>
             </aside>
         </Show>
@@ -335,62 +430,72 @@ pub(crate) fn ConnectionNotice() -> impl IntoView {
 
 #[component]
 pub(super) fn PairingForm() -> impl IntoView {
+    let i18n = use_i18n();
     let session = expect_context::<ConnectionSession>();
-    let install_first = RwSignal::new(phone_browser());
+    let install_first = session.install_first;
     view! {
-        <div class="connection-section">
+        <div
+            class="connection-section"
+            data-testid=test_ids::CONNECTION_STATUS.value()
+            data-connection-state=move || session.state.get().as_str()
+        >
             <Show when=move || {
                 install_first.get() && session.state.get() == AuthenticationState::Unpaired
             }>
-                <div data-testid="install-before-pairing" class="connection-section">
-                    <crate::shared::ui::page_title::PageTitle title="Add Mimux to your Home Screen first" />
+                <div data-testid="install-before-pairing" class="flex min-w-0 flex-col gap-4">
+                    <h2 class="connection-title">{t_string!(i18n, connections.install_title)}</h2>
                     <p class="connection-description">
-                        "Open Mimux from its Home Screen icon, then enter the pairing code. This avoids pairing twice."
+                        {t_string!(i18n, connections.install_hint)}
                     </p>
-                    <ol class="connection-install-steps">
-                        <li>
-                            "On iPhone, open Share, choose Add to Home Screen, and keep Open as Web App enabled."
-                        </li>
-                        <li>
-                            "On Android, open the browser menu and choose Install app or Add to Home screen."
-                        </li>
-                        <li>"Launch Mimux from the new icon and enter your code."</li>
-                    </ol>
+                    <InstallationGuide />
                     <Button
                         variant=ButtonVariant::Secondary
                         on_click=Callback::new(move |()| install_first.set(false))
                     >
-                        "Continue in browser"
+                        {t_string!(i18n, connections.continue_browser)}
                     </Button>
                 </div>
             </Show>
             <Show when=move || {
                 !install_first.get() || session.state.get() != AuthenticationState::Unpaired
             }>
-                <crate::shared::ui::page_title::PageTitle title=Signal::derive(move || {
-                    if session.state.get() == AuthenticationState::Disconnected {
-                        "Your computer is disconnected"
-                    } else {
-                        "Connect to your computer"
-                    }
-                        .to_owned()
-                }) />
+                <h2 class="connection-title">
+                    {move || {
+                        if session.state.get() == AuthenticationState::Disconnected {
+                            t_string!(i18n, connections.disconnected)
+                        } else {
+                            t_string!(i18n, connections.connect_computer)
+                        }
+                    }}
+                </h2>
                 <Show when=move || session.state.get() == AuthenticationState::Unpaired>
                     <p class="connection-description">
-                        "Run mimux connect on your computer, or choose Pair a device in Connections. Enter the six-digit code here."
+                        {t_string!(i18n, connections.pairing_instructions)}
                     </p>
                     <p class="connection-description">
-                        "This browser will have access to your computer's terminals and files."
+                        {t_string!(i18n, connections.browser_access)}
                     </p>
+                    <Show when=move || {
+                        web_sys::window().is_some_and(|window| !window.is_secure_context())
+                    }>
+                        <p class="connection-description">
+                            {t_string!(i18n, connections.lan_hint)}
+                        </p>
+                    </Show>
                     <PairingFields session />
                 </Show>
                 <Show when=move || session.state.get() == AuthenticationState::Disconnected>
                     <p class="connection-description">
-                        "Bring your computer online to use terminals and files. Your browser settings remain available."
+                        {t_string!(i18n, connections.offline_hint)}
                     </p>
-                    <Button on_click=Callback::new(move |()| {
-                        session.refresh.update(|value| *value = value.wrapping_add(1));
-                    })>"Reconnect"</Button>
+                    <Button
+                        loading=session.checking
+                        on_click=Callback::new(move |()| {
+                            session.refresh.update(|value| *value = value.wrapping_add(1));
+                        })
+                    >
+                        {t_string!(i18n, connections.reconnect)}
+                    </Button>
                 </Show>
                 {move || {
                     session
@@ -411,6 +516,7 @@ pub(super) fn PairingForm() -> impl IntoView {
 
 #[component]
 fn PairingFields(session: ConnectionSession) -> impl IntoView {
+    let i18n = use_i18n();
     let attempted = RwSignal::new(false);
     let credential_error = Signal::derive(move || {
         (attempted.get()
@@ -418,14 +524,12 @@ fn PairingFields(session: ConnectionSession) -> impl IntoView {
                 session.credential.get().trim().to_owned(),
             )
             .is_err())
-        .then(|| "Enter the six-digit pairing code.".to_owned())
+        .then(|| t_string!(i18n, connections.code_error).to_owned())
     });
     let label_error = Signal::derive(move || {
         (attempted.get()
             && mimux_models::connections::ConnectionLabel::parse(&session.label.get()).is_err())
-        .then(|| {
-            "Enter a browser name of up to 80 characters without control characters.".to_owned()
-        })
+        .then(|| t_string!(i18n, connections.name_error).to_owned())
     });
     view! {
         <form
@@ -447,8 +551,8 @@ fn PairingFields(session: ConnectionSession) -> impl IntoView {
                 <div class="flex flex-col gap-1.5">
                     <FieldLabel
                         for_id="pairing-code-input"
-                        label="Pairing code"
-                        hint="Enter the code shown on your computer."
+                        label=t_string!(i18n, connections.code)
+                        hint=t_string!(i18n, connections.code_hint)
                     />
                     <TextInput
                         id="pairing-code-input"
@@ -459,7 +563,7 @@ fn PairingFields(session: ConnectionSession) -> impl IntoView {
                             session.error.set(None);
                         })
                         placeholder="000000"
-                        aria_label="Pairing code"
+                        aria_label=t_string!(i18n, connections.code)
                         max_length=6
                         input_mode="numeric"
                         autocomplete="one-time-code"
@@ -471,8 +575,8 @@ fn PairingFields(session: ConnectionSession) -> impl IntoView {
                 <div class="flex flex-col gap-1.5">
                     <FieldLabel
                         for_id="pairing-browser-name"
-                        label="Browser name"
-                        hint="Use a name you will recognize in Connections."
+                        label=t_string!(i18n, connections.browser_name)
+                        hint=t_string!(i18n, connections.browser_name_hint)
                     />
                     <TextInput
                         id="pairing-browser-name"
@@ -482,8 +586,8 @@ fn PairingFields(session: ConnectionSession) -> impl IntoView {
                             session.label.set(value);
                             session.error.set(None);
                         })
-                        placeholder="My phone"
-                        aria_label="Browser name"
+                        placeholder=t_string!(i18n, connections.my_phone)
+                        aria_label=t_string!(i18n, connections.browser_name)
                         max_length=80
                         required=true
                         surface=TextInputSurface::Raised
@@ -495,7 +599,7 @@ fn PairingFields(session: ConnectionSession) -> impl IntoView {
                     loading=session.pending
                     test_id="pair-confirm"
                 >
-                    "Pair browser"
+                    {t_string!(i18n, connections.pair_browser)}
                 </Button>
             </fieldset>
         </form>
@@ -516,5 +620,117 @@ fn phone_browser() -> bool {
         .ok()
         .flatten()
         .is_some_and(|media| media.matches());
-    !standalone && narrow_touch
+    window.is_secure_context() && !standalone && narrow_touch
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InstallPlatform {
+    Apple,
+    Android,
+    Other,
+}
+
+impl InstallPlatform {
+    fn from_browser(user_agent: &str, touch_points: i32) -> Self {
+        if user_agent.contains("iPhone")
+            || user_agent.contains("iPad")
+            || user_agent.contains("iPod")
+            || (user_agent.contains("Macintosh") && touch_points > 1)
+        {
+            Self::Apple
+        } else if user_agent.contains("Android") {
+            Self::Android
+        } else {
+            Self::Other
+        }
+    }
+}
+
+#[component]
+fn InstallationGuide() -> impl IntoView {
+    let i18n = use_i18n();
+    let platform = web_sys::window().map_or(InstallPlatform::Other, |window| {
+        let navigator = window.navigator();
+        InstallPlatform::from_browser(
+            &navigator.user_agent().unwrap_or_default(),
+            navigator.max_touch_points(),
+        )
+    });
+    view! {
+        <InstallPlatformSteps platform />
+        <details>
+            <summary class="connection-details-toggle">
+                {t_string!(i18n, connections.other_device)}
+            </summary>
+            {(platform != InstallPlatform::Apple)
+                .then(|| {
+                    view! {
+                        <h3 class="connection-heading">
+                            {t_string!(i18n, connections.apple_devices)}
+                        </h3>
+                        <InstallPlatformSteps platform=InstallPlatform::Apple />
+                    }
+                })}
+            {(platform != InstallPlatform::Android)
+                .then(|| {
+                    view! {
+                        <h3 class="connection-heading">"Android"</h3>
+                        <InstallPlatformSteps platform=InstallPlatform::Android />
+                    }
+                })}
+        </details>
+    }
+}
+
+#[component]
+fn InstallPlatformSteps(platform: InstallPlatform) -> impl IntoView {
+    let i18n = use_i18n();
+    let instruction = match platform {
+        InstallPlatform::Apple => {
+            t_string!(i18n, connections.install_apple)
+        }
+        InstallPlatform::Android => {
+            t_string!(i18n, connections.install_android)
+        }
+        InstallPlatform::Other => {
+            t_string!(i18n, connections.install_other)
+        }
+    };
+    view! {
+        <ol class="connection-install-steps">
+            <li>{instruction}</li>
+            <li>{t_string!(i18n, connections.install_open)}</li>
+        </ol>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::InstallPlatform;
+
+    #[test]
+    fn installation_instructions_follow_the_device() {
+        for agent in ["Mozilla iPhone", "Mozilla iPad", "Mozilla iPod"] {
+            assert_eq!(
+                InstallPlatform::from_browser(agent, 1),
+                InstallPlatform::Apple
+            );
+        }
+        assert_eq!(
+            InstallPlatform::from_browser("Mozilla Macintosh", 5),
+            InstallPlatform::Apple
+        );
+        assert_eq!(
+            InstallPlatform::from_browser("Mozilla Macintosh", 0),
+            InstallPlatform::Other
+        );
+        assert_eq!(
+            InstallPlatform::from_browser("Mozilla Android", 5),
+            InstallPlatform::Android
+        );
+        assert_eq!(
+            InstallPlatform::from_browser("Mozilla Linux", 0),
+            InstallPlatform::Other
+        );
+    }
 }

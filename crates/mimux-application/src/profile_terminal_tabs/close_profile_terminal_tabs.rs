@@ -21,7 +21,7 @@ pub enum CloseProfileTerminalTabsError {
     Unexpected(#[from] anyhow::Error),
 }
 
-/// Removes the named terminal tabs from one profile.
+/// Removes the named tabs owned by projects in one profile, including their other profiles.
 #[cqrsy::command]
 pub async fn execute(
     command: CloseProfileTerminalTabs,
@@ -41,12 +41,18 @@ pub async fn execute(
         if !unique_session_names.insert(session_name.clone()) {
             continue;
         }
-        sqlx::query("DELETE FROM profile_terminal_tab WHERE profile_id = ?1 AND session_name = ?2")
-            .bind(command.profile_id.as_ref())
-            .bind(session_name.as_ref())
-            .execute(&mut *transaction)
-            .await
-            .context("closing profile terminal tab")?;
+        sqlx::query(
+            "DELETE FROM project_terminal_tab \
+             WHERE session_name = ?1 AND project_id IN ( \
+                 SELECT project_id FROM profile_project \
+                 WHERE profile_id = ?2 AND position IS NOT NULL \
+             )",
+        )
+        .bind(session_name.as_ref())
+        .bind(command.profile_id.as_ref())
+        .execute(&mut *transaction)
+        .await
+        .context("closing profile terminal tab")?;
     }
 
     let tabs = persistence::load_tabs(&mut transaction, command.profile_id)

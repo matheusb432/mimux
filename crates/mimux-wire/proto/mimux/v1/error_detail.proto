@@ -1,0 +1,96 @@
+syntax = "proto3";
+
+package mimux.v1;
+
+import "mimux/v1/project_update_warning.proto";
+import "mimux/v1/tailscale_access.proto";
+
+message ErrorDetail {
+  reserved 7;
+  reserved "extension";
+  ErrorReason reason = 1;
+  optional string path = 2;
+  optional string profile_name = 3;
+  optional string project_id = 4;
+  optional int64 terminal_action_id = 5;
+  optional string label = 6;
+  optional uint64 size_bytes = 8;
+  optional uint64 max_size_bytes = 9;
+  optional string file_name = 10;
+  optional int64 profile_id = 11;
+  repeated string created_session_names = 12;
+  optional string session_name = 13;
+  repeated ProjectUpdateWarning project_update_warnings = 14;
+  optional TailscaleUnavailableReason tailscale_unavailable_reason = 15;
+}
+
+enum ErrorReason {
+  reserved 11;
+  reserved "ERROR_REASON_EXTENSION_NOT_ALLOWED";
+  ERROR_REASON_UNSPECIFIED = 0;
+  ERROR_REASON_INVALID_ARGUMENT = 1;
+  ERROR_REASON_PATH_MUST_BE_ABSOLUTE = 2;
+  ERROR_REASON_NOT_DIRECTORY = 3;
+  ERROR_REASON_NOT_FILE = 4;
+  ERROR_REASON_NOT_FOUND = 5;
+  ERROR_REASON_ACCESS_DENIED = 6;
+  ERROR_REASON_FILTER_UNAVAILABLE = 7;
+  ERROR_REASON_BUSY = 8;
+  ERROR_REASON_FILE_TOO_LARGE = 9;
+  ERROR_REASON_INVALID_FILE_NAME = 10;
+  ERROR_REASON_ALREADY_EXISTS = 12;
+  ERROR_REASON_PROFILE_ALREADY_EXISTS = 13;
+  ERROR_REASON_PROFILE_NOT_FOUND = 14;
+  ERROR_REASON_PROFILE_PROJECT_NOT_FOUND = 15;
+  ERROR_REASON_PROJECT_ORDER_CONFLICT = 16;
+  ERROR_REASON_PROJECT_NOT_FOUND = 17;
+  ERROR_REASON_TERMINAL_ACTION_INVALID_DEFINITION = 18;
+  ERROR_REASON_TERMINAL_ACTION_ALREADY_EXISTS = 19;
+  ERROR_REASON_TERMINAL_ACTION_LIMIT_REACHED = 20;
+  ERROR_REASON_TERMINAL_ACTION_NOT_FOUND = 21;
+  ERROR_REASON_TERMINAL_ACTION_IN_USE = 22;
+  ERROR_REASON_COMMAND_PALETTE_INVALID_CONFIGURATION = 23;
+  ERROR_REASON_PROJECT_SOURCE_UNAVAILABLE = 24;
+  ERROR_REASON_TERMINAL_UNAVAILABLE = 25;
+  ERROR_REASON_INVALID_SESSION_SELECTION = 26;
+  ERROR_REASON_UNEXPECTED = 27;
+  ERROR_REASON_PROJECT_ALREADY_ACTIVE = 28;
+  ERROR_REASON_PROJECT_ALREADY_PAUSED = 29;
+  ERROR_REASON_PROJECT_METADATA_CONFLICT = 30;
+  ERROR_REASON_PROFILE_TERMINAL_SESSION_NOT_MANAGED = 31;
+  reserved 32;
+  reserved "ERROR_REASON_PROFILE_TERMINAL_SESSION_NOT_OPEN";
+  ERROR_REASON_PROFILE_TERMINAL_CAPACITY_REACHED = 33;
+  ERROR_REASON_AUTOSTART_UNAVAILABLE = 34;
+  ERROR_REASON_DIRECTORY_ENTRY_LIMIT = 35;
+  ERROR_REASON_UPLOAD_DESTINATION_CHANGED = 36;
+  ERROR_REASON_PROJECT_UPDATE_WARNINGS_UNACKNOWLEDGED = 37;
+  ERROR_REASON_PUSH_SUBSCRIPTIONS_EXHAUSTED = 38;
+  ERROR_REASON_PROFILE_APPEARANCE_IN_USE = 39;
+  ERROR_REASON_PROFILE_APPEARANCE_CONFLICT = 40;
+  ERROR_REASON_PROFILE_APPEARANCES_EXHAUSTED = 41;
+  ERROR_REASON_TERMINAL_ACTION_CONFLICT = 42;
+  ERROR_REASON_TERMINAL_SETUP_IN_USE = 43;
+  ERROR_REASON_TERMINAL_SETUP_LIMIT_REACHED = 44;
+  ERROR_REASON_TERMINAL_CONTROLS_CONFLICT = 45;
+  ERROR_REASON_PROFILE_PROJECT_LIMIT_REACHED = 46;
+  ERROR_REASON_PROFILE_LAYOUT_CONFLICT = 47;
+  // The pairing code is malformed, expired, replaced, or already used.
+  ERROR_REASON_PAIRING_INVALID = 48;
+  // Paired devices or pending pairing codes reached their limit.
+  ERROR_REASON_PAIRING_CAPACITY_REACHED = 49;
+  // Pairing attempts across clients reached their per-minute limit.
+  ERROR_REASON_PAIRING_ATTEMPTS_EXHAUSTED = 50;
+  // Pairing requires a browser Origin that matches the requested address.
+  ERROR_REASON_PAIRING_ORIGIN_REQUIRED = 51;
+  // The requested pairing address is not an enabled connection.
+  ERROR_REASON_CONNECTION_ADDRESS_UNAVAILABLE = 52;
+  // Another process holds the requested LAN port.
+  ERROR_REASON_LAN_PORT_UNAVAILABLE = 53;
+  // LAN access is running on another port and must be disabled first.
+  ERROR_REASON_LAN_ENABLED_ON_ANOTHER_PORT = 54;
+  // Serve configuration that Mimux does not own blocks the Tailscale change.
+  ERROR_REASON_TAILSCALE_CONFLICT = 55;
+  // Tailscale access is unavailable; `tailscale_unavailable_reason` carries the category.
+  ERROR_REASON_TAILSCALE_UNAVAILABLE = 56;
+}

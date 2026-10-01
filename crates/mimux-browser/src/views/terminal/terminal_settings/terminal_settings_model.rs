@@ -11,14 +11,6 @@ impl TerminalFontSize {
     pub const MAX: Self = Self(20);
     pub const DEFAULT: Self = Self(11);
 
-    fn nearest_bound(px: i64) -> Self {
-        if px < i64::from(Self::MIN.0) {
-            Self::MIN
-        } else {
-            Self::MAX
-        }
-    }
-
     /// Validates a font size against the supported range.
     pub fn new(px: u8) -> Result<Self, TerminalSettingsIssue> {
         if !(Self::MIN.0..=Self::MAX.0).contains(&px) {
@@ -39,29 +31,20 @@ impl TerminalFontSize {
                 Some(TerminalSettingsIssue::InvalidFontSize { raw: raw.into() }),
             );
         };
-
-        let min = i64::from(Self::MIN.0);
-        let max = i64::from(Self::MAX.0);
-        if px < min || px > max {
-            return (
-                Self::nearest_bound(px),
+        match u8::try_from(px).ok().and_then(|px| Self::new(px).ok()) {
+            Some(font_size) => (font_size, None),
+            None => (
+                if px < i64::from(Self::MIN.0) {
+                    Self::MIN
+                } else {
+                    Self::MAX
+                },
                 Some(TerminalSettingsIssue::FontSizeOutOfRange {
                     raw: raw.into(),
                     min: Self::MIN.0,
                     max: Self::MAX.0,
                 }),
-            );
-        }
-
-        let Ok(px) = u8::try_from(px) else {
-            return (
-                Self::DEFAULT,
-                Some(TerminalSettingsIssue::InvalidFontSize { raw: raw.into() }),
-            );
-        };
-        match Self::new(px) {
-            Ok(font_size) => (font_size, None),
-            Err(issue) => (Self::DEFAULT, Some(issue)),
+            ),
         }
     }
 
@@ -202,15 +185,11 @@ pub enum TerminalSettingsLoad {
 /// Loads all terminal preferences and reports repaired storage values.
 pub fn load_terminal_settings(raw_font: &str, raw_theme: &str) -> TerminalSettingsLoad {
     let (font_size, font_issue) = TerminalFontSize::repair(raw_font);
-    let mut issues = Vec::new();
     let (terminal_theme, theme_issue) = TerminalTheme::repair(raw_theme);
-
-    if let Some(issue) = font_issue {
-        issues.insert(0, issue);
-    }
-    if let Some(issue) = theme_issue {
-        issues.push(issue);
-    }
+    let issues = [font_issue, theme_issue]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
 
     let settings = TerminalSettings {
         font_size,

@@ -1,4 +1,4 @@
-use std::cmp::Ordering;
+use std::{cmp::Ordering, convert::Infallible, fmt, str::FromStr};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) enum FileGrouping {
@@ -59,6 +59,20 @@ impl FileSortOrder {
                 (self.names == FileNameOrder::Natural).then(|| NaturalName(name.to_lowercase()));
             (group, name)
         });
+    }
+}
+
+impl fmt::Display for FileSortOrder {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.storage_value())
+    }
+}
+
+impl FromStr for FileSortOrder {
+    type Err = Infallible;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Ok(Self::from_storage(value))
     }
 }
 

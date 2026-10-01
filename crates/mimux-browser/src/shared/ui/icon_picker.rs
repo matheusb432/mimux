@@ -7,6 +7,8 @@ use mimux_models::rgb_color::RgbColor;
 
 use super::{
     badge::{Badge, BadgeTone},
+    button::{Button, ButtonVariant},
+    dialog::{DialogModal, DialogModalSize, DialogRoot},
     eyebrow::Overline,
     lucide_icon::LucideIcon,
     notice_panel::{NoticePanel, NoticePanelPresentation},
@@ -64,7 +66,11 @@ pub fn IconPicker(
     #[prop(into)] search_test_id: String,
     option_test_id: Callback<String, String>,
 ) -> impl IntoView {
+    let open = RwSignal::new(false);
+    let i18n = use_i18n();
     let options = StoredValue::new(options);
+    let trigger_test_id = format!("{search_test_id}-trigger");
+    let search_test_id = StoredValue::new(search_test_id);
     let option_test_id = StoredValue::new(option_test_id);
     let query = RwSignal::new(String::new());
     let category = RwSignal::new(IconPickerCategory::default());
@@ -96,16 +102,89 @@ pub fn IconPicker(
     );
 
     view! {
-        <IconPickerHeader options selected_id />
-        <IconPickerFilters query category match_count=filtered_option_count search_test_id />
-        <IconPickerChoices
-            filtered_options
-            pagination_data
-            selected_id
-            selected_color
-            on_change
-            option_test_id
-        />
+        <DialogRoot open trigger_test_id=trigger_test_id.clone()>
+            <IconPickerSelection
+                options
+                selected_id
+                selected_color
+                trigger_test_id=trigger_test_id.clone()
+                on_open=Callback::new(move |()| open.set(true))
+            />
+            <DialogModal
+                description=""
+                title=t_string!(i18n, icon_picker.change).to_owned()
+                close_label=t_string!(i18n, common.close).to_owned()
+                size=DialogModalSize::Expanded
+            >
+                <IconPickerHeader options selected_id />
+                <IconPickerFilters
+                    query
+                    category
+                    match_count=filtered_option_count
+                    search_test_id=search_test_id.get_value()
+                />
+                <IconPickerChoices
+                    filtered_options
+                    pagination_data
+                    selected_id
+                    selected_color
+                    on_change=Callback::new(move |id| {
+                        on_change.run(id);
+                        open.set(false);
+                    })
+                    option_test_id
+                />
+            </DialogModal>
+        </DialogRoot>
+    }
+}
+
+#[component]
+fn IconPickerSelection(
+    options: StoredValue<Vec<IconPickerOption>>,
+    selected_id: Signal<String>,
+    selected_color: Signal<Option<RgbColor>>,
+    trigger_test_id: String,
+    on_open: Callback<()>,
+) -> impl IntoView {
+    let i18n = use_i18n();
+    view! {
+        <div class="flex min-w-0 items-center gap-3">
+            <span class="profile-appearance-mark border-line">
+                {move || {
+                    options
+                        .with_value(|options| {
+                            options
+                                .iter()
+                                .find(|option| selected_id.with(|id| id == option.id))
+                                .map(|option| {
+                                    view! {
+                                        <LucideIcon
+                                            icon=option.icon
+                                            color=selected_color.get()
+                                            size=24
+                                        />
+                                    }
+                                })
+                        })
+                }}
+            </span>
+            <span class="min-w-0 flex-1 text-sm font-semibold">
+                {move || {
+                    options
+                        .with_value(|options| {
+                            options
+                                .iter()
+                                .find(|option| selected_id.with(|id| id == option.id))
+                                .map(|option| option.label)
+                        })
+                        .unwrap_or("Icon")
+                }}
+            </span>
+            <Button variant=ButtonVariant::Secondary test_id=trigger_test_id on_click=on_open>
+                {move || t_string!(i18n, icon_picker.change)}
+            </Button>
+        </div>
     }
 }
 

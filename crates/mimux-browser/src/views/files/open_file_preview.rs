@@ -1,0 +1,51 @@
+use mimux_models::{connections::ConnectionCredential, files::FilePreviewPath};
+use mimux_wire::{
+    file_preview::{self, FilePreviewRequest},
+    pb::{ErrorDetail, ErrorReason},
+};
+use wasm_bindgen::JsCast as _;
+use wasm_bindgen_futures::JsFuture;
+
+use crate::{shared::grpc::RequestError, views::connections::computers::ComputerSelection};
+
+pub(crate) async fn open(
+    computer: &ComputerSelection,
+    path: String,
+) -> Result<(ConnectionCredential, FilePreviewPath), RequestError> {
+    let window = web_sys::window().ok_or(RequestError::Transport)?;
+    let request = web_sys::RequestInit::new();
+    request.set_referrer_policy(web_sys::ReferrerPolicy::Origin);
+    request.set_credentials(web_sys::RequestCredentials::Include);
+    let url = computer.url(&FilePreviewRequest { path: path.clone() }.mount_url());
+    let response = JsFuture::from(window.fetch_with_str_and_init(&url, &request))
+        .await
+        .map_err(|_| RequestError::Transport)?
+        .dyn_into::<web_sys::Response>()
+        .map_err(|_| RequestError::InvalidResponse)?;
+    if !response.ok() {
+        if response.status() == 401 {
+            return Err(RequestError::Unauthenticated);
+        }
+        let reason = match response.status() {
+            400 => ErrorReason::NotFile,
+            403 => ErrorReason::AccessDenied,
+            404 => ErrorReason::NotFound,
+            413 => ErrorReason::FileTooLarge,
+            429 => ErrorReason::Busy,
+            _ => ErrorReason::Unexpected,
+        };
+        return Err(RequestError::Api {
+            detail: Box::new(ErrorDetail {
+                reason: reason.into(),
+                path: Some(path),
+                ..ErrorDetail::default()
+            }),
+        });
+    }
+    let body = JsFuture::from(response.text().map_err(|_| RequestError::InvalidResponse)?)
+        .await
+        .map_err(|_| RequestError::Transport)?
+        .as_string()
+        .ok_or(RequestError::InvalidResponse)?;
+    file_preview::decode_mounted_url(&body).ok_or(RequestError::InvalidResponse)
+}

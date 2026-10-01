@@ -8,10 +8,13 @@ mod app;
 mod cli;
 mod config;
 mod connections;
+mod data;
 mod error;
+mod host_credential;
 mod lifecycle;
 mod output;
 mod process;
+mod project;
 mod server;
 mod tailscale;
 

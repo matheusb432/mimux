@@ -1,6 +1,6 @@
 use leptos::prelude::*;
 use leptos_router::hooks::{use_location, use_url};
-use mimux_models::ProjectId;
+use mimux_models::{ProjectId, host_path};
 
 use super::application_router::{AppRoute, NotFoundView};
 use crate::{
@@ -32,9 +32,15 @@ pub(super) fn FilesRouteView() -> impl IntoView {
                 }
                 _ => return None,
             };
+            // Preserve Windows drive roots when normalizing URL paths.
+            let path = if host_path::is_absolute(&path) {
+                path
+            } else {
+                format!("/{path}")
+            };
             let directory = match query.get("uploads").map(String::as_str) {
-                None => FilesDirectory::try_new(format!("/{path}"), project),
-                Some("1") => FilesDirectory::try_uploads(format!("/{path}"), project?),
+                None => FilesDirectory::try_new(path, project),
+                Some("1") => FilesDirectory::try_uploads(path, project?),
                 Some(_) => return None,
             };
             directory.ok().map(FilesRoute::Directory)

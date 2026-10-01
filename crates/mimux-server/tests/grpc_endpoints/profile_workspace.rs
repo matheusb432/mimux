@@ -24,17 +24,13 @@ async fn project_creation_in_a_profile_is_atomic_and_preserves_membership_order(
         .profile
         .unwrap();
     let creation = |index, profile_id| pb::CreateProjectRequest {
-        project_id: numbered_project_id(index),
-        display_name: format!("Project {index}"),
-        directory: home
-            .path()
-            .join(format!("project-{index}"))
-            .to_string_lossy()
-            .into_owned(),
-        mux_session_name: format!("project-{index}"),
         profile_id: Some(profile_id),
-        file_ignore_mode: pb::ProjectFileIgnoreMode::GitIgnore.into(),
-        ..Default::default()
+        ..support::create_project_request(&support::new_project(
+            &numbered_project_id(index),
+            &format!("Project {index}"),
+            home.path().join(format!("project-{index}")),
+            &format!("project-{index}"),
+        ))
     };
     let missing = projects
         .create_project(creation(0, i64::MAX))

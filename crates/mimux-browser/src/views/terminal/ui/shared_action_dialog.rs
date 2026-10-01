@@ -126,6 +126,7 @@ fn ActionDialogContent(
     on_close: Callback<()>,
 ) -> impl IntoView {
     let i18n = use_i18n();
+    let dirty = RwSignal::new(false);
     let action_id = match &entry {
         ActionDialogRequest::Edit(action) => Some(action.id()),
         ActionDialogRequest::Create => None,
@@ -147,6 +148,7 @@ fn ActionDialogContent(
             on_close
         >
             <TerminalActionForm
+                dirty
                 initial=initial.clone()
                 pending
                 submit_disabled=disabled

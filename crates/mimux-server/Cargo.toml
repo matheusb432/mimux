@@ -8,9 +8,6 @@ repository.workspace = true
 publish.workspace = true
 include = ["src/**", "browser-dist/**"]
 
-[features]
-benchmark-support = []
-
 [[bin]]
 name = "mimux-server"
 path = "src/main.rs"
@@ -24,6 +21,7 @@ open = { workspace = true }
 url = { workspace = true }
 qrcode = { workspace = true }
 mimux-application = { workspace = true }
+mimux-ast-parser = { workspace = true }
 mimux-models = { workspace = true }
 mimux-infra = { workspace = true }
 mimux-wire = { workspace = true, features = ["grpc"] }
@@ -54,7 +52,9 @@ tonic = { workspace = true, features = ["router", "transport"] }
 tonic-health = { workspace = true }
 tonic-reflection = { workspace = true }
 tonic-web = { workspace = true }
-tower = { workspace = true }
+tower = { workspace = true, features = ["util"] }
+tower-http = { version = "0.6.11", features = ["cors"] }
+psl = "2.1.238"
 rolling-file = { workspace = true }
 tracing = { workspace = true }
 tracing-appender = { workspace = true }
@@ -63,6 +63,9 @@ wtransport = "0.7.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 nix = { version = "0.31.3", features = ["signal"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_System_Console"] }
 
 [dev-dependencies]
 tempfile = { workspace = true }

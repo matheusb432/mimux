@@ -10,7 +10,7 @@ use mimux_e2e::{
 };
 use playwright_rs::{expect, protocol::GrantPermissionsOptions};
 
-use crate::support::{filter_has_text, focus_terminal, get_button};
+use crate::support::{focus_terminal, get_button};
 
 const FIXTURE_NAME: &str = "journey.txt";
 const FIXTURE_BODY: &str = "opened from the terminal clipboard journey\n";
@@ -85,12 +85,9 @@ async fn copied_terminal_path_opens_in_files() -> Result<()> {
         page.locator(handles::TERMINAL_COPY_SELECTION)
             .click(None)
             .await?;
-        expect(filter_has_text(
-            &page.locator(handles::TOAST_BUTTON),
-            "Terminal selection copied",
-        ))
-        .to_be_visible()
-        .await?;
+        expect(page.locator(handles::toast("success")))
+            .to_be_visible()
+            .await?;
 
         terminal::open_controls(page).await?;
         page.locator(handles::TERMINAL_PICKER_NAVIGATION)
@@ -104,9 +101,6 @@ async fn copied_terminal_path_opens_in_files() -> Result<()> {
         expect(search.clone()).to_have_value(&fixture_path).await?;
         search.press("Enter", None).await?;
 
-        expect(page.locator(handles::APP_BAR_TITLE))
-            .to_have_text("Files")
-            .await?;
         expect(page.locator(handles::FILES_TITLE))
             .to_be_visible()
             .await?;

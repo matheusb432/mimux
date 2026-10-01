@@ -9,7 +9,7 @@ use mimux_models::{
 };
 use mimux_ui_contracts::test_ids;
 
-use super::action_id_parameter;
+use super::{action_id_parameter, editor_tour};
 use crate::{
     app::application_navigation::use_app_navigation,
     shared::{
@@ -61,6 +61,7 @@ pub(crate) fn TerminalActionCreateView() -> impl IntoView {
     let submitted = RwSignal::new(None::<TerminalActionConfiguration>);
     let saved = RwSignal::new(None::<TerminalActionConfiguration>);
     let submit_disabled = RwSignal::new(true);
+    let dirty = RwSignal::new(false);
     let create_action = use_create_terminal_action(move |result| match result {
         Ok(action_id) => {
             saved.set(submitted.get_untracked());
@@ -95,6 +96,7 @@ pub(crate) fn TerminalActionCreateView() -> impl IntoView {
                 title=t_string!(i18n, shared_actions.new_action)
                 back_label=t_string!(i18n, shared_actions.back_to_actions)
                 on_back=cancel
+                guide=editor_tour::ACTION_EDITOR_TOUR
             >
                 <TerminalActionFormSubmit
                     editing=false
@@ -103,6 +105,7 @@ pub(crate) fn TerminalActionCreateView() -> impl IntoView {
                 />
             </AppBar>
             <TerminalActionForm
+                dirty
                 saved
                 pending=create_action.pending().into()
                 submit_disabled
@@ -137,6 +140,11 @@ pub(crate) fn TerminalActionEditorView() -> impl IntoView {
 fn TerminalActionEditorRoute(action_id: TerminalActionId) -> impl IntoView {
     let i18n = use_i18n();
     let actions_resource = use_list_terminal_actions();
+    let action_resource = Memo::new(move |_| {
+        actions_resource.get().map(|result| {
+            result.map(|actions| actions.into_iter().find(|action| action.id() == action_id))
+        })
+    });
 
     view! {
         <Transition fallback=move || {
@@ -147,7 +155,7 @@ fn TerminalActionEditorRoute(action_id: TerminalActionId) -> impl IntoView {
                 />
             }
         }>
-            {move || match actions_resource.get() {
+            {move || match action_resource.get() {
                 None => ().into_any(),
                 Some(Err(error)) => {
                     view! {
@@ -163,8 +171,7 @@ fn TerminalActionEditorRoute(action_id: TerminalActionId) -> impl IntoView {
                     }
                         .into_any()
                 }
-                Some(Ok(actions)) => {
-                    let action = actions.into_iter().find(|action| action.id() == action_id);
+                Some(Ok(action)) => {
                     match action {
                         Some(action) => view! { <LoadedTerminalActionEditor action /> }.into_any(),
                         None => {
@@ -197,6 +204,7 @@ fn LoadedTerminalActionEditor(action: TerminalAction) -> impl IntoView {
     let submitted = RwSignal::new(None::<TerminalActionConfiguration>);
     let saved = RwSignal::new(None::<TerminalActionConfiguration>);
     let submit_disabled = RwSignal::new(true);
+    let dirty = RwSignal::new(false);
     let action_label = RwSignal::new(action_configuration_label(
         i18n.get_locale(),
         action.configuration(),
@@ -241,6 +249,7 @@ fn LoadedTerminalActionEditor(action: TerminalAction) -> impl IntoView {
             t_string!(i18n, shared_actions.back_to_actions),
             cancel,
         )
+        .with_guide(editor_tour::ACTION_EDITOR_TOUR)
         .with_action(ViewFn::from(move || {
             view! {
                 <TerminalActionFormSubmit
@@ -254,6 +263,7 @@ fn LoadedTerminalActionEditor(action: TerminalAction) -> impl IntoView {
 
     view! {
         <TerminalActionForm
+            dirty
             saved
             initial=Some(action.configuration().clone())
             pending=update_action.pending().into()
@@ -290,11 +300,14 @@ fn ActionManagement(action_id: TerminalActionId, built_in: bool) -> impl IntoVie
     });
 
     view! {
-        <div class="mt-5">
+        <div class="mt-5" data-tour=editor_tour::PLACEMENTS_ANCHOR.value()>
             <Eyebrow>{move || t_string!(i18n, shared_actions.placement_eyebrow)}</Eyebrow>
             <Card>
                 <SettingsRow
                     test_id=test_ids::TERMINAL_ACTION_PLACEMENTS.value()
+                    attr:data-placement-count=move || {
+                        usage_count.get().map(|count| count.to_string())
+                    }
                     on_click=Callback::new(move |()| {
                         navigation.settings.terminal_action_placements(action_id);
                     })
@@ -361,7 +374,7 @@ fn DeleteAction(action_id: TerminalActionId, usage_count: Signal<Option<usize>>)
     });
 
     view! {
-        <div class="mt-5">
+        <div class="mt-5" data-tour=editor_tour::DELETE_ANCHOR.value()>
             <Eyebrow>{move || t_string!(i18n, shared_actions.danger_eyebrow)}</Eyebrow>
             {move || match usage_count.get() {
                 Some(0) => {

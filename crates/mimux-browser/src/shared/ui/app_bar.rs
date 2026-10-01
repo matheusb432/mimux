@@ -4,6 +4,7 @@ use mimux_i18n::use_i18n;
 use mimux_ui_contracts::test_ids;
 
 use super::{
+    guided_tour::GuidedTour,
     header_icon_button::HeaderIconButton,
     lucide_icon::LucideIcon,
     page_title::{PageTitle, PageTitleHelp},
@@ -16,6 +17,7 @@ pub(crate) struct RoutedAppBarConfig {
     back_label: Signal<String>,
     on_back: Callback<()>,
     action: ViewFn,
+    guide: Option<GuidedTour>,
 }
 
 impl RoutedAppBarConfig {
@@ -29,12 +31,19 @@ impl RoutedAppBarConfig {
             back_label: back_label.into(),
             on_back,
             action: ViewFn::default(),
+            guide: None,
         }
     }
 
     #[must_use]
     pub(crate) fn with_action(mut self, action: ViewFn) -> Self {
         self.action = action;
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn with_guide(mut self, guide: GuidedTour) -> Self {
+        self.guide = Some(guide);
         self
     }
 }
@@ -93,6 +102,11 @@ impl RoutedAppBarController {
         })
     }
 
+    pub(crate) fn guide(self) -> Option<GuidedTour> {
+        self.config
+            .with(|config| config.as_ref().and_then(|config| config.guide))
+    }
+
     pub(crate) fn action(self) -> Option<AnyView> {
         self.config
             .with(|config| config.as_ref().map(|config| config.action.run()))
@@ -101,13 +115,14 @@ impl RoutedAppBarController {
 
 /// Renders a title bar with optional back and trailing actions.
 ///
-/// `node_ref` supports gestures.
+/// `guide` renders beside a visible title only. `node_ref` supports gestures.
 #[component]
 pub fn AppBar(
     #[prop(into)] title: Signal<String>,
     #[prop(optional)] title_visually_hidden: bool,
     #[prop(optional)] title_icon: Option<ViewFn>,
     #[prop(optional)] title_help: Option<PageTitleHelp>,
+    #[prop(optional, into)] guide: MaybeProp<GuidedTour>,
     #[prop(optional)] on_back: Option<Callback<()>>,
     #[prop(optional, into)] back_label: Option<Signal<String>>,
     #[prop(optional, into)] back_disabled: Signal<bool>,
@@ -153,6 +168,7 @@ pub fn AppBar(
                                 title
                                 icon=title_icon
                                 help=title_help
+                                guide
                                 test_id=test_ids::APP_BAR_TITLE.value()
                             />
                         </div>

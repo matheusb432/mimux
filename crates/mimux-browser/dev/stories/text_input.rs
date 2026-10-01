@@ -9,11 +9,13 @@ use leptos_forms_rs::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    button::{Button, ButtonType},
-    field_label::FieldLabel,
     preview::ComponentPreview,
-    select::{Select, SelectOption},
-    text_input::{TextInput, TextInputSurface, TextInputType},
+    shared::ui::{
+        button::{Button, ButtonType},
+        field_label::FieldLabel,
+        select::{Select, SelectOption},
+        text_input::{TextInput, TextInputSurface, TextInputType},
+    },
 };
 
 const PROJECT_NAME_FIELD: &str = "project_name";
@@ -45,7 +47,7 @@ impl Form for TextInputStoryForm {
             &self.working_directory,
         );
         if !self.project_status.is_empty()
-            && !matches!(self.project_status.as_str(), "enabled" | "disabled")
+            && !matches!(self.project_status.as_str(), "active" | "paused")
         {
             errors.add_field_error(
                 PROJECT_STATUS_FIELD,
@@ -106,8 +108,8 @@ fn required_status_field() -> FieldMetadata {
     FieldMetadata {
         name: PROJECT_STATUS_FIELD.to_owned(),
         field_type: FieldType::Select(vec![
-            leptos_forms_rs::core::types::SelectOption::new("enabled", "Enabled"),
-            leptos_forms_rs::core::types::SelectOption::new("disabled", "Disabled"),
+            leptos_forms_rs::core::types::SelectOption::new("active", "Active"),
+            leptos_forms_rs::core::types::SelectOption::new("paused", "Paused"),
         ]),
         is_required: true,
         validators: vec![Validator::required()],
@@ -118,8 +120,8 @@ fn required_status_field() -> FieldMetadata {
 fn status_options() -> Vec<SelectOption> {
     vec![
         SelectOption::new("", "Choose a status", true),
-        SelectOption::new("enabled", "Enabled", false),
-        SelectOption::new("disabled", "Disabled", false),
+        SelectOption::new("active", "Active", false),
+        SelectOption::new("paused", "Paused", false),
     ]
 }
 
@@ -260,7 +262,7 @@ fn submission_validation() -> AnyView {
                                 id="text-input-story-project-status"
                                 name=PROJECT_STATUS_FIELD
                                 options=Signal::derive(status_options)
-                                selected_value=project_status.into()
+                                selected_value=project_status
                                 aria_label=Signal::derive(|| "Project status".to_owned())
                                 error=project_status_error
                                 required=true
@@ -347,7 +349,7 @@ mod tests {
             WORKING_DIRECTORY_FIELD,
             "/home/developer/projects/mimux".to_owned().into(),
         );
-        form.set_field_value(PROJECT_STATUS_FIELD, "enabled".to_owned().into());
+        form.set_field_value(PROJECT_STATUS_FIELD, "active".to_owned().into());
 
         assert_eq!(
             form.get_field_value(PROJECT_NAME_FIELD),
@@ -359,7 +361,7 @@ mod tests {
         );
         assert_eq!(
             form.get_field_value(PROJECT_STATUS_FIELD),
-            FieldValue::String("enabled".to_owned())
+            FieldValue::String("active".to_owned())
         );
     }
 

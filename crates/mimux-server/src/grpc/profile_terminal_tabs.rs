@@ -20,7 +20,7 @@ use crate::{
         acquire_database_connection, decode_profile_id, error_detail, invalid_argument,
         logged_status, profile_not_found, status,
     },
-    state::{AppState, ProfileTerminalTabChange},
+    state::{AppState, CommittedChange},
 };
 
 #[derive(Clone)]
@@ -42,7 +42,7 @@ pub(crate) async fn watch(
     request: WatchProfileTerminalTabsRequest,
 ) -> Result<TabStream, Status> {
     let profile_id = decode_profile_id(request.profile_id)?;
-    let receiver = state.profile_terminal_tab_changes.subscribe();
+    let receiver = state.committed_changes.subscribe();
     let initial = load_tabs(state, profile_id).await?;
     let initial = stream::once(async move { Ok(encode_tabs(&initial)) });
     let changes = stream::unfold(
@@ -50,13 +50,13 @@ pub(crate) async fn watch(
         move |(mut receiver, state)| async move {
             loop {
                 match receiver.recv().await {
-                    Ok(ProfileTerminalTabChange::Profile(changed_profile_id))
-                        if changed_profile_id != profile_id =>
-                    {
+                    Ok(CommittedChange::Profile(changed_profile_id))
+                        if changed_profile_id == profile_id => {}
+                    Ok(CommittedChange::ProjectCatalog)
+                    | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Ok(CommittedChange::Profile(_) | CommittedChange::PushSubscriptions) => {
                         continue;
                     }
-                    Ok(ProfileTerminalTabChange::Profile(_) | ProfileTerminalTabChange::All)
-                    | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
                 }
 
@@ -90,8 +90,8 @@ impl ProfileTerminalTabService for ProfileTerminalTabApi {
         .await
         .map_err(open_status)?;
         self.state
-            .profile_terminal_tab_changes
-            .notify_profile(profile_id);
+            .committed_changes
+            .publish(CommittedChange::ProjectCatalog);
         Ok(Response::new(OpenProfileTerminalTabResponse {}))
     }
 
@@ -117,8 +117,8 @@ impl ProfileTerminalTabService for ProfileTerminalTabApi {
         .await
         .map_err(close_status)?;
         self.state
-            .profile_terminal_tab_changes
-            .notify_profile(profile_id);
+            .committed_changes
+            .publish(CommittedChange::ProjectCatalog);
         Ok(Response::new(CloseProfileTerminalTabsResponse {}))
     }
 }

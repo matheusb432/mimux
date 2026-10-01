@@ -164,14 +164,19 @@ impl GrpcApi {
         mut self,
         security: crate::connections::ConnectionSecurity,
         lan: std::sync::Arc<crate::connections::lan::LanRuntime>,
+        transport: std::sync::Arc<crate::webtransport::TransportRuntime>,
     ) -> Self {
         use mimux_wire::pb::connection_service_server::ConnectionServiceServer;
         self.health_reporter
             .set_serving::<ConnectionServiceServer<connections::ConnectionApi>>()
             .await;
-        let service = ConnectionServiceServer::new(connections::ConnectionApi { security, lan })
-            .max_decoding_message_size(4096)
-            .max_encoding_message_size(MAX_REQUEST_MESSAGE_SIZE);
+        let service = ConnectionServiceServer::new(connections::ConnectionApi {
+            security,
+            lan,
+            transport,
+        })
+        .max_decoding_message_size(4096)
+        .max_encoding_message_size(MAX_REQUEST_MESSAGE_SIZE);
         self.router = self.router.merge(
             tonic::service::Routes::new(tonic_web::GrpcWebLayer::new().named_layer(service))
                 .into_axum_router()

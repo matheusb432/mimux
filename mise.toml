@@ -1,29 +1,5 @@
 min_version = "2026.8.8"
 
-[settings]
-auto_install = false
-lockfile = true
-locked = true
-
-[tools]
-rust = { version = "stable", profile = "minimal", components = [
-  "clippy",
-  "rustfmt",
-  "llvm-tools",
-], targets = [
-  "wasm32-unknown-unknown",
-] }
-just = "1.56.0"
-ast-grep = "0.44.1"
-buf = "1.72.0"
-deno = "2.9.2"
-protoc = "35.1"
-"cargo-binstall" = "1.21.1"
-"cargo:cargo-nextest" = { version = "0.9.143", depends = ["rust", "cargo-binstall"] }
-"cargo:cargo-llvm-cov" = { version = "0.8.7", depends = ["rust", "cargo-binstall"] }
-"cargo:trunk" = { version = "0.21.14", depends = ["rust", "cargo-binstall"] }
-"cargo:leptosfmt" = { version = "0.1.33", depends = ["rust", "cargo-binstall"] }
-
 [tasks.bootstrap]
 description = "Fetch workspace dependencies"
 run = "just setup"

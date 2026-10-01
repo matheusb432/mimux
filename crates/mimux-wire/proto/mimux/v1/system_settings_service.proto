@@ -1,0 +1,62 @@
+syntax = "proto3";
+
+package mimux.v1;
+
+service SystemSettingsService {
+  rpc GetSystemSettings(GetSystemSettingsRequest) returns (GetSystemSettingsResponse);
+  rpc SetTerminalShellLifecycle(SetTerminalShellLifecycleRequest) returns (SetTerminalShellLifecycleResponse);
+  rpc SetFileIconTheme(SetFileIconThemeRequest) returns (SetFileIconThemeResponse);
+  rpc EnableAutostart(EnableAutostartRequest) returns (EnableAutostartResponse);
+  rpc DisableAutostart(DisableAutostartRequest) returns (DisableAutostartResponse);
+}
+
+message GetSystemSettingsRequest {}
+
+message GetSystemSettingsResponse {
+  SystemSettings settings = 1;
+}
+
+message SetTerminalShellLifecycleRequest {
+  TerminalShellLifecycle terminal_shell_lifecycle = 1;
+}
+
+message SetTerminalShellLifecycleResponse {
+  SystemSettings settings = 1;
+}
+
+message SetFileIconThemeRequest {
+  FileIconTheme file_icon_theme = 1;
+}
+
+message SetFileIconThemeResponse {
+  SystemSettings settings = 1;
+}
+
+message EnableAutostartRequest {}
+
+message EnableAutostartResponse {}
+
+message DisableAutostartRequest {}
+
+message DisableAutostartResponse {}
+
+message SystemSettings {
+  TerminalShellLifecycle configured_terminal_shell_lifecycle = 1;
+  TerminalShellLifecycle active_terminal_shell_lifecycle = 2;
+  bool autostart_enabled = 3;
+  FileIconTheme file_icon_theme = 4;
+}
+
+enum TerminalShellLifecycle {
+  TERMINAL_SHELL_LIFECYCLE_UNSPECIFIED = 0;
+  TERMINAL_SHELL_LIFECYCLE_TMUX = 1;
+  TERMINAL_SHELL_LIFECYCLE_SHELL = 2;
+  TERMINAL_SHELL_LIFECYCLE_ZELLIJ = 3;
+}
+
+enum FileIconTheme {
+  FILE_ICON_THEME_UNSPECIFIED = 0;
+  FILE_ICON_THEME_CATPPUCCIN_LATTE = 1;
+  FILE_ICON_THEME_CATPPUCCIN_MACCHIATO = 2;
+  FILE_ICON_THEME_MATERIAL = 3;
+}

@@ -1,17 +1,15 @@
 use leptos::prelude::*;
 use leptos_i18n::{t_string, td_string};
-use mimux_i18n::{profile_overview_project_count, set_active_profile_error_message, use_i18n};
+use mimux_i18n::{profile_picker_project_count, set_active_profile_error_message, use_i18n};
 use mimux_models::{Profile, ProfileId};
 use mimux_ui_contracts::test_ids;
 
 use crate::{
+    app::application_navigation::use_app_navigation,
     shared::{
         grpc::report_request_error,
         toast::toast_context::ToastContext,
-        ui::{
-            icon_button::IconButtonShape, icon_dropdown::IconDropdown,
-            list_item_text::ListItemText, radio::Radio,
-        },
+        ui::{disclosure::use_disclosure_with_initial, lucide_icon::LucideIcon},
     },
     views::profiles::{
         api::{
@@ -21,6 +19,7 @@ use crate::{
             },
             set_active_profile::use_set_active_profile,
         },
+        create_profile_dialog::CreateProfileDialog,
         profile_appearance::{ProfileAppearanceMark, ProfileAppearancePresentation},
     },
 };
@@ -132,75 +131,88 @@ fn ProfileSwitcherDropdown(
     on_select: Callback<ProfileId>,
 ) -> impl IntoView {
     let i18n = use_i18n();
-    let appearance = Memo::new(move |_| {
-        active_profile_resource.with(|result| {
-            result
-                .as_ref()?
-                .as_ref()
-                .ok()?
-                .as_ref()
-                .map(Profile::appearance)
-        })
+    let disclosure = use_disclosure_with_initial(false);
+    let create_open = RwSignal::new(false);
+    let navigation = use_app_navigation();
+    let title = Signal::derive(move || {
+        active_profile_resource
+            .get()
+            .and_then(Result::ok)
+            .flatten()
+            .map_or_else(
+                || t_string!(i18n, workspace.projects).to_owned(),
+                |profile| profile.name().to_string(),
+            )
+    });
+    let select = Callback::new(move |profile_id| {
+        disclosure.close_and_focus_trigger();
+        on_select.run(profile_id);
     });
     view! {
-        <IconDropdown
-            icon=icondata::LuUserRound
-            trigger_shape=IconButtonShape::RoundedSquare
-            trigger_color=Signal::derive(move || {
-                appearance.get().map(|appearance| appearance.color().rgb())
-            })
-            trigger_icon=ViewFn::from(move || {
-                move || {
-                    appearance
-                        .get()
-                        .map_or_else(
-                            || {
-                                view! {
-                                    <crate::shared::ui::lucide_icon::LucideIcon
-                                        icon=icondata::LuUserRound
-                                        size=24
-                                    />
-                                }
-                                    .into_any()
-                            },
-                            |appearance| {
-                                view! {
-                                    <ProfileAppearanceMark
-                                        appearance
-                                        presentation=ProfileAppearancePresentation::Glyph
-                                    />
-                                }
-                                    .into_any()
-                            },
-                        )
-                }
-            })
-            aria_label=trigger_aria_label
-            trigger_test_id=test_ids::TERMINAL_PROFILE_SWITCHER.value()
-            dismiss_on_change=true
-            pending
+        <div
+            class="min-w-0"
+            node_ref=disclosure.container_ref()
+            on:keydown=move |event| disclosure.close_on_escape(&event)
         >
-            <div
-                class="flex flex-col gap-1.5 p-2.5"
-                role="radiogroup"
-                aria-label=move || t_string!(i18n, profile_overview.title)
-            >
-                <For
-                    each=move || {
-                        profiles_resource.get().and_then(Result::ok).unwrap_or_default()
+            <h1 class="ui-page-title-text" aria-label=move || title.get()>
+                <button
+                    node_ref=disclosure.trigger_ref()
+                    type="button"
+                    class="terminal-profile-trigger aria-disabled:opacity-50"
+                    data-tour=super::super::home_tour::PROFILE_ANCHOR.value()
+                    data-testid=test_ids::TERMINAL_PROFILE_SWITCHER.value()
+                    aria-label=move || trigger_aria_label.get()
+                    aria-expanded=move || disclosure.is_open().to_string()
+                    aria-busy=move || pending.get().to_string()
+                    aria-disabled=move || pending.get().to_string()
+                    on:click=move |_| {
+                        if !pending.get_untracked() {
+                            disclosure.toggle();
+                        }
                     }
-                    key=|profile| (profile.id(), profile.appearance())
-                    let:profile
                 >
-                    <ProfileSwitcherOption
-                        profile
-                        selected_profile_id=selected_profile_id.into()
-                        pending
-                        on_select
-                    />
-                </For>
-            </div>
-        </IconDropdown>
+                    <span class="truncate">{move || title.get()}</span>
+                    <LucideIcon icon=icondata::LuChevronDown size=18 />
+                </button>
+            </h1>
+            <Show when=move || disclosure.is_open()>
+                <div class="ui-icon-dropdown-menu p-1.5">
+                    <div role="radiogroup" aria-label=move || t_string!(i18n, profile_picker.title)>
+                        <For
+                            each=move || {
+                                profiles_resource.get().and_then(Result::ok).unwrap_or_default()
+                            }
+                            key=|profile| (profile.id(), profile.appearance())
+                            let:profile
+                        >
+                            <ProfileSwitcherOption
+                                profile
+                                selected_profile_id=selected_profile_id.into()
+                                pending
+                                on_select=select
+                            />
+                        </For>
+                    </div>
+                    <button
+                        type="button"
+                        class="terminal-profile-option w-full border-t border-line"
+                        data-testid=test_ids::PROFILE_CREATE_TRIGGER.value()
+                        on:click=move |_| {
+                            disclosure.close();
+                            create_open.set(true);
+                        }
+                    >
+                        <LucideIcon icon=icondata::LuPlus size=20 />
+                        <span>{t_string!(i18n, profile_create.title)}</span>
+                    </button>
+                </div>
+            </Show>
+            <CreateProfileDialog
+                open=create_open
+                trigger_test_id=test_ids::TERMINAL_PROFILE_SWITCHER.value()
+                on_created=Callback::new(move |id| navigation.settings.profile(id))
+            />
+        </div>
     }
 }
 
@@ -216,23 +228,38 @@ fn ProfileSwitcherOption(
     let appearance = profile.appearance();
     let profile_name = profile.name().to_string();
     let profile_name_label = profile_name.clone();
-    let project_count = profile_overview_project_count(i18n.get_locale(), profile.projects().len());
+    let project_count_value = profile.projects().len();
+    let project_count = profile_picker_project_count(i18n.get_locale(), project_count_value);
     let checked = Signal::derive(move || selected_profile_id.get() == Some(profile_id));
 
     view! {
-        <Radio
-            name=PROFILE_RADIO_GROUP_NAME
-            value=profile_id.to_string()
-            checked
-            disabled=pending
-            aria_label=profile_name_label
-            on_change=Callback::new(move |()| on_select.run(profile_id))
+        <label
+            class="terminal-profile-option"
+            data-selected=move || checked.get().to_string()
+            data-project-count=project_count_value.to_string()
         >
-            <ProfileAppearanceMark appearance />
-            <ListItemText>
-                <span>{profile_name}</span>
-                <span>{project_count}</span>
-            </ListItemText>
-        </Radio>
+            <input
+                type="radio"
+                name=PROFILE_RADIO_GROUP_NAME
+                value=profile_id.to_string()
+                class="sr-only"
+                aria-label=profile_name_label
+                prop:checked=move || checked.get()
+                prop:disabled=move || pending.get()
+                on:change=move |event| {
+                    if event_target_checked(&event) {
+                        on_select.run(profile_id);
+                    }
+                }
+            />
+            <ProfileAppearanceMark appearance presentation=ProfileAppearancePresentation::Glyph />
+            <span class="min-w-0 flex-1">
+                <span class="block break-words text-sm font-semibold">{profile_name}</span>
+                <span class="block text-xs text-dim">{project_count}</span>
+            </span>
+            <span class:invisible=move || !checked.get() aria-hidden="true">
+                <LucideIcon icon=icondata::LuCheck size=18 />
+            </span>
+        </label>
     }
 }

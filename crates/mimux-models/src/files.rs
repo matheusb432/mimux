@@ -7,6 +7,34 @@ use std::{
 use fuzzy_matcher::{FuzzyMatcher as _, skim::SkimMatcherV2};
 use thiserror::Error;
 
+/// A decoded file path within a preview directory, without traversal components.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FilePreviewPath(String);
+
+#[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
+#[error("the preview path must stay within its directory")]
+pub struct FilePreviewPathError;
+
+impl FilePreviewPath {
+    pub fn parse(path: String) -> Result<Self, FilePreviewPathError> {
+        if path.is_empty()
+            || path.len() > 4096
+            || path.contains(['\\', '\0'])
+            || Path::new(&path)
+                .components()
+                .any(|component| !matches!(component, std::path::Component::Normal(_)))
+        {
+            return Err(FilePreviewPathError);
+        }
+        Ok(Self(path))
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// Maximum number of Unicode characters accepted in a file-search query.
 pub const FILE_SEARCH_QUERY_CHARACTERS_MAX: usize = 256;
 const UPLOAD_FILE_NAME_BYTES_MAX: usize = 255;
@@ -206,8 +234,7 @@ pub struct RecentFilePath(PathBuf);
 impl RecentFilePath {
     pub fn try_new(path: impl Into<PathBuf>) -> Result<Self, RecentFilePathError> {
         let path = path.into();
-        let is_linux_absolute = path.as_os_str().as_encoded_bytes().starts_with(b"/");
-        if !path.is_absolute() && !is_linux_absolute {
+        if !crate::host_path::is_absolute(&path) {
             return Err(RecentFilePathError { path });
         }
         Ok(Self(path))
@@ -300,8 +327,7 @@ pub struct UploadDirectoryPath(PathBuf);
 impl UploadDirectoryPath {
     pub fn try_new(path: impl Into<PathBuf>) -> Result<Self, UploadDirectoryPathError> {
         let path = path.into();
-        let is_linux_absolute = path.as_os_str().as_encoded_bytes().starts_with(b"/");
-        if !path.is_absolute() && !is_linux_absolute {
+        if !crate::host_path::is_absolute(&path) {
             return Err(UploadDirectoryPathError { path });
         }
 
@@ -461,7 +487,8 @@ fn validate_upload_file_name(file_name: &str) -> Result<(), UploadFileNameError>
         || file_name.len() > UPLOAD_FILE_NAME_BYTES_MAX
         || file_name
             .chars()
-            .any(|character| character.is_control() || matches!(character, '/' | '\\'));
+            .any(|character| character.is_control() || matches!(character, '/' | '\\'))
+        || (cfg!(windows) && !is_windows_file_name(file_name));
     if is_invalid {
         return Err(UploadFileNameError::Invalid {
             file_name: file_name.to_owned(),
@@ -469,6 +496,23 @@ fn validate_upload_file_name(file_name: &str) -> Result<(), UploadFileNameError>
     }
 
     Ok(())
+}
+
+// Reject Windows device names and alternate data streams before joining an upload destination.
+fn is_windows_file_name(file_name: &str) -> bool {
+    let stem = file_name
+        .split('.')
+        .next()
+        .unwrap_or(file_name)
+        .trim_end()
+        .to_ascii_uppercase();
+    let is_device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.as_bytes()[3].is_ascii_digit());
+    !is_device
+        && !file_name.contains(['<', '>', ':', '"', '|', '?', '*'])
+        && !file_name.ends_with(['.', ' '])
 }
 
 fn validate_upload_file_size(size: usize) -> Result<(), UploadFileBytesError> {
@@ -487,6 +531,61 @@ const fn upload_file_bytes_error() -> UploadFileBytesError {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn windows_file_names_exclude_streams_devices_and_trailing_dots() {
+        use super::is_windows_file_name;
+
+        for name in [
+            "C:payload.dll",
+            "notes.txt:stream",
+            "a|b",
+            "CON",
+            "nul.txt",
+            "COM1",
+            "notes.",
+        ] {
+            assert!(!is_windows_file_name(name), "{name}");
+        }
+        for name in [
+            "notes.txt",
+            "console.log",
+            "COM.txt",
+            "report (1).pdf",
+            ".env",
+        ] {
+            assert!(is_windows_file_name(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn preview_paths_reject_directory_escape_and_keep_file_names() {
+        use super::FilePreviewPath;
+
+        for path in [
+            "",
+            "/outside.html",
+            "../outside.html",
+            "docs/../../outside.html",
+            ".",
+            "docs\\outside.html",
+            "bad\0.html",
+        ] {
+            assert!(FilePreviewPath::parse(path.to_owned()).is_err(), "{path:?}");
+        }
+        assert!(FilePreviewPath::parse("x".repeat(4097)).is_err());
+        for path in [
+            "chapter.html",
+            "docs/chapter.html",
+            "review + # ?.html",
+            "café.html",
+        ] {
+            assert_eq!(
+                FilePreviewPath::parse(path.to_owned()).unwrap().as_str(),
+                path
+            );
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -523,7 +622,6 @@ mod tests {
             "script.sh",
             "Makefile",
             ".env",
-            "notes.",
             "archive.tar.gz",
         ] {
             assert_eq!(
@@ -531,6 +629,7 @@ mod tests {
                 file_name
             );
         }
+        assert_eq!(UploadFileName::try_new("notes.").is_ok(), !cfg!(windows));
     }
 
     #[test]

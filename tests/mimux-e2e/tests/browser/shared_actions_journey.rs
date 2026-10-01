@@ -7,11 +7,13 @@ use mimux_e2e::{
     spec::Spec,
 };
 use playwright_rs::{
-    expect,
+    expect, expect_page,
     protocol::{Locator, Page},
 };
 
 use crate::support::get_button;
+
+const SHARED_ACTIONS_URL: &str = "/settings/terminal/layout/actions$";
 
 async fn create_setups(page: &Page, server: &app::ServerProcess) -> Result<()> {
     use mimux_client::request;
@@ -58,8 +60,8 @@ async fn open_shared_actions(page: &Page) -> Result<()> {
     page.locator(handles::TERMINAL_SHARED_ACTIONS_ROW)
         .click(None)
         .await?;
-    expect(page.locator(handles::APP_BAR_TITLE))
-        .to_have_text("Shared actions")
+    expect_page(page)
+        .to_have_url_regex(SHARED_ACTIONS_URL)
         .await?;
     Ok(())
 }
@@ -84,8 +86,8 @@ async fn create_text_action(page: &Page) -> Result<()> {
     page.locator(handles::TERMINAL_ACTION_CREATE)
         .click(None)
         .await?;
-    expect(page.locator(handles::APP_BAR_TITLE))
-        .to_have_text("Placements")
+    expect_page(page)
+        .to_have_url_regex("/settings/terminal/layout/actions/[^/]+/placements$")
         .await?;
     Ok(())
 }
@@ -157,8 +159,8 @@ async fn shared_action_catalog_controls_definition_placements_and_deletion() -> 
         page.locator(handles::APP_BAR_NAVIGATION)
             .click(None)
             .await?;
-        expect(page.get_by_text("3 saved placements", true))
-            .to_be_visible()
+        expect(page.locator(handles::TERMINAL_ACTION_PLACEMENTS))
+            .to_have_attribute("data-placement-count", "3")
             .await?;
         page.locator(handles::TERMINAL_ACTION_LABEL)
             .fill("Git status short", None)
@@ -198,8 +200,8 @@ async fn shared_action_catalog_controls_definition_placements_and_deletion() -> 
         page.locator(handles::TERMINAL_ACTION_DELETE)
             .click(None)
             .await?;
-        expect(page.locator(handles::APP_BAR_TITLE))
-            .to_have_text("Shared actions")
+        expect_page(page)
+            .to_have_url_regex(SHARED_ACTIONS_URL)
             .await?;
         expect(page.get_by_text("Git status short", true))
             .to_be_hidden()

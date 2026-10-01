@@ -1,4 +1,4 @@
-use leptos::prelude::*;
+use leptos::{html, prelude::*};
 
 /// Selects the overflow and gutter policy of a [`ScreenBody`].
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -29,10 +29,12 @@ impl ScreenBodyPresentation {
 pub fn ScreenBody(
     children: Children,
     #[prop(optional)] presentation: ScreenBodyPresentation,
+    #[prop(optional)] node_ref: NodeRef<html::Div>,
     #[prop(optional)] on_scroll: Option<Callback<leptos::ev::Event>>,
 ) -> impl IntoView {
     view! {
         <div
+            node_ref=node_ref
             on:scroll=move |event| {
                 if let Some(on_scroll) = on_scroll {
                     on_scroll.run(event);

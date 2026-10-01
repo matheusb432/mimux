@@ -6,7 +6,7 @@ use mimux_models::ProjectId;
 use crate::{
     shared::ui::{icon_tile::IconTile, lucide_icon::LucideIcon},
     views::projects::{
-        api::query::use_list_projects, enabled_projects, project_appearance::ProjectAppearanceMark,
+        active_projects, api::query::use_list_projects, project_appearance::ProjectAppearanceMark,
     },
 };
 
@@ -19,7 +19,7 @@ pub(in crate::views::files) fn ProjectRootMark(project_id: ProjectId) -> impl In
             projects_query
                 .get()
                 .and_then(Result::ok)
-                .map(enabled_projects)
+                .map(active_projects)
                 .and_then(|projects| {
                     projects
                         .into_iter()

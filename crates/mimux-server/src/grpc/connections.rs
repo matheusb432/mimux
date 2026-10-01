@@ -8,13 +8,19 @@ use mimux_application::connections::{
 };
 use mimux_infra::connections::{
     credential_hash, generate_credential, generate_pairing_credential, pairing_credential_hash,
+    tailscale::{SetTailscaleAccessError, TailscaleCliError},
 };
 use mimux_models::connections::{
-    ConnectionLabel, ConnectionOrigin, PairedDeviceId, PairingCredential,
+    ConnectionLabel, ConnectionOrigin, PairedDeviceId, PairingCredential, PairingGrant,
+    TailscaleUnavailableReason,
 };
-use mimux_wire::pb::{self, connection_service_server::ConnectionService};
-use tonic::{Request, Response, Status};
+use mimux_wire::pb::{
+    self, ErrorDetail, ErrorReason, connection_service_server::ConnectionService,
+};
+use prost::Message as _;
+use tonic::{Code, Request, Response, Status};
 
+use super::error_detail;
 use crate::connections::{ConnectionAccess, ConnectionRequestOrigin, ConnectionSecurity};
 
 pub(crate) mod pairing_watch;
@@ -23,6 +29,7 @@ pub(crate) mod pairing_watch;
 pub(crate) struct ConnectionApi {
     pub(crate) security: ConnectionSecurity,
     pub(crate) lan: std::sync::Arc<crate::connections::lan::LanRuntime>,
+    pub(crate) transport: std::sync::Arc<crate::webtransport::TransportRuntime>,
 }
 
 #[tonic::async_trait]
@@ -39,56 +46,52 @@ impl ConnectionService for ConnectionApi {
         let origin = request
             .extensions()
             .get::<ConnectionRequestOrigin>()
-            .map_or_else(
-                || self.security.local_origin.clone(),
-                |origin| origin.0.clone(),
-            );
-        let transport = self
-            .security
-            .transport
-            .get()
-            .and_then(std::sync::Weak::upgrade)
-            .ok_or_else(|| Status::unavailable("Streaming is starting."))?;
-        transport.bootstrap(access, origin).await.map(Response::new)
+            .cloned()
+            .unwrap_or_else(|| ConnectionRequestOrigin {
+                page: self.security.local_origin.clone(),
+                server: self.security.local_origin.clone(),
+            });
+        self.transport
+            .bootstrap(access, origin)
+            .await
+            .map(Response::new)
     }
 
     async fn get_tailscale_access(
         &self,
         _: Request<pb::GetTailscaleAccessRequest>,
     ) -> Result<Response<pb::GetTailscaleAccessResponse>, Status> {
-        use mimux_models::connections::TailscaleAccess;
-        use pb::get_tailscale_access_response::State;
-        let state = match self.security.tailscale.status().await {
-            TailscaleAccess::Enabled(origin) => State::HttpsOrigin(origin.as_str().to_owned()),
-            TailscaleAccess::Available => State::Available(true),
-            TailscaleAccess::Conflict(reason) => State::Conflict(reason),
-            TailscaleAccess::Unavailable(reason) => State::Unavailable(reason),
-        };
         Ok(Response::new(pb::GetTailscaleAccessResponse {
-            state: Some(state),
+            access: Some(self.security.tailscale.status().await.into()),
         }))
     }
     async fn enable_tailscale_access(
         &self,
         _: Request<pb::EnableTailscaleAccessRequest>,
     ) -> Result<Response<pb::EnableTailscaleAccessResponse>, Status> {
-        self.security
+        let access = self
+            .security
             .tailscale
             .set_enabled(true)
             .await
             .map_err(|error| tailscale_status(&error))?;
-        Ok(Response::new(pb::EnableTailscaleAccessResponse {}))
+        Ok(Response::new(pb::EnableTailscaleAccessResponse {
+            access: Some(access.into()),
+        }))
     }
     async fn disable_tailscale_access(
         &self,
         _: Request<pb::DisableTailscaleAccessRequest>,
     ) -> Result<Response<pb::DisableTailscaleAccessResponse>, Status> {
-        self.security
+        let access = self
+            .security
             .tailscale
             .set_enabled(false)
             .await
             .map_err(|error| tailscale_status(&error))?;
-        Ok(Response::new(pb::DisableTailscaleAccessResponse {}))
+        Ok(Response::new(pb::DisableTailscaleAccessResponse {
+            access: Some(access.into()),
+        }))
     }
 
     async fn get_connection_status(
@@ -97,7 +100,7 @@ impl ConnectionService for ConnectionApi {
     ) -> Result<Response<pb::GetConnectionStatusResponse>, Status> {
         Ok(Response::new(pb::GetConnectionStatusResponse {
             local_origin: self.security.local_origin.as_str().to_owned(),
-            lan: Some(self.lan.status().await),
+            lan: Some(self.lan.status().await.into()),
         }))
     }
     async fn enable_lan_access(
@@ -111,7 +114,13 @@ impl ConnectionService for ConnectionApi {
                 u16::try_from(port)
                     .ok()
                     .filter(|port| *port > 0)
-                    .ok_or_else(|| Status::invalid_argument("Use a LAN port between 1 and 65535."))
+                    .ok_or_else(|| {
+                        connection_error(
+                            Code::InvalidArgument,
+                            "Use a LAN port between 1 and 65535.",
+                            ErrorReason::InvalidArgument,
+                        )
+                    })
             })
             .transpose()?;
         self.lan.enable(port).await?;
@@ -141,19 +150,26 @@ impl ConnectionService for ConnectionApi {
         &self,
         request: Request<pb::IssuePairingCredentialRequest>,
     ) -> Result<Response<pb::IssuePairingCredentialResponse>, Status> {
-        let origin = ConnectionOrigin::parse(&request.into_inner().origin)
-            .map_err(|_| Status::invalid_argument("The pairing origin is invalid."))?;
+        let origin = ConnectionOrigin::parse(&request.into_inner().origin).map_err(|_| {
+            connection_error(
+                Code::InvalidArgument,
+                "The pairing origin is invalid.",
+                ErrorReason::InvalidArgument,
+            )
+        })?;
         if origin != self.security.local_origin && !self.lan.permits_origin(&origin).await {
             let tailscale = self.security.tailscale.status().await;
             if !matches!(tailscale, mimux_models::connections::TailscaleAccess::Enabled(ref allowed) if allowed == &origin)
             {
-                return Err(Status::failed_precondition(
+                return Err(connection_error(
+                    Code::FailedPrecondition,
                     "The requested connection address is unavailable.",
+                    ErrorReason::ConnectionAddressUnavailable,
                 ));
             }
         }
         let credential = generate_pairing_credential()
-            .map_err(|_| Status::internal("A pairing credential could not be generated."))?;
+            .map_err(|_| unexpected("A pairing credential could not be generated."))?;
         let expires_at = issue_pairing::execute(
             IssuePairing {
                 credential_hash: pairing_credential_hash(&credential),
@@ -165,10 +181,14 @@ impl ConnectionService for ConnectionApi {
         .await
         .map_err(|error| connection_status(&error))?;
         self.security.pairing_changes.send_replace(());
-        Ok(Response::new(pb::IssuePairingCredentialResponse {
-            url: format!("{}/#pair={}", origin.as_str(), credential.expose()),
-            expires_at_unix_seconds: expires_at,
-        }))
+        Ok(Response::new(
+            PairingGrant {
+                origin,
+                credential,
+                expires_at_unix_seconds: expires_at,
+            }
+            .into(),
+        ))
     }
 
     async fn pair_device(
@@ -180,23 +200,32 @@ impl ConnectionService for ConnectionApi {
             .extensions()
             .get::<ConnectionRequestOrigin>()
             .ok_or_else(|| {
-                Status::permission_denied("Pairing requires its matching browser origin.")
+                connection_error(
+                    Code::PermissionDenied,
+                    "Pairing requires its matching browser origin.",
+                    ErrorReason::PairingOriginRequired,
+                )
             })?
-            .0
             .clone();
         let request = request.into_inner();
         let credential = PairingCredential::parse(request.credential)
             .map_err(|_| connection_status(&ConnectionError::InvalidPairing))?;
-        let label = ConnectionLabel::parse(&request.label)
-            .map_err(|_| Status::invalid_argument("Use a device name with 1 to 80 characters."))?;
+        let label = ConnectionLabel::parse(&request.label).map_err(|_| {
+            connection_error(
+                Code::InvalidArgument,
+                "Use a device name with 1 to 80 characters.",
+                ErrorReason::InvalidArgument,
+            )
+        })?;
         let device_credential = generate_credential()
-            .map_err(|_| Status::internal("A device credential could not be generated."))?;
-        let id_credential = generate_credential()
-            .map_err(|_| Status::internal("A device ID could not be generated."))?;
+            .map_err(|_| unexpected("A device credential could not be generated."))?;
+        let id_credential =
+            generate_credential().map_err(|_| unexpected("A device ID could not be generated."))?;
         let device_id = exchange_pairing::execute(
             ExchangePairing {
                 credential_hash: pairing_credential_hash(&credential),
-                origin: origin.clone(),
+                grant_origin: origin.server.clone(),
+                device_origin: origin.page,
                 device_id: PairedDeviceId::from_credential(&id_credential),
                 device_hash: credential_hash(&device_credential),
                 label,
@@ -210,7 +239,11 @@ impl ConnectionService for ConnectionApi {
         let mut response = Response::new(pb::PairDeviceResponse {
             device_id: device_id.as_str().to_owned(),
         });
-        let secure = if origin.is_secure() { "; Secure" } else { "" };
+        let secure = if origin.server.is_secure() {
+            "; Secure"
+        } else {
+            ""
+        };
         let cookie = format!(
             "mimux_session={}; Path=/; HttpOnly; SameSite=Strict; Max-Age=34560000{secure}",
             device_credential.expose()
@@ -219,9 +252,37 @@ impl ConnectionService for ConnectionApi {
             "set-cookie",
             cookie
                 .parse()
-                .map_err(|_| Status::internal("The device cookie could not be encoded."))?,
+                .map_err(|_| unexpected("The device cookie could not be encoded."))?,
         );
         Ok(response)
+    }
+
+    async fn get_pairing_status(
+        &self,
+        request: Request<pb::GetPairingStatusRequest>,
+    ) -> Result<Response<pb::GetPairingStatusResponse>, Status> {
+        use mimux_application::connections::get_pairing::{self, GetPairing};
+
+        let credential =
+            PairingCredential::parse(request.into_inner().credential).map_err(|_| {
+                connection_error(
+                    Code::InvalidArgument,
+                    "The pairing code is invalid.",
+                    ErrorReason::InvalidArgument,
+                )
+            })?;
+        let state = get_pairing::execute(
+            GetPairing {
+                credential_hash: pairing_credential_hash(&credential),
+                now_seconds: now_seconds()?,
+            },
+            &self.security.database,
+        )
+        .await
+        .map_err(|error| connection_status(&error))?;
+        Ok(Response::new(pb::GetPairingStatusResponse {
+            status: Some(state.into()),
+        }))
     }
 
     async fn list_paired_devices(
@@ -246,8 +307,13 @@ impl ConnectionService for ConnectionApi {
         &self,
         request: Request<pb::RevokePairedDeviceRequest>,
     ) -> Result<Response<pb::RevokePairedDeviceResponse>, Status> {
-        let device_id = PairedDeviceId::parse(request.into_inner().device_id)
-            .map_err(|_| Status::invalid_argument("The device ID is invalid."))?;
+        let device_id = PairedDeviceId::parse(request.into_inner().device_id).map_err(|_| {
+            connection_error(
+                Code::InvalidArgument,
+                "The device ID is invalid.",
+                ErrorReason::InvalidArgument,
+            )
+        })?;
         self.security.revoke(device_id).await?;
         Ok(Response::new(pb::RevokePairedDeviceResponse {}))
     }
@@ -261,19 +327,72 @@ fn now_seconds() -> Result<i64, Status> {
         .ok_or_else(|| connection_status(&ConnectionError::Clock))
 }
 
-pub(crate) fn connection_status(error: &ConnectionError) -> Status {
-    match error {
-        ConnectionError::InvalidPairing => Status::unauthenticated(error.to_string()),
-        ConnectionError::Capacity => Status::resource_exhausted(error.to_string()),
-        ConnectionError::InvalidStoredValue(_) => Status::data_loss(error.to_string()),
-        ConnectionError::Database(_) | ConnectionError::Clock => {
-            tracing::warn!(%error, "connection operation failed");
-            Status::internal(error.to_string())
-        }
-    }
+/// Builds a connection failure whose `reason` lets clients branch without reading `message`.
+pub(crate) fn connection_error(
+    code: Code,
+    message: impl Into<String>,
+    reason: ErrorReason,
+) -> Status {
+    detailed_status(code, message, &error_detail(reason))
 }
 
-fn tailscale_status(error: &anyhow::Error) -> Status {
-    tracing::warn!(%error, "changing Tailscale access failed");
-    Status::failed_precondition(error.to_string())
+fn detailed_status(code: Code, message: impl Into<String>, detail: &ErrorDetail) -> Status {
+    Status::with_details(code, message, detail.encode_to_vec().into())
+}
+
+fn unexpected(message: &'static str) -> Status {
+    connection_error(Code::Internal, message, ErrorReason::Unexpected)
+}
+
+pub(crate) fn connection_status(error: &ConnectionError) -> Status {
+    let (code, reason) = match error {
+        ConnectionError::InvalidPairing => (Code::Unauthenticated, ErrorReason::PairingInvalid),
+        ConnectionError::Capacity => (Code::ResourceExhausted, ErrorReason::PairingCapacityReached),
+        ConnectionError::InvalidStoredValue(_) => (Code::DataLoss, ErrorReason::Unexpected),
+        ConnectionError::Database(_) | ConnectionError::Clock => {
+            (Code::Internal, ErrorReason::Unexpected)
+        }
+    };
+    if matches!(code, Code::Internal | Code::DataLoss) {
+        tracing::warn!(%error, grpc_code = ?code, "connection operation failed");
+    }
+    connection_error(code, error.to_string(), reason)
+}
+
+fn tailscale_status(error: &SetTailscaleAccessError) -> Status {
+    let (code, unavailable_reason) = match error {
+        SetTailscaleAccessError::Conflict { .. } => (Code::FailedPrecondition, None),
+        SetTailscaleAccessError::Unavailable(error) => (
+            if error.reason == TailscaleUnavailableReason::CommandTimedOut {
+                Code::Unavailable
+            } else {
+                Code::FailedPrecondition
+            },
+            Some(error.reason),
+        ),
+        SetTailscaleAccessError::Cli(error) => (
+            match error {
+                TailscaleCliError::Incompatible(_)
+                | TailscaleCliError::Rejected {
+                    exit_code: Some(2), ..
+                } => Code::FailedPrecondition,
+                TailscaleCliError::TimedOut => Code::Unavailable,
+                TailscaleCliError::Process(_) | TailscaleCliError::Rejected { .. } => {
+                    Code::Internal
+                }
+            },
+            Some(error.reason()),
+        ),
+    };
+    tracing::warn!(error = ?error, grpc_code = ?code, "changing Tailscale access failed");
+    let detail = match unavailable_reason {
+        None => error_detail(ErrorReason::TailscaleConflict),
+        Some(reason) => ErrorDetail {
+            tailscale_unavailable_reason: Some(i32::from(pb::TailscaleUnavailableReason::from(
+                reason,
+            ))),
+            ..error_detail(ErrorReason::TailscaleUnavailable)
+        },
+    };
+    detailed_status(code, error.to_string(), &detail)
 }

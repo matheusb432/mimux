@@ -16,7 +16,7 @@ use crate::{
     shared::{error::log_error, toast::toast_context::ToastContext},
     views::{
         profiles::api::query::use_get_active_profile,
-        projects::{api::query::use_list_projects, enabled_projects},
+        projects::{active_projects, api::query::use_list_projects},
     },
 };
 
@@ -47,7 +47,7 @@ pub(super) fn use_delete_terminal_session(
             .get_untracked()
             .and_then(Result::ok)
             .flatten();
-        let projects = enabled_projects(
+        let projects = active_projects(
             projects_resource
                 .get_untracked()
                 .and_then(Result::ok)

@@ -5,17 +5,35 @@ Follow the source links for the affected behavior, then read [Backend work](back
 
 ## Feature flow
 
-Home shows the active profile's projects, with project creation, profile settings, and secondary Browse files and Other sessions entries. Workspace initialization selects an existing profile or creates Default, including existing enabled projects up to the profile capacity. Creating a project from Home registers it and adds it to the active profile atomically.
+Home shows the active profile's projects, a profile picker with profile creation, a guide button for its tour, Manage profile, and secondary Projects, Browse files, and Other sessions entries.
+Manage profile combines layout selection and profile project management.
+Projects opens the catalog for creating, editing, and removing projects.
+Workspace initialization selects an existing profile or creates Default, including existing active projects up to the profile capacity.
+Creating a project from the catalog registers it and adds it to the active profile atomically.
 The project overview and profile tabs select a logical session name.
-The browser runtime opens a terminal stream on the shared WebTransport connection, sends a typed handshake with the target and dimensions, and connects terminal frames to the renderer and input controls.
-The server invokes the application open operation to resolve that name under the configured lifecycle: an existing tmux session or a project shell target.
+The browser runtime opens a terminal stream on the shared WebTransport connection with the target and dimensions in its opening request, and connects terminal frames to the renderer and input controls.
+The server invokes the application open operation to resolve that name under the configured lifecycle: an existing tmux or zellij session, or a project shell target.
 Infrastructure supplies the terminal session; the server owns the long-lived bridge between its I/O and the WebTransport.
 
-Persisted profile tabs express which sessions the user wants open.
-Missing tmux sessions keep their open tabs until the user closes them.
-The active project tab cycles through its sessions and uses one underline segment per session; the Home activity badge counts unviewed activity and failed sessions.
-The terminal rail centers the active project in three equal-width slots, with Home in the leading slot. Horizontal drags move the rail and preview a candidate with one underline; the current underline yields instead of duplicating the preview, and selection happens on release without a debounce or navigation while held. Content gestures use the same rail feedback for the adjacent existing context, then the adjacent project. They do not move or preview full content panels. The drawer opens by its handle or a vertical swipe and exposes Terminal, Files, Settings, and three context slots. Each context retains its view and Files state. Holding an existing context slot opens its compact action menu; deletion starts only after choosing its Delete action. The active open project or standalone tab exposes an X that closes the browser tab without deleting its tmux session.
-The rail remains available across the project's sections. Files starts in the project directory and Settings opens its terminal layout. Section changes retain terminal runtimes and file location. The drawer overlays content without reducing terminal height. Standalone sessions expose terminal controls only. Launching Home resumes the previous project's Terminal or Files section unless the user last returned Home.
+Persisted project tabs express which sessions the user wants open across profiles that contain the project.
+Missing multiplexer sessions keep their open tabs until the user closes them.
+Home's Close all terminal tabs action closes the saved tabs for every project in the active profile, without deleting multiplexer sessions.
+The active project tab cycles through its sessions and uses one underline segment per session; the Home "Other sessions" row counts unviewed activity and failed sessions outside every project.
+The terminal rail centers the active project in three equal-width slots, or two slots on phones narrower than 360 px, with Home fixed beside the scrolling track.
+Horizontal drags move the rail and preview a candidate with one underline; the current underline yields instead of duplicating the preview, and selection happens on release without a debounce or navigation while held.
+Content gestures use the same rail feedback for the adjacent existing context, then the adjacent project.
+They do not move or preview full content panels.
+The drawer opens through its compact chevron handle or a vertical swipe and exposes Terminal, Files, Project, three context slots, and a guide button for the active section's tour.
+Each context retains its view and Files state.
+Holding an existing context slot opens its compact action menu; deletion starts only after choosing its Delete action.
+The active open project or standalone tab exposes an X that closes the browser tab without deleting its tmux session.
+Content swipes and rail drags skip closed project tabs and stop at the first or last open tab. Tapping a closed tab reopens it; navigating between existing contexts within an open project is unchanged.
+The rail remains available across the project's sections.
+Files starts in the project directory and Project opens its details, with terminal layout and appearance available in the same editor.
+Section changes retain terminal runtimes and file location.
+The drawer overlays content without reducing terminal height.
+Standalone sessions expose terminal controls only.
+Launching Home resumes the previous project's Terminal or Files section unless the user last returned Home.
 Each project's Appearance settings select its grouped terminal tab title: icon and base session name (the default), icon and project name, either name alone, or icon alone. The editor previews drafts and applies them on save. Standalone session tabs keep their terminal icon and actual session name; pickers and session menus keep their existing labels.
 Browser session state owns mounted runtimes and connection generations, while transport state owns connection and reconnect decisions.
 Keep these lifetimes distinct when changing navigation or reconnect behavior.
@@ -29,8 +47,12 @@ Read [Project architecture](architecture.md) for the cross-crate boundaries.
 | Picker, profile tabs, or mounted sessions | [Picker view](../../crates/mimux-browser/src/views/terminal/terminal_picker_view.rs), [profile tab reconciliation](../../crates/mimux-browser/src/views/terminal/profile_terminal_tabs.rs), and [session state](../../crates/mimux-browser/src/views/terminal/terminal_state.rs) |
 | Keyboard, selection, touch, or renderer integration | [Pure terminal model](../../crates/mimux-browser/src/views/terminal/terminal_model.rs), [browser runtime](../../crates/mimux-browser/src/views/terminal/terminal_runtime.rs), and [renderer host](../../crates/mimux-browser/src/views/terminal/terminal_session_renderer_host.rs) |
 | Handshake, protocol, or reconnect | [WebTransport adapter](../../crates/mimux-server/src/webtransport/terminal.rs), [wire contract](../../crates/mimux-wire/src/terminal.rs), and [transport client state](../../crates/mimux-transport/src/client.rs) |
-| PTY I/O, backpressure, or shutdown | [Server bridge](../../crates/mimux-server/src/stream.rs), [bridge decisions](../../crates/mimux-server/src/stream/core.rs), and [PTY adapter](../../crates/mimux-infra/src/pty.rs) |
-| tmux or shell process behavior | [tmux adapter](../../crates/mimux-infra/src/tmux.rs) and [shell adapter](../../crates/mimux-infra/src/shell.rs) |
+| PTY I/O, backpressure, or shutdown | [Server bridge](../../crates/mimux-server/src/stream.rs) and [PTY adapter](../../crates/mimux-infra/src/pty.rs) |
+| tmux, zellij, or shell process behavior | [Shared multiplexer adapter](../../crates/mimux-infra/src/multiplexer/adapter.rs), the [tmux](../../crates/mimux-infra/src/tmux.rs) and [zellij](../../crates/mimux-infra/src/zellij.rs) drivers, and the [shell adapter](../../crates/mimux-infra/src/shell.rs) |
+
+## Multiplexer lifecycles
+
+The tmux and zellij lifecycles share application behavior: they attach existing sessions by exact name, report missing ones for explicit creation, and create project sessions in the project directory through a systemd user scope so the multiplexer server outlives the Mimux service. The zellij adapter lists running sessions only, and deleting a zellij session also deletes its saved state. Zellij sessions keep the user's zellij configuration and keybindings.
 
 ## Terminal actions
 
@@ -43,21 +65,31 @@ All action kinds use the [shared editor](../../crates/mimux-browser/src/views/te
 ## Activity and quick-read
 
 Attention notices use a separate activity stream on the shared WebTransport connection and shared server monitoring of tmux sessions.
-The [server monitor](../../crates/mimux-server/src/terminal_activity.rs) owns workers and subscriptions; the [attention tracker](../../crates/mimux-server/src/terminal_activity/attention.rs) decides when a session's attention version advances.
-A version advances when a bell arrives, when the number of panes running a non-shell command drops, or when output stays quiet long enough to settle; output alone never advances it.
+The [server monitor](../../crates/mimux-server/src/terminal_activity.rs) owns workers and subscriptions and advances a session's attention version only for these program-agnostic signals:
+
+- A bell outside every escape string. The BEL that terminates a title update does not count.
+- An OSC 9 or OSC 777 `notify` request, bare or inside tmux passthrough. Numeric OSC 9 subcommands, such as progress, are not requests.
+- A long command finishing: the [long-command tracker](../../crates/mimux-server/src/terminal_activity/attention.rs) reports a pane whose non-shell foreground command ran for its minimum duration before the pane returned to the shell or closed.
+
+Other output never advances a version.
+The [tmux output observer](../../crates/mimux-infra/src/tmux/output.rs) decodes control-mode output and scans each pane's bytes for bells and requests, so plain output never wakes the monitor.
 The per-pane foreground process comes from the periodic `list-panes` scan, and the [tmux adapter](../../crates/mimux-infra/src/tmux/activity.rs) reports it without hooks or shell integration.
+Tmux exits 1 for every client failure, so the adapter never reads its diagnostics: a failed listing means no sessions only when [no server answers](../../crates/mimux-infra/src/tmux/server_socket.rs) on tmux's default socket, and any other failure leaves activity unavailable.
+Mimux ships no agent integration; [terminal notifications](../terminal-notifications.md) documents the sequences and the Claude Code and Codex settings that send them.
 [Browser activity state](../../crates/mimux-browser/src/views/terminal/terminal_activity.rs) determines which session is being viewed.
 The [notice model](../../crates/mimux-browser/src/views/terminal/terminal_model/terminal_activity_notices.rs) compares attention versions, treating initial observations and changed generations as a baseline rather than a new notice.
-Shell lifecycle does not provide tmux activity monitoring.
+The shell and zellij lifecycles provide neither activity monitoring nor push notifications.
 
 Web push extends the same attention signal to devices away from the app.
-A project's `push_notifications` setting is tri-state: it follows the device by default, so every project pushes once a device subscribes, and a project can be disabled explicitly. [List push targets](../../crates/mimux-application/src/push_notifications/list_push_targets.rs) is empty until a device registers a subscription, and subscription changes reload it; the monitor watches the sessions of every target even when no client is connected, so the tmux scan runs whenever a subscriber or a target needs it. Project updates select fields through `ProjectChanges`, whose `SetField` and `PatchField` values replace, clear, or leave each field alone.
+A project's `push_notifications` setting is tri-state: it follows the device by default, so every project pushes once a device subscribes, and a project can be disabled explicitly. [List push targets](../../crates/mimux-application/src/push_notifications/list_push_targets.rs) is empty until a device registers a subscription and excludes paused projects. The server's [committed changes](../../crates/mimux-server/src/state.rs) reload it after every project mutation and subscription change; the monitor watches the sessions of every target even when no client is connected, so the tmux scan runs whenever a subscriber or a target needs it. Project updates select fields through `ProjectChanges`, whose `SetField` and `PatchField` values replace, clear, or leave each field alone.
 The [push gate](../../crates/mimux-server/src/terminal_activity/push_gate.rs) admits one push per session per unviewed stretch: a client reports its viewed session in the activity subscribe frame, and a session viewed by any client neither pushes nor stays outstanding.
 Delivery goes through [send attention push](../../crates/mimux-application/src/push_notifications/send_attention_push.rs) and the [web push adapter](../../crates/mimux-infra/src/web_push.rs), which signs with the server VAPID key and encodes a declarative Web Push payload; dead subscriptions are forgotten on a 404 or 410.
+The push title names the project, adding the session outside the project's canonical session; the body carries the requested text, `Bell`, or the finished command and its duration.
+The browser receives only attention versions, so in-app notices never show that text.
 Devices subscribe from the system settings screen through [push device](../../crates/mimux-browser/src/views/settings/push_device.rs), and the [service worker](../../crates/mimux-browser/pwa/sw.js) shows the payload and opens the session on browsers without declarative support.
 
 Quick-read detects file candidates in terminal output, resolves them through the session's working directory and filesystem, and retains recent files per logical session.
-Detection consumes the same byte stream for tmux and direct shells. Only relative-path resolution needs a live working directory: the tmux adapter inspects its active pane, while a direct shell inspects its process directory. The server coalesces output candidates for one second into a bounded batch of the newest distinct tokens and performs at most one directory lookup per batch, with no lookup while idle or for absolute and home-relative paths alone.
+Detection consumes the same byte stream for multiplexer sessions and direct shells. Only relative-path resolution needs a live working directory: the tmux adapter inspects its active pane, the zellij adapter inspects the focused terminal pane of the active tab, and a direct shell inspects its process directory. The server coalesces output candidates for one second into a bounded batch of the newest distinct tokens and performs at most one directory lookup per batch, with no lookup while idle or for absolute and home-relative paths alone.
 Start at [application quick-read](../../crates/mimux-application/src/terminal/quick_read.rs) for detection and recording, or [the server bridge](../../crates/mimux-server/src/recent_files.rs) for worker lifetime and delivery.
 The [terminal quick-read UI](../../crates/mimux-browser/src/views/terminal/ui/terminal_quick_read.rs) consumes the shared file-read entity described in [Files feature](files.md).
 
@@ -66,6 +98,8 @@ The [terminal quick-read UI](../../crates/mimux-browser/src/views/terminal/ui/te
 Keep terminal target decisions in application operations and byte/event pumps in the server.
 Give each bridge one cancellation owner, join spawned work, and keep blocking I/O and process teardown off asynchronous workers.
 Keep queues, admission, waits, and shutdown bounded; use [stream limits](../../crates/mimux-server/src/stream/limits.rs) and the wire types as the authority for current values.
+A peer that reads slowly backpressures the PTY instead of ending the stream; control frames such as resume-probe acknowledgements go ahead of queued output.
+Direct shells keep draining their PTY while detached, so an attachment that falls behind its bounded queue ends without `Ended`, and the reconnect replays the detached output.
 In the browser, retain session generation checks so an obsolete runtime cannot update a replacement session.
 
 Keep current terminal and subscription frames on reliable streams.
@@ -75,11 +109,11 @@ Any future activity datagram path must sequence whole snapshots, repair lost fin
 The existing attention versions do not order whole snapshots, and the server does not periodically resend unchanged state.
 
 Foreground recovery remains scoped to the active terminal generation.
-When the server hello advertises resume-probe support, a nonce acknowledgement keeps the existing stream and renderer; a missing reply reaches the bounded deadline in [transport limits](../../crates/mimux-transport/src/limits.rs) and opens a replacement.
+Terminal streams resume with a probe: a nonce acknowledgement keeps the existing stream and renderer; a missing reply reaches the bounded deadline in [transport limits](../../crates/mimux-transport/src/limits.rs) and opens a replacement.
+Activity streams reopen on every resume. Each stream kind selects its `ResumeStrategy` when its connection starts.
 Closed or stalled opening sockets reconnect immediately on resume.
-Older servers retain the reconnect path.
 The browser holds input during the probe and releases it after acknowledgement or a successful replacement handshake, with one terminal-message limit on retained input.
-A fresh tmux stream still replaces the renderer so obsolete pending writes cannot reach it.
+A fresh multiplexer stream still replaces the renderer so obsolete pending writes cannot reach it.
 
 ## Verify the affected behavior
 

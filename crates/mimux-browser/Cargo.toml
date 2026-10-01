@@ -46,22 +46,26 @@ serde = { workspace = true }
 thiserror = { workspace = true }
 tonic = { workspace = true }
 url = { workspace = true }
+unicode-width = { version = "0.2.2", default-features = false }
+num-traits = { workspace = true }
 leptos_icons = "0.7.1"
 icondata = { version = "0.7.0", default-features = false, features = ["lucide"] }
 futures-channel = "0.3"
 prost.workspace = true
+pulldown-cmark = { version = "0.13.4", default-features = false, features = ["html"] }
+percent-encoding = "2.3.2"
 
 [dependencies.web-sys]
 workspace = true
 features = [
   "Blob", "BlobPropertyBag", "File", "FileList", "HtmlInputElement", "Url",
   "Window", "Location", "History", "Document", "HtmlElement", "CssStyleDeclaration",
-  "UrlSearchParams", "Element", "DomRect", "Performance",
+  "UrlSearchParams", "Element", "NodeList", "DomRect", "Performance",
   "ReadableStream", "ReadableStreamDefaultReader", "WritableStream", "WritableStreamDefaultWriter", "Event", "PageTransitionEvent",
   "FontFaceSet", "HtmlDialogElement",
-  "Navigator", "Response", "Screen", "Clipboard",
+  "Navigator", "Response", "RequestInit", "ReferrerPolicy", "Screen", "Clipboard",
   "InputEvent", "KeyboardEvent", "MouseEvent", "PointerEvent", "HtmlTextAreaElement",
-  "VisualViewport", "MediaQueryList", "ScrollBehavior", "ScrollToOptions", "WheelEvent",
+  "VisualViewport", "MediaQueryList", "ScrollBehavior", "ScrollIntoViewOptions", "ScrollLogicalPosition", "ScrollToOptions", "WheelEvent",
   "ServiceWorkerContainer", "ServiceWorkerRegistration", "PushManager", "PushSubscription",
   "PushSubscriptionOptionsInit", "PushEncryptionKeyName", "Notification", "NotificationPermission",
 ]

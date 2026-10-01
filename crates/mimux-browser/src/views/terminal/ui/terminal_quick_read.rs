@@ -14,11 +14,11 @@ use crate::{
     shared::ui::{
         dialog::{DialogModal, DialogRoot},
         file_system_browser::{
-            FileSystemEntryRow, FileSystemEntryRowPresentation, FileSystemRowKind,
+            FileSystemEntryRow, FileSystemEntryRowPresentation, FileSystemRowKind, file_name,
         },
         lucide_icon::LucideIcon,
     },
-    views::files::ui::file_viewer::{FileViewerShelf, file_name},
+    views::files::ui::file_viewer::FileViewerShelf,
 };
 
 #[derive(Clone, Copy)]

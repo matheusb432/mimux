@@ -52,21 +52,20 @@ pub async fn execute(
     })?;
 
     let exists = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS(SELECT 1 FROM profile_terminal_tab \
-         WHERE profile_id = ?1 AND session_name = ?2)",
+        "SELECT EXISTS(SELECT 1 FROM project_terminal_tab \
+         WHERE project_id = ?1 AND session_name = ?2)",
     )
-    .bind(command.profile_id.as_ref())
+    .bind(owner.project_id.as_ref())
     .bind(command.session_name.as_ref())
     .fetch_one(&mut *transaction)
     .await
     .context("checking existing profile terminal tab")?;
     if !exists {
-        ensure_capacity(&mut transaction, command.profile_id).await?;
+        ensure_capacity(&mut transaction, &owner.project_id).await?;
         sqlx::query(
-            "INSERT INTO profile_terminal_tab (profile_id, project_id, session_name) \
-             VALUES (?1, ?2, ?3)",
+            "INSERT INTO project_terminal_tab (project_id, session_name) \
+             VALUES (?1, ?2)",
         )
-        .bind(command.profile_id.as_ref())
         .bind(owner.project_id.as_ref())
         .bind(command.session_name.as_ref())
         .execute(&mut *transaction)
@@ -86,17 +85,32 @@ pub async fn execute(
 
 async fn ensure_capacity(
     connection: &mut sqlx::SqliteConnection,
-    profile_id: ProfileId,
+    project_id: &mimux_models::ProjectId,
 ) -> Result<(), OpenProfileTerminalTabError> {
-    let tab_count = sqlx::query_scalar::<_, i64>(
-        "SELECT count(*) FROM profile_terminal_tab WHERE profile_id = ?1",
+    let profile_tab_counts = sqlx::query_as::<_, (i64, i64)>(
+        "SELECT profile_project.profile_id, count(project_terminal_tab.session_name) \
+         FROM profile_project \
+         JOIN project ON project.project_id = profile_project.project_id \
+         LEFT JOIN project_terminal_tab \
+           ON project_terminal_tab.project_id = profile_project.project_id \
+         WHERE profile_project.profile_id IN ( \
+             SELECT profile_id FROM profile_project \
+             WHERE project_id = ?1 AND position IS NOT NULL \
+         ) \
+           AND profile_project.position IS NOT NULL \
+           AND project.paused_at IS NULL \
+         GROUP BY profile_project.profile_id",
     )
-    .bind(profile_id.as_ref())
-    .fetch_one(connection)
+    .bind(project_id.as_ref())
+    .fetch_all(connection)
     .await
-    .context("counting open profile terminal tabs")?;
-    if usize::try_from(tab_count).unwrap_or(usize::MAX) >= PROFILE_TERMINAL_TABS_MAX {
-        return Err(OpenProfileTerminalTabError::Capacity(profile_id));
+    .context("counting open terminal tabs for project profiles")?;
+    for (profile_id, tab_count) in profile_tab_counts {
+        if usize::try_from(tab_count).unwrap_or(usize::MAX) >= PROFILE_TERMINAL_TABS_MAX {
+            return Err(OpenProfileTerminalTabError::Capacity(
+                ProfileId::try_new(profile_id).context("validating terminal profile ID")?,
+            ));
+        }
     }
     Ok(())
 }

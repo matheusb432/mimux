@@ -4,27 +4,36 @@ use std::{collections::HashMap, net::SocketAddr, sync::Arc, time::Duration};
 
 use futures_util::{SinkExt as _, StreamExt as _};
 use mimux_models::connections::ConnectionOrigin;
-use mimux_wire::{
-    pb,
-    streaming::{StreamMessage, codec::FrameCodec},
-};
+use mimux_wire::{pb, streaming::codec::FrameCodec};
 use prost::Message as _;
 use tokio::sync::{Mutex, Semaphore};
 use tonic::Status;
 use wtransport::{Endpoint, Identity, ServerConfig};
 
 use crate::{
-    connections::{ConnectionAccess, ConnectionSecurity},
+    connections::{ConnectionAccess, ConnectionRequestOrigin, ConnectionSecurity},
     state::AppState,
 };
 
 mod activity;
 mod terminal;
 
-pub(crate) type StreamSocket = tokio_util::codec::Framed<
-    tokio::io::Join<wtransport::RecvStream, wtransport::SendStream>,
-    FrameCodec,
->;
+pub(crate) type StreamReader = tokio_util::codec::FramedRead<wtransport::RecvStream, FrameCodec>;
+pub(crate) type StreamWriter = tokio_util::codec::FramedWrite<wtransport::SendStream, FrameCodec>;
+
+/// One feature stream. Finishing the writer ends it normally; [`reset_stream`] ends it abnormally.
+pub(crate) struct StreamSocket {
+    pub(crate) reader: StreamReader,
+    pub(crate) writer: StreamWriter,
+}
+
+/// Application error code carried by streams reset after a protocol violation.
+const STREAM_PROTOCOL_VIOLATION: wtransport::VarInt = wtransport::VarInt::from_u32(1);
+
+/// Ends a stream after a protocol violation, discarding frames the peer has not received.
+pub(crate) fn reset_stream(writer: &mut StreamWriter) {
+    let _ = writer.get_mut().reset(STREAM_PROTOCOL_VIOLATION);
+}
 
 struct Ticket {
     access: ConnectionAccess,
@@ -48,7 +57,12 @@ fn identity() -> anyhow::Result<Identity> {
     Ok(Identity::self_signed(["localhost", "127.0.0.1", "::1"])?)
 }
 
-fn configuration(address: SocketAddr, identity: Identity) -> ServerConfig {
+/// Keeps idle connections open; one side's keep-alive is enough for QUIC.
+const QUIC_KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(10);
+/// Closes a connection and every stream on it after this long without packets from the peer.
+const QUIC_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
+fn configuration(address: SocketAddr, identity: Identity) -> anyhow::Result<ServerConfig> {
     let builder = ServerConfig::builder();
     let builder = match address {
         SocketAddr::V4(_) => builder.with_bind_address(address),
@@ -56,14 +70,18 @@ fn configuration(address: SocketAddr, identity: Identity) -> ServerConfig {
             builder.with_bind_address_v6(address, wtransport::config::Ipv6DualStackConfig::Allow)
         }
     };
-    builder.with_identity(identity).build()
+    Ok(builder
+        .with_identity(identity)
+        .keep_alive_interval(Some(QUIC_KEEP_ALIVE_INTERVAL))
+        .max_idle_timeout(Some(QUIC_IDLE_TIMEOUT))?
+        .build())
 }
 
 impl TransportRuntime {
     pub(crate) fn bind(address: SocketAddr) -> anyhow::Result<Arc<Self>> {
         let current = identity()?;
         let next = identity()?;
-        let endpoint = Endpoint::server(configuration(address, current.clone_identity()))?;
+        let endpoint = Endpoint::server(configuration(address, current.clone_identity())?)?;
         let address = endpoint.local_addr()?;
         tracing::info!(%address, "WebTransport UDP listener ready");
         Ok(Arc::new(Self {
@@ -77,7 +95,7 @@ impl TransportRuntime {
     pub(crate) async fn bootstrap(
         &self,
         access: ConnectionAccess,
-        origin: ConnectionOrigin,
+        origin: ConnectionRequestOrigin,
     ) -> Result<pb::OpenStreamConnectionResponse, Status> {
         let mut tickets = self.tickets.lock().await;
         let now = tokio::time::Instant::now();
@@ -90,7 +108,7 @@ impl TransportRuntime {
         }
         let credential = mimux_infra::connections::generate_credential()
             .map_err(|_| Status::internal("Could not create a stream connection."))?;
-        let mut url = url::Url::parse(origin.as_str())
+        let mut url = url::Url::parse(origin.server.as_str())
             .map_err(|_| Status::internal("Invalid stream origin."))?;
         url.set_scheme("https")
             .map_err(|()| Status::internal("Invalid stream origin."))?;
@@ -103,7 +121,7 @@ impl TransportRuntime {
             credential.expose().to_owned(),
             Ticket {
                 access,
-                origin,
+                origin: origin.page,
                 expires: now + Duration::from_secs(30),
             },
         );
@@ -162,7 +180,7 @@ impl TransportRuntime {
         let next = identity()?;
         let mut certificates = self.certificates.lock().await;
         self.endpoint.reload_config(
-            configuration(self.address, certificates.next.clone_identity()),
+            configuration(self.address, certificates.next.clone_identity())?,
             false,
         )?;
         certificates.current = std::mem::replace(&mut certificates.next, next);
@@ -207,7 +225,10 @@ impl TransportRuntime {
                 incoming = connection.accept_bi() => {
                     let Ok((send, receive)) = incoming else { break; };
                     if streams.len() >= 64 { drop((send, receive)); continue; }
-                    let socket = tokio_util::codec::Framed::new(tokio::io::join(receive, send), FrameCodec);
+                    let socket = StreamSocket {
+                        reader: StreamReader::new(receive, FrameCodec),
+                        writer: StreamWriter::new(send, FrameCodec),
+                    };
                     let state = state.clone();
                     let security = security.clone();
                     let access = ticket.access.clone();
@@ -226,18 +247,19 @@ async fn dispatch(
     security: ConnectionSecurity,
     access: ConnectionAccess,
 ) {
-    let Ok(Some(Ok(StreamMessage::Binary(bytes)))) =
-        tokio::time::timeout(Duration::from_secs(5), socket.next()).await
+    let Ok(Some(Ok(bytes))) =
+        tokio::time::timeout(Duration::from_secs(5), socket.reader.next()).await
     else {
         return;
     };
     let Ok(open) = pb::StreamOpen::decode(bytes) else {
+        reset_stream(&mut socket.writer);
         return;
     };
     match open.request {
-        Some(pb::stream_open::Request::Terminal(true)) => {
+        Some(pb::stream_open::Request::Terminal(hello)) => {
             if let Err(error) =
-                terminal::handle_terminal_socket(socket, state, access.cancellation).await
+                terminal::handle_terminal_socket(socket, state, hello, access.cancellation).await
             {
                 tracing::warn!(%error, "terminal stream ended");
             }
@@ -273,10 +295,11 @@ async fn forward_updates<T: prost::Message>(
         Err(error) => Err(error),
         Ok(mut updates) => loop {
             tokio::select! {
-                _ = socket.next() => return,
+                _ = socket.reader.next() => return,
                 update = updates.next() => match update {
                     Some(Ok(update)) => {
-                        if !matches!(tokio::time::timeout(Duration::from_secs(5), socket.send(StreamMessage::binary(update.encode_to_vec()))).await, Ok(Ok(()))) { return; }
+                        let frame = bytes::Bytes::from(update.encode_to_vec());
+                        if !matches!(tokio::time::timeout(Duration::from_secs(5), socket.writer.send(frame)).await, Ok(Ok(()))) { return; }
                     },
                     Some(Err(error)) => break Err(error),
                     None => break Ok(()),
@@ -284,16 +307,15 @@ async fn forward_updates<T: prost::Message>(
             }
         },
     };
-    let message = match result {
-        Ok(()) => StreamMessage::Close(None),
-        Err(error) => StreamMessage::Error(pb::StreamError {
-            code: error.code() as i32,
-            message: error.message().to_owned(),
-            details: error.details().to_vec(),
-        }),
-    };
-    let _ = tokio::time::timeout(Duration::from_secs(5), socket.send(message)).await;
-    let _ = tokio::time::timeout(Duration::from_secs(5), socket.close()).await;
+    match result {
+        Ok(()) => {
+            let _ = tokio::time::timeout(Duration::from_secs(5), socket.writer.close()).await;
+        }
+        Err(error) => {
+            tracing::warn!(code = ?error.code(), message = error.message(), "stream updates failed");
+            reset_stream(&mut socket.writer);
+        }
+    }
 }
 
 async fn drain_workers(workers: &mut tokio::task::JoinSet<()>) {

@@ -8,6 +8,17 @@ pub(super) enum ToastLevel {
     Warning,
 }
 
+impl ToastLevel {
+    /// Names the level for styling hooks and browser tests, independent of copy.
+    pub(super) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Success => "success",
+            Self::Error => "error",
+            Self::Warning => "warning",
+        }
+    }
+}
+
 /// One queued toast notification.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Toast {

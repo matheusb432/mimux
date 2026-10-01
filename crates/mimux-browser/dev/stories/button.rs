@@ -2,8 +2,8 @@ use holt_book::{story, variant};
 use leptos::prelude::*;
 
 use crate::{
-    button::{Button, ButtonSize, ButtonVariant},
     preview::ComponentPreview,
+    shared::ui::button::{Button, ButtonSize, ButtonVariant},
 };
 
 #[variant]

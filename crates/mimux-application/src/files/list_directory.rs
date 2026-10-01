@@ -419,7 +419,7 @@ async fn requested_upload_directory(
             message: error.to_string(),
         },
     })?;
-    if !project.is_enabled() {
+    if !project.is_active() {
         return Err(ListDirectoryError::ProjectNotFound { project_id });
     }
     let root = project.upload_directory().resolve(project.path());

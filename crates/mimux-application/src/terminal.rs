@@ -26,7 +26,7 @@ async fn project_shell_targets(database: &sqlx::SqlitePool) -> anyhow::Result<Ve
             mux_session_name AS "mux_session_name!",
             directory AS "directory!"
         FROM project
-        WHERE disabled_at IS NULL
+        WHERE paused_at IS NULL
         ORDER BY project_id
         "#,
     )
@@ -75,7 +75,7 @@ async fn resolve_terminal_target(
     session_name: SessionName,
 ) -> anyhow::Result<Option<TerminalTarget>> {
     match lifecycle {
-        TerminalShellLifecycle::Tmux => {
+        TerminalShellLifecycle::Multiplexer(_) => {
             Ok(Some(TerminalTarget::MultiplexerSession { session_name }))
         }
         TerminalShellLifecycle::Shell => Ok(project_shell_targets(database)
@@ -102,7 +102,7 @@ mod tests {
                 project_id TEXT PRIMARY KEY,\
                 mux_session_name TEXT NOT NULL,\
                 directory TEXT NOT NULL,\
-                disabled_at INTEGER\
+                paused_at INTEGER\
             )",
         )
         .execute(&pool)
@@ -116,27 +116,27 @@ mod tests {
         project_id: &str,
         mux_session_name: &str,
         directory: &str,
-        disabled_at: Option<i64>,
+        paused_at: Option<i64>,
     ) {
         sqlx::query(
-            "INSERT INTO project (project_id, mux_session_name, directory, disabled_at) \
+            "INSERT INTO project (project_id, mux_session_name, directory, paused_at) \
              VALUES (?1, ?2, ?3, ?4)",
         )
         .bind(project_id)
         .bind(mux_session_name)
         .bind(directory)
-        .bind(disabled_at)
+        .bind(paused_at)
         .execute(pool)
         .await
         .unwrap();
     }
 
     #[tokio::test]
-    async fn shell_targets_follow_enabled_projects_and_preserve_canonical_ownership() {
+    async fn shell_targets_follow_active_projects_and_preserve_canonical_ownership() {
         let pool = project_pool().await;
         insert_project(&pool, "WORK", "work", "/projects/work", None).await;
         insert_project(&pool, "ONE", "work-1", "/projects/one", None).await;
-        insert_project(&pool, "OFF", "disabled", "/projects/off", Some(1)).await;
+        insert_project(&pool, "OFF", "paused", "/projects/off", Some(1)).await;
 
         let targets = project_shell_targets(&pool).await.unwrap();
         let names = targets

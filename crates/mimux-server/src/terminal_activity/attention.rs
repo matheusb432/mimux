@@ -1,63 +1,78 @@
-use mimux_models::terminal_activity::TerminalAttentionReason;
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum AttentionInput {
-    Output,
-    Bell,
-    BusyPanes(usize),
-    Quiet,
-}
+use mimux_models::terminal_activity::{
+    TerminalAttentionReason, TerminalCommandName, TerminalForeground, TerminalPaneForegrounds,
+    TerminalPaneId,
+};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum AttentionEffect {
-    Notify(TerminalAttentionReason),
-    ArmSettle,
-    Idle,
+/// A command must run this long before its finish needs attention.
+const COMMAND_DURATION_MIN: Duration = Duration::from_secs(30);
+
+/// Follows each pane's foreground command across scans and reports long commands that finish.
+#[derive(Debug)]
+pub(super) struct LongCommandTracker {
+    running: HashMap<TerminalPaneId, RunningCommand>,
 }
 
 #[derive(Debug)]
-pub(super) struct AttentionTracker {
-    busy_panes: usize,
-    settle_pending: bool,
+struct RunningCommand {
+    command: TerminalCommandName,
+    started_at: Instant,
 }
 
-impl AttentionTracker {
-    pub(super) const fn new(busy_panes: usize) -> Self {
-        Self {
-            busy_panes,
-            settle_pending: false,
-        }
+impl LongCommandTracker {
+    /// Commands already running are timed from `now`, since their start is unknown.
+    pub(super) fn new(foregrounds: &TerminalPaneForegrounds, now: Instant) -> Self {
+        let mut tracker = Self {
+            running: HashMap::new(),
+        };
+        tracker.start_commands(foregrounds, now);
+        tracker
     }
 
-    pub(super) fn observe(&mut self, input: AttentionInput) -> AttentionEffect {
-        match input {
-            AttentionInput::Output => {
-                self.settle_pending = true;
-                AttentionEffect::ArmSettle
-            }
-            AttentionInput::Bell => self.notify(TerminalAttentionReason::Bell),
-            AttentionInput::BusyPanes(busy_panes) => {
-                let finished = busy_panes < self.busy_panes;
-                self.busy_panes = busy_panes;
-                if finished {
-                    self.notify(TerminalAttentionReason::CommandFinished)
-                } else {
-                    AttentionEffect::Idle
+    /// A pane finishes its command when it returns to its shell or closes. The report names
+    /// the command the pane ran last.
+    pub(super) fn observe(
+        &mut self,
+        foregrounds: &TerminalPaneForegrounds,
+        now: Instant,
+    ) -> Vec<TerminalAttentionReason> {
+        let mut finished = Vec::new();
+        self.running
+            .retain(|pane_id, running| match foregrounds.get(*pane_id) {
+                Some(TerminalForeground::Command(command)) => {
+                    running.command.clone_from(command);
+                    true
                 }
-            }
-            AttentionInput::Quiet => {
-                if self.settle_pending {
-                    self.notify(TerminalAttentionReason::OutputSettled)
-                } else {
-                    AttentionEffect::Idle
+                Some(TerminalForeground::Shell) | None => {
+                    let duration = now.saturating_duration_since(running.started_at);
+                    if duration >= COMMAND_DURATION_MIN {
+                        finished.push(TerminalAttentionReason::CommandFinished {
+                            command: running.command.clone(),
+                            duration,
+                        });
+                    }
+                    false
                 }
-            }
-        }
+            });
+        self.start_commands(foregrounds, now);
+        finished
     }
 
-    fn notify(&mut self, reason: TerminalAttentionReason) -> AttentionEffect {
-        self.settle_pending = false;
-        AttentionEffect::Notify(reason)
+    fn start_commands(&mut self, foregrounds: &TerminalPaneForegrounds, now: Instant) {
+        for (pane_id, foreground) in foregrounds.iter() {
+            if let TerminalForeground::Command(command) = foreground {
+                self.running
+                    .entry(pane_id)
+                    .or_insert_with(|| RunningCommand {
+                        command: command.clone(),
+                        started_at: now,
+                    });
+            }
+        }
     }
 }
 
@@ -65,75 +80,62 @@ impl AttentionTracker {
 mod tests {
     use super::*;
 
+    fn panes(foregrounds: &[(u32, &str)]) -> TerminalPaneForegrounds {
+        foregrounds
+            .iter()
+            .map(|(pane, process)| {
+                (
+                    TerminalPaneId::new(*pane),
+                    TerminalForeground::from_process_name(process),
+                )
+            })
+            .collect()
+    }
+
+    fn finished(reasons: &[TerminalAttentionReason]) -> Vec<String> {
+        reasons.iter().map(ToString::to_string).collect()
+    }
+
     #[test]
-    fn output_only_settles_and_a_finish_or_bell_cancels_the_pending_settle() {
-        let mut tracker = AttentionTracker::new(1);
-        assert_eq!(
-            tracker.observe(AttentionInput::Quiet),
-            AttentionEffect::Idle
+    fn only_commands_that_ran_long_enough_report_their_finish() {
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let mut tracker = LongCommandTracker::new(&panes(&[(0, "zsh"), (1, "zsh")]), start);
+        assert!(
+            tracker
+                .observe(&panes(&[(0, "git"), (1, "cargo")]), at(2))
+                .is_empty()
+        );
+        assert!(
+            tracker
+                .observe(&panes(&[(0, "zsh"), (1, "cargo")]), at(10))
+                .is_empty()
+        );
+        assert!(
+            tracker
+                .observe(&panes(&[(0, "zsh"), (1, "rustc")]), at(20))
+                .is_empty()
         );
         assert_eq!(
-            tracker.observe(AttentionInput::Output),
-            AttentionEffect::ArmSettle
+            finished(&tracker.observe(&panes(&[(0, "zsh"), (1, "zsh")]), at(34))),
+            ["rustc finished after 32s"]
         );
-        assert_eq!(
-            tracker.observe(AttentionInput::Output),
-            AttentionEffect::ArmSettle
-        );
-        assert_eq!(
-            tracker.observe(AttentionInput::Quiet),
-            AttentionEffect::Notify(TerminalAttentionReason::OutputSettled)
-        );
-        assert_eq!(
-            tracker.observe(AttentionInput::Quiet),
-            AttentionEffect::Idle
-        );
-
-        assert_eq!(
-            tracker.observe(AttentionInput::Output),
-            AttentionEffect::ArmSettle
-        );
-        assert_eq!(
-            tracker.observe(AttentionInput::BusyPanes(0)),
-            AttentionEffect::Notify(TerminalAttentionReason::CommandFinished)
-        );
-        assert_eq!(
-            tracker.observe(AttentionInput::Quiet),
-            AttentionEffect::Idle
-        );
-
-        assert_eq!(
-            tracker.observe(AttentionInput::Output),
-            AttentionEffect::ArmSettle
-        );
-        assert_eq!(
-            tracker.observe(AttentionInput::Bell),
-            AttentionEffect::Notify(TerminalAttentionReason::Bell)
-        );
-        assert_eq!(
-            tracker.observe(AttentionInput::Quiet),
-            AttentionEffect::Idle
+        assert!(
+            tracker
+                .observe(&panes(&[(0, "zsh"), (1, "zsh")]), at(80))
+                .is_empty()
         );
     }
 
     #[test]
-    fn only_a_drop_in_busy_panes_counts_as_finished() {
-        let mut tracker = AttentionTracker::new(0);
+    fn a_closed_pane_finishes_and_commands_running_at_start_are_timed_from_start() {
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let mut tracker = LongCommandTracker::new(&panes(&[(0, "ssh"), (1, "claude")]), start);
+        assert!(tracker.observe(&panes(&[(0, "ssh")]), at(29)).is_empty());
         assert_eq!(
-            tracker.observe(AttentionInput::BusyPanes(2)),
-            AttentionEffect::Idle
-        );
-        assert_eq!(
-            tracker.observe(AttentionInput::BusyPanes(2)),
-            AttentionEffect::Idle
-        );
-        assert_eq!(
-            tracker.observe(AttentionInput::BusyPanes(1)),
-            AttentionEffect::Notify(TerminalAttentionReason::CommandFinished)
-        );
-        assert_eq!(
-            tracker.observe(AttentionInput::BusyPanes(1)),
-            AttentionEffect::Idle
+            finished(&tracker.observe(&panes(&[]), at(95))),
+            ["ssh finished after 1m 35s"]
         );
     }
 }

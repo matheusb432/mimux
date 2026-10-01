@@ -41,7 +41,7 @@ just test-e2e -E 'test(files_journey::)'
 cargo nextest list -p mimux-e2e --test browser
 ```
 
-Run `just test-rendering` after changing terminal rendering or phone layout. Its focused browser contracts cover pending xterm writes, stream replacement, terminal width after rotation, and screen/navigation geometry. They use the same release client and Chromium runtime as the journeys. `just test-all` includes these contracts and doctests; `just coverage` collects Nextest and doctest coverage.
+Run `just test-rendering` after changing terminal rendering or phone layout. Its focused browser contracts cover pending xterm writes, stream replacement, terminal sizing after startup and rotation, and screen/navigation geometry. They use the same release client and Chromium runtime as the journeys. `just test-all` includes these contracts and doctests; `just coverage` collects Nextest and doctest coverage.
 
 Chromium writes evidence to `.artifacts/e2e-chromium`. Playwright exposes service-worker observation only on Chromium, so the worker-controlled reload/cache diagnostic is ignored in ordinary runs:
 
@@ -53,14 +53,22 @@ MIMUX_BROWSER=chromium just test-e2e-evidences --run-ignored only -E 'test(pwa_j
 Verify offline/reconnect branches at their owning integration boundary, with focused browser contracts only where browser behavior is essential.
 A Chromium service-worker result does not establish installed-PWA behavior on WebKit or a physical phone.
 
+## macOS and Windows
+
+Linux Clippy and tests never compile `cfg(target_os = "macos")` or `cfg(windows)` branches. The manually dispatched `macos` and `windows` workflows install from the checkout, run `just --yes cli smoke .artifacts/install/bin` against the native user service, then run `just test` and Clippy on that host. The smoke recipe replaces the current user's service registration; run it only on disposable hosts.
+
 ## Benchmarks
 
 Save benchmark reports, raw measurements, and baselines under ignored `.artifacts/benchmarks/`, never in committed documentation such as `docs/benchmarks/`.
 Capture a fresh baseline from the state immediately before the implementation and compare it with the candidate under the same tooling and machine conditions.
 Treat the comparison as evidence for that change, not a historical performance contract across tooling versions, machine states, or OS updates.
+Custom report runners share this contract: `--update` always captures a replacement baseline and names the fields of an incompatible one it discards, while a comparison run requires a compatible baseline and enforces the report's budgets.
+They show a live progress bar on an interactive terminal and one stderr line per step and phase otherwise; keep progress updates outside measured windows.
+Each runner accepts `--launches N` from 2 to 10, defaulting to 3, and ends with a table of mean ± 95% relative margin per metric. Its change column adjusts every row's Welch's t-test together and marks a difference only when it survives Benjamini–Hochberg control at a 5% false discovery rate, so a run without a real change marks any row with at most 5% probability. A single changed metric in a 48-row table needs p below about 0.001; add launches when noisy metrics hide a change.
+Budgets belong to table rows and judge the median of the row's per-launch values, so the gate and the table read the same series. From three launches on, one disturbed launch cannot decide the verdict, and unlike a maximum or a percentile pooled across launches, the median does not tighten as `--launches` grows. The table's Budget column shows each budgeted row's median against its limit.
 
 `just bench-terminal-stream --update` captures a baseline for visible TUI redraw bursts, typing, and simulated foreground recovery through isolated real tmux sessions.
 Run `just bench-terminal-stream` to compare the candidate.
-The report retains the served executable hash, browser and workload compatibility, three launches, frame counts, renderer replacements, browser task time, and JS heap samples.
+The report retains the served executable hash, browser and workload compatibility, every launch, frame counts, renderer replacements, browser task time, and JS heap samples.
 `MIMUX_SERVER_EXE` selects a preserved release server with its embedded client for a comparison.
 Simulated visibility and stream failures on desktop loopback do not establish phone suspension or Tailscale performance.

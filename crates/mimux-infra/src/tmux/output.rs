@@ -1,9 +1,10 @@
-use std::{process::Stdio, time::Duration};
+use std::{collections::HashMap, process::Stdio, time::Duration};
 
 use mimux_application::ports::terminal_activity_client::{
     TerminalActivityInspectionError, TerminalOutputEvent, TerminalOutputObserver,
 };
-use mimux_models::SessionName;
+use mimux_models::{SessionName, terminal_activity::TerminalPaneId};
+use terminal_signals::{TerminalSignalScanner, TerminalSignals};
 use tokio::{
     io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader},
     process::{Child, ChildStdout, Command},
@@ -11,9 +12,12 @@ use tokio::{
 
 use crate::child_process_log::{ChildExit, ChildProcessLog, ChildProcessVerbosity};
 
+mod terminal_signals;
+
 const LINE_BYTES_MAX: u64 = 1024 * 1024;
 const READY_MARKER: &[u8] = b"mimux-output-observer-ready\n";
-const BELL_ESCAPE: &[u8] = b"\\007";
+/// Bounds the per-pane scanner state; a session with more panes evicts an arbitrary scanner.
+const SCANNED_PANES_MAX: usize = 256;
 
 pub struct TmuxOutputObserver {
     child: Child,
@@ -24,14 +28,16 @@ pub struct TmuxOutputObserver {
     marker_received: bool,
     ready: bool,
     session_id: Vec<u8>,
+    scanners: HashMap<TerminalPaneId, TerminalSignalScanner>,
+    pane_output: Vec<u8>,
 }
 
 impl TmuxOutputObserver {
+    /// Attaches `command`, a bare tmux client invocation, to `name` in read-only control mode.
     pub(super) fn open(
-        executable: &str,
+        mut command: Command,
         name: &SessionName,
     ) -> Result<Self, TerminalActivityInspectionError> {
-        let mut command = Command::new(executable);
         command
             .args([
                 "-N",
@@ -68,6 +74,8 @@ impl TmuxOutputObserver {
             marker_received: false,
             ready: false,
             session_id: Vec::new(),
+            scanners: HashMap::new(),
+            pane_output: Vec::new(),
         })
     }
 
@@ -114,9 +122,8 @@ impl TmuxOutputObserver {
         let Some(separator) = output.iter().position(|byte| *byte == b' ') else {
             return Err(TerminalActivityInspectionError::InvalidOutput);
         };
-        if separator == 0 || !output[..separator].iter().all(u8::is_ascii_digit) {
-            return Err(TerminalActivityInspectionError::InvalidOutput);
-        }
+        let pane_id = super::parse_pane_number(&output[..separator])
+            .ok_or(TerminalActivityInspectionError::InvalidOutput)?;
         let mut payload = &output[separator + 1..];
         if extended {
             let Some(separator) = payload.windows(3).position(|bytes| bytes == b" : ") else {
@@ -127,14 +134,60 @@ impl TmuxOutputObserver {
             }
             payload = &payload[separator + 3..];
         }
-        if payload
-            .windows(BELL_ESCAPE.len())
-            .any(|bytes| bytes == BELL_ESCAPE)
-        {
-            return Ok(Some(TerminalOutputEvent::Bell));
-        }
-        Ok((payload.len() > 1).then_some(TerminalOutputEvent::Output))
+        let payload = payload.strip_suffix(b"\n").unwrap_or(payload);
+        unescape_control_output(payload, &mut self.pane_output)?;
+        let signals = pane_scanner(&mut self.scanners, pane_id).scan(&self.pane_output);
+        Ok(match signals {
+            TerminalSignals {
+                notification: Some(notification),
+                ..
+            } => Some(TerminalOutputEvent::Notification(notification)),
+            TerminalSignals { bell: true, .. } => Some(TerminalOutputEvent::Bell),
+            TerminalSignals { .. } => None,
+        })
     }
+}
+
+fn pane_scanner(
+    scanners: &mut HashMap<TerminalPaneId, TerminalSignalScanner>,
+    pane_id: TerminalPaneId,
+) -> &mut TerminalSignalScanner {
+    if scanners.len() == SCANNED_PANES_MAX && !scanners.contains_key(&pane_id) {
+        let evicted = scanners.keys().next().copied();
+        if let Some(evicted) = evicted {
+            scanners.remove(&evicted);
+        }
+    }
+    scanners.entry(pane_id).or_default()
+}
+
+/// Decodes control-mode output, which escapes a backslash and every byte below a space as a
+/// three-digit octal sequence.
+fn unescape_control_output(
+    escaped: &[u8],
+    unescaped: &mut Vec<u8>,
+) -> Result<(), TerminalActivityInspectionError> {
+    unescaped.clear();
+    let mut bytes = escaped.iter();
+    while let Some(&byte) = bytes.next() {
+        if byte != b'\\' {
+            unescaped.push(byte);
+            continue;
+        }
+        let mut value: u8 = 0;
+        for _ in 0..3 {
+            let digit = bytes
+                .next()
+                .filter(|digit| (b'0'..=b'7').contains(digit))
+                .ok_or(TerminalActivityInspectionError::InvalidOutput)?;
+            value = value
+                .checked_mul(8)
+                .and_then(|value| value.checked_add(digit - b'0'))
+                .ok_or(TerminalActivityInspectionError::InvalidOutput)?;
+        }
+        unescaped.push(value);
+    }
+    Ok(())
 }
 
 impl TerminalOutputObserver for TmuxOutputObserver {
@@ -205,9 +258,10 @@ async fn reap_within_grace(
 #[allow(clippy::unwrap_used, reason = "test setup and assertions")]
 mod tests {
     use mimux_application::ports::terminal_activity_client::TerminalActivityClient as _;
+    use mimux_models::terminal_activity::TerminalNotification;
 
     use super::*;
-    use crate::tmux::TmuxMuxClient;
+    use crate::tmux::Tmux;
 
     struct PrivateTmux(tempfile::TempDir);
 
@@ -234,6 +288,10 @@ mod tests {
     }
 
     impl PrivateTmux {
+        fn respawn_unselected_pane(&self, command: &str) {
+            self.command(&["respawn-pane", "-k", "-t", "=work:1.0", command]);
+        }
+
         fn dimensions(&self) -> String {
             self.command(&[
                 "list-panes",
@@ -267,8 +325,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn native_observer_ignores_tmux_redraws_but_receives_unselected_pane_output_without_resizing()
-     {
+    async fn native_observer_reports_only_signals_from_unselected_panes_without_resizing() {
         if std::process::Command::new("tmux")
             .arg("-V")
             .output()
@@ -293,13 +350,14 @@ mod tests {
         private.command(&["set-option", "-t", "work", "status-right", "%H:%M:%S"]);
         private.command(&["new-window", "-d", "-t", "=work:1", "sleep 30"]);
         let before = private.dimensions();
-        let (_fixture, executable) = crate::tmux::tests::fixture_tmux(&format!(
-            "exec tmux -S '{}' -f /dev/null \"$@\"\n",
-            private.0.path().join("socket").display()
-        ));
-        let client = TmuxMuxClient {
-            tmux_bin: executable,
-        };
+        let (_fixture, executable) = crate::multiplexer::tests::fixture_executable(
+            "tmux",
+            &format!(
+                "exec tmux -S '{}' -f /dev/null \"$@\"\n",
+                private.0.path().join("socket").display()
+            ),
+        );
+        let client = Tmux::at(executable);
         let mut observer = client
             .observe_output(&SessionName::try_new("work").unwrap())
             .unwrap();
@@ -314,24 +372,20 @@ mod tests {
                 .is_err()
         );
         assert_eq!(private.dimensions(), before);
-        private.command(&[
-            "respawn-pane",
-            "-k",
-            "-t",
-            "=work:1.0",
-            "printf 'new information'; sleep 30",
-        ]);
+        private.respawn_unselected_pane("printf '\\033]0;title\\007new information'; sleep 30");
+        assert!(
+            tokio::time::timeout(Duration::from_millis(1200), observer.next_event())
+                .await
+                .is_err()
+        );
+        private.respawn_unselected_pane("printf '\\033]777;notify;Build;done\\033\\\\'; sleep 30");
         assert_eq!(
             event_within_two_seconds(&mut observer).await,
-            TerminalOutputEvent::Output
+            TerminalOutputEvent::Notification(
+                TerminalNotification::from_text("Build", "done").unwrap()
+            )
         );
-        private.command(&[
-            "respawn-pane",
-            "-k",
-            "-t",
-            "=work:1.0",
-            "printf 'done\\a'; sleep 30",
-        ]);
+        private.respawn_unselected_pane("printf 'done\\a'; sleep 30");
         assert_eq!(
             event_within_two_seconds(&mut observer).await,
             TerminalOutputEvent::Bell
@@ -361,25 +415,58 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn observer_skips_startup_replay_and_handles_both_control_output_formats() {
-        let (_fixture, executable) = crate::tmux::tests::fixture_tmux(
+    async fn observer_skips_startup_replay_and_decodes_each_panes_escaped_output() {
+        let (_fixture, executable) = crate::multiplexer::tests::fixture_executable(
+            "tmux",
             r"
 read -r command
-printf '%%output %%1 replay\n%%begin 1 1 0\nmimux-output-observer-ready\n%%end 1 1 0\n'
-printf '%%window-renamed @1 title\n%%output %%1 data\\033\n%%extended-output %%2 0 : other\\377\n%%output %%1 ring\\007\n%%pause %%1\n'
+printf '%%output %%1 replay\\007\n%%begin 1 1 0\nmimux-output-observer-ready\n%%end 1 1 0\n'
+printf '%%window-renamed @1 title\n%%output %%1 data\\033]0;title\\007\n'
+printf '%%extended-output %%2 0 : \\033]777;notify;Build;\n%%output %%1 ring\\007\n'
+printf '%%extended-output %%2 0 : done \\134o/\\033\\134\n%%output %%1 bad\\9\n'
 exec cat
 ",
         );
-        let mut observer =
-            TmuxOutputObserver::open(&executable, &SessionName::try_new("work").unwrap()).unwrap();
+        let mut observer = TmuxOutputObserver::open(
+            Command::new(executable),
+            &SessionName::try_new("work").unwrap(),
+        )
+        .unwrap();
         for expected in [
             TerminalOutputEvent::Ready,
-            TerminalOutputEvent::Output,
-            TerminalOutputEvent::Output,
             TerminalOutputEvent::Bell,
+            TerminalOutputEvent::Notification(
+                TerminalNotification::from_text("Build", "done \\o/").unwrap(),
+            ),
         ] {
             assert_eq!(event_within_two_seconds(&mut observer).await, expected);
         }
+        assert!(matches!(
+            observer.next_event().await,
+            Err(TerminalActivityInspectionError::InvalidOutput)
+        ));
+        observer.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn observer_ends_when_tmux_pauses_its_output() {
+        let (_fixture, executable) = crate::multiplexer::tests::fixture_executable(
+            "tmux",
+            r"
+read -r command
+printf 'mimux-output-observer-ready\n%%end 1 1 0\n%%pause %%1\n'
+exec cat
+",
+        );
+        let mut observer = TmuxOutputObserver::open(
+            Command::new(executable),
+            &SessionName::try_new("work").unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            event_within_two_seconds(&mut observer).await,
+            TerminalOutputEvent::Ready
+        );
         assert!(observer.next_event().await.is_err());
         observer.shutdown().await;
     }

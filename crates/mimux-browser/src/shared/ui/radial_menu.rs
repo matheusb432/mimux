@@ -12,7 +12,7 @@ use mimux_models::rgb_color::RgbColor;
 use thiserror::Error;
 
 use self::use_radial_menu::RadialMenuState;
-use super::lucide_icon::LucideIcon;
+use super::{lucide_icon::LucideIcon, reduced_motion::prefers_reduced_motion};
 
 pub const RADIAL_MENU_ITEMS_MAX: usize = 6;
 const RADIAL_MENU_EXIT_DURATION_MILLISECONDS: u64 = 440;
@@ -387,8 +387,10 @@ pub fn RadialMenu(
     labels: RadialMenuLabels,
     #[prop(into)] actions_id: String,
     #[prop(optional, into)] test_id: Option<String>,
+    #[prop(default = true)] collapse_on_close: bool,
 ) -> impl IntoView {
     let open = state.open_signal();
+    let expanded = Signal::derive(move || !collapse_on_close || open.get());
     let orbit_present = use_radial_menu_orbit_presence(open);
     let trigger_state = state;
     let actions_available_state = state;
@@ -428,18 +430,19 @@ pub fn RadialMenu(
                                     <div
                                         aria-hidden="true"
                                         class="ui-radial-menu-orbit"
-                                        class:opacity-100=move || open.get()
-                                        class:scale-100=move || open.get()
-                                        class:opacity-0=move || !open.get()
-                                        class:scale-50=move || !open.get()
+                                        class:opacity-100=move || expanded.get()
+                                        class:scale-100=move || expanded.get()
+                                        class:opacity-0=move || !expanded.get()
+                                        class:scale-50=move || !expanded.get()
                                         class=(
                                             "motion-safe:animate-radial-menu-orbit-in",
-                                            move || open.get(),
+                                            move || expanded.get(),
                                         )
                                     ></div>
                                     <RadialMenuActions
                                         state
                                         open
+                                        expanded
                                         actions_id=actions_id.clone()
                                         actions_label=actions_label.clone()
                                         trigger_ref
@@ -451,10 +454,11 @@ pub fn RadialMenu(
             }}
             <div
                 class="ui-radial-menu-trigger-container"
-                style:transform=move || radial_menu_trigger_transform(open.get())
+                style:transform=move || radial_menu_trigger_transform(expanded.get())
             >
                 <RadialMenuTrigger
                     open
+                    expanded
                     actions_available
                     current_wheel_label
                     current_wheel_icon
@@ -530,24 +534,9 @@ fn radial_menu_orbit_exit_duration(reduced_motion: bool) -> Duration {
 
 fn radial_menu_trigger_transform(open: bool) -> &'static str {
     if open {
-        "translate3d(calc((6rem - var(--radial-menu-size)) / 2), calc((6rem - var(--radial-menu-size)) / 2), 0) scale(1)"
+        "translate3d(calc((5rem - var(--radial-menu-size)) / 2), calc((5rem - var(--radial-menu-size)) / 2), 0) scale(1)"
     } else {
-        "translate3d(0, 0, 0) scale(0.4583333333)"
-    }
-}
-
-fn prefers_reduced_motion() -> bool {
-    #[cfg(target_arch = "wasm32")]
-    {
-        window()
-            .match_media("(prefers-reduced-motion: reduce)")
-            .ok()
-            .flatten()
-            .is_some_and(|query| query.matches())
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        false
+        "translate3d(0, 0, 0) scale(0.55)"
     }
 }
 
@@ -555,6 +544,7 @@ fn prefers_reduced_motion() -> bool {
 fn RadialMenuActions(
     state: RadialMenuState,
     open: RwSignal<bool>,
+    expanded: Signal<bool>,
     actions_id: String,
     actions_label: String,
     trigger_ref: NodeRef<html::Button>,
@@ -588,7 +578,7 @@ fn RadialMenuActions(
                     });
                     view! {
                         <div class=format!("absolute {}", layout.position.as_class())>
-                            <RadialMenuReveal open delay=layout.delay>
+                            <RadialMenuReveal open expanded delay=layout.delay>
                                 <RadialMenuActionButton
                                     label=item.label
                                     icon=item.icon
@@ -672,18 +662,19 @@ fn RadialMenuActionButton(
 fn RadialMenuReveal(
     children: Children,
     open: RwSignal<bool>,
+    expanded: Signal<bool>,
     delay: RadialMenuRevealDelay,
 ) -> impl IntoView {
     view! {
         <div
             class=format!("ui-radial-menu-reveal {}", delay.as_class())
             class:pointer-events-auto=move || open.get()
-            class:opacity-100=move || open.get()
-            class:scale-100=move || open.get()
+            class:opacity-100=move || expanded.get()
+            class:scale-100=move || expanded.get()
             class:pointer-events-none=move || !open.get()
-            class:opacity-0=move || !open.get()
-            class:scale-50=move || !open.get()
-            class:ui-radial-menu-reveal-open=move || open.get()
+            class:opacity-0=move || !expanded.get()
+            class:scale-50=move || !expanded.get()
+            class:ui-radial-menu-reveal-open=move || expanded.get()
         >
             {children()}
         </div>
@@ -693,6 +684,7 @@ fn RadialMenuReveal(
 #[component]
 fn RadialMenuTrigger(
     open: RwSignal<bool>,
+    expanded: Signal<bool>,
     actions_available: Signal<bool>,
     current_wheel_label: Signal<Option<String>>,
     current_wheel_icon: Signal<Option<icondata::Icon>>,
@@ -713,6 +705,7 @@ fn RadialMenuTrigger(
             node_ref=node_ref
             type="button"
             data-testid=test_id
+            aria-description=move || current_wheel_label.get()
             aria-label=move || {
                 if !open.get() {
                     open_label.get_value()
@@ -730,27 +723,32 @@ fn RadialMenuTrigger(
         >
             <span
                 class="ui-radial-menu-trigger-icon"
-                style:transform=move || radial_menu_trigger_icon_transform(open.get(), nested.get())
+                style:transform=move || radial_menu_trigger_icon_transform(
+                    expanded.get(),
+                    nested.get(),
+                )
             >
                 {move || {
                     let icon = if nested.get() {
                         icondata::LuArrowLeft
-                    } else if open.get() {
-                        current_wheel_icon.get().unwrap_or(icondata::LuCommand)
+                    } else if expanded.get() {
+                        icondata::LuX
                     } else {
-                        icondata::LuCommand
+                        current_wheel_icon.get().unwrap_or(icondata::LuCommand)
                     };
                     view! { <LucideIcon icon size=23 /> }
                 }}
             </span>
             <span
                 class="ui-radial-menu-trigger-label"
-                class:opacity-100=move || open.get()
-                class:opacity-0=move || !open.get()
+                class:opacity-100=move || expanded.get()
+                class:opacity-0=move || !expanded.get()
             >
                 {move || {
-                    if open.get() {
-                        current_wheel_label.get().unwrap_or_else(|| trigger_label.get_value())
+                    if nested.get() {
+                        back_label.get_value()
+                    } else if expanded.get() {
+                        close_label.get_value()
                     } else {
                         trigger_label.get_value()
                     }
@@ -769,8 +767,7 @@ fn focus_radial_menu_trigger(trigger_ref: NodeRef<html::Button>) {
 fn radial_menu_trigger_icon_transform(open: bool, nested: bool) -> &'static str {
     match (open, nested) {
         (false, _) => "translateY(0) scale(1.9) rotate(0deg)",
-        (true, false) => "translateY(-0.5rem) scale(1) rotate(90deg)",
-        (true, true) => "translateY(-0.5rem) scale(1) rotate(0deg)",
+        (true, _) => "translateY(-0.5rem) scale(1) rotate(0deg)",
     }
 }
 

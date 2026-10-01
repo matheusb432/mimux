@@ -1,8 +1,11 @@
-use clap::{Args, Parser, Subcommand};
+use std::path::PathBuf;
 
-/// Installs and manages the local Mimux service and private tailnet access.
+use clap::{Args, Parser, Subcommand};
+use mimux_models::ProjectId;
+
+/// Manages the local Mimux service, access, and projects.
 #[derive(Debug, Parser)]
-#[command(name = "mimux", version, about = "Install and manage Mimux")]
+#[command(name = "mimux", version, about = "Install and manage Mimux", styles = clap_cargo::style::CLAP_STYLING)]
 pub struct Cli {
     /// Loopback port used by mimux-server. Defaults to `MIMUX_PORT`, config, then 7681.
     #[arg(long, global = true, value_parser = parse_port)]
@@ -21,6 +24,10 @@ pub enum Command {
     Pair(PairArgs),
     /// List or revoke paired browsers.
     Devices(DeviceArgs),
+    /// Add, list, inspect, pause, or resume managed projects.
+    Project(ProjectArgs),
+    #[command(about = "Export or import portable Mimux data for cross-machine handoff.")]
+    Data(DataArgs),
     /// Validate prerequisites and register the stopped user service.
     Setup,
     /// Start the registered Mimux user service.
@@ -65,11 +72,18 @@ pub struct TailscaleArgs {
 #[derive(Debug, Subcommand)]
 pub enum TailscaleCommand {
     /// Enable the Mimux HTTPS mapping without starting mimux-server.
-    Enable,
+    Enable(TailscaleActionArgs),
     /// Inspect the Mimux HTTPS mapping.
     Status(StatusArgs),
     /// Disable only the Mimux root HTTPS handler.
-    Disable,
+    Disable(TailscaleActionArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct TailscaleActionArgs {
+    /// Emit the resulting state as the versioned `tailscale status --json` report.
+    #[arg(long)]
+    pub json: bool,
 }
 
 #[derive(Debug, Args)]
@@ -130,6 +144,84 @@ pub enum DeviceCommand {
     List(StatusArgs),
     /// Revoke one browser and close its active connections.
     Revoke { device_id: String },
+}
+
+#[derive(Debug, Args)]
+pub struct ProjectArgs {
+    #[command(subcommand)]
+    pub command: ProjectCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ProjectCommand {
+    /// Add one managed project from a JSON object.
+    Add(Box<crate::project::add::Arguments>),
+    /// List all projects, including paused projects, in project-ID order.
+    List {
+        /// Emit complete project records as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Get one complete project record as JSON.
+    Get {
+        /// Project ID.
+        #[arg(value_parser = parse_project_id)]
+        project_id: ProjectId,
+    },
+    /// Pause one project and hide it from profiles, Files, and Terminal.
+    Pause {
+        /// Project ID.
+        #[arg(value_parser = parse_project_id)]
+        project_id: ProjectId,
+        /// Emit the result as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Resume one project and restore its retained profile memberships.
+    Resume {
+        /// Project ID.
+        #[arg(value_parser = parse_project_id)]
+        project_id: ProjectId,
+        /// Emit the result as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Args)]
+pub struct DataArgs {
+    #[command(subcommand)]
+    pub command: DataCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DataCommand {
+    #[command(
+        about = "Write a consistent snapshot of the Mimux database and portable configuration."
+    )]
+    Export {
+        #[arg(
+            long,
+            value_name = "DIR",
+            help = "Snapshot directory to create; its parent must exist."
+        )]
+        to: PathBuf,
+    },
+    #[command(
+        about = "Replace the Mimux database with a snapshot, forward-migrating an older one."
+    )]
+    Import {
+        #[arg(
+            long,
+            value_name = "DIR",
+            help = "Snapshot directory written by `mimux data export`."
+        )]
+        from: PathBuf,
+    },
+}
+
+fn parse_project_id(value: &str) -> Result<ProjectId, String> {
+    ProjectId::try_new(value).map_err(|_| "project ID must contain 2–4 ASCII letters".to_owned())
 }
 
 fn parse_port(value: &str) -> Result<u16, String> {

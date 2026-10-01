@@ -6,11 +6,14 @@ use gloo_timers::future::TimeoutFuture;
 use js_sys::Uint8Array;
 use leptos::prelude::*;
 use mimux_models::{RecentFiles, SessionName};
-use mimux_transport::client::ConnState;
-use mimux_wire::terminal::{
-    TerminalClientFrame, TerminalDimensions, TerminalDimensionsError, TerminalReconnectPolicy,
-    TerminalRejection, TerminalServerFrame, TerminalStreamState, TerminalTarget,
-    decode_terminal_server_frame,
+use mimux_transport::client::{ConnState, ResumeStrategy};
+use mimux_wire::{
+    pb,
+    terminal::{
+        TerminalClientFrame, TerminalDimensions, TerminalDimensionsError, TerminalHello,
+        TerminalReconnectPolicy, TerminalRejection, TerminalServerFrame, TerminalStreamState,
+        TerminalTarget, decode_terminal_server_frame, encode_terminal_hello,
+    },
 };
 use send_wrapper::SendWrapper;
 use thiserror::Error;
@@ -74,10 +77,7 @@ fn terminal_dimensions(
 }
 
 fn accepts_terminal_input(state: ConnState) -> bool {
-    matches!(
-        state,
-        ConnState::Connecting | ConnState::Connected | ConnState::Degraded
-    )
+    matches!(state, ConnState::Connecting | ConnState::Connected)
 }
 
 fn record_recent_files(
@@ -304,21 +304,16 @@ pub(in crate::views::terminal) fn mount_terminal_session(
     let frame_renderer = Rc::clone(&renderer);
     let received_stream = Cell::new(false);
     let frame_handler = Box::new(
-        move |connection: &TerminalConnectionHandle, encoded: &[u8]| {
-            let encoded = Bytes::copy_from_slice(encoded);
+        move |connection: &TerminalConnectionHandle, encoded: Bytes| {
             let Ok(frame) = decode_terminal_server_frame(encoded) else {
                 connection.close_protocol();
                 return;
             };
-            let ready = matches!(
-                connection.state(),
-                ConnState::Connected | ConnState::Degraded
-            );
+            let ready = connection.state() == ConnState::Connected;
             match frame {
                 TerminalServerFrame::Hello {
                     reconnect_policy,
                     stream_state,
-                    resume_probe_supported,
                 } if !ready => {
                     if received_stream.replace(true) && stream_state == TerminalStreamState::Fresh {
                         frame_renderer.start_fresh_stream();
@@ -328,7 +323,6 @@ pub(in crate::views::terminal) fn mount_terminal_session(
                         TerminalReconnectPolicy::Automatic
                     ));
                     connection.accept_handshake();
-                    connection.set_resume_probe_supported(resume_probe_supported);
                     connection.reconcile_renderer();
                 }
                 TerminalServerFrame::Rejected {
@@ -351,11 +345,9 @@ pub(in crate::views::terminal) fn mount_terminal_session(
                 }
                 _ if !ready => connection.close_protocol(),
                 TerminalServerFrame::Output(data) => {
-                    connection.record_valid_frame();
                     frame_renderer.write(&Uint8Array::from(data.as_bytes()));
                 }
                 TerminalServerFrame::RecentFiles(recent_files) => {
-                    connection.record_valid_frame();
                     record_recent_files(
                         terminal_sessions,
                         &frame_session_name,
@@ -363,33 +355,28 @@ pub(in crate::views::terminal) fn mount_terminal_session(
                         recent_files,
                     );
                 }
-                TerminalServerFrame::Heartbeat => {
-                    connection.record_valid_frame();
-                    connection.send_frame(&TerminalClientFrame::HeartbeatAck);
-                }
                 TerminalServerFrame::ResumeProbeAck(nonce) => {
                     connection.acknowledge_resume_probe(nonce);
                 }
                 TerminalServerFrame::Ended => {
-                    connection.record_valid_frame();
                     connection.set_automatic_reconnect(false);
                     frame_ended_received.set(true);
                 }
             }
         },
-    ) as Box<dyn Fn(&TerminalConnectionHandle, &[u8])>;
+    ) as Box<dyn Fn(&TerminalConnectionHandle, Bytes)>;
 
     let open_renderer = Rc::clone(&renderer);
     let open_session_name = session_name.clone();
-    let open_handler = Box::new(move |connection: &TerminalConnectionHandle| {
+    let open_request = Box::new(move || {
         open_renderer.cancel_pending_fit();
         let (columns, rows) = open_renderer.dims();
         let dimensions = terminal_dimensions(columns, rows).unwrap_or_default();
-        connection.send_frame(&TerminalClientFrame::Hello {
+        pb::stream_open::Request::Terminal(encode_terminal_hello(&TerminalHello {
             target: TerminalTarget::Named(open_session_name.clone()),
             dimensions,
-        });
-    }) as Box<dyn Fn(&TerminalConnectionHandle)>;
+        }))
+    });
 
     let state_session_name = session_name.clone();
     let connection_state = terminal_session_state.connection;
@@ -399,10 +386,7 @@ pub(in crate::views::terminal) fn mount_terminal_session(
     let resume_handler = Box::new(move |connection: &TerminalConnectionHandle| {
         if !terminal_sessions_ctx.is_generation_active_untracked(generation)
             || !browser_is_visible()
-            || !matches!(
-                connection.state(),
-                ConnState::Connected | ConnState::Degraded
-            )
+            || connection.state() != ConnState::Connected
         {
             return;
         }
@@ -410,10 +394,11 @@ pub(in crate::views::terminal) fn mount_terminal_session(
     }) as Box<dyn Fn(&TerminalConnectionHandle)>;
     let connection = TerminalConnection::start(TerminalConnectionConfig {
         client,
-        request: mimux_wire::pb::stream_open::Request::Terminal(true),
-        reconnect_policy_initial: mimux_wire::terminal::TerminalReconnectPolicy::Explicit,
+        open_request,
+        resume_strategy: ResumeStrategy::Probe,
+        reconnect_policy_initial: TerminalReconnectPolicy::Explicit,
         on_frame: frame_handler,
-        on_open: open_handler,
+        on_open: Box::new(|_| {}),
         on_resume: resume_handler,
         resume_eligibility: Box::new(move || {
             terminal_sessions_ctx.is_generation_active_untracked(generation)
@@ -456,10 +441,7 @@ pub(in crate::views::terminal) fn mount_terminal_session(
     let fit_now: Rc<dyn Fn()> = Rc::new(move || {
         if !terminal_sessions_ctx.is_generation_active_untracked(generation)
             || !browser_is_visible()
-            || !matches!(
-                resize_connection.state(),
-                ConnState::Connected | ConnState::Degraded
-            )
+            || resize_connection.state() != ConnState::Connected
         {
             return;
         }
@@ -469,10 +451,7 @@ pub(in crate::views::terminal) fn mount_terminal_session(
     renderer.on_resize(Rc::new(move |columns, rows| {
         if terminal_sessions_ctx.is_generation_active_untracked(generation)
             && browser_is_visible()
-            && matches!(
-                dimension_connection.state(),
-                ConnState::Connected | ConnState::Degraded
-            )
+            && dimension_connection.state() == ConnState::Connected
             && let Ok(dimensions) = terminal_dimensions(columns, rows)
         {
             dimension_connection.send_frame(&TerminalClientFrame::Resize(dimensions));
@@ -633,7 +612,6 @@ mod tests {
     fn terminal_input_can_pipeline_during_the_application_handshake() {
         assert!(accepts_terminal_input(ConnState::Connecting));
         assert!(accepts_terminal_input(ConnState::Connected));
-        assert!(accepts_terminal_input(ConnState::Degraded));
         assert!(!accepts_terminal_input(ConnState::Failed));
     }
 }

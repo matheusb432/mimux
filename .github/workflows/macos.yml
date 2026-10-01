@@ -1,0 +1,62 @@
+name: macos
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: Mac architecture to build and exercise
+        type: choice
+        default: macos-15
+        options:
+          - macos-15
+          - macos-15-intel
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.ref }}-${{ inputs.runner }}
+  cancel-in-progress: false
+
+jobs:
+  install:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 180
+    env:
+      PLAYWRIGHT_SKIP_DRIVER_DOWNLOAD: 1
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@v4
+        with:
+          version: 2026.8.8
+          install_args: rust just protoc cargo-binstall cargo:cargo-nextest cargo:trunk
+      - name: Cache Cargo dependencies and the pinned SQLx CLI
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-bin: false
+          cache-on-failure: true
+          cache-directories: .run/tools
+      - name: Build and install from the source checkout
+        id: install
+        run: just cli update --root .artifacts/install
+      - name: Exercise the installed lifecycle
+        run: just --yes cli smoke .artifacts/install/bin
+      - name: Upload installed executables
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: mimux-${{ inputs.runner }}-${{ github.sha }}
+          path: .artifacts/install/bin/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Test the workspace
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: just test
+      - name: Lint macOS-specific code
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: cargo clippy --locked --workspace --exclude mimux-browser --all-targets -- -D warnings
+      - name: Stop the launch agent
+        if: always()
+        run: launchctl bootout "gui/$(id -u)/com.mimux.server" 2>/dev/null || true

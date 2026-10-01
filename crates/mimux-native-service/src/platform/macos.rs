@@ -14,10 +14,10 @@ use crate::{
     launchd::{LABEL, LaunchAgent, reports_running},
 };
 
-const STOP_WAIT_MAX: Duration = Duration::from_secs(5);
+// Allow the server and its shells to drain before reporting a failed stop.
+const STOP_WAIT_MAX: Duration = Duration::from_secs(30);
 const STOP_WAIT_RETRY: Duration = Duration::from_millis(50);
 
-/// The installed Mimux LaunchAgent and the arguments needed to register it.
 #[derive(Clone, Debug)]
 pub struct MimuxService {
     server: PathBuf,
@@ -33,12 +33,11 @@ impl MimuxService {
         }
     }
 
-    /// Reports whether the LaunchAgent is registered and running.
     pub fn status() -> Result<ServiceStatus, Error> {
         service_status(&registration_path()?)
     }
 
-    /// Writes and bootstraps the LaunchAgent without leaving it running.
+    /// Writes and bootstraps the `LaunchAgent` without leaving it running.
     pub fn register(&self, autostart_enabled: bool) -> Result<(), Error> {
         let paths = ServicePaths::resolve()?;
         fs::create_dir_all(&paths.logs).map_err(|source| Error::Native {
@@ -61,6 +60,7 @@ impl MimuxService {
             &LaunchAgent {
                 server: &self.server,
                 port: self.port,
+                home: &paths.home,
                 standard_out: &paths.standard_out,
                 standard_error: &paths.standard_error,
             }
@@ -76,7 +76,6 @@ impl MimuxService {
         Ok(())
     }
 
-    /// Boots out the LaunchAgent and removes its registration.
     pub fn unregister() -> Result<(), Error> {
         let path = registration_path()?;
         if launchctl_print()?.status.success() {
@@ -92,7 +91,6 @@ impl MimuxService {
         }
     }
 
-    /// Starts the registered LaunchAgent on demand.
     pub fn start() -> Result<(), Error> {
         let path = registration_path()?;
         if !path.try_exists().map_err(|source| Error::Native {
@@ -113,7 +111,7 @@ impl MimuxService {
         )
     }
 
-    /// Stops the running LaunchAgent without unregistering it.
+    /// Stops the running `LaunchAgent` without unregistering it.
     pub fn stop() -> Result<(), Error> {
         if Self::status()? != ServiceStatus::Running {
             return Ok(());
@@ -146,6 +144,7 @@ impl MimuxService {
             &LaunchAgent {
                 server: &self.server,
                 port: self.port,
+                home: &paths.home,
                 standard_out: &paths.standard_out,
                 standard_error: &paths.standard_error,
             }
@@ -155,6 +154,7 @@ impl MimuxService {
 }
 
 struct ServicePaths {
+    home: PathBuf,
     registration: PathBuf,
     logs: PathBuf,
     standard_out: PathBuf,
@@ -177,6 +177,7 @@ impl ServicePaths {
             standard_out: logs.join("mimux-server.log"),
             standard_error: logs.join("mimux-server.error.log"),
             logs,
+            home,
         })
     }
 }

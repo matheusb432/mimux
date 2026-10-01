@@ -2,15 +2,17 @@ use holt_book::{story, variant};
 use leptos::prelude::*;
 
 use crate::{
-    lucide_icon::LucideIcon,
     preview::ComponentPreview,
-    radial_menu::{
-        RadialMenu, RadialMenuAction, RadialMenuGraph, RadialMenuItem, RadialMenuItems,
-        RadialMenuLabels, RadialMenuWheel, use_radial_menu::use_radial_menu,
-    },
-    tab_rail::{
-        TabRail, TabRailAction, TabRailActionTone, TabRailDismissButton, TabRailItem,
-        TabRailItemTrigger, TabRailLabel,
+    shared::ui::{
+        lucide_icon::LucideIcon,
+        radial_menu::{
+            RadialMenu, RadialMenuAction, RadialMenuGraph, RadialMenuItem, RadialMenuItems,
+            RadialMenuLabels, RadialMenuWheel, use_radial_menu::use_radial_menu,
+        },
+        tab_rail::{
+            TabRail, TabRailAction, TabRailActionTone, TabRailDismissButton, TabRailItem,
+            TabRailItemTrigger, TabRailLabel,
+        },
     },
     tab_rail_multi_option::TabRailMultiOption,
 };

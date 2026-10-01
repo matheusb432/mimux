@@ -40,7 +40,7 @@ pub async fn execute(
         .map_err(CheckTerminalSessionError::Preparation)?
     else {
         return match lifecycle {
-            TerminalShellLifecycle::Tmux => Ok(CheckTerminalSessionOk::Missing),
+            TerminalShellLifecycle::Multiplexer(_) => Ok(CheckTerminalSessionOk::Missing),
             TerminalShellLifecycle::Shell => Err(CheckTerminalSessionError::TargetUnavailable),
         };
     };
@@ -50,7 +50,7 @@ pub async fn execute(
         .map_err(CheckTerminalSessionError::Inspection)?;
     match (lifecycle, live) {
         (_, true) => Ok(CheckTerminalSessionOk::Live),
-        (TerminalShellLifecycle::Tmux, false) => Ok(CheckTerminalSessionOk::Missing),
+        (TerminalShellLifecycle::Multiplexer(_), false) => Ok(CheckTerminalSessionOk::Missing),
         (TerminalShellLifecycle::Shell, false) => Err(CheckTerminalSessionError::TargetUnavailable),
     }
 }

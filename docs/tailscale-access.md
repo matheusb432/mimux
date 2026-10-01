@@ -57,14 +57,42 @@ The local Mimux port resolves in this order:
 
 The product CLI does not load dotenv files. Run `mimux setup` after changing the port so the registered service and Tailscale commands use the same value.
 
-Both status commands support versioned JSON:
+Both status commands and the Tailscale actions support versioned JSON:
 
 ```sh
 mimux status --json
 mimux tailscale status --json
+mimux tailscale enable --json
+mimux tailscale disable --json
 ```
 
 Each JSON object has `"schema_version": 1` and a typed `state`. Expected inactive or conflict states still emit JSON to stdout.
+With `--json`, enable and disable print the same report as `mimux tailscale status --json` for the state they leave behind: `enabled` or `disabled` with exit 0, or `conflict` or `unavailable` with exit 4 or 5.
+Other action failures keep their diagnostic on stderr.
+
+An unavailable Tailscale report includes a stable `code` and a human-readable `reason`.
+The codes are `not_installed`, `not_connected`, `node_missing`, `dns_unavailable`,
+`https_unavailable`, `version_unsupported`, `command_failed`, and `command_timed_out`.
+Consumers classify the code; the reason is diagnostic text whose wording may change.
+The server preserves that category as a Protobuf enum, and the browser decodes it
+before selecting a setup instruction. An older CLI report without a code, an
+unknown code, or an unsupported report version produces `cli_incompatible` and
+asks for matching Mimux binaries. Build and install the matching client and server
+together when changing this contract.
+
+The server runs status, enable, and disable with `--json` and checks each report
+against its documented exit code. A successful enable or disable RPC returns the
+access the CLI reported. A failed one carries a typed error detail: a conflict
+report becomes `TAILSCALE_CONFLICT`, and every other failure becomes
+`TAILSCALE_UNAVAILABLE` with its unavailable code. An exit without a report is a
+CLI failure; the server keeps its stderr for logs and never classifies it. The
+browser localizes the typed detail and then refreshes the status, because a
+failed change can still apply partially.
+
+Each `mimux tailscale` invocation spends at most 10 seconds on all of its
+`tailscale` calls and reports `command_timed_out` when that budget runs out. The
+server stops the CLI two seconds later and reports the same category with
+`UNAVAILABLE`, before the browser's own request deadline.
 
 | Exit code | Meaning |
 | -- | -- |
@@ -74,6 +102,7 @@ Each JSON object has `"schema_version": 1` and a typed `state`. Expected inactiv
 | 3 | Server stopped or Tailscale mapping disabled |
 | 4 | Unhealthy server or conflicting Serve configuration |
 | 5 | Required executable, Tailscale state, capability, or permission unavailable |
+| 6 | Named project, profile, or terminal layout not found |
 
 `mimux status` reads process and TCP listener state locally. Healthy means one `mimux-server` process owns every loopback listener on the configured port. Linux uses `/proc`; macOS and Windows use the platform socket tables through `listeners`. The command does not execute `mimux-server` or call an HTTP or WebTransport endpoint.
 

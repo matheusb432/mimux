@@ -1,0 +1,193 @@
+syntax = "proto3";
+
+package mimux.v1;
+
+import "mimux/v1/project_update_warning.proto";
+
+service ProjectService {
+  rpc GetProject(GetProjectRequest) returns (GetProjectResponse);
+  rpc ListProjects(ListProjectsRequest) returns (ListProjectsResponse);
+  rpc CreateProject(CreateProjectRequest) returns (CreateProjectResponse);
+  rpc UpdateProject(UpdateProjectRequest) returns (UpdateProjectResponse);
+  rpc DeleteProject(DeleteProjectRequest) returns (DeleteProjectResponse);
+  rpc PauseProject(PauseProjectRequest) returns (PauseProjectResponse);
+  rpc ResumeProject(ResumeProjectRequest) returns (ResumeProjectResponse);
+  rpc SetProjectAppearance(SetProjectAppearanceRequest) returns (SetProjectAppearanceResponse);
+  rpc CreateProjectTerminalSessions(CreateProjectTerminalSessionsRequest) returns (CreateProjectTerminalSessionsResponse);
+}
+
+enum ProjectTerminalTabTitle {
+  PROJECT_TERMINAL_TAB_TITLE_UNSPECIFIED = 0;
+  PROJECT_TERMINAL_TAB_TITLE_ICON_SESSION_NAME = 1;
+  PROJECT_TERMINAL_TAB_TITLE_ICON_PROJECT_NAME = 2;
+  PROJECT_TERMINAL_TAB_TITLE_SESSION_NAME = 3;
+  PROJECT_TERMINAL_TAB_TITLE_PROJECT_NAME = 4;
+  PROJECT_TERMINAL_TAB_TITLE_ICON = 5;
+}
+
+message ProjectAppearance {
+  string icon = 1;
+  string color = 2;
+  optional string color_override = 3;
+  ProjectTerminalTabTitle terminal_tab_title = 4;
+}
+
+message GetProjectRequest {
+  string project_id = 1;
+}
+
+message GetProjectResponse {
+  Project project = 1;
+}
+
+message ListProjectsRequest {}
+
+message ListProjectsResponse {
+  repeated Project projects = 1;
+}
+
+message CreateProjectRequest {
+  NewProject project = 1;
+  // When supplied, creation also appends the project to this profile atomically.
+  optional int64 profile_id = 2;
+}
+
+// Specifies every setting; clients resolve defaults before sending, and the server rejects
+// absent messages and unspecified enum values.
+message NewProject {
+  string id = 1;
+  string display_name = 2;
+  string directory = 3;
+  string mux_session_name = 4;
+  optional string color = 5;
+  // Empty disables quick-read extensions.
+  repeated string viewable_extensions = 6;
+  ProjectFileIgnoreMode file_ignore_mode = 7;
+  ProjectUploadDirectory upload_directory = 8;
+  ProjectPushNotifications push_notifications = 9;
+  ProjectTerminalLayout terminal_layout = 10;
+}
+
+message CreateProjectResponse {}
+
+message UpdateProjectRequest {
+  reserved 3;
+  reserved "update_mask";
+  string project_id = 1;
+  ProjectChanges changes = 2;
+  repeated ProjectUpdateWarning acknowledged_warnings = 4;
+}
+
+message ClearField {}
+
+// Omitted leaves the field unchanged; set replaces it; clear removes it.
+message StringPatchField {
+  oneof operation {
+    string set = 1;
+    ClearField clear = 2;
+  }
+}
+
+message ProjectViewableExtensions {
+  repeated string extensions = 1;
+}
+
+// Every omitted field keeps its stored value; a present field replaces it.
+message ProjectChanges {
+  reserved 4, 5, 8;
+  reserved "push_notifications_enabled";
+  optional string display_name = 1;
+  optional string directory = 2;
+  optional string mux_session_name = 3;
+  optional ProjectFileIgnoreMode file_ignore_mode = 6;
+  ProjectUploadDirectory upload_directory = 7;
+  StringPatchField color = 9;
+  ProjectViewableExtensions viewable_extensions = 10;
+  optional ProjectPushNotifications push_notifications = 11;
+  ProjectTerminalLayout terminal_layout = 12;
+}
+
+message UpdateProjectResponse {}
+
+message DeleteProjectRequest {
+  string project_id = 1;
+}
+
+message DeleteProjectResponse {}
+
+message PauseProjectRequest {
+  string project_id = 1;
+}
+
+message PauseProjectResponse {}
+
+message ResumeProjectRequest {
+  string project_id = 1;
+}
+
+message ResumeProjectResponse {}
+
+message SetProjectAppearanceRequest {
+  string project_id = 1;
+  string icon = 2;
+  optional string color_override = 3;
+  ProjectTerminalTabTitle terminal_tab_title = 4;
+}
+
+message SetProjectAppearanceResponse {}
+
+message Project {
+  string id = 1;
+  string display_name = 2;
+  string directory = 3;
+  string mux_session_name = 4;
+  optional string color = 5;
+  ProjectStatus status = 6;
+  ProjectAppearance appearance = 7;
+  repeated string viewable_extensions = 8;
+  ProjectFileIgnoreMode file_ignore_mode = 9;
+  ProjectUploadDirectory upload_directory = 10;
+  reserved 11;
+  reserved "push_notifications_enabled";
+  ProjectPushNotifications push_notifications = 12;
+  ProjectTerminalLayout terminal_layout = 13;
+}
+
+message ProjectUploadDirectory {
+  oneof source {
+    string relative_path = 1;
+    string absolute_path = 2;
+  }
+}
+
+enum ProjectStatus {
+  PROJECT_STATUS_UNSPECIFIED = 0;
+  PROJECT_STATUS_ACTIVE = 1;
+  PROJECT_STATUS_PAUSED = 2;
+}
+
+enum ProjectFileIgnoreMode {
+  PROJECT_FILE_IGNORE_MODE_UNSPECIFIED = 0;
+  PROJECT_FILE_IGNORE_MODE_SHOW_ALL = 1;
+  PROJECT_FILE_IGNORE_MODE_GIT_IGNORE = 2;
+}
+
+enum ProjectPushNotifications {
+  PROJECT_PUSH_NOTIFICATIONS_UNSPECIFIED = 0;
+  // Pushes whenever a device has enabled push notifications.
+  PROJECT_PUSH_NOTIFICATIONS_FOLLOWS_DEVICE = 1;
+  PROJECT_PUSH_NOTIFICATIONS_ENABLED = 2;
+  PROJECT_PUSH_NOTIFICATIONS_DISABLED = 3;
+}
+
+message CreateProjectTerminalSessionsRequest {
+  string project_id = 1;
+  repeated string session_names = 2;
+}
+
+message CreateProjectTerminalSessionsResponse {}
+
+// An absent selection follows the user default; an explicit identity stays selected.
+message ProjectTerminalLayout {
+  optional int64 terminal_layout_id = 1;
+}

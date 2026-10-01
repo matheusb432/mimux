@@ -1,7 +1,7 @@
 use holt_book::{story, variant};
 use leptos::prelude::*;
 
-use crate::{color_input::ColorInput, preview::ComponentPreview};
+use crate::{preview::ComponentPreview, shared::ui::color_input::ColorInput};
 
 #[variant]
 fn native_picker() -> AnyView {

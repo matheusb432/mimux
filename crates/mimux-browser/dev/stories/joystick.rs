@@ -2,10 +2,12 @@ use holt_book::{story, variant};
 use leptos::prelude::*;
 
 use crate::{
-    cardinal_direction::CardinalDirection,
-    joystick::{Joystick, JoystickAxes},
-    lucide_icon::LucideIcon,
     preview::ComponentPreview,
+    shared::ui::{
+        cardinal_direction::CardinalDirection,
+        joystick::{Joystick, JoystickAxes},
+        lucide_icon::LucideIcon,
+    },
 };
 
 #[variant]

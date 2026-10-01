@@ -1522,6 +1522,8 @@ macro_rules! appearance_icon_catalog {
             ("zap-off", "Zap Off", LuZapOff),
             ("zoom-in", "Zoom In", LuZoomIn),
             ("zoom-out", "Zoom Out", LuZoomOut),
+            ("keyboard-escape", "Escape key", KeyboardEscape),
+            ("keyboard-tab", "Tab key", KeyboardTab),
         }
     };
 }

@@ -23,11 +23,13 @@ grpc = [
 [dependencies]
 bytes = { workspace = true, optional = true }
 mimux-models = { workspace = true }
+serde = { workspace = true }
 prost = { workspace = true, optional = true }
 prost-types = { workspace = true, optional = true }
 thiserror = { workspace = true, optional = true }
 tonic = { workspace = true, optional = true }
 tonic-prost = { workspace = true, optional = true }
+url = { workspace = true }
 
 [build-dependencies]
 tonic-prost-build = { workspace = true, optional = true }

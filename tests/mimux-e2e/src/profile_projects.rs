@@ -3,15 +3,9 @@
 use std::path::Path;
 
 use anyhow::{Result, ensure};
-use playwright_rs::{
-    expect,
-    protocol::{AriaRole, GetByRoleOptions, Page},
-};
+use playwright_rs::{expect, protocol::Page};
 
-use crate::{
-    app::{ProfileFileFilterSeed, ServerOptions, ServerProcess, TrackedProjectSeed},
-    handles,
-};
+use crate::app::{ProfileFileFilterSeed, ServerOptions, ServerProcess, TrackedProjectSeed};
 
 /// Seeds a catalog and puts its first `selected` projects in `work`.
 ///
@@ -57,13 +51,14 @@ pub fn server_options(root: &Path, projects: usize, selected: usize) -> Result<S
 /// Returns an error when navigation or rendering fails.
 pub async fn open(page: &Page, server: &ServerProcess, projects: usize) -> Result<()> {
     server.authorize(page).await?;
-    page.goto(&server.url("/settings/profiles"), None).await?;
-    page.get_by_test_id(&handles::profile_row("work"))
-        .click(None)
-        .await?;
+    page.goto(&server.origin(), None).await?;
     page.get_by_role(
-        AriaRole::Button,
-        Some(GetByRoleOptions::default().name("Projects").exact(true)),
+        playwright_rs::protocol::AriaRole::Button,
+        Some(
+            playwright_rs::protocol::GetByRoleOptions::default()
+                .name("Manage profile")
+                .exact(true),
+        ),
     )
     .click(None)
     .await?;

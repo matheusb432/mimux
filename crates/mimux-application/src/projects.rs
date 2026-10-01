@@ -1,10 +1,10 @@
 pub mod create_project;
 pub mod create_project_terminal_sessions;
 pub mod delete_project;
-pub mod disable_project;
-pub mod enable_project;
 pub mod get_project;
 pub mod list_projects;
+pub mod pause_project;
 pub mod project_store;
+pub mod resume_project;
 pub mod set_project_appearance;
 pub mod update_project;

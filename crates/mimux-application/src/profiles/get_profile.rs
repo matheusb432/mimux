@@ -65,7 +65,7 @@ pub(super) async fn load_profile(
         FROM profile_project
         JOIN project
           ON project.project_id = profile_project.project_id
-         AND project.disabled_at IS NULL
+         AND project.paused_at IS NULL
         WHERE profile_project.profile_id = ?1
           AND profile_project.position IS NOT NULL
         ORDER BY profile_project.position

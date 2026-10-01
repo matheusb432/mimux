@@ -256,7 +256,7 @@ fn DeleteProfileDialog(
                 profile_name = deleted_profile_name.as_str()
             ));
             on_deleted.run(());
-            app_navigation.settings.profiles();
+            app_navigation.terminal.picker();
         }
         Err(error) => {
             toasts.error(report_request_error(

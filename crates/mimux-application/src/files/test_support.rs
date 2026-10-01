@@ -51,7 +51,7 @@ impl TestDatabase {
                 appearance_icon TEXT NOT NULL DEFAULT 'folder-git-2',
                 appearance_color_override TEXT,
                 file_ignore_mode TEXT NOT NULL DEFAULT 'gitignore',
-                disabled_at TEXT
+                paused_at TEXT
             ) STRICT",
             "CREATE TABLE profile_project (
                 profile_project_id INTEGER PRIMARY KEY,
@@ -148,7 +148,7 @@ impl TestDatabase {
                     mux_session_name = excluded.mux_session_name,
                     color = excluded.color,
                     file_ignore_mode = excluded.file_ignore_mode,
-                    disabled_at = NULL",
+                    paused_at = NULL",
             )
             .bind(project.id().as_ref())
             .bind(project.display_name().as_ref())
@@ -162,8 +162,8 @@ impl TestDatabase {
         }
     }
 
-    pub(super) async fn disable_project(&self, project_id: &str) {
-        sqlx::query("UPDATE project SET disabled_at = 'disabled' WHERE project_id = ?1")
+    pub(super) async fn pause_project(&self, project_id: &str) {
+        sqlx::query("UPDATE project SET paused_at = 'paused' WHERE project_id = ?1")
             .bind(ProjectId::try_new(project_id).unwrap().as_ref())
             .execute(&self.pool)
             .await
@@ -279,7 +279,7 @@ pub(super) fn project(path: impl Into<PathBuf>, id: &str) -> Project {
         ProjectMuxSessionName::try_new(id.to_ascii_lowercase()).unwrap(),
         mimux_models::ProjectPath::try_new(path).unwrap(),
         Some(ProjectColor::default()),
-        mimux_models::ProjectStatus::Enabled,
+        mimux_models::ProjectStatus::Active,
     )
 }
 

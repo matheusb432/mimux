@@ -6,28 +6,36 @@ use mimux_application::ports::terminal_activity_client::{
 use mimux_models::SessionName;
 use tokio::io::{AsyncRead, AsyncReadExt as _};
 
-use super::TmuxMuxClient;
-use crate::child_process_log::{ChildExit, ChildProcessLog, ChildProcessVerbosity};
+use super::Tmux;
+use crate::{
+    child_process_log::{ChildExit, ChildProcessLog, ChildProcessVerbosity},
+    multiplexer::driver::MultiplexerDriver as _,
+};
 
 const INSPECTION_TIMEOUT: Duration = Duration::from_secs(1);
 const INSPECTION_OUTPUT_BYTES_MAX: u64 = 1024 * 1024;
 const INSPECTION_PANES_MAX: usize = 8192;
-const INSPECTION_FORMAT: &str = "#{session_name}\t#{pane_current_command}";
+const INSPECTION_FORMAT: &str = "#{pane_id}\t#{session_name}\t#{pane_current_command}";
 
-impl TerminalActivityClient for TmuxMuxClient {
+impl TerminalActivityClient for Tmux {
     type Observer = super::output::TmuxOutputObserver;
 
     fn observe_output(
         &self,
         name: &SessionName,
     ) -> Result<Self::Observer, TerminalActivityInspectionError> {
-        super::output::TmuxOutputObserver::open(&self.tmux_bin, name)
+        // Dropping the caller's nested `TMUX` keeps the observer on the server it inspects.
+        super::output::TmuxOutputObserver::open(
+            tokio::process::Command::from(self.command(None)),
+            name,
+        )
     }
 
     async fn inspect_panes(
         &self,
     ) -> Result<Vec<TerminalPaneInspection>, TerminalActivityInspectionError> {
-        let mut command = tokio::process::Command::new(&self.tmux_bin);
+        // Dropping the caller's nested `TMUX` keeps this on the socket the no-server rule probes.
+        let mut command = tokio::process::Command::from(self.command(None));
         command
             .args(["-N", "-u", "list-panes", "-a", "-F", INSPECTION_FORMAT])
             .env("LC_ALL", "C")
@@ -56,7 +64,7 @@ impl TerminalActivityClient for TmuxMuxClient {
         .await
         .map_err(|_| TerminalActivityInspectionError::Timeout)
         .and_then(|result| result.map_err(TerminalActivityInspectionError::Process));
-        let (stdout, stderr, status) = match result {
+        let (stdout, _stderr, status) = match result {
             Ok(output) => output,
             Err(error) => {
                 log.signaled(pid, "SIGKILL");
@@ -70,17 +78,13 @@ impl TerminalActivityClient for TmuxMuxClient {
             }
         };
         log.exited(pid, &ChildExit::from(status));
-        if !status.success() {
-            let error = String::from_utf8_lossy(&stderr);
-            if status.code() == Some(1)
-                && (error.starts_with("no server running on ")
-                    || error.contains(" (No such file or directory)"))
-            {
-                return Ok(Vec::new());
-            }
-            return Err(TerminalActivityInspectionError::CommandFailed);
+        if status.success() {
+            parse_output(&stdout)
+        } else if self.exit_means_no_server(status) {
+            Ok(Vec::new())
+        } else {
+            Err(TerminalActivityInspectionError::CommandFailed)
         }
-        parse_output(&stdout)
     }
 }
 
@@ -108,6 +112,13 @@ fn parse_output(
         if index == INSPECTION_PANES_MAX {
             return Err(TerminalActivityInspectionError::InvalidOutput);
         }
+        let (pane_id, line) = line
+            .split_once('\t')
+            .ok_or(TerminalActivityInspectionError::InvalidOutput)?;
+        let pane_id = pane_id
+            .strip_prefix('%')
+            .and_then(|digits| super::parse_pane_number(digits.as_bytes()))
+            .ok_or(TerminalActivityInspectionError::InvalidOutput)?;
         let (raw_name, foreground_process_name) = line
             .split_once('\t')
             .ok_or(TerminalActivityInspectionError::InvalidOutput)?;
@@ -116,6 +127,7 @@ fn parse_output(
         if session_name.as_ref() == raw_name {
             panes.push(TerminalPaneInspection {
                 session_name,
+                pane_id,
                 foreground_process_name: foreground_process_name.to_owned(),
             });
         }
@@ -125,34 +137,79 @@ fn parse_output(
 
 #[cfg(test)]
 mod tests {
+    use mimux_models::terminal_activity::TerminalPaneId;
+
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn only_an_absent_server_turns_a_failed_inspection_into_no_panes() {
+        let sockets = tempfile::tempdir().unwrap();
+        let socket: &'static std::path::Path = sockets.path().join("default").leak();
+        let tmux = |script: &str| {
+            let (fixture, executable) = crate::multiplexer::tests::fixture_executable(
+                "tmux",
+                &format!(
+                    "printf '%s\\n' 'no server running on {}' >&2\n{script}",
+                    socket.display()
+                ),
+            );
+            (fixture, Tmux::at(executable).with_server_socket(socket))
+        };
+
+        let (_fixture, absent_server) = tmux("exit 1");
+        assert!(absent_server.inspect_panes().await.unwrap().is_empty());
+        let (_fixture, crashed_client) = tmux("exit 2");
+        assert!(matches!(
+            crashed_client.inspect_panes().await,
+            Err(TerminalActivityInspectionError::CommandFailed)
+        ));
+
+        // A server that answers but rejects the client, such as after a tmux upgrade, is a failure
+        // whatever the client prints.
+        let _server = std::os::unix::net::UnixListener::bind(socket).unwrap();
+        let (_fixture, rejected_client) = tmux("exit 1");
+        assert!(matches!(
+            rejected_client.inspect_panes().await,
+            Err(TerminalActivityInspectionError::CommandFailed)
+        ));
+        let (_fixture, no_panes) = tmux("exit 0");
+        assert!(no_panes.inspect_panes().await.unwrap().is_empty());
+    }
 
     #[test]
     fn discovers_every_pane_with_its_foreground_process() {
-        let pane = |session: &str, process: &str| TerminalPaneInspection {
+        let pane = |id: u32, session: &str, process: &str| TerminalPaneInspection {
             session_name: SessionName::try_new(session).unwrap(),
+            pane_id: TerminalPaneId::new(id),
             foreground_process_name: process.to_owned(),
         };
         assert_eq!(
-            parse_output(b"work\tzsh\nwork\tcargo\nother\t\nbad.name\tzsh\n").unwrap(),
+            parse_output(b"%0\twork\tzsh\n%1\twork\tcargo\n%12\tother\t\n%3\tbad.name\tzsh\n")
+                .unwrap(),
             [
-                pane("work", "zsh"),
-                pane("work", "cargo"),
-                pane("other", "")
+                pane(0, "work", "zsh"),
+                pane(1, "work", "cargo"),
+                pane(12, "other", "")
             ]
         );
-        assert!(parse_output(b"work\n").is_err());
-        assert!(parse_output(b"\xff").is_err());
+        for invalid in [
+            &b"%0\twork\n"[..],
+            b"work\tzsh\n",
+            b"%x\twork\tzsh\n",
+            b"%+1\twork\tzsh\n",
+            b"\xff",
+        ] {
+            assert!(parse_output(invalid).is_err());
+        }
     }
 
     #[cfg(unix)]
     #[tokio::test]
     async fn bounds_and_reaps_a_stalled_inspection() {
         let (_fixture, executable) =
-            super::super::tests::fixture_tmux("#!/bin/sh\nexec sleep 30\n");
-        let client = TmuxMuxClient {
-            tmux_bin: executable,
-        };
+            crate::multiplexer::tests::fixture_executable("tmux", "#!/bin/sh\nexec sleep 30\n");
+        let client = Tmux::at(executable);
         let started = std::time::Instant::now();
         assert!(matches!(
             client.inspect_panes().await,

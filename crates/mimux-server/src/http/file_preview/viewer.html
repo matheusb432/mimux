@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#1f2430">
+  <title>File preview · Mimux</title>
+  <style>
+    :root { color-scheme: dark; font-family: system-ui, sans-serif; background: #1f2430; color: #e6e9ef; }
+    * { box-sizing: border-box; }
+    body { margin: 0; height: 100dvh; display: flex; flex-direction: column; }
+    nav { display: flex; flex-wrap: wrap; gap: 8px; padding: calc(8px + env(safe-area-inset-top)) 8px 8px; }
+    a { display: inline-flex; align-items: center; min-height: 44px; padding: 8px 12px; color: inherit; border: 1px solid #687083; border-radius: 8px; text-decoration: none; }
+    a:focus-visible { outline: 2px solid #a6b8f5; outline-offset: 2px; }
+    iframe { flex: 1; min-height: 0; width: 100%; border: 0; background: white; }
+    main { padding: 16px; overflow-wrap: anywhere; }
+  </style>
+  <script src="/preview-window.js" defer></script>
+</head>
+<body>
+  <nav aria-label="File preview">
+    <a href="/" target="_blank" rel="noopener noreferrer" data-preview-return>Return to Mimux</a>
+    {{restore}}
+  </nav>
+  {{body}}
+</body>
+</html>

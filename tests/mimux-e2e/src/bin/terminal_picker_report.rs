@@ -1,13 +1,14 @@
 //! Release-browser profile-project list rendering measurements.
 
-use std::{
-    fs,
-    path::Path,
-    time::{Duration, Instant},
-};
+use std::time::Instant;
 
-use anyhow::{Context as _, Result, ensure};
-use mimux_benchmarks::custom_report::{self, ReportCompatibility, SourceIdentity};
+use anyhow::{Context as _, Result};
+use mimux_benchmarks::{
+    comparison::{Comparison, Metric, Polarity},
+    custom_report::{self, LaunchReport, ReportEnvelope, ReportIdentity},
+    progress::Step,
+    report_options::ReportOptions,
+};
 use mimux_e2e::{app, browser, handles, profile_projects};
 use playwright_rs::{
     expect,
@@ -16,15 +17,60 @@ use playwright_rs::{
 use serde::{Deserialize, Serialize};
 
 const ARTIFACTS: &str = ".artifacts/benchmarks/terminal-picker";
+const SCHEMA_VERSION: u32 = 2;
 const WORKLOAD: &str =
-    "terminal-picker-v1:chromium:414x896:30-profile-projects:4-warmup:24-samples:3-launches";
-const LAUNCHES: usize = 3;
+    "terminal-picker-v1:chromium:414x896:30-profile-projects:4-warmup:24-samples";
 const PROJECTS: usize = 30;
 const WARMUP_SAMPLES: usize = 4;
 const MEASURED_SAMPLES: usize = 24;
+const METRICS: [Metric<Sample>; 7] = [
+    Metric {
+        name: "entry wall (ms)",
+        polarity: Polarity::LowerIsBetter,
+        budget: None,
+        measure: |sample| sample.elapsed_ms,
+    },
+    Metric {
+        name: "task (ms)",
+        polarity: Polarity::LowerIsBetter,
+        budget: None,
+        measure: |sample| sample.task_ms,
+    },
+    Metric {
+        name: "script (ms)",
+        polarity: Polarity::LowerIsBetter,
+        budget: None,
+        measure: |sample| sample.script_ms,
+    },
+    Metric {
+        name: "layout (ms)",
+        polarity: Polarity::LowerIsBetter,
+        budget: None,
+        measure: |sample| sample.layout_ms,
+    },
+    Metric {
+        name: "style (ms)",
+        polarity: Polarity::LowerIsBetter,
+        budget: None,
+        measure: |sample| sample.style_ms,
+    },
+    Metric {
+        name: "layouts",
+        polarity: Polarity::LowerIsBetter,
+        budget: None,
+        measure: |sample| sample.layout_count,
+    },
+    Metric {
+        name: "style recalculations",
+        polarity: Polarity::LowerIsBetter,
+        budget: None,
+        measure: |sample| sample.style_count,
+    },
+];
 
 #[derive(Deserialize, Serialize)]
 struct Sample {
+    launch: usize,
     elapsed_ms: f64,
     task_ms: f64,
     script_ms: f64,
@@ -34,93 +80,60 @@ struct Sample {
     style_count: f64,
 }
 
-#[derive(Deserialize, Serialize)]
-struct Report {
-    schema_version: u8,
-    compatibility: ReportCompatibility<String>,
-    source: SourceIdentity,
-    generated_unix_seconds: u64,
-    samples: Vec<Sample>,
+/// Measures returning from profile settings to the profile-project list.
+struct TerminalPickerReport {
+    browser_version: String,
+}
+
+impl LaunchReport for TerminalPickerReport {
+    type Sample = Sample;
+    type Workload = ();
+    type Details = ();
+
+    fn identity(&self) -> ReportIdentity {
+        ReportIdentity {
+            name: "terminal-picker".to_owned(),
+            directory: ARTIFACTS,
+            file_prefix: "",
+            schema_version: SCHEMA_VERSION,
+            workload: format!("{WORKLOAD}:{}", self.browser_version),
+        }
+    }
+
+    fn workloads(&self) -> &[()] {
+        &[()]
+    }
+
+    async fn measure(&self, step: &mut Step<'_>, launch: usize, (): &()) -> Result<Vec<Sample>> {
+        measure(step, launch).await
+    }
+
+    fn details(&self) {}
+
+    fn compare(&self, comparison: &mut Comparison<'_, ReportEnvelope<Sample>>) {
+        comparison.metrics_by_launch(
+            &format!("{PROJECTS} projects"),
+            &METRICS,
+            |sample| sample.launch,
+            |report| report.samples.iter().collect(),
+        );
+    }
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let update = custom_report::parse_update_flag("just bench-terminal-picker [--update]")?;
-    ensure!(
-        browser::Engine::from_env()? == browser::Engine::Chromium,
-        "terminal picker report requires Chromium"
-    );
-    let root = custom_report::workspace_root()?;
-    let directory = root.join(ARTIFACTS);
-    let compatibility = report_compatibility().await?;
-    let baseline_path = directory.join("baseline.json");
-    let baseline = read_baseline(&baseline_path, &compatibility, update)?;
-    fs::create_dir_all(&directory)?;
-    let mut samples = Vec::with_capacity(LAUNCHES * MEASURED_SAMPLES);
-    for launch in 1..=LAUNCHES {
-        let launch_samples = tokio::time::timeout(Duration::from_secs(120), measure()).await??;
-        println!(
-            "completed launch {launch}: {} samples",
-            launch_samples.len()
-        );
-        samples.extend(launch_samples);
-    }
-    let report = Report {
-        schema_version: 1,
-        compatibility,
-        source: custom_report::source_identity(&root)?,
-        generated_unix_seconds: custom_report::generated_unix_seconds()?,
-        samples,
-    };
-    custom_report::write_json_atomic(
-        &directory.join("current.json"),
-        &report,
-        "terminal picker report",
-    )?;
-    print_summary("current", &report);
-    if let Some(baseline) = &baseline {
-        print_summary("baseline", baseline);
-    }
-    if update {
-        custom_report::write_json_atomic(&baseline_path, &report, "terminal picker baseline")?;
-    }
-    Ok(())
+    let options = ReportOptions::parse_for("just bench-terminal-picker");
+    let browser_version = browser::chromium_version().await?;
+    custom_report::run(&options, &[TerminalPickerReport { browser_version }]).await
 }
 
-async fn report_compatibility() -> Result<ReportCompatibility<String>> {
-    let probe = browser::open().await?;
-    let version = probe
-        .browser_cdp_session()
-        .await?
-        .send("Browser.getVersion", None)
-        .await?;
-    probe.close().await?;
-    ReportCompatibility::release(format!("{WORKLOAD}:{version}"))
-}
-
-fn read_baseline(
-    path: &Path,
-    compatibility: &ReportCompatibility<String>,
-    update: bool,
-) -> Result<Option<Report>> {
-    if update && !path.exists() {
-        return Ok(None);
-    }
-    let report: Report =
-        custom_report::read_json(path, "terminal picker baseline (initialize with --update)")?;
-    ensure!(
-        report.schema_version == 1 && &report.compatibility == compatibility,
-        "terminal picker baseline is incompatible"
-    );
-    Ok(Some(report))
-}
-
-async fn measure() -> Result<Vec<Sample>> {
+async fn measure(step: &mut Step<'_>, launch: usize) -> Result<Vec<Sample>> {
+    step.phase("starting server");
     let workspace = tempfile::tempdir()?;
     let options = profile_projects::server_options(workspace.path(), PROJECTS, PROJECTS)?;
     let server = app::start(options).await?;
     let session = browser::open().await?;
-    let outcome = measure_session(&session, &server).await;
+    let outcome = measure_session(step, &session, &server, launch).await;
     let close = session.close().await;
     let samples = outcome?;
     close?;
@@ -128,10 +141,13 @@ async fn measure() -> Result<Vec<Sample>> {
 }
 
 async fn measure_session(
+    step: &mut Step<'_>,
     session: &browser::Session,
     server: &app::ServerProcess,
+    launch: usize,
 ) -> Result<Vec<Sample>> {
     let page = &session.page;
+    step.phase("opening the project list");
     server.authorize(page).await?;
     page.goto(&server.origin(), None).await?;
     let rows = page.get_by_test_id(handles::SESSION_BUTTON.value());
@@ -140,7 +156,9 @@ async fn measure_session(
     let cdp = session.context.new_cdp_session(page).await?;
     cdp.send("Performance.enable", None).await?;
     let mut samples = Vec::with_capacity(MEASURED_SAMPLES);
+    step.phase("returning from profile settings");
     for iteration in 0..(WARMUP_SAMPLES + MEASURED_SAMPLES) {
+        step.count(iteration, WARMUP_SAMPLES + MEASURED_SAMPLES);
         open_profile_settings(page, &rows).await?;
         let before = performance_metrics(&cdp).await?;
         let started = Instant::now();
@@ -150,7 +168,7 @@ async fn measure_session(
         let elapsed_ms = started.elapsed().as_secs_f64() * 1_000.0;
         let after = performance_metrics(&cdp).await?;
         if iteration >= WARMUP_SAMPLES {
-            samples.push(Sample::from_metrics(elapsed_ms, before, after));
+            samples.push(Sample::from_metrics(launch, elapsed_ms, before, after));
         }
     }
     cdp.detach().await?;
@@ -158,7 +176,7 @@ async fn measure_session(
 }
 
 async fn open_profile_settings(page: &Page, rows: &playwright_rs::Locator) -> Result<()> {
-    button(page, "Profile settings").click(None).await?;
+    button(page, "Manage profile").click(None).await?;
     expect(rows.clone()).to_have_count(0).await?;
     expect(page.get_by_test_id("profile-terminal-layout"))
         .to_be_visible()
@@ -207,11 +225,13 @@ async fn performance_metrics(cdp: &CDPSession) -> Result<PerformanceMetrics> {
 
 impl Sample {
     fn from_metrics(
+        launch: usize,
         elapsed_ms: f64,
         before: PerformanceMetrics,
         after: PerformanceMetrics,
     ) -> Self {
         Self {
+            launch,
             elapsed_ms,
             task_ms: (after.task_seconds - before.task_seconds) * 1_000.0,
             script_ms: (after.script_seconds - before.script_seconds) * 1_000.0,
@@ -221,26 +241,4 @@ impl Sample {
             style_count: after.style_count - before.style_count,
         }
     }
-}
-
-fn percentile(report: &Report, metric: fn(&Sample) -> f64, percent: usize) -> f64 {
-    let mut values = report.samples.iter().map(metric).collect::<Vec<_>>();
-    values.sort_by(f64::total_cmp);
-    values[(values.len() * percent).div_ceil(100).saturating_sub(1)]
-}
-
-fn print_summary(label: &str, report: &Report) {
-    println!(
-        "{label}: entry wall p50/p95 {:.3}/{:.3} ms; task p50/p95 {:.3}/{:.3} ms; script p50/p95 {:.3}/{:.3} ms; layout/style p50 {:.3}/{:.3} ms; layout/style counts p50 {:.0}/{:.0}",
-        percentile(report, |sample| sample.elapsed_ms, 50),
-        percentile(report, |sample| sample.elapsed_ms, 95),
-        percentile(report, |sample| sample.task_ms, 50),
-        percentile(report, |sample| sample.task_ms, 95),
-        percentile(report, |sample| sample.script_ms, 50),
-        percentile(report, |sample| sample.script_ms, 95),
-        percentile(report, |sample| sample.layout_ms, 50),
-        percentile(report, |sample| sample.style_ms, 50),
-        percentile(report, |sample| sample.layout_count, 50),
-        percentile(report, |sample| sample.style_count, 50),
-    );
 }

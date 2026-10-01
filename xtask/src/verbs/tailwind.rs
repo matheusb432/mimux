@@ -9,12 +9,22 @@ use sha2::{Digest, Sha256};
 const TAILWIND_VERSION: &str = "v4.3.2";
 const SHA256_LINUX_X64: &str = "5036c4fb4328e0bcdbb6065c70d8ac9452e0d4c947113a788a8f94fd390425c1";
 const SHA256_LINUX_ARM64: &str = "394ddccc2402cfa3abd97dfba56f3587781a3d6e6ce66e65ceada14beb7664b8";
+const SHA256_MACOS_X64: &str = "cef8f110471e889c3c4409055cf8aff33076f58a081867b0dfc6534b290bfbb0";
+const SHA256_MACOS_ARM64: &str = "b800b0659dc64b9f03ede5660244d9415d777d5739ae2889280877ca37be742a";
+const SHA256_WINDOWS_X64: &str = "224a62a8351d3b8da9d950a4eb1d7176dc901dc4735b47f816f3dfcbc67d8654";
 
 fn host_asset() -> Result<(&'static str, &'static str)> {
-    match std::env::consts::ARCH {
-        "x86_64" => Ok(("tailwindcss-linux-x64", SHA256_LINUX_X64)),
-        "aarch64" => Ok(("tailwindcss-linux-arm64", SHA256_LINUX_ARM64)),
-        other => bail!("no pinned Tailwind asset for arch {other} (Linux-first)"),
+    asset_for(std::env::consts::OS, std::env::consts::ARCH)
+}
+
+fn asset_for(os: &str, arch: &str) -> Result<(&'static str, &'static str)> {
+    match (os, arch) {
+        ("linux", "x86_64") => Ok(("tailwindcss-linux-x64", SHA256_LINUX_X64)),
+        ("linux", "aarch64") => Ok(("tailwindcss-linux-arm64", SHA256_LINUX_ARM64)),
+        ("macos", "x86_64") => Ok(("tailwindcss-macos-x64", SHA256_MACOS_X64)),
+        ("macos", "aarch64") => Ok(("tailwindcss-macos-arm64", SHA256_MACOS_ARM64)),
+        ("windows", "x86_64") => Ok(("tailwindcss-windows-x64.exe", SHA256_WINDOWS_X64)),
+        _ => bail!("no pinned Tailwind asset for {os} {arch}"),
     }
 }
 
@@ -50,7 +60,7 @@ fn ensure_cli(
     fetch: &dyn Fn(&str, &Path) -> Result<()>,
 ) -> Result<PathBuf> {
     let version_dir = cache_dir.join(version);
-    let bin = version_dir.join("tailwindcss");
+    let bin = version_dir.join(format!("tailwindcss{}", std::env::consts::EXE_SUFFIX));
     if bin.is_file() {
         return Ok(bin);
     }
@@ -176,7 +186,10 @@ mod tests {
     fn ensure_cli_does_not_cache_a_rejected_download() {
         let tmp = tempfile::tempdir().unwrap();
         let good_sha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
-        let bin = tmp.path().join("v4.0.0").join("tailwindcss");
+        let bin = tmp
+            .path()
+            .join("v4.0.0")
+            .join(format!("tailwindcss{}", std::env::consts::EXE_SUFFIX));
 
         let bad_fetch = |_url: &str, dest: &std::path::Path| {
             std::fs::write(dest, b"tampered").map_err(Into::into)

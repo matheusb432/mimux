@@ -9,24 +9,42 @@ use mimux_e2e::{
 };
 use playwright_rs::{
     expect,
-    protocol::{EmulateMediaOptions, FilePayload, Locator, Page, ReducedMotion, SelectOption},
+    protocol::{
+        AriaRole, EmulateMediaOptions, FilePayload, GetByRoleOptions, Locator, Page, ReducedMotion,
+        SelectOption,
+    },
 };
 use serde_json::json;
 
-use crate::support::{attribute_values, dialog, filter_has_text, get_button, get_button_within};
+use crate::support::{attribute_values, dialog, get_button, get_button_within};
 
-const HTML_FIXTURE: &str = r#"<!doctype html>
+const HTML_FIXTURE: &str = r##"<!doctype html>
 <html>
+  <head><meta http-equiv="Content-Security-Policy" content="base-uri 'none'"></head>
   <body>
     <h1>Rendered fixture</h1>
     <p>literal source marker</p>
+    <p><a href="#review-section">Read review section</a></p>
+    <p><a href="docs/chapter.html">Read local chapter</a></p>
     <p id="script-status">embedded script did not run</p>
+    <p id="isolation-status">isolation not checked</p>
     <script>
       document.getElementById("script-status").textContent = "embedded script ran";
+      try {
+        parent.document.documentElement.dataset.htmlEscape = "attempted";
+      } catch {}
+      const isolated = [() => parent.document, () => localStorage, () => document.cookie]
+        .every(read => {
+          try { read(); return false; }
+          catch (error) { return error.name === "SecurityError"; }
+        });
+      document.getElementById("isolation-status").textContent =
+        isolated ? "sandbox isolated" : "sandbox exposed";
     </script>
+    <h2 id="review-section" style="margin-top: 120vh">Review section</h2>
   </body>
 </html>
-"#;
+"##;
 
 fn home_fixture() -> Result<tempfile::TempDir> {
     let home = tempfile::tempdir()?;
@@ -37,13 +55,24 @@ fn home_fixture() -> Result<tempfile::TempDir> {
     std::fs::create_dir(home.path().join("docs/target"))?;
     std::fs::write(home.path().join("browse/inner.txt"), "inner file body\n")?;
     std::fs::write(home.path().join("docs/project.txt"), "project file body\n")?;
+    std::fs::write(
+        home.path().join("docs/chapter.html"),
+        "<h1>Local chapter</h1><a href='../preview.html'>Return to review</a>",
+    )?;
     std::fs::write(home.path().join("docs/ignored.txt"), "ignored file body\n")?;
     std::fs::write(
         home.path().join("docs/.gitignore"),
         "target/\nignored.txt\n",
     )?;
-    std::fs::write(home.path().join("notes.md"), "# searchable notes\n")?;
-    std::fs::write(home.path().join("preview.html"), HTML_FIXTURE)?;
+    std::fs::write(
+        home.path().join("notes.md"),
+        "# searchable notes\n\n[Read project notes](docs/project.txt)\n",
+    )?;
+    // Exceed the browser's navigation URL limit without adding visible content.
+    std::fs::write(
+        home.path().join("preview.html"),
+        format!("{HTML_FIXTURE}<!--{}-->", "x".repeat(2 * 1024 * 1024)),
+    )?;
     Ok(home)
 }
 
@@ -135,12 +164,9 @@ async fn select_all_files_filter(page: &Page, profile_name: &str) -> Result<()> 
     expect(options.clone())
         .to_have_attribute("aria-expanded", "false")
         .await?;
-    expect(filter_has_text(
-        &page.locator(handles::TOAST_BUTTON),
-        &format!("Updated the Files filter for \"{profile_name}\""),
-    ))
-    .to_be_visible()
-    .await?;
+    expect(page.locator(handles::toast("success")))
+        .to_be_visible()
+        .await?;
     options.click(None).await?;
     expect(get_button(page, &all_files_label))
         .to_have_attribute("aria-pressed", "true")
@@ -226,14 +252,7 @@ async fn verify_file_shelf_interactions(
 ) -> Result<()> {
     preview.press("Enter", None).await?;
     let rendered = page.locator(handles::FILES_HTML_FRAME);
-    assert_eq!(
-        rendered.get_attribute("sandbox").await?,
-        None,
-        "active HTML preview must not be sandboxed"
-    );
-    expect(rendered)
-        .to_have_attribute("referrerpolicy", "no-referrer")
-        .await?;
+    expect(rendered).to_be_visible().await?;
     expect(
         page.frame_locator(handles::FILES_HTML_FRAME.selector())
             .locator("h1"),
@@ -246,6 +265,32 @@ async fn verify_file_shelf_interactions(
     )
     .to_have_text("embedded script ran")
     .await?;
+    assert_eq!(
+        page.locator("html")
+            .get_attribute("data-html-escape")
+            .await?,
+        None,
+        "HTML preview scripts must not reach the application document"
+    );
+    let frame = page.frame_locator(handles::FILES_HTML_FRAME.selector());
+    expect(frame.locator("#isolation-status"))
+        .to_have_text("sandbox isolated")
+        .await?;
+    frame
+        .get_by_role(
+            AriaRole::Link,
+            Some(
+                GetByRoleOptions::default()
+                    .name("Read review section")
+                    .exact(true),
+            ),
+        )
+        .click(None)
+        .await?;
+    expect(frame.locator("#review-section:target"))
+        .to_be_visible()
+        .await?;
+    verify_local_html_links(page).await?;
     let preview_mode = page.locator(handles::FILES_PREVIEW_MODE);
     expect(preview_mode.clone())
         .to_have_value("rendered")
@@ -273,7 +318,10 @@ async fn verify_file_shelf_interactions(
     notes.press("Enter", None).await?;
     expect(dialog(page)).to_be_visible().await?;
     expect(page.locator(handles::FILES_PREVIEW_MODE))
-        .to_have_count(0)
+        .to_have_value("rendered")
+        .await?;
+    expect(page.locator(handles::FILES_MARKDOWN_PREVIEW).locator("h1"))
+        .to_have_text("searchable notes")
         .await?;
     expect(page.locator("button[aria-label=\"Close: notes.md\"]"))
         .to_be_focused()
@@ -281,6 +329,55 @@ async fn verify_file_shelf_interactions(
     page.keyboard().press("End", None).await?;
     expect(dialog(page)).to_be_hidden().await?;
     expect(notes.clone()).to_be_focused().await?;
+    notes.press("Enter", None).await?;
+    page.get_by_role(
+        AriaRole::Link,
+        Some(
+            GetByRoleOptions::default()
+                .name("Read project notes")
+                .exact(true),
+        ),
+    )
+    .click(None)
+    .await?;
+    expect(page.locator(handles::FILES_SOURCE_PREVIEW))
+        .to_contain_text("project file body")
+        .await?;
+    get_button(page, "Close: project.txt").click(None).await?;
+    expect(dialog(page)).to_be_hidden().await?;
+    Ok(())
+}
+
+async fn verify_local_html_links(page: &Page) -> Result<()> {
+    let frame = page.frame_locator(handles::FILES_HTML_FRAME.selector());
+    frame
+        .get_by_role(
+            AriaRole::Link,
+            Some(
+                GetByRoleOptions::default()
+                    .name("Read local chapter")
+                    .exact(true),
+            ),
+        )
+        .click(None)
+        .await?;
+    expect(frame.locator("h1"))
+        .to_have_text("Local chapter")
+        .await?;
+    frame
+        .get_by_role(
+            AriaRole::Link,
+            Some(
+                GetByRoleOptions::default()
+                    .name("Return to review")
+                    .exact(true),
+            ),
+        )
+        .click(None)
+        .await?;
+    expect(frame.locator("h1"))
+        .to_have_text("Rendered fixture")
+        .await?;
     Ok(())
 }
 
@@ -343,9 +440,6 @@ async fn saved_filter_keeps_direct_browsing_and_preview_available() -> Result<()
         let inner = page.locator(handles::file_row("inner.txt"));
         expect(inner.clone()).to_be_visible().await?;
         inner.press("Enter", None).await?;
-        expect(page.locator(handles::APP_BAR_TITLE))
-            .to_have_text("Files")
-            .await?;
         expect(page.locator(handles::FILES_TITLE))
             .to_have_text("browse")
             .await?;
@@ -473,17 +567,11 @@ async fn uploads_a_browser_file_after_destination_confirmation() -> Result<()> {
         page.locator(handles::FILES_UPLOAD_CONFIRM)
             .click(None)
             .await?;
-        expect(filter_has_text(
-            &page.locator(handles::TOAST_BUTTON),
-            "Uploaded \"browser-note.md\"",
-        ))
-        .to_be_visible()
-        .await?;
 
         let uploaded = page.locator(handles::file_row("browser-note.md"));
         expect(uploaded.clone()).to_be_visible().await?;
         uploaded.click(None).await?;
-        expect(page.locator(handles::FILES_SOURCE_PREVIEW))
+        expect(page.locator(handles::FILES_MARKDOWN_PREVIEW))
             .to_contain_text("uploaded through the browser")
             .await?;
         errors.assert_silent()?;

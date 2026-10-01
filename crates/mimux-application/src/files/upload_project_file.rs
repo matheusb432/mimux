@@ -17,8 +17,8 @@ pub struct UploadProjectFile {
 pub enum UploadProjectFileError {
     #[error(transparent)]
     Project(#[from] get_project::GetProjectError),
-    #[error("project is disabled")]
-    ProjectDisabled,
+    #[error("project is paused")]
+    ProjectPaused,
     #[error("the upload destination changed; select the file again")]
     DestinationChanged,
     #[error(transparent)]
@@ -40,8 +40,8 @@ pub async fn execute(
         database,
     )
     .await?;
-    if !project.is_enabled() {
-        return Err(UploadProjectFileError::ProjectDisabled);
+    if !project.is_active() {
+        return Err(UploadProjectFileError::ProjectPaused);
     }
     if project.upload_directory().resolve(project.path()) != command.directory.as_path() {
         return Err(UploadProjectFileError::DestinationChanged);

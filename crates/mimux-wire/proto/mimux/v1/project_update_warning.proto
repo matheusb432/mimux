@@ -1,0 +1,9 @@
+syntax = "proto3";
+
+package mimux.v1;
+
+enum ProjectUpdateWarning {
+  PROJECT_UPDATE_WARNING_UNSPECIFIED = 0;
+  PROJECT_UPDATE_WARNING_MUX_SESSION_RENAMED = 1;
+  PROJECT_UPDATE_WARNING_DIRECTORY_RENAMED = 2;
+}

@@ -3,7 +3,7 @@ use leptos::prelude::*;
 
 use crate::{
     preview::ComponentPreview,
-    select::{Select, SelectOption},
+    shared::ui::select::{Select, SelectOption},
 };
 
 fn preview_options() -> Vec<SelectOption> {

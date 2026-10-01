@@ -55,12 +55,13 @@ fn ManageProjectsTrigger(active_profile_resource: ActiveProfileMemo) -> impl Int
         if active_profile_exists {
             dialog.open_from_trigger(trigger_test_id.clone());
         } else {
-            app_navigation.settings.profiles();
+            app_navigation.terminal.picker();
         }
     });
 
     view! {
         <HeaderIconButton
+            attr:data-tour=super::super::home_tour::CHOOSE_PROJECTS_ANCHOR.value()
             aria_label=t_string!(i18n, profile_projects.trigger)
             test_id
             disabled

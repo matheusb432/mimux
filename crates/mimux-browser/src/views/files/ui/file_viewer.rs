@@ -1,11 +1,12 @@
 //! File viewer content presentation.
 
-use std::rc::Rc;
+use std::{rc::Rc, sync::Arc};
 
 use leptos::prelude::*;
 use leptos_i18n::{t_string, td_string};
 use mimux_i18n::{Locale, read_file_error_message, use_i18n};
 use mimux_ui_contracts::test_ids;
+use mimux_wire::file_preview;
 
 use crate::{
     shared::{
@@ -13,16 +14,58 @@ use crate::{
         file::ObjectUrl,
         grpc::{RequestError, report_request_error},
         ui::{
-            bottom_shelf::{BottomShelf, BottomShelfHeaderSelect, BottomShelfHeaderStart},
+            bottom_shelf::{
+                BottomShelf, BottomShelfHeaderSelect, BottomShelfHeaderStart, BottomShelfTitle,
+            },
+            file_system_browser::{FileNameLabel, file_name},
+            icon_button::IconButton,
+            lucide_icon::LucideIcon,
             select::SelectOption,
             status_state::{StatusState, StatusStateVariant},
         },
     },
-    views::files::{
-        read_file,
-        read_file::{FileContent, ReadFileResource},
+    views::{
+        connections::computers::ComputerSelection,
+        files::{
+            markdown_html::{MARKDOWN_RENDERED_BYTES_MAX, render_markdown_html},
+            open_file_preview, read_file,
+            read_file::FileContent,
+            source_document::SourceDocument,
+            syntax_tokens::SyntaxTokens,
+            ui::{
+                copy_path::CopyPathButton, markdown_preview::MarkdownPreview,
+                source_preview::SourcePreview,
+            },
+        },
     },
 };
+
+/// How the viewer presents a file, chosen from its name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PreviewKind {
+    Image,
+    /// Offers rendered and source modes.
+    Document(DocumentFormat),
+    Text,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DocumentFormat {
+    Html,
+    Markdown,
+}
+
+impl PreviewKind {
+    fn from_path(path: &str) -> Self {
+        let extension = path.rsplit('.').next().unwrap_or_default().to_lowercase();
+        match extension.as_str() {
+            "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "ico" | "bmp" | "avif" => Self::Image,
+            "html" | "htm" => Self::Document(DocumentFormat::Html),
+            "md" | "markdown" => Self::Document(DocumentFormat::Markdown),
+            _ => Self::Text,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum PreviewMode {
@@ -50,24 +93,27 @@ impl PreviewMode {
 }
 
 #[component]
-fn FileViewer(path: String, mode: RwSignal<PreviewMode>) -> impl IntoView {
+fn FileViewer(
+    path: String,
+    mode: RwSignal<PreviewMode>,
+    reload: RwSignal<u64>,
+    on_open_file: Callback<String>,
+) -> impl IntoView {
     let name = file_name(&path);
-    let image = is_image_name(&path);
-    let html = is_html_name(&path);
-    let content = read_file::use_read_file(path);
-    let body = if image {
-        view! { <ImagePreview content name=name.clone() /> }.into_any()
-    } else if html {
-        let preview = view! { <HtmlPreview content title=name.clone() mode /> };
-        preview.into_any()
-    } else {
-        view! { <TextPreview content /> }.into_any()
+    let kind = PreviewKind::from_path(&path);
+    let body = match kind {
+        PreviewKind::Image => view! { <ImagePreview path name /> }.into_any(),
+        PreviewKind::Document(format) => {
+            view! { <DocumentPreview path format title=name mode reload on_open_file /> }.into_any()
+        }
+        PreviewKind::Text => view! { <TextPreview path /> }.into_any(),
+    };
+    // The rendered HTML frame paints its own background into the safe area.
+    let fills_safe_area = move || {
+        kind == PreviewKind::Document(DocumentFormat::Html) && mode.get() == PreviewMode::Rendered
     };
     view! {
-        <div
-            class="files-viewer"
-            class:pb-safe-area-bottom=move || !html || mode.get() == PreviewMode::Source
-        >
+        <div class="files-viewer" class:pb-safe-area-bottom=move || !fills_safe_area()>
             {body}
         </div>
     }
@@ -80,6 +126,8 @@ pub(crate) fn FileViewerShelf(
 ) -> impl IntoView {
     let i18n = use_i18n();
     let mode = RwSignal::new(PreviewMode::default());
+    let reload = RwSignal::new(0_u64);
+    let details_open = RwSignal::new(false);
     let open = Signal::derive(move || viewing.with(Option::is_some));
     let title = Signal::derive(move || {
         viewing.with(|path| path.as_deref().map(file_name).unwrap_or_default())
@@ -90,23 +138,111 @@ pub(crate) fn FileViewerShelf(
     });
     let dismiss = Callback::new(move |()| {
         mode.set(PreviewMode::default());
+        details_open.set(false);
         viewing.set(None);
         if let Some(on_dismissed) = on_dismissed.as_ref() {
             on_dismissed.run(());
         }
     });
-
+    let on_open_file = Callback::new(move |path: String| {
+        mode.set(PreviewMode::default());
+        details_open.set(false);
+        viewing.set(Some(path));
+    });
     view! {
         <BottomShelf open title close_label on_dismiss=dismiss>
+            <BottomShelfTitle slot:title_content>
+                <button
+                    type="button"
+                    class="files-preview-title"
+                    aria-label=move || {
+                        format!("{}: {}", t_string!(i18n, files.file_details), title.get())
+                    }
+                    aria-expanded=move || details_open.get().to_string()
+                    on:click=move |_| details_open.update(|open| *open = !*open)
+                >
+                    {move || view! { <FileNameLabel name=title.get() /> }}
+                    <span class="shrink-0" aria-hidden="true">
+                        <LucideIcon icon=icondata::LuChevronDown size=16 />
+                    </span>
+                </button>
+            </BottomShelfTitle>
             <BottomShelfHeaderStart slot:header_start>
-                {move || {
-                    viewing
-                        .with(|path| path.as_deref().is_some_and(is_html_name))
-                        .then(|| view! { <PreviewModeSelect mode /> })
-                }}
+                <PreviewControls viewing mode reload />
             </BottomShelfHeaderStart>
-            {move || viewing.get().map(|path| view! { <FileViewer path mode /> })}
+            <div class="files-viewer">
+                <Show when=move || {
+                    details_open.get()
+                }>
+                    {move || {
+                        viewing
+                            .get()
+                            .map(|path| {
+                                view! {
+                                    <div class="files-preview-details">
+                                        <p class="mb-1 break-words text-sm font-semibold [overflow-wrap:anywhere]">
+                                            {file_name(&path)}
+                                        </p>
+                                        <p class="files-preview-path">{path.clone()}</p>
+                                        <CopyPathButton path />
+                                    </div>
+                                }
+                            })
+                    }}
+                </Show>
+                <div class="min-h-0 flex-1">
+                    {move || {
+                        viewing
+                            .get()
+                            .map(|path| view! { <FileViewer path mode reload on_open_file /> })
+                    }}
+                </div>
+            </div>
         </BottomShelf>
+    }
+}
+
+#[component]
+fn PreviewControls(
+    viewing: RwSignal<Option<String>>,
+    mode: RwSignal<PreviewMode>,
+    reload: RwSignal<u64>,
+) -> impl IntoView {
+    let i18n = use_i18n();
+    let document = move || {
+        viewing.with(|path| {
+            path.as_deref().is_some_and(|path| {
+                matches!(PreviewKind::from_path(path), PreviewKind::Document(_))
+            })
+        })
+    };
+    let rendered_html = move || {
+        mode.get() == PreviewMode::Rendered
+            && viewing.with(|path| {
+                path.as_deref().is_some_and(|path| {
+                    PreviewKind::from_path(path) == PreviewKind::Document(DocumentFormat::Html)
+                })
+            })
+    };
+    view! {
+        <div class="flex items-center gap-1">
+            <Show when=document>
+                <PreviewModeSelect mode />
+            </Show>
+            <Show when=rendered_html>
+                <IconButton
+                    compact=true
+                    aria_label_signal=Signal::derive(move || {
+                        t_string!(i18n, files.restore_original).to_owned()
+                    })
+                    on_click=Callback::new(move |()| {
+                        reload.update(|revision| *revision = revision.wrapping_add(1));
+                    })
+                >
+                    <LucideIcon icon=icondata::LuRotateCcw size=16 />
+                </IconButton>
+            </Show>
+        </div>
     }
 }
 
@@ -138,7 +274,7 @@ fn PreviewModeSelect(mode: RwSignal<PreviewMode>) -> impl IntoView {
             options
             selected_value
             selected_label
-            aria_label=Signal::derive(move || t_string!(i18n, files.html_preview_mode).to_owned())
+            aria_label=Signal::derive(move || t_string!(i18n, files.preview_mode).to_owned())
             test_id=test_ids::FILES_PREVIEW_MODE.value()
             on_change=Callback::new(move |value: String| {
                 if let Some(next_mode) = PreviewMode::from_value(&value) {
@@ -150,8 +286,9 @@ fn PreviewModeSelect(mode: RwSignal<PreviewMode>) -> impl IntoView {
 }
 
 #[component]
-fn ImagePreview(content: ReadFileResource, name: String) -> impl IntoView {
+fn ImagePreview(path: String, name: String) -> impl IntoView {
     let i18n = use_i18n();
+    let content = read_file::use_read_file(path);
     view! {
         {move || match content.get() {
             None => loading_view(i18n.get_locale()),
@@ -183,91 +320,122 @@ fn ImageBlob(content: Rc<FileContent>, name: String) -> impl IntoView {
 }
 
 #[component]
-fn HtmlPreview(
-    content: ReadFileResource,
+fn DocumentPreview(
+    path: String,
+    format: DocumentFormat,
     title: String,
     mode: RwSignal<PreviewMode>,
+    reload: RwSignal<u64>,
+    on_open_file: Callback<String>,
 ) -> impl IntoView {
     view! {
-        {move || match mode.get() {
-            PreviewMode::Rendered => {
-                view! { <RenderedHtmlPreview content title=title.clone() /> }.into_any()
+        {move || match (mode.get(), format) {
+            (PreviewMode::Rendered, DocumentFormat::Html) => {
+                view! { <RenderedHtmlPreview path=path.clone() title=title.clone() reload /> }
+                    .into_any()
             }
-            PreviewMode::Source => view! { <TextPreview content /> }.into_any(),
+            (PreviewMode::Rendered, DocumentFormat::Markdown) => {
+                view! { <RenderedMarkdownPreview path=path.clone() on_open_file /> }.into_any()
+            }
+            (PreviewMode::Source, _) => view! { <TextPreview path=path.clone() /> }.into_any(),
         }}
     }
 }
 
 #[component]
-fn RenderedHtmlPreview(content: ReadFileResource, title: String) -> impl IntoView {
+fn RenderedHtmlPreview(path: String, title: String, reload: RwSignal<u64>) -> impl IntoView {
     let i18n = use_i18n();
+    let title = StoredValue::new(title);
+    let computer = StoredValue::new(expect_context::<ComputerSelection>());
+    let preview = LocalResource::new(move || {
+        let _ = reload.get();
+        let path = path.clone();
+        async move { open_file_preview::open(&computer.get_value(), path).await }
+    });
     view! {
-        {move || match content.get() {
+        {move || match preview.get() {
             None => loading_view(i18n.get_locale()),
-            Some(Ok(content)) => view! { <HtmlBlob content title=title.clone() /> }.into_any(),
+            Some(Ok((grant, path))) => {
+                let title = title.get_value();
+                view! {
+                    <iframe
+                        data-testid=test_ids::FILES_HTML_FRAME.value()
+                        class="files-html-preview"
+                        src=computer
+                            .with_value(|computer| {
+                                computer.url(&file_preview::mounted_url(&grant, &path))
+                            })
+                        sandbox=file_preview::SANDBOX_TOKENS
+                        allow="clipboard-write"
+                        referrerpolicy="no-referrer"
+                        title=td_string!(
+                            i18n.get_locale(), files.rendered_preview, title = title.as_str()
+                        )
+                    ></iframe>
+                }
+                    .into_any()
+            }
             Some(Err(error)) => request_error_view(i18n.get_locale(), &error),
         }}
     }
 }
 
 #[component]
-fn HtmlBlob(content: Rc<FileContent>, title: String) -> impl IntoView {
+fn RenderedMarkdownPreview(path: String, on_open_file: Callback<String>) -> impl IntoView {
     let i18n = use_i18n();
-    match ObjectUrl::try_new(content.bytes(), content.content_type()) {
-        Ok(object_url) => {
-            let src = object_url.as_str().to_owned();
-            on_cleanup(move || drop(object_url));
-            view! {
-                <iframe
-                    data-testid=test_ids::FILES_HTML_FRAME.value()
-                    class="files-html-preview"
-                    src=src
-                    referrerpolicy="no-referrer"
-                    title=td_string!(
-                        i18n.get_locale(),
-                        files.rendered_preview,
-                        title = title.as_str()
-                    )
-                ></iframe>
+    let content = read_file::use_read_file(path.clone());
+    view! {
+        {move || match content.get() {
+            None => loading_view(i18n.get_locale()),
+            Some(Ok(content)) => {
+                markdown_view(i18n.get_locale(), content, path.clone(), on_open_file)
             }
-            .into_any()
-        }
-        Err(error) => {
-            log_error("creating an HTML preview URL failed", error);
-            invalid_preview_view(i18n.get_locale())
-        }
+            Some(Err(error)) => request_error_view(i18n.get_locale(), &error),
+        }}
     }
 }
 
+fn markdown_view(
+    locale: Locale,
+    content: Rc<FileContent>,
+    path: String,
+    on_open_file: Callback<String>,
+) -> AnyView {
+    let Some(text) = content.text_lossy() else {
+        return view! { <UnsupportedPreview content path /> }.into_any();
+    };
+    if text.len() > MARKDOWN_RENDERED_BYTES_MAX {
+        return view! {
+            <StatusState
+                message=td_string!(locale, files.markdown_too_large).to_owned()
+                variant=StatusStateVariant::Neutral
+            />
+        }
+        .into_any();
+    }
+    // Decoding rejects non-UTF-8 data, so lossy conversion kept every token offset.
+    let document = render_markdown_html(
+        &text,
+        content.syntax_tokens().unwrap_or(&SyntaxTokens::default()),
+        &path,
+    );
+    view! { <MarkdownPreview document on_open_file /> }.into_any()
+}
+
 #[component]
-fn TextPreview(content: ReadFileResource) -> impl IntoView {
+fn TextPreview(path: String) -> impl IntoView {
     let i18n = use_i18n();
+    let content = read_file::use_read_file(path.clone());
 
     view! {
         {move || match content.get() {
             None => loading_view(i18n.get_locale()),
             Some(Ok(content)) => {
-                match content.text_lossy() {
-                    Some(text) => {
-                        view! {
-                            <pre
-                                data-testid=test_ids::FILES_SOURCE_PREVIEW.value()
-                                class="files-source-preview"
-                            >
-                                {text}
-                            </pre>
-                        }
-                            .into_any()
+                match SourceDocument::from_content(&content) {
+                    Some(document) => {
+                        view! { <SourcePreview document=Arc::new(document) /> }.into_any()
                     }
-                    None => {
-                        view! {
-                            <StatusState
-                                message=t_string!(i18n, files.binary_no_preview)
-                                variant=StatusStateVariant::Neutral
-                            />
-                        }
-                            .into_any()
-                    }
+                    None => view! { <UnsupportedPreview content path=path.clone() /> }.into_any(),
                 }
             }
             Some(Err(error)) => request_error_view(i18n.get_locale(), &error),
@@ -283,6 +451,40 @@ fn loading_view(locale: Locale) -> AnyView {
         />
     }
     .into_any()
+}
+
+#[component]
+fn UnsupportedPreview(content: Rc<FileContent>, path: String) -> impl IntoView {
+    let i18n = use_i18n();
+    let object_url = ObjectUrl::try_new(content.bytes(), content.content_type()).ok();
+    let download = object_url.as_ref().map(|url| url.as_str().to_owned());
+    on_cleanup(move || drop(object_url));
+    let name = file_name(&path);
+    view! {
+        <div class="p-4">
+            <StatusState
+                message=t_string!(i18n, files.binary_no_preview).to_owned()
+                detail=Some(t_string!(i18n, files.binary_preview_help).to_owned())
+                variant=StatusStateVariant::Neutral
+            />
+            <div class="files-preview-actions">
+                {download
+                    .map(|href| {
+                        view! {
+                            <a
+                                class="ui-button"
+                                data-variant="primary"
+                                data-size="compact"
+                                href=href
+                                download=name
+                            >
+                                {move || t_string!(i18n, files.download)}
+                            </a>
+                        }
+                    })} <CopyPathButton path />
+            </div>
+        </div>
+    }
 }
 
 fn invalid_preview_view(locale: Locale) -> AnyView {
@@ -310,57 +512,32 @@ fn request_error_view(locale: Locale, error: &RequestError) -> AnyView {
     .into_any()
 }
 
-/// Returns the last path segment for the viewer title.
-pub(crate) fn file_name(path: &str) -> String {
-    path.rsplit('/')
-        .find(|segment| !segment.is_empty())
-        .unwrap_or("/")
-        .to_string()
-}
-
-/// Reports whether the viewer should render the path as an image.
-fn is_image_name(path: &str) -> bool {
-    let extension = path.rsplit('.').next().unwrap_or_default().to_lowercase();
-    matches!(
-        extension.as_str(),
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "ico" | "bmp" | "avif"
-    )
-}
-
-/// Reports whether the viewer should offer rendered and source HTML modes.
-fn is_html_name(path: &str) -> bool {
-    let extension = path.rsplit('.').next().unwrap_or_default().to_lowercase();
-    matches!(extension.as_str(), "html" | "htm")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn file_name_takes_the_last_segment() {
-        assert_eq!(file_name("/home/u/notes.md"), "notes.md");
-        assert_eq!(file_name("/"), "/");
-    }
-
-    #[test]
-    fn image_names_match_by_extension_case_insensitively() {
-        assert!(is_image_name("/x/shot.PNG"));
-        assert!(is_image_name("/x/pic.jpeg"));
-        assert!(!is_image_name("/x/notes.md"));
-        assert!(!is_image_name("/x/Makefile"));
-    }
-
-    #[test]
-    fn html_names_match_html_and_htm_case_insensitively() {
-        assert!(is_html_name("/x/report.html"));
-        assert!(is_html_name("/x/report.HTM"));
-    }
-
-    #[test]
-    fn html_names_reject_other_or_missing_extensions() {
-        assert!(!is_html_name("/x/report.xhtml"));
-        assert!(!is_html_name("/x/report.md"));
-        assert!(!is_html_name("/x/Makefile"));
+    fn preview_kinds_match_extensions_case_insensitively() {
+        for (path, kind) in [
+            ("/x/shot.PNG", PreviewKind::Image),
+            ("/x/pic.jpeg", PreviewKind::Image),
+            ("/x/report.HTM", PreviewKind::Document(DocumentFormat::Html)),
+            (
+                "/x/report.html",
+                PreviewKind::Document(DocumentFormat::Html),
+            ),
+            (
+                "/x/README.md",
+                PreviewKind::Document(DocumentFormat::Markdown),
+            ),
+            (
+                "/x/notes.Markdown",
+                PreviewKind::Document(DocumentFormat::Markdown),
+            ),
+            ("/x/report.xhtml", PreviewKind::Text),
+            ("/x/Makefile", PreviewKind::Text),
+        ] {
+            assert_eq!(PreviewKind::from_path(path), kind, "{path}");
+        }
     }
 }

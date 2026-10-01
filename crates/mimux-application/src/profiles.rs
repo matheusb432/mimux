@@ -15,6 +15,7 @@ pub mod update_profile_appearance;
 pub mod update_profile_terminal_layout;
 
 use anyhow::Context as _;
+use mimux_models::PROFILE_TERMINAL_TABS_MAX;
 
 const PROFILE_PROJECTS_MAX: i64 = 30;
 
@@ -23,6 +24,27 @@ pub(crate) fn profile_project_limit_reached_after_addition(
     profile_project_count: i64,
 ) -> bool {
     project_added && profile_project_count > PROFILE_PROJECTS_MAX
+}
+
+pub(crate) async fn profile_terminal_tab_limit_reached(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    profile_id: i64,
+) -> anyhow::Result<bool> {
+    let count = sqlx::query_scalar!(
+        "SELECT COUNT(project_terminal_tab.session_name) \
+         FROM profile_project \
+         JOIN project ON project.project_id = profile_project.project_id \
+         JOIN project_terminal_tab \
+           ON project_terminal_tab.project_id = profile_project.project_id \
+         WHERE profile_project.profile_id = ?1 \
+           AND profile_project.position IS NOT NULL \
+           AND project.paused_at IS NULL",
+        profile_id,
+    )
+    .fetch_one(&mut **transaction)
+    .await
+    .context("counting profile terminal tabs after project membership change")?;
+    Ok(usize::try_from(count).unwrap_or(usize::MAX) > PROFILE_TERMINAL_TABS_MAX)
 }
 
 pub(crate) async fn compact_project_positions_after(

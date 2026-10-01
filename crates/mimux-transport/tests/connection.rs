@@ -2,7 +2,7 @@
 
 use mimux_transport::{
     Millis,
-    client::{ConnCore, ConnEffect, ConnInput, ConnState, ConnectionDeadline},
+    client::{ConnCore, ConnEffect, ConnInput, ConnState, ConnectionDeadline, ResumeStrategy},
     limits::{BACKOFF_MAX_MS, RESUME_PROBE_TIMEOUT_MS, ReconnectAttempt},
 };
 
@@ -49,7 +49,7 @@ fn wait_for_reconnect_deadline(client: &mut ConnCore, attempt: ReconnectAttempt)
 
 #[test]
 fn reconnect_state_reports_attempt_budget() {
-    let mut client = ConnCore::new(0, 0);
+    let mut client = ConnCore::new(0, ResumeStrategy::Reopen);
 
     client.handle_input(ConnInput::SocketClosed(0));
     let effects = drain_client(&mut client);
@@ -63,7 +63,7 @@ fn reconnect_state_reports_attempt_budget() {
 
 #[test]
 fn maximum_millis_remains_an_active_connection_ready_deadline() {
-    let mut client = ConnCore::new(Millis::MAX, 0);
+    let mut client = ConnCore::new(0, ResumeStrategy::Reopen);
 
     client.handle_input(ConnInput::Connect(Millis::MAX));
 
@@ -80,7 +80,7 @@ fn maximum_millis_remains_an_active_connection_ready_deadline() {
 
 #[test]
 fn unanswered_handshakes_advance_through_bounded_reconnect_cycle() {
-    let mut client = ConnCore::new(0, 0);
+    let mut client = ConnCore::new(0, ResumeStrategy::Reopen);
 
     client.handle_input(ConnInput::SocketClosed(0));
     let _ = drain_client(&mut client);
@@ -117,7 +117,7 @@ fn unanswered_handshakes_advance_through_bounded_reconnect_cycle() {
 
 #[test]
 fn closed_socket_reconnect_cycle_stops_after_five_attempts() {
-    let mut client = ConnCore::new(0, 0);
+    let mut client = ConnCore::new(0, ResumeStrategy::Reopen);
     let mut now = 0u64;
     let mut delay_previous = 0u64;
     let mut delays = Vec::new();
@@ -152,7 +152,7 @@ fn closed_socket_reconnect_cycle_stops_after_five_attempts() {
 
 #[test]
 fn manual_retry_resets_an_exhausted_cycle() {
-    let mut client = ConnCore::new(0, 0);
+    let mut client = ConnCore::new(0, ResumeStrategy::Reopen);
     let mut now = 0;
 
     for _ in 0..5 {
@@ -186,7 +186,7 @@ fn manual_retry_resets_an_exhausted_cycle() {
 
 #[test]
 fn successful_handshake_resets_the_retry_budget() {
-    let mut client = ConnCore::new(0, 0);
+    let mut client = ConnCore::new(0, ResumeStrategy::Reopen);
 
     client.handle_input(ConnInput::SocketClosed(0));
     assert_eq!(
@@ -198,8 +198,7 @@ fn successful_handshake_resets_the_retry_budget() {
     let reconnect_at = active_deadline(&client.poll_effect());
     client.handle_input(ConnInput::Timeout(reconnect_at));
     assert_eq!(client.poll_effect(), ConnEffect::OpenSocket);
-    client.handle_input(ConnInput::SocketOpen(reconnect_at + 1));
-    client.handle_input(ConnInput::HandshakeAccepted(reconnect_at + 1));
+    client.handle_input(ConnInput::HandshakeAccepted);
     let _ = drain_client(&mut client);
 
     client.handle_input(ConnInput::SocketClosed(reconnect_at + 2));
@@ -214,11 +213,10 @@ fn successful_handshake_resets_the_retry_budget() {
 
 #[test]
 fn disabled_automatic_reconnect_fails_without_reopening() {
-    let mut client = ConnCore::new(0, 0);
+    let mut client = ConnCore::new(0, ResumeStrategy::Reopen);
     client.handle_input(ConnInput::Connect(0));
     let _ = drain_client(&mut client);
-    client.handle_input(ConnInput::SocketOpen(1));
-    client.handle_input(ConnInput::HandshakeAccepted(1));
+    client.handle_input(ConnInput::HandshakeAccepted);
     let _ = drain_client(&mut client);
     client.handle_input(ConnInput::AutomaticReconnectChanged(false));
 
@@ -235,7 +233,7 @@ fn disabled_automatic_reconnect_fails_without_reopening() {
 
 #[test]
 fn server_rejection_stays_failed_until_manual_retry() {
-    let mut client = ConnCore::new(0, 0);
+    let mut client = ConnCore::new(0, ResumeStrategy::Reopen);
     client.handle_input(ConnInput::Connect(0));
     let _ = drain_client(&mut client);
 
@@ -255,12 +253,11 @@ fn server_rejection_stays_failed_until_manual_retry() {
 }
 
 #[test]
-fn visibility_resume_reopens_without_negotiated_probe_support() {
-    let mut client = ConnCore::new(0, 0);
+fn visibility_resume_reopens_with_the_reopen_strategy() {
+    let mut client = ConnCore::new(0, ResumeStrategy::Reopen);
     client.handle_input(ConnInput::Connect(0));
     let _ = drain_client(&mut client);
-    client.handle_input(ConnInput::SocketOpen(1));
-    client.handle_input(ConnInput::HandshakeAccepted(1));
+    client.handle_input(ConnInput::HandshakeAccepted);
     let _ = drain_client(&mut client);
 
     client.handle_input(ConnInput::VisibilityResumed(2));
@@ -273,10 +270,9 @@ fn visibility_resume_reopens_without_negotiated_probe_support() {
 }
 
 fn connected_with_resume_probe() -> ConnCore {
-    let mut client = ConnCore::new(0, 0);
+    let mut client = ConnCore::new(0, ResumeStrategy::Probe);
     client.handle_input(ConnInput::Connect(0));
-    client.handle_input(ConnInput::HandshakeAccepted(1));
-    client.handle_input(ConnInput::ResumeProbeSupported(true));
+    client.handle_input(ConnInput::HandshakeAccepted);
     let _ = drain_client(&mut client);
     client
 }
@@ -300,10 +296,7 @@ fn acknowledged_foreground_probe_keeps_the_stream_after_short_or_long_background
     for resumed_at in [2, 60_000] {
         let mut client = connected_with_resume_probe();
         let nonce = resume_probe(&mut client, resumed_at);
-        client.handle_input(ConnInput::ResumeProbeAcknowledged {
-            now: resumed_at + 10,
-            nonce,
-        });
+        client.handle_input(ConnInput::ResumeProbeAcknowledged(nonce));
         client.handle_input(ConnInput::Timeout(resumed_at + RESUME_PROBE_TIMEOUT_MS));
         let effects = drain_client(&mut client);
         assert_eq!(client.state(), ConnState::Connected);
@@ -322,17 +315,10 @@ fn acknowledged_foreground_probe_keeps_the_stream_after_short_or_long_background
 fn queued_frames_old_acknowledgements_and_duplicate_resume_do_not_extend_the_probe() {
     let mut client = connected_with_resume_probe();
     let old_nonce = resume_probe(&mut client, 10);
-    client.handle_input(ConnInput::ResumeProbeAcknowledged {
-        now: 11,
-        nonce: old_nonce,
-    });
+    client.handle_input(ConnInput::ResumeProbeAcknowledged(old_nonce));
     let nonce = resume_probe(&mut client, 100);
     assert_ne!(nonce, old_nonce);
-    client.handle_input(ConnInput::FrameReceived(150));
-    client.handle_input(ConnInput::ResumeProbeAcknowledged {
-        now: 160,
-        nonce: old_nonce,
-    });
+    client.handle_input(ConnInput::ResumeProbeAcknowledged(old_nonce));
     client.handle_input(ConnInput::VisibilityResumed(200));
     assert!(
         !drain_client(&mut client)
@@ -344,10 +330,7 @@ fn queued_frames_old_acknowledgements_and_duplicate_resume_do_not_extend_the_pro
     client.handle_input(ConnInput::Timeout(deadline));
     assert!(drain_client(&mut client).contains(&ConnEffect::OpenSocket));
     assert_eq!(client.state(), ConnState::Connecting);
-    client.handle_input(ConnInput::ResumeProbeAcknowledged {
-        now: deadline + 1,
-        nonce,
-    });
+    client.handle_input(ConnInput::ResumeProbeAcknowledged(nonce));
     assert_eq!(client.state(), ConnState::Connecting);
     assert!(!drain_client(&mut client).contains(&ConnEffect::ResumeVerified));
 }
@@ -374,11 +357,10 @@ fn ending_the_terminal_during_a_probe_does_not_reopen_it() {
 
 #[test]
 fn visibility_resume_replaces_a_stalled_connecting_socket() {
-    let mut client = ConnCore::new(0, 0);
+    let mut client = ConnCore::new(0, ResumeStrategy::Reopen);
     client.handle_input(ConnInput::Connect(0));
     let _ = drain_client(&mut client);
-    client.handle_input(ConnInput::SocketOpen(1));
-    client.handle_input(ConnInput::HandshakeAccepted(1));
+    client.handle_input(ConnInput::HandshakeAccepted);
     let _ = drain_client(&mut client);
     client.handle_input(ConnInput::VisibilityResumed(2));
     let _ = drain_client(&mut client);
@@ -393,7 +375,7 @@ fn visibility_resume_replaces_a_stalled_connecting_socket() {
 
 #[test]
 fn visibility_resume_does_not_restart_a_failed_connection() {
-    let mut client = ConnCore::new(0, 0);
+    let mut client = ConnCore::new(0, ResumeStrategy::Reopen);
     client.handle_input(ConnInput::Rejected);
     let _ = drain_client(&mut client);
 
@@ -407,12 +389,10 @@ fn visibility_resume_does_not_restart_a_failed_connection() {
 
 #[test]
 fn visibility_resume_reconciles_renderer_without_replacing_a_nonresumable_connection() {
-    let mut client = ConnCore::new(0, 0);
+    let mut client = ConnCore::new(0, ResumeStrategy::Probe);
     client.handle_input(ConnInput::Connect(0));
     let _ = drain_client(&mut client);
-    client.handle_input(ConnInput::SocketOpen(1));
-    client.handle_input(ConnInput::HandshakeAccepted(1));
-    client.handle_input(ConnInput::ResumeProbeSupported(true));
+    client.handle_input(ConnInput::HandshakeAccepted);
     let _ = drain_client(&mut client);
     client.handle_input(ConnInput::AutomaticReconnectChanged(false));
 

@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use directories::ProjectDirs;
+use directories::BaseDirs;
 use toml_edit::{DocumentMut, Item, value};
 
 use crate::error::Error;
@@ -40,6 +40,10 @@ impl UserConfig {
         &self.path
     }
 
+    pub fn resolved_path() -> Result<PathBuf, Error> {
+        config_path(std::env::var_os("MIMUX_CONFIG"))
+    }
+
     fn load_from(path: PathBuf) -> Result<Self, Error> {
         let document = match fs::read_to_string(&path) {
             Ok(contents) => contents.parse::<DocumentMut>().map_err(|error| {
@@ -69,8 +73,9 @@ pub fn database_path() -> Result<PathBuf, Error> {
     if let Some(path) = std::env::var_os("MIMUX_DATABASE_PATH").filter(|path| !path.is_empty()) {
         return Ok(path.into());
     }
-    ProjectDirs::from("", "", "mimux")
-        .map(|directories| directories.data_local_dir().join("mimux.db"))
+    // ProjectDirs nests `data` on Windows; the server uses `<local data>/mimux`.
+    BaseDirs::new()
+        .map(|directories| directories.data_local_dir().join("mimux").join("mimux.db"))
         .ok_or_else(|| {
             Error::Unavailable(
                 "the platform user data directory is unavailable; set MIMUX_DATABASE_PATH"
@@ -88,8 +93,8 @@ fn config_path(override_path: Option<OsString>) -> Result<PathBuf, Error> {
         }
         return Ok(PathBuf::from(path));
     }
-    ProjectDirs::from("", "", "mimux")
-        .map(|directories| directories.config_dir().join("config.toml"))
+    BaseDirs::new()
+        .map(|directories| directories.config_dir().join("mimux").join("config.toml"))
         .ok_or_else(|| {
             Error::Unavailable(
                 "the platform user configuration directory is unavailable; set MIMUX_CONFIG"

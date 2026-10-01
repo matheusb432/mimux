@@ -2,7 +2,10 @@ use anyhow::Context;
 use mimux_models::{ProfileId, ProjectId};
 use thiserror::Error;
 
-use crate::{database, profiles::profile_project_limit_reached_after_addition};
+use crate::{
+    database,
+    profiles::{profile_project_limit_reached_after_addition, profile_terminal_tab_limit_reached},
+};
 
 #[derive(Debug)]
 pub struct AddProfileProjects {
@@ -16,6 +19,8 @@ pub enum AddProfileProjectsError {
     ProfileNotFound(ProfileId),
     #[error("profile project limit reached")]
     ProjectLimitReached,
+    #[error("profile terminal tab limit reached")]
+    TerminalTabLimitReached,
     #[error(transparent)]
     Unexpected(#[from] anyhow::Error),
 }
@@ -53,7 +58,7 @@ pub async fn execute(
             )
             FROM project
             WHERE project_id = ?2
-              AND disabled_at IS NULL
+              AND paused_at IS NULL
             ON CONFLICT (profile_id, project_id) DO NOTHING
             "#,
             profile_id,
@@ -73,6 +78,9 @@ pub async fn execute(
     .context("counting profile projects after append")?;
     if profile_project_limit_reached_after_addition(project_added, profile_project_count) {
         return Err(AddProfileProjectsError::ProjectLimitReached);
+    }
+    if profile_terminal_tab_limit_reached(&mut transaction, profile_id).await? {
+        return Err(AddProfileProjectsError::TerminalTabLimitReached);
     }
 
     transaction

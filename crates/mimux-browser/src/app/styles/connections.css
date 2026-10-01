@@ -2,16 +2,25 @@
   .connection-notice { @apply mx-auto flex w-full max-w-5xl shrink-0 flex-wrap items-center justify-center gap-3 border-b border-line bg-surface px-4 py-3 text-sm text-text; }
   .connection-section { @apply flex flex-col gap-3 p-4; }
   .connection-heading { @apply text-base font-semibold text-text; }
+  .connection-title { @apply text-xl font-semibold leading-snug text-text; }
   .connection-description { @apply text-sm leading-relaxed text-dim; }
   .connection-address { @apply break-all rounded-lg bg-bg2 p-3 font-mono text-xs text-text select-text; }
-  .connection-pairing-digits { @apply text-center font-mono text-3xl tracking-widest text-text select-text; }
+  .connection-pairing { @apply flex flex-col gap-3 border-t border-line pt-4; }
+  .connection-pairing-layout { @apply grid items-center gap-4 sm:grid-cols-[minmax(0,1fr)_12rem]; }
+  .connection-pairing-instructions { @apply flex min-w-0 flex-col gap-3; }
+  .connection-pairing-digits { @apply font-mono text-4xl tracking-widest text-text select-text; }
+  .connection-success { @apply rounded-lg bg-accent/10 p-3 text-sm font-semibold text-text; }
+  .connection-details-toggle { @apply min-h-11 cursor-pointer content-center rounded text-sm leading-relaxed text-dim focus-visible:outline-2 focus-visible:outline-accent; }
   .connection-actions { @apply flex flex-wrap items-center gap-2; }
   .connection-error { @apply text-sm text-danger; }
-  .connection-qr { @apply mx-auto w-full max-w-72 rounded-xl bg-white p-3; }
+  .connection-qr { @apply mx-auto w-full max-w-48 rounded-xl bg-white p-3; }
   .connection-qr svg { @apply h-auto w-full; }
-  .connection-device { @apply flex flex-wrap items-center justify-between gap-3 border-t border-line py-3; }
-  .connection-pair-header { @apply flex flex-wrap items-center justify-between gap-4; }
+  .connection-device { @apply flex items-center justify-between gap-3 border-t border-line py-3; }
+  .connection-device-details { @apply min-w-0 flex-1 wrap-anywhere; }
   .connection-setting-row { @apply flex items-center justify-between gap-4 border-b border-line p-4; }
   .connection-setting-row > div { @apply min-w-0 flex-1; }
+  .connection-setup { @apply min-w-0; }
+  .connection-setup-toggle { @apply min-h-touch-target cursor-pointer content-center rounded-lg bg-accent px-4 py-3 text-sm font-semibold text-bg2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent; }
+  .connection-setup-content { @apply flex flex-col items-start gap-4 pt-4; }
   .connection-install-steps { @apply list-decimal space-y-3 pl-5 text-sm leading-relaxed text-dim; }
 }

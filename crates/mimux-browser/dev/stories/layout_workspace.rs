@@ -12,16 +12,18 @@ use self::{
     state::{ActionId, Arrangement, Layout, Section, Setup, Workspace},
 };
 use crate::{
-    button::{Button, ButtonSize, ButtonVariant},
-    chevron::Chevron,
-    dialog::{DialogModal, DialogRoot, use_dialog_control},
-    header_icon_button::HeaderIconButton,
-    icon_button::{IconButton, IconButtonVariant},
-    icon_tile::{IconTile, IconTileSize},
-    lucide_icon::LucideIcon,
-    page_title::{PageTitle, PageTitleHelp},
     preview::ComponentPreview,
-    star_indicator::StarIndicator,
+    shared::ui::{
+        button::{Button, ButtonSize, ButtonVariant},
+        chevron::Chevron,
+        dialog::{DialogModal, DialogRoot, use_dialog_control},
+        header_icon_button::HeaderIconButton,
+        icon_button::{IconButton, IconButtonVariant},
+        icon_tile::{IconTile, IconTileSize},
+        lucide_icon::LucideIcon,
+        page_title::{PageTitle, PageTitleHelp},
+        star_indicator::StarIndicator,
+    },
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -164,7 +166,19 @@ fn LayoutWorkspace(workspace: Workspace) -> impl IntoView {
             <WorkspaceSave workspace pending />
             <super::page_headers::PreviewNavigation />
         </section>
-        {move || editing.get().map(|id| view! { <ActionEditor workspace id /> })}
+        {move || {
+            editing
+                .get()
+                .map(|id| {
+                    view! {
+                        <ActionEditor
+                            saved=workspace.action(id)
+                            status=workspace.status
+                            usages=Signal::derive(move || workspace.usages(id))
+                        />
+                    }
+                })
+        }}
     }
 }
 
@@ -401,10 +415,12 @@ fn ActionList(
     submenu: bool,
 ) -> impl IntoView {
     let arrangement = workspace.arrangement(layout, section, submenu);
+    let actions = ActionId::ALL.map(|id| (id, workspace.action(id)));
     view! {
         <div class="layout-workspace-list-toolbar">
             <ActionLibrary
-                workspace
+                actions
+                status=workspace.status
                 arrangement
                 trigger_id=format!("layout-story-add-{layout:?}-{section:?}-{submenu}")
             />

@@ -1,4 +1,4 @@
-use std::time::Duration;
+use mimux_models::connections::TAILSCALE_CLI_DURATION_MAX;
 
 use crate::{
     cli::{AutostartCommand, Cli, Command, TailscaleCommand},
@@ -9,7 +9,6 @@ use crate::{
 };
 
 const DEFAULT_PORT: u16 = 7681;
-const COMMAND_TIMEOUT: Duration = Duration::from_secs(25);
 
 pub fn run(cli: Cli) -> Outcome {
     let result = tokio::runtime::Builder::new_current_thread()
@@ -48,6 +47,15 @@ async fn run_inner(cli: Cli) -> Result<Outcome, Error> {
                 arguments.command,
             )
         }
+        Command::Project(arguments) => {
+            let configuration = UserConfig::load()?;
+            crate::project::run(
+                configured_port(cli.port, &configuration)?,
+                arguments.command,
+            )
+            .await
+        }
+        Command::Data(arguments) => crate::data::dispatch(arguments.command),
         Command::Setup => {
             let mut configuration = UserConfig::load()?;
             let port = configured_port(cli.port, &configuration)?;
@@ -70,13 +78,17 @@ async fn run_inner(cli: Cli) -> Result<Outcome, Error> {
         Command::Tailscale(args) => {
             let configuration = UserConfig::load()?;
             let port = configured_port(cli.port, &configuration)?;
-            let runner = CommandRunner::new(COMMAND_TIMEOUT);
+            let runner = CommandRunner::new(TAILSCALE_CLI_DURATION_MAX);
             match args.command {
-                TailscaleCommand::Enable => crate::tailscale::enable(port, &runner),
+                TailscaleCommand::Enable(args) => {
+                    crate::tailscale::enable(port, args.json, &runner)
+                }
                 TailscaleCommand::Status(args) => {
                     crate::tailscale::status(port, args.json, &runner)
                 }
-                TailscaleCommand::Disable => crate::tailscale::disable(port, &runner),
+                TailscaleCommand::Disable(args) => {
+                    crate::tailscale::disable(port, args.json, &runner)
+                }
             }
         }
     }

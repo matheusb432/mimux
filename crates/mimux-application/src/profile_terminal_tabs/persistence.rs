@@ -20,18 +20,17 @@ pub(super) async fn load_tabs(
     let rows = sqlx::query(
         r"
         SELECT
-            profile_terminal_tab.project_id,
-            profile_terminal_tab.session_name,
+            project_terminal_tab.project_id,
+            project_terminal_tab.session_name,
             profile_project.position,
             project.mux_session_name
-        FROM profile_terminal_tab
+        FROM project_terminal_tab
         JOIN profile_project
-          ON profile_project.profile_id = profile_terminal_tab.profile_id
-         AND profile_project.project_id = profile_terminal_tab.project_id
-        JOIN project ON project.project_id = profile_terminal_tab.project_id
-        WHERE profile_terminal_tab.profile_id = ?1
+          ON profile_project.project_id = project_terminal_tab.project_id
+        JOIN project ON project.project_id = project_terminal_tab.project_id
+        WHERE profile_project.profile_id = ?1
           AND profile_project.position IS NOT NULL
-          AND project.disabled_at IS NULL
+          AND project.paused_at IS NULL
         ",
     )
     .bind(profile_id.as_ref())
@@ -82,16 +81,12 @@ pub(super) async fn resolve_managed_project_session(
     let rows = sqlx::query(
         r"
         SELECT project.project_id, project.mux_session_name
-        FROM profile_project
-        JOIN project ON project.project_id = profile_project.project_id
-        WHERE profile_project.profile_id = ?1
-          AND profile_project.position IS NOT NULL
-          AND project.disabled_at IS NULL
-        ORDER BY profile_project.position
+        FROM project
+        WHERE project.paused_at IS NULL
+        ORDER BY project.project_id
         ",
     )
-    .bind(profile_id.as_ref())
-    .fetch_all(connection)
+    .fetch_all(&mut *connection)
     .await
     .context("reading managed project terminal sessions")?;
 
@@ -115,7 +110,19 @@ pub(super) async fn resolve_managed_project_session(
                     .any(|allowed_name| allowed_name == session_name)
             })
         });
-    Ok(owner.map(|(project_id, _)| ManagedProjectSession {
+    let Some((project_id, _)) = owner else {
+        return Ok(None);
+    };
+    let belongs_to_profile = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM profile_project \
+         WHERE profile_id = ?1 AND project_id = ?2 AND position IS NOT NULL)",
+    )
+    .bind(profile_id.as_ref())
+    .bind(project_id.as_ref())
+    .fetch_one(connection)
+    .await
+    .context("checking managed terminal project membership")?;
+    Ok(belongs_to_profile.then(|| ManagedProjectSession {
         project_id: project_id.clone(),
     }))
 }

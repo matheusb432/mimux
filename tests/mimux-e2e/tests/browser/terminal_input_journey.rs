@@ -16,7 +16,10 @@ use mimux_wire::pb::{
     TerminalActionConfiguration, TerminalActionDefinition, TerminalBuiltInAction,
     command_palette_menu_target, terminal_action_definition,
 };
-use playwright_rs::{expect, protocol::Page};
+use playwright_rs::{
+    expect, expect_page,
+    protocol::{Page, SelectOption},
+};
 
 use crate::support::{
     TerminalSwipeDirection, dialog, focus_terminal, get_button, get_button_within, get_group,
@@ -145,7 +148,10 @@ async fn use_keyboard_joystick(page: &Page) -> Result<()> {
 
 async fn configure_directional_controls(page: &Page) -> Result<()> {
     terminal::open_controls(page).await?;
-    get_button(page, "Settings").click(None).await?;
+    get_button(page, "Project").click(None).await?;
+    page.get_by_label("Section", true)
+        .select_option(SelectOption::Value("terminal".into()), None)
+        .await?;
     get_button(page, "Edit layout").click(None).await?;
     crate::support::get_tab(page, "Controls")
         .click(None)
@@ -154,6 +160,7 @@ async fn configure_directional_controls(page: &Page) -> Result<()> {
     get_button(page, "Move Keyboard joystick")
         .click(None)
         .await?;
+    get_button(page, "Settings").click(None).await?;
     get_button(page, "Remove Keyboard joystick")
         .click(None)
         .await?;
@@ -289,6 +296,20 @@ async fn use_keybar_without_restoring_terminal_focus(page: &Page, action_id: i64
         .await?;
     expect(focus_guard.clone()).to_be_focused().await?;
 
+    up_key.click(None).await?;
+    up_key.focus().await?;
+    page.keyboard().press("Enter", None).await?;
+    page.keyboard().press("Space", None).await?;
+    focus_terminal(page).await?;
+    page.keyboard()
+        .type_text("keyboard-activation", None)
+        .await?;
+    terminal::expect_output_contains(
+        page,
+        &format!("{modified_arrow}^[[A^[[A^[[Akeyboard-activation"),
+    )
+    .await?;
+
     control_key.tap(None).await?;
     focus_terminal(page).await?;
     page.keyboard().type_text("l", None).await?;
@@ -422,15 +443,11 @@ async fn use_nested_command_palette(page: &Page) -> Result<()> {
     expect(get_button(page, "Paste clipboard"))
         .to_be_visible()
         .await?;
-    get_button_within(&dialog(page), "Back to previous actions")
-        .tap(None)
-        .await?;
+    get_button_within(&dialog(page), "Back").tap(None).await?;
     expect(get_button(page, "Terminal actions"))
         .to_be_visible()
         .await?;
-    get_button_within(&dialog(page), "Close command palette")
-        .tap(None)
-        .await?;
+    get_button_within(&dialog(page), "Close").tap(None).await?;
     Ok(())
 }
 
@@ -480,9 +497,7 @@ async fn user_operates_and_closes_a_mobile_tmux_session() -> Result<()> {
         server.authorize(page).await?;
 
         page.goto(&server.origin(), None).await?;
-        expect(get_button(page, "New project"))
-            .to_be_visible()
-            .await?;
+        expect(get_button(page, "Projects")).to_be_visible().await?;
 
         page.locator(handles::session_button(MOBILE_SESSION_NAME))
             .click(None)
@@ -536,20 +551,14 @@ async fn user_operates_and_closes_a_mobile_tmux_session() -> Result<()> {
         let actions = page.locator(handles::PROJECT_SESSION_ACTIONS.selector());
         expect(actions.clone()).to_be_visible().await?;
         expect(actions.clone()).to_be_focused().await?;
-        expect(actions.clone())
-            .to_have_attribute("aria-label", "Session mobile_work actions")
-            .await?;
         expect(page.locator(handles::TERM_HOST))
             .to_be_visible()
             .await?;
-        let delete = actions.locator("button[role=\"menuitem\"]");
-        expect(delete.clone())
-            .to_have_text("Delete mobile_work")
+        actions
+            .locator("button[role=\"menuitem\"]")
+            .click(None)
             .await?;
-        delete.click(None).await?;
-        expect(get_button(page, "New project"))
-            .to_be_visible()
-            .await?;
+        expect_page(page).to_have_url(&server.url("/")).await?;
         errors.assert_silent()
     }
     .await;

@@ -2,6 +2,9 @@ use std::{io::IsTerminal as _, path::PathBuf, time::Duration};
 
 use anyhow::Context as _;
 use clap::{Args, Subcommand, ValueEnum};
+use mimux_models::connections::{
+    ConnectionOrigin, LanAccessIssue, LanStatus, PairingGrant, TailscaleAccess,
+};
 use mimux_wire::pb::{self, connection_service_client::ConnectionServiceClient};
 use tonic::{Request, transport::Endpoint};
 
@@ -110,44 +113,25 @@ pub(crate) async fn run(arguments: ConnectionArgs) -> anyhow::Result<()> {
                 .get_connection_status(pb::GetConnectionStatusRequest {})
                 .await?
                 .into_inner();
-            let access = client
-                .get_tailscale_access(pb::GetTailscaleAccessRequest {})
-                .await?
-                .into_inner();
-            let origin = match access.state {
-                Some(pb::get_tailscale_access_response::State::HttpsOrigin(origin)) => Some(origin),
-                _ => status
-                    .lan
-                    .filter(|lan| lan.enabled)
-                    .and_then(|lan| lan.ip_origins.into_iter().next()),
+            let local_origin = ConnectionOrigin::parse(&status.local_origin)
+                .context("the server reported an invalid local origin")?;
+            let lan = lan_status(status.lan)?;
+            let origin = match tailscale_access(&mut client).await? {
+                TailscaleAccess::Enabled(origin) => Some(origin),
+                _ if lan.enabled => lan.ip_origins.into_iter().next(),
+                _ => None,
             };
             let grant = issue_phone_pairing(&mut client, origin, color).await?;
-            let setup = client
-                .issue_pairing_credential(pb::IssuePairingCredentialRequest {
-                    origin: status.local_origin,
-                })
-                .await?
-                .into_inner();
+            let setup = issue_pairing(&mut client, &local_origin).await?;
             let mut fragment = url::form_urlencoded::Serializer::new(String::new());
-            fragment.append_pair(
-                "setup",
-                setup
-                    .url
-                    .split_once("#pair=")
-                    .context("missing setup credential")?
-                    .1,
-            );
+            fragment.append_pair("setup", setup.credential.expose());
             if let Some(grant) = grant {
-                fragment.append_pair("grant_url", &grant.url);
+                fragment.append_pair("grant_url", &grant.url());
                 fragment.append_pair("grant_expires", &grant.expires_at_unix_seconds.to_string());
             }
             let url = format!(
                 "{}/settings/connections#{}",
-                setup
-                    .url
-                    .split_once("/#pair=")
-                    .context("missing setup address")?
-                    .0,
+                setup.origin.as_str(),
                 fragment.finish()
             );
             if no_open {
@@ -168,19 +152,55 @@ pub(crate) async fn run(arguments: ConnectionArgs) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn lan_status(lan: Option<pb::LanAccess>) -> anyhow::Result<LanStatus> {
+    Ok(LanStatus::try_from(lan.context("missing LAN status")?)?)
+}
+
+fn lan_issue_message(issue: LanAccessIssue, port: u16) -> String {
+    match issue {
+        LanAccessIssue::PortUnavailable => {
+            format!("LAN port {port} is unavailable. Choose another port and retry.")
+        }
+        LanAccessIssue::RestartSettingUnsaved => {
+            "LAN stopped, but its restart setting could not be saved. Retry disabling LAN."
+                .to_owned()
+        }
+    }
+}
+
+async fn tailscale_access(client: &mut ConnectionClient) -> anyhow::Result<TailscaleAccess> {
+    let access = client
+        .get_tailscale_access(pb::GetTailscaleAccessRequest {})
+        .await?
+        .into_inner()
+        .access
+        .context("missing Tailscale access")?;
+    Ok(TailscaleAccess::try_from(access)?)
+}
+
+async fn issue_pairing(
+    client: &mut ConnectionClient,
+    origin: &ConnectionOrigin,
+) -> anyhow::Result<PairingGrant> {
+    let response = client
+        .issue_pairing_credential(pb::IssuePairingCredentialRequest {
+            origin: origin.as_str().to_owned(),
+        })
+        .await?
+        .into_inner();
+    Ok(PairingGrant::try_from(response)?)
+}
+
 async fn issue_phone_pairing(
     client: &mut ConnectionClient,
-    origin: Option<String>,
+    origin: Option<ConnectionOrigin>,
     color: bool,
-) -> anyhow::Result<Option<pb::IssuePairingCredentialResponse>> {
+) -> anyhow::Result<Option<PairingGrant>> {
     let Some(origin) = origin else {
         println!("Enable network access in Connections to create a phone pairing code.");
         return Ok(None);
     };
-    let grant = client
-        .issue_pairing_credential(pb::IssuePairingCredentialRequest { origin })
-        .await?
-        .into_inner();
+    let grant = issue_pairing(client, &origin).await?;
     print_pairing(&grant, color)?;
     Ok(Some(grant))
 }
@@ -204,16 +224,22 @@ async fn run_lan(client: &mut ConnectionClient, command: LanCommand) -> anyhow::
             );
         }
         LanCommand::Status { json } => {
-            let lan = client
-                .get_connection_status(pb::GetConnectionStatusRequest {})
-                .await?
-                .into_inner()
-                .lan
-                .context("missing LAN status")?;
+            let lan = lan_status(
+                client
+                    .get_connection_status(pb::GetConnectionStatusRequest {})
+                    .await?
+                    .into_inner()
+                    .lan,
+            )?;
+            let ip_origins = lan
+                .ip_origins
+                .iter()
+                .map(ConnectionOrigin::as_str)
+                .collect::<Vec<_>>();
             if json {
                 println!(
                     "{}",
-                    serde_json::json!({"schema_version":1,"enabled":lan.enabled,"configured_enabled":lan.configured_enabled,"port":lan.port,"ip_origins":lan.ip_origins,"error":lan.error})
+                    serde_json::json!({"schema_version":1,"enabled":lan.enabled,"configured_enabled":lan.configured_enabled,"port":lan.port,"ip_origins":ip_origins,"issue":lan.issue.map(LanAccessIssue::code)})
                 );
             } else {
                 println!(
@@ -221,11 +247,11 @@ async fn run_lan(client: &mut ConnectionClient, command: LanCommand) -> anyhow::
                     if lan.enabled { "enabled" } else { "disabled" },
                     lan.port
                 );
-                for origin in lan.ip_origins {
+                for origin in ip_origins {
                     println!("URL: {origin}");
                 }
-                if let Some(error) = lan.error {
-                    println!("Problem: {error}");
+                if let Some(issue) = lan.issue {
+                    println!("Problem: {}", lan_issue_message(issue, lan.port));
                 }
             }
         }
@@ -240,43 +266,43 @@ async fn run_pair(
     json: bool,
     color: bool,
 ) -> anyhow::Result<()> {
+    let requested = origin
+        .as_deref()
+        .map(ConnectionOrigin::parse)
+        .transpose()
+        .context("the selected origin is invalid")?;
     let selected = match via {
         PairRoute::Lan => {
-            let lan = client
-                .get_connection_status(pb::GetConnectionStatusRequest {})
-                .await?
-                .into_inner()
-                .lan
-                .context("missing LAN status")?;
+            let lan = lan_status(
+                client
+                    .get_connection_status(pb::GetConnectionStatusRequest {})
+                    .await?
+                    .into_inner()
+                    .lan,
+            )?;
             anyhow::ensure!(
                 lan.enabled,
                 "LAN access is disabled; run `mimux lan enable` first"
             );
-            if let Some(origin) = &origin {
+            if let Some(origin) = &requested {
                 anyhow::ensure!(
                     lan.ip_origins.contains(origin),
                     "the selected origin is not a reported LAN address"
                 );
             }
-            origin
+            requested
                 .or_else(|| lan.ip_origins.into_iter().next())
                 .context(
                     "No local network address is available. Join Wi-Fi or Ethernet and retry.",
                 )?
         }
         PairRoute::Tailscale => {
-            let access = client
-                .get_tailscale_access(pb::GetTailscaleAccessRequest {})
-                .await?
-                .into_inner();
-            let Some(pb::get_tailscale_access_response::State::HttpsOrigin(https_origin)) =
-                access.state
-            else {
+            let TailscaleAccess::Enabled(https_origin) = tailscale_access(client).await? else {
                 anyhow::bail!(
                     "Tailscale HTTPS is unavailable; run `mimux tailscale status` for setup details"
                 );
             };
-            if let Some(origin) = origin {
+            if let Some(origin) = requested {
                 anyhow::ensure!(
                     origin == https_origin,
                     "the selected origin is not the configured Tailscale address"
@@ -285,14 +311,11 @@ async fn run_pair(
             https_origin
         }
     };
-    let grant = client
-        .issue_pairing_credential(pb::IssuePairingCredentialRequest { origin: selected })
-        .await?
-        .into_inner();
+    let grant = issue_pairing(client, &selected).await?;
     if json {
         println!(
             "{}",
-            serde_json::json!({"schema_version":1,"url":grant.url,"expires_at_unix_seconds":grant.expires_at_unix_seconds})
+            serde_json::json!({"schema_version":1,"url":grant.url(),"expires_at_unix_seconds":grant.expires_at_unix_seconds})
         );
     } else {
         print_pairing(&grant, color)?;
@@ -301,12 +324,10 @@ async fn run_pair(
     Ok(())
 }
 
-fn print_pairing(grant: &pb::IssuePairingCredentialResponse, color: bool) -> anyhow::Result<()> {
-    let (_, code) = grant
-        .url
-        .split_once("/#pair=")
-        .context("missing pairing code")?;
-    let qr = qrcode::QrCode::new(grant.url.as_bytes())?
+fn print_pairing(grant: &PairingGrant, color: bool) -> anyhow::Result<()> {
+    let url = grant.url();
+    let code = grant.credential.expose();
+    let qr = qrcode::QrCode::new(url.as_bytes())?
         .render::<qrcode::render::unicode::Dense1x2>()
         .dark_color(qrcode::render::unicode::Dense1x2::Light)
         .light_color(qrcode::render::unicode::Dense1x2::Dark)
@@ -322,8 +343,7 @@ fn print_pairing(grant: &pb::IssuePairingCredentialResponse, color: bool) -> any
         code.to_owned()
     };
     println!(
-        "\n{title}\n\n  Code  {code}\n\nOpen on your phone:\n{}\n\nExpires in 15 minutes\n\n{qr}",
-        grant.url
+        "\n{title}\n\n  Code  {code}\n\nOpen on your phone:\n{url}\n\nExpires in 15 minutes\n\n{qr}"
     );
     Ok(())
 }

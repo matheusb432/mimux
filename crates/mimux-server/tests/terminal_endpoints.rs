@@ -9,11 +9,12 @@ use std::{
     time::Duration,
 };
 
+use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use mimux_models::{RecentFilePath, RecentFiles, SessionName};
 use mimux_wire::{
     pb::{
-        CheckTerminalSessionRequest, CreateProjectRequest, CreateProjectTerminalSessionsRequest,
+        CheckTerminalSessionRequest, CreateProjectTerminalSessionsRequest,
         DeleteTerminalSessionRequest, ErrorDetail, ErrorReason, GetSystemSettingsRequest,
         GetUploadFileConstraintsRequest, ListTerminalSessionsRequest,
         SetTerminalShellLifecycleRequest, TerminalShellLifecycle,
@@ -21,11 +22,10 @@ use mimux_wire::{
         system_settings_service_client::SystemSettingsServiceClient,
         terminal_session_service_client::TerminalSessionServiceClient,
     },
-    streaming::StreamMessage,
     terminal::{
-        TerminalClientFrame, TerminalData, TerminalDimensions, TerminalReconnectPolicy,
-        TerminalRejection, TerminalServerFrame, TerminalTarget, decode_terminal_server_frame,
-        encode_terminal_client_frame,
+        TerminalClientFrame, TerminalData, TerminalDimensions, TerminalHello,
+        TerminalReconnectPolicy, TerminalRejection, TerminalServerFrame, TerminalTarget,
+        decode_terminal_server_frame, encode_terminal_client_frame, encode_terminal_hello,
     },
 };
 use prost::Message as _;
@@ -70,7 +70,7 @@ mod common {
     }
 
     pub fn stub_tmux_empty() -> &'static str {
-        "/bin/true"
+        "/usr/bin/true"
     }
 
     /// Reports `itest` as present, then prints attach arguments and runs `cat`.
@@ -152,6 +152,7 @@ mod common {
             .collect::<Vec<_>>();
         Command::new(env!("CARGO_BIN_EXE_mimux-server"))
             .args(["--port", &port.to_string(), "--interface", "127.0.0.1"])
+            .args(super::support::WEBTRANSPORT_PORT_EPHEMERAL_ARGS)
             .env("PATH", std::env::join_paths(path).unwrap())
             .env("SHELL", "/bin/sh")
             .env("LOOM_DATA_DIR", cwd.join("loom-data"))
@@ -175,6 +176,19 @@ mod common {
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         dir
     }
+
+    pub fn strict_zellij() -> tempfile::TempDir {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("zellij");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\ncase \"$*\" in\n  'list-sessions --no-formatting') printf 'itest [Created 1s ago]\\nold [Created 2days ago] (EXITED - attach to resurrect)\\n' ;;\n  'attach itest') printf 'ZELLIJ_EXISTING_READY\\n'; exec cat ;;\n  *) printf 'unexpected zellij args: %s\\n' \"$*\" >&2; exit 64 ;;\nesac\n",
+        ).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        dir
+    }
 }
 
 type TestWebTransport = support::streaming::ClientStream;
@@ -187,34 +201,29 @@ fn session_name(value: &str) -> SessionName {
     SessionName::try_new(value).unwrap()
 }
 
-async fn connect_terminal(port: u16) -> TestWebTransport {
-    support::open_stream(port, mimux_wire::pb::stream_open::Request::Terminal(true)).await
+fn terminal_open_request(target: TerminalTarget) -> mimux_wire::pb::stream_open::Request {
+    mimux_wire::pb::stream_open::Request::Terminal(encode_terminal_hello(&TerminalHello {
+        target,
+        dimensions: terminal_dimensions(),
+    }))
+}
+
+async fn open_terminal(port: u16, target: TerminalTarget) -> TestWebTransport {
+    support::open_stream(port, terminal_open_request(target)).await
+}
+
+async fn open_named_terminal(port: u16, name: &str) -> TestWebTransport {
+    open_terminal(port, TerminalTarget::Named(session_name(name))).await
 }
 
 async fn send_client_frame(ws: &mut TestWebTransport, frame: &TerminalClientFrame) {
-    ws.send(StreamMessage::binary(encode_terminal_client_frame(frame)))
+    ws.send(Bytes::from(encode_terminal_client_frame(frame)))
         .await
         .unwrap();
 }
 
-async fn send_named_hello(ws: &mut TestWebTransport, name: &str) {
-    send_client_frame(
-        ws,
-        &TerminalClientFrame::Hello {
-            target: TerminalTarget::Named(session_name(name)),
-            dimensions: terminal_dimensions(),
-        },
-    )
-    .await;
-}
-
 async fn next_server_frame(ws: &mut TestWebTransport) -> TerminalServerFrame {
-    let message = ws.next().await.unwrap().unwrap();
-    let encoded = match message {
-        StreamMessage::Binary(encoded) => Some(encoded),
-        _ => None,
-    }
-    .unwrap();
+    let encoded = ws.next().await.unwrap().unwrap();
     decode_terminal_server_frame(encoded).unwrap()
 }
 
@@ -233,19 +242,13 @@ async fn wait_for_recent_files(ws: &mut TestWebTransport) -> RecentFiles {
     }
 }
 
-async fn next_close_code(ws: &mut TestWebTransport) -> u32 {
-    let message = ws.next().await.unwrap().unwrap();
-    let close = match message {
-        StreamMessage::Close(Some(close)) => Some(close),
-        _ => None,
-    }
-    .unwrap();
-    close.code
+async fn assert_protocol_reset(ws: &mut TestWebTransport) {
+    let error = ws.next().await.unwrap().unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::ConnectionReset, "{error}");
 }
 
 async fn connect_named_terminal(port: u16, name: &str) -> TestWebTransport {
-    let mut ws = connect_terminal(port).await;
-    send_named_hello(&mut ws, name).await;
+    let mut ws = open_named_terminal(port, name).await;
     let reconnect_policy = if name == mimux_server::ECHO_TERM {
         TerminalReconnectPolicy::Explicit
     } else {
@@ -265,23 +268,13 @@ async fn picker_target_completes_the_in_band_handshake() {
     let server = support::spawn_on_free_port(|port| {
         common::spawn_server(port, tmp.path(), common::stub_tmux_empty())
     });
-    let mut ws = connect_terminal(server.port()).await;
-
-    send_client_frame(
-        &mut ws,
-        &TerminalClientFrame::Hello {
-            target: TerminalTarget::Picker,
-            dimensions: terminal_dimensions(),
-        },
-    )
-    .await;
+    let mut ws = open_terminal(server.port(), TerminalTarget::Picker).await;
 
     assert_eq!(
         next_server_frame(&mut ws).await,
         TerminalServerFrame::Hello {
             reconnect_policy: TerminalReconnectPolicy::Explicit,
             stream_state: mimux_wire::terminal::TerminalStreamState::Fresh,
-            resume_probe_supported: true,
         }
     );
     let _ = ws.close().await;
@@ -335,7 +328,6 @@ async fn foreground_probe_preserves_the_open_terminal_and_echoes_the_nonce() {
 enum SocketEvent {
     Frame(TerminalServerFrame),
     InvalidFrame(String),
-    Control,
     Closed,
     TimedOut,
 }
@@ -356,12 +348,11 @@ fn decode_socket_event(encoded: bytes::Bytes) -> SocketEvent {
 
 async fn next_socket_event<S>(ws: &mut S, wait: Duration) -> SocketEvent
 where
-    S: futures_util::Stream<Item = Result<StreamMessage, std::io::Error>> + Unpin,
+    S: futures_util::Stream<Item = Result<Bytes, std::io::Error>> + Unpin,
 {
     match tokio::time::timeout(wait, ws.next()).await {
-        Ok(Some(Ok(StreamMessage::Binary(encoded)))) => decode_socket_event(encoded),
-        Ok(Some(Ok(StreamMessage::Close(_)) | Err(_)) | None) => SocketEvent::Closed,
-        Ok(Some(Ok(_))) => SocketEvent::Control,
+        Ok(Some(Ok(encoded))) => decode_socket_event(encoded),
+        Ok(Some(Err(_)) | None) => SocketEvent::Closed,
         Err(_) => SocketEvent::TimedOut,
     }
 }
@@ -373,14 +364,14 @@ async fn append_next_output<S>(
     timeout_action: TimeoutAction,
 ) -> bool
 where
-    S: futures_util::Stream<Item = Result<StreamMessage, std::io::Error>> + Unpin,
+    S: futures_util::Stream<Item = Result<Bytes, std::io::Error>> + Unpin,
 {
     match next_socket_event(ws, wait).await {
         SocketEvent::Frame(TerminalServerFrame::Output(data)) => {
             output.extend_from_slice(data.as_bytes());
             true
         }
-        SocketEvent::Frame(_) | SocketEvent::InvalidFrame(_) | SocketEvent::Control => true,
+        SocketEvent::Frame(_) | SocketEvent::InvalidFrame(_) => true,
         SocketEvent::Closed => false,
         SocketEvent::TimedOut => timeout_action == TimeoutAction::Continue,
     }
@@ -394,7 +385,7 @@ async fn collect_terminal_output<S, F>(
     complete: F,
 ) -> Vec<u8>
 where
-    S: futures_util::Stream<Item = Result<StreamMessage, std::io::Error>> + Unpin,
+    S: futures_util::Stream<Item = Result<Bytes, std::io::Error>> + Unpin,
     F: Fn(&[u8]) -> bool,
 {
     let deadline = tokio::time::Instant::now() + bound;
@@ -425,10 +416,7 @@ async fn record_next_exit(
             observation.closed = true;
             false
         }
-        SocketEvent::Frame(_)
-        | SocketEvent::InvalidFrame(_)
-        | SocketEvent::Control
-        | SocketEvent::TimedOut => true,
+        SocketEvent::Frame(_) | SocketEvent::InvalidFrame(_) | SocketEvent::TimedOut => true,
     }
 }
 
@@ -439,31 +427,31 @@ async fn observe_terminal_exit(ws: &mut TestWebTransport) -> TerminalExitObserva
     observation
 }
 
+#[cfg(target_os = "linux")]
 async fn flood_input(ws: &mut TestWebTransport, encoded: &[u8]) {
     for _ in 0..512 {
-        if ws
-            .send(StreamMessage::binary(encoded.to_vec()))
-            .await
-            .is_err()
-        {
+        if ws.send(Bytes::from(encoded.to_vec())).await.is_err() {
             return;
         }
     }
 }
 
+#[cfg(target_os = "linux")]
 async fn wait_for_socket_close(ws: &mut TestWebTransport) -> bool {
     loop {
         match ws.next().await {
-            Some(Ok(StreamMessage::Close(_)) | Err(_)) | None => return true,
+            Some(Err(_)) | None => return true,
             Some(Ok(_)) => {}
         }
     }
 }
 
+#[cfg(target_os = "linux")]
 async fn echo_roundtrip_with_default_bound(port: u16) -> Result<(), String> {
     echo_roundtrip(port, Duration::from_secs(10)).await
 }
 
+#[cfg(target_os = "linux")]
 async fn run_echo_batch(port: u16) {
     let mut tasks = tokio::task::JoinSet::new();
     for _ in 0..16 {
@@ -474,6 +462,7 @@ async fn run_echo_batch(port: u16) {
     }
 }
 
+#[cfg(target_os = "linux")]
 async fn wait_for_child_baseline(parent_pid: u32, baseline: &[u32], round: usize) {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     while direct_child_pids(parent_pid) != baseline {
@@ -485,6 +474,7 @@ async fn wait_for_child_baseline(parent_pid: u32, baseline: &[u32], round: usize
     }
 }
 
+#[cfg(target_os = "linux")]
 async fn run_concurrent_echo_round(port: u16, parent_pid: u32, baseline: &[u32], round: usize) {
     run_echo_batch(port).await;
     wait_for_child_baseline(parent_pid, baseline, round).await;
@@ -492,9 +482,8 @@ async fn run_concurrent_echo_round(port: u16, parent_pid: u32, baseline: &[u32],
 
 async fn receive_handshake(ws: &mut TestWebTransport) -> Result<TerminalServerFrame, String> {
     match ws.next().await {
-        Some(Ok(StreamMessage::Binary(encoded))) => decode_terminal_server_frame(encoded)
+        Some(Ok(encoded)) => decode_terminal_server_frame(encoded)
             .map_err(|error| format!("handshake decode failed: {error}")),
-        Some(Ok(message)) => Err(format!("unexpected handshake frame: {message:?}")),
         Some(Err(error)) => Err(format!("handshake receive failed: {error}")),
         None => Err("socket closed before handshake".to_string()),
     }
@@ -510,7 +499,7 @@ async fn append_next_echo_output(
             Ok(true)
         }
         SocketEvent::InvalidFrame(error) => Err(format!("output decode failed: {error}")),
-        SocketEvent::Frame(_) | SocketEvent::Control => Ok(true),
+        SocketEvent::Frame(_) => Ok(true),
         SocketEvent::Closed | SocketEvent::TimedOut => Ok(false),
     }
 }
@@ -530,7 +519,7 @@ async fn collect_echo_output(
 
 async fn collect_until_terminal_ready<S>(ws: &mut S, ready: &str) -> Vec<u8>
 where
-    S: futures_util::Stream<Item = Result<StreamMessage, std::io::Error>> + Unpin,
+    S: futures_util::Stream<Item = Result<Bytes, std::io::Error>> + Unpin,
 {
     collect_terminal_output(
         ws,
@@ -580,22 +569,12 @@ async fn assert_missing_direct_shell_target_is_not_treated_as_mux_session(
     data_root: &Path,
 ) {
     ProjectServiceClient::new(channel.clone())
-        .create_project(CreateProjectRequest {
-            profile_id: None,
-            terminal_layout: None,
-            upload_directory: None,
-            project_id: "MISS".to_owned(),
-            display_name: "Missing".to_owned(),
-            directory: data_root
-                .join("missing-project")
-                .to_string_lossy()
-                .into_owned(),
-            mux_session_name: "missing".to_owned(),
-            color: None,
-            viewable_extensions: vec!["md".to_owned()],
-            file_ignore_mode: mimux_wire::pb::ProjectFileIgnoreMode::GitIgnore.into(),
-            push_notifications: None,
-        })
+        .create_project(support::create_project_request(&support::new_project(
+            "MISS",
+            "Missing",
+            data_root.join("missing-project"),
+            "missing",
+        )))
         .await
         .unwrap();
     let error = TerminalSessionServiceClient::new(channel)
@@ -606,8 +585,7 @@ async fn assert_missing_direct_shell_target_is_not_treated_as_mux_session(
         .unwrap_err();
     assert_eq!(error.code(), tonic::Code::Unavailable);
 
-    let mut ws = connect_terminal(port).await;
-    send_named_hello(&mut ws, "missing").await;
+    let mut ws = open_named_terminal(port, "missing").await;
     assert_eq!(
         next_server_frame(&mut ws).await,
         TerminalServerFrame::Rejected {
@@ -637,19 +615,12 @@ async fn spawn_direct_shell_server(
     });
     let channel = support::connect(server.port()).await;
     ProjectServiceClient::new(channel.clone())
-        .create_project(CreateProjectRequest {
-            profile_id: None,
-            terminal_layout: None,
-            upload_directory: None,
-            project_id: "WORK".to_owned(),
-            display_name: "Work".to_owned(),
-            directory: project_directory.to_string_lossy().into_owned(),
-            mux_session_name: "work".to_owned(),
-            color: None,
-            viewable_extensions: vec!["md".to_owned()],
-            file_ignore_mode: mimux_wire::pb::ProjectFileIgnoreMode::GitIgnore.into(),
-            push_notifications: None,
-        })
+        .create_project(support::create_project_request(&support::new_project(
+            "WORK",
+            "Work",
+            project_directory,
+            "work",
+        )))
         .await
         .unwrap();
     let mut settings = SystemSettingsServiceClient::new(channel);
@@ -717,14 +688,12 @@ async fn assert_direct_shell_reconnect_preserves_state(
     server: &DirectShellServer,
     project_directory: &Path,
 ) {
-    let mut ws = connect_terminal(server.port()).await;
-    send_named_hello(&mut ws, "work").await;
+    let mut ws = open_named_terminal(server.port(), "work").await;
     assert_eq!(
         next_server_frame(&mut ws).await,
         TerminalServerFrame::Hello {
             reconnect_policy: TerminalReconnectPolicy::Automatic,
             stream_state: mimux_wire::terminal::TerminalStreamState::Continued,
-            resume_probe_supported: true,
         }
     );
     assert_direct_shell_directory(&mut ws, project_directory).await;
@@ -752,14 +721,12 @@ async fn assert_direct_shell_reconnect_preserves_state(
         .session_names;
     assert_eq!(available, ["work"]);
 
-    let mut reconnected = connect_terminal(server.port()).await;
-    send_named_hello(&mut reconnected, "work").await;
+    let mut reconnected = open_named_terminal(server.port(), "work").await;
     assert_eq!(
         next_server_frame(&mut reconnected).await,
         TerminalServerFrame::Hello {
             reconnect_policy: TerminalReconnectPolicy::Automatic,
             stream_state: mimux_wire::terminal::TerminalStreamState::Continued,
-            resume_probe_supported: true,
         }
     );
     send_terminal_input(
@@ -995,12 +962,7 @@ async fn deleting_a_direct_shell_ends_its_attachment_and_preserves_other_session
     assert_direct_shell_directory(&mut second, &project_directory).await;
     second.close().await.unwrap();
     let ended = tokio::time::timeout(Duration::from_secs(5), async {
-        while first
-            .next()
-            .await
-            .is_some_and(|message| !matches!(message, Ok(StreamMessage::Close(_)) | Err(_)))
-        {
-        }
+        while first.next().await.is_some_and(|message| message.is_ok()) {}
     })
     .await;
     assert!(ended.is_ok(), "deleted shell attachment remained open");
@@ -1063,14 +1025,12 @@ async fn tmux_named_session_bridges_the_real_server_boundary() {
         common::spawn_server_with_mux(port, cwd.path(), "tmux", mux.path())
     });
 
-    let mut ws = connect_terminal(server.port()).await;
-    send_named_hello(&mut ws, "itest").await;
+    let mut ws = open_named_terminal(server.port(), "itest").await;
     assert_eq!(
         next_server_frame(&mut ws).await,
         TerminalServerFrame::Hello {
             reconnect_policy: TerminalReconnectPolicy::Automatic,
             stream_state: mimux_wire::terminal::TerminalStreamState::Fresh,
-            resume_probe_supported: true,
         }
     );
 
@@ -1084,6 +1044,39 @@ async fn tmux_named_session_bridges_the_real_server_boundary() {
     assert!(
         String::from_utf8_lossy(&output).contains("TMUX_EXISTING_READY"),
         "expected the strict tmux attach branch, got: {output:?}"
+    );
+}
+
+#[tokio::test]
+async fn zellij_named_session_bridges_the_real_server_boundary() {
+    let mux = common::strict_zellij();
+    let cwd = tempfile::tempdir().unwrap();
+    let server = support::spawn_on_free_port(|port| {
+        common::spawn_server_with_mux(port, cwd.path(), "zellij", mux.path())
+    });
+    let mut client = TerminalSessionServiceClient::new(support::connect(server.port()).await);
+    let available = client
+        .list_terminal_sessions(ListTerminalSessionsRequest {})
+        .await
+        .unwrap()
+        .into_inner()
+        .session_names;
+    assert_eq!(available, ["itest"]);
+
+    let mut ws = open_named_terminal(server.port(), "itest").await;
+    assert_eq!(
+        next_server_frame(&mut ws).await,
+        TerminalServerFrame::Hello {
+            reconnect_policy: TerminalReconnectPolicy::Automatic,
+            stream_state: mimux_wire::terminal::TerminalStreamState::Fresh,
+        }
+    );
+    send_terminal_input(&mut ws, b"hello\n".to_vec()).await;
+    let output = collect_until_terminal_ready(&mut ws, "ZELLIJ_EXISTING_READY").await;
+
+    assert!(
+        String::from_utf8_lossy(&output).contains("hello"),
+        "expected zellij PTY byte round trip, got: {output:?}"
     );
 }
 
@@ -1113,99 +1106,52 @@ async fn invalid_session_name_closes_with_a_protocol_error() {
     let server = support::spawn_on_free_port(|port| {
         common::spawn_server_with_mux(port, cwd.path(), "tmux", mux.path())
     });
-    let mut ws = connect_terminal(server.port()).await;
-    let invalid = mimux_wire::pb::TerminalClientFrame {
-        payload: Some(mimux_wire::pb::terminal_client_frame::Payload::Hello(
-            mimux_wire::pb::TerminalClientHello {
-                target: Some(mimux_wire::pb::terminal_client_hello::Target::SessionName(
-                    "bad name".to_owned(),
-                )),
-                dimensions: Some(mimux_wire::pb::TerminalDimensions {
-                    columns: 120,
-                    rows: 40,
-                }),
-            },
+    let invalid = mimux_wire::pb::TerminalClientHello {
+        target: Some(mimux_wire::pb::terminal_client_hello::Target::SessionName(
+            "bad name".to_owned(),
         )),
-    }
-    .encode_to_vec();
-    ws.send(StreamMessage::binary(invalid)).await.unwrap();
+        dimensions: Some(mimux_wire::pb::TerminalDimensions {
+            columns: 120,
+            rows: 40,
+        }),
+    };
+    let mut ws = support::open_stream(
+        server.port(),
+        mimux_wire::pb::stream_open::Request::Terminal(invalid),
+    )
+    .await;
 
-    let close = ws.next().await.unwrap().unwrap();
-    let close = match close {
-        StreamMessage::Close(Some(close)) => Some(close),
-        _ => None,
-    }
-    .unwrap();
-    assert_eq!(close.code, 1002);
+    assert_protocol_reset(&mut ws).await;
 }
 
 #[tokio::test]
-async fn malformed_first_frame_closes_with_a_protocol_error() {
+async fn malformed_stream_open_closes_with_a_protocol_error() {
     let tmp = tempfile::tempdir().unwrap();
     let server = support::spawn_on_free_port(|port| {
         common::spawn_server(port, tmp.path(), common::stub_tmux_empty())
     });
-    let mut ws = connect_terminal(server.port()).await;
-
-    ws.send(StreamMessage::binary(vec![0x80])).await.unwrap();
-
-    assert_eq!(next_close_code(&mut ws).await, 1002);
-}
-
-#[tokio::test]
-async fn text_first_frame_closes_with_a_protocol_error() {
-    let tmp = tempfile::tempdir().unwrap();
-    let server = support::spawn_on_free_port(|port| {
-        common::spawn_server(port, tmp.path(), common::stub_tmux_empty())
-    });
-    let mut ws = connect_terminal(server.port()).await;
-
-    ws.send(StreamMessage::Error(mimux_wire::pb::StreamError::default()))
+    let mut ws = support::stream_connection(server.port())
+        .await
+        .open_raw()
         .await
         .unwrap();
 
-    assert_eq!(next_close_code(&mut ws).await, 1002);
+    ws.send(Bytes::from(vec![0x80])).await.unwrap();
+
+    assert_protocol_reset(&mut ws).await;
 }
 
 #[tokio::test]
-async fn input_before_hello_closes_with_a_protocol_error() {
-    let tmp = tempfile::tempdir().unwrap();
-    let server = support::spawn_on_free_port(|port| {
-        common::spawn_server(port, tmp.path(), common::stub_tmux_empty())
-    });
-    let mut ws = connect_terminal(server.port()).await;
-
-    send_terminal_input(&mut ws, b"too early".to_vec()).await;
-
-    assert_eq!(next_close_code(&mut ws).await, 1002);
-}
-
-#[tokio::test]
-async fn duplicate_hello_closes_with_a_protocol_error() {
+async fn malformed_client_frame_closes_with_a_protocol_error() {
     let tmp = tempfile::tempdir().unwrap();
     let server = support::spawn_on_free_port(|port| {
         common::spawn_server(port, tmp.path(), common::stub_tmux_empty())
     });
     let mut ws = connect_named_terminal(server.port(), mimux_server::ECHO_TERM).await;
 
-    send_named_hello(&mut ws, mimux_server::ECHO_TERM).await;
+    ws.send(Bytes::from(vec![0x80])).await.unwrap();
 
-    assert_eq!(next_close_code(&mut ws).await, 1002);
-}
-
-#[tokio::test]
-async fn missing_hello_times_out_with_a_protocol_error() {
-    let tmp = tempfile::tempdir().unwrap();
-    let server = support::spawn_on_free_port(|port| {
-        common::spawn_server(port, tmp.path(), common::stub_tmux_empty())
-    });
-    let mut ws = connect_terminal(server.port()).await;
-
-    let close_code = tokio::time::timeout(Duration::from_secs(7), next_close_code(&mut ws))
-        .await
-        .unwrap();
-
-    assert_eq!(close_code, 1002);
+    assert_protocol_reset(&mut ws).await;
 }
 
 #[tokio::test]
@@ -1309,7 +1255,14 @@ esac
     });
     let mut ws = connect_named_terminal(server.port(), "itest").await;
     assert!(next_recent_files(&mut ws).await.is_empty());
-    assert_eq!(next_recent_files(&mut ws).await.len(), 1);
+    assert_eq!(
+        next_recent_files(&mut ws)
+            .await
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        [tmp.path().join("seed.md").to_string_lossy()]
+    );
     // Keep consuming the live log for several detection batches after the sole seed output.
     collect_terminal_output(
         &mut ws,
@@ -1446,6 +1399,7 @@ async fn echo_term_bridges_without_resolving_or_touching_tmux() {
 
 /// Verifies that client close kills and reaps the PTY child.
 /// Worker saturation is covered separately because child exit precedes the blocking reader join.
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn echo_term_teardown_kills_and_reaps_child() {
     let (marker_dir, tmux) = common::stub_tmux_marks_calls();
@@ -1483,8 +1437,9 @@ async fn echo_term_teardown_kills_and_reaps_child() {
     drop(marker_dir);
 }
 
-/// Verifies bounded teardown when a client stops reading.
-/// Flooded echo output saturates the send path; the bridge must cancel and reap the child.
+/// Verifies that a client which stops reading stalls the terminal without ending it, and that
+/// closing the stalled stream still reaps the child.
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn echo_term_teardown_survives_nondraining_client() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1492,8 +1447,18 @@ async fn echo_term_teardown_survives_nondraining_client() {
         common::spawn_server(port, tmp.path(), common::stub_tmux_empty())
     });
     let server_pid = server.pid();
-
-    let mut ws = connect_named_terminal(server.port(), mimux_server::ECHO_TERM).await;
+    // The connection outlives the stream, as a browser tab's shared session does.
+    let connection = support::stream_connection(server.port()).await;
+    let mut ws = connection
+        .open(terminal_open_request(TerminalTarget::Named(session_name(
+            mimux_server::ECHO_TERM,
+        ))))
+        .await
+        .unwrap();
+    assert!(matches!(
+        next_server_frame(&mut ws).await,
+        TerminalServerFrame::Hello { .. }
+    ));
 
     // Establish a working bridge before applying backpressure.
     send_terminal_input(&mut ws, b"hi\n".to_vec()).await;
@@ -1513,11 +1478,13 @@ async fn echo_term_teardown_survives_nondraining_client() {
     let cat_pid = find_child_pid(server_pid, "cat").unwrap();
 
     // 32 MiB exceeds the 2 MiB PTY channel plus typical socket buffering.
-    // Bound the flood because sender blockage is setup; child reaping is the assertion.
+    // Bound the flood because sender blockage is setup.
     let chunk = TerminalData::try_new(vec![b'x'; 64 * 1024]).unwrap();
     let encoded = encode_terminal_client_frame(&TerminalClientFrame::Input(chunk));
     let _ = tokio::time::timeout(Duration::from_secs(10), flood_input(&mut ws, &encoded)).await;
+    assert!(proc_exists(cat_pid), "backpressure ended the terminal");
 
+    drop(ws);
     wait_for_process_exit(cat_pid, Duration::from_secs(15)).await;
 }
 
@@ -1575,6 +1542,7 @@ async fn echo_accepts_input_larger_than_read_buffer() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn oversized_message_closes_socket_and_reaps_echo_child() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1587,9 +1555,7 @@ async fn oversized_message_closes_socket_and_reaps_echo_child() {
         .await
         .unwrap();
 
-    ws.send(StreamMessage::binary(vec![b'x'; 128 * 1024]))
-        .await
-        .unwrap();
+    ws.send(Bytes::from(vec![b'x'; 128 * 1024])).await.unwrap();
     let closed = tokio::time::timeout(Duration::from_secs(5), wait_for_socket_close(&mut ws))
         .await
         .unwrap_or(false);
@@ -1600,6 +1566,7 @@ async fn oversized_message_closes_socket_and_reaps_echo_child() {
         .unwrap();
 }
 
+#[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread")]
 async fn concurrent_echo_rounds_return_children_to_baseline() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1617,21 +1584,9 @@ async fn concurrent_echo_rounds_return_children_to_baseline() {
 
 /// Runs a bounded echo-terminal round trip and returns diagnostics to the saturation test.
 async fn echo_roundtrip(port: u16, bound: Duration) -> Result<(), String> {
-    let mut ws = tokio::time::timeout(bound, connect_terminal(port))
+    let mut ws = tokio::time::timeout(bound, open_named_terminal(port, mimux_server::ECHO_TERM))
         .await
         .map_err(|_| "connect timed out".to_owned())?;
-
-    let hello = TerminalClientFrame::Hello {
-        target: TerminalTarget::Named(
-            SessionName::try_new(mimux_server::ECHO_TERM)
-                .map_err(|error| format!("invalid echo session name: {error}"))?,
-        ),
-        dimensions: TerminalDimensions::try_new(120, 40)
-            .map_err(|error| format!("invalid terminal dimensions: {error}"))?,
-    };
-    ws.send(StreamMessage::binary(encode_terminal_client_frame(&hello)))
-        .await
-        .map_err(|e| format!("hello send failed: {e}"))?;
 
     let handshake = tokio::time::timeout(bound, receive_handshake(&mut ws))
         .await
@@ -1640,7 +1595,6 @@ async fn echo_roundtrip(port: u16, bound: Duration) -> Result<(), String> {
         != (TerminalServerFrame::Hello {
             reconnect_policy: TerminalReconnectPolicy::Explicit,
             stream_state: mimux_wire::terminal::TerminalStreamState::Fresh,
-            resume_probe_supported: true,
         })
     {
         return Err(format!("unexpected handshake response: {handshake:?}"));
@@ -1650,7 +1604,7 @@ async fn echo_roundtrip(port: u16, bound: Duration) -> Result<(), String> {
         TerminalData::try_new(b"x\n".to_vec())
             .map_err(|error| format!("invalid echo input: {error}"))?,
     );
-    ws.send(StreamMessage::binary(encode_terminal_client_frame(&input)))
+    ws.send(Bytes::from(encode_terminal_client_frame(&input)))
         .await
         .map_err(|e| format!("input send failed: {e}"))?;
 
@@ -1665,10 +1619,12 @@ async fn echo_roundtrip(port: u16, bound: Duration) -> Result<(), String> {
 
 /// Finds the first direct child with `comm`, tolerating processes that exit during the `/proc`
 /// scan.
+#[cfg(target_os = "linux")]
 fn find_child_pid(parent_pid: u32, comm: &str) -> Option<u32> {
     find_child_pids(parent_pid, comm).into_iter().next()
 }
 
+#[cfg(target_os = "linux")]
 fn find_child_pids(parent_pid: u32, comm: &str) -> Vec<u32> {
     direct_child_pids(parent_pid)
         .into_iter()
@@ -1685,6 +1641,7 @@ fn find_child_pids(parent_pid: u32, comm: &str) -> Vec<u32> {
         .collect()
 }
 
+#[cfg(target_os = "linux")]
 fn direct_child_pids(parent_pid: u32) -> Vec<u32> {
     let Ok(entries) = std::fs::read_dir("/proc") else {
         return Vec::new();
@@ -1720,6 +1677,7 @@ fn direct_child_pids(parent_pid: u32) -> Vec<u32> {
     children
 }
 
+#[cfg(target_os = "linux")]
 async fn wait_for_child_pid(parent_pid: u32, comm: &str, bound: Duration) -> Option<u32> {
     let deadline = tokio::time::Instant::now() + bound;
     loop {
@@ -1733,6 +1691,7 @@ async fn wait_for_child_pid(parent_pid: u32, comm: &str, bound: Duration) -> Opt
     }
 }
 
+#[cfg(target_os = "linux")]
 async fn wait_for_process_exit(pid: u32, bound: Duration) {
     let deadline = tokio::time::Instant::now() + bound;
     while proc_exists(pid) {
@@ -1744,6 +1703,7 @@ async fn wait_for_process_exit(pid: u32, bound: Duration) {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn proc_exists(pid: u32) -> bool {
     std::path::Path::new(&format!("/proc/{pid}")).exists()
 }
@@ -1756,8 +1716,7 @@ async fn missing_tmux_session_is_rejected_without_opening_a_terminal() {
         common::spawn_server_with_mux(port, tmp.path(), "tmux", mux.path())
     });
 
-    let mut ws = connect_terminal(server.port()).await;
-    send_named_hello(&mut ws, "missing").await;
+    let mut ws = open_named_terminal(server.port(), "missing").await;
 
     assert_eq!(
         next_server_frame(&mut ws).await,
@@ -1767,10 +1726,7 @@ async fn missing_tmux_session_is_rejected_without_opening_a_terminal() {
             },
         }
     );
-    assert!(matches!(
-        ws.next().await,
-        Some(Ok(StreamMessage::Close(_))) | None
-    ));
+    assert!(ws.next().await.is_none());
 }
 
 #[tokio::test]
@@ -1781,8 +1737,7 @@ async fn unexpected_tmux_inspection_failure_is_operational_error() {
         common::spawn_server_with_mux(port, tmp.path(), "tmux", mux.path())
     });
 
-    let mut ws = connect_terminal(server.port()).await;
-    send_named_hello(&mut ws, "unexpected").await;
+    let mut ws = open_named_terminal(server.port(), "unexpected").await;
 
     assert_eq!(
         next_server_frame(&mut ws).await,

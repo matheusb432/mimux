@@ -12,14 +12,16 @@ use self::{
     state::{KeyboardMode, Setup, Workspace},
 };
 use crate::{
-    button::{Button, ButtonSize, ButtonVariant},
-    dialog::{DialogActions, DialogModal, DialogModalSize, DialogRoot},
-    icon_button::{IconButton, IconButtonVariant},
-    lucide_icon::LucideIcon,
-    page_title::PageTitle,
     preview::ComponentPreview,
-    select::{Select, SelectOption},
-    tab_rail::{TabRail, TabRailPresentation},
+    shared::ui::{
+        button::{Button, ButtonSize, ButtonVariant},
+        dialog::{DialogActions, DialogModal, DialogModalSize, DialogRoot},
+        icon_button::{IconButton, IconButtonVariant},
+        lucide_icon::LucideIcon,
+        page_title::PageTitle,
+        select::{Select, SelectOption},
+        tab_rail::{TabRail, TabRailPresentation},
+    },
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]

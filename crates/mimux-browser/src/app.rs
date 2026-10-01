@@ -33,7 +33,8 @@ use crate::{
         },
     },
     views::{
-        files::files_view_state::provide_files_state,
+        connections::computers::{self, ComputerClientError, ComputerSelection},
+        files::files_view_state::{provide_file_listing_generation, provide_files_state},
         profiles::api::query::provide_active_profile,
         projects::api::query::provide_project_catalog,
         settings::system_settings::provide_system_settings,
@@ -70,7 +71,7 @@ pub(crate) fn App() -> impl IntoView {
 #[component]
 fn AppShell() -> impl IntoView {
     let i18n = use_i18n();
-    let grpc_client = match mimux_client_from_browser() {
+    let (computer, grpc_client) = match mimux_client_from_browser() {
         Ok(client) => client,
         Err(error) => {
             log_error("Mimux gRPC client initialization failed", error);
@@ -86,6 +87,7 @@ fn AppShell() -> impl IntoView {
         }
     };
     QueryClient::new().provide();
+    provide_context(computer);
     provide_context(grpc_client.clone());
     provide_theme();
     view! {
@@ -102,12 +104,15 @@ fn AuthenticatedAppShell() -> impl IntoView {
     let grpc_client = expect_context::<MimuxClient>();
     provide_active_profile();
     provide_project_catalog();
+    provide_file_listing_generation();
     let system_settings = provide_system_settings(&grpc_client);
     crate::views::settings::push_device::provide_registration_refresh(&grpc_client);
     provide_file_icon_assets(system_settings.file_icon_theme());
     provide_toasts();
     provide_terminal_settings();
     crate::views::files::sort_order_storage::provide_file_sort_order();
+    crate::views::settings::workspace_rail_storage::provide_workspace_rail_preference();
+    crate::views::settings::workspace_resume_preference::provide_workspace_resume_preference();
     provide_files_state();
     files_route_view::provide_files_route_history();
     provide_terminal_state();
@@ -130,7 +135,10 @@ fn AuthenticatedAppShell() -> impl IntoView {
     let route_target = workspace.target;
     let activity_enabled = Memo::new(move |_| {
         system_settings.snapshot.get().is_some_and(|settings| {
-            settings.active_terminal_shell_lifecycle == mimux_models::TerminalShellLifecycle::Tmux
+            settings.active_terminal_shell_lifecycle
+                == mimux_models::TerminalShellLifecycle::Multiplexer(
+                    mimux_models::TerminalMultiplexer::Tmux,
+                )
         })
     });
     crate::views::terminal::terminal_activity::provide_terminal_activity(
@@ -168,30 +176,20 @@ enum MimuxClientInitError {
     MissingWindow,
     #[error("the browser location did not expose its origin")]
     MissingOrigin(#[source] anyhow::Error),
-    #[error("the browser origin is not a valid URL")]
-    InvalidOrigin(#[from] url::ParseError),
-    #[cfg(not(target_arch = "wasm32"))]
-    #[error("the native gRPC channel could not be created")]
-    NativeChannel(#[from] tonic::transport::Error),
+    #[error("the browser origin is not a valid connection origin")]
+    InvalidOrigin(#[from] mimux_models::connections::ConnectionValueError),
+    #[error(transparent)]
+    Client(#[from] ComputerClientError),
 }
 
-fn mimux_client_from_browser() -> Result<MimuxClient, MimuxClientInitError> {
+fn mimux_client_from_browser() -> Result<(ComputerSelection, MimuxClient), MimuxClientInitError> {
     let origin = web_sys::window()
         .ok_or(MimuxClientInitError::MissingWindow)?
         .location()
         .origin()
         .map_err(|error| MimuxClientInitError::MissingOrigin(opaque_diagnostic(&error)))?;
-    let origin = url::Url::parse(&origin)?
-        .to_string()
-        .trim_end_matches('/')
-        .to_owned();
-
-    #[cfg(target_arch = "wasm32")]
-    {
-        Ok(MimuxClient::connect_grpc_web(origin))
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        Ok(MimuxClient::connect_lazy(origin)?)
-    }
+    let selection =
+        ComputerSelection::load(mimux_models::connections::ConnectionOrigin::parse(&origin)?);
+    let client = computers::client_for(&selection.selected)?;
+    Ok((selection, client))
 }

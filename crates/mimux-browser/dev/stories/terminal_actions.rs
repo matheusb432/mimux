@@ -1,4 +1,4 @@
-use crate::key_combination_picker::{KeyCombination, KeyCombinationModifier};
+use crate::shared::ui::key_combination_picker::{KeyCombination, KeyCombinationModifier};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(super) enum PreviewBuiltInAction {
@@ -79,31 +79,30 @@ impl PreviewBuiltInAction {
         }
     }
 
-    pub(super) const fn keybar_label(self) -> Option<&'static str> {
-        match self {
-            Self::Escape => Some("Esc"),
-            Self::Tab => Some("Tab"),
-            Self::Control => Some("Ctrl"),
-            Self::Alt => Some("Alt"),
-            Self::Interrupt => Some("^C"),
-            Self::Backspace => Some("\u{232b}"),
-            Self::Left => Some("\u{2190}"),
-            Self::Up => Some("\u{2191}"),
-            Self::Down => Some("\u{2193}"),
-            Self::Right => Some("\u{2192}"),
-            Self::Home => Some("Home"),
-            Self::End => Some("End"),
-            Self::OpenTerminalPicker
-            | Self::PasteClipboard
-            | Self::BeginSelection
-            | Self::OpenSettings
-            | Self::CycleTheme => None,
-        }
+    pub(super) const fn is_terminal_key(self) -> bool {
+        matches!(
+            self,
+            Self::Escape
+                | Self::Tab
+                | Self::Control
+                | Self::Alt
+                | Self::Interrupt
+                | Self::Backspace
+                | Self::Left
+                | Self::Up
+                | Self::Down
+                | Self::Right
+                | Self::Home
+                | Self::End
+        )
     }
 
     pub(super) const fn icon_id(self) -> &'static str {
         match self {
-            Self::Escape | Self::Tab | Self::Control | Self::Alt => "keyboard",
+            Self::Escape => "keyboard-escape",
+            Self::Tab => "keyboard-tab",
+            Self::Control => "chevron-up",
+            Self::Alt => "option",
             Self::Interrupt => "circle-x",
             Self::Backspace => "delete",
             Self::Left => "arrow-left",

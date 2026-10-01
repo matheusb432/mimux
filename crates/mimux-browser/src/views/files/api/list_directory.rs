@@ -33,8 +33,24 @@ pub(in crate::views::files) enum FileEntryKind {
 }
 
 impl FileEntryKind {
+    /// Decodes a wire kind, rejecting unknown and unspecified values.
+    pub(in crate::views::files) fn decode(raw: i32) -> Option<Self> {
+        match pb::FileEntryKind::try_from(raw).ok()? {
+            pb::FileEntryKind::Unspecified => None,
+            pb::FileEntryKind::Directory => Some(Self::Directory),
+            pb::FileEntryKind::File => Some(Self::File),
+            pb::FileEntryKind::SymlinkDirectory => Some(Self::SymlinkDirectory),
+            pb::FileEntryKind::SymlinkFile => Some(Self::SymlinkFile),
+            pb::FileEntryKind::Other => Some(Self::Other),
+        }
+    }
+
     pub(in crate::views::files) const fn is_dir_like(self) -> bool {
         matches!(self, Self::Directory | Self::SymlinkDirectory)
+    }
+
+    pub(in crate::views::files) const fn is_openable(self) -> bool {
+        !matches!(self, Self::Other)
     }
 }
 
@@ -161,17 +177,9 @@ fn decode_directory(directory: pb::DirectoryListing) -> Option<DirectoryListing>
 }
 
 fn decode_entry(entry: pb::FileEntry) -> Option<FileEntry> {
-    let kind = match pb::FileEntryKind::try_from(entry.kind).ok()? {
-        pb::FileEntryKind::Unspecified => return None,
-        pb::FileEntryKind::Directory => FileEntryKind::Directory,
-        pb::FileEntryKind::File => FileEntryKind::File,
-        pb::FileEntryKind::SymlinkDirectory => FileEntryKind::SymlinkDirectory,
-        pb::FileEntryKind::SymlinkFile => FileEntryKind::SymlinkFile,
-        pb::FileEntryKind::Other => FileEntryKind::Other,
-    };
     Some(FileEntry {
+        kind: FileEntryKind::decode(entry.kind)?,
         name: entry.name,
-        kind,
         size: entry.size_bytes,
         modified: entry.modified_unix_seconds,
     })

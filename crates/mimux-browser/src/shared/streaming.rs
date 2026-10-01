@@ -5,7 +5,7 @@ use std::{
     rc::Rc,
 };
 
-use bytes::BytesMut;
+use bytes::{Bytes, BytesMut};
 use futures_util::{
     FutureExt as _, StreamExt as _,
     future::{LocalBoxFuture, Shared},
@@ -13,7 +13,7 @@ use futures_util::{
 use mimux_client::MimuxClient;
 use mimux_wire::{
     pb,
-    streaming::{FRAME_BYTES_MAX, QUEUE_BYTES_MAX, StreamMessage, decode_frame},
+    streaming::{FRAME_BYTES_MAX, QUEUE_BYTES_MAX, decode_frame, encode_frame},
 };
 use prost::Message as _;
 use tonic::Status;
@@ -125,29 +125,24 @@ async fn session(client: MimuxClient) -> Result<WebTransport, Status> {
 
 #[derive(Clone)]
 pub(crate) struct StreamSender {
-    queue: futures_channel::mpsc::UnboundedSender<Vec<u8>>,
+    queue: futures_channel::mpsc::UnboundedSender<Bytes>,
     queued_bytes: Rc<Cell<usize>>,
     closed: Rc<Cell<bool>>,
 }
 
 impl StreamSender {
-    pub(crate) fn send(&self, bytes: &[u8]) -> Result<(), Status> {
-        let encoded = StreamMessage::binary(bytes.to_vec()).encode();
-        let length = encoded.len();
-        if length > FRAME_BYTES_MAX
-            || self.closed.get()
-            || self.queued_bytes.get().saturating_add(length + 4) > QUEUE_BYTES_MAX
-        {
-            return Err(Status::resource_exhausted(
-                "The stream send buffer is full or closed.",
-            ));
+    pub(crate) fn send(&self, payload: &[u8]) -> Result<(), Status> {
+        let full = || Status::resource_exhausted("The stream send buffer is full or closed.");
+        let mut frame = BytesMut::new();
+        encode_frame(payload, &mut frame).map_err(|_| full())?;
+        let queued_bytes = self.queued_bytes.get().saturating_add(frame.len());
+        if self.closed.get() || queued_bytes > QUEUE_BYTES_MAX {
+            return Err(full());
         }
-        let mut packet = Vec::with_capacity(length + 4);
-        packet.extend_from_slice(&u32::try_from(length).map_err(network_error)?.to_be_bytes());
-        packet.extend_from_slice(&encoded);
-        self.queued_bytes
-            .set(self.queued_bytes.get() + packet.len());
-        self.queue.unbounded_send(packet).map_err(network_error)
+        self.queued_bytes.set(queued_bytes);
+        self.queue
+            .unbounded_send(frame.freeze())
+            .map_err(network_error)
     }
 
     pub(crate) fn is_open(&self) -> bool {
@@ -183,7 +178,7 @@ impl BrowserStream {
             .dyn_into::<ReadableStreamDefaultReader>()
             .map_err(network_error)?;
         let writer = stream.writable().get_writer().map_err(network_error)?;
-        let (queue, receiver) = futures_channel::mpsc::unbounded::<Vec<u8>>();
+        let (queue, receiver) = futures_channel::mpsc::unbounded::<Bytes>();
         let sender = StreamSender {
             queue,
             queued_bytes: Rc::new(Cell::new(0)),
@@ -196,7 +191,7 @@ impl BrowserStream {
         let closed = sender.closed.clone();
         wasm_bindgen_futures::spawn_local(async move {
             let _ = futures_util::future::Abortable::new(
-                write_packets(receiver, output, input, queued_bytes, closed),
+                write_frames(receiver, output, input, queued_bytes, closed),
                 registration,
             )
             .await;
@@ -217,12 +212,12 @@ impl BrowserStream {
         Ok(stream)
     }
 
-    pub(crate) async fn next(&mut self) -> Result<Option<Vec<u8>>, Status> {
+    pub(crate) async fn next(&mut self) -> Result<Option<Bytes>, Status> {
         loop {
-            if let Some(message) = decode_frame(&mut self.buffer)
+            if let Some(payload) = decode_frame(&mut self.buffer)
                 .map_err(|_| Status::data_loss("Invalid stream frame."))?
             {
-                return message_payload(message);
+                return Ok(Some(payload));
             }
             let result = JsFuture::from(self.reader.read())
                 .await
@@ -237,12 +232,15 @@ impl BrowserStream {
             let chunk = js_sys::Reflect::get(&result, &JsValue::from_str("value"))
                 .map_err(network_error)?;
             let chunk = js_sys::Uint8Array::new(&chunk);
-            if self.buffer.len().saturating_add(chunk.length() as usize) > FRAME_BYTES_MAX * 2 {
+            let start = self.buffer.len();
+            let end = start.saturating_add(chunk.length() as usize);
+            if end > FRAME_BYTES_MAX * 2 {
                 return Err(Status::resource_exhausted(
                     "The stream receive buffer is full.",
                 ));
             }
-            self.buffer.extend_from_slice(&chunk.to_vec());
+            self.buffer.resize(end, 0);
+            chunk.copy_to(&mut self.buffer[start..]);
         }
     }
 }
@@ -278,47 +276,33 @@ impl<T: prost::Message + Default> Updates<T> {
         self.stream
             .next()
             .await?
-            .map(|bytes| {
-                T::decode(bytes.as_slice()).map_err(|_| Status::data_loss("Invalid stream update."))
-            })
+            .map(|bytes| T::decode(bytes).map_err(|_| Status::data_loss("Invalid stream update.")))
             .transpose()
     }
 }
 
-async fn write_packets(
-    mut receiver: futures_channel::mpsc::UnboundedReceiver<Vec<u8>>,
+async fn write_frames(
+    mut receiver: futures_channel::mpsc::UnboundedReceiver<Bytes>,
     writer: web_sys::WritableStreamDefaultWriter,
     reader: ReadableStreamDefaultReader,
     queued_bytes: Rc<Cell<usize>>,
     closed: Rc<Cell<bool>>,
 ) {
-    while let Some(packet) = receiver.next().await {
-        let bytes = js_sys::Uint8Array::from(packet.as_slice());
+    while let Some(frame) = receiver.next().await {
+        let bytes = js_sys::Uint8Array::from(frame.as_ref());
         if JsFuture::from(writer.write_with_chunk(&bytes))
             .await
             .is_err()
         {
             break;
         }
-        queued_bytes.set(queued_bytes.get().saturating_sub(packet.len()));
+        queued_bytes.set(queued_bytes.get().saturating_sub(frame.len()));
     }
     closed.set(true);
     let _ = JsFuture::from(reader.cancel()).await;
 }
 
-fn message_payload(message: StreamMessage) -> Result<Option<Vec<u8>>, Status> {
-    match message {
-        StreamMessage::Binary(bytes) => Ok(Some(bytes.to_vec())),
-        StreamMessage::Close(_) => Ok(None),
-        StreamMessage::Error(error) => Err(Status::with_details(
-            tonic::Code::from_i32(error.code),
-            error.message,
-            error.details.into(),
-        )),
-    }
-}
-
-fn stream_end(buffer: &[u8]) -> Result<Option<Vec<u8>>, Status> {
+fn stream_end(buffer: &[u8]) -> Result<Option<Bytes>, Status> {
     if buffer.is_empty() {
         Ok(None)
     } else {

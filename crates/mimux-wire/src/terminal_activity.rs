@@ -13,19 +13,12 @@ use crate::pb;
 pub const TERMINAL_ACTIVITY_FRAME_BYTES_MAX: usize = 1024 * 1024;
 pub const TERMINAL_ACTIVITY_CLIENT_FRAME_BYTES_MAX: usize = 8192;
 
-#[derive(Debug, Eq, PartialEq)]
-pub enum TerminalActivityServerFrame {
-    Snapshot(TerminalActivitySnapshot),
-    Heartbeat,
-}
-
 #[derive(Debug, Error)]
 #[error("invalid terminal activity frame")]
 pub struct DecodeTerminalActivityError;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TerminalActivityClientFrame {
-    HeartbeatAck,
     Refresh,
     Subscribe(TerminalActivitySubscriptions),
 }
@@ -44,9 +37,6 @@ pub fn encode_client(frame: TerminalActivityClientFrame) -> Vec<u8> {
                     viewed_session_name: subscriptions.viewed().map(ToString::to_string),
                 },
             )
-        }
-        TerminalActivityClientFrame::HeartbeatAck => {
-            pb::terminal_activity_client_frame::Payload::HeartbeatAck(true)
         }
         TerminalActivityClientFrame::Refresh => {
             pb::terminal_activity_client_frame::Payload::Refresh(true)
@@ -83,9 +73,6 @@ pub fn decode_client(
                     .map_err(|_| DecodeTerminalActivityError)?,
             ))
         }
-        Some(pb::terminal_activity_client_frame::Payload::HeartbeatAck(true)) => {
-            Ok(TerminalActivityClientFrame::HeartbeatAck)
-        }
         Some(pb::terminal_activity_client_frame::Payload::Refresh(true)) => {
             Ok(TerminalActivityClientFrame::Refresh)
         }
@@ -94,18 +81,15 @@ pub fn decode_client(
 }
 
 #[must_use]
-pub fn encode(frame: &TerminalActivityServerFrame) -> Vec<u8> {
-    let payload = match frame {
-        TerminalActivityServerFrame::Heartbeat => {
-            pb::terminal_activity_server_frame::Payload::Heartbeat(true)
-        }
-        TerminalActivityServerFrame::Snapshot(TerminalActivitySnapshot::Unsupported) => {
+pub fn encode(snapshot: &TerminalActivitySnapshot) -> Vec<u8> {
+    let payload = match snapshot {
+        TerminalActivitySnapshot::Unsupported => {
             pb::terminal_activity_server_frame::Payload::Unsupported(true)
         }
-        TerminalActivityServerFrame::Snapshot(TerminalActivitySnapshot::Unavailable) => {
+        TerminalActivitySnapshot::Unavailable => {
             pb::terminal_activity_server_frame::Payload::Unavailable(true)
         }
-        TerminalActivityServerFrame::Snapshot(TerminalActivitySnapshot::Known(sessions)) => {
+        TerminalActivitySnapshot::Known(sessions) => {
             let sessions = sessions
                 .iter()
                 .map(|(name, activity)| pb::TerminalSessionActivity {
@@ -127,16 +111,13 @@ pub fn encode(frame: &TerminalActivityServerFrame) -> Vec<u8> {
     .encode_to_vec()
 }
 
-pub fn decode(encoded: &[u8]) -> Result<TerminalActivityServerFrame, DecodeTerminalActivityError> {
+pub fn decode(encoded: &[u8]) -> Result<TerminalActivitySnapshot, DecodeTerminalActivityError> {
     if encoded.len() > TERMINAL_ACTIVITY_FRAME_BYTES_MAX {
         return Err(DecodeTerminalActivityError);
     }
     let frame = pb::TerminalActivityServerFrame::decode(encoded)
         .map_err(|_| DecodeTerminalActivityError)?;
     let snapshot = match frame.payload.ok_or(DecodeTerminalActivityError)? {
-        pb::terminal_activity_server_frame::Payload::Heartbeat(true) => {
-            return Ok(TerminalActivityServerFrame::Heartbeat);
-        }
         pb::terminal_activity_server_frame::Payload::Unsupported(true) => {
             TerminalActivitySnapshot::Unsupported
         }
@@ -162,7 +143,7 @@ pub fn decode(encoded: &[u8]) -> Result<TerminalActivityServerFrame, DecodeTermi
         }
         _ => return Err(DecodeTerminalActivityError),
     };
-    Ok(TerminalActivityServerFrame::Snapshot(snapshot))
+    Ok(snapshot)
 }
 
 fn decode_name(raw: &str) -> Result<SessionName, DecodeTerminalActivityError> {
@@ -187,9 +168,8 @@ mod tests {
             (SessionName::try_new("work-1").unwrap(), None),
         ])
         .unwrap();
-        let frame =
-            TerminalActivityServerFrame::Snapshot(TerminalActivitySnapshot::Known(sessions));
-        assert_eq!(decode(&encode(&frame)).unwrap(), frame);
+        let snapshot = TerminalActivitySnapshot::Known(sessions);
+        assert_eq!(decode(&encode(&snapshot)).unwrap(), snapshot);
     }
 
     #[test]

@@ -13,6 +13,7 @@ const SNAPSHOT: &str = r"(host) => {
     const buffer = terminal.buffer.active;
     return {
         columns: terminal.cols,
+        rows: terminal.rows,
         lines: Array.from({ length: Math.min(buffer.length, 1000) }, (_, index) =>
             buffer.getLine(index)?.translateToString(true) ?? ''),
     };
@@ -21,6 +22,7 @@ const SNAPSHOT: &str = r"(host) => {
 #[derive(Deserialize, Debug)]
 pub(super) struct Snapshot {
     pub columns: u32,
+    pub rows: u32,
     pub lines: Vec<String>,
 }
 

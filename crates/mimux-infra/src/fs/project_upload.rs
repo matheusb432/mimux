@@ -17,7 +17,7 @@ pub(super) fn prepare_directory(
     let directory = if let Some(relative) = destination.relative_path() {
         create_project_directory(project.as_ref(), relative)
     } else {
-        fs::create_dir_all(&requested).and_then(|()| fs::canonicalize(&requested))
+        fs::create_dir_all(&requested).and_then(|()| dunce::canonicalize(&requested))
     }
     .map_err(|error| storage_error(&requested, &error))?;
     if destination.uses_mimux_directory(project) {
@@ -30,11 +30,11 @@ pub(super) fn prepare_directory(
 }
 
 fn create_project_directory(project: &Path, relative: &Path) -> io::Result<PathBuf> {
-    let root = fs::canonicalize(project)?;
+    let root = dunce::canonicalize(project)?;
     let mut directory = root.clone();
     for component in relative.components() {
         directory.push(component);
-        match fs::canonicalize(&directory) {
+        match dunce::canonicalize(&directory) {
             Ok(canonical) => directory = canonical,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 match fs::create_dir(&directory) {
@@ -42,7 +42,7 @@ fn create_project_directory(project: &Path, relative: &Path) -> io::Result<PathB
                     Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                     Err(error) => return Err(error),
                 }
-                directory = fs::canonicalize(&directory)?;
+                directory = dunce::canonicalize(&directory)?;
             }
             Err(error) => return Err(error),
         }

@@ -12,7 +12,7 @@ use mimux_models::{
 };
 
 use self::form::{LayoutAppearanceFields, LayoutFormState, LayoutMetadataFields};
-use super::{api, setup_delete::SetupDelete};
+use super::{api, layout_editor_tour, setup_delete::SetupDelete};
 use crate::{
     app::application_navigation::use_app_navigation,
     shared::{
@@ -215,10 +215,12 @@ pub(super) fn LayoutEditor(
             on_back
                 .unwrap_or_else(|| Callback::new(move |()| navigation.settings.terminal_layouts())),
         )
+        .with_guide(layout_editor_tour::LAYOUT_EDITOR_TOUR)
         .with_action(ViewFn::from(move || {
             view! {
                 <IconButton
                     variant=IconButtonVariant::Primary
+                    attr:data-tour=layout_editor_tour::SAVE_ANCHOR.value()
                     button_type=ButtonType::Submit
                     form_id="terminal-layout-form"
                     aria_label=t_string!(i18n, project_detail.save)
@@ -237,6 +239,7 @@ pub(super) fn LayoutEditor(
                 view! {
                     <TabRail
                         presentation=TabRailPresentation::Embedded
+                        tour_anchor=layout_editor_tour::TABS_ANCHOR
                         aria_label=t_string!(i18n, terminal_layouts.editor_tabs).to_owned()
                     >
                         <LayoutTab
@@ -270,6 +273,7 @@ pub(super) fn LayoutEditor(
                         </Show>
                     </div>
                     <LayoutMetadataFields
+                        attr:data-tour=layout_editor_tour::FIELDS_ANCHOR.value()
                         state
                         pending=Signal::derive(move || {
                             save.pending().get() || tab.get() != EditorTab::Details
@@ -283,7 +287,10 @@ pub(super) fn LayoutEditor(
             {id
                 .map(|id| {
                     view! {
-                        <div class:hidden=move || tab.get() != EditorTab::Details>
+                        <div
+                            class:hidden=move || tab.get() != EditorTab::Details
+                            data-tour=layout_editor_tour::DELETE_ANCHOR.value()
+                        >
                             <SetupDelete target=super::setup_delete::SetupDeleteTarget::Layout(
                                 id,
                             ) />

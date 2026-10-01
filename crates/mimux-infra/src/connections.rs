@@ -5,10 +5,8 @@ use std::{
 };
 
 use anyhow::Context as _;
-use mimux_models::connections::{ConnectionCredential, PairingCredential};
+use mimux_models::connections::{ConnectionCredential, HostCredentialFile, PairingCredential};
 use sha2::{Digest as _, Sha256};
-
-pub const HOST_CREDENTIAL_FILE: &str = "host-credential";
 
 pub fn generate_credential() -> anyhow::Result<ConnectionCredential> {
     let mut bytes = [0; 32];
@@ -40,26 +38,30 @@ pub fn credential_hash(credential: &ConnectionCredential) -> [u8; 32] {
 }
 
 pub fn read_host_credential(directory: &Path) -> anyhow::Result<ConnectionCredential> {
-    let mut value = String::new();
-    let file = fs::File::open(directory.join(HOST_CREDENTIAL_FILE))
+    let file = fs::File::open(directory.join(HostCredentialFile::NAME))
         .context("opening the host credential; start Mimux first")?;
     #[cfg(unix)]
-    {
+    let unix_mode = {
         use std::os::unix::fs::PermissionsExt as _;
-        anyhow::ensure!(
-            file.metadata()?.permissions().mode().trailing_zeros() >= 6,
-            "the host credential must be readable only by its owner; set its permissions to 600"
-        );
-    }
-    file.take(65)
-        .read_to_string(&mut value)
+        Some(
+            file.metadata()
+                .context("reading host credential permissions")?
+                .permissions()
+                .mode(),
+        )
+    };
+    #[cfg(not(unix))]
+    let unix_mode = None;
+    let mut contents = String::new();
+    file.take(HostCredentialFile::READ_BYTES_MAX)
+        .read_to_string(&mut contents)
         .context("reading the host credential")?;
-    ConnectionCredential::parse(value).context("reading a valid host credential")
+    Ok(HostCredentialFile::decode(unix_mode, contents)?)
 }
 
 pub fn host_credential(directory: &Path) -> anyhow::Result<ConnectionCredential> {
     fs::create_dir_all(directory).context("creating the connection state directory")?;
-    let path = directory.join(HOST_CREDENTIAL_FILE);
+    let path = directory.join(HostCredentialFile::NAME);
     if path.exists() {
         return read_host_credential(directory);
     }

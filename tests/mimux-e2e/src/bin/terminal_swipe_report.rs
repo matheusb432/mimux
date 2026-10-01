@@ -5,10 +5,15 @@ mod workspace;
 
 use std::{fs, path::Path, time::Duration};
 
-use anyhow::{Context as _, Result, ensure};
+use anyhow::{Context as _, Result};
 use mimux_benchmarks::{
-    custom_report::{self, ReportCompatibility, SourceIdentity},
+    budget::Budget,
+    comparison::{Comparison, Metric, Polarity},
+    custom_report::{self, LaunchReport, ReportEnvelope, ReportIdentity},
     linux_process::ProcessTree,
+    progress::Step,
+    report_options::ReportOptions,
+    statistics::{mean, mebibytes_from_bytes, milliseconds_from_nanoseconds, percentile_95},
 };
 use mimux_e2e::{
     app::{self, ProfileFileFilterSeed, ServerOptions, TrackedProjectSeed},
@@ -16,10 +21,13 @@ use mimux_e2e::{
 };
 use playwright_rs::{expect, protocol::Locator};
 use serde::{Deserialize, Serialize};
+use workspace::WorkspaceSection;
 
 const ARTIFACTS: &str = ".artifacts/benchmarks/terminal-drag";
+const SCHEMA_VERSION: u32 = 2;
 const WORKLOAD: &str =
     "terminal-drag-v2:chromium-phone:3,12-projects:idle,output:24-gestures:1000ms:40-lines";
+const WORKLOADS: [(usize, bool); 4] = [(3, false), (12, false), (3, true), (12, true)];
 const SWIPES: u32 = 24;
 const PROJECT_IDS: [&str; 12] = [
     "AA", "AB", "AC", "AD", "AE", "AF", "AG", "AH", "AI", "AJ", "AK", "AL",
@@ -77,77 +85,123 @@ struct Sample {
     process_rss_bytes_max: u64,
 }
 
-#[derive(Deserialize, Serialize)]
-struct Report {
-    schema_version: u8,
-    compatibility: ReportCompatibility<String>,
-    source: SourceIdentity,
-    generated_unix_seconds: u64,
-    samples: Vec<Sample>,
+/// The surface one swipe report measures, each with its own baseline.
+#[derive(Clone, Copy)]
+enum SwipeSurface {
+    Terminal,
+    Workspace(WorkspaceSection),
+}
+
+/// Measures swipes between two contexts of one surface.
+struct SwipeReport {
+    surface: SwipeSurface,
+    browser_version: String,
+}
+
+impl LaunchReport for SwipeReport {
+    type Sample = Sample;
+    type Workload = (usize, bool);
+    type Details = ();
+
+    fn identity(&self) -> ReportIdentity {
+        match self.surface {
+            SwipeSurface::Terminal => ReportIdentity {
+                name: "terminal swipes".to_owned(),
+                directory: ARTIFACTS,
+                file_prefix: "",
+                schema_version: SCHEMA_VERSION,
+                workload: format!("{WORKLOAD}:{}", self.browser_version),
+            },
+            SwipeSurface::Workspace(section) => ReportIdentity {
+                name: format!("{} swipes", section.name()),
+                directory: ARTIFACTS,
+                file_prefix: section.file_prefix(),
+                schema_version: SCHEMA_VERSION,
+                workload: format!(
+                    "workspace-swipe-v1:{}:chromium-phone:3,12-projects:24-gestures:1000ms:warm:40-files:{}",
+                    section.name(),
+                    self.browser_version
+                ),
+            },
+        }
+    }
+
+    fn workloads(&self) -> &[(usize, bool)] {
+        match self.surface {
+            SwipeSurface::Terminal => &WORKLOADS,
+            SwipeSurface::Workspace(_) => &workspace::WORKLOADS,
+        }
+    }
+
+    fn workload_label(&self, &(projects, output): &(usize, bool)) -> String {
+        workload_label(projects, output)
+    }
+
+    async fn measure(
+        &self,
+        step: &mut Step<'_>,
+        _launch: usize,
+        &(projects, output): &(usize, bool),
+    ) -> Result<Vec<Sample>> {
+        let sample = match self.surface {
+            SwipeSurface::Terminal => measure(step, projects, output).await?,
+            SwipeSurface::Workspace(section) => workspace::measure(step, projects, section).await?,
+        };
+        Ok(vec![sample])
+    }
+
+    fn step_summary(&self, samples: &[Sample]) -> String {
+        samples
+            .iter()
+            .map(|sample| {
+                format!(
+                    "{} swipes, {:.1} MiB peak RSS, {:.1} ms CPU",
+                    sample.swipes.len(),
+                    mebibytes_from_bytes(sample.process_rss_bytes_max),
+                    milliseconds_from_nanoseconds(sample.process_cpu_ns)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("; ")
+    }
+
+    fn details(&self) {}
+
+    fn compare(&self, comparison: &mut Comparison<'_, ReportEnvelope<Sample>>) {
+        for &(projects, output) in self.workloads() {
+            comparison.metrics(
+                &workload_label(projects, output),
+                &LAUNCH_METRICS,
+                |report| {
+                    report
+                        .samples
+                        .iter()
+                        .filter(|sample| sample.projects == projects && sample.output == output)
+                        .collect()
+                },
+            );
+        }
+    }
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let update = custom_report::parse_update_flag("just bench-swipes [--update]")?;
-    ensure!(
-        browser::Engine::from_env()? == browser::Engine::Chromium,
-        "swipe report requires Chromium"
-    );
-    let root = custom_report::workspace_root()?;
-    let directory = root.join(ARTIFACTS);
-    let compatibility = ReportCompatibility::release(WORKLOAD.to_owned())?;
-    let baseline_path = directory.join("baseline.json");
-    let baseline = read_baseline(&baseline_path, &compatibility, update)?;
-    let workspace = workspace::Baselines::read(&root, update)?;
-    fs::create_dir_all(&directory)?;
-    let mut samples = Vec::new();
-    for launch in 1..=3 {
-        for (projects, output) in [(3, false), (12, false), (3, true), (12, true)] {
-            let sample =
-                tokio::time::timeout(Duration::from_secs(120), measure(projects, output)).await??;
-            println!(
-                "launch {launch}, {projects} projects, output={output}: {} swipes, {:.1} MiB peak RSS, {:.1} ms CPU",
-                sample.swipes.len(),
-                mebibytes(sample.process_rss_bytes_max)?,
-                Duration::from_nanos(sample.process_cpu_ns).as_secs_f64() * 1_000.0
-            );
-            samples.push(sample);
-        }
-    }
-    let report = Report {
-        schema_version: 2,
-        compatibility,
-        source: custom_report::source_identity(&root)?,
-        generated_unix_seconds: custom_report::generated_unix_seconds()?,
-        samples,
-    };
-    custom_report::write_json_atomic(&directory.join("current.json"), &report, "swipe report")?;
-    summarize(&report, baseline.as_ref())?;
-    workspace.measure(update).await?;
-    if update {
-        custom_report::write_json_atomic(&baseline_path, &report, "swipe baseline")?;
-    }
-    Ok(())
+    let options = ReportOptions::parse_for("just bench-swipes");
+    let browser_version = browser::chromium_version().await?;
+    let reports = [
+        SwipeSurface::Terminal,
+        SwipeSurface::Workspace(WorkspaceSection::Files),
+        SwipeSurface::Workspace(WorkspaceSection::Settings),
+    ]
+    .map(|surface| SwipeReport {
+        surface,
+        browser_version: browser_version.clone(),
+    });
+    custom_report::run(&options, &reports).await
 }
 
-fn read_baseline(
-    path: &Path,
-    compatibility: &ReportCompatibility<String>,
-    update: bool,
-) -> Result<Option<Report>> {
-    if update && !path.exists() {
-        return Ok(None);
-    }
-    let report: Report =
-        custom_report::read_json(path, "swipe baseline (initialize with --update)")?;
-    ensure!(
-        report.schema_version == 2 && &report.compatibility == compatibility,
-        "swipe baseline is incompatible with this runner or workload"
-    );
-    Ok(Some(report))
-}
-
-async fn measure(projects: usize, output: bool) -> Result<Sample> {
+async fn measure(step: &mut Step<'_>, projects: usize, output: bool) -> Result<Sample> {
+    step.phase("starting server");
     let workspace = tempfile::tempdir()?;
     let server = app::start(swipe_server_options(workspace.path(), projects, output)?).await?;
     let session = browser::open().await?;
@@ -158,7 +212,9 @@ async fn measure(projects: usize, output: bool) -> Result<Sample> {
     expect(page.locator(handles::TERMINAL_TAB_ITEM))
         .to_have_count(projects)
         .await?;
+    step.phase("filling terminals");
     for index in 0..projects {
+        step.count(index, projects);
         let name = format!("swipe-{index:02}");
         page.locator(handles::terminal_tab(&name))
             .click(None)
@@ -182,7 +238,9 @@ async fn measure(projects: usize, output: bool) -> Result<Sample> {
     let mut cpu_ns = 0;
     let mut swipes = Vec::new();
     let mut first_active = true;
+    step.phase("swiping");
     for index in 0..SWIPES {
+        step.count(index, SWIPES);
         let (from, neighbor, left) = if first_active {
             ("swipe-00", "swipe-01", true)
         } else {
@@ -326,156 +384,92 @@ async fn swipe(host: &Locator, start_x: f64, end_x: f64, y: f64, kind: u32) -> R
     Ok(())
 }
 
-fn percentile(mut values: Vec<f64>, percent: usize) -> f64 {
-    values.sort_by(f64::total_cmp);
-    values[(values.len() * percent).div_ceil(100).saturating_sub(1)]
+fn workload_label(projects: usize, output: bool) -> String {
+    format!(
+        "{projects} projects, {}",
+        if output { "output" } else { "idle" }
+    )
 }
 
-struct SwipeMetrics {
-    move_p95_ms: f64,
-    release_p95_ms: f64,
-    frame_p95_ms: f64,
-    peak_rss_mib: f64,
-    cpu_gesture_ms: f64,
-    delayed_frames_percent: f64,
-    cpu_second_ms: f64,
-}
+/// Each sample is one launch of one workload, the independent sample of a comparison row.
+const LAUNCH_METRICS: [Metric<Sample>; 7] = [
+    Metric {
+        name: "move handler p95 (ms)",
+        polarity: Polarity::LowerIsBetter,
+        budget: Some(Budget::increase(1.0)),
+        measure: |sample| handler_p95_ms(sample, "pointermove"),
+    },
+    Metric {
+        name: "release handler p95 (ms)",
+        polarity: Polarity::LowerIsBetter,
+        budget: Some(Budget::increase(1.0)),
+        measure: |sample| handler_p95_ms(sample, "pointerup"),
+    },
+    Metric {
+        name: "frame interval p95 (ms)",
+        polarity: Polarity::LowerIsBetter,
+        budget: Some(Budget::increase(2.0)),
+        measure: |sample| percentile_95(&frame_intervals_ms(sample)).unwrap_or(f64::NAN),
+    },
+    Metric {
+        name: "frames over 25 ms (%)",
+        polarity: Polarity::LowerIsBetter,
+        budget: Some(Budget::increase(1.0)),
+        measure: |sample| {
+            mean(
+                frame_intervals_ms(sample)
+                    .into_iter()
+                    .map(|interval| if interval > 25.0 { 100.0 } else { 0.0 }),
+            )
+            .unwrap_or(f64::NAN)
+        },
+    },
+    Metric {
+        name: "CPU per gesture (ms)",
+        polarity: Polarity::LowerIsBetter,
+        budget: Some(Budget::Growth {
+            factor: 1.2,
+            increase: 10.0,
+        }),
+        measure: |sample| milliseconds_from_nanoseconds(sample.process_cpu_ns) / f64::from(SWIPES),
+    },
+    Metric {
+        name: "CPU per second (ms)",
+        polarity: Polarity::LowerIsBetter,
+        budget: None,
+        measure: |sample| {
+            milliseconds_from_nanoseconds(sample.process_cpu_ns) * 1_000.0
+                / sample
+                    .swipes
+                    .iter()
+                    .map(|swipe| swipe.elapsed_ms)
+                    .sum::<f64>()
+        },
+    },
+    Metric {
+        name: "peak RSS (MiB)",
+        polarity: Polarity::LowerIsBetter,
+        budget: Some(Budget::increase(32.0)),
+        measure: |sample| mebibytes_from_bytes(sample.process_rss_bytes_max),
+    },
+];
 
-fn metrics(report: &Report, projects: usize, output: bool) -> Result<SwipeMetrics> {
-    let samples = report
-        .samples
+fn handler_p95_ms(sample: &Sample, kind: &str) -> f64 {
+    let durations = sample
+        .swipes
         .iter()
-        .filter(|sample| sample.projects == projects && sample.output == output)
+        .flat_map(|swipe| &swipe.handlers)
+        .filter(|handler| handler.kind == kind)
+        .map(|handler| handler.duration_ms)
         .collect::<Vec<_>>();
-    let handlers = |kind| {
-        percentile(
-            samples
-                .iter()
-                .flat_map(|sample| &sample.swipes)
-                .flat_map(|swipe| &swipe.handlers)
-                .filter(|handler| handler.kind == kind)
-                .map(|handler| handler.duration_ms)
-                .collect(),
-            95,
-        )
-    };
-    let frames = samples
+    percentile_95(&durations).unwrap_or(f64::NAN)
+}
+
+fn frame_intervals_ms(sample: &Sample) -> Vec<f64> {
+    sample
+        .swipes
         .iter()
-        .flat_map(|sample| &sample.swipes)
         .flat_map(|swipe| &swipe.frame_intervals_ms)
         .copied()
-        .collect::<Vec<_>>();
-    let delayed_frames_percent = f64::from(u32::try_from(
-        frames.iter().filter(|frame| **frame > 25.0).count(),
-    )?) * 100.0
-        / f64::from(u32::try_from(frames.len())?);
-    Ok(SwipeMetrics {
-        move_p95_ms: handlers("pointermove"),
-        release_p95_ms: handlers("pointerup"),
-        frame_p95_ms: percentile(frames, 95),
-        peak_rss_mib: percentile(
-            samples
-                .iter()
-                .map(|sample| mebibytes(sample.process_rss_bytes_max))
-                .collect::<Result<Vec<_>>>()?,
-            50,
-        ),
-        cpu_gesture_ms: percentile(
-            samples
-                .iter()
-                .map(|sample| {
-                    Duration::from_nanos(sample.process_cpu_ns).as_secs_f64() * 1000.0
-                        / f64::from(SWIPES)
-                })
-                .collect(),
-            50,
-        ),
-        delayed_frames_percent,
-        cpu_second_ms: percentile(
-            samples
-                .iter()
-                .map(|sample| {
-                    Duration::from_nanos(sample.process_cpu_ns).as_secs_f64() * 1_000_000.0
-                        / sample
-                            .swipes
-                            .iter()
-                            .map(|swipe| swipe.elapsed_ms)
-                            .sum::<f64>()
-                })
-                .collect(),
-            50,
-        ),
-    })
-}
-
-fn mebibytes(bytes: u64) -> Result<f64> {
-    Ok(f64::from(u32::try_from(bytes / 1_024)?) / 1_024.0)
-}
-
-fn summarize(report: &Report, baseline: Option<&Report>) -> Result<()> {
-    let mut within_budget = true;
-    for (projects, output) in [(3, false), (12, false), (3, true), (12, true)] {
-        let after = metrics(report, projects, output)?;
-        println!("{projects} projects, output={output}");
-        print_metrics("current", &after);
-        let Some(baseline) = baseline else {
-            continue;
-        };
-        let before = metrics(baseline, projects, output)?;
-        print_metrics("baseline", &before);
-        within_budget &= check_budget(&after, &before).is_ok();
-    }
-    ensure!(
-        within_budget,
-        "terminal drag exceeded a declared performance budget"
-    );
-    Ok(())
-}
-
-fn check_budget(after: &SwipeMetrics, before: &SwipeMetrics) -> Result<()> {
-    let mut within_budget = true;
-    let budgets = [
-        ("move p95", after.move_p95_ms, before.move_p95_ms + 1.0),
-        (
-            "release p95",
-            after.release_p95_ms,
-            before.release_p95_ms + 1.0,
-        ),
-        ("frame p95", after.frame_p95_ms, before.frame_p95_ms + 2.0),
-        ("peak RSS", after.peak_rss_mib, before.peak_rss_mib + 32.0),
-        (
-            "CPU/gesture",
-            after.cpu_gesture_ms,
-            (before.cpu_gesture_ms * 1.2).max(before.cpu_gesture_ms + 10.0),
-        ),
-        (
-            "delayed frames",
-            after.delayed_frames_percent,
-            before.delayed_frames_percent + 1.0,
-        ),
-    ];
-    for (metric, value, budget) in budgets {
-        if value > budget {
-            println!("budget exceeded for {metric}: {value:.3} > {budget:.3}");
-            within_budget = false;
-        }
-    }
-    ensure!(
-        within_budget,
-        "swipe exceeded a declared performance budget"
-    );
-    Ok(())
-}
-
-fn print_metrics(label: &str, metrics: &SwipeMetrics) {
-    println!(
-        "{label}: move p95 {:.3} ms, release p95 {:.3} ms, frame p95 {:.3} ms, peak RSS {:.1} MiB, CPU/gesture {:.2} ms, frames >25ms {:.2}%, CPU/second {:.2} ms",
-        metrics.move_p95_ms,
-        metrics.release_p95_ms,
-        metrics.frame_p95_ms,
-        metrics.peak_rss_mib,
-        metrics.cpu_gesture_ms,
-        metrics.delayed_frames_percent,
-        metrics.cpu_second_ms
-    );
+        .collect()
 }

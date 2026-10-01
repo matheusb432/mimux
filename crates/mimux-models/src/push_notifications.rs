@@ -193,17 +193,17 @@ impl PushNotification {
     pub fn for_attention(
         project: &PushTarget,
         session: &SessionName,
-        reason: TerminalAttentionReason,
+        reason: &TerminalAttentionReason,
     ) -> Self {
         let canonical = SessionName::from(project.mux_session_name.clone());
-        let body = if *session == canonical {
-            reason.label().to_owned()
+        let title = if *session == canonical {
+            project.display_name.to_string()
         } else {
-            format!("{} in {session}", reason.label())
+            format!("{} \u{b7} {session}", project.display_name)
         };
         Self {
-            title: project.display_name.to_string(),
-            body,
+            title,
+            body: reason.to_string(),
             navigate_path: format!("{TERMINAL_SESSION_ROUTE}{session}"),
             tag: session.to_string(),
         }
@@ -289,6 +289,7 @@ impl PushTargets {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::terminal_activity::TerminalNotification;
 
     fn target(display_name: &str, session: &str) -> PushTarget {
         PushTarget::new(
@@ -319,7 +320,7 @@ mod tests {
         let canonical = PushNotification::for_attention(
             &project,
             &SessionName::try_new("mimux").unwrap(),
-            TerminalAttentionReason::Bell,
+            &TerminalAttentionReason::Bell,
         );
         assert_eq!(canonical.title(), "Mimux");
         assert_eq!(canonical.body(), "Bell");
@@ -329,9 +330,12 @@ mod tests {
         let slot = PushNotification::for_attention(
             &project,
             &SessionName::try_new("mimux-1").unwrap(),
-            TerminalAttentionReason::CommandFinished,
+            &TerminalAttentionReason::Notification(
+                TerminalNotification::from_text("Claude Code", "Needs your input").unwrap(),
+            ),
         );
-        assert_eq!(slot.body(), "Command finished in mimux-1");
+        assert_eq!(slot.title(), "Mimux \u{b7} mimux-1");
+        assert_eq!(slot.body(), "Claude Code: Needs your input");
         assert_eq!(slot.tag(), "mimux-1");
     }
 

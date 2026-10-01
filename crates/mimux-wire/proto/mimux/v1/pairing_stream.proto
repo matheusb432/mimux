@@ -1,0 +1,23 @@
+syntax = "proto3";
+
+package mimux.v1;
+
+message WatchPairingRequest {
+  string credential = 1;
+}
+message WatchPairingResponse {
+  PairingStatus status = 1;
+}
+// Committed state of one issued pairing code.
+message PairingStatus {
+  oneof state {
+    int64 expires_at_unix_seconds = 1;
+    PairingCompletion paired = 2;
+    bool expired = 3;
+    bool unavailable = 4;
+  }
+}
+message PairingCompletion {
+  string device_id = 1;
+  string label = 2;
+}

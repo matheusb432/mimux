@@ -4,10 +4,19 @@ use mimux_i18n::use_i18n;
 
 use super::VisibleTerminalTab;
 use crate::{
-    shared::ui::{disclosure::Disclosure, lucide_icon::LucideIcon},
+    shared::ui::{
+        disclosure::Disclosure,
+        guided_tour::{GuidedTourControl, GuidedTourIcon, GuidedTourOverlay},
+        lucide_icon::LucideIcon,
+    },
     views::{
-        projects::{api::query::use_list_projects, workspace_navigation::ProjectSection},
-        terminal::terminal_state::TerminalSessionsContext,
+        files::files_tour::FILES_TOUR,
+        projects::{
+            api::query::use_list_projects,
+            project_settings_view::project_detail_tour::PROJECT_DETAIL_TOUR,
+            workspace_navigation::{ProjectSection, ProjectWorkspaceNavigation},
+        },
+        terminal::{terminal_state::TerminalSessionsContext, workspace_tour},
     },
 };
 
@@ -17,9 +26,7 @@ pub(super) fn TerminalDrawer(
     controls: Disclosure,
 ) -> impl IntoView {
     let i18n = use_i18n();
-    let workspace = expect_context::<
-        crate::views::projects::workspace_navigation::ProjectWorkspaceNavigation,
-    >();
+    let workspace = expect_context::<ProjectWorkspaceNavigation>();
     let terminals = expect_context::<TerminalSessionsContext>();
     let projects = use_list_projects();
     let project = Memo::new(move |_| {
@@ -30,7 +37,7 @@ pub(super) fn TerminalDrawer(
             .into_iter()
             .find(|project| project.id() == &project_id)
     });
-    let unavailable = move || project.get().is_none();
+    let unavailable = Signal::derive(move || project.get().is_none());
     let active_section = Memo::new(move |_| {
         terminals
             .active_terminal
@@ -41,69 +48,42 @@ pub(super) fn TerminalDrawer(
             })
             .unwrap_or_else(|| workspace.section.get())
     });
+    let tours = SectionTours::new();
 
     view! {
         <Show when=move || project.get().is_some()>
             <div class="terminal-drawer-modes">
-                <button
-                    type="button"
-                    class="ui-tab-rail-control terminal-drawer-mode"
-                    aria-pressed=move || {
-                        (active_section.get() == ProjectSection::Terminal).to_string()
-                    }
-                    data-selected=move || {
-                        (active_section.get() == ProjectSection::Terminal).to_string()
-                    }
-                    on:click=move |_| {
-                        controls.close();
-                        workspace.select.run(ProjectSection::Terminal);
-                    }
-                >
-                    <LucideIcon icon=icondata::LuSquareTerminal size=16 />
-                    {move || t_string!(i18n, navigation.terminal)}
-                </button>
-                <button
-                    type="button"
-                    class="ui-tab-rail-control terminal-drawer-mode"
-                    aria-pressed=move || {
-                        (active_section.get() == ProjectSection::Files).to_string()
-                    }
-                    data-selected=move || {
-                        (active_section.get() == ProjectSection::Files).to_string()
-                    }
-                    prop:disabled=unavailable
-                    on:click=move |_| {
-                        if project.get_untracked().is_some() {
-                            controls.close();
-                            workspace.select.run(ProjectSection::Files);
-                        }
-                    }
-                >
-                    <LucideIcon icon=icondata::LuFolder size=16 />
-                    {move || t_string!(i18n, navigation.files)}
-                </button>
-                <button
-                    type="button"
-                    class="ui-tab-rail-control terminal-drawer-mode"
-                    aria-pressed=move || {
-                        (active_section.get() == ProjectSection::Settings).to_string()
-                    }
-                    data-selected=move || {
-                        (active_section.get() == ProjectSection::Settings).to_string()
-                    }
-                    prop:disabled=unavailable
-                    on:click=move |_| {
-                        if project.get_untracked().is_some() {
-                            controls.close();
-                            workspace.select.run(ProjectSection::Settings);
-                        }
-                    }
-                >
-                    <LucideIcon icon=icondata::LuSettings2 size=16 />
-                    {move || t_string!(i18n, common.settings)}
-                </button>
+                <TerminalDrawerMode
+                    section=ProjectSection::Terminal
+                    icon=icondata::LuSquareTerminal
+                    label=Signal::derive(move || t_string!(i18n, navigation.terminal).to_owned())
+                    active_section
+                    tour=tours.terminal
+                    controls
+                />
+                <TerminalDrawerMode
+                    section=ProjectSection::Files
+                    icon=icondata::LuFolder
+                    label=Signal::derive(move || t_string!(i18n, navigation.files).to_owned())
+                    active_section
+                    tour=tours.files
+                    controls
+                    disabled=unavailable
+                />
+                <TerminalDrawerMode
+                    section=ProjectSection::Settings
+                    icon=icondata::LuFolderGit2
+                    label=Signal::derive(move || t_string!(i18n, workspace.project).to_owned())
+                    active_section
+                    tour=tours.project
+                    controls
+                    disabled=unavailable
+                />
             </div>
         </Show>
+        <GuidedTourOverlay control=tours.terminal />
+        <GuidedTourOverlay control=tours.files />
+        <GuidedTourOverlay control=tours.project />
         {move || {
             project
                 .get()
@@ -113,5 +93,70 @@ pub(super) fn TerminalDrawer(
                     }
                 })
         }}
+    }
+}
+
+#[derive(Clone, Copy)]
+struct SectionTours {
+    terminal: GuidedTourControl,
+    files: GuidedTourControl,
+    project: GuidedTourControl,
+}
+
+impl SectionTours {
+    fn new() -> Self {
+        Self {
+            terminal: GuidedTourControl::new(workspace_tour::WORKSPACE_TOUR),
+            files: GuidedTourControl::new(FILES_TOUR),
+            project: GuidedTourControl::new(PROJECT_DETAIL_TOUR),
+        }
+    }
+}
+
+#[component]
+fn TerminalDrawerMode(
+    section: ProjectSection,
+    icon: icondata::Icon,
+    label: Signal<String>,
+    active_section: Memo<ProjectSection>,
+    tour: GuidedTourControl,
+    controls: Disclosure,
+    #[prop(optional, into)] disabled: Signal<bool>,
+) -> impl IntoView {
+    let i18n = use_i18n();
+    let workspace = expect_context::<ProjectWorkspaceNavigation>();
+    let selected = move || active_section.get() == section;
+    view! {
+        <div class="terminal-drawer-mode-cell">
+            <button
+                type="button"
+                class="ui-tab-rail-control terminal-drawer-mode"
+                aria-pressed=move || selected().to_string()
+                data-selected=move || selected().to_string()
+                prop:disabled=disabled
+                on:click=move |_| {
+                    if !disabled.get_untracked() {
+                        controls.close();
+                        workspace.select.run(section);
+                    }
+                }
+            >
+                <LucideIcon icon size=16 />
+                {move || label.get()}
+            </button>
+            <Show when=selected>
+                <button
+                    type="button"
+                    class="ui-tab-rail-control terminal-drawer-guide"
+                    aria-label=move || t_string!(i18n, guided_tour.start)
+                    on:click=move |_| {
+                        controls.close();
+                        tour.start();
+                    }
+                >
+                    <GuidedTourIcon control=tour />
+                </button>
+            </Show>
+        </div>
     }
 }

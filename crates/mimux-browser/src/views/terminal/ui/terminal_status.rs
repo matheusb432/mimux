@@ -57,7 +57,7 @@ pub(in crate::views::terminal) fn TerminalSessionStatusGlyph(
                     aria-label=move || t_string!(i18n, terminal_status.ready)
                     title=move || t_string!(i18n, terminal_status.ready)
                 >
-                    <LucideIcon icon=icondata::LuCircleDashed size />
+                    <LucideIcon icon=icondata::LuCircle size />
                 </span>
             };
             glyph.into_any()
@@ -77,16 +77,12 @@ pub(in crate::views::terminal) fn TerminalStatusGlyph(
     let icon = match kind {
         TerminalStatusKind::Connecting => icondata::LuLoaderCircle,
         TerminalStatusKind::Connected => icondata::LuCircleCheck,
-        TerminalStatusKind::Degraded => icondata::LuTriangleAlert,
         TerminalStatusKind::Reconnecting => icondata::LuRefreshCw,
         TerminalStatusKind::Failed => icondata::LuCircleX,
     };
     let connecting = kind == TerminalStatusKind::Connecting;
     let connected = kind == TerminalStatusKind::Connected;
-    let warning = matches!(
-        kind,
-        TerminalStatusKind::Degraded | TerminalStatusKind::Reconnecting
-    );
+    let warning = kind == TerminalStatusKind::Reconnecting;
     let failed = kind == TerminalStatusKind::Failed;
     let spinning = matches!(
         kind,

@@ -1,0 +1,289 @@
+//! Computers this installed client can switch between. The server that served the page is always
+//! one of them; other computers join after pairing from this page.
+
+use std::{fmt, str::FromStr};
+
+use mimux_client::MimuxClient;
+use mimux_models::connections::{ConnectionOrigin, PAIRING_URL_FRAGMENT_PARAMETER};
+
+use crate::shared::browser_storage::BrowserStorageKey;
+
+const SAVED_COMPUTERS_STORAGE_KEY: BrowserStorageKey<SavedComputers> =
+    BrowserStorageKey::new("mimux.computers");
+const SELECTED_COMPUTER_STORAGE_KEY: BrowserStorageKey<SelectedComputer> =
+    BrowserStorageKey::new("mimux.computer");
+const SAVED_COMPUTERS_MAX: usize = 8;
+
+/// Computers paired from this page besides the page's own server, in the order they were added.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct SavedComputers(Vec<ConnectionOrigin>);
+
+impl SavedComputers {
+    pub(super) fn iter(&self) -> impl Iterator<Item = &ConnectionOrigin> {
+        self.0.iter()
+    }
+
+    fn contains(&self, origin: &ConnectionOrigin) -> bool {
+        self.0.contains(origin)
+    }
+
+    /// Adds `origin` unless it is already saved, dropping the oldest computer at capacity.
+    fn insert(&mut self, origin: ConnectionOrigin) {
+        if self.contains(&origin) {
+            return;
+        }
+        if self.0.len() == SAVED_COMPUTERS_MAX {
+            self.0.remove(0);
+        }
+        self.0.push(origin);
+    }
+}
+
+impl FromStr for SavedComputers {
+    type Err = std::convert::Infallible;
+
+    /// Repairs stored text by skipping invalid lines and duplicates.
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let mut computers = Self::default();
+        for origin in value
+            .lines()
+            .filter_map(|line| ConnectionOrigin::parse(line).ok())
+        {
+            computers.insert(origin);
+        }
+        Ok(computers)
+    }
+}
+
+impl fmt::Display for SavedComputers {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (index, origin) in self.0.iter().enumerate() {
+            if index > 0 {
+                formatter.write_str("\n")?;
+            }
+            formatter.write_str(origin.as_str())?;
+        }
+        Ok(())
+    }
+}
+
+struct SelectedComputer(ConnectionOrigin);
+
+impl FromStr for SelectedComputer {
+    type Err = mimux_models::connections::ConnectionValueError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        ConnectionOrigin::parse(value).map(Self)
+    }
+}
+
+impl fmt::Display for SelectedComputer {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.0.as_str())
+    }
+}
+
+/// The computer the application client calls, chosen once when the page loads.
+#[derive(Clone, Debug)]
+pub(crate) struct ComputerSelection {
+    /// The server that served this page.
+    pub(crate) page: ConnectionOrigin,
+    pub(crate) selected: ConnectionOrigin,
+    pub(super) saved: SavedComputers,
+}
+
+impl ComputerSelection {
+    /// Reads the saved selection, falling back to the page's server. A pairing link always
+    /// targets the page's server, since its code was issued there.
+    pub(crate) fn load(page: ConnectionOrigin) -> Self {
+        let storage = local_storage();
+        let saved = storage
+            .as_ref()
+            .and_then(|storage| SAVED_COMPUTERS_STORAGE_KEY.read(storage).ok().flatten())
+            .unwrap_or_default();
+        let stored = storage
+            .as_ref()
+            .and_then(|storage| SELECTED_COMPUTER_STORAGE_KEY.read(storage).ok().flatten())
+            .map(|selected| selected.0);
+        let selected = select_computer(&saved, stored, page_has_pairing_link())
+            .unwrap_or_else(|| page.clone());
+        Self {
+            page,
+            selected,
+            saved,
+        }
+    }
+
+    pub(crate) fn is_page_computer(&self) -> bool {
+        self.selected == self.page
+    }
+
+    /// Lists the page's server first, then the computers paired from this page.
+    pub(super) fn computers(&self) -> impl Iterator<Item = &ConnectionOrigin> {
+        std::iter::once(&self.page).chain(self.saved.iter())
+    }
+
+    /// Prefixes a server-relative `path` with the selected computer's origin.
+    pub(crate) fn url(&self, path: &str) -> String {
+        format!("{}{path}", self.selected.as_str())
+    }
+}
+
+/// Chooses a saved computer, or `None` for the page's server.
+fn select_computer(
+    saved: &SavedComputers,
+    stored: Option<ConnectionOrigin>,
+    pairing_link: bool,
+) -> Option<ConnectionOrigin> {
+    stored.filter(|origin| !pairing_link && saved.contains(origin))
+}
+
+fn page_has_pairing_link() -> bool {
+    let fragment = web_sys::window()
+        .and_then(|window| window.location().hash().ok())
+        .unwrap_or_default();
+    url::form_urlencoded::parse(fragment.trim_start_matches('#').as_bytes())
+        .any(|(key, _)| key == "setup" || key == PAIRING_URL_FRAGMENT_PARAMETER)
+}
+
+/// Saves `origin` as the selected computer and reloads the application against it.
+pub(super) fn switch_to(selection: &ComputerSelection, origin: &ConnectionOrigin) {
+    let Some(storage) = local_storage() else {
+        return;
+    };
+    let saved = if *origin == selection.page {
+        SELECTED_COMPUTER_STORAGE_KEY.remove(&storage)
+    } else {
+        let mut saved = selection.saved.clone();
+        saved.insert(origin.clone());
+        SAVED_COMPUTERS_STORAGE_KEY
+            .write(&storage, &saved)
+            .and_then(|()| {
+                SELECTED_COMPUTER_STORAGE_KEY.write(&storage, &SelectedComputer(origin.clone()))
+            })
+    };
+    if saved.is_ok()
+        && let Some(window) = web_sys::window()
+    {
+        let _ = window.location().set_href("/");
+    }
+}
+
+fn local_storage() -> Option<web_sys::Storage> {
+    web_sys::window().and_then(|window| window.local_storage().ok().flatten())
+}
+
+/// Reads an address typed for another computer, assuming HTTPS when the scheme is omitted.
+pub(super) fn parse_computer_address(input: &str) -> Option<ConnectionOrigin> {
+    let input = input.trim();
+    let url = if input.contains("://") {
+        url::Url::parse(input)
+    } else {
+        url::Url::parse(&format!("https://{input}"))
+    }
+    .ok()?;
+    ConnectionOrigin::parse(&url.origin().ascii_serialization()).ok()
+}
+
+/// Names a computer by the first label of its DNS name, or by its address.
+pub(super) fn computer_name(origin: &ConnectionOrigin) -> &str {
+    origin
+        .domain()
+        .and_then(|domain| domain.split('.').next())
+        .unwrap_or_else(|| origin.authority())
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ComputerClientError {
+    #[cfg(not(target_arch = "wasm32"))]
+    #[error("the native gRPC channel could not be created")]
+    NativeChannel(#[from] tonic::transport::Error),
+}
+
+/// Creates the application client for `origin`.
+#[cfg_attr(
+    target_arch = "wasm32",
+    expect(
+        clippy::unnecessary_wraps,
+        reason = "only the native host channel can fail"
+    )
+)]
+pub(crate) fn client_for(origin: &ConnectionOrigin) -> Result<MimuxClient, ComputerClientError> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        Ok(MimuxClient::connect_grpc_web(origin.as_str().to_owned()))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        Ok(MimuxClient::connect_lazy(origin.as_str().to_owned())?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn origin(value: &str) -> ConnectionOrigin {
+        ConnectionOrigin::parse(value).unwrap()
+    }
+
+    #[test]
+    fn saved_computers_repair_storage_and_keep_the_newest() {
+        let stored = "https://a.example\nnot an origin\nhttps://a.example\nhttps://b.example";
+        let mut saved = stored.parse::<SavedComputers>().unwrap();
+        assert_eq!(saved.to_string(), "https://a.example\nhttps://b.example");
+        for index in 0..SAVED_COMPUTERS_MAX {
+            saved.insert(origin(&format!("https://c{index}.example")));
+        }
+        assert_eq!(saved.iter().count(), SAVED_COMPUTERS_MAX);
+        assert_eq!(saved.iter().next(), Some(&origin("https://c0.example")));
+    }
+
+    #[test]
+    fn selection_requires_a_saved_computer_and_yields_to_pairing_links() {
+        let laptop = origin("https://laptop.example");
+        let saved = SavedComputers(vec![laptop.clone()]);
+        assert_eq!(
+            select_computer(&saved, Some(laptop.clone()), false),
+            Some(laptop.clone())
+        );
+        assert_eq!(select_computer(&saved, Some(laptop), true), None);
+        assert_eq!(
+            select_computer(&saved, Some(origin("https://other.example")), false),
+            None
+        );
+    }
+
+    #[test]
+    fn computer_addresses_default_to_https_and_drop_paths() {
+        for (input, expected) in [
+            ("laptop.tail1234.ts.net", "https://laptop.tail1234.ts.net"),
+            (
+                " https://laptop.tail1234.ts.net/settings/connections ",
+                "https://laptop.tail1234.ts.net",
+            ),
+            ("http://127.0.0.1:7683", "http://127.0.0.1:7683"),
+        ] {
+            assert_eq!(
+                parse_computer_address(input).map(|origin| origin.as_str().to_owned()),
+                Some(expected.to_owned()),
+                "{input}"
+            );
+        }
+        for input in ["", "ftp://laptop.example", "https://"] {
+            assert_eq!(parse_computer_address(input), None, "{input}");
+        }
+    }
+
+    #[test]
+    fn computers_are_named_by_host_label_or_address() {
+        assert_eq!(
+            computer_name(&origin("https://laptop.tail1234.ts.net")),
+            "laptop"
+        );
+        assert_eq!(
+            computer_name(&origin("http://127.0.0.1:7683")),
+            "127.0.0.1:7683"
+        );
+    }
+}

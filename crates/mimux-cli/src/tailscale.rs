@@ -1,5 +1,6 @@
 use std::{collections::BTreeMap, io};
 
+use mimux_models::connections::{TailscaleUnavailable, TailscaleUnavailableReason};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -14,62 +15,91 @@ const MINIMUM_MAJOR_VERSION: u32 = 1;
 const MINIMUM_MINOR_VERSION: u32 = 52;
 const SCHEMA_VERSION: u8 = 1;
 
-pub fn enable(port: u16, runner: &CommandRunner) -> Result<Outcome, Error> {
-    let node = inspect_node(runner, true)?;
-    let config = inspect_serve(runner)?;
-    match classify_mapping(&config, &node.dns_name, port).map_err(|error| serve_conflict(&error))? {
-        MappingState::Enabled { target } => Ok(Outcome::success(format!(
-            "Tailscale access already enabled: {} -> {target}",
-            node.https_url
-        ))),
-        MappingState::Disabled => {
-            let target = expected_target(port);
-            run_serve_mutation(
-                runner,
-                &[
-                    "serve".to_owned(),
-                    "--bg".to_owned(),
-                    format!("--https={HTTPS_PORT}"),
-                    "--set-path=/".to_owned(),
-                    target.clone(),
-                ],
-            )?;
-            let updated = inspect_serve(runner)?;
-            match classify_mapping(&updated, &node.dns_name, port)
-                .map_err(|error| serve_conflict(&error))?
-            {
-                MappingState::Enabled { target } => Ok(Outcome::success(format!(
-                    "Tailscale access enabled: {} -> {target}",
-                    node.https_url
-                ))),
-                MappingState::Disabled => Err(Error::Unexpected(
-                    "Tailscale reported success but the Mimux Serve handler is absent".to_owned(),
-                )),
-            }
-        }
-    }
+pub fn enable(port: u16, json: bool, runner: &CommandRunner) -> Result<Outcome, Error> {
+    report_action(port, json, enable_mapping(port, runner))
 }
 
 pub fn status(port: u16, json: bool, runner: &CommandRunner) -> Result<Outcome, Error> {
     let state = match inspect_status(port, runner) {
         Ok(state) => state,
-        Err(Error::Unavailable(reason)) => TailscaleState::Unavailable { port, reason },
-        Err(error) => return Err(error),
+        Err(error) => TailscaleState::from_error(port, error)?,
     };
     let code = state.exit_code();
     if json {
-        return Outcome::json(
-            code,
-            &TailscaleStatusReport {
-                schema_version: SCHEMA_VERSION,
-                state,
-            },
-        );
+        return Outcome::json(code, &TailscaleReport::new(state));
     }
     Ok(Outcome::stdout(code, state.human_message()))
 }
 
-pub fn disable(port: u16, runner: &CommandRunner) -> Result<Outcome, Error> {
+pub fn disable(port: u16, json: bool, runner: &CommandRunner) -> Result<Outcome, Error> {
+    report_action(port, json, disable_mapping(port, runner))
+}
+
+/// Prints a successful action message, or with `json` the resulting state report.
+///
+/// JSON reports carry conflict and unavailable failures as typed states on stdout while keeping
+/// their exit codes. Other failures remain stderr diagnostics.
+fn report_action(
+    port: u16,
+    json: bool,
+    result: Result<TailscaleAction, Error>,
+) -> Result<Outcome, Error> {
+    if !json {
+        return result.map(|action| Outcome::success(action.message));
+    }
+    let (code, state) = match result {
+        Ok(action) => (ExitCode::Success, action.state),
+        Err(error) => {
+            let state = TailscaleState::from_error(port, error)?;
+            (state.exit_code(), state)
+        }
+    };
+    Outcome::json(code, &TailscaleReport::new(state))
+}
+
+fn enable_mapping(port: u16, runner: &CommandRunner) -> Result<TailscaleAction, Error> {
+    let node = inspect_node(runner, true)?;
+    let config = inspect_serve(runner)?;
+    let target = match classify_mapping(&config, &node.dns_name, port)
+        .map_err(|error| serve_conflict(&error))?
+    {
+        MappingState::Enabled { target } => {
+            return Ok(TailscaleAction::enabled(
+                "Tailscale access already enabled",
+                port,
+                node.https_url,
+                target,
+            ));
+        }
+        MappingState::Disabled => expected_target(port),
+    };
+    run_serve_mutation(
+        runner,
+        &[
+            "serve".to_owned(),
+            "--bg".to_owned(),
+            format!("--https={HTTPS_PORT}"),
+            "--set-path=/".to_owned(),
+            target,
+        ],
+    )?;
+    let updated = inspect_serve(runner)?;
+    match classify_mapping(&updated, &node.dns_name, port)
+        .map_err(|error| serve_conflict(&error))?
+    {
+        MappingState::Enabled { target } => Ok(TailscaleAction::enabled(
+            "Tailscale access enabled",
+            port,
+            node.https_url,
+            target,
+        )),
+        MappingState::Disabled => Err(Error::Unexpected(
+            "Tailscale reported success but the Mimux Serve handler is absent".to_owned(),
+        )),
+    }
+}
+
+fn disable_mapping(port: u16, runner: &CommandRunner) -> Result<TailscaleAction, Error> {
     let node = inspect_node(runner, false)?;
     let config = inspect_serve(runner)?;
     if funnel_enabled_on_port(&config, HTTPS_PORT) {
@@ -81,7 +111,10 @@ pub fn disable(port: u16, runner: &CommandRunner) -> Result<Outcome, Error> {
 
     match root_ownership(&config, &node.dns_name, port) {
         RootOwnership::Absent => {
-            return Ok(Outcome::success("Tailscale access already disabled"));
+            return Ok(TailscaleAction::disabled(
+                "Tailscale access already disabled",
+                port,
+            ));
         }
         RootOwnership::Foreign { target } => {
             return Err(Error::Conflict(format!(
@@ -102,8 +135,9 @@ pub fn disable(port: u16, runner: &CommandRunner) -> Result<Outcome, Error> {
     )?;
     let updated = inspect_serve(runner)?;
     match root_ownership(&updated, &node.dns_name, port) {
-        RootOwnership::Absent => Ok(Outcome::success(
+        RootOwnership::Absent => Ok(TailscaleAction::disabled(
             "Tailscale access disabled; unrelated Serve handlers were preserved",
+            port,
         )),
         RootOwnership::Owned => Err(Error::Unexpected(
             "Tailscale reported success but the Mimux root handler is still configured".to_owned(),
@@ -140,34 +174,43 @@ fn inspect_node(runner: &CommandRunner, require_https: bool) -> Result<NodeConte
         Error::Unexpected(format!("parsing `tailscale status --json` failed: {error}"))
     })?;
     if status.backend_state != "Running" {
-        return Err(Error::Unavailable(format!(
-            "Tailscale is not connected (state: {}); authenticate the host with `tailscale up`",
-            status.backend_state
-        )));
+        return Err(unavailable(
+            TailscaleUnavailableReason::NotConnected,
+            format!(
+                "Tailscale is not connected (state: {}); authenticate the host with `tailscale up`",
+                status.backend_state
+            ),
+        ));
     }
     let node = status.node.ok_or_else(|| {
-        Error::Unavailable("Tailscale status does not identify the local node".to_owned())
+        unavailable(
+            TailscaleUnavailableReason::NodeMissing,
+            "Tailscale status does not identify the local node",
+        )
     })?;
     if !node.online {
-        return Err(Error::Unavailable(
+        return Err(unavailable(
+            TailscaleUnavailableReason::NotConnected,
             "the local Tailscale node is offline; reconnect it and retry".to_owned(),
         ));
     }
     let dns_name = node.dns_name.trim_end_matches('.').trim().to_owned();
     if dns_name.is_empty() {
-        return Err(Error::Unavailable(
+        return Err(unavailable(
+            TailscaleUnavailableReason::DnsUnavailable,
             "the local Tailscale node has no MagicDNS name".to_owned(),
         ));
     }
     if require_https {
         if !status.tailnet.magic_dns_enabled {
-            return Err(Error::Unavailable(
+            return Err(unavailable(
+                TailscaleUnavailableReason::DnsUnavailable,
                 "MagicDNS is disabled for this tailnet; enable it in the Tailscale DNS settings"
                     .to_owned(),
             ));
         }
         if !node.capabilities.contains_key("https") || status.cert_domains.is_empty() {
-            return Err(Error::Unavailable(
+            return Err(unavailable(TailscaleUnavailableReason::HttpsUnavailable,
                 "Tailscale HTTPS certificates are unavailable; enable HTTPS in the tailnet DNS settings"
                     .to_owned(),
             ));
@@ -196,20 +239,24 @@ fn run_tailscale(runner: &CommandRunner, arguments: &[String]) -> Result<Command
         .run("tailscale", arguments, &[])
         .map_err(tailscale_process_error)?;
     if !output.status.success() {
-        return Err(Error::Unavailable(format!(
-            "`tailscale {}` failed: {}",
-            arguments.join(" "),
-            output.diagnostic()
-        )));
+        return Err(unavailable(
+            TailscaleUnavailableReason::CommandFailed,
+            format!(
+                "`tailscale {}` failed: {}",
+                arguments.join(" "),
+                output.diagnostic()
+            ),
+        ));
     }
     Ok(output)
 }
 
 fn run_serve_mutation(runner: &CommandRunner, arguments: &[String]) -> Result<(), Error> {
     run_tailscale(runner, arguments).map_err(|error| match error {
-        Error::Unavailable(message) => Error::Unavailable(format!(
-            "{message}. Run the command as a Tailscale operator or ask the tailnet owner to grant Serve permission"
-        )),
+        Error::TailscaleUnavailable(mut error) => {
+            error.message.push_str(". Run the command as a Tailscale operator or ask the tailnet owner to grant Serve permission");
+            Error::TailscaleUnavailable(error)
+        }
         other => other,
     })?;
     Ok(())
@@ -218,13 +265,15 @@ fn run_serve_mutation(runner: &CommandRunner, arguments: &[String]) -> Result<()
 fn tailscale_process_error(error: process::Error) -> Error {
     match error {
         process::Error::Spawn { source, .. } if source.kind() == io::ErrorKind::NotFound => {
-            Error::Unavailable(
+            unavailable(
+                TailscaleUnavailableReason::NotInstalled,
                 "Tailscale is not installed or `tailscale` is not available on PATH".to_owned(),
             )
         }
-        process::Error::Timeout { .. } => {
-            Error::Unavailable("the Tailscale command did not return within 25 seconds".to_owned())
-        }
+        process::Error::Timeout { seconds, .. } => unavailable(
+            TailscaleUnavailableReason::CommandTimedOut,
+            format!("Tailscale commands did not finish within {seconds} seconds"),
+        ),
         other => Error::Unexpected(format!("running Tailscale failed: {other}")),
     }
 }
@@ -234,10 +283,13 @@ fn require_supported_version(output: &str) -> Result<(), Error> {
         Error::Unexpected("`tailscale version` returned an unrecognized version".to_owned())
     })?;
     if version < (MINIMUM_MAJOR_VERSION, MINIMUM_MINOR_VERSION) {
-        return Err(Error::Unavailable(format!(
-            "Tailscale {}.{} is too old; Mimux requires Tailscale 1.52 or newer",
-            version.0, version.1
-        )));
+        return Err(unavailable(
+            TailscaleUnavailableReason::VersionUnsupported,
+            format!(
+                "Tailscale {}.{} is too old; Mimux requires Tailscale 1.52 or newer",
+                version.0, version.1
+            ),
+        ));
     }
     Ok(())
 }
@@ -250,6 +302,14 @@ fn parse_version(output: &str) -> Option<(u32, u32)> {
         components.next()?.parse().ok()?,
         components.next()?.parse().ok()?,
     ))
+}
+
+fn unavailable(reason: TailscaleUnavailableReason, message: impl Into<String>) -> Error {
+    TailscaleUnavailable {
+        reason,
+        message: message.into(),
+    }
+    .into()
 }
 
 fn classify_mapping(
@@ -445,11 +505,42 @@ enum RootOwnership {
     Foreign { target: String },
 }
 
+/// Completed enable or disable action with its human message and resulting state.
+struct TailscaleAction {
+    message: String,
+    state: TailscaleState,
+}
+
+impl TailscaleAction {
+    fn enabled(summary: &str, port: u16, url: String, target: String) -> Self {
+        Self {
+            message: format!("{summary}: {url} -> {target}"),
+            state: TailscaleState::Enabled { port, url, target },
+        }
+    }
+
+    fn disabled(message: &str, port: u16) -> Self {
+        Self {
+            message: message.to_owned(),
+            state: TailscaleState::Disabled { port },
+        }
+    }
+}
+
 #[derive(Serialize)]
-struct TailscaleStatusReport {
+struct TailscaleReport {
     schema_version: u8,
     #[serde(flatten)]
     state: TailscaleState,
+}
+
+impl TailscaleReport {
+    const fn new(state: TailscaleState) -> Self {
+        Self {
+            schema_version: SCHEMA_VERSION,
+            state,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -469,11 +560,25 @@ enum TailscaleState {
     },
     Unavailable {
         port: u16,
+        code: &'static str,
         reason: String,
     },
 }
 
 impl TailscaleState {
+    /// Reports conflict and unavailable failures as states; other errors stay failures.
+    fn from_error(port: u16, error: Error) -> Result<Self, Error> {
+        match error {
+            Error::TailscaleUnavailable(error) => Ok(Self::Unavailable {
+                port,
+                code: error.reason.code(),
+                reason: error.message,
+            }),
+            Error::Conflict(reason) => Ok(Self::Conflict { port, reason }),
+            other => Err(other),
+        }
+    }
+
     const fn exit_code(&self) -> ExitCode {
         match self {
             Self::Enabled { .. } => ExitCode::Success,
@@ -494,7 +599,7 @@ impl TailscaleState {
             Self::Conflict { port, reason } => {
                 format!("Tailscale access: conflict\nMimux port: {port}\nReason: {reason}")
             }
-            Self::Unavailable { port, reason } => {
+            Self::Unavailable { port, reason, .. } => {
                 format!("Tailscale access: unavailable\nMimux port: {port}\nReason: {reason}")
             }
         }
@@ -563,7 +668,10 @@ mod tests {
         assert!(require_supported_version("1.52.0").is_ok());
         assert!(matches!(
             require_supported_version("1.51.1"),
-            Err(Error::Unavailable(_))
+            Err(Error::TailscaleUnavailable(TailscaleUnavailable {
+                reason: TailscaleUnavailableReason::VersionUnsupported,
+                ..
+            }))
         ));
     }
 }

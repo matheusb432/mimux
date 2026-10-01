@@ -218,7 +218,7 @@ fn ProfileAppearanceFeedback(
     });
     view! {
         <Show when=move || profiles.with(Option::is_none)>
-            <LoadingPing label=t_string!(i18n, profile_overview.loading) />
+            <LoadingPing label=t_string!(i18n, profile_detail.loading) />
         </Show>
         <Show when=move || profiles.with(|result| matches!(result, Some(Err(_))))>
             <p role="alert" class="mt-2 text-sm text-danger">
@@ -229,7 +229,7 @@ fn ProfileAppearanceFeedback(
                 size=ButtonSize::Compact
                 on_click=Callback::new(move |()| invalidate_profile_queries())
             >
-                {move || t_string!(i18n, profile_overview.retry)}
+                {move || t_string!(i18n, common.retry)}
             </Button>
         </Show>
         <p

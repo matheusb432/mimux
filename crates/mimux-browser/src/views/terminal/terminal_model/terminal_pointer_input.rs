@@ -1,5 +1,7 @@
 //! Pure terminal pointer gestures and SGR mouse-protocol calculations.
 
+use num_traits::ToPrimitive as _;
+
 /// A mouse button in an SGR report. Codes 64 and 65 represent wheel movement.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MouseButton {
@@ -48,13 +50,7 @@ pub fn point_to_cell(x: f64, y: f64, rect: CellRect, cols: u16, rows: u16) -> (u
 fn axis_to_cell(pos: f64, origin: f64, cell_px: f64, max: u16) -> u16 {
     let raw = ((pos - origin) / cell_px).floor() + 1.0;
     let clamped = if raw.is_finite() { raw } else { 1.0 }.clamp(1.0, f64::from(max));
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "value is finite and clamped into the u16 terminal grid range"
-    )]
-    let cell = clamped as u16;
-    cell
+    clamped.to_u16().unwrap_or(1)
 }
 
 /// Local scrollback lines per wheel tick when mouse reporting is disabled.

@@ -4,12 +4,13 @@ use std::{path::PathBuf, sync::Arc};
 
 use axum::extract::FromRef;
 use mimux_application::{
-    ports::{AutostartManager, AutostartManagerError, MuxClient, MuxClientError},
+    ports::{AutostartManager, AutostartManagerError},
     terminal::quick_read::TerminalQuickReadSessions,
 };
 use mimux_infra::{
     fs::{GitIgnoreFileVisibility, LocalFileSystem},
     pty::ChildSpec,
+    tmux::Tmux,
 };
 use mimux_models::{ProfileId, TerminalShellLifecycle};
 use tokio::sync::broadcast;
@@ -18,65 +19,41 @@ use crate::file_operations::FileOperationAdmission;
 
 pub type DynTerminal = Arc<dyn mimux_application::ports::TerminalClient>;
 
-const PROFILE_TERMINAL_TAB_CHANGE_CAPACITY: usize = 64;
+const COMMITTED_CHANGES_CAPACITY: usize = 64;
 
+/// Names the stored state that a committed write changed.
+///
+/// Live views reload when a change touches the state they derive from: profile terminal tab
+/// watchers follow their profile and the project catalog, including shared project tabs, and
+/// attention pushes follow the project catalog and push subscriptions.
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum ProfileTerminalTabChange {
+pub(crate) enum CommittedChange {
+    /// One profile's details or project membership.
     Profile(ProfileId),
-    All,
+    /// Any project mutation or change to its shared terminal tabs.
+    ProjectCatalog,
+    PushSubscriptions,
 }
 
 #[derive(Clone)]
-pub(crate) struct ProfileTerminalTabChanges {
-    sender: broadcast::Sender<ProfileTerminalTabChange>,
+pub(crate) struct CommittedChanges {
+    sender: broadcast::Sender<CommittedChange>,
 }
 
-impl Default for ProfileTerminalTabChanges {
+impl Default for CommittedChanges {
     fn default() -> Self {
-        let (sender, _) = broadcast::channel(PROFILE_TERMINAL_TAB_CHANGE_CAPACITY);
+        let (sender, _) = broadcast::channel(COMMITTED_CHANGES_CAPACITY);
         Self { sender }
     }
 }
 
-impl ProfileTerminalTabChanges {
-    pub(crate) fn notify_profile(&self, profile_id: ProfileId) {
-        let _ = self
-            .sender
-            .send(ProfileTerminalTabChange::Profile(profile_id));
+impl CommittedChanges {
+    pub(crate) fn publish(&self, change: CommittedChange) {
+        let _ = self.sender.send(change);
     }
 
-    pub(crate) fn notify_all(&self) {
-        let _ = self.sender.send(ProfileTerminalTabChange::All);
-    }
-
-    pub(crate) fn subscribe(&self) -> broadcast::Receiver<ProfileTerminalTabChange> {
+    pub(crate) fn subscribe(&self) -> broadcast::Receiver<CommittedChange> {
         self.sender.subscribe()
-    }
-}
-
-#[derive(Clone, Debug)]
-pub enum ConfiguredMuxClient {
-    Tmux(mimux_infra::tmux::TmuxMuxClient),
-    None(mimux_infra::hermetic::NullMuxClient),
-}
-
-impl MuxClient for ConfiguredMuxClient {
-    async fn session_names(&self) -> Result<Vec<mimux_models::SessionName>, MuxClientError> {
-        match self {
-            Self::Tmux(client) => client.session_names().await,
-            Self::None(client) => client.session_names().await,
-        }
-    }
-
-    async fn create_session(
-        &self,
-        session_name: &mimux_models::SessionName,
-        directory: &mimux_models::ProjectPath,
-    ) -> Result<(), MuxClientError> {
-        match self {
-            Self::Tmux(client) => client.create_session(session_name, directory).await,
-            Self::None(client) => client.create_session(session_name, directory).await,
-        }
     }
 }
 
@@ -120,9 +97,10 @@ pub struct AppState {
     pub(crate) db: mimux_infra::app_db::SqliteAppDb,
     pub(crate) autostart: ConfiguredAutostartManager,
     pub(crate) push: mimux_infra::web_push::WebPushGateway,
-    pub(crate) profile_terminal_tab_changes: ProfileTerminalTabChanges,
+    pub(crate) committed_changes: CommittedChanges,
     pub(crate) recent_file_sessions: TerminalQuickReadSessions,
-    pub(crate) mux: ConfiguredMuxClient,
+    /// Inspects tmux panes for activity; present only for the tmux lifecycle.
+    pub(crate) terminal_activity_client: Option<Tmux>,
     pub(crate) terminal: DynTerminal,
     pub(crate) active_terminal_shell_lifecycle: TerminalShellLifecycle,
     pub(crate) stream: StreamState,
@@ -135,15 +113,14 @@ impl AppState {
         autostart: ConfiguredAutostartManager,
         push: mimux_infra::web_push::WebPushGateway,
         stream: StreamState,
-        mux: ConfiguredMuxClient,
+        terminal_activity_client: Option<Tmux>,
         terminal: DynTerminal,
         active_terminal_shell_lifecycle: TerminalShellLifecycle,
     ) -> Self {
         let file_system = LocalFileSystem;
         Self {
             terminal_activity: (cfg!(any(target_os = "linux", target_os = "macos"))
-                && active_terminal_shell_lifecycle == TerminalShellLifecycle::Tmux
-                && matches!(mux, ConfiguredMuxClient::Tmux(_)))
+                && terminal_activity_client.is_some())
             .then(crate::terminal_activity::TerminalActivityMonitor::new),
             project_file_visibility: GitIgnoreFileVisibility::new(file_system),
             file_system,
@@ -152,9 +129,9 @@ impl AppState {
             database,
             autostart,
             push,
-            profile_terminal_tab_changes: ProfileTerminalTabChanges::default(),
+            committed_changes: CommittedChanges::default(),
             recent_file_sessions: TerminalQuickReadSessions::default(),
-            mux,
+            terminal_activity_client,
             terminal,
             active_terminal_shell_lifecycle,
             stream,

@@ -11,6 +11,7 @@ anyhow = { workspace = true }
 mimux-benchmarks = { workspace = true }
 mimux-client = { workspace = true }
 mimux-infra = { workspace = true }
+mimux-models = { workspace = true }
 mimux-ui-contracts = { workspace = true }
 mimux-wire = { workspace = true, features = ["grpc"] }
 parking_lot = "0.12.5"

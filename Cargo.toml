@@ -5,6 +5,7 @@ members = [
     "crates/mimux",
     "crates/mimux-wire",
     "crates/mimux-models",
+    "crates/mimux-ast-parser",
     "crates/mimux-application",
     "crates/mimux-infra",
     "crates/mimux-native-service",
@@ -19,10 +20,12 @@ members = [
     "tests/mimux-e2e",
     "xtask",
 ]
+exclude = ["vendor/wtransport"]
 default-members = [
     "crates/mimux",
     "crates/mimux-wire",
     "crates/mimux-models",
+    "crates/mimux-ast-parser",
     "crates/mimux-application",
     "crates/mimux-infra",
     "crates/mimux-native-service",
@@ -67,6 +70,7 @@ leptos_i18n = { version = "=0.6.2", default-features = false, features = [
     "plurals",
 ] }
 nutype = "0.7"
+num-traits = { version = "0.2.19", default-features = false }
 playwright-rs = { version = "=0.18.0", default-features = false, features = ["native-tls", "macros", "ring"] }
 prost = "0.14.4"
 prost-types = "0.14.4"
@@ -111,6 +115,7 @@ web-push-native = { version = "=0.5.0", default-features = false, features = ["v
 web-sys = "0.3"
 mimux-wire = { version = "=0.1.0", path = "crates/mimux-wire" }
 mimux-models = { version = "=0.1.0", path = "crates/mimux-models" }
+mimux-ast-parser = { version = "=0.1.0", path = "crates/mimux-ast-parser" }
 mimux-i18n = { version = "=0.1.0", path = "crates/mimux-i18n" }
 mimux-application = { version = "=0.1.0", path = "crates/mimux-application" }
 mimux-infra = { version = "=0.1.0", path = "crates/mimux-infra" }
@@ -155,3 +160,7 @@ strip = true
 opt-level = "z"
 lto = true
 codegen-units = 1
+
+# Patched copy of wtransport 0.7.2; see vendor/wtransport/MIMUX-PATCH.md.
+[patch.crates-io]
+wtransport = { path = "vendor/wtransport" }

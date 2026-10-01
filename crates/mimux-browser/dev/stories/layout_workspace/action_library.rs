@@ -1,7 +1,7 @@
 use leptos::prelude::*;
 
-use super::state::{ActionId, Arrangement, Workspace};
-use crate::{
+use super::state::{ActionConfiguration, ActionId, Arrangement};
+use crate::shared::ui::{
     button::{Button, ButtonSize, ButtonVariant},
     dialog::{DialogModal, DialogRoot, use_dialog_control},
     lucide_icon::LucideIcon,
@@ -10,21 +10,23 @@ use crate::{
 
 #[component]
 pub(super) fn ActionLibrary(
-    workspace: Workspace,
+    actions: [(ActionId, RwSignal<ActionConfiguration>); ActionId::ALL.len()],
+    status: RwSignal<String>,
     arrangement: RwSignal<Arrangement>,
     trigger_id: String,
 ) -> impl IntoView {
     let trigger_id = StoredValue::new(trigger_id);
     view! {
         <DialogRoot trigger_test_id=trigger_id.get_value()>
-            <ActionLibraryContent workspace arrangement trigger_id />
+            <ActionLibraryContent actions status arrangement trigger_id />
         </DialogRoot>
     }
 }
 
 #[component]
 fn ActionLibraryContent(
-    workspace: Workspace,
+    actions: [(ActionId, RwSignal<ActionConfiguration>); ActionId::ALL.len()],
+    status: RwSignal<String>,
     arrangement: RwSignal<Arrangement>,
     trigger_id: StoredValue<String>,
 ) -> impl IntoView {
@@ -58,11 +60,10 @@ fn ActionLibraryContent(
             />
             <div class="layout-story-library">
                 {move || {
-                    let matching = ActionId::ALL
+                    let matching = actions
                         .into_iter()
-                        .filter(|id| {
-                            workspace
-                                .action(*id)
+                        .filter(|(_, configuration)| {
+                            configuration
                                 .get()
                                 .label
                                 .to_lowercase()
@@ -77,8 +78,7 @@ fn ActionLibraryContent(
                     }
                     matching
                         .into_iter()
-                        .map(move |id| {
-                            let configuration = workspace.action(id);
+                        .map(move |(id, configuration)| {
                             view! {
                                 <button
                                     type="button"
@@ -86,8 +86,7 @@ fn ActionLibraryContent(
                                     disabled=move || arrangement.with(|draft| draft.contains(id))
                                     on:click=move |_| {
                                         arrangement.update(|draft| draft.add(id));
-                                        workspace
-                                            .status
+                                        status
                                             .set(
                                                 format!(
                                                     "{} added. Save the arrangement to apply it.",

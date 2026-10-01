@@ -4,6 +4,8 @@ use leptos::{html, prelude::*};
 #[cfg(target_arch = "wasm32")]
 use leptos_use::{UseEventListenerOptions, use_event_listener_with_options};
 
+use super::{guided_tour::GuidedTourAnchor, reduced_motion::prefers_reduced_motion};
+
 #[path = "tab_rail/drawer.rs"]
 pub mod drawer;
 #[cfg(target_arch = "wasm32")]
@@ -26,7 +28,7 @@ pub enum TabRailPresentation {
     TopLevel,
     /// Fits inside another surface without safe-area padding.
     Embedded,
-    /// Centers the active tab in one of three equal-width slots, with empty end slots.
+    /// Centers the active tab with empty end slots and responsive tab widths.
     Centered,
 }
 
@@ -66,7 +68,7 @@ impl TabRailActionTone {
 
 /// Renders a compact, horizontally scrollable tab rail.
 ///
-/// Centered rails contain only tab items; their actions belong in the optional drawer.
+/// The leading action stays outside the scrolling track.
 /// Other presentations keep `start_el` in the scrolling track.
 #[component]
 pub fn TabRail(
@@ -75,39 +77,37 @@ pub fn TabRail(
     #[prop(optional)] presentation: TabRailPresentation,
     #[prop(optional)] drawer: Option<drawer::TabRailDrawer>,
     #[prop(optional)] leading: Option<ViewFn>,
-    /// Receives the centered tab index when the user releases a drag.
+    /// Receives the index of the centered available tab when the user releases a preview drag.
     #[prop(optional)]
     on_centered_change: Option<Callback<usize>>,
     #[prop(optional, into)] aria_label: Option<String>,
     #[prop(optional, into)] test_id: Option<String>,
+    #[prop(optional)] tour_anchor: Option<GuidedTourAnchor>,
 ) -> impl IntoView {
     provide_context(TabRailLayout(presentation));
     let embedded = presentation == TabRailPresentation::Embedded;
-    #[cfg(target_arch = "wasm32")]
     let interaction = (presentation == TabRailPresentation::Centered)
         .then(|| use_context::<scrub::TabRailScrub>().unwrap_or_else(scrub::TabRailScrub::new));
-    #[cfg(target_arch = "wasm32")]
+    let swipe_preview_enabled = interaction.map(|interaction| interaction.swipe_preview_enabled);
     let scrolling = interaction.map_or_else(NodeRef::new, |interaction| interaction.scrolling);
-    #[cfg(not(target_arch = "wasm32"))]
-    let scrolling = NodeRef::<html::Div>::new();
-    #[cfg(target_arch = "wasm32")]
-    {
-        if let Some(interaction) = interaction {
-            provide_context(interaction);
-            interaction.install(on_centered_change);
-        }
-        install_tab_rail_wheel_scroll(scrolling, interaction);
+    if let Some(interaction) = interaction {
+        provide_context(interaction);
+        interaction.install(on_centered_change);
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    let _ = on_centered_change;
+    #[cfg(target_arch = "wasm32")]
+    install_tab_rail_wheel_scroll(scrolling, interaction);
     let start_el = (presentation != TabRailPresentation::Centered)
         .then(|| view! { <div class="flex flex-none items-stretch">{start_el.run()}</div> });
-    let has_leading = leading.is_some();
     let leading =
         leading.map(|leading| view! { <div class="ui-tab-rail-leading">{leading.run()}</div> });
     let scrolling_content = view! {
-        <div node_ref=scrolling class="ui-tab-rail-scrolling" data-leading=has_leading.to_string()>
-            {leading}
+        <div
+            node_ref=scrolling
+            class="ui-tab-rail-scrolling"
+            data-swipe-preview=move || {
+                swipe_preview_enabled.is_some_and(|enabled| enabled.get()).to_string()
+            }
+        >
             {start_el}
             {children()}
         </div>
@@ -126,11 +126,13 @@ pub fn TabRail(
         view! {
             <div
                 data-testid=test_id
+                data-tour=tour_anchor.map(GuidedTourAnchor::value)
                 role="group"
                 aria-label=aria_label
                 class=class
                 class:relative=has_drawer
             >
+                {leading}
                 {scrolling_content}
                 {drawer}
             </div>
@@ -138,7 +140,14 @@ pub fn TabRail(
         .into_any()
     } else {
         view! {
-            <nav data-testid=test_id aria-label=aria_label class=class class:relative=has_drawer>
+            <nav
+                data-testid=test_id
+                data-tour=tour_anchor.map(GuidedTourAnchor::value)
+                aria-label=aria_label
+                class=class
+                class:relative=has_drawer
+            >
+                {leading}
                 {scrolling_content}
                 {drawer}
             </nav>
@@ -190,7 +199,9 @@ fn install_tab_rail_wheel_scroll(
             }
 
             event.prevent_default();
-            if let Some(interaction) = interaction {
+            if let Some(interaction) = interaction
+                && interaction.swipe_preview_enabled()
+            {
                 interaction.wheel(scroll_delta_pixels);
                 return;
             }
@@ -265,6 +276,7 @@ pub fn TabRailAction(
 ///
 /// `fit_content` lets the tab grow to its content instead of sharing the rail width, for
 /// tabs whose content cannot truncate.
+/// Unavailable items remain tappable but are skipped by rail drags.
 #[component]
 pub fn TabRailItem(
     children: Children,
@@ -279,21 +291,24 @@ pub fn TabRailItem(
 ) -> impl IntoView {
     let presentation =
         use_context::<TabRailLayout>().map_or(TabRailPresentation::TopLevel, |layout| layout.0);
+    if presentation == TabRailPresentation::Centered
+        && let Some(scrub) = use_context::<scrub::TabRailScrub>()
+    {
+        scrub.register_item(node_ref, available, preview_target);
+    }
     #[cfg(target_arch = "wasm32")]
     install_active_tab_scroll(active, node_ref, presentation);
-    #[cfg(not(target_arch = "wasm32"))]
-    let _ = presentation;
 
     view! {
         <div
             node_ref=node_ref
             data-testid=test_id
             data-tab-name=data_name
-            data-rail-default-target=preview_target
             class="ui-tab-rail-item"
             class:opacity-60=move || !available.get()
             class:min-w-fit=move || fit_content.get()
             data-active=move || active.get().to_string()
+            data-available=move || available.get().to_string()
         >
             {children()}
             {(!custom_indicator)
@@ -318,25 +333,36 @@ fn install_active_tab_scroll(
     let width = (presentation == TabRailPresentation::Centered)
         .then(|| leptos_use::use_element_size(item).width);
     let centered_active_item = (presentation == TabRailPresentation::Centered)
-        .then(|| use_context::<scrub::TabRailScrub>())
+        .then(use_context::<scrub::TabRailScrub>)
         .flatten();
+    let centered_for_activation = StoredValue::new(false);
     Effect::new(move |_| {
-        if let Some(width) = width {
-            let _ = width.get();
+        let Some(is_active) = active.try_get() else {
+            return;
+        };
+        if !is_active {
+            centered_for_activation.set_value(false);
+            return;
         }
-        if !active.get() {
+        if width.is_some_and(|width| width.try_get().is_none_or(|width| width <= 0.0))
+            || item.try_get().flatten().is_none()
+        {
             return;
         }
         if let Some(active_item) = centered_active_item {
             active_item.active_item.set(Some(item));
-            if active_item.is_dragging() {
-                return;
-            }
+        }
+        if centered_for_activation.get_value() {
+            return;
+        }
+        centered_for_activation.set_value(true);
+        if centered_active_item.is_some_and(scrub::TabRailScrub::is_dragging) {
+            return;
         }
 
         request_animation_frame(move || {
             if active.try_get_untracked() != Some(true)
-                || centered_active_item.is_some_and(|rail| rail.is_dragging())
+                || centered_active_item.is_some_and(scrub::TabRailScrub::is_dragging)
             {
                 return;
             }
@@ -346,7 +372,7 @@ fn install_active_tab_scroll(
 }
 
 fn scroll_active_tab_into_view(item: NodeRef<html::Div>, presentation: TabRailPresentation) {
-    let Some(item) = item.get_untracked() else {
+    let Some(item) = item.try_get_untracked().flatten() else {
         return;
     };
     let Some(rail) = item.parent_element() else {
@@ -392,14 +418,6 @@ fn active_tab_scroll_delta_pixels(
     } else {
         None
     }
-}
-
-fn prefers_reduced_motion() -> bool {
-    window()
-        .match_media("(prefers-reduced-motion: reduce)")
-        .ok()
-        .flatten()
-        .is_some_and(|query| query.matches())
 }
 
 /// Renders the primary activation surface inside a [`TabRailItem`].

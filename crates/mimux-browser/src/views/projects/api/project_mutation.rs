@@ -6,7 +6,9 @@ use mimux_client::MimuxClient;
 use mimux_models::ProjectId;
 
 use super::query::reconcile_project_queries_after_mutation;
-use crate::shared::grpc::RequestError;
+use crate::{
+    shared::grpc::RequestError, views::profiles::api::query::invalidate_profile_queries_with_client,
+};
 
 pub(super) fn use_project_mutation<F, Fut>(
     mutation: F,
@@ -29,6 +31,7 @@ where
         async move {
             let result = mutation(grpc_client, project_id).await;
             on_result(result.clone());
+            invalidate_profile_queries_with_client(query_client);
             reconcile_project_queries_after_mutation(query_client, &result).await;
         }
     })

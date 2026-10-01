@@ -83,7 +83,7 @@ pub(in crate::views::terminal) fn ProjectContextTabs(
                                 !projects
                                     .iter()
                                     .any(|other| {
-                                        other.is_enabled() && other.id() != project.get_value().id()
+                                        other.is_active() && other.id() != project.get_value().id()
                                             && SessionName::from(other.mux_session_name().clone())
                                                 == *name
                                     })
@@ -294,7 +294,7 @@ fn ProjectContextTab(
                                 match workspace.section_for.run(name.get_value()) {
                                     ProjectSection::Terminal => icondata::LuSquareTerminal,
                                     ProjectSection::Files => icondata::LuFolder,
-                                    ProjectSection::Settings => icondata::LuSettings2,
+                                    ProjectSection::Settings => icondata::LuFolderGit2,
                                 }
                             } else {
                                 icondata::LuPlus

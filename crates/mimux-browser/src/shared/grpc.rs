@@ -15,6 +15,9 @@ pub(crate) enum RequestError {
     Transport,
     #[error("unexpected response from the server")]
     InvalidResponse,
+    /// The server rejected the browser's credential before running the request.
+    #[error("the browser is not paired")]
+    Unauthenticated,
     #[error("server error: {detail:?}")]
     Api { detail: Box<ErrorDetail> },
 }
@@ -50,6 +53,7 @@ impl From<RpcError> for RequestError {
         match error.code() {
             Code::DeadlineExceeded => Self::Timeout,
             Code::DataLoss => Self::InvalidResponse,
+            Code::Unauthenticated => Self::Unauthenticated,
             _ => Self::Transport,
         }
     }
@@ -75,6 +79,9 @@ pub(crate) fn report_request_error(
         RequestError::InvalidResponse => {
             td_string!(locale, errors.client.invalid_response).to_owned()
         }
+        RequestError::Unauthenticated => {
+            td_string!(locale, errors.client.unauthenticated).to_owned()
+        }
     }
 }
 
@@ -94,6 +101,10 @@ mod tests {
                 RequestError::InvalidResponse,
             ),
             (Status::unavailable("offline"), RequestError::Transport),
+            (
+                Status::unauthenticated("pair first"),
+                RequestError::Unauthenticated,
+            ),
         ] {
             assert_eq!(RequestError::from(status), expected);
         }
@@ -107,6 +118,10 @@ mod tests {
             (
                 RequestError::InvalidResponse,
                 "The server returned an unexpected response.",
+            ),
+            (
+                RequestError::Unauthenticated,
+                "Pair this browser to continue.",
             ),
         ] {
             assert_eq!(

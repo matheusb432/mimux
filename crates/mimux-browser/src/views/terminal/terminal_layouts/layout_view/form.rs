@@ -36,6 +36,7 @@ pub(super) struct LayoutFormState {
     menu: RwSignal<Option<CmdPaletteMenuId>>,
     keybar: RwSignal<Option<TerminalKeybarId>>,
     controls: RwSignal<Option<TerminalControlsId>>,
+    initial_controls: RwSignal<Option<TerminalControlsId>>,
 }
 impl LayoutFormState {
     pub(super) fn new(configuration: Option<TerminalLayoutConfiguration>) -> Self {
@@ -70,6 +71,11 @@ impl LayoutFormState {
                     .as_ref()
                     .map(TerminalLayoutConfiguration::controls_id),
             ),
+            initial_controls: RwSignal::new(
+                configuration
+                    .as_ref()
+                    .map(TerminalLayoutConfiguration::controls_id),
+            ),
             saved: RwSignal::new(configuration),
         }
     }
@@ -77,10 +83,10 @@ impl LayoutFormState {
         self.saved.with(|saved| {
             saved.as_ref().map_or_else(
                 || {
-                    !self.title.get().is_empty()
+                    !self.title.get().trim().is_empty()
                         || self.menu.get().is_some()
                         || self.keybar.get().is_some()
-                        || self.controls.get().is_some()
+                        || self.controls.get() != self.initial_controls.get()
                 },
                 |saved| {
                     self.title.get().trim() != saved.title().as_ref()
@@ -330,9 +336,9 @@ fn LayoutControlsField(state: LayoutFormState, pending: Signal<bool>) -> impl In
         if state.controls.get_untracked().is_none()
             && let Some(Ok(controls)) = controls.get()
         {
-            state
-                .controls
-                .set(controls.first().map(TerminalControls::id));
+            let initial = controls.first().map(TerminalControls::id);
+            state.initial_controls.set(initial);
+            state.controls.set(initial);
         }
     });
     view! {
@@ -361,5 +367,32 @@ fn LayoutControlsField(state: LayoutFormState, pending: Signal<bool>) -> impl In
                 })
             />
         </fieldset>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_layout_is_clean_after_default_controls_load_and_after_restoring_inputs() {
+        let owner = Owner::new();
+        owner.with(|| {
+            let state = LayoutFormState::new(None);
+            let initial = Some(TerminalControlsId::try_new(1).unwrap());
+            state.initial_controls.set(initial);
+            state.controls.set(initial);
+            assert!(!state.metadata_dirty());
+            state.title.set("Mobile".to_owned());
+            assert!(state.metadata_dirty());
+            state.title.set(String::new());
+            assert!(!state.metadata_dirty());
+            state
+                .controls
+                .set(Some(TerminalControlsId::try_new(2).unwrap()));
+            assert!(state.metadata_dirty());
+            state.controls.set(initial);
+            assert!(!state.metadata_dirty());
+        });
     }
 }

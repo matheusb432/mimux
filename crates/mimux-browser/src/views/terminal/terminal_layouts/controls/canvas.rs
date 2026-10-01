@@ -4,9 +4,7 @@ mod preview;
 
 use leptos::{html, prelude::*};
 use leptos_i18n::{t_string, td_string};
-use leptos_use::{
-    UseElementSizeOptions, UseElementSizeReturn, use_element_size, use_element_size_with_options,
-};
+use leptos_use::{UseElementSizeReturn, use_element_size};
 use mimux_i18n::use_i18n;
 use mimux_models::terminal_controls::{
     TerminalControlFrame, TerminalControlPoint, TerminalControlProjection, TerminalControlTarget,
@@ -18,11 +16,18 @@ use super::{
     state::{Workspace, screen_frame},
 };
 use crate::shared::ui::{
-    arrow_keys::ArrowKeysPreview,
+    arrow_keys::{ArrowKeys, ArrowKeysPreview},
     button::{Button, ButtonSize, ButtonVariant},
+    cardinal_direction::{CardinalDirection, DirectionalInputLabels},
     icon_button::IconButton,
     lucide_icon::LucideIcon,
 };
+
+/// Arrow-key nudge for a selected control, in reference-frame pixels.
+const CONTROL_NUDGE_STEP_PX: f64 = 4.0;
+/// Shift+arrow nudge for a selected control, in reference-frame pixels.
+const CONTROL_NUDGE_STEP_COARSE_PX: f64 = 16.0;
+const CANVAS_PAN_STEP_PX: f64 = 80.0;
 
 #[derive(Clone, Copy)]
 struct Drag {
@@ -40,14 +45,8 @@ struct Drag {
 pub(super) fn ControlCanvas(workspace: Workspace) -> impl IntoView {
     let probe = NodeRef::<html::Div>::new();
     let scroll = NodeRef::<html::Div>::new();
-    let header = NodeRef::<html::Div>::new();
-    let keybar = NodeRef::<html::Div>::new();
     let UseElementSizeReturn { width, height } = use_element_size(probe);
     let area = use_element_size(scroll);
-    let border_box =
-        || UseElementSizeOptions::default().box_(web_sys::ResizeObserverBoxOptions::BorderBox);
-    let header_height = use_element_size_with_options(header, border_box()).height;
-    let keybar_height = use_element_size_with_options(keybar, border_box()).height;
     Effect::new(move |_| {
         if let Ok(frame) = TerminalControlFrame::try_new(width.get(), height.get())
             && frame != workspace.viewport.get_untracked().hidden
@@ -77,14 +76,9 @@ pub(super) fn ControlCanvas(workspace: Workspace) -> impl IntoView {
             workspace.frame.set(frame);
         }
     });
-    let device_height = Signal::derive(move || {
-        workspace.viewport.get().hidden.height() + header_height.get() + keybar_height.get()
-    });
     let scale = Signal::derive(move || {
         if workspace.viewport.get().fit {
-            (area.width.get() / workspace.viewport.get().hidden.width())
-                .min(area.height.get() / device_height.get())
-                .clamp(0.01, 1.0)
+            super::viewport::fit_scale(workspace.frame.get(), area.width.get(), area.height.get())
         } else {
             1.0
         }
@@ -93,47 +87,78 @@ pub(super) fn ControlCanvas(workspace: Workspace) -> impl IntoView {
     let overflow_open = RwSignal::new(false);
     view! {
         <div node_ref=probe class="controls-viewport-probe" aria-hidden="true" />
-        <EditorTools workspace keyboard_height />
+        <EditorTools workspace />
+        <inspector::PlacedControls workspace />
         <div class="controls-stage">
             <div class="controls-simulator">
-                <div node_ref=scroll class="controls-viewport-scroll">
-                    <div
-                        class="controls-device-space"
-                        style:width=move || {
-                            format!("{}px", workspace.viewport.get().hidden.width() * scale.get())
-                        }
-                        style:height=move || format!("{}px", device_height.get() * scale.get())
-                    >
-                        <div
-                            class="controls-device"
-                            style:width=move || {
-                                format!("{}px", workspace.viewport.get().hidden.width())
-                            }
-                            style:transform=move || format!("scale({})", scale.get())
-                        >
-                            <div node_ref=header class="controls-terminal-tab">
-                                <LucideIcon icon=icondata::LuTerminal size=15 />
-                                <span>"mimux"</span>
-                            </div>
-                            <CanvasSurface workspace projection overflow_open scale />
-                            <div
-                                node_ref=keybar
-                                class="ui-key-tray controls-keybar-preview"
-                                aria-hidden="true"
-                            >
-                                "Esc   Tab   Ctrl   Alt   Home   End"
-                            </div>
-                            <Show when=move || workspace.shown.get()>
-                                <KeyboardPreview height=keyboard_height />
-                            </Show>
-                        </div>
-                    </div>
-                </div>
+                <CanvasViewport workspace projection overflow_open scale scroll />
+                <Show when=move || workspace.shown.get()>
+                    <KeyboardSettings workspace keyboard_height />
+                </Show>
+                <Show when=move || !workspace.viewport.get().fit>
+                    <CanvasPanControls scroll />
+                </Show>
                 <CanvasCaption workspace scale />
             </div>
             <inspector::ControlInspector workspace projection />
         </div>
         <inspector::OverflowControls workspace projection overflow_open />
+    }
+}
+
+#[component]
+fn CanvasViewport(
+    workspace: Workspace,
+    projection: Memo<TerminalControlProjection>,
+    overflow_open: RwSignal<bool>,
+    scale: Signal<f64>,
+    scroll: NodeRef<html::Div>,
+) -> impl IntoView {
+    let i18n = use_i18n();
+    Effect::new(move |_| {
+        let selected = workspace.selected.get();
+        let fit = workspace.viewport.get().fit;
+        if let Some(scroll) = scroll.get_untracked() {
+            if fit {
+                scroll.scroll_to_with_x_and_y(0.0, 0.0);
+            } else if let Some(target) = selected
+                && let Some(placement) = projection
+                    .get_untracked()
+                    .visible()
+                    .iter()
+                    .find(|placement| placement.target() == target)
+            {
+                scroll.scroll_to_with_x_and_y(
+                    placement.point().x() - f64::from(scroll.client_width()) / 2.0
+                        + target.footprint().width() / 2.0,
+                    placement.point().y() - f64::from(scroll.client_height()) / 2.0
+                        + target.footprint().height() / 2.0,
+                );
+            }
+        }
+    });
+    view! {
+        <div
+            node_ref=scroll
+            class="controls-viewport-scroll"
+            tabindex="0"
+            role="region"
+            aria-label=t_string!(i18n,floating_controls.canvas)
+        >
+            <div
+                class="controls-device-space"
+                style:width=move || format!("{}px", workspace.frame.get().width() * scale.get())
+                style:height=move || format!("{}px", workspace.frame.get().height() * scale.get())
+            >
+                <div
+                    class="controls-device"
+                    style:width=move || format!("{}px", workspace.frame.get().width())
+                    style:transform=move || format!("scale({})", scale.get())
+                >
+                    <CanvasSurface workspace projection overflow_open scale />
+                </div>
+            </div>
+        </div>
     }
 }
 
@@ -195,37 +220,69 @@ fn CanvasSurface(
     }
 }
 #[component]
-fn KeyboardPreview(height: Signal<f64>) -> impl IntoView {
+fn KeyboardSettings(workspace: Workspace, keyboard_height: Signal<f64>) -> impl IntoView {
     let i18n = use_i18n();
     view! {
-        <div
-            class="controls-keyboard-space"
-            data-compact=move || (height.get() < 80.0).to_string()
-            style:height=move || format!("{}px", height.get())
-        >
-            <LucideIcon icon=icondata::LuKeyboard size=26 />
-            <strong>{t_string!(i18n,floating_controls.simulated_keyboard)}</strong>
-        </div>
+        <details class="controls-keyboard-settings">
+            <summary class="controls-keyboard-boundary">
+                <LucideIcon icon=icondata::LuKeyboard size=16 />
+                <strong>{t_string!(i18n,floating_controls.keyboard_height)}</strong>
+                <span>{move || format!("{:.0}px", keyboard_height.get())}</span>
+                <LucideIcon icon=icondata::LuChevronDown size=16 />
+            </summary>
+            <div class="controls-keyboard-height">
+                <input
+                    type="range"
+                    min="0"
+                    max=move || (workspace.viewport.get().hidden.height() - 1.0).to_string()
+                    step="1"
+                    aria-label=t_string!(i18n,floating_controls.keyboard_height)
+                    prop:value=move || keyboard_height.get().to_string()
+                    on:input=move |event| {
+                        if let Ok(height) = event_target_value(&event).parse::<f64>()
+                            && height.is_finite()
+                        {
+                            workspace.viewport.update(|viewport| viewport.keyboard_height = height);
+                        }
+                    }
+                    on:change=move |_| {
+                        workspace.calibrate(keyboard_height.get_untracked());
+                    }
+                />
+                <output>{move || format!("{:.0}px", keyboard_height.get())}</output>
+                <calibration::KeyboardCalibration workspace />
+            </div>
+        </details>
     }
 }
 #[component]
-fn EditorTools(workspace: Workspace, keyboard_height: Signal<f64>) -> impl IntoView {
+fn EditorTools(workspace: Workspace) -> impl IntoView {
     let i18n = use_i18n();
     view! {
         <div class="controls-tools">
             <ControlLibrary workspace />
-            <span class="controls-count">
-                {move || format!("{} / 12", workspace.variant().placements().len())}
-            </span>
-            <IconButton
-                aria_label=t_string!(i18n,floating_controls.fit)
-                aria_pressed=Signal::derive(move || Some(workspace.viewport.get().fit))
-                on_click=Callback::new(move |()| {
-                    workspace.viewport.update(|viewport| viewport.fit = !viewport.fit);
-                })
-            >
-                <LucideIcon icon=icondata::LuScan size=20 />
-            </IconButton>
+            <div class="controls-scale-actions">
+                <Button
+                    size=ButtonSize::Compact
+                    variant=ButtonVariant::Secondary
+                    aria_pressed=Signal::derive(move || workspace.viewport.get().fit)
+                    on_click=Callback::new(move |()| {
+                        workspace.viewport.update(|viewport| viewport.fit = true);
+                    })
+                >
+                    {t_string!(i18n,floating_controls.fit_view)}
+                </Button>
+                <Button
+                    size=ButtonSize::Compact
+                    variant=ButtonVariant::Secondary
+                    aria_pressed=Signal::derive(move || !workspace.viewport.get().fit)
+                    on_click=Callback::new(move |()| {
+                        workspace.viewport.update(|viewport| viewport.fit = false);
+                    })
+                >
+                    {t_string!(i18n,floating_controls.actual_size)}
+                </Button>
+            </div>
             <IconButton
                 aria_label=t_string!(i18n,floating_controls.restore)
                 disabled=Signal::derive(move || {
@@ -264,31 +321,6 @@ fn EditorTools(workspace: Workspace, keyboard_height: Signal<f64>) -> impl IntoV
                 }}
             </Button>
         </div>
-        <Show when=move || workspace.shown.get()>
-            <div class="controls-keyboard-height">
-                <span>{t_string!(i18n,floating_controls.keyboard_height)}</span>
-                <input
-                    type="range"
-                    min="0"
-                    max=move || (workspace.viewport.get().hidden.height() - 1.0).to_string()
-                    step="1"
-                    aria-label=t_string!(i18n,floating_controls.keyboard_height)
-                    prop:value=move || keyboard_height.get().to_string()
-                    on:input=move |event| {
-                        if let Ok(height) = event_target_value(&event).parse::<f64>()
-                            && height.is_finite()
-                        {
-                            workspace.viewport.update(|viewport| viewport.keyboard_height = height);
-                        }
-                    }
-                    on:change=move |_| {
-                        workspace.calibrate(keyboard_height.get_untracked());
-                    }
-                />
-                <output>{move || format!("{:.0}px", keyboard_height.get())}</output>
-                <calibration::KeyboardCalibration workspace />
-            </div>
-        </Show>
     }
 }
 #[component]
@@ -420,17 +452,18 @@ fn CanvasControl(
                             drag.set(None);
                             return;
                         }
-                        let step = if event.shift_key() { 16.0 } else { 4.0 };
-                        let point = point.get_untracked();
-                        let (x, y) = match event.key().as_str() {
-                            "ArrowLeft" => (point.x() - step, point.y()),
-                            "ArrowRight" => (point.x() + step, point.y()),
-                            "ArrowUp" => (point.x(), point.y() - step),
-                            "ArrowDown" => (point.x(), point.y() + step),
-                            _ => return,
+                        let Some(direction) = CardinalDirection::from_arrow_key(&event.key()) else {
+                            return;
                         };
+                        let step = if event.shift_key() {
+                            CONTROL_NUDGE_STEP_COARSE_PX
+                        } else {
+                            CONTROL_NUDGE_STEP_PX
+                        };
+                        let point = point.get_untracked();
+                        let (dx, dy) = direction.offset(step);
                         event.prevent_default();
-                        move_control(workspace, target, x, y);
+                        move_control(workspace, target, point.x() + dx, point.y() + dy);
                     }
                 >
                     {move || {
@@ -521,6 +554,38 @@ fn CanvasCaption(workspace: Workspace, scale: Signal<f64>) -> impl IntoView {
                     }
                 }}
             </span>
+        </div>
+    }
+}
+
+#[component]
+fn CanvasPanControls(scroll: NodeRef<html::Div>) -> impl IntoView {
+    let i18n = use_i18n();
+    let labels = DirectionalInputLabels::new(
+        t_string!(i18n, floating_controls.pan_preview),
+        t_string!(i18n, floating_controls.pan_up),
+        t_string!(i18n, floating_controls.pan_right),
+        t_string!(i18n, floating_controls.pan_down),
+        t_string!(i18n, floating_controls.pan_left),
+    );
+    view! {
+        <div class="controls-pan-tools">
+            <span title=t_string!(
+                i18n,floating_controls.pan_hint
+            )>{t_string!(i18n,floating_controls.pan_preview)}</span>
+            <ArrowKeys
+                labels
+                repeat_delay_ms=300
+                repeat_interval_ms=80
+                on_direction_start=Callback::new(move |()| scroll.get_untracked().is_some())
+                on_direction=Callback::new(move |direction: CardinalDirection| {
+                    if let Some(scroll) = scroll.get_untracked() {
+                        let (dx, dy) = direction.offset(CANVAS_PAN_STEP_PX);
+                        scroll.scroll_by_with_x_and_y(dx, dy);
+                    }
+                })
+                on_direction_end=Callback::new(|()| {})
+            />
         </div>
     }
 }

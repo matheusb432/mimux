@@ -4,15 +4,17 @@ use leptos::prelude::*;
 mod centered;
 
 use crate::{
-    bottom_shelf::BottomShelf,
-    button::{Button, ButtonSize, ButtonVariant},
-    list_item_text::{ListItemText, ListItemTextPresentation},
-    list_row::ListRow,
-    lucide_icon::LucideIcon,
     preview::ComponentPreview,
-    tab_rail::{
-        TAB_RAIL_CONTROL_CLASS, TabRail, TabRailAction, TabRailActionTone, TabRailDismissButton,
-        TabRailItem, TabRailItemTrigger, TabRailLabel,
+    shared::ui::{
+        bottom_shelf::BottomShelf,
+        button::{Button, ButtonSize, ButtonVariant},
+        list_item_text::{ListItemText, ListItemTextPresentation},
+        list_row::ListRow,
+        lucide_icon::LucideIcon,
+        tab_rail::{
+            TAB_RAIL_CONTROL_CLASS, TabRail, TabRailAction, TabRailActionTone,
+            TabRailDismissButton, TabRailItem, TabRailItemTrigger, TabRailLabel,
+        },
     },
 };
 
@@ -194,26 +196,24 @@ impl RailDemo {
     fn unviewed_notices(self) -> Vec<SessionHealth> {
         let active = self.active_project.get();
         let selected = self.selected_session.get();
-        self.projects.with(|projects| {
-            projects
-                .iter()
-                .enumerate()
-                .flat_map(|(project_index, project)| {
-                    project
-                        .sessions
-                        .iter()
-                        .enumerate()
-                        .map(move |(session_index, session)| {
-                            (project_index, session_index, session.health)
-                        })
-                })
-                .filter(|(project_index, session_index, health)| {
-                    health.needs_notice()
-                        && !(*project_index == active && *session_index == selected)
-                })
-                .map(|(_, _, health)| health)
-                .collect()
-        })
+        let projects = self.projects.read();
+        projects
+            .iter()
+            .enumerate()
+            .flat_map(|(project_index, project)| {
+                project
+                    .sessions
+                    .iter()
+                    .enumerate()
+                    .map(move |(session_index, session)| {
+                        (project_index, session_index, session.health)
+                    })
+            })
+            .filter(|(project_index, session_index, health)| {
+                health.needs_notice() && !(*project_index == active && *session_index == selected)
+            })
+            .map(|(_, _, health)| health)
+            .collect()
     }
 
     fn unviewed_sibling_notice_at(self, index: usize) -> Option<SessionHealth> {

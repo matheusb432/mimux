@@ -9,10 +9,11 @@ use std::{
     rc::{Rc, Weak},
 };
 
+use bytes::Bytes;
 use mimux_client::MimuxClient;
 use mimux_transport::{
     Millis,
-    client::{ConnCore, ConnEffect, ConnInput, ConnState, ConnectionDeadline},
+    client::{ConnCore, ConnEffect, ConnInput, ConnState, ConnectionDeadline, ResumeStrategy},
 };
 use mimux_wire::{
     pb,
@@ -21,6 +22,7 @@ use mimux_wire::{
         encode_terminal_client_frame,
     },
 };
+use num_traits::ToPrimitive as _;
 use wasm_bindgen::{JsCast, prelude::Closure};
 use web_sys::{Event, PageTransitionEvent};
 
@@ -33,8 +35,10 @@ const RENDERER_RESUME_LAYOUT_SETTLE_MS: i32 = 120;
 
 /// Sends bytes through the current stream, including after reconnection.
 pub type TerminalBinarySink = Rc<dyn Fn(&[u8])>;
+/// Builds the stream's opening request when each stream starts opening.
+pub type TerminalOpenRequest = Box<dyn Fn() -> pb::stream_open::Request>;
 /// Handles an inbound frame after liveness has been refreshed.
-pub type TerminalFrameHandler = Box<dyn Fn(&TerminalConnectionHandle, &[u8])>;
+pub type TerminalFrameHandler = Box<dyn Fn(&TerminalConnectionHandle, Bytes)>;
 /// Runs after each stream opens.
 pub type TerminalOpenHandler = Box<dyn Fn(&TerminalConnectionHandle)>;
 /// Reconciles browser renderer state after page resume layout settles.
@@ -47,7 +51,7 @@ pub type ConnectionStateHandler = Box<dyn Fn(ConnState)>;
 /// Terminal-specific behavior supplied to the connection driver.
 struct TerminalConnectionHandlers {
     client: MimuxClient,
-    request: pb::stream_open::Request,
+    open_request: TerminalOpenRequest,
     reconnect_policy_initial: TerminalReconnectPolicy,
     on_frame: TerminalFrameHandler,
     on_open: TerminalOpenHandler,
@@ -106,43 +110,20 @@ impl TerminalConnectionHandle {
         send_encoded_frame(&self.connection, encoded);
     }
 
-    /// Sends a validated client frame on the current stream.
-    pub fn send_frame(&self, frame: &TerminalClientFrame) {
-        send_frame(&self.connection, frame);
-    }
-
-    /// Marks a valid server frame as application-level liveness.
-    pub fn record_valid_frame(&self) {
-        self.connection
-            .core
-            .borrow_mut()
-            .handle_input(ConnInput::FrameReceived(now_ms()));
-    }
-
     /// Marks the terminal handshake as accepted by the server.
     pub fn accept_handshake(&self) {
         self.connection
             .core
             .borrow_mut()
-            .handle_input(ConnInput::HandshakeAccepted(now_ms()));
+            .handle_input(ConnInput::HandshakeAccepted);
         flush_resume_input(&self.connection);
-    }
-
-    pub fn set_resume_probe_supported(&self, supported: bool) {
-        self.connection
-            .core
-            .borrow_mut()
-            .handle_input(ConnInput::ResumeProbeSupported(supported));
     }
 
     pub fn acknowledge_resume_probe(&self, nonce: u64) {
         self.connection
             .core
             .borrow_mut()
-            .handle_input(ConnInput::ResumeProbeAcknowledged {
-                now: now_ms(),
-                nonce,
-            });
+            .handle_input(ConnInput::ResumeProbeAcknowledged(nonce));
     }
 
     #[must_use]
@@ -181,7 +162,8 @@ pub struct TerminalConnection {
 /// Configuration for [`TerminalConnection::start`].
 pub struct TerminalConnectionConfig {
     pub client: MimuxClient,
-    pub request: pb::stream_open::Request,
+    pub open_request: TerminalOpenRequest,
+    pub resume_strategy: ResumeStrategy,
     pub reconnect_policy_initial: TerminalReconnectPolicy,
     pub on_frame: TerminalFrameHandler,
     pub on_open: TerminalOpenHandler,
@@ -210,7 +192,8 @@ impl TerminalConnection {
     pub fn start(config: TerminalConnectionConfig) -> Self {
         let TerminalConnectionConfig {
             client,
-            request,
+            open_request,
+            resume_strategy,
             reconnect_policy_initial,
             on_frame,
             on_open,
@@ -219,7 +202,7 @@ impl TerminalConnection {
             on_state,
         } = config;
 
-        let mut core = ConnCore::new(now_ms(), jitter_seed());
+        let mut core = ConnCore::new(jitter_seed(), resume_strategy);
         start_connection_attempt(
             &mut core,
             ConnInput::Connect(now_ms()),
@@ -237,7 +220,7 @@ impl TerminalConnection {
             suspended: Cell::new(false),
             handlers: TerminalConnectionHandlers {
                 client,
-                request,
+                open_request,
                 reconnect_policy_initial,
                 on_frame,
                 on_open,
@@ -324,8 +307,6 @@ fn apply_pending_effects(connection: &Rc<TerminalConnectionInner>) {
             ConnEffect::CloseSocket => {
                 detach_and_close(connection);
             }
-            // The server initiates heartbeats; the client only acknowledges inbound probes.
-            ConnEffect::SendHeartbeat => {}
             ConnEffect::SendResumeProbe(nonce) => {
                 *connection.resume_input.borrow_mut() = Some(ResumeInput::default());
                 send_frame(connection, &TerminalClientFrame::ResumeProbe(nonce));
@@ -354,7 +335,7 @@ fn open_stream(connection: &Rc<TerminalConnectionInner>) {
     let generation = connection.generation.get();
     let weak = Rc::downgrade(connection);
     let client = connection.handlers.client.clone();
-    let request = connection.handlers.request.clone();
+    let request = (connection.handlers.open_request)();
     let (abort, registration) = futures_util::future::AbortHandle::new_pair();
     *connection.stream_abort.borrow_mut() = Some(abort);
     wasm_bindgen_futures::spawn_local(async move {
@@ -393,10 +374,6 @@ async fn consume_stream(
         return;
     };
     *connection.stream.borrow_mut() = Some(stream.sender.clone());
-    connection
-        .core
-        .borrow_mut()
-        .handle_input(ConnInput::SocketOpen(now_ms()));
     (connection.handlers.on_open)(&TerminalConnectionHandle {
         connection: connection.clone(),
     });
@@ -410,7 +387,7 @@ async fn consume_stream(
             &TerminalConnectionHandle {
                 connection: connection.clone(),
             },
-            &bytes,
+            bytes,
         );
         apply_pending_effects(&connection);
     }
@@ -651,7 +628,7 @@ fn resume_browser_connection_if_eligible(connection: &Rc<TerminalConnectionInner
     let now = now_ms();
     {
         let mut core = connection.core.borrow_mut();
-        if matches!(core.state(), ConnState::Connected | ConnState::Degraded)
+        if core.state() == ConnState::Connected
             && connection
                 .stream
                 .borrow()
@@ -683,26 +660,17 @@ fn remove_visibility_listeners(connection: &TerminalConnectionInner) {
 }
 
 /// Returns the browser's monotonic clock in whole milliseconds.
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "performance.now() is a non-negative ms count far inside u64"
-)]
 fn now_ms() -> Millis {
     web_sys::window()
         .and_then(|window| window.performance())
-        .map_or(0, |performance| performance.now() as u64)
+        .and_then(|performance| performance.now().to_u64())
+        .unwrap_or(0)
 }
 
-/// Seeds backoff jitter from the platform random source.
-#[expect(
-    clippy::cast_precision_loss,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "seed only needs entropy, not exactness; any u64 bit pattern is fine"
-)]
+/// Seeds backoff jitter from the platform random source, whose mantissa
+/// bits carry the entropy.
 fn jitter_seed() -> u64 {
-    (js_sys::Math::random() * u64::MAX as f64) as u64
+    js_sys::Math::random().to_bits()
 }
 
 #[cfg(test)]
@@ -724,7 +692,7 @@ mod tests {
     #[test]
     fn connection_attempts_do_not_assume_reconnect_before_the_server_hello() {
         for input in [ConnInput::Connect(0), ConnInput::Retry(0)] {
-            let mut core = ConnCore::new(0, 1);
+            let mut core = ConnCore::new(1, ResumeStrategy::Probe);
             start_connection_attempt(&mut core, input, TerminalReconnectPolicy::Explicit);
 
             core.handle_input(ConnInput::SocketClosed(1));

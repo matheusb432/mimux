@@ -4,7 +4,7 @@ use super::{
     catalog::Control,
     state::{CONTROL_LIMIT, Workspace},
 };
-use crate::{
+use crate::shared::ui::{
     button::{Button, ButtonSize},
     dialog::{DialogModal, DialogRoot, use_dialog_control},
     lucide_icon::LucideIcon,

@@ -48,16 +48,7 @@ pub async fn migrate(path: &Path, pool: &SqlitePool) -> anyhow::Result<()> {
 
 /// Verifies that the database ledger exactly matches the embedded migration catalog.
 pub async fn check_ready(pool: &SqlitePool) -> anyhow::Result<()> {
-    let table_exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS(\
-            SELECT 1 FROM sqlite_schema \
-            WHERE type = 'table' AND name = '_sqlx_migrations'\
-        )",
-    )
-    .fetch_one(pool)
-    .await
-    .context("checking the SQLx migration table")?;
-    if !table_exists {
+    if !migrations_table_exists(pool).await? {
         return Err(database_not_ready("the SQLx migration table is missing"));
     }
 
@@ -78,18 +69,137 @@ pub async fn check_ready(pool: &SqlitePool) -> anyhow::Result<()> {
         },
     )
     .collect::<Vec<_>>();
-    let expected = MIGRATOR
-        .iter()
-        .filter(|migration| !migration.migration_type.is_down_migration())
+    let expected = known_migrations()
+        .into_iter()
         .map(|migration| MigrationRecord {
             version: migration.version,
-            description: migration.description.to_string(),
+            description: migration.description.to_owned(),
             success: true,
             checksum: migration.checksum.to_vec(),
         })
         .collect::<Vec<_>>();
 
     validate_migrations(&expected, &applied).map_err(database_not_ready)
+}
+
+#[must_use]
+pub fn current_schema_version() -> i64 {
+    known_migrations()
+        .last()
+        .map_or(0, |migration| migration.version)
+}
+
+pub async fn applied_schema_version(pool: &SqlitePool) -> anyhow::Result<Option<i64>> {
+    Ok(applied_migrations(pool)
+        .await?
+        .last()
+        .map(|migration| migration.version))
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SnapshotSchema {
+    Current(i64),
+    Older(i64),
+    Newer,
+    Diverged,
+}
+
+pub async fn classify_snapshot_schema(pool: &SqlitePool) -> anyhow::Result<SnapshotSchema> {
+    let applied = applied_migrations(pool).await?;
+    Ok(classify_schema(&applied, &known_migrations()))
+}
+
+fn classify_schema(applied: &[AppliedMigration], known: &[KnownMigration<'_>]) -> SnapshotSchema {
+    if applied.is_empty() {
+        return SnapshotSchema::Diverged;
+    }
+    let known_version_max = known.last().map_or(i64::MIN, |migration| migration.version);
+    for (index, applied_migration) in applied.iter().enumerate() {
+        if applied_migration.version > known_version_max {
+            return SnapshotSchema::Newer;
+        }
+        let Some(known_migration) = known.get(index) else {
+            return SnapshotSchema::Diverged;
+        };
+        if !applied_migration.success
+            || applied_migration.version != known_migration.version
+            || applied_migration.checksum != known_migration.checksum
+        {
+            return SnapshotSchema::Diverged;
+        }
+    }
+    let version = applied
+        .last()
+        .map_or(known_version_max, |migration| migration.version);
+    if applied.len() == known.len() {
+        SnapshotSchema::Current(version)
+    } else {
+        SnapshotSchema::Older(version)
+    }
+}
+
+pub async fn run_pending_migrations(pool: &SqlitePool) -> anyhow::Result<()> {
+    MIGRATOR
+        .run(pool)
+        .await
+        .context("running database migrations")
+}
+
+#[derive(Debug)]
+struct AppliedMigration {
+    version: i64,
+    checksum: Vec<u8>,
+    success: bool,
+}
+
+async fn applied_migrations(pool: &SqlitePool) -> anyhow::Result<Vec<AppliedMigration>> {
+    if !migrations_table_exists(pool).await? {
+        return Ok(Vec::new());
+    }
+    let rows = sqlx::query_as::<_, (i64, Vec<u8>, bool)>(
+        "SELECT version, checksum, success FROM _sqlx_migrations ORDER BY version",
+    )
+    .fetch_all(pool)
+    .await
+    .context("reading applied SQLx migrations")?;
+    Ok(rows
+        .into_iter()
+        .map(|(version, checksum, success)| AppliedMigration {
+            version,
+            checksum,
+            success,
+        })
+        .collect())
+}
+
+async fn migrations_table_exists(pool: &SqlitePool) -> anyhow::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(\
+            SELECT 1 FROM sqlite_schema \
+            WHERE type = 'table' AND name = '_sqlx_migrations'\
+        )",
+    )
+    .fetch_one(pool)
+    .await
+    .context("checking the SQLx migration table")
+}
+
+struct KnownMigration<'migrator> {
+    version: i64,
+    description: &'migrator str,
+    checksum: &'migrator [u8],
+}
+
+fn known_migrations() -> Vec<KnownMigration<'static>> {
+    MIGRATOR
+        .iter()
+        .filter(|migration| !migration.migration_type.is_down_migration())
+        .map(|migration| KnownMigration {
+            version: migration.version,
+            description: migration.description.as_ref(),
+            checksum: migration.checksum.as_ref(),
+        })
+        .collect()
 }
 
 async fn acquire_migration_lock(path: &Path) -> anyhow::Result<MigrationLock> {

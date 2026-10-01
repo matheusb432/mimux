@@ -69,6 +69,7 @@ pub fn ToastLayer() -> impl IntoView {
                     view! {
                         <button
                             class="ui-toast"
+                            data-level=level.as_str()
                             class=("border-l-accent", level == ToastLevel::Success)
                             class=("border-l-danger", level == ToastLevel::Error)
                             class=("border-l-warning", level == ToastLevel::Warning)

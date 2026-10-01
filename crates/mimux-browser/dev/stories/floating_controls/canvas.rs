@@ -8,7 +8,7 @@ use super::{
         Frame, KeyboardMode, Placement, Point, Projection, Setup, Workspace, overflow_position,
     },
 };
-use crate::{
+use crate::shared::ui::{
     button::{Button, ButtonSize, ButtonVariant},
     cardinal_direction::DirectionalInputLabels,
     dialog::{DialogModal, DialogRoot},

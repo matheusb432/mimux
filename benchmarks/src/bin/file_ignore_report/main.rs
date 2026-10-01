@@ -18,21 +18,21 @@ use std::{
 
 use anyhow::{Context as _, Result, bail, ensure};
 use mimux_benchmarks::{
-    custom_report::{
-        ReportCompatibility, duration_ns, generated_unix_seconds, parse_update_flag,
-        source_identity, workspace_root, write_json_atomic,
-    },
-    linux_process::ProcessTree,
+    custom_report, linux_process::ProcessTree, progress::Step, report_options::ReportOptions,
+    statistics::duration_ns,
+};
+use mimux_models::{
+    NewProject, ProjectId, ProjectMuxSessionName, ProjectName, ProjectPath, ViewableFileExtensions,
 };
 use mimux_wire::pb::{
     CreateProjectRequest, ListDirectoryRequest, ListDirectoryResponse, ProjectDirectory,
-    ProjectFileIgnoreMode, file_service_client::FileServiceClient, list_directory_request,
+    file_service_client::FileServiceClient, list_directory_request,
     project_service_client::ProjectServiceClient,
 };
-use report::{BASELINE_REPORT, BenchmarkReport, CURRENT_REPORT, LaunchSample, WorkloadSample};
+use report::{FileIgnoreReport, LaunchSample, WorkloadSample};
 use tempfile::TempDir;
 use tonic::transport::Endpoint;
-use workload::{BenchmarkFixture, CACHED_REQUEST_COUNT, RUN_COUNT, WorkloadManifest};
+use workload::{BenchmarkFixture, CACHED_REQUEST_COUNT};
 
 const SERVER_START_TIMEOUT: Duration = Duration::from_secs(30);
 const RESOURCE_SAMPLE_INTERVAL: Duration = Duration::from_millis(1);
@@ -46,47 +46,16 @@ async fn main() {
 }
 
 async fn run() -> Result<()> {
+    let options = ReportOptions::parse_for("just bench-files");
     ensure!(
         cfg!(target_os = "linux"),
         "file-ignore resource reports require Linux /proc"
     );
-    let update = parse_update_flag("just bench-files [--update]")?;
-    let workspace_root = workspace_root()?;
-    let compatibility = ReportCompatibility::release(WorkloadManifest::fixed())?;
-    let baseline_path = workspace_root.join(BASELINE_REPORT);
-    let baseline = report::load_baseline(&baseline_path, update, &compatibility)?;
-    let fixture = BenchmarkFixture::create()?;
-    let server_executable = server_executable()?;
-
-    let mut samples = Vec::with_capacity(usize::from(RUN_COUNT));
-    for launch in 1..=RUN_COUNT {
-        println!("measuring launch={launch}/{RUN_COUNT}");
-        samples.push(collect_launch(launch, &server_executable, fixture.path()).await?);
-    }
-
-    let report = BenchmarkReport::build(
-        generated_unix_seconds()?,
-        source_identity(&workspace_root)?,
-        compatibility,
-        samples,
-        baseline.as_ref(),
-    )?;
-    report::create_artifact_directory(&workspace_root)?;
-    write_json_atomic(
-        &workspace_root.join(CURRENT_REPORT),
-        &report,
-        "file-ignore benchmark report",
-    )?;
-    report::print(&report, baseline.as_ref());
-    if update {
-        ensure!(
-            report.all_budgets_passed(),
-            "file-ignore benchmark budgets failed; the baseline was not replaced"
-        );
-        write_json_atomic(&baseline_path, &report, "file-ignore benchmark report")?;
-        println!("updated compatible local baseline at {BASELINE_REPORT}");
-    }
-    Ok(())
+    let report = FileIgnoreReport {
+        server_executable: server_executable()?,
+        fixture: BenchmarkFixture::create()?,
+    };
+    custom_report::run(&options, &[report]).await
 }
 
 struct ServerProcess {
@@ -134,27 +103,31 @@ impl ServerProcess {
             .connect_timeout(Duration::from_millis(100));
         let deadline = Instant::now() + SERVER_START_TIMEOUT;
         loop {
-            let error = match endpoint.clone().connect().await {
-                Ok(channel) => {
-                    let credential = mimux_infra::connections::read_host_credential(
-                        &self
-                            .state_directory
-                            .path()
-                            .join(".run/dev-state/data/mimux"),
-                    )?;
-                    let authorization =
-                        BenchmarkAuthorization(format!("Bearer {}", credential.expose()).parse()?);
-                    return Ok(Channel::new(channel, authorization));
-                }
+            let error = match self.try_connect(&endpoint).await {
+                Ok(channel) => return Ok(channel),
                 Err(error) => error,
             };
             self.ensure_running()?;
             ensure!(
                 Instant::now() < deadline,
-                "benchmark server did not accept connections within {SERVER_START_TIMEOUT:?}: {error}"
+                "benchmark server did not become ready within {SERVER_START_TIMEOUT:?}: {error:#}"
             );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+    }
+
+    /// Connects and authorizes; the server may accept connections before writing its credential.
+    async fn try_connect(&self, endpoint: &Endpoint) -> Result<Channel> {
+        let channel = endpoint.clone().connect().await?;
+        let credential = mimux_infra::connections::read_host_credential(
+            &self
+                .state_directory
+                .path()
+                .join(".run/dev-state/data/mimux"),
+        )?;
+        let authorization =
+            BenchmarkAuthorization(format!("Bearer {}", credential.expose()).parse()?);
+        Ok(Channel::new(channel, authorization))
     }
 
     fn ensure_running(&mut self) -> Result<()> {
@@ -191,25 +164,27 @@ fn reserve_loopback_port() -> Result<u16> {
 }
 
 async fn collect_launch(
-    launch: u8,
+    step: &mut Step<'_>,
+    launch: usize,
     server_executable: &Path,
     fixture_root: &Path,
 ) -> Result<LaunchSample> {
+    step.phase("starting server");
     let mut server = ServerProcess::spawn(server_executable)?;
     let channel = server.connect().await?;
+    let project = NewProject {
+        viewable_extensions: ViewableFileExtensions::try_new(Vec::<String>::new())?,
+        ..NewProject::new(
+            ProjectId::try_new("BNCH")?,
+            ProjectName::try_new("File ignore benchmark")?,
+            ProjectPath::try_new(fixture_root)?,
+            ProjectMuxSessionName::try_new("file-ignore-benchmark")?,
+        )
+    };
     ProjectServiceClient::new(channel.clone())
         .create_project(CreateProjectRequest {
+            project: Some((&project).into()),
             profile_id: None,
-            terminal_layout: None,
-            upload_directory: None,
-            project_id: "BNCH".to_owned(),
-            display_name: "File ignore benchmark".to_owned(),
-            directory: fixture_root.to_string_lossy().into_owned(),
-            mux_session_name: "file-ignore-benchmark".to_owned(),
-            color: None,
-            viewable_extensions: Vec::new(),
-            file_ignore_mode: ProjectFileIgnoreMode::GitIgnore.into(),
-            push_notifications: None,
         })
         .await
         .context("creating the benchmark project")?;
@@ -223,21 +198,18 @@ async fn collect_launch(
         ..Default::default()
     };
     let mut client = FileServiceClient::new(channel);
+    step.phase("cold listing");
     let (cold, cold_response) = measure_listings(&mut client, &request, 1, server.pid()).await?;
-    let cold_semantics = workload::inspect_response(&cold_response)?;
+    workload::ensure_expected_listing(&cold_response)?;
+    step.phase(format!("{CACHED_REQUEST_COUNT} cached listings"));
     let (cached, cached_response) =
         measure_listings(&mut client, &request, CACHED_REQUEST_COUNT, server.pid()).await?;
-    let cached_semantics = workload::inspect_response(&cached_response)?;
-    ensure!(
-        cached_semantics == cold_semantics,
-        "cold and cached directory listings returned different entries"
-    );
+    workload::ensure_expected_listing(&cached_response)?;
 
     Ok(LaunchSample {
         launch,
         cold,
         cached,
-        semantics: cold_semantics,
     })
 }
 
@@ -275,7 +247,6 @@ async fn measure_listings(
             wall_time_ns,
             latency_samples_ns,
             server_cpu_time_ns: resource_sample.cpu_time_ns,
-            process_tree_rss_bytes_before: resource_sample.rss_bytes_before,
             peak_process_tree_rss_bytes: resource_sample.peak_rss_bytes,
             process_tree_rss_bytes_after: resource_sample.rss_bytes_after,
         },
@@ -286,7 +257,6 @@ async fn measure_listings(
 struct ResourceMeasurement {
     process_tree: ProcessTree,
     cpu_time_ns_before: u64,
-    rss_bytes_before: u64,
     monitor: ResourceMonitor,
 }
 
@@ -297,7 +267,6 @@ impl ResourceMeasurement {
         Ok(Self {
             process_tree,
             cpu_time_ns_before: process_tree.cpu_time_ns()?,
-            rss_bytes_before,
             monitor: ResourceMonitor::start(process_tree, rss_bytes_before),
         })
     }
@@ -311,7 +280,6 @@ impl ResourceMeasurement {
             .max(self.process_tree.high_water_rss_bytes()?);
         Ok(ResourceSample {
             cpu_time_ns: cpu_time_ns_after.saturating_sub(self.cpu_time_ns_before),
-            rss_bytes_before: self.rss_bytes_before,
             peak_rss_bytes,
             rss_bytes_after,
         })
@@ -320,7 +288,6 @@ impl ResourceMeasurement {
 
 struct ResourceSample {
     cpu_time_ns: u64,
-    rss_bytes_before: u64,
     peak_rss_bytes: u64,
     rss_bytes_after: u64,
 }

@@ -2,9 +2,11 @@ use holt_book::{story, variant};
 use leptos::prelude::*;
 
 use crate::{
-    cardinal_direction::{CardinalDirection, DirectionalInputLabels},
-    dpad::Dpad,
     preview::ComponentPreview,
+    shared::ui::{
+        cardinal_direction::{CardinalDirection, DirectionalInputLabels},
+        dpad::Dpad,
+    },
 };
 
 const DIRECTION_REPEAT_DELAY_MS: u32 = 150;

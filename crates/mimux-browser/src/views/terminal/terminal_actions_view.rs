@@ -1,7 +1,10 @@
 mod catalog;
+mod catalog_tour;
 mod draft;
 mod editor;
+mod editor_tour;
 mod placements;
+mod placements_tour;
 
 pub(crate) use catalog::TerminalActionCatalogView;
 pub(crate) use editor::{TerminalActionCreateView, TerminalActionEditorView};

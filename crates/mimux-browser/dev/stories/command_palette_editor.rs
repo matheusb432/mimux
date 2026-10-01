@@ -6,25 +6,27 @@ use super::{
     terminal_actions::{PreviewBuiltInAction, PreviewSharedAction, initial_shared_actions},
 };
 use crate::{
-    badge::{Badge, BadgeTone},
-    card::{Card, CardPresentation},
-    chevron::Chevron,
-    dialog::{
-        DialogActions, DialogRoot, DialogSheet, DialogSheetPresentation, DialogTrigger,
-        DialogTriggerPresentation, use_dialog_control,
-    },
-    icon_button::{IconButton, IconButtonVariant},
-    icon_tile::{IconTile, IconTileSize},
-    key_combination_picker::KeyCombination,
-    list_item_text::ListItemText,
-    lucide_icon::LucideIcon,
     preview::ComponentPreview,
     project_icon_catalog::project_icon_option,
-    reorderable_list_item::{
-        ReorderableListItem, ReorderableListItemContent, ReorderableListItemControls,
-        ReorderableListPlacement,
+    shared::ui::{
+        badge::{Badge, BadgeTone},
+        card::{Card, CardPresentation},
+        chevron::Chevron,
+        dialog::{
+            DialogActions, DialogRoot, DialogSheet, DialogSheetPresentation, DialogTrigger,
+            DialogTriggerPresentation, use_dialog_control,
+        },
+        icon_button::{IconButton, IconButtonVariant},
+        icon_tile::{IconTile, IconTileSize},
+        key_combination_picker::KeyCombination,
+        list_item_text::ListItemText,
+        lucide_icon::LucideIcon,
+        reorderable_list_item::{
+            ReorderableListItem, ReorderableListItemContent, ReorderableListItemControls,
+            ReorderableListPlacement,
+        },
+        settings_row::SettingsRow,
     },
-    settings_row::SettingsRow,
 };
 
 const MENU_ENTRY_COUNT_MAX: usize = 6;

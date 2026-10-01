@@ -19,26 +19,6 @@ pub fn setup_development(root: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn migrate_application() -> Result<()> {
-    let database_path = mimux_infra::db::database_path()?;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .context("building the database migration runtime")?;
-    runtime.block_on(async {
-        let pool = mimux_infra::db::build_migration_pool(&database_path).await?;
-        mimux_infra::db::migrate_database(&database_path, &pool).await?;
-        mimux_infra::db::check_database_ready(&pool).await?;
-        pool.close().await;
-        Ok::<_, anyhow::Error>(())
-    })?;
-    println!(
-        "Application database migrations are current: `{}`",
-        database_path.display()
-    );
-    Ok(())
-}
-
 pub(super) fn setup(root: &Path, database_path: &Path) -> Result<()> {
     validate_migration_catalog(root)?;
     let parent = database_path
@@ -46,14 +26,12 @@ pub(super) fn setup(root: &Path, database_path: &Path) -> Result<()> {
         .context("database path must have a parent directory")?;
     std::fs::create_dir_all(parent)
         .with_context(|| format!("creating database directory {}", parent.display()))?;
-    let parent = parent
-        .canonicalize()
+    let parent = std::path::absolute(parent)
         .with_context(|| format!("resolving database directory {}", parent.display()))?;
     let file_name = database_path
         .file_name()
         .context("database path must have a file name")?;
-    let database_path = parent.join(file_name);
-    let database_url = format!("sqlite://{}", database_path.display());
+    let database_url = sqlx_cli::sqlite_url(&parent.join(file_name));
     let sqlx = sqlx_cli::ensure(root)?;
     process::run_path(
         "development database migration",
@@ -128,7 +106,9 @@ mod tests {
                 OsString::from("database"),
                 OsString::from("setup"),
                 OsString::from("--source"),
-                OsString::from("/repo/crates/mimux-migrator/migrations"),
+                Path::new("/repo")
+                    .join("crates/mimux-migrator/migrations")
+                    .into_os_string(),
                 OsString::from("--no-dotenv"),
                 OsString::from("--database-url"),
                 OsString::from("sqlite:///tmp/mimux.db"),

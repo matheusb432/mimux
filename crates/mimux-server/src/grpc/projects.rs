@@ -4,26 +4,22 @@ use mimux_application::projects::{
         self, CreateProjectTerminalSessionsError, ProjectTerminalSessionCreationError,
     },
     delete_project::{self, DeleteProjectError},
-    disable_project::{self, DisableProjectError},
-    enable_project::{self, EnableProjectError},
     get_project::{self, GetProjectError},
     list_projects::{self, ListProjectsError},
+    pause_project::{self, PauseProjectError},
+    resume_project::{self, ResumeProjectError},
     set_project_appearance::{self, SetProjectAppearanceError},
     update_project::{self, UpdateProjectError},
 };
-use mimux_models::{
-    ProjectChanges, ProjectColor, ProjectIcon, ProjectId, ProjectMuxSessionName, ProjectName,
-    ProjectPath, SessionName, ViewableFileExtensions,
-};
+use mimux_models::{ProjectChanges, ProjectColor, ProjectIcon, ProjectId, SessionName};
 use mimux_wire::{
-    DecodeModelError, decode_project_file_ignore_mode, decode_project_push_notifications,
-    decode_project_update_warnings, encode_project_update_warnings,
+    DecodeModelError, decode_project_update_warnings, encode_project_update_warnings,
     pb::{
         CreateProjectRequest, CreateProjectResponse, CreateProjectTerminalSessionsRequest,
         CreateProjectTerminalSessionsResponse, DeleteProjectRequest, DeleteProjectResponse,
-        DisableProjectRequest, DisableProjectResponse, EnableProjectRequest, EnableProjectResponse,
         ErrorDetail, ErrorReason, GetProjectRequest, GetProjectResponse, ListProjectsRequest,
-        ListProjectsResponse, SetProjectAppearanceRequest, SetProjectAppearanceResponse,
+        ListProjectsResponse, PauseProjectRequest, PauseProjectResponse, ResumeProjectRequest,
+        ResumeProjectResponse, SetProjectAppearanceRequest, SetProjectAppearanceResponse,
         UpdateProjectRequest, UpdateProjectResponse, project_service_server::ProjectService,
     },
 };
@@ -31,7 +27,7 @@ use tonic::{Code, Request, Response, Status};
 
 use crate::{
     grpc::{error_detail, invalid_argument, logged_status, status},
-    state::AppState,
+    state::{AppState, CommittedChange},
 };
 
 #[derive(Clone)]
@@ -42,6 +38,14 @@ pub(super) struct ProjectApi {
 impl ProjectApi {
     pub(super) const fn new(state: AppState) -> Self {
         Self { state }
+    }
+
+    /// Every successful project mutation publishes this, so views never decide per mutation
+    /// whether a project change can affect them.
+    fn publish_project_catalog_change(&self) {
+        self.state
+            .committed_changes
+            .publish(CommittedChange::ProjectCatalog);
     }
 }
 
@@ -82,49 +86,16 @@ impl ProjectService for ProjectApi {
                 .profile_id
                 .map(super::decode_profile_id)
                 .transpose()?,
-            terminal_layout: request
-                .terminal_layout
-                .map(TryInto::try_into)
-                .transpose()
-                .map_err(decode_error_status)?
-                .unwrap_or_default(),
-            upload_directory: request
-                .upload_directory
-                .map(TryInto::try_into)
-                .transpose()
-                .map_err(|_| invalid_argument("upload_directory"))?
-                .unwrap_or_default(),
-            project_id: decode_project_id(request.project_id)?,
-            display_name: ProjectName::try_new(request.display_name)
-                .map_err(|_| invalid_argument("display_name"))?,
-            directory: ProjectPath::try_new(request.directory)
-                .map_err(|_| invalid_argument("directory"))?,
-            mux_session_name: ProjectMuxSessionName::try_new(request.mux_session_name)
-                .map_err(|_| invalid_argument("mux_session_name"))?,
-            color: request
-                .color
-                .map(ProjectColor::try_new)
-                .transpose()
-                .map_err(|_| invalid_argument("color"))?,
-            viewable_extensions: decode_viewable_extensions(request.viewable_extensions)?,
-            file_ignore_mode: decode_project_file_ignore_mode(request.file_ignore_mode)
-                .map_err(|_| invalid_argument("file_ignore_mode"))?,
-            push_notifications: request
-                .push_notifications
-                .map(|value| decode_project_push_notifications(value, "push_notifications"))
-                .transpose()
-                .map_err(decode_error_status)?
-                .unwrap_or_default(),
+            project: request
+                .project
+                .ok_or_else(|| invalid_argument("project"))?
+                .try_into()
+                .map_err(decode_error_status)?,
         };
-        let profile_id = command.profile_id;
         create_project::execute(command, &self.state.db)
             .await
             .map_err(create_project_status)?;
-        if let Some(profile_id) = profile_id {
-            self.state
-                .profile_terminal_tab_changes
-                .notify_profile(profile_id);
-        }
+        self.publish_project_catalog_change();
         Ok(Response::new(CreateProjectResponse {}))
     }
 
@@ -136,7 +107,7 @@ impl ProjectService for ProjectApi {
         update_project::execute(command, &self.state.db)
             .await
             .map_err(update_project_status)?;
-        self.state.profile_terminal_tab_changes.notify_all();
+        self.publish_project_catalog_change();
         Ok(Response::new(UpdateProjectResponse {}))
     }
 
@@ -148,34 +119,32 @@ impl ProjectService for ProjectApi {
         delete_project::execute(delete_project::DeleteProject { project_id }, &self.state.db)
             .await
             .map_err(delete_project_status)?;
-        self.state.profile_terminal_tab_changes.notify_all();
+        self.publish_project_catalog_change();
         Ok(Response::new(DeleteProjectResponse {}))
     }
 
-    async fn disable_project(
+    async fn pause_project(
         &self,
-        request: Request<DisableProjectRequest>,
-    ) -> Result<Response<DisableProjectResponse>, Status> {
+        request: Request<PauseProjectRequest>,
+    ) -> Result<Response<PauseProjectResponse>, Status> {
         let project_id = decode_project_id(request.into_inner().project_id)?;
-        disable_project::execute(
-            disable_project::DisableProject { project_id },
-            &self.state.db,
-        )
-        .await
-        .map_err(disable_project_status)?;
-        self.state.profile_terminal_tab_changes.notify_all();
-        Ok(Response::new(DisableProjectResponse {}))
+        pause_project::execute(pause_project::PauseProject { project_id }, &self.state.db)
+            .await
+            .map_err(pause_project_status)?;
+        self.publish_project_catalog_change();
+        Ok(Response::new(PauseProjectResponse {}))
     }
 
-    async fn enable_project(
+    async fn resume_project(
         &self,
-        request: Request<EnableProjectRequest>,
-    ) -> Result<Response<EnableProjectResponse>, Status> {
+        request: Request<ResumeProjectRequest>,
+    ) -> Result<Response<ResumeProjectResponse>, Status> {
         let project_id = decode_project_id(request.into_inner().project_id)?;
-        enable_project::execute(enable_project::EnableProject { project_id }, &self.state.db)
+        resume_project::execute(resume_project::ResumeProject { project_id }, &self.state.db)
             .await
-            .map_err(enable_project_status)?;
-        Ok(Response::new(EnableProjectResponse {}))
+            .map_err(resume_project_status)?;
+        self.publish_project_catalog_change();
+        Ok(Response::new(ResumeProjectResponse {}))
     }
 
     async fn set_project_appearance(
@@ -204,6 +173,7 @@ impl ProjectService for ProjectApi {
         )
         .await
         .map_err(set_project_appearance_status)?;
+        self.publish_project_catalog_change();
         Ok(Response::new(SetProjectAppearanceResponse {}))
     }
 
@@ -218,9 +188,7 @@ impl ProjectService for ProjectApi {
                 project_id: decode_project_id(request.project_id)?,
                 session_names,
             },
-            &self.state.active_terminal_shell_lifecycle,
             &self.state.db,
-            &self.state.mux,
             self.state.terminal.clone(),
         )
         .await
@@ -248,10 +216,6 @@ fn decode_update_project(
 
 fn decode_error_status(error: DecodeModelError) -> Status {
     invalid_argument(error.field())
-}
-
-fn decode_viewable_extensions(values: Vec<String>) -> Result<ViewableFileExtensions, Status> {
-    ViewableFileExtensions::try_new(values).map_err(|_| invalid_argument("viewable_extensions"))
 }
 
 fn decode_project_id(value: String) -> Result<ProjectId, Status> {
@@ -381,40 +345,40 @@ fn delete_project_status(error: DeleteProjectError) -> Status {
     }
 }
 
-fn disable_project_status(error: DisableProjectError) -> Status {
+fn pause_project_status(error: PauseProjectError) -> Status {
     match error {
-        DisableProjectError::NotFound { project_id } => project_not_found(project_id),
-        DisableProjectError::AlreadyDisabled { project_id } => status(
+        PauseProjectError::NotFound { project_id } => project_not_found(project_id),
+        PauseProjectError::AlreadyPaused { project_id } => status(
             Code::FailedPrecondition,
-            "project is already disabled",
+            "project is already paused",
             ErrorDetail {
                 project_id: Some(project_id.into_inner()),
-                ..error_detail(ErrorReason::ProjectAlreadyDisabled)
+                ..error_detail(ErrorReason::ProjectAlreadyPaused)
             },
         ),
-        DisableProjectError::Unexpected(error) => unexpected(
-            "disabling project failed",
+        PauseProjectError::Unexpected(error) => unexpected(
+            "pausing project failed",
             &error,
-            "project could not be disabled",
+            "project could not be paused",
         ),
     }
 }
 
-fn enable_project_status(error: EnableProjectError) -> Status {
+fn resume_project_status(error: ResumeProjectError) -> Status {
     match error {
-        EnableProjectError::NotFound { project_id } => project_not_found(project_id),
-        EnableProjectError::AlreadyEnabled { project_id } => status(
+        ResumeProjectError::NotFound { project_id } => project_not_found(project_id),
+        ResumeProjectError::AlreadyActive { project_id } => status(
             Code::FailedPrecondition,
-            "project is already enabled",
+            "project is already active",
             ErrorDetail {
                 project_id: Some(project_id.into_inner()),
-                ..error_detail(ErrorReason::ProjectAlreadyEnabled)
+                ..error_detail(ErrorReason::ProjectAlreadyActive)
             },
         ),
-        EnableProjectError::Unexpected(error) => unexpected(
-            "enabling project failed",
+        ResumeProjectError::Unexpected(error) => unexpected(
+            "resuming project failed",
             &error,
-            "project could not be enabled",
+            "project could not be resumed",
         ),
     }
 }
@@ -465,8 +429,8 @@ fn create_project_terminal_sessions_status(error: CreateProjectTerminalSessionsE
         } => {
             let already_exists = matches!(
                 &source,
-                ProjectTerminalSessionCreationError::Multiplexer(
-                    mimux_application::ports::MuxClientError::AlreadyExists { .. }
+                ProjectTerminalSessionCreationError::Terminal(
+                    mimux_application::ports::TerminalClientError::AlreadyExists { .. }
                 )
             );
             let detail = ErrorDetail {

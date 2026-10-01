@@ -1,9 +1,13 @@
 use std::path::Path;
 
+use mimux_ast_parser::{SyntaxLanguage, SyntaxToken};
+
 use super::absolute_path;
 use crate::ports::{FileSystem, FileSystemError, FileSystemErrorKind, OpenedPath};
 
-const MAX_READ_BYTES: u64 = 100 * 1024 * 1024;
+pub(super) const MAX_READ_BYTES: u64 = 100 * 1024 * 1024;
+/// Keeps Tree-sitter work per preview within a few hundred milliseconds.
+const SYNTAX_HIGHLIGHT_BYTES_MAX: usize = 512 * 1024;
 
 #[derive(Debug)]
 pub struct ReadFile {
@@ -14,6 +18,8 @@ pub struct ReadFile {
 pub struct FileContents {
     pub content_type: String,
     pub bytes: Vec<u8>,
+    /// Byte ranges over `bytes` when they are highlightable source text.
+    pub syntax_tokens: Option<Vec<SyntaxToken>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -67,32 +73,30 @@ impl Error {
 }
 
 pub fn execute(query: ReadFile, file_system: &dyn FileSystem) -> Result<FileContents, Error> {
+    let (raw, opened) = open(query, file_system)?;
+    read_opened(raw, opened, MAX_READ_BYTES)
+}
+
+pub(super) fn open(
+    query: ReadFile,
+    file_system: &dyn FileSystem,
+) -> Result<(String, Box<dyn OpenedPath>), Error> {
     let raw = query.path.ok_or(Error::MissingPath)?;
     let requested =
         absolute_path(&raw).ok_or_else(|| Error::PathMustBeAbsolute { path: raw.clone() })?;
     let opened = file_system
         .open(&requested)
         .map_err(|error| Error::from_file_system(raw.clone(), error))?;
-    read_opened(raw, opened, MAX_READ_BYTES)
+    Ok((raw, opened))
 }
 
-fn read_opened(
+pub(super) fn read_opened(
     raw: String,
     mut opened: Box<dyn OpenedPath>,
     bytes_max: u64,
 ) -> Result<FileContents, Error> {
     let canonical = opened.path().to_path_buf();
-    let metadata = opened.metadata();
-    if !metadata.is_file {
-        return Err(Error::NotFile { path: raw });
-    }
-    let metadata_len = metadata.len;
-    if metadata_len > bytes_max {
-        return Err(Error::TooLarge {
-            path: raw,
-            size: metadata_len,
-        });
-    }
+    let metadata_len = check_metadata(&raw, opened.as_ref(), bytes_max)?;
     let bytes = opened
         .read_bounded(bytes_max)
         .map_err(|error| Error::from_file_system(raw.clone(), error))?;
@@ -104,10 +108,45 @@ fn read_opened(
         });
     }
 
+    let syntax_tokens = SyntaxLanguage::from_path(Path::new(&raw))
+        .or_else(|| SyntaxLanguage::from_path(&canonical))
+        .and_then(|language| syntax_tokens_for(language, &bytes));
     Ok(FileContents {
         content_type: content_type_for(&canonical, &bytes),
         bytes,
+        syntax_tokens,
     })
+}
+
+pub(super) fn check_metadata(
+    raw: &str,
+    opened: &dyn OpenedPath,
+    bytes_max: u64,
+) -> Result<u64, Error> {
+    let metadata = opened.metadata();
+    if !metadata.is_file {
+        return Err(Error::NotFile {
+            path: raw.to_owned(),
+        });
+    }
+    let metadata_len = metadata.len;
+    if metadata_len > bytes_max {
+        return Err(Error::TooLarge {
+            path: raw.to_owned(),
+            size: metadata_len,
+        });
+    }
+    Ok(metadata_len)
+}
+
+/// Highlighting is best-effort: oversized, non-UTF-8, or unparseable text
+/// still previews without tokens.
+fn syntax_tokens_for(language: SyntaxLanguage, bytes: &[u8]) -> Option<Vec<SyntaxToken>> {
+    if bytes.len() > SYNTAX_HIGHLIGHT_BYTES_MAX {
+        return None;
+    }
+    let source = std::str::from_utf8(bytes).ok()?;
+    mimux_ast_parser::highlight(language, source).ok()
 }
 
 fn content_type_for(path: &Path, bytes: &[u8]) -> String {
@@ -129,6 +168,8 @@ mod tests {
             atomic::{AtomicBool, Ordering},
         },
     };
+
+    use mimux_ast_parser::SyntaxTokenClass;
 
     use super::*;
     use crate::{
@@ -301,13 +342,19 @@ mod tests {
         assert_eq!(error, Error::MissingPath);
     }
 
+    const FIXTURE_PATH: &str = if cfg!(windows) {
+        r"C:\fixture.txt"
+    } else {
+        "/fixture.txt"
+    };
+
     #[test]
     fn accepts_exactly_100_mib_and_reads_the_file() {
         let file_system = BoundaryFileSystem::new(104_857_600);
 
         let contents = read_file::execute(
             ReadFile {
-                path: Some("/fixture.txt".to_string()),
+                path: Some(FIXTURE_PATH.to_string()),
             },
             &file_system,
         )
@@ -324,7 +371,7 @@ mod tests {
 
         let error = read_file::execute(
             ReadFile {
-                path: Some("/fixture.txt".to_string()),
+                path: Some(FIXTURE_PATH.to_string()),
             },
             &file_system,
         )
@@ -333,7 +380,7 @@ mod tests {
         assert_eq!(
             error,
             Error::TooLarge {
-                path: "/fixture.txt".to_string(),
+                path: FIXTURE_PATH.to_string(),
                 size: 104_857_601,
             }
         );
@@ -399,6 +446,59 @@ mod tests {
         .unwrap();
 
         assert!(contents.content_type.starts_with("text/markdown"));
+    }
+
+    fn read_path(file_system: &TempFileSystem, path: &Path) -> FileContents {
+        read_file::execute(
+            ReadFile {
+                path: Some(path.to_string_lossy().into_owned()),
+            },
+            file_system,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn supported_source_carries_syntax_tokens() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("main.rs");
+        std::fs::write(&path, "fn main() {}\n").unwrap();
+        let file_system = TempFileSystem::new(home.path());
+
+        let tokens = read_path(&file_system, &path).syntax_tokens.unwrap();
+
+        assert_eq!(tokens[0].byte_range(), 0..2);
+        assert_eq!(tokens[0].class(), SyntaxTokenClass::Keyword);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn requested_name_selects_the_language_of_an_extensionless_symlink_target() {
+        let home = tempfile::tempdir().unwrap();
+        let target = home.path().join("zshrc");
+        std::fs::write(&target, "export PATH=\"$HOME/bin\"\n").unwrap();
+        let link = home.path().join(".zshrc");
+        symlink(&target, &link).unwrap();
+        let file_system = TempFileSystem::new(home.path());
+
+        assert!(read_path(&file_system, &link).syntax_tokens.is_some());
+        assert_eq!(read_path(&file_system, &target).syntax_tokens, None);
+    }
+
+    #[test]
+    fn oversized_or_non_utf8_source_previews_without_syntax_tokens() {
+        let home = tempfile::tempdir().unwrap();
+        let oversized = home.path().join("large.rs");
+        let mut source = "// comment\n".repeat(SYNTAX_HIGHLIGHT_BYTES_MAX / 11);
+        source.push_str("fn main() {}\n");
+        assert!(source.len() > SYNTAX_HIGHLIGHT_BYTES_MAX);
+        std::fs::write(&oversized, source).unwrap();
+        let non_utf8 = home.path().join("binary.rs");
+        std::fs::write(&non_utf8, [b'f', b'n', 0xff]).unwrap();
+        let file_system = TempFileSystem::new(home.path());
+
+        assert_eq!(read_path(&file_system, &oversized).syntax_tokens, None);
+        assert_eq!(read_path(&file_system, &non_utf8).syntax_tokens, None);
     }
 
     #[test]

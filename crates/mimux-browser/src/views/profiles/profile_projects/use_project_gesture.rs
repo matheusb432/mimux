@@ -6,7 +6,10 @@ use super::{
     ProfileProjectsEditorState,
     project_gesture::{Motion, ProjectGesture, Release, ReorderPreview},
 };
-use crate::shared::{haptic_feedback::use_haptic_feedback, ui::disclosure::Disclosure};
+use crate::shared::{
+    haptic_feedback::use_haptic_feedback,
+    ui::{disclosure::Disclosure, reduced_motion::prefers_reduced_motion},
+};
 
 #[derive(Clone, Copy)]
 pub(super) struct ProjectReorder {
@@ -307,12 +310,4 @@ fn row_stride(element: &web_sys::Element) -> f64 {
     } else {
         bounds.height()
     }
-}
-
-fn prefers_reduced_motion() -> bool {
-    window()
-        .match_media("(prefers-reduced-motion: reduce)")
-        .ok()
-        .flatten()
-        .is_some_and(|query| query.matches())
 }

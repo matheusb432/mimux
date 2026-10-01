@@ -94,16 +94,7 @@ CREATE TABLE profile_state (
     active_profile_id INTEGER REFERENCES profile (profile_id) ON DELETE SET NULL
 ) STRICT;
 
-CREATE TABLE profile_terminal_tab (
-    profile_id   INTEGER NOT NULL,
-    project_id   TEXT NOT NULL,
-    session_name TEXT NOT NULL,
-    PRIMARY KEY (profile_id, session_name),
-    FOREIGN KEY (profile_id, project_id)
-        REFERENCES profile_project (profile_id, project_id) ON DELETE CASCADE
-) STRICT;
-
-CREATE TABLE project (
+CREATE TABLE "project" (
     project_id                TEXT PRIMARY KEY
         CHECK (
             length(project_id) BETWEEN 2 AND 4
@@ -112,7 +103,11 @@ CREATE TABLE project (
     display_name              TEXT NOT NULL COLLATE NOCASE UNIQUE
         CHECK (display_name = trim(display_name) AND length(display_name) > 0),
     directory                 TEXT NOT NULL UNIQUE
-        CHECK (substr(directory, 1, 1) = '/'),
+        CHECK (
+            directory GLOB '/*'
+            OR directory GLOB '\\*'
+            OR directory GLOB '[A-Za-z]:[\/]*'
+        ),
     mux_session_name          TEXT NOT NULL UNIQUE
         CHECK (length(mux_session_name) BETWEEN 1 AND 64),
     color                     TEXT
@@ -145,22 +140,42 @@ CREATE TABLE project (
         ),
     created_at                TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
         CHECK (strftime('%Y-%m-%dT%H:%M:%fZ', created_at) IS created_at),
-    disabled_at               TEXT
-        CHECK (strftime('%Y-%m-%dT%H:%M:%fZ', disabled_at) IS disabled_at)
-, viewable_extensions TEXT NOT NULL DEFAULT '["md"]'
-CHECK (
-    json_valid(viewable_extensions)
-    AND json_type(viewable_extensions) = 'array'
-    AND json_array_length(viewable_extensions) <= 32
-), file_ignore_mode TEXT NOT NULL DEFAULT 'gitignore'
-CHECK (file_ignore_mode IN ('show_all', 'gitignore')), upload_directory_kind TEXT NOT NULL DEFAULT 'relative'
-    CHECK (upload_directory_kind IN ('relative', 'absolute')), upload_directory TEXT NOT NULL DEFAULT '.mimux/uploaded'
-    CHECK (
-        length(upload_directory) BETWEEN 1 AND 4096
-        AND (substr(upload_directory, 1, 1) = '/') = (upload_directory_kind = 'absolute')
-    ), push_notifications_enabled INTEGER
-CHECK (push_notifications_enabled IN (0, 1)), terminal_tab_title TEXT NOT NULL DEFAULT 'icon_session_name'
-    CHECK (terminal_tab_title IN ('icon_session_name', 'icon_project_name', 'session_name', 'project_name', 'icon')), terminal_layout_id INTEGER REFERENCES terminal_layout ON DELETE SET NULL) STRICT;
+    paused_at                 TEXT
+        CHECK (strftime('%Y-%m-%dT%H:%M:%fZ', paused_at) IS paused_at),
+    viewable_extensions       TEXT NOT NULL DEFAULT '["md"]'
+        CHECK (
+            json_valid(viewable_extensions)
+            AND json_type(viewable_extensions) = 'array'
+            AND json_array_length(viewable_extensions) <= 32
+        ),
+    file_ignore_mode          TEXT NOT NULL DEFAULT 'gitignore'
+        CHECK (file_ignore_mode IN ('show_all', 'gitignore')),
+    upload_directory_kind     TEXT NOT NULL DEFAULT 'relative'
+        CHECK (upload_directory_kind IN ('relative', 'absolute')),
+    upload_directory          TEXT NOT NULL DEFAULT '.mimux/uploaded'
+        CHECK (
+            length(upload_directory) BETWEEN 1 AND 4096
+            AND (
+                upload_directory GLOB '/*'
+                OR upload_directory GLOB '\\*'
+                OR upload_directory GLOB '[A-Za-z]:[\/]*'
+            ) = (upload_directory_kind = 'absolute')
+        ),
+    push_notifications_enabled INTEGER
+        CHECK (push_notifications_enabled IN (0, 1)),
+    terminal_tab_title        TEXT NOT NULL DEFAULT 'icon_session_name'
+        CHECK (
+            terminal_tab_title IN (
+                'icon_session_name', 'icon_project_name', 'session_name', 'project_name', 'icon'
+            )
+        ),
+    terminal_layout_id        INTEGER REFERENCES terminal_layout ON DELETE SET NULL
+) STRICT;
+
+CREATE TABLE project_terminal_tab (
+    project_id   TEXT NOT NULL REFERENCES project (project_id) ON DELETE CASCADE,
+    session_name TEXT PRIMARY KEY NOT NULL
+) STRICT;
 
 CREATE TABLE push_subscription (
     endpoint   TEXT NOT NULL PRIMARY KEY CHECK (length(endpoint) BETWEEN 1 AND 2048),
@@ -178,7 +193,8 @@ CREATE TABLE push_vapid_key (
 
 CREATE TABLE "system_settings" (
     system_settings_id INTEGER PRIMARY KEY CHECK (system_settings_id = 1),
-    terminal_shell_lifecycle TEXT NOT NULL DEFAULT 'shell' CHECK (terminal_shell_lifecycle IN ('tmux', 'shell')),
+    terminal_shell_lifecycle TEXT NOT NULL DEFAULT 'shell'
+        CHECK (terminal_shell_lifecycle IN ('tmux', 'zellij', 'shell')),
     autostart_enabled INTEGER NOT NULL DEFAULT 0 CHECK (autostart_enabled IN (0, 1)),
     file_icon_theme TEXT NOT NULL DEFAULT 'catppuccin_latte'
         CHECK (file_icon_theme IN ('catppuccin_latte', 'catppuccin_macchiato', 'material')),

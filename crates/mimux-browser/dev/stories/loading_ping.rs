@@ -3,11 +3,13 @@ use leptos::prelude::*;
 use leptos_use::use_timeout_fn;
 
 use crate::{
-    button::{Button, ButtonVariant},
-    icon_button::IconButton,
-    loading_ping::LoadingPing,
-    lucide_icon::LucideIcon,
     preview::ComponentPreview,
+    shared::ui::{
+        button::{Button, ButtonVariant},
+        icon_button::IconButton,
+        loading_ping::LoadingPing,
+        lucide_icon::LucideIcon,
+    },
 };
 
 #[variant]

@@ -2,12 +2,14 @@ use holt_book::{story, variant};
 use leptos::prelude::*;
 
 use crate::{
-    chevron::Chevron,
-    header_icon_button::HeaderIconButton,
-    icon_tile::IconTile,
-    lucide_icon::LucideIcon,
-    page_title::{PageTitle, PageTitleHelp},
     preview::ComponentPreview,
+    shared::ui::{
+        chevron::Chevron,
+        header_icon_button::HeaderIconButton,
+        icon_tile::IconTile,
+        lucide_icon::LucideIcon,
+        page_title::{PageTitle, PageTitleHelp},
+    },
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]

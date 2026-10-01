@@ -41,37 +41,47 @@ async fn centered_drawer_and_vertical_gestures_preserve_terminal_space() -> Resu
         let page = &spec.session.page;
         let errors = console::capture_errors(page).await?;
         spec.server.authorize(page).await?;
-        page.goto(&spec.server.url("/terminal?term=two"), None)
-            .await?;
-        expect(page.locator(handles::TERM_HOST))
-            .to_be_visible()
-            .await?;
+        for session in ["three", "two"] {
+            page.goto(&spec.server.url(&format!("/terminal?term={session}")), None)
+                .await?;
+            expect(page.locator(handles::TERM_HOST))
+                .to_be_visible()
+                .await?;
+        }
         let rail = page.locator(handles::TERMINAL_TABS);
+        let scrolling = rail.locator(":scope > .ui-tab-rail-scrolling");
         let tab = page.locator(handles::terminal_tab("two"));
         poll::until(
             "active project is centered",
             Duration::from_secs(5),
             || async {
-                let rail = rail.bounding_box().await?.context("rail bounds")?;
+                let rail = scrolling.bounding_box().await?.context("scrolling rail bounds")?;
                 let tab = tab.bounding_box().await?.context("tab bounds")?;
                 Ok((rail.x + rail.width / 2.0 - tab.x - tab.width / 2.0).abs() < 1.0)
             },
         )
         .await?;
         let rail_bounds = rail.bounding_box().await?.context("rail bounds")?;
+        let scrolling_bounds = scrolling.bounding_box().await?.context("scrolling rail bounds")?;
         let tab_bounds = tab.bounding_box().await?.context("tab bounds")?;
-        ensure!((tab_bounds.width - rail_bounds.width / 3.0).abs() < 1.0);
+        ensure!((tab_bounds.width - scrolling_bounds.width / 3.0).abs() < 1.0);
         let grip = page
-            .locator(".ui-tab-rail-drawer-grip")
+            .locator(".ui-tab-rail-drawer-trigger")
             .bounding_box()
             .await?
             .context("grip bounds")?;
-        ensure!(grip.y >= rail_bounds.y + rail_bounds.height - 2.0);
+        ensure!(grip.height >= 32.0 && grip.width >= 64.0, "the compact drawer handle must remain easy to reach");
+        let home = rail.locator(".ui-tab-rail-leading button");
+        let home_bounds = home.bounding_box().await?.context("Home bounds")?;
+        ensure!(home_bounds.x >= rail_bounds.x && home_bounds.x + home_bounds.width <= rail_bounds.x + rail_bounds.width, "Home must remain reachable outside the scrolling rail");
+        ensure!(home_bounds.width >= 44.0 && home_bounds.height >= 44.0);
         let viewport = page
             .locator(handles::TERM_HOST)
             .bounding_box()
             .await?
             .context("terminal bounds")?;
+        ensure!((viewport.y - rail_bounds.y - rail_bounds.height).abs() < 1.0,
+            "the drawer must overlay the terminal without reserving a second header row");
         Recording::new(spec.session.engine, "terminal-drawer-collapsed")?
             .finish(page, true)
             .await?;
@@ -134,7 +144,7 @@ async fn centered_drawer_and_vertical_gestures_preserve_terminal_space() -> Resu
         page.emulate_media(playwright_rs::protocol::EmulateMediaOptions::builder()
             .reduced_motion(playwright_rs::protocol::ReducedMotion::NoPreference).build()).await?;
 
-        let grip = drawer.locator(".ui-tab-rail-drawer-grip").bounding_box().await?.context("drawer grip")?;
+        let grip = drawer.locator(".ui-tab-rail-drawer-trigger").bounding_box().await?.context("drawer grip")?;
         page.mouse().move_to(grip.x + grip.width / 2.0, grip.y + 3.0, None).await?;
         page.mouse().down(None).await?;
         page.mouse().move_to(grip.x + grip.width / 2.0, grip.y + 30.0, None).await?;
@@ -165,7 +175,7 @@ async fn centered_drawer_and_vertical_gestures_preserve_terminal_space() -> Resu
                 Some(serde_json::json!({
                     "bubbles": true,
                     "cancelable": true,
-                    "deltaX": rail_bounds.width / 3.0,
+                    "deltaX": scrolling_bounds.width / 3.0,
                     "deltaY": 0.0,
                     "deltaMode": 0,
                 })),

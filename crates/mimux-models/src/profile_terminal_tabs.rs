@@ -1,4 +1,4 @@
-//! Durable terminal-tab intent scoped to one profile.
+//! A profile view of durable project terminal-tab intent.
 
 use std::collections::HashSet;
 
@@ -36,7 +36,7 @@ impl ProfileTerminalTab {
     }
 }
 
-/// The terminal tabs that one profile intends to keep open.
+/// Open tabs for the projects visible in one profile.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProfileTerminalTabs {
     profile_id: ProfileId,

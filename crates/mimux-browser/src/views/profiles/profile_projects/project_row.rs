@@ -30,6 +30,7 @@ pub(super) fn ProfileProjectRow(
     state: ProfileProjectsEditorState,
     profile_name: ProfileName,
     project_id: ProjectId,
+    display_name: String,
     path: String,
     appearance: Option<ProjectAppearance>,
     selected: bool,
@@ -141,7 +142,7 @@ pub(super) fn ProfileProjectRow(
                             };
                             format!("--profile-project-action-width:{width}px")
                         }
-                        aria-label=action_label
+                        aria-label=action_label.clone()
                         tabindex=move || if gesture.offset() == 0.0 { -1 } else { 0 }
                         disabled=move || pending.get() || (!selected && !state.can_add())
                         on:click=move |_| gesture.commit.run(())
@@ -184,14 +185,13 @@ pub(super) fn ProfileProjectRow(
                             }
                                 .into_any()
                         } else {
-                            view! {
-                                <span class="profile-project-drag-placeholder" aria-hidden="true">
-                                    <LucideIcon icon=icondata::LuGripVertical size=20 />
-                                </span>
-                            }
-                                .into_any()
+                            ().into_any()
                         }}
-                        <span class="profile-project-position" aria-hidden="true">
+                        <span
+                            class="profile-project-position"
+                            class:hidden=!selected
+                            aria-hidden="true"
+                        >
                             {move || {
                                 position
                                     .get()
@@ -208,8 +208,8 @@ pub(super) fn ProfileProjectRow(
                                 view! { <ProjectAppearanceMark appearance size=20 /> }
                             })}
                         <ListItemText presentation=ListItemTextPresentation::MonospaceDetail>
-                            <span>{project_id.to_string()}</span>
-                            <span>{path}</span>
+                            <span>{display_name}</span>
+                            <span title=path.clone()>{format!("{project_id} · {path}")}</span>
                         </ListItemText>
                         <div
                             class="profile-project-menu-trigger"
@@ -221,32 +221,42 @@ pub(super) fn ProfileProjectRow(
                                 }
                             }
                         >
-                            <IconButton
-                                node_ref=disclosure.trigger_ref()
-                                aria_label=menu_label
-                                aria_controls=menu_id.get_value()
-                                aria_expanded=Signal::derive(move || disclosure.is_open())
-                                disabled=pending
-                                on_click=Callback::new(move |()| disclosure.toggle())
-                            >
-                                <LucideIcon icon=icondata::LuEllipsisVertical size=20 />
-                            </IconButton>
+                            {if selected {
+                                view! {
+                                    <IconButton
+                                        node_ref=disclosure.trigger_ref()
+                                        aria_label=menu_label
+                                        aria_controls=menu_id.get_value()
+                                        aria_expanded=Signal::derive(move || disclosure.is_open())
+                                        disabled=pending
+                                        on_click=Callback::new(move |()| disclosure.toggle())
+                                    >
+                                        <LucideIcon icon=icondata::LuEllipsisVertical size=20 />
+                                    </IconButton>
+                                }
+                                    .into_any()
+                            } else {
+                                view! {
+                                    <button
+                                        type="button"
+                                        class="profile-project-add"
+                                        aria-label=action_label
+                                        disabled=move || pending.get() || !state.can_add()
+                                        on:click=move |_| {
+                                            let _ = state.add(id.get_value());
+                                        }
+                                    >
+                                        <LucideIcon icon=icondata::LuPlus size=22 />
+                                    </button>
+                                }
+                                    .into_any()
+                            }}
                         </div>
                     </div>
                 </div>
                 <Show when=move || disclosure.is_open() && !pending.get()>
                     <div id=menu_id.get_value() class="profile-project-menu" role="menu">
-                        {if selected {
-                            view! {
-                                <SelectedProjectMenu state disclosure project_id=id.get_value() />
-                            }
-                                .into_any()
-                        } else {
-                            view! {
-                                <AvailableProjectMenu state disclosure project_id=id.get_value() />
-                            }
-                                .into_any()
-                        }}
+                        <SelectedProjectMenu state disclosure project_id=id.get_value() />
                     </div>
                 </Show>
             </div>
@@ -310,30 +320,6 @@ fn SelectedProjectMenu(
             })
         >
             <span class="text-danger">{remove_label}</span>
-        </SettingsRow>
-    }
-}
-
-#[component]
-fn AvailableProjectMenu(
-    state: ProfileProjectsEditorState,
-    disclosure: crate::shared::ui::disclosure::Disclosure,
-    project_id: ProjectId,
-) -> impl IntoView {
-    let i18n = use_i18n();
-    let project_id_for_add = project_id.clone();
-    let add_label = td_string!(i18n.get_locale(), profile_projects.add);
-    view! {
-        <SettingsRow
-            presentation=SettingsRowPresentation::CompactMenu
-            role="menuitem"
-            disabled=Signal::derive(move || !state.can_add())
-            on_click=Callback::new(move |()| {
-                disclosure.close();
-                let _ = state.add(project_id_for_add.clone());
-            })
-        >
-            {add_label}
         </SettingsRow>
     }
 }

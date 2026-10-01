@@ -27,9 +27,12 @@ use crate::{
             },
         },
     },
-    views::terminal::terminal_actions::{
-        cmd_palette_menu_key, resolve_terminal_action, terminal_action_icon, terminal_action_key,
-        terminal_action_presentation,
+    views::terminal::{
+        terminal_actions::{
+            cmd_palette_menu_key, resolve_terminal_action, terminal_action_icon,
+            terminal_action_key, terminal_action_presentation,
+        },
+        terminal_layouts::command_palette_menu_tour,
     },
 };
 
@@ -59,6 +62,7 @@ pub(super) fn CommandPaletteMenuEditor(
             {(!embedded).then(|| view! { <RootMenuTitle root_menu_id state /> })}
             <nav
                 class="layout-workspace-breadcrumb"
+                data-tour=command_palette_menu_tour::PATH_ANCHOR.value()
                 aria-label=t_string!(i18n, terminal_layouts.menu_location)
             >
                 <For each=move || state.menu_path.get() key=|id| *id let:id>
@@ -88,7 +92,11 @@ pub(super) fn CommandPaletteMenuEditor(
                         }}
                     </button>
                 </For>
-            </nav> <div class="layout-workspace-list-toolbar">
+            </nav>
+            <div
+                class="layout-workspace-list-toolbar"
+                data-tour=command_palette_menu_tour::TOOLBAR_ANCHOR.value()
+            >
                 <Show when=move || !menu_full.get()>
                     <DialogRoot>
                         <DialogTrigger
@@ -110,9 +118,11 @@ pub(super) fn CommandPaletteMenuEditor(
                 <crate::views::terminal::terminal_layouts::layout_workspace::ArrangeButton
                     active=arrange
                     disabled=Signal::derive(move || entries.with(Vec::is_empty))
+                    on_toggle=Callback::new(move |()| state.status.set(None))
                 />
             </div>
             <Card
+                attr:data-tour=command_palette_menu_tour::LIST_ANCHOR.value()
                 presentation=CardPresentation::List
                 role="list"
                 aria_label=t_string!(i18n, command_palette.ordered_entries)

@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use attention::{AttentionEffect, AttentionInput, AttentionTracker};
+use attention::LongCommandTracker;
 use mimux_application::{
     ports::{
         PushGateway,
@@ -26,25 +26,24 @@ use mimux_models::{
     PushTargets, SessionName,
     terminal_activity::{
         TerminalActivitySnapshot, TerminalActivitySubscriptions, TerminalAttentionReason,
-        TerminalAttentionVersion, TerminalSessionActivities, TerminalSessionForegrounds,
+        TerminalAttentionVersion, TerminalPaneForegrounds, TerminalSessionActivities,
+        TerminalSessionForegrounds,
     },
 };
 use push_gate::AttentionPushGate;
 use tokio::{
     sync::{OwnedSemaphorePermit, Semaphore, broadcast, mpsc, watch},
     task::{JoinHandle, JoinSet},
-    time::Instant,
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::state::ProfileTerminalTabChange;
+use crate::state::CommittedChange;
 
 mod attention;
 mod push_gate;
 
 const SCAN_INTERVAL: Duration = Duration::from_secs(2);
 const PUBLISH_INTERVAL: Duration = Duration::from_millis(100);
-const SETTLE_QUIET_DURATION: Duration = Duration::from_secs(8);
 const SUBSCRIBERS_MAX: usize = 64;
 const OBSERVERS_MAX: usize = 64;
 const ATTENTION_EVENTS_QUEUE_MAX: usize = 64;
@@ -66,7 +65,7 @@ pub(crate) struct TerminalActivitySubscription {
 pub(crate) struct AttentionPushDispatch<G> {
     pub(crate) database: sqlx::SqlitePool,
     pub(crate) gateway: G,
-    pub(crate) project_changes: broadcast::Receiver<ProfileTerminalTabChange>,
+    pub(crate) committed_changes: broadcast::Receiver<CommittedChange>,
 }
 
 #[derive(Clone, Debug)]
@@ -111,15 +110,17 @@ struct AttentionWorker {
     cancellation: CancellationToken,
     task: JoinHandle<()>,
     version: watch::Receiver<Option<TerminalAttentionVersion>>,
-    busy_panes: watch::Sender<usize>,
+    foregrounds: watch::Sender<TerminalPaneForegrounds>,
 }
 
 impl AttentionWorker {
-    fn update_busy_panes(&self, busy_panes: usize) {
-        self.busy_panes.send_if_modified(|current| {
-            let changed = *current != busy_panes;
-            *current = busy_panes;
-            changed
+    fn update_foregrounds(&self, foregrounds: &TerminalPaneForegrounds) {
+        self.foregrounds.send_if_modified(|current| {
+            if current == foregrounds {
+                return false;
+            }
+            current.clone_from(foregrounds);
+            true
         });
     }
 }
@@ -193,8 +194,13 @@ impl TerminalActivityMonitor {
                     gate.viewed(&viewed);
                     !interests.borrow().is_empty() && available.is_none()
                 }
-                change = push.project_changes.recv() => {
-                    if matches!(change, Err(broadcast::error::RecvError::Closed)) { break; }
+                change = push.committed_changes.recv() => {
+                    match change {
+                        Err(broadcast::error::RecvError::Closed) => break,
+                        Ok(CommittedChange::Profile(_)) => continue,
+                        Ok(CommittedChange::ProjectCatalog | CommittedChange::PushSubscriptions)
+                        | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    }
                     targets = tokio::select! {
                         () = cancellation.cancelled() => break,
                         targets = load_push_targets(&push.database) => targets,
@@ -258,7 +264,7 @@ impl TerminalActivityMonitor {
                 .collect();
             let live: Option<HashSet<_>> = available
                 .as_ref()
-                .map(|sessions| sessions.iter().map(|(name, _)| name.clone()).collect());
+                .map(|sessions| sessions.session_names().cloned().collect());
             let removed: Vec<_> = workers
                 .keys()
                 .filter(|name| {
@@ -292,7 +298,7 @@ impl TerminalActivityMonitor {
     ) {
         let snapshot = available
             .and_then(|available| {
-                TerminalSessionActivities::try_new(available.iter().map(|(name, _)| {
+                TerminalSessionActivities::try_new(available.session_names().map(|name| {
                     (
                         name.clone(),
                         workers
@@ -323,10 +329,10 @@ fn sync_workers(
     client: &Arc<impl TerminalActivityClient>,
     attention_events: &mpsc::Sender<AttentionEvent>,
 ) {
-    for (name, busy_panes) in desired.iter().filter_map(|name| {
+    for (name, foregrounds) in desired.iter().filter_map(|name| {
         available
-            .and_then(|available| available.busy_panes(name))
-            .map(|busy_panes| (name, busy_panes))
+            .and_then(|available| available.panes(name))
+            .map(|foregrounds| (name, foregrounds))
     }) {
         workers
             .entry(name.clone())
@@ -334,11 +340,11 @@ fn sync_workers(
                 start_worker(
                     client.clone(),
                     name.clone(),
-                    busy_panes,
+                    foregrounds.clone(),
                     attention_events.clone(),
                 )
             })
-            .update_busy_panes(busy_panes);
+            .update_foregrounds(foregrounds);
     }
 }
 
@@ -388,13 +394,13 @@ async fn scan_sessions(
 fn start_worker(
     client: Arc<impl TerminalActivityClient>,
     name: SessionName,
-    busy_panes: usize,
+    foregrounds: TerminalPaneForegrounds,
     attention_events: mpsc::Sender<AttentionEvent>,
 ) -> AttentionWorker {
     let cancellation = CancellationToken::new();
     let cancelled = cancellation.clone();
     let (updates, version) = watch::channel(None);
-    let (busy_panes, busy_updates) = watch::channel(busy_panes);
+    let (foregrounds, foreground_updates) = watch::channel(foregrounds);
     let task = tokio::spawn(async move {
         let Ok(mut observer) = client.observe_output(&name) else {
             return;
@@ -409,7 +415,7 @@ fn start_worker(
             let initial = TerminalAttentionVersion::new(RandomState::new().hash_one(&name), 0);
             track_attention(
                 &mut observer,
-                busy_updates,
+                foreground_updates,
                 &updates,
                 &cancelled,
                 initial,
@@ -425,13 +431,13 @@ fn start_worker(
         cancellation,
         task,
         version,
-        busy_panes,
+        foregrounds,
     }
 }
 
 async fn track_attention(
     observer: &mut impl TerminalOutputObserver,
-    mut busy_updates: watch::Receiver<usize>,
+    mut foreground_updates: watch::Receiver<TerminalPaneForegrounds>,
     updates: &watch::Sender<Option<TerminalAttentionVersion>>,
     cancelled: &CancellationToken,
     initial: TerminalAttentionVersion,
@@ -440,40 +446,38 @@ async fn track_attention(
 ) {
     let mut current = initial;
     updates.send_replace(Some(current));
-    let mut tracker = AttentionTracker::new(*busy_updates.borrow_and_update());
-    let mut settle_deadline: Option<Instant> = None;
+    let mut commands = LongCommandTracker::new(
+        &foreground_updates.borrow_and_update(),
+        std::time::Instant::now(),
+    );
     loop {
-        let input = tokio::select! {
+        let reasons = tokio::select! {
             () = cancelled.cancelled() => break,
             event = observer.next_event() => match event {
-                Ok(TerminalOutputEvent::Output) => AttentionInput::Output,
-                Ok(TerminalOutputEvent::Bell) => AttentionInput::Bell,
+                Ok(TerminalOutputEvent::Bell) => vec![TerminalAttentionReason::Bell],
+                Ok(TerminalOutputEvent::Notification(notification)) => {
+                    vec![TerminalAttentionReason::Notification(notification)]
+                }
                 Ok(TerminalOutputEvent::Ready) | Err(_) => break,
             },
-            changed = busy_updates.changed() => {
+            changed = foreground_updates.changed() => {
                 if changed.is_err() { break; }
-                AttentionInput::BusyPanes(*busy_updates.borrow_and_update())
+                commands.observe(
+                    &foreground_updates.borrow_and_update(),
+                    std::time::Instant::now(),
+                )
             }
-            () = tokio::time::sleep_until(settle_deadline.unwrap_or_else(Instant::now)),
-                if settle_deadline.is_some() => AttentionInput::Quiet,
         };
-        match tracker.observe(input) {
-            AttentionEffect::Notify(reason) => {
-                settle_deadline = None;
-                let Some(next) = current.next() else {
-                    break;
-                };
-                current = next;
-                updates.send_replace(Some(current));
-                let _ = attention_events.try_send(AttentionEvent {
-                    session: name.clone(),
-                    reason,
-                });
-            }
-            AttentionEffect::ArmSettle => {
-                settle_deadline = Some(Instant::now() + SETTLE_QUIET_DURATION);
-            }
-            AttentionEffect::Idle => {}
+        for reason in reasons {
+            let Some(next) = current.next() else {
+                return;
+            };
+            current = next;
+            updates.send_replace(Some(current));
+            let _ = attention_events.try_send(AttentionEvent {
+                session: name.clone(),
+                reason,
+            });
         }
     }
 }

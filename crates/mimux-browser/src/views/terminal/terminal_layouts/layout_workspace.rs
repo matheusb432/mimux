@@ -4,7 +4,7 @@ mod setup_creator;
 use leptos::{html, prelude::*};
 use leptos_i18n::{t_string, td_string};
 use mimux_client::MimuxClient;
-use mimux_i18n::{terminal_setup_error_message, use_i18n};
+use mimux_i18n::{Locale, terminal_setup_error_message, use_i18n};
 use mimux_models::{
     CmdPaletteMenuId,
     terminal_controls::{TerminalControls, TerminalControlsId},
@@ -13,7 +13,13 @@ use mimux_models::{
 };
 use mimux_ui_contracts::test_ids;
 
-use super::{api, editor_controls::EditorControls};
+use super::{
+    api,
+    command_palette_menu_tour::COMMAND_PALETTE_MENU_TOUR,
+    controls_tour::CONTROLS_TOUR,
+    editor_controls::{self, EditorControls},
+    terminal_keybar_tour::TERMINAL_KEYBAR_TOUR,
+};
 use crate::{
     app::application_navigation::use_app_navigation,
     shared::{
@@ -23,10 +29,10 @@ use crate::{
             app_bar::AppBar,
             button::{Button, ButtonSize, ButtonVariant},
             dialog::{DialogModal, DialogRoot, use_dialog_control},
+            guided_tour::{GuidedTour, GuidedTourAnchor, GuidedTourStep},
             icon_button::{IconButton, IconButtonVariant},
             link_row::LinkRow,
             lucide_icon::LucideIcon,
-            page_title::PageTitleHelp,
             screen::Screen,
             star_indicator::StarIndicator,
             status_state::{StatusState, StatusStateVariant},
@@ -35,11 +41,35 @@ use crate::{
     views::terminal::terminal_actions::terminal_action_icon,
 };
 
+const LAYOUTS_TOUR_ANCHOR: GuidedTourAnchor = GuidedTourAnchor::new("layout-workspace-layouts");
+pub(super) const TABS_TOUR_ANCHOR: GuidedTourAnchor =
+    GuidedTourAnchor::new("layout-workspace-tabs");
+pub(super) const SETUP_TOUR_ANCHOR: GuidedTourAnchor =
+    GuidedTourAnchor::new("layout-workspace-setup");
+
+pub(super) fn layouts_tour_step(locale: Locale) -> GuidedTourStep {
+    GuidedTourStep::new(
+        Some(LAYOUTS_TOUR_ANCHOR),
+        td_string!(locale, terminal_layouts.layouts),
+        td_string!(locale, terminal_layouts.workspace_help),
+    )
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Section {
     Keybar,
     Menu,
     Controls,
+}
+
+impl Section {
+    const fn tour(self) -> GuidedTour {
+        match self {
+            Self::Keybar => TERMINAL_KEYBAR_TOUR,
+            Self::Menu => COMMAND_PALETTE_MENU_TOUR,
+            Self::Controls => CONTROLS_TOUR,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -138,7 +168,10 @@ pub(super) fn LayoutWorkspace(
             <div class="layout-workspace-container">
                 <div class="layout-workspace-main" data-contextual=on_back.is_some()>
                     <Show when=move || on_back.is_none()>
-                        <aside class="layout-workspace-sidebar">
+                        <aside
+                            class="layout-workspace-sidebar"
+                            data-tour=LAYOUTS_TOUR_ANCHOR.value()
+                        >
                             <div
                                 class="layout-workspace-choices"
                                 role="group"
@@ -158,6 +191,7 @@ pub(super) fn LayoutWorkspace(
                                     <LayoutChoice option workspace />
                                 </For>
                             </div>
+                            <DefaultLayoutButton workspace />
                             <DialogRoot>
                                 <WorkspaceManagement />
                             </DialogRoot>
@@ -304,6 +338,7 @@ fn WorkspaceTabs(workspace: Workspace) -> impl IntoView {
     view! {
         <div
             class="layout-workspace-tabs"
+            data-tour=TABS_TOUR_ANCHOR.value()
             role="tablist"
             aria-label=t_string!(i18n,terminal_layouts.editor_tabs)
         >
@@ -551,7 +586,11 @@ fn WorkspaceManagement() -> impl IntoView {
 }
 
 #[component]
-pub(super) fn ArrangeButton(active: RwSignal<bool>, disabled: Signal<bool>) -> impl IntoView {
+pub(super) fn ArrangeButton(
+    active: RwSignal<bool>,
+    disabled: Signal<bool>,
+    on_toggle: Callback<()>,
+) -> impl IntoView {
     let i18n = use_i18n();
     view! {
         <Button
@@ -559,7 +598,10 @@ pub(super) fn ArrangeButton(active: RwSignal<bool>, disabled: Signal<bool>) -> i
             variant=ButtonVariant::Ghost
             aria_pressed=active
             disabled
-            on_click=Callback::new(move |()| active.update(|active| *active = !*active))
+            on_click=Callback::new(move |()| {
+                active.update(|active| *active = !*active);
+                on_toggle.run(());
+            })
         >
             <LucideIcon icon=icondata::LuArrowUpDown size=16 />
             {move || {
@@ -601,10 +643,7 @@ fn WorkspaceHeader(
                     t_string!(i18n, terminal_layouts.settings_title).to_owned()
                 }
             })
-            title_help=PageTitleHelp {
-                label: t_string!(i18n, terminal_layouts.about).into(),
-                text: t_string!(i18n, terminal_layouts.workspace_help).into(),
-            }
+            guide=Memo::new(move |_| Some(workspace.section.get().tour()))
             back_label=if on_back.is_some() {
                 t_string!(i18n, common.back)
             } else {
@@ -618,11 +657,9 @@ fn WorkspaceHeader(
                         <WorkspaceManagement />
                     </DialogRoot>
                 </Show>
-                <Show when=move || on_back.is_none()>
-                    <DefaultLayoutButton workspace />
-                </Show>
                 <IconButton
                     variant=IconButtonVariant::Primary
+                    attr:data-tour=editor_controls::SAVE_TOUR_ANCHOR.value()
                     aria_label_signal=Signal::derive(move || match workspace.section.get() {
                         Section::Keybar => t_string!(i18n, keybar.save_keybar).to_owned(),
                         Section::Menu => t_string!(i18n, command_palette.save_palette).to_owned(),

@@ -2,8 +2,11 @@ use holt_book::{story, variant};
 use leptos::prelude::*;
 
 use crate::{
-    checkbox::Checkbox, icon_dropdown::IconDropdown, preview::ComponentPreview, radio::Radio,
-    selection_list::SelectionList,
+    preview::ComponentPreview,
+    shared::ui::{
+        checkbox::Checkbox, icon_dropdown::IconDropdown, radio::Radio,
+        selection_list::SelectionList,
+    },
 };
 
 #[component]

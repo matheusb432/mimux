@@ -15,6 +15,7 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use mimux_client::{MimuxClient, request};
+use mimux_models::{NewProject, ProjectId, ProjectMuxSessionName, ProjectName, ProjectPath};
 use mimux_wire::pb::{
     AddProfileProjectsRequest, CreateProfileRequest, CreateProjectRequest, ProfileFileFilter,
     SetActiveProfileRequest, SetProfileFileFilterRequest,
@@ -123,18 +124,19 @@ impl TrackedProjectSeed {
     }
 
     fn create_request(&self) -> Result<CreateProjectRequest> {
+        let project = NewProject::new(
+            ProjectId::try_new(self.project_id.as_str())
+                .context("validating tracked project ID")?,
+            ProjectName::try_new(self.display_name.as_str())
+                .context("validating tracked project name")?,
+            ProjectPath::try_new(self.directory_as_str()?)
+                .context("validating tracked project directory")?,
+            ProjectMuxSessionName::try_new(self.mux_session_name.as_str())
+                .context("validating tracked project session name")?,
+        );
         Ok(CreateProjectRequest {
+            project: Some((&project).into()),
             profile_id: None,
-            terminal_layout: None,
-            upload_directory: None,
-            project_id: self.project_id.clone(),
-            display_name: self.display_name.clone(),
-            directory: self.directory_as_str()?.to_owned(),
-            mux_session_name: self.mux_session_name.clone(),
-            color: None,
-            viewable_extensions: vec!["md".to_owned()],
-            file_ignore_mode: mimux_wire::pb::ProjectFileIgnoreMode::GitIgnore.into(),
-            push_notifications: None,
         })
     }
 
@@ -257,14 +259,8 @@ impl ServerProcess {
                         ))
                         .await?
                         .into_inner();
-                    let credential = grant
-                        .url
-                        .split_once("#pair=")
-                        .context("pairing URL has no credential")?
-                        .1
-                        .to_owned();
                     let mut exchange = request(mimux_wire::pb::PairDeviceRequest {
-                        credential,
+                        credential: grant.credential,
                         label: "Journey browser".to_owned(),
                     });
                     exchange
@@ -421,7 +417,7 @@ pub async fn start(options: ServerOptions) -> Result<ServerProcess> {
         command.current_dir(cwd);
     }
     if let Some(home) = &options.home {
-        command.env("HOME", home);
+        command.env("HOME", home).env("USERPROFILE", home);
     }
     if let Some(multiplexer) = &options.multiplexer {
         command.args(["--mux", multiplexer.kind]);
@@ -454,7 +450,7 @@ async fn wait_until_listening(server: &mut ServerProcess) -> Result<()> {
         .data_home
         .path()
         .join("mimux")
-        .join(mimux_infra::connections::HOST_CREDENTIAL_FILE);
+        .join(mimux_models::connections::HostCredentialFile::NAME);
     let child = server
         .child
         .as_mut()

@@ -1,21 +1,15 @@
 use std::{cell::Cell, rc::Rc};
 
-use futures_util::future::{Either, select};
-use gloo_timers::future::TimeoutFuture;
 use leptos::{prelude::*, task::spawn_local};
 use leptos_i18n::td_string;
 use mimux_i18n::Locale;
 use send_wrapper::SendWrapper;
 
-use super::super::{
-    terminal_runtime::terminal_clipboard::{
-        ClipboardError, ClipboardReadRequest, request_clipboard_read,
-    },
-    terminal_state::TerminalSessionsContext,
+use super::super::terminal_state::TerminalSessionsContext;
+use crate::shared::{
+    clipboard::{ClipboardError, ClipboardReadRequest, request_clipboard_read},
+    toast::toast_context::ToastContext,
 };
-use crate::shared::toast::toast_context::ToastContext;
-
-const CLIPBOARD_READ_TIMEOUT_MS: u32 = 5_000;
 
 struct TerminalPasteInteractionState {
     pending_read_generation: RwSignal<Option<u64>>,
@@ -121,14 +115,7 @@ impl TerminalPasteInteraction {
     fn spawn_clipboard_read(&self, request: ClipboardReadRequest, generation: u64) {
         let interaction = self.clone();
         spawn_local(async move {
-            let request = request.resolve();
-            let timeout = TimeoutFuture::new(CLIPBOARD_READ_TIMEOUT_MS);
-            futures_util::pin_mut!(request);
-            futures_util::pin_mut!(timeout);
-            match select(request, timeout).await {
-                Either::Left((result, _)) => interaction.finish_clipboard_read(generation, result),
-                Either::Right(((), _)) => interaction.handle_clipboard_read_timeout(generation),
-            }
+            interaction.finish_clipboard_read(generation, request.resolve().await);
         });
     }
 
@@ -162,17 +149,6 @@ impl TerminalPasteInteraction {
         }
     }
 
-    fn handle_clipboard_read_timeout(&self, generation: u64) {
-        if !self.state.clear_current_read(generation) {
-            return;
-        }
-        self.state.toasts.warning(td_string!(
-            self.state.locale,
-            terminal_clipboard.read_timed_out
-        ));
-        self.state.terminal_sessions_ctx.restore_keyboard_focus();
-    }
-
     fn report_clipboard_error(&self, error: ClipboardError) {
         match error {
             ClipboardError::Unsupported => self.state.toasts.warning(td_string!(
@@ -185,6 +161,10 @@ impl TerminalPasteInteraction {
                     terminal_clipboard.access_denied
                 ));
             }
+            ClipboardError::TimedOut => self.state.toasts.warning(td_string!(
+                self.state.locale,
+                terminal_clipboard.read_timed_out
+            )),
         }
     }
 

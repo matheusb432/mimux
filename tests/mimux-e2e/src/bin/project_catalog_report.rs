@@ -2,16 +2,22 @@
 
 use std::{
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
 
 use anyhow::{Context as _, Result, ensure};
 use mimux_benchmarks::{
-    custom_report::{self, ReportCompatibility, SourceIdentity},
+    budget::Budget,
+    comparison::{Comparison, Metric, Polarity},
+    custom_report::{self, LaunchReport, ReportEnvelope, ReportIdentity},
     linux_process::ProcessTree,
-    statistics::{median_u64, percentile_u64},
+    progress::Step,
+    report_options::ReportOptions,
+    statistics::{
+        duration_ns, mean, mebibytes_from_bytes, microseconds_from_nanoseconds, percentile_95,
+    },
 };
 use mimux_client::{MimuxClient, request};
 use mimux_e2e::{
@@ -27,7 +33,7 @@ use playwright_rs::{
 use serde::{Deserialize, Serialize};
 
 const ARTIFACTS: &str = ".artifacts/benchmarks/project-catalog";
-const RUNS: u8 = 3;
+const SCHEMA_VERSION: u32 = 1;
 const PROJECT_IDS: [&str; 32] = [
     "AA", "AB", "AC", "AD", "AE", "AF", "AG", "AH", "AI", "AJ", "AK", "AL", "AM", "AN", "AO", "AP",
     "AQ", "AR", "AS", "AT", "AU", "AV", "AW", "AX", "AY", "AZ", "BA", "BB", "BC", "BD", "BE", "BF",
@@ -35,6 +41,33 @@ const PROJECT_IDS: [&str; 32] = [
 const RPC_REPEATS: usize = 12;
 const WORKLOAD: &str =
     "files-project-catalog-v1:chromium-phone:32-projects:24-moves:31s-pause:12-rpcs:sqlx-json";
+const METRICS: [Metric<Sample>; 3] = [
+    Metric {
+        name: "repeated catalog RPC (µs)",
+        polarity: Polarity::LowerIsBetter,
+        budget: None,
+        measure: |sample| mean(sample.repeated_rpc_latencies_microseconds()).unwrap_or(f64::NAN),
+    },
+    Metric {
+        name: "repeated catalog RPC p95 (µs)",
+        polarity: Polarity::LowerIsBetter,
+        budget: Some(Budget::increase(1_000.0)),
+        measure: |sample| {
+            percentile_95(
+                &sample
+                    .repeated_rpc_latencies_microseconds()
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap_or(f64::NAN)
+        },
+    },
+    Metric {
+        name: "peak process-tree RSS (MiB)",
+        polarity: Polarity::LowerIsBetter,
+        budget: Some(Budget::increase(32.0)),
+        measure: |sample| mebibytes_from_bytes(sample.process_tree_rss_bytes_max),
+    },
+];
 
 #[derive(Deserialize, Serialize)]
 struct Sample {
@@ -46,50 +79,75 @@ struct Sample {
     server_rss_bytes_max: u64,
 }
 
-#[derive(Deserialize, Serialize)]
-struct Report {
-    schema_version: u8,
-    compatibility: ReportCompatibility<String>,
-    source: SourceIdentity,
-    generated_unix_seconds: u64,
-    samples: Vec<Sample>,
+impl Sample {
+    fn repeated_rpc_latencies_microseconds(&self) -> impl Iterator<Item = f64> {
+        self.repeated_rpc_latency_ns
+            .iter()
+            .copied()
+            .map(microseconds_from_nanoseconds)
+    }
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
-    let update = custom_report::parse_update_flag("just bench-projects [--update]")?;
-    let root = custom_report::workspace_root()?;
-    let directory = root.join(ARTIFACTS);
-    let compatibility = ReportCompatibility::release(WORKLOAD.to_owned())?;
-    let baseline_path = directory.join("baseline.json");
-    let baseline = read_baseline(&baseline_path, &compatibility, update)?;
-    fs::create_dir_all(&directory)?;
-    let mut samples = Vec::new();
-    for launch in 0..RUNS {
-        let log = directory.join(format!("server-{launch}.jsonl"));
-        let sample = tokio::time::timeout(Duration::from_secs(90), measure(&log)).await??;
-        println!(
-            "launch {}: browser RPCs={}, SQLite reads={}; repeated RPCs={}, SQLite reads={}",
-            launch + 1,
-            sample.browser_rpc_latency_ms.len(),
-            sample.browser_sqlite_reads,
-            sample.repeated_rpc_latency_ns.len(),
-            sample.repeated_sqlite_reads
-        );
-        samples.push(sample);
+/// Measures Files navigation and repeated catalog requests against one tracked catalog.
+struct ProjectCatalogReport {
+    browser_version: String,
+    /// Receives each launch's server statement log.
+    directory: PathBuf,
+}
+
+impl LaunchReport for ProjectCatalogReport {
+    type Sample = Sample;
+    type Workload = ();
+    type Details = ();
+
+    fn identity(&self) -> ReportIdentity {
+        ReportIdentity {
+            name: "project-catalog".to_owned(),
+            directory: ARTIFACTS,
+            file_prefix: "",
+            schema_version: SCHEMA_VERSION,
+            workload: format!("{WORKLOAD}:{}", self.browser_version),
+        }
     }
-    let report = Report {
-        schema_version: 1,
-        compatibility,
-        source: custom_report::source_identity(&root)?,
-        generated_unix_seconds: custom_report::generated_unix_seconds()?,
-        samples,
-    };
-    custom_report::write_json_atomic(&directory.join("current.json"), &report, "catalog report")?;
-    summarize(&report, baseline.as_ref())?;
-    if !update {
+
+    fn workloads(&self) -> &[()] {
+        &[()]
+    }
+
+    async fn measure(&self, step: &mut Step<'_>, launch: usize, (): &()) -> Result<Vec<Sample>> {
+        let log = self.directory.join(format!("server-{}.jsonl", launch - 1));
+        Ok(vec![measure(step, &log).await?])
+    }
+
+    fn step_summary(&self, samples: &[Sample]) -> String {
+        samples
+            .iter()
+            .map(|sample| {
+                format!(
+                    "browser RPCs={}, SQLite reads={}; repeated RPCs={}, SQLite reads={}",
+                    sample.browser_rpc_latency_ms.len(),
+                    sample.browser_sqlite_reads,
+                    sample.repeated_rpc_latency_ns.len(),
+                    sample.repeated_sqlite_reads
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("; ")
+    }
+
+    fn details(&self) {}
+
+    fn compare(&self, comparison: &mut Comparison<'_, ReportEnvelope<Sample>>) {
+        comparison.metrics(
+            &format!("{} projects", PROJECT_IDS.len()),
+            &METRICS,
+            |report| report.samples.iter().collect(),
+        );
+    }
+
+    fn check_acceptance(&self, current: &ReportEnvelope<Sample>) -> Result<()> {
         ensure!(
-            report
+            current
                 .samples
                 .iter()
                 .all(|sample| sample.browser_rpc_latency_ms.len() == 1
@@ -97,31 +155,22 @@ async fn main() -> Result<()> {
                     && sample.repeated_sqlite_reads == 0),
             "catalog request/read counts exceeded one cold load and zero repeated reads"
         );
+        Ok(())
     }
-    if update {
-        custom_report::write_json_atomic(&baseline_path, &report, "catalog baseline")?;
-    }
-    Ok(())
 }
 
-fn read_baseline(
-    path: &Path,
-    compatibility: &ReportCompatibility<String>,
-    update: bool,
-) -> Result<Option<Report>> {
-    if update && !path.exists() {
-        return Ok(None);
-    }
-    let report: Report =
-        custom_report::read_json(path, "catalog baseline (initialize with --update)")?;
-    ensure!(
-        report.schema_version == 1 && &report.compatibility == compatibility,
-        "catalog baseline is incompatible with this runner or workload"
-    );
-    Ok(Some(report))
+#[tokio::main]
+async fn main() -> Result<()> {
+    let options = ReportOptions::parse_for("just bench-projects");
+    let report = ProjectCatalogReport {
+        browser_version: browser::chromium_version().await?,
+        directory: custom_report::workspace_root()?.join(ARTIFACTS),
+    };
+    custom_report::run(&options, &[report]).await
 }
 
-async fn measure(log: &Path) -> Result<Sample> {
+async fn measure(step: &mut Step<'_>, log: &Path) -> Result<Sample> {
+    step.phase("starting server");
     let home = tempfile::tempdir()?;
     let projects = fixture(home.path())?;
     let mut options = ServerOptions::tracked_profile(
@@ -148,8 +197,10 @@ async fn measure(log: &Path) -> Result<Sample> {
         .await?;
     for batch in 0..2 {
         if batch == 1 {
+            step.phase("waiting 31s for the catalog cache to go stale");
             tokio::time::sleep(Duration::from_secs(31)).await;
         }
+        step.phase(format!("navigating Files, batch {}/2", batch + 1));
         navigate(&session.page, &process_tree, &mut rss_max).await?;
     }
     let recorded = requests.lock().clone();
@@ -172,6 +223,7 @@ async fn measure(log: &Path) -> Result<Sample> {
         browser_sqlite_reads > 0,
         "SQLx observer recorded no cold catalog read"
     );
+    step.phase("repeating catalog RPCs");
     let client = server.client().await?;
     let repeated_rpc_latency_ns = repeated_requests(&client).await?;
     let repeated_sqlite_reads = catalog_reads(log)? - browser_sqlite_reads;
@@ -251,7 +303,7 @@ async fn repeated_requests(client: &MimuxClient) -> Result<Vec<u64>> {
             .projects()
             .list_projects(request(ListProjectsRequest {}))
             .await?;
-        timings.push(custom_report::duration_ns(started.elapsed()));
+        timings.push(duration_ns(started.elapsed()));
         let projects = response.into_inner().projects;
         ensure!(projects.len() == PROJECT_IDS.len(), "catalog lost projects");
         let ids = projects
@@ -277,46 +329,4 @@ fn catalog_reads(log: &Path) -> Result<usize> {
         }
     }
     Ok(reads)
-}
-
-fn summarize(report: &Report, baseline: Option<&Report>) -> Result<()> {
-    let latencies = report
-        .samples
-        .iter()
-        .flat_map(|sample| sample.repeated_rpc_latency_ns.iter().copied())
-        .collect::<Vec<_>>();
-    let memory = report
-        .samples
-        .iter()
-        .map(|sample| sample.process_tree_rss_bytes_max)
-        .collect::<Vec<_>>();
-    println!(
-        "repeated RPC latency ns: p50={}, p95={}; median peak process-tree RSS bytes={}",
-        median_u64(latencies.iter().copied())?,
-        percentile_u64(&latencies, 95)?,
-        median_u64(memory.iter().copied())?
-    );
-    if let Some(baseline) = baseline {
-        let before = baseline
-            .samples
-            .iter()
-            .map(|sample| sample.process_tree_rss_bytes_max)
-            .collect::<Vec<_>>();
-        let limit = median_u64(before.iter().copied())?.saturating_add(32 * 1_024 * 1_024);
-        ensure!(
-            median_u64(memory.iter().copied())? <= limit,
-            "catalog cache exceeded the 32 MiB process-tree RSS increase budget"
-        );
-        let before = baseline
-            .samples
-            .iter()
-            .flat_map(|sample| sample.repeated_rpc_latency_ns.iter().copied())
-            .collect::<Vec<_>>();
-        ensure!(
-            percentile_u64(&latencies, 95)?
-                <= percentile_u64(&before, 95)?.saturating_add(1_000_000),
-            "catalog cache exceeded the 1 ms repeated-RPC p95 increase budget"
-        );
-    }
-    Ok(())
 }

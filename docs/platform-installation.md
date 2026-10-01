@@ -4,17 +4,30 @@ Mimux installs matching `mimux` and `mimux-server` executables. `mimux setup` lo
 
 Setup leaves autostart disabled. Enable or disable it explicitly with `mimux autostart enable` and `mimux autostart disable`, or use Settings > System after the server has started. These actions change the native login-start definition and the matching `system_settings` row. They do not start or stop the current server process.
 
-New databases select the direct-shell lifecycle. An existing database keeps its current choice, including `tmux`. Windows does not require `tmux` for the default path.
+New databases select the direct-shell lifecycle. An existing database keeps its current choice, including `tmux` or `zellij`. Windows requires neither multiplexer for the default path.
 
 ## Platform ownership
 
-| Host | Native registration | Configuration | Database | Lifecycle diagnostics |
-| -- | -- | -- | -- | -- |
-| Linux | systemd user service | `$XDG_CONFIG_HOME/mimux/config.toml`, normally `~/.config/mimux/config.toml` | `$XDG_DATA_HOME/mimux/mimux.db`, normally `~/.local/share/mimux/mimux.db` | `systemctl --user status mimux` and `journalctl --user -u mimux` |
-| macOS | `~/Library/LaunchAgents/com.mimux.server.plist` | `~/Library/Application Support/mimux/config.toml` | `~/Library/Application Support/mimux/mimux.db` | `launchctl print gui/$(id -u)/com.mimux.server`; stdout and stderr are under `~/Library/Logs/Mimux/` |
-| Windows 11 | current-user Task Scheduler task named `Mimux Server` | `%APPDATA%\mimux\config.toml` | `%LOCALAPPDATA%\mimux\mimux.db` | Task Scheduler's task state and Operational history |
+| Host | Native registration | Configuration | Database | Server log | Lifecycle diagnostics |
+| -- | -- | -- | -- | -- | -- |
+| Linux | systemd user service | `$XDG_CONFIG_HOME/mimux/config.toml`, normally `~/.config/mimux/config.toml` | `$XDG_DATA_HOME/mimux/mimux.db`, normally `~/.local/share/mimux/mimux.db` | `~/.local/state/mimux/logs/mimux-server.jsonl` | `systemctl --user status mimux` and `journalctl --user -u mimux` |
+| macOS | `~/Library/LaunchAgents/com.mimux.server.plist` | `~/Library/Application Support/mimux/config.toml` | `~/Library/Application Support/mimux/mimux.db` | `~/Library/Application Support/mimux/logs/mimux-server.jsonl` | `launchctl print gui/$(id -u)/com.mimux.server`; stdout and stderr are under `~/Library/Logs/Mimux/` |
+| Windows 11 | current-user Task Scheduler task named `Mimux Server` | `%APPDATA%\mimux\config.toml` | `%LOCALAPPDATA%\mimux\mimux.db` | `%LOCALAPPDATA%\mimux\logs\mimux-server.jsonl` | Task Scheduler's task state and Operational history |
 
-The Windows task uses the already logged-in user's interactive token and the least-privilege run level. Setup and routine lifecycle commands do not require elevation. The task runs `mimux-server.exe` directly; Task Scheduler history records lifecycle failures, while running `mimux-server.exe --port 7681` in a terminal after `mimux down` exposes application stdout and stderr for troubleshooting.
+The Windows task uses the already logged-in user's interactive token and the least-privilege run level. Setup and routine lifecycle commands do not require elevation. The task runs `mimux-server.exe` directly at normal priority. The server releases the console window that Task Scheduler opens for it, so it may flash briefly at startup. Task Scheduler history records lifecycle failures, while running `mimux-server.exe --port 7681` in a terminal after `mimux down` keeps that terminal's console and exposes application stdout and stderr for troubleshooting.
+
+## Platform differences
+
+Direct shells start the user's login shell on Linux and macOS and `%ComSpec%`, normally `cmd.exe`, on Windows. The tmux and zellij lifecycles need a Unix host. Terminal activity notices and attention push notifications come from tmux, so Windows and direct-shell installations have neither.
+
+launchd starts the LaunchAgent with only the system directories on `PATH`. The plist therefore sets `PATH` to `~/.local/bin`, `~/.cargo/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, `/opt/local/bin`, the system directories, and `/Applications/Tailscale.app/Contents/MacOS`, and sets `LC_CTYPE=UTF-8`. The server finds `tailscale`, `tmux`, and `zellij` only in those directories. Direct shells are login shells and load the user's own profile.
+
+Browsers reach terminals through WebTransport on UDP, which listens on every interface at the server port. Tailscale Serve forwards only the HTTPS traffic, so a phone on the tailnet or LAN still needs inbound UDP to reach the host:
+
+- Windows Defender Firewall blocks it until an administrator allows `mimux-server.exe`, for example with `New-NetFirewallRule -DisplayName "Mimux terminals" -Direction Inbound -Program "$env:USERPROFILE\.cargo\bin\mimux-server.exe" -Protocol UDP -LocalPort 7681 -Action Allow -Profile Private`. Adjust the program path for another install root and the port for another configured port.
+- The macOS Application Firewall, when enabled, asks again after each `cargo install` because the rebuilt executable has a new signature.
+
+LAN pairing advertises private IPv4 addresses on the interface that carries the default route. Linux reads the route table; macOS and Windows ask the routing table which local address reaches another network.
 
 ## Common smoke test
 
@@ -31,6 +44,8 @@ mimux autostart disable
 ```
 
 The first status is stopped, the second is healthy and loopback-only, and the final autostart state is disabled. Start Mimux once before the autostart commands so the server can create and migrate the database.
+
+`just --yes cli smoke <bin-directory>` runs this sequence against installed executables and also checks that the server serves the embedded client. It replaces the current user's Mimux service registration, so run it only on disposable hosts such as CI runners and test VMs. The manually dispatched `macos` and `windows` GitHub workflows build from the checkout, install into `.artifacts/install`, run the smoke test, upload the executables, and run the tests and Clippy on that platform.
 
 ## macOS runtime verification
 

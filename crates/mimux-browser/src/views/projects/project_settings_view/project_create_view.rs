@@ -3,7 +3,10 @@ use leptos_i18n::{t_string, td_string};
 use mimux_i18n::{Locale, create_project_error_message, use_i18n};
 use mimux_models::ProjectId;
 
-use super::project_form::{ProjectForm, ProjectFormMode, ValidatedProjectForm};
+use super::{
+    project_create_tour::PROJECT_CREATE_TOUR,
+    project_form::{ProjectForm, ProjectFormMode, ValidatedProjectForm},
+};
 use crate::{
     app::application_navigation::{AppNavigation, use_app_navigation},
     shared::{
@@ -81,6 +84,7 @@ pub(crate) fn ProjectCreateView() -> impl IntoView {
                 title=t_string!(i18n, project_create.title)
                 on_back=Callback::new(move |()| app_navigation.terminal.picker())
                 back_label=t_string!(i18n, project_create.back_to_projects)
+                guide=PROJECT_CREATE_TOUR
             />
             <ScreenBody presentation=ScreenBodyPresentation::Settings>
                 <Eyebrow>{t_string!(i18n, project_create.details)}</Eyebrow>
@@ -98,8 +102,7 @@ pub(crate) fn ProjectCreateView() -> impl IntoView {
                             create_project
                                 .dispatch_local(CreateProject {
                                     profile_id: Some(profile.id()),
-                                    project_id: values.project_id,
-                                    metadata: values.metadata,
+                                    project: values.metadata.into_new_project(values.project_id),
                                 });
                         }),
                     }

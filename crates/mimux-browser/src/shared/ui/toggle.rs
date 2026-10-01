@@ -6,6 +6,7 @@ pub fn Toggle(
     checked: Signal<bool>,
     on_change: Callback<bool>,
     #[prop(into)] aria_label: String,
+    #[prop(optional, into)] id: Option<String>,
     #[prop(optional, into)] disabled: Signal<bool>,
     #[prop(optional, into)] aria_busy: Signal<bool>,
     #[prop(optional, into)] test_id: Option<String>,
@@ -14,6 +15,7 @@ pub fn Toggle(
         <button
             type="button"
             role="switch"
+            id=id
             class="group ui-toggle"
             data-testid=test_id
             aria-label=aria_label

@@ -43,7 +43,7 @@ pub async fn execute(
     }
     let key_pair = ensure_vapid_key_pair(connection, gateway).await?;
     let notification =
-        PushNotification::for_attention(&command.project, &command.session, command.reason);
+        PushNotification::for_attention(&command.project, &command.session, &command.reason);
     for subscription in &subscriptions {
         match gateway.send(&key_pair, subscription, &notification).await {
             Ok(()) => delivery.delivered += 1,

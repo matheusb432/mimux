@@ -16,6 +16,12 @@ pub const ANY_DIALOG: &str = "[role=\"dialog\"]:not([aria-hidden=\"true\"]), [ro
 /// A dismissible application toast.
 pub const TOAST_BUTTON: &str = "[role=\"status\"] button";
 
+/// Builds a selector for a toast of one level, such as `success` or `error`.
+#[must_use]
+pub fn toast(level: &str) -> String {
+    format!("{TOAST_BUTTON}[data-level=\"{level}\"]")
+}
+
 /// Builds a selector for the Files row whose canonical entry name is `name`.
 #[must_use]
 pub fn file_row(name: &str) -> String {

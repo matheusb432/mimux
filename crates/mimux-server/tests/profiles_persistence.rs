@@ -185,18 +185,12 @@ async fn add_projects(database: &TestDatabase, profile_name: &str, project_ids: 
         let result = create_project::execute(
             create_project::CreateProject {
                 profile_id: None,
-                terminal_layout: mimux_models::terminal_layout::ProjectTerminalLayout::default(),
-                upload_directory:
-                    mimux_models::project::upload_directory::ProjectUploadDirectory::default(),
-                project_id,
-                display_name: mimux_models::ProjectName::try_new(normalized.clone()).unwrap(),
-                directory: mimux_models::ProjectPath::try_new(format!("/tmp/{normalized}"))
-                    .unwrap(),
-                mux_session_name: mimux_models::ProjectMuxSessionName::try_new(normalized).unwrap(),
-                color: None,
-                viewable_extensions: mimux_models::ViewableFileExtensions::default(),
-                file_ignore_mode: mimux_models::ProjectFileIgnoreMode::GitIgnore,
-                push_notifications: mimux_models::ProjectPushNotifications::default(),
+                project: mimux_models::NewProject::new(
+                    project_id,
+                    mimux_models::ProjectName::try_new(normalized.clone()).unwrap(),
+                    mimux_models::ProjectPath::try_new(format!("/tmp/{normalized}")).unwrap(),
+                    mimux_models::ProjectMuxSessionName::try_new(normalized).unwrap(),
+                ),
             },
             &db,
         )

@@ -1,9 +1,9 @@
 use std::{pin::Pin, time::Duration};
 
 use futures_util::{Stream, stream};
-use mimux_application::connections::get_pairing::{self, GetPairing, PairingState};
+use mimux_application::connections::get_pairing::{self, GetPairing};
 use mimux_infra::connections::pairing_credential_hash;
-use mimux_models::connections::PairingCredential;
+use mimux_models::connections::{PairingCredential, PairingState};
 use mimux_wire::pb;
 use tonic::Status;
 
@@ -75,39 +75,28 @@ pub(crate) fn watch(
         )
         .await;
         let update = match result {
-            Ok(PairingState::Pending { expires_at }) => {
-                let remaining = u64::try_from(expires_at.saturating_sub(now))
-                    .unwrap_or(0)
-                    .min(900);
-                state.wait_until =
-                    Some(tokio::time::Instant::now() + Duration::from_secs(remaining));
-                Ok(pb::watch_pairing_response::State::ExpiresAtUnixSeconds(
-                    expires_at,
-                ))
-            }
-            Ok(PairingState::Paired { device_id, label }) => {
-                state.finished = true;
-                Ok(pb::watch_pairing_response::State::Paired(
-                    pb::PairingCompletion {
-                        device_id: device_id.as_str().to_owned(),
-                        label: label.as_str().to_owned(),
-                    },
-                ))
-            }
-            Ok(PairingState::Expired) => {
-                state.finished = true;
-                Ok(pb::watch_pairing_response::State::Expired(true))
-            }
-            Ok(PairingState::Unavailable) => {
-                state.finished = true;
-                Ok(pb::watch_pairing_response::State::Unavailable(true))
+            Ok(pairing) => {
+                if let PairingState::Pending {
+                    expires_at_unix_seconds,
+                } = pairing
+                {
+                    let remaining = u64::try_from(expires_at_unix_seconds.saturating_sub(now))
+                        .unwrap_or(0)
+                        .min(900);
+                    state.wait_until =
+                        Some(tokio::time::Instant::now() + Duration::from_secs(remaining));
+                } else {
+                    state.finished = true;
+                }
+                Ok(pb::WatchPairingResponse {
+                    status: Some(pairing.into()),
+                })
             }
             Err(error) => {
                 state.finished = true;
                 Err(super::connection_status(&error))
             }
-        }
-        .map(|state| pb::WatchPairingResponse { state: Some(state) });
+        };
         Some((update, state))
     });
     Ok(Box::pin(updates))

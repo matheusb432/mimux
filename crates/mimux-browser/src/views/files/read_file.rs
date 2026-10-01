@@ -5,12 +5,16 @@ use leptos_fetch::{QueryClient, QueryOptions, QueryScopeLocal};
 use mimux_client::{MimuxClient, request};
 use mimux_wire::pb::ReadFileRequest;
 
-use crate::shared::grpc::RequestError;
+use crate::{
+    shared::{error::log_error, grpc::RequestError},
+    views::files::syntax_tokens::SyntaxTokens,
+};
 
 #[derive(Clone, Debug)]
 pub(crate) struct FileContent {
     content_type: String,
     bytes: Vec<u8>,
+    syntax_tokens: Option<SyntaxTokens>,
 }
 
 impl FileContent {
@@ -20,6 +24,11 @@ impl FileContent {
 
     pub(crate) fn bytes(&self) -> &[u8] {
         &self.bytes
+    }
+
+    /// Returns tokens validated against [`Self::bytes`].
+    pub(crate) const fn syntax_tokens(&self) -> Option<&SyntaxTokens> {
+        self.syntax_tokens.as_ref()
     }
 
     pub(crate) fn text_lossy(&self) -> Option<String> {
@@ -62,9 +71,16 @@ async fn read_file(path: String) -> Result<Rc<FileContent>, RequestError> {
         .read_file(request(ReadFileRequest { path }))
         .await?
         .into_inner();
+    // Highlighting is optional, so a malformed highlight still previews as plain text.
+    let syntax_tokens = response.syntax_highlight.and_then(|highlight| {
+        SyntaxTokens::decode(&highlight, &response.data)
+            .inspect_err(|error| log_error("decoding file preview syntax tokens failed", *error))
+            .ok()
+    });
     Ok(Rc::new(FileContent {
         content_type: response.content_type,
         bytes: response.data,
+        syntax_tokens,
     }))
 }
 

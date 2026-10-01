@@ -10,6 +10,7 @@ pub enum ExitCode {
     Inactive,
     Conflict,
     Unavailable,
+    NotFound,
 }
 
 impl ExitCode {
@@ -21,6 +22,7 @@ impl ExitCode {
             Self::Inactive => 3,
             Self::Conflict => 4,
             Self::Unavailable => 5,
+            Self::NotFound => 6,
         }
     }
 }

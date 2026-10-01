@@ -1,0 +1,21 @@
+syntax = "proto3";
+
+package mimux.v1;
+
+message WatchProfileTerminalTabsRequest {
+  int64 profile_id = 1;
+}
+
+message WatchProfileTerminalTabsResponse {
+  ProfileTerminalTabs tabs = 1;
+}
+
+message ProfileTerminalTabs {
+  int64 profile_id = 1;
+  repeated ProfileTerminalTab tabs = 2;
+}
+
+message ProfileTerminalTab {
+  string project_id = 1;
+  string session_name = 2;
+}

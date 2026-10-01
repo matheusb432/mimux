@@ -14,6 +14,7 @@ use super::{
     dialog::{DialogBackdrop, DialogControl, DialogPresentation, DialogRoot, use_dialog_control},
     icon_button::IconButton,
     lucide_icon::LucideIcon,
+    reduced_motion::prefers_reduced_motion,
     select::{Select, SelectOption, SelectPresentation},
 };
 
@@ -127,6 +128,7 @@ pub fn BottomShelf(
     #[prop(into)] close_label: Signal<String>,
     on_dismiss: Callback<()>,
     #[prop(optional)] header_start: Option<BottomShelfHeaderStart>,
+    #[prop(optional)] title_content: Option<BottomShelfTitle>,
     children: ChildrenFn,
 ) -> impl IntoView {
     let dialog_open = RwSignal::new(false);
@@ -139,6 +141,7 @@ pub fn BottomShelf(
                 close_label
                 on_dismiss
                 header_start=header_start.clone()
+                title_content=title_content.clone()
                 children=children.clone()
             />
         </DialogRoot>
@@ -152,6 +155,7 @@ fn BottomShelfContent(
     close_label: Signal<String>,
     on_dismiss: Callback<()>,
     header_start: Option<BottomShelfHeaderStart>,
+    title_content: Option<BottomShelfTitle>,
     children: ChildrenFn,
 ) -> impl IntoView {
     let controller = BottomShelfController::new(open, on_dismiss);
@@ -182,6 +186,7 @@ fn BottomShelfContent(
                     close_label
                     on_close=dismiss
                     header_start=header_start.clone()
+                    title_content=title_content.clone()
                     children=children.clone()
                 />
             </section>
@@ -192,6 +197,13 @@ fn BottomShelfContent(
 #[derive(Clone)]
 #[slot]
 pub struct BottomShelfHeaderStart {
+    children: ChildrenFn,
+}
+
+/// Replaces the shelf title text with caller-owned title content or a disclosure.
+#[derive(Clone)]
+#[slot]
+pub struct BottomShelfTitle {
     children: ChildrenFn,
 }
 
@@ -231,6 +243,7 @@ fn BottomShelfSurface(
     close_label: Signal<String>,
     on_close: Callback<()>,
     header_start: Option<BottomShelfHeaderStart>,
+    title_content: Option<BottomShelfTitle>,
     children: ChildrenFn,
 ) -> impl IntoView {
     view! {
@@ -243,7 +256,13 @@ fn BottomShelfSurface(
                 <div class="min-w-0 max-w-full justify-self-start">
                     {header_start.map(|header_start| (header_start.children)())}
                 </div>
-                <h2 class="ui-bottom-shelf-title">{move || title.get()}</h2>
+                <h2 class="ui-bottom-shelf-title">
+                    {title_content
+                        .map_or_else(
+                            || view! { {move || title.get()} }.into_any(),
+                            |content| (content.children)().into_any(),
+                        )}
+                </h2>
                 <div class="justify-self-end">
                     <IconButton autofocus=true aria_label_signal=close_label on_click=on_close>
                         <LucideIcon icon=icondata::LuX size=20 />
@@ -568,21 +587,6 @@ fn bottom_shelf_transform(state: BottomShelfState) -> String {
         BottomShelfState::Dragging(drag) => {
             format!("translate3d(0, {:.3}px, 0)", drag.offset_pixels)
         }
-    }
-}
-
-fn prefers_reduced_motion() -> bool {
-    #[cfg(target_arch = "wasm32")]
-    {
-        window()
-            .match_media("(prefers-reduced-motion: reduce)")
-            .ok()
-            .flatten()
-            .is_some_and(|query| query.matches())
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        false
     }
 }
 

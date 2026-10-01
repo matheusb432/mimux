@@ -2,27 +2,28 @@ use std::{collections::HashMap, sync::Arc, time::Instant};
 
 use axum::{
     extract::{Request, State},
-    http::header,
+    http::{Method, StatusCode, header},
     middleware::Next,
     response::Response,
 };
-use mimux_application::connections::{authenticate, revoke_device};
+use mimux_application::connections::{ConnectionError, authenticate, revoke_device};
 use mimux_infra::connections::credential_hash;
 use mimux_models::connections::{ConnectionCredential, ConnectionOrigin, PairedDeviceId};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
+pub(crate) mod file_previews;
+
 #[derive(Clone)]
 pub(crate) struct ConnectionSecurity {
     host_hash: [u8; 32],
-    pub(crate) transport:
-        Arc<std::sync::OnceLock<std::sync::Weak<crate::webtransport::TransportRuntime>>>,
     admission: Arc<tokio::sync::Semaphore>,
     pub(crate) database: sqlx::SqlitePool,
     pub(crate) local_origin: ConnectionOrigin,
     pub(crate) tailscale: mimux_infra::connections::tailscale::TailscaleCli,
     devices: Arc<Mutex<HashMap<PairedDeviceId, CancellationToken>>>,
     attempts: Arc<Mutex<(Instant, u32)>>,
+    previews: Arc<Mutex<file_previews::FilePreviewGrants>>,
     pub(crate) pairing_changes: tokio::sync::watch::Sender<()>,
     pub(crate) pairing_watchers: Arc<tokio::sync::Semaphore>,
 }
@@ -55,8 +56,45 @@ impl ConnectionCancellation {
 #[derive(Clone)]
 pub(crate) struct ListenerCancellation(pub(crate) CancellationToken);
 
+/// The calling page and this server as that page reached it, which differ when one installed
+/// client calls several computers.
 #[derive(Clone)]
-pub(crate) struct ConnectionRequestOrigin(pub(crate) ConnectionOrigin);
+pub(crate) struct ConnectionRequestOrigin {
+    /// Browser device credentials are bound to this origin.
+    pub(crate) page: ConnectionOrigin,
+    /// The page's scheme with the requested authority.
+    pub(crate) server: ConnectionOrigin,
+}
+
+impl ConnectionRequestOrigin {
+    /// Accepts a page only on the server's site, where browsers send its `SameSite` credential.
+    fn from_page(page: ConnectionOrigin, authority: &str) -> Option<Self> {
+        let server = page.with_authority(authority).ok()?;
+        (site(&page) == site(&server)).then_some(Self { page, server })
+    }
+}
+
+/// The registrable domain that browsers compare for `SameSite` cookies, or the whole host when it
+/// has none, such as an IP address.
+fn site(origin: &ConnectionOrigin) -> &str {
+    origin
+        .domain()
+        .and_then(psl::domain_str)
+        .unwrap_or_else(|| origin.host())
+}
+
+fn request_authority<'a>(
+    uri: &'a axum::http::Uri,
+    headers: &'a axum::http::HeaderMap,
+) -> Option<&'a str> {
+    uri.authority()
+        .map(axum::http::uri::Authority::as_str)
+        .or_else(|| {
+            headers
+                .get(header::HOST)
+                .and_then(|value| value.to_str().ok())
+        })
+}
 
 impl ConnectionSecurity {
     pub(crate) fn new(
@@ -67,23 +105,40 @@ impl ConnectionSecurity {
     ) -> Self {
         Self {
             host_hash: credential_hash(credential),
-            transport: Arc::default(),
             admission: Arc::new(tokio::sync::Semaphore::new(16)),
             database,
             local_origin,
             tailscale,
             devices: Arc::default(),
             attempts: Arc::new(Mutex::new((Instant::now(), 0))),
+            previews: Arc::default(),
             pairing_changes: tokio::sync::watch::channel(()).0,
             pairing_watchers: Arc::new(tokio::sync::Semaphore::new(8)),
         }
+    }
+
+    pub(crate) async fn issue_file_preview(
+        &self,
+        scope: mimux_application::files::open_file_preview::FilePreviewScope,
+        origin: ConnectionOrigin,
+        connection: ConnectionAccess,
+    ) -> anyhow::Result<String> {
+        let credential = mimux_infra::connections::generate_credential()?;
+        let url = mimux_wire::file_preview::mounted_url(&credential, scope.initial_path());
+        self.previews.lock().await.insert(
+            &credential,
+            origin,
+            file_previews::FilePreviewAccess { scope, connection },
+            Instant::now(),
+        );
+        Ok(url)
     }
 
     async fn authenticate(
         &self,
         headers: &axum::http::HeaderMap,
         origin: Option<&ConnectionRequestOrigin>,
-    ) -> Result<Option<ConnectionAccess>, tonic::Status> {
+    ) -> Result<Option<ConnectionAccess>, ConnectionError> {
         let bearer = headers
             .get(header::AUTHORIZATION)
             .and_then(|value| value.to_str().ok())
@@ -111,13 +166,10 @@ impl ConnectionSecurity {
             }));
         }
         let mut devices = self.devices.lock().await;
-        let Some(device) = authenticate::execute(hash, &self.database)
-            .await
-            .map_err(|error| crate::grpc::connections::connection_status(&error))?
-        else {
+        let Some(device) = authenticate::execute(hash, &self.database).await? else {
             return Ok(None);
         };
-        if bearer.is_none() && origin.is_none_or(|origin| origin.0 != device.origin) {
+        if bearer.is_none() && origin.is_none_or(|origin| origin.page != device.origin) {
             return Ok(None);
         }
         let cancellation = devices.entry(device.id.clone()).or_default().clone();
@@ -147,12 +199,152 @@ impl ConnectionSecurity {
             *attempts = (Instant::now(), 0);
         }
         if attempts.1 >= 5 {
-            return Err(tonic::Status::resource_exhausted(
+            return Err(crate::grpc::connections::connection_error(
+                tonic::Code::ResourceExhausted,
                 "Too many pairing attempts. Try again in one minute.",
+                mimux_wire::pb::ErrorReason::PairingAttemptsExhausted,
             ));
         }
         attempts.1 += 1;
         Ok(())
+    }
+}
+
+/// A route behind connection authentication, which decides how its rejections are encoded.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ProtectedRoute {
+    /// An RPC a browser calls before pairing, so a missing credential is not a rejection.
+    PublicRpc,
+    /// Every other API or RPC route; rejections are gRPC statuses.
+    Rpc,
+    /// Native preview navigation; rejections are readable HTTP responses.
+    FilePreview,
+    MountedFilePreview,
+}
+
+impl ProtectedRoute {
+    /// Returns `None` for browser assets, which need no credential.
+    fn classify(method: &Method, path: &str) -> Option<Self> {
+        if matches!(*method, Method::GET | Method::HEAD) {
+            if matches!(
+                path,
+                mimux_wire::file_preview::PATH | mimux_wire::file_preview::MOUNT_PATH
+            ) {
+                return Some(Self::FilePreview);
+            }
+            if path.starts_with(mimux_wire::file_preview::MOUNT_PREFIX) {
+                return Some(Self::MountedFilePreview);
+            }
+        }
+        if !(path.starts_with("/api/") || path.starts_with("/mimux.") || path.starts_with("/grpc."))
+        {
+            return None;
+        }
+        Some(match path {
+            "/mimux.v1.ConnectionService/GetConnectionAuthentication"
+            | "/mimux.v1.ConnectionService/PairDevice" => Self::PublicRpc,
+            _ => Self::Rpc,
+        })
+    }
+
+    fn reject(self, rejection: ProtectRejection) -> Response {
+        match self {
+            Self::PublicRpc | Self::Rpc => rejection.into_grpc_response(),
+            Self::FilePreview | Self::MountedFilePreview => rejection.into_preview_response(),
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+enum ProtectRejection {
+    #[error("Too many concurrent requests. Retry shortly.")]
+    Overloaded,
+    #[error("Pair this browser to continue.")]
+    Unpaired,
+    #[error(
+        "This preview has expired or is unavailable. Restore the original file or reopen the preview."
+    )]
+    PreviewUnavailable,
+    #[error(transparent)]
+    Authentication(ConnectionError),
+}
+
+impl ProtectRejection {
+    fn into_grpc_response(self) -> Response {
+        let status = match &self {
+            Self::Overloaded => tonic::Status::resource_exhausted(self.to_string()),
+            Self::Unpaired | Self::PreviewUnavailable => {
+                tonic::Status::unauthenticated(self.to_string())
+            }
+            Self::Authentication(error) => crate::grpc::connections::connection_status(error),
+        };
+        status.into_http()
+    }
+
+    fn into_preview_response(self) -> Response {
+        let code = match &self {
+            Self::Overloaded | Self::Authentication(ConnectionError::Capacity) => {
+                StatusCode::TOO_MANY_REQUESTS
+            }
+            Self::Unpaired | Self::Authentication(ConnectionError::InvalidPairing) => {
+                StatusCode::UNAUTHORIZED
+            }
+            Self::PreviewUnavailable => StatusCode::GONE,
+            Self::Authentication(ConnectionError::InvalidStoredValue(_)) => {
+                StatusCode::INTERNAL_SERVER_ERROR
+            }
+            Self::Authentication(
+                error @ (ConnectionError::Database(_) | ConnectionError::Clock),
+            ) => {
+                tracing::warn!(%error, "connection operation failed");
+                StatusCode::INTERNAL_SERVER_ERROR
+            }
+        };
+        crate::http::file_preview::error_response(code, &self.to_string())
+    }
+}
+
+/// Lets a client installed on another host of this site read responses. Credentials stay bound
+/// to the origin that paired them, so allowing an origin here grants no access by itself.
+pub(crate) fn cross_origin_layer() -> tower_http::cors::CorsLayer {
+    use tower_http::cors::{AllowHeaders, AllowOrigin, CorsLayer};
+
+    CorsLayer::new()
+        .allow_origin(AllowOrigin::predicate(|origin, request| {
+            origin
+                .to_str()
+                .ok()
+                .and_then(|origin| ConnectionOrigin::parse(origin).ok())
+                .zip(request_authority(&request.uri, &request.headers))
+                .and_then(|(page, authority)| ConnectionRequestOrigin::from_page(page, authority))
+                .is_some()
+        }))
+        .allow_credentials(true)
+        .allow_methods([Method::GET, Method::POST])
+        .allow_headers(AllowHeaders::mirror_request())
+        .expose_headers([
+            header::HeaderName::from_static("grpc-status"),
+            header::HeaderName::from_static("grpc-message"),
+            header::HeaderName::from_static("grpc-status-details-bin"),
+        ])
+        .max_age(std::time::Duration::from_secs(600))
+}
+
+/// Applies `cors` to protected routes only. Static assets keep their headers, because the
+/// service worker matches cached assets by `Vary`.
+pub(crate) async fn allow_cross_origin(
+    State(cors): State<tower_http::cors::CorsLayer>,
+    request: Request,
+    next: Next,
+) -> Response {
+    use tower::{Layer as _, ServiceExt as _};
+
+    if ProtectedRoute::classify(request.method(), request.uri().path()).is_none() {
+        return next.run(request).await;
+    }
+    match cors.layer(next).oneshot(request).await {
+        Ok(response) => response,
+        Err(infallible) => match infallible {},
     }
 }
 
@@ -161,41 +353,55 @@ pub(crate) async fn protect(
     mut request: Request,
     next: Next,
 ) -> Response {
-    let path = request.uri().path();
-    let protected =
-        path.starts_with("/api/") || path.starts_with("/mimux.") || path.starts_with("/grpc.");
-    if !protected {
+    let Some(route) = ProtectedRoute::classify(request.method(), request.uri().path()) else {
+        return next.run(request).await;
+    };
+    let Ok(_admission) = security.admission.try_acquire() else {
+        return route.reject(ProtectRejection::Overloaded);
+    };
+    let authority = request_authority(request.uri(), request.headers());
+    if route == ProtectedRoute::MountedFilePreview {
+        let credential = request
+            .uri()
+            .path()
+            .strip_prefix(mimux_wire::file_preview::MOUNT_PREFIX)
+            .and_then(|path| path.split_once('/'))
+            .filter(|(_, path)| !path.is_empty())
+            .map(|(credential, _)| credential)
+            .and_then(|value| ConnectionCredential::parse(value.to_owned()).ok());
+        let Some(credential) = credential else {
+            return route.reject(ProtectRejection::PreviewUnavailable);
+        };
+        let preview =
+            security
+                .previews
+                .lock()
+                .await
+                .authorize(&credential, authority, Instant::now());
+        let Some(mut preview) = preview else {
+            return route.reject(ProtectRejection::PreviewUnavailable);
+        };
+        if let Some(listener) = request.extensions().get::<ListenerCancellation>() {
+            preview.connection.cancellation.listener = listener.0.clone();
+        }
+        request.extensions_mut().insert(preview.connection.clone());
+        request.extensions_mut().insert(preview);
+        request.extensions_mut().insert(credential);
         return next.run(request).await;
     }
-    let Ok(_admission) = security.admission.try_acquire() else {
-        return tonic::Status::resource_exhausted("Too many concurrent requests. Retry shortly.")
-            .into_http();
-    };
-    let public = matches!(
-        path,
-        "/mimux.v1.ConnectionService/GetConnectionAuthentication"
-            | "/mimux.v1.ConnectionService/PairDevice"
-    );
-    let authority = request
-        .uri()
-        .authority()
-        .map(axum::http::uri::Authority::as_str)
-        .or_else(|| {
-            request
-                .headers()
-                .get(header::HOST)
-                .and_then(|value| value.to_str().ok())
-        });
-    if let Some(origin) = request
-        .headers()
-        .get(header::ORIGIN)
+    // GET frame navigations omit Origin. The preview sends only its parent's origin as Referer.
+    let origin_header = request.headers().get(header::ORIGIN).or_else(|| {
+        (route == ProtectedRoute::FilePreview)
+            .then(|| request.headers().get(header::REFERER))
+            .flatten()
+    });
+    if let Some(origin) = origin_header
         .and_then(|value| value.to_str().ok())
         .and_then(|value| ConnectionOrigin::parse(value).ok())
-        .filter(|origin| Some(origin.authority()) == authority)
+        .zip(authority)
+        .and_then(|(page, authority)| ConnectionRequestOrigin::from_page(page, authority))
     {
-        request
-            .extensions_mut()
-            .insert(ConnectionRequestOrigin(origin));
+        request.extensions_mut().insert(origin);
     }
     let access = match security
         .authenticate(
@@ -205,7 +411,7 @@ pub(crate) async fn protect(
         .await
     {
         Ok(access) => access,
-        Err(status) => return status.into_http(),
+        Err(error) => return route.reject(ProtectRejection::Authentication(error)),
     };
     match access {
         Some(mut access) => {
@@ -213,9 +419,10 @@ pub(crate) async fn protect(
                 access.cancellation.listener = listener.0.clone();
             }
             request.extensions_mut().insert(access);
+            request.extensions_mut().insert(security.clone());
         }
-        None if !public => {
-            return tonic::Status::unauthenticated("Pair this browser to continue.").into_http();
+        None if route != ProtectedRoute::PublicRpc => {
+            return route.reject(ProtectRejection::Unpaired);
         }
         None => {}
     }
@@ -224,3 +431,70 @@ pub(crate) async fn protect(
 
 pub mod command;
 pub(crate) mod lan;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pages_are_accepted_only_on_the_server_site() {
+        let accepted = |page: &str, authority: &str| {
+            ConnectionRequestOrigin::from_page(ConnectionOrigin::parse(page).unwrap(), authority)
+                .map(|origin| origin.server.as_str().to_owned())
+        };
+        assert_eq!(
+            accepted("https://desktop.tail1234.ts.net", "laptop.tail1234.ts.net").as_deref(),
+            Some("https://laptop.tail1234.ts.net")
+        );
+        assert_eq!(
+            accepted("http://127.0.0.1:7681", "127.0.0.1:7682").as_deref(),
+            Some("http://127.0.0.1:7682")
+        );
+        for (page, authority) in [
+            ("https://desktop.tail1234.ts.net", "laptop.tail5678.ts.net"),
+            ("https://attacker.example", "laptop.tail1234.ts.net"),
+            ("http://127.0.0.2:7681", "127.0.0.1:7681"),
+            ("http://home.mimux.localhost:7681", "127.0.0.1:7681"),
+        ] {
+            assert_eq!(accepted(page, authority), None, "{page} -> {authority}");
+        }
+    }
+
+    #[test]
+    fn requests_are_classified_by_method_and_path() {
+        let preview = mimux_wire::file_preview::PATH;
+        for (method, path, route) in [
+            (Method::GET, "/", None),
+            (Method::GET, "/assets/app.js", None),
+            (Method::GET, preview, Some(ProtectedRoute::FilePreview)),
+            (Method::HEAD, preview, Some(ProtectedRoute::FilePreview)),
+            (Method::POST, preview, Some(ProtectedRoute::Rpc)),
+            (
+                Method::POST,
+                "/mimux.v1.ConnectionService/PairDevice",
+                Some(ProtectedRoute::PublicRpc),
+            ),
+            (
+                Method::POST,
+                "/mimux.v1.ConnectionService/GetConnectionAuthentication",
+                Some(ProtectedRoute::PublicRpc),
+            ),
+            (
+                Method::POST,
+                "/mimux.v1.ConnectionService/ListPairedDevices",
+                Some(ProtectedRoute::Rpc),
+            ),
+            (
+                Method::POST,
+                "/grpc.health.v1.Health/Check",
+                Some(ProtectedRoute::Rpc),
+            ),
+        ] {
+            assert_eq!(
+                ProtectedRoute::classify(&method, path),
+                route,
+                "{method} {path}"
+            );
+        }
+    }
+}

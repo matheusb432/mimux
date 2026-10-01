@@ -6,7 +6,7 @@ use mimux_i18n::{
 };
 use mimux_models::{TerminalAction, TerminalActionId, TerminalActionPlacements};
 
-use super::{action_id_parameter, draft::ActionPlacementDraftState};
+use super::{action_id_parameter, draft::ActionPlacementDraftState, placements_tour};
 use crate::{
     app::application_navigation::use_app_navigation,
     shared::{
@@ -72,6 +72,12 @@ fn TerminalActionPlacementsRoute(action_id: TerminalActionId) -> impl IntoView {
     let i18n = use_i18n();
     let actions_resource = use_list_terminal_actions();
     let placements_resource = use_get_terminal_action_placements(action_id);
+    let action_resource = Memo::new(move |_| {
+        actions_resource.get().map(|result| {
+            result.map(|actions| actions.into_iter().find(|action| action.id() == action_id))
+        })
+    });
+    let placements_resource = Memo::new(move |_| placements_resource.get());
 
     view! {
         <Transition fallback=move || {
@@ -82,7 +88,7 @@ fn TerminalActionPlacementsRoute(action_id: TerminalActionId) -> impl IntoView {
                 />
             }
         }>
-            {move || match (actions_resource.get(), placements_resource.get()) {
+            {move || match (action_resource.get(), placements_resource.get()) {
                 (None, _) | (_, None) => ().into_any(),
                 (Some(Err(error)), _) => {
                     view! { <PlacementLoadError action_id error action_error=true /> }.into_any()
@@ -90,8 +96,8 @@ fn TerminalActionPlacementsRoute(action_id: TerminalActionId) -> impl IntoView {
                 (_, Some(Err(error))) => {
                     view! { <PlacementLoadError action_id error action_error=false /> }.into_any()
                 }
-                (Some(Ok(actions)), Some(Ok(placements))) => {
-                    match actions.into_iter().find(|action| action.id() == action_id) {
+                (Some(Ok(action)), Some(Ok(placements))) => {
+                    match action {
                         Some(action) => {
                             view! { <LoadedActionPlacements action placements /> }.into_any()
                         }
@@ -186,11 +192,40 @@ fn LoadedActionPlacements(
     let pending = save.pending();
     let menu_options = StoredValue::new(placements.menu_options().to_vec());
     let keybar_options = StoredValue::new(placements.keybar_options().to_vec());
+    let navigation = use_app_navigation();
+    RoutedAppBarController::expect().configure(
+        RoutedAppBarConfig::new(
+            t_string!(i18n, shared_actions.placements),
+            t_string!(i18n, shared_actions.back_to_action),
+            Callback::new(move |()| navigation.settings.terminal_action(action_id)),
+        )
+        .with_guide(placements_tour::ACTION_PLACEMENTS_TOUR)
+        .with_action(ViewFn::from(move || {
+            view! {
+                <crate::shared::ui::icon_button::IconButton
+                    variant=crate::shared::ui::icon_button::IconButtonVariant::Primary
+                    attr:data-tour=placements_tour::SAVE_ANCHOR.value()
+                    test_id=mimux_ui_contracts::test_ids::TERMINAL_ACTION_PLACEMENTS_SAVE.value()
+                    aria_label=t_string!(i18n, common.save)
+                    aria_busy=pending
+                    disabled=Signal::derive(move || !state.dirty() || pending.get())
+                    on_click=Callback::new(move |()| {
+                        save.dispatch_local(ReplaceTerminalActionPlacements {
+                            action_id,
+                            placement: state.draft.get_untracked(),
+                        });
+                    })
+                >
+                    <crate::shared::ui::lucide_icon::LucideIcon icon=icondata::LuSave size=18 />
+                </crate::shared::ui::icon_button::IconButton>
+            }
+        })),
+    );
     view! {
         <ScreenBody presentation=ScreenBodyPresentation::Settings>
             <Eyebrow>{title}</Eyebrow>
             <Eyebrow>{t_string!(i18n, terminal_layouts.menus)}</Eyebrow>
-            <Card>
+            <Card attr:data-tour=placements_tour::MENUS_ANCHOR.value()>
                 <For each=move || menu_options.get_value() key=|menu| menu.menu_id() let:menu>
                     {
                         let id = menu.menu_id();
@@ -218,7 +253,7 @@ fn LoadedActionPlacements(
                 </For>
             </Card>
             <Eyebrow>{t_string!(i18n, terminal_layouts.keybars)}</Eyebrow>
-            <Card>
+            <Card attr:data-tour=placements_tour::KEYBARS_ANCHOR.value()>
                 <For each=move || keybar_options.get_value() key=|keybar| keybar.id() let:keybar>
                     {
                         let id = keybar.id();
@@ -245,22 +280,9 @@ fn LoadedActionPlacements(
                     }
                 </For>
             </Card>
-            <Button
-                test_id=mimux_ui_contracts::test_ids::TERMINAL_ACTION_PLACEMENTS_SAVE.value()
-                loading=pending
-                variant=ButtonVariant::AccentSubtle
-                disabled=Signal::derive(move || !state.dirty() || pending.get())
-                on_click=Callback::new(move |()| {
-                    save.dispatch_local(ReplaceTerminalActionPlacements {
-                        action_id,
-                        placement: state.draft.get_untracked(),
-                    });
-                })
-            >
-                {t_string!(i18n, project_detail.save)}
-            </Button>
+
             <p class="profile-editor-status" aria-live="polite">
-                {move || status.get()}
+                {move || status.get().unwrap_or_default()}
             </p>
         </ScreenBody>
     }

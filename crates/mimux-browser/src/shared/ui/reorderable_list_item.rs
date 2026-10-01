@@ -4,10 +4,17 @@ use leptos::{html, prelude::*};
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::JsCast;
 
+#[cfg(target_arch = "wasm32")]
+use super::reduced_motion::prefers_reduced_motion;
 use super::{
     icon_button::{IconButton, IconButtonTone},
     lucide_icon::LucideIcon,
 };
+
+const REORDERABLE_LIST_ITEM_ROLE: &str = "listitem";
+
+/// Selects every rendered [`ReorderableListItem`] root, for shells that measure row geometry.
+pub const REORDERABLE_LIST_ITEM_SELECTOR: &str = "[role='listitem']";
 
 /// Identifies one item's valid position inside its current ordered collection.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -62,7 +69,7 @@ pub fn ReorderableListItem(
         <div
             node_ref=item
             data-testid=test_id
-            role="listitem"
+            role=REORDERABLE_LIST_ITEM_ROLE
             aria-posinset=move || placement.get().map(|placement| placement.position().to_string())
             aria-setsize=move || placement.get().map(|placement| placement.item_count.to_string())
             class="ui-reorderable-list-item"
@@ -177,43 +184,56 @@ fn install_reorder_motion(
             return;
         }
 
+        let is_current = move || animation_revision.try_get_untracked() == Some(revision);
         request_animation_frame(move || {
-            if animation_revision.try_get_untracked() != Some(revision) {
-                return;
+            if is_current() {
+                rewind_moved_item(item, top_pixels_previous, is_current);
             }
-            let Some(element) = item.get_untracked() else {
-                return;
-            };
-            let element: web_sys::HtmlElement = element.unchecked_into();
-            let top_pixels = f64::from(element.offset_top());
-            let displacement_pixels = top_pixels_previous
-                .get_value()
-                .and_then(|previous| reorder_displacement_pixels(previous, top_pixels));
-            top_pixels_previous.set_value(Some(top_pixels));
-
-            let Some(displacement_pixels) = displacement_pixels else {
-                return;
-            };
-            if prefers_reduced_motion() {
-                return;
-            }
-
-            // Rewind to the previous screen position, then let the shared transition settle the
-            // stable DOM node into its new layout position on the next frame.
-            let style = web_sys::HtmlElement::style(&element);
-            let _ = style.set_property("transition", "none");
-            let _ =
-                style.set_property("transform", &format!("translateY({displacement_pixels}px)"));
-
-            request_animation_frame(move || {
-                if animation_revision.try_get_untracked() != Some(revision) {
-                    return;
-                }
-                let style = web_sys::HtmlElement::style(&element);
-                let _ = style.remove_property("transition");
-                let _ = style.set_property("transform", "translateY(0)");
-            });
         });
+    });
+}
+
+/// Rewinds a moved item to its previous screen position, then lets the shared transition
+/// settle the stable DOM node into its new layout position on the next frame.
+#[cfg(target_arch = "wasm32")]
+fn rewind_moved_item(
+    item: NodeRef<html::Div>,
+    top_pixels_previous: StoredValue<Option<f64>>,
+    is_current: impl Fn() -> bool + 'static,
+) {
+    let Some(element) = item.get_untracked() else {
+        return;
+    };
+    let element: web_sys::HtmlElement = element.unchecked_into();
+    if element.offset_height() == 0 {
+        // Hidden editor panels have no layout position to animate from when reopened.
+        top_pixels_previous.set_value(None);
+        return;
+    }
+    let top_pixels = f64::from(element.offset_top());
+    let displacement_pixels = top_pixels_previous
+        .get_value()
+        .and_then(|previous| reorder_displacement_pixels(previous, top_pixels));
+    top_pixels_previous.set_value(Some(top_pixels));
+
+    let Some(displacement_pixels) = displacement_pixels else {
+        return;
+    };
+    if prefers_reduced_motion() {
+        return;
+    }
+
+    let style = web_sys::HtmlElement::style(&element);
+    let _ = style.set_property("transition", "none");
+    let _ = style.set_property("transform", &format!("translateY({displacement_pixels}px)"));
+
+    request_animation_frame(move || {
+        if !is_current() {
+            return;
+        }
+        let style = web_sys::HtmlElement::style(&element);
+        let _ = style.remove_property("transition");
+        let _ = style.set_property("transform", "translateY(0)");
     });
 }
 
@@ -221,15 +241,6 @@ fn install_reorder_motion(
 fn reorder_displacement_pixels(top_pixels_previous: f64, top_pixels_current: f64) -> Option<f64> {
     let displacement_pixels = top_pixels_previous - top_pixels_current;
     (displacement_pixels.abs() >= 0.5).then_some(displacement_pixels)
-}
-
-#[cfg(target_arch = "wasm32")]
-fn prefers_reduced_motion() -> bool {
-    window()
-        .match_media("(prefers-reduced-motion: reduce)")
-        .ok()
-        .flatten()
-        .is_some_and(|query| query.matches())
 }
 
 #[cfg(test)]

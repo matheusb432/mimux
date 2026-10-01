@@ -35,7 +35,7 @@ use crate::{
         acquire_database_connection, decode_profile_id, error_detail, invalid_argument,
         logged_status, profile_not_found, status,
     },
-    state::AppState,
+    state::{AppState, CommittedChange},
 };
 
 #[derive(Clone)]
@@ -194,8 +194,8 @@ impl ProfileService for ProfileApi {
             .await
             .map_err(update_profile_status)?;
         self.state
-            .profile_terminal_tab_changes
-            .notify_profile(profile_id);
+            .committed_changes
+            .publish(CommittedChange::Profile(profile_id));
         Ok(Response::new(UpdateProfileResponse {}))
     }
 
@@ -204,8 +204,9 @@ impl ProfileService for ProfileApi {
         request: Request<MoveProfileProjectRequest>,
     ) -> Result<Response<MoveProfileProjectResponse>, Status> {
         let request = request.into_inner();
+        let profile_id = decode_profile_id(request.profile_id)?;
         let command = move_profile_project::MoveProfileProject {
-            profile_id: decode_profile_id(request.profile_id)?,
+            profile_id,
             project_id: decode_project_id(request.project_id, "project_id")?,
             position: request.position,
             direction: decode_project_move_direction(request.direction)
@@ -219,6 +220,9 @@ impl ProfileService for ProfileApi {
         move_profile_project::execute(command, &mut connection)
             .await
             .map_err(move_profile_project_status)?;
+        self.state
+            .committed_changes
+            .publish(CommittedChange::Profile(profile_id));
         Ok(Response::new(MoveProfileProjectResponse {}))
     }
 
@@ -235,8 +239,8 @@ impl ProfileService for ProfileApi {
         .await
         .map_err(delete_profile_status)?;
         self.state
-            .profile_terminal_tab_changes
-            .notify_profile(profile_id);
+            .committed_changes
+            .publish(CommittedChange::Profile(profile_id));
         Ok(Response::new(DeleteProfileResponse {}))
     }
 
@@ -272,8 +276,8 @@ impl ProfileService for ProfileApi {
             .await
             .map_err(delete_profile_project_status)?;
         self.state
-            .profile_terminal_tab_changes
-            .notify_profile(profile_id);
+            .committed_changes
+            .publish(CommittedChange::Profile(profile_id));
         Ok(Response::new(DeleteProfileProjectResponse {}))
     }
 
@@ -287,14 +291,18 @@ impl ProfileService for ProfileApi {
             .into_iter()
             .map(|project_id| decode_project_id(project_id, "project_ids"))
             .collect::<Result<Vec<_>, _>>()?;
+        let profile_id = decode_profile_id(request.profile_id)?;
         let command = add_profile_projects::AddProfileProjects {
-            profile_id: decode_profile_id(request.profile_id)?,
+            profile_id,
             project_ids,
         };
         let mut connection = acquire_database_connection(&self.state.database).await?;
         add_profile_projects::execute(command, &mut connection)
             .await
             .map_err(add_profile_projects_status)?;
+        self.state
+            .committed_changes
+            .publish(CommittedChange::Profile(profile_id));
         Ok(Response::new(AddProfileProjectsResponse {}))
     }
 
@@ -497,6 +505,11 @@ fn update_profile_status(error: UpdateProfileError) -> Status {
             "profile project limit reached",
             error_detail(ErrorReason::ProfileProjectLimitReached),
         ),
+        UpdateProfileError::TerminalTabLimitReached => status(
+            Code::ResourceExhausted,
+            "profile terminal tab limit reached",
+            error_detail(ErrorReason::ProfileTerminalCapacityReached),
+        ),
         UpdateProfileError::Unexpected(error) => logged_status(
             "updating profile failed",
             &error,
@@ -593,6 +606,11 @@ fn add_profile_projects_status(error: AddProfileProjectsError) -> Status {
             Code::ResourceExhausted,
             "profile project limit reached",
             error_detail(ErrorReason::ProfileProjectLimitReached),
+        ),
+        AddProfileProjectsError::TerminalTabLimitReached => status(
+            Code::ResourceExhausted,
+            "profile terminal tab limit reached",
+            error_detail(ErrorReason::ProfileTerminalCapacityReached),
         ),
         AddProfileProjectsError::Unexpected(error) => logged_status(
             "adding profile projects failed",

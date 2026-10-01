@@ -26,9 +26,25 @@ pub(super) fn terminal_frame(
         .unwrap_or(hidden)
 }
 
+pub(super) fn fit_scale(frame: TerminalControlFrame, width: f64, height: f64) -> f64 {
+    (width / frame.width())
+        .min(height / frame.height())
+        .clamp(0.01, 1.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fitting_uses_the_editable_terminal_frame() {
+        let hidden = TerminalControlFrame::try_new(320.0, 488.0).unwrap();
+        let shown = terminal_frame(hidden, 264.0);
+
+        assert!((fit_scale(shown, 320.0, 248.0) - 1.0).abs() < 0.001);
+        assert!((fit_scale(shown, 160.0, 248.0) - 0.5).abs() < 0.001);
+        assert!((fit_scale(hidden, 320.0, 248.0) - 248.0 / 488.0).abs() < 0.001);
+    }
 
     #[test]
     fn calibration_keeps_large_keyboard_measurements_across_save_and_reload() {

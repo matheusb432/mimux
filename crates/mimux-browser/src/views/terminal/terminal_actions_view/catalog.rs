@@ -1,32 +1,28 @@
 use leptos::prelude::*;
 use leptos_i18n::t_string;
-use mimux_i18n::{list_terminal_actions_error_message, use_i18n};
+use mimux_i18n::use_i18n;
 use mimux_models::TerminalAction;
 use mimux_ui_contracts::test_ids;
 
+use super::catalog_tour;
 use crate::{
     app::application_navigation::use_app_navigation,
-    shared::{
-        grpc::report_request_error,
-        ui::{
-            app_bar::AppBar,
-            button::{Button, ButtonSize, ButtonVariant},
-            card::Card,
-            chevron::Chevron,
-            eyebrow::Eyebrow,
-            icon_button::IconButton,
-            icon_tile::{IconTile, IconTileSize},
-            list_item_text::ListItemText,
-            lucide_icon::LucideIcon,
-            screen::Screen,
-            screen_body::{ScreenBody, ScreenBodyPresentation},
-            settings_row::SettingsRow,
-            status_state::{StatusState, StatusStateVariant},
-        },
+    shared::ui::{
+        app_bar::AppBar,
+        card::Card,
+        chevron::Chevron,
+        eyebrow::Eyebrow,
+        icon_button::IconButton,
+        icon_tile::{IconTile, IconTileSize},
+        list_item_text::ListItemText,
+        lucide_icon::LucideIcon,
+        screen::Screen,
+        screen_body::{ScreenBody, ScreenBodyPresentation},
+        settings_row::SettingsRow,
+        status_state::{StatusState, StatusStateVariant},
     },
     views::terminal::terminal_actions::{
-        api::query::{invalidate_terminal_action_queries, use_list_terminal_actions},
-        terminal_action_presentation,
+        api::query::use_list_terminal_actions, terminal_action_presentation,
     },
 };
 
@@ -35,6 +31,7 @@ pub(crate) fn TerminalActionCatalogView() -> impl IntoView {
     let i18n = use_i18n();
     let navigation = use_app_navigation();
     let actions_resource = use_list_terminal_actions();
+    let query = RwSignal::new(String::new());
 
     view! {
         <Screen>
@@ -42,8 +39,10 @@ pub(crate) fn TerminalActionCatalogView() -> impl IntoView {
                 title=t_string!(i18n, shared_actions.title)
                 back_label=t_string!(i18n, terminal_layouts.back_to_layout)
                 on_back=Callback::new(move |()| navigation.settings.terminal_layout_settings())
+                guide=catalog_tour::ACTION_CATALOG_TOUR
             >
                 <IconButton
+                    attr:data-tour=catalog_tour::CREATE_ANCHOR.value()
                     test_id=test_ids::TERMINAL_ACTION_CATALOG_CREATE.value()
                     aria_label=t_string!(i18n, shared_actions.new_action)
                     on_click=Callback::new(move |()| {
@@ -55,6 +54,10 @@ pub(crate) fn TerminalActionCatalogView() -> impl IntoView {
             </AppBar>
             <ScreenBody presentation=ScreenBodyPresentation::Settings>
                 <Eyebrow>{move || t_string!(i18n, shared_actions.catalog)}</Eyebrow>
+                <crate::views::terminal::ui::action_chooser::TerminalActionSearch
+                    attr:data-tour=catalog_tour::SEARCH_ANCHOR.value()
+                    query
+                />
                 <Transition fallback=move || {
                     view! {
                         <StatusState
@@ -66,33 +69,11 @@ pub(crate) fn TerminalActionCatalogView() -> impl IntoView {
                     {move || match actions_resource.get() {
                         None => ().into_any(),
                         Some(Err(error)) => {
-                            let detail = report_request_error(
-                                "loading shared action catalog failed",
-                                i18n.get_locale(),
-                                &error,
-                                list_terminal_actions_error_message,
-                            );
-                            let action: Children = Box::new(move || {
-                                view! {
-                                    <Button
-                                        variant=ButtonVariant::AccentSubtle
-                                        size=ButtonSize::Compact
-                                        on_click=Callback::new(move |()| {
-                                            invalidate_terminal_action_queries();
-                                        })
-                                    >
-                                        {t_string!(i18n, common.retry)}
-                                    </Button>
-                                }
-                                    .into_any()
-                            });
                             view! {
-                                <StatusState
-                                    message=t_string!(i18n, shared_actions.load_failed)
-                                    detail=Some(detail)
-                                    action=Some(action)
-                                    variant=StatusStateVariant::Error
-                                />
+                                <crate::views::terminal::ui::action_chooser::TerminalActionsLoadFailure detail=crate::views::terminal::ui::action_chooser::terminal_actions_error_detail(
+                                    &error,
+                                    i18n.get_locale(),
+                                ) />
                             }
                                 .into_any()
                         }
@@ -109,13 +90,32 @@ pub(crate) fn TerminalActionCatalogView() -> impl IntoView {
                                 .into_any()
                         }
                         Some(Ok(actions)) => {
+                            let actions = actions
+                                .into_iter()
+                                .filter(|action| crate::views::terminal::ui::action_chooser::action_matches_query(
+                                    action,
+                                    i18n.get_locale(),
+                                    &query.get(),
+                                ))
+                                .collect::<Vec<_>>();
+                            let empty = actions.is_empty();
                             view! {
-                                <Card>
+                                <Card attr:data-tour=catalog_tour::LIST_ANCHOR
+                                    .value()>
                                     {actions
                                         .into_iter()
                                         .map(|action| view! { <ActionCatalogRow action /> })
                                         .collect_view()}
                                 </Card>
+                                {empty
+                                    .then(|| {
+                                        view! {
+                                            <StatusState
+                                                message=t_string!(i18n, terminal_editor.no_matches)
+                                                variant=StatusStateVariant::Empty
+                                            />
+                                        }
+                                    })}
                             }
                                 .into_any()
                         }

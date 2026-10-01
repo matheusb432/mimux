@@ -3,105 +3,40 @@
 use std::time::Duration;
 
 use anyhow::Context as _;
-use futures_util::{SinkExt as _, StreamExt as _};
+use futures_util::SinkExt as _;
 use mimux_application::{
     ports::{TerminalClientError, TerminalSession},
     terminal::open_terminal::{self, Error, OpenTerminal},
 };
 use mimux_models::terminal::SessionName;
 use mimux_wire::{
-    streaming::StreamMessage,
+    pb,
     terminal::{
-        TerminalClientFrame, TerminalDimensions, TerminalReconnectPolicy, TerminalRejection,
-        TerminalServerFrame, TerminalStreamState, TerminalTarget, decode_terminal_client_frame,
-        encode_terminal_server_frame,
+        TerminalDimensions, TerminalHello, TerminalReconnectPolicy, TerminalRejection,
+        TerminalServerFrame, TerminalStreamState, TerminalTarget, decode_terminal_hello,
     },
 };
 
-use super::StreamSocket;
+use super::{StreamSocket, reset_stream};
 use crate::{
     ECHO_TERM,
     recent_files::RecentFileBridge,
     state::{AppState, StreamState},
-    stream,
+    stream::{self, server_frame},
 };
 
-const HELLO_TIMEOUT_MS: u64 = 5_000;
-
-enum HelloOutcome {
-    Ready {
-        target: TerminalTarget,
-        dimensions: TerminalDimensions,
-    },
-    Closed,
-    ProtocolViolation(&'static str),
-}
-
-async fn await_peer_close(socket: &mut StreamSocket) -> anyhow::Result<()> {
-    match tokio::time::timeout(
+async fn reject(mut socket: StreamSocket, error: TerminalRejection) -> anyhow::Result<()> {
+    let frame = server_frame(&TerminalServerFrame::Rejected { error });
+    tokio::time::timeout(
         Duration::from_millis(stream::limits::CLOSE_GRACE_MS),
-        socket.next(),
+        async {
+            socket.writer.send(frame).await?;
+            socket.writer.close().await
+        },
     )
     .await
-    .context("timed out awaiting terminal peer close")?
-    {
-        Some(Ok(StreamMessage::Close(_))) | None => Ok(()),
-        Some(Ok(_)) => anyhow::bail!("received a terminal message while awaiting peer close"),
-        Some(Err(error)) => Err(error).context("failed while awaiting terminal peer close"),
-    }
-}
-
-async fn reject(mut socket: StreamSocket, error: TerminalRejection) -> anyhow::Result<()> {
-    let frame = encode_terminal_server_frame(&TerminalServerFrame::Rejected { error });
-    socket
-        .send(StreamMessage::binary(frame))
-        .await
-        .context("failed to send terminal rejection")?;
-    socket
-        .send(StreamMessage::Close(None))
-        .await
-        .context("failed to close rejected terminal socket")?;
-    await_peer_close(&mut socket).await
-}
-
-async fn close_protocol(mut socket: StreamSocket, reason: &'static str) -> anyhow::Result<()> {
-    socket
-        .send(stream::protocol_close_message(reason))
-        .await
-        .context("failed to close invalid terminal socket")?;
-    await_peer_close(&mut socket).await
-}
-
-async fn receive_hello(socket: &mut StreamSocket) -> HelloOutcome {
-    match tokio::time::timeout(Duration::from_millis(HELLO_TIMEOUT_MS), socket.next()).await {
-        Ok(Some(Ok(StreamMessage::Binary(encoded)))) => decode_hello(encoded),
-        Ok(Some(Ok(StreamMessage::Error(_)))) => {
-            HelloOutcome::ProtocolViolation("terminal stream requires binary application frames")
-        }
-        Ok(Some(Err(error))) => {
-            tracing::warn!(%error, "terminal hello receive failed");
-            HelloOutcome::Closed
-        }
-        Ok(Some(Ok(StreamMessage::Close(_))) | None) => HelloOutcome::Closed,
-        Err(_) => HelloOutcome::ProtocolViolation("terminal hello timed out"),
-    }
-}
-
-fn decode_hello(encoded: bytes::Bytes) -> HelloOutcome {
-    let Ok(frame) = decode_terminal_client_frame(encoded) else {
-        return HelloOutcome::ProtocolViolation("invalid terminal hello");
-    };
-    match frame {
-        TerminalClientFrame::Hello { target, dimensions } => {
-            HelloOutcome::Ready { target, dimensions }
-        }
-        TerminalClientFrame::Input(_)
-        | TerminalClientFrame::Resize(_)
-        | TerminalClientFrame::ResumeProbe(_)
-        | TerminalClientFrame::HeartbeatAck => {
-            HelloOutcome::ProtocolViolation("terminal hello must be first")
-        }
-    }
+    .context("timed out sending terminal rejection")?
+    .context("failed to send terminal rejection")
 }
 
 async fn close_terminal_error(socket: StreamSocket, error: Error) -> anyhow::Result<()> {
@@ -130,6 +65,7 @@ async fn close_terminal_error(socket: StreamSocket, error: Error) -> anyhow::Res
         Error::Terminal(
             error @ (TerminalClientError::Open(_)
             | TerminalClientError::Creation(_)
+            | TerminalClientError::AlreadyExists { .. }
             | TerminalClientError::Deletion(_)
             | TerminalClientError::UnsupportedTarget { .. }),
         ) => {
@@ -153,19 +89,18 @@ async fn accept_terminal_socket(
     cancellation: crate::connections::ConnectionCancellation,
 ) -> anyhow::Result<()> {
     socket
-        .send(StreamMessage::binary(encode_terminal_server_frame(
-            &TerminalServerFrame::Hello {
-                reconnect_policy,
-                stream_state,
-                resume_probe_supported: true,
-            },
-        )))
+        .writer
+        .send(server_frame(&TerminalServerFrame::Hello {
+            reconnect_policy,
+            stream_state,
+        }))
         .await
         .context("failed to send terminal server hello")?;
     if let Some(recent_files) = &recent_files {
         socket
-            .send(StreamMessage::binary(encode_terminal_server_frame(
-                &TerminalServerFrame::RecentFiles(recent_files.snapshot()),
+            .writer
+            .send(server_frame(&TerminalServerFrame::RecentFiles(
+                recent_files.snapshot(),
             )))
             .await
             .context("failed to send terminal recent files")?;
@@ -235,7 +170,7 @@ async fn handle_named_terminal_socket(
         label,
         TerminalReconnectPolicy::Automatic,
         match state.active_terminal_shell_lifecycle {
-            mimux_models::TerminalShellLifecycle::Tmux => TerminalStreamState::Fresh,
+            mimux_models::TerminalShellLifecycle::Multiplexer(_) => TerminalStreamState::Fresh,
             mimux_models::TerminalShellLifecycle::Shell => TerminalStreamState::Continued,
         },
         Some(recent_files),
@@ -277,17 +212,15 @@ async fn handle_picker_terminal_socket(
 pub(super) async fn handle_terminal_socket(
     mut socket: StreamSocket,
     state: AppState,
+    hello: pb::TerminalClientHello,
     cancellation: crate::connections::ConnectionCancellation,
 ) -> anyhow::Result<()> {
-    let hello = tokio::select! {
-        hello = receive_hello(&mut socket) => hello,
-        () = cancellation.cancelled() => return Ok(()),
-    };
-    let (target, dimensions) = match hello {
-        HelloOutcome::Ready { target, dimensions } => (target, dimensions),
-        HelloOutcome::Closed => return Ok(()),
-        HelloOutcome::ProtocolViolation(reason) => {
-            return close_protocol(socket, reason).await;
+    let TerminalHello { target, dimensions } = match decode_terminal_hello(hello) {
+        Ok(hello) => hello,
+        Err(error) => {
+            tracing::warn!(%error, "invalid terminal hello");
+            reset_stream(&mut socket.writer);
+            return Ok(());
         }
     };
 

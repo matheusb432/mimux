@@ -2,9 +2,13 @@ use holt_book::{story, variant};
 use leptos::prelude::*;
 
 use crate::{
-    folder_picker::{FolderPicker, FolderPickerDirectory, FolderPickerLabels, FolderPickerState},
     preview::ComponentPreview,
-    text_input::{TextInput, TextInputSurface},
+    shared::ui::{
+        folder_picker::{
+            FolderPicker, FolderPickerDirectory, FolderPickerLabels, FolderPickerState,
+        },
+        text_input::{TextInput, TextInputSurface},
+    },
 };
 
 fn preview_directory(path: &str) -> FolderPickerState {

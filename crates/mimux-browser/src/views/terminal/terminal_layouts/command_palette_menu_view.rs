@@ -56,42 +56,6 @@ struct CommandPaletteEditorState {
     status: RwSignal<Option<String>>,
 }
 
-fn move_draft_target(
-    draft: &mut Option<CommandPaletteDraft>,
-    menu_id: CmdPaletteMenuId,
-    target: &CmdPaletteMenuTarget,
-    direction: MoveDirection,
-) -> Result<(), CommandPaletteDraftError> {
-    draft
-        .as_mut()
-        .ok_or(CommandPaletteDraftError::MenuNotFound)?
-        .move_target(menu_id, target, direction)
-}
-
-fn remove_draft_target(
-    draft: &mut Option<CommandPaletteDraft>,
-    menu_id: CmdPaletteMenuId,
-    target: &CmdPaletteMenuTarget,
-) -> Result<(), CommandPaletteDraftError> {
-    draft
-        .as_mut()
-        .ok_or(CommandPaletteDraftError::MenuNotFound)?
-        .remove_target(menu_id, target)
-}
-
-fn create_draft_submenu(
-    draft: &mut Option<CommandPaletteDraft>,
-    parent_menu_id: CmdPaletteMenuId,
-    label: TerminalActionLabel,
-    icon: TerminalActionIcon,
-    first_target: CmdPaletteMenuTarget,
-) -> Result<CmdPaletteMenuId, CommandPaletteDraftError> {
-    draft
-        .as_mut()
-        .ok_or(CommandPaletteDraftError::MenuNotFound)?
-        .create_submenu(parent_menu_id, label, icon, first_target)
-}
-
 impl CommandPaletteEditorState {
     fn load(self, graph: &CmdPaletteMenuGraph) {
         let draft = CommandPaletteDraft::new(graph.clone());
@@ -117,16 +81,8 @@ impl CommandPaletteEditorState {
     }
 
     fn place_target(self, menu_id: CmdPaletteMenuId, target: CmdPaletteMenuTarget) -> bool {
-        let mut placed = false;
-        self.draft.update(|draft| {
-            placed = draft
-                .as_mut()
-                .is_some_and(|draft| draft.add_target(menu_id, target).is_ok());
-        });
-        if placed {
-            self.dirty.set(true);
-        }
-        placed
+        self.mutate(|draft| draft.add_target(menu_id, target))
+            .is_ok()
     }
 
     fn move_target(
@@ -135,14 +91,7 @@ impl CommandPaletteEditorState {
         target: &CmdPaletteMenuTarget,
         direction: MoveDirection,
     ) -> Result<(), CommandPaletteDraftError> {
-        let mut result = Err(CommandPaletteDraftError::MenuNotFound);
-        self.draft.update(|draft| {
-            result = move_draft_target(draft, menu_id, target, direction);
-        });
-        if result.is_ok() {
-            self.dirty.set(true);
-        }
-        result
+        self.mutate(|draft| draft.move_target(menu_id, target, direction))
     }
 
     fn remove_target(
@@ -150,14 +99,7 @@ impl CommandPaletteEditorState {
         menu_id: CmdPaletteMenuId,
         target: &CmdPaletteMenuTarget,
     ) -> Result<(), CommandPaletteDraftError> {
-        let mut result = Err(CommandPaletteDraftError::MenuNotFound);
-        self.draft.update(|draft| {
-            result = remove_draft_target(draft, menu_id, target);
-        });
-        if result.is_ok() {
-            self.dirty.set(true);
-        }
-        result
+        self.mutate(|draft| draft.remove_target(menu_id, target))
     }
 
     fn create_submenu(
@@ -167,9 +109,18 @@ impl CommandPaletteEditorState {
         icon: TerminalActionIcon,
         first_target: CmdPaletteMenuTarget,
     ) -> Result<CmdPaletteMenuId, CommandPaletteDraftError> {
+        self.mutate(|draft| draft.create_submenu(parent_menu_id, label, icon, first_target))
+    }
+
+    fn mutate<T>(
+        self,
+        change: impl FnOnce(&mut CommandPaletteDraft) -> Result<T, CommandPaletteDraftError>,
+    ) -> Result<T, CommandPaletteDraftError> {
         let mut result = Err(CommandPaletteDraftError::MenuNotFound);
         self.draft.update(|draft| {
-            result = create_draft_submenu(draft, parent_menu_id, label, icon, first_target);
+            result = draft
+                .as_mut()
+                .map_or(Err(CommandPaletteDraftError::MenuNotFound), change);
         });
         if result.is_ok() {
             self.dirty.set(true);
@@ -366,6 +317,7 @@ pub(super) fn CommandPaletteGraphEditor(
             t_string!(i18n, command_palette.back_to_catalog),
             Callback::new(move |()| navigation.settings.command_palette_menus()),
         ),
+        super::command_palette_menu_tour::COMMAND_PALETTE_MENU_TOUR,
         t_string!(i18n, command_palette.save_palette).to_owned(),
         test_ids::COMMAND_PALETTE_SAVE.value(),
     );
@@ -542,8 +494,9 @@ fn sync_menu_resource(
     state: CommandPaletteEditorState,
     resource: LocalResource<Result<CmdPaletteMenuGraph, crate::shared::grpc::RequestError>>,
 ) {
+    let resource = Memo::new(move |_| resource.get());
     Effect::new(move |_| {
-        let dirty = state.dirty.get();
+        let dirty = state.dirty.get_untracked();
         if let Some(Ok(graph)) = resource.get() {
             let changed = state
                 .draft

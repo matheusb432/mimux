@@ -13,7 +13,7 @@ pub enum ListPushTargetsError {
     Unexpected(#[from] anyhow::Error),
 }
 
-/// Lists the enabled projects that push attention notifications while a device is subscribed.
+/// Lists the active projects that push attention notifications while a device is subscribed.
 #[cqrsy::query]
 pub async fn execute(
     _query: ListPushTargets,
@@ -35,7 +35,7 @@ pub async fn execute(
             mux_session_name AS "mux_session_name!",
             push_notifications_enabled AS "push_notifications_enabled: bool"
         FROM project
-        WHERE disabled_at IS NULL
+        WHERE paused_at IS NULL
         ORDER BY project_id
         "#,
     )

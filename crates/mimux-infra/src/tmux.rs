@@ -1,77 +1,88 @@
-//! Tmux terminal multiplexer adapters.
+//! Tmux commands for the shared multiplexer adapter.
 
 use std::{
     path::PathBuf,
-    process::{Command, Output},
-    sync::Arc,
+    process::{Command, ExitStatus},
 };
 
-use mimux_application::ports::{
-    MuxClient, MuxClientError, TerminalClient, TerminalClientError, TerminalSession,
-    TerminalTarget, TerminalWorkingDirectory, TerminalWorkingDirectoryError,
-};
-use mimux_models::{ProjectPath, SessionName, terminal::dimensions::TerminalDimensions};
+use mimux_models::{ProjectPath, SessionName, terminal_activity::TerminalPaneId};
+use server_socket::TmuxServerSocket;
 
 use crate::{
-    child_process_log::{ChildProcessVerbosity, run_logged_output, run_logged_status},
-    multiplexer::{Multiplexer, MultiplexerError, run_interactive, validated_session_names},
-    pty::{ChildSpec, PtyProcess},
+    child_process_log::ChildProcessVerbosity,
+    multiplexer::{
+        driver::MultiplexerDriver, output_failure, run_bounded,
+        server_start::MultiplexerServerStart,
+    },
 };
 
 mod activity;
 mod output;
-mod server_start;
+mod server_socket;
 
-use server_start::TmuxServerStart;
+/// Drives the `tmux` executable.
+///
+/// # Examples
+///
+/// ```
+/// use mimux_infra::{multiplexer::MultiplexerAdapter, tmux::Tmux};
+///
+/// let adapter = MultiplexerAdapter::new(Tmux::default(), "/home/user".into());
+/// ```
+#[derive(Clone, Copy, Debug)]
+pub struct Tmux {
+    executable: &'static str,
+    server_socket: TmuxServerSocket,
+}
 
-const DRIVER: &str = "tmux";
+impl Default for Tmux {
+    fn default() -> Self {
+        Self {
+            executable: "tmux",
+            server_socket: TmuxServerSocket::Default,
+        }
+    }
+}
 
-fn attach_args(name: &SessionName) -> Vec<String> {
-    // Tmux may otherwise bootstrap a server before discovering there is no session to attach.
-    vec![
-        "-N".to_owned(),
-        "attach-session".to_owned(),
-        "-t".to_owned(),
-        exact_target(name),
-    ]
+impl Tmux {
+    #[cfg(test)]
+    pub(crate) const fn at(executable: &'static str) -> Self {
+        Self {
+            executable,
+            server_socket: TmuxServerSocket::Default,
+        }
+    }
+
+    #[cfg(all(test, unix))]
+    const fn with_server_socket(self, path: &'static std::path::Path) -> Self {
+        Self {
+            server_socket: TmuxServerSocket::At(path),
+            ..self
+        }
+    }
+
+    /// Reports whether an unsuccessful tmux client exit only means that no server is running.
+    ///
+    /// Without a server there are no sessions or panes, so listing commands succeed empty.
+    fn exit_means_no_server(self, status: ExitStatus) -> bool {
+        status.code() == Some(1) && self.server_socket.is_unanswered()
+    }
 }
 
 fn exact_target(name: &SessionName) -> String {
     format!("={}", name.as_ref())
 }
 
-fn attach_or_create_args(name: &SessionName) -> Vec<String> {
-    vec![
-        "new-session".to_owned(),
-        "-A".to_owned(),
-        "-s".to_owned(),
-        name.as_ref().to_owned(),
-    ]
-}
-
-fn list_session_names(executable: &str) -> Result<Vec<SessionName>, String> {
-    let output = run_logged_output(
-        Command::new(executable).args([
-            "list-sessions",
-            "-F",
-            "#{session_name}:#{session_attached}",
-        ]),
-        ChildProcessVerbosity::Info,
-    )
-    .map_err(|error| format!("failed to start tmux: {error}"))?;
-    if output.status.success() {
-        let stdout = String::from_utf8(output.stdout)
-            .map_err(|error| format!("tmux returned non-UTF-8 session names: {error}"))?;
-        let raw_names = stdout
-            .lines()
-            .map(parse_session_line)
-            .collect::<Result<Vec<_>, String>>()?;
-        return Ok(validated_session_names(raw_names));
+/// Parses the decimal number of a tmux pane id such as `%12`, without its `%`.
+fn parse_pane_number(digits: &[u8]) -> Option<TerminalPaneId> {
+    if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
+        return None;
     }
-    if output.status.code() == Some(1) {
-        return Ok(Vec::new());
-    }
-    Err(output_failure("list sessions", &output))
+    std::str::from_utf8(digits)
+        .ok()?
+        .parse()
+        .ok()
+        .map(TerminalPaneId::new)
 }
 
 fn parse_session_line(line: &str) -> Result<String, String> {
@@ -84,382 +95,155 @@ fn parse_session_line(line: &str) -> Result<String, String> {
     Ok(name.to_owned())
 }
 
-fn session_exists(executable: &str, name: &SessionName) -> Result<bool, String> {
-    let output = run_logged_output(
-        Command::new(executable).args(["has-session", "-t", &exact_target(name)]),
-        ChildProcessVerbosity::Info,
-    )
-    .map_err(|error| format!("failed to start tmux: {error}"))?;
-    match output.status.code() {
-        Some(0) => Ok(true),
-        Some(1) => Ok(false),
-        _ => Err(output_failure("inspect session", &output)),
+impl MultiplexerDriver for Tmux {
+    const LABEL: &'static str = "tmux";
+    const VERSION_FLAG: &'static str = "-V";
+
+    fn executable(&self) -> &'static str {
+        self.executable
     }
-}
 
-fn delete_session(executable: &str, name: &SessionName) -> anyhow::Result<bool> {
-    let presence = run_session_command(executable, "has-session", name)?;
-    match presence.code() {
-        Some(0) => {}
-        Some(1) => return Ok(false),
-        _ => anyhow::bail!("tmux session inspection failed: {presence}"),
-    }
-    let deleted = run_session_command(executable, "kill-session", name)?;
-    anyhow::ensure!(deleted.success(), "tmux session deletion failed: {deleted}");
-    Ok(true)
-}
-
-fn run_session_command(
-    executable: &str,
-    operation: &str,
-    name: &SessionName,
-) -> anyhow::Result<std::process::ExitStatus> {
-    use std::{
-        process::Stdio,
-        time::{Duration, Instant},
-    };
-
-    use crate::child_process_log::{ChildExit, ChildProcessLog};
-
-    let mut command = Command::new(executable);
-    command.args([operation, "-t", &exact_target(name)]);
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    let log = ChildProcessLog::for_command(&command, ChildProcessVerbosity::Info);
-    let mut child = command
-        .spawn()
-        .inspect_err(|error| log.spawn_failed(error))?;
-    let pid = Some(child.id());
-    log.spawned(pid);
-    let deadline = Instant::now() + Duration::from_secs(3);
-    loop {
-        if let Some(status) = child.try_wait()? {
-            log.exited(pid, &ChildExit::from(status));
-            return Ok(status);
+    fn list_session_names(&self) -> Result<Vec<String>, String> {
+        let output = run_bounded(
+            Self::LABEL,
+            self.command(None)
+                .args(["list-sessions", "-F", "#{session_name}:#{session_attached}"]),
+            ChildProcessVerbosity::Info,
+        )?;
+        if output.status.success() {
+            let stdout = String::from_utf8(output.stdout)
+                .map_err(|error| format!("tmux returned non-UTF-8 session names: {error}"))?;
+            return stdout.lines().map(parse_session_line).collect();
         }
-        if Instant::now() >= deadline {
-            log.signaled(pid, "kill");
-            child.kill()?;
-            let status = child.wait()?;
-            log.exited(pid, &ChildExit::from(status));
-            anyhow::bail!("tmux {operation} timed out");
+        if self.exit_means_no_server(output.status) {
+            return Ok(Vec::new());
         }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-}
-
-fn session_working_directory(executable: &str, name: &SessionName) -> anyhow::Result<PathBuf> {
-    let target = format!("{}:", exact_target(name));
-    let output = run_logged_output(
-        Command::new(executable).args([
-            "display-message",
-            "-p",
-            "-t",
-            target.as_str(),
-            "#{pane_current_path}",
-        ]),
-        // At info, viewing the server log feeds each lookup back into quick-read detection.
-        ChildProcessVerbosity::Debug,
-    )
-    .map_err(|error| anyhow::anyhow!("failed to start tmux: {error}"))?;
-    anyhow::ensure!(
-        output.status.success(),
-        "{}",
-        output_failure("inspect pane working directory", &output)
-    );
-    let directory = String::from_utf8(output.stdout)
-        .map_err(|error| anyhow::anyhow!("tmux returned a non-UTF-8 working directory: {error}"))?;
-    let directory = PathBuf::from(directory.trim());
-    anyhow::ensure!(
-        directory.is_absolute(),
-        "tmux returned a relative working directory"
-    );
-    Ok(directory)
-}
-
-struct TmuxWorkingDirectory {
-    executable: String,
-    session_name: SessionName,
-}
-
-impl TerminalWorkingDirectory for TmuxWorkingDirectory {
-    fn current_directory(&self) -> Result<PathBuf, TerminalWorkingDirectoryError> {
-        session_working_directory(&self.executable, &self.session_name)
-            .map_err(TerminalWorkingDirectoryError::Inspection)
-    }
-}
-
-struct TmuxTerminalSession {
-    process: PtyProcess,
-    working_directory: Arc<TmuxWorkingDirectory>,
-}
-
-impl TerminalSession for TmuxTerminalSession {
-    fn take_io(&mut self) -> Option<mimux_application::ports::TerminalIo> {
-        self.process.take_io()
+        Err(output_failure(Self::LABEL, "list sessions", &output))
     }
 
-    fn working_directory(&self) -> Arc<dyn TerminalWorkingDirectory> {
-        self.working_directory.clone()
+    fn session_exists(&self, name: &SessionName) -> Result<bool, String> {
+        let output = run_bounded(
+            Self::LABEL,
+            self.command(None)
+                .args(["has-session", "-t", &exact_target(name)]),
+            ChildProcessVerbosity::Info,
+        )?;
+        match output.status.code() {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => Err(output_failure(Self::LABEL, "inspect session", &output)),
+        }
     }
 
-    fn resize(&self, cols: u16, rows: u16) -> anyhow::Result<()> {
-        self.process.resize(cols, rows)
+    fn session_working_directory(&self, name: &SessionName) -> anyhow::Result<PathBuf> {
+        let target = format!("{}:", exact_target(name));
+        let output = run_bounded(
+            Self::LABEL,
+            self.command(None).args([
+                "display-message",
+                "-p",
+                "-t",
+                target.as_str(),
+                "#{pane_current_path}",
+            ]),
+            // At info, viewing the server log feeds each lookup back into quick-read detection.
+            ChildProcessVerbosity::Debug,
+        )
+        .map_err(anyhow::Error::msg)?;
+        anyhow::ensure!(
+            output.status.success(),
+            "{}",
+            output_failure(Self::LABEL, "inspect pane working directory", &output)
+        );
+        let directory = String::from_utf8(output.stdout).map_err(|error| {
+            anyhow::anyhow!("tmux returned a non-UTF-8 working directory: {error}")
+        })?;
+        let directory = PathBuf::from(directory.trim());
+        anyhow::ensure!(
+            directory.is_absolute(),
+            "tmux returned a relative working directory"
+        );
+        Ok(directory)
     }
 
-    fn shutdown(self: Box<Self>) {
-        self.process.shutdown();
-    }
-}
-
-fn create_project_session(
-    executable: &str,
-    name: &SessionName,
-    directory: &ProjectPath,
-) -> Result<(), MuxClientError> {
-    create_project_session_with_start(executable, TmuxServerStart::production(), name, directory)
-}
-
-fn create_project_session_with_start(
-    executable: &str,
-    server_start: TmuxServerStart,
-    name: &SessionName,
-    directory: &ProjectPath,
-) -> Result<(), MuxClientError> {
-    if session_exists(executable, name).map_err(|message| MuxClientError::Inspection { message })? {
-        return Err(MuxClientError::AlreadyExists {
-            session_name: name.clone(),
-        });
+    fn attach_args(name: &SessionName) -> Vec<String> {
+        // Tmux may otherwise bootstrap a server before discovering there is no session to attach.
+        vec![
+            "-N".to_owned(),
+            "attach-session".to_owned(),
+            "-t".to_owned(),
+            exact_target(name),
+        ]
     }
 
-    let output = run_logged_output(
-        server_start.command(executable).args([
+    fn attach_or_create_command(
+        &self,
+        server_start: MultiplexerServerStart,
+        name: &SessionName,
+    ) -> Command {
+        let mut command = self.command(Some(server_start));
+        command.args(["new-session", "-A", "-s", name.as_ref()]);
+        command
+    }
+
+    fn create_session_command(
+        &self,
+        server_start: MultiplexerServerStart,
+        name: &SessionName,
+        directory: &ProjectPath,
+    ) -> Command {
+        let mut command = self.command(Some(server_start));
+        command.args([
             "new-session",
             "-d",
             "-s",
             name.as_ref(),
             "-c",
             &directory.to_string(),
-        ]),
-        ChildProcessVerbosity::Info,
-    )
-    .map_err(|error| MuxClientError::Creation {
-        message: format!("failed to start tmux: {error}"),
-    })?;
-    if output.status.success() {
-        return Ok(());
-    }
-    if session_exists(executable, name).unwrap_or(false) {
-        return Err(MuxClientError::AlreadyExists {
-            session_name: name.clone(),
-        });
-    }
-    Err(MuxClientError::Creation {
-        message: output_failure("create session", &output),
-    })
-}
-
-fn output_failure(action: &str, output: &Output) -> String {
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    format!(
-        "tmux failed to {action} with {}: {}",
-        output.status,
-        stderr.trim()
-    )
-}
-
-/// Inspects and attaches existing tmux sessions.
-///
-/// # Examples
-///
-/// ```
-/// use mimux_infra::tmux::TmuxTerminalClient;
-///
-/// let client = TmuxTerminalClient {
-///     tmux_bin: "tmux".to_owned(),
-///     home: "/home/user".into(),
-/// };
-/// assert_eq!(client.tmux_bin, "tmux");
-/// ```
-#[derive(Debug, Clone)]
-pub struct TmuxTerminalClient {
-    /// Stores the tmux executable or executable name.
-    pub tmux_bin: String,
-    /// Stores the neutral working directory used by attach clients.
-    pub home: std::path::PathBuf,
-}
-
-/// Runs project-scoped tmux inspection and creation commands.
-#[derive(Debug, Clone)]
-pub struct TmuxMuxClient {
-    pub tmux_bin: String,
-}
-
-impl MuxClient for TmuxMuxClient {
-    async fn session_names(&self) -> Result<Vec<SessionName>, MuxClientError> {
-        let executable = self.tmux_bin.clone();
-        tokio::task::spawn_blocking(move || list_session_names(&executable))
-            .await
-            .map_err(|error| MuxClientError::Inspection {
-                message: format!("tmux inspection task failed: {error}"),
-            })?
-            .map_err(|message| MuxClientError::Inspection { message })
+        ]);
+        command
     }
 
-    async fn create_session(
-        &self,
-        session_name: &SessionName,
-        directory: &ProjectPath,
-    ) -> Result<(), MuxClientError> {
-        let executable = self.tmux_bin.clone();
-        let session_name = session_name.clone();
-        let directory = directory.clone();
-        tokio::task::spawn_blocking(move || {
-            create_project_session(&executable, &session_name, &directory)
-        })
-        .await
-        .map_err(|error| MuxClientError::Creation {
-            message: format!("tmux creation task failed: {error}"),
-        })?
+    fn delete_session_command(&self, name: &SessionName) -> Command {
+        let mut command = self.command(None);
+        command.args(["kill-session", "-t", &exact_target(name)]);
+        command
     }
-}
-
-impl TerminalClient for TmuxTerminalClient {
-    fn delete(&self, session_name: &SessionName) -> Result<bool, TerminalClientError> {
-        delete_session(&self.tmux_bin, session_name).map_err(TerminalClientError::Deletion)
-    }
-
-    fn session_names(&self) -> Result<Vec<SessionName>, TerminalClientError> {
-        list_session_names(&self.tmux_bin)
-            .map_err(anyhow::Error::msg)
-            .map_err(TerminalClientError::Inspection)
-    }
-
-    fn target_exists(&self, target: &TerminalTarget) -> Result<bool, TerminalClientError> {
-        let TerminalTarget::MultiplexerSession { session_name } = target else {
-            return Err(TerminalClientError::UnsupportedTarget {
-                adapter: DRIVER,
-                target_kind: "project shell",
-            });
-        };
-        session_exists(&self.tmux_bin, session_name)
-            .map_err(anyhow::Error::msg)
-            .map_err(TerminalClientError::Inspection)
-    }
-
-    fn open(
-        &self,
-        target: &TerminalTarget,
-        dimensions: TerminalDimensions,
-    ) -> Result<Box<dyn TerminalSession>, TerminalClientError> {
-        let TerminalTarget::MultiplexerSession { session_name } = target else {
-            return Err(TerminalClientError::UnsupportedTarget {
-                adapter: DRIVER,
-                target_kind: "project shell",
-            });
-        };
-        let spec = ChildSpec {
-            program: self.tmux_bin.clone(),
-            args: attach_args(session_name),
-        };
-        let process =
-            PtyProcess::spawn(&spec, &self.home, dimensions).map_err(TerminalClientError::Open)?;
-        Ok(Box::new(TmuxTerminalSession {
-            process,
-            working_directory: Arc::new(TmuxWorkingDirectory {
-                executable: self.tmux_bin.clone(),
-                session_name: session_name.clone(),
-            }),
-        }))
-    }
-
-    fn create(&self, target: &TerminalTarget) -> Result<(), TerminalClientError> {
-        Err(TerminalClientError::UnsupportedTarget {
-            adapter: DRIVER,
-            target_kind: match target {
-                TerminalTarget::MultiplexerSession { .. } => "detached multiplexer session",
-                TerminalTarget::ProjectShell { .. } => "project shell",
-            },
-        })
-    }
-}
-
-impl Multiplexer for TmuxTerminalClient {
-    fn live_sessions(&self) -> Vec<SessionName> {
-        list_session_names(&self.tmux_bin).unwrap_or_default()
-    }
-
-    fn label(&self) -> &'static str {
-        DRIVER
-    }
-
-    fn executable(&self) -> &str {
-        &self.tmux_bin
-    }
-
-    fn executable_on_path(&self) -> bool {
-        run_logged_status(
-            Command::new(&self.tmux_bin)
-                .arg("-V")
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null()),
-            ChildProcessVerbosity::Debug,
-        )
-        .is_ok_and(|status| status.success())
-    }
-
-    fn attach_or_create(&self, raw_name: &str) -> Result<(), MultiplexerError> {
-        attach_or_create(&self.tmux_bin, TmuxServerStart::production(), raw_name)
-    }
-}
-
-fn attach_or_create(
-    executable: &str,
-    server_start: TmuxServerStart,
-    raw_name: &str,
-) -> Result<(), MultiplexerError> {
-    let name = SessionName::try_new(raw_name.to_owned())?;
-    let mut command = server_start.command(executable);
-    command.args(attach_or_create_args(&name));
-    run_interactive(DRIVER, &mut command)
 }
 
 #[cfg(test)]
 mod tests {
-    #[cfg(unix)]
-    use std::os::unix::fs::symlink;
+    use mimux_application::ports::{TerminalClient as _, TerminalClientError, TerminalTarget};
 
     use super::*;
-
     #[cfg(unix)]
-    const FIXTURE_TMUX_RUNNER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/tmux");
+    use crate::multiplexer::tests::fixture_executable;
+    use crate::multiplexer::{Multiplexer as _, MultiplexerAdapter, MultiplexerError};
 
     fn name(raw: &str) -> SessionName {
         SessionName::try_new(raw.to_owned()).unwrap()
     }
 
-    #[cfg(unix)]
-    pub(super) fn fixture_tmux(script: &str) -> (tempfile::TempDir, String) {
-        let directory = tempfile::tempdir().unwrap();
-        let executable = directory.path().join("tmux");
-        let behavior = directory.path().join("tmux.fixture");
-        std::fs::write(behavior, format!("{script}\n")).unwrap();
-
-        // The inode passed to execve is never opened for writing by the test process. A
-        // writable descriptor for a runtime-written executable can be inherited across a
-        // parallel fork and cause ETXTBSY even after the creating thread closes it.
-        symlink(FIXTURE_TMUX_RUNNER, &executable).unwrap();
-        let executable = executable.to_string_lossy().into_owned();
-        (directory, executable)
+    fn adapter(executable: &'static str) -> MultiplexerAdapter<Tmux> {
+        MultiplexerAdapter::direct(Tmux::at(executable))
     }
 
     #[test]
     fn attach_existing_never_creates_a_session() {
         assert_eq!(
-            attach_args(&name("work")),
+            Tmux::attach_args(&name("work")),
             ["-N", "attach-session", "-t", "=work"]
+        );
+    }
+
+    #[test]
+    fn attach_or_create_uses_atomic_session_selection() {
+        let command = Tmux::default()
+            .attach_or_create_command(MultiplexerServerStart::direct(), &name("work"));
+
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            ["new-session", "-A", "-s", "work"]
         );
     }
 
@@ -476,132 +260,80 @@ case "$*" in
 esac
 "#,
         );
-        let (_fixture, executable) = fixture_tmux(&script);
+        let (_fixture, executable) = fixture_executable(Tmux::LABEL, &script);
 
         assert_eq!(
-            session_working_directory(&executable, &name("work")).unwrap(),
+            Tmux::at(executable)
+                .session_working_directory(&name("work"))
+                .unwrap(),
             directory.path()
         );
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn session_creation_uses_an_unnamed_systemd_user_scope() {
-        let mut command = TmuxServerStart::production().command("tmux");
-        command.args(attach_or_create_args(&name("work")));
-
-        assert_eq!(command.get_program(), "systemd-run");
-        assert_eq!(
-            command.get_args().collect::<Vec<_>>(),
-            [
-                "--user",
-                "--scope",
-                "--quiet",
-                "--collect",
-                "--same-dir",
-                "--description",
-                "Mimux tmux server",
-                "--",
-                "tmux",
-                "new-session",
-                "-A",
-                "-s",
-                "work",
-            ]
-        );
-        assert!(!command.get_args().any(|argument| argument == "--unit"));
     }
 
     #[cfg(unix)]
     #[test]
     fn existence_check_distinguishes_present_and_absent_sessions() {
-        let present = TmuxTerminalClient {
-            tmux_bin: "/bin/true".to_owned(),
-            home: "/".into(),
-        };
-        let absent = TmuxTerminalClient {
-            tmux_bin: "/bin/false".to_owned(),
-            home: "/".into(),
-        };
-
         let target = TerminalTarget::MultiplexerSession {
             session_name: name("work"),
         };
-        assert!(matches!(present.target_exists(&target), Ok(true)));
-        assert!(matches!(absent.target_exists(&target), Ok(false)));
+
+        assert!(matches!(
+            adapter("/usr/bin/true").target_exists(&target),
+            Ok(true)
+        ));
+        assert!(matches!(
+            adapter("/usr/bin/false").target_exists(&target),
+            Ok(false)
+        ));
     }
 
     #[test]
     fn existence_check_reports_process_start_failure() {
-        let client = TmuxTerminalClient {
-            tmux_bin: "/no/such/mimux-test-tmux".to_owned(),
-            home: "/".into(),
-        };
-
         assert!(matches!(
-            client.target_exists(&TerminalTarget::MultiplexerSession {
-                session_name: name("work")
-            }),
+            adapter("/no/such/mimux-test-tmux").target_exists(
+                &TerminalTarget::MultiplexerSession {
+                    session_name: name("work")
+                }
+            ),
             Err(TerminalClientError::Inspection(_))
         ));
     }
 
     #[test]
-    fn attach_or_create_uses_atomic_session_selection() {
-        assert_eq!(
-            attach_or_create_args(&name("work")),
-            ["new-session", "-A", "-s", "work"]
-        );
-    }
-
-    #[test]
-    fn session_list_validation_rejects_non_exact_raw_identities() {
-        let names = validated_session_names(vec![
-            "work".to_owned(),
-            " work ".to_owned(),
-            "bad.name".to_owned(),
-        ]);
-
-        assert_eq!(
-            names.iter().map(AsRef::<str>::as_ref).collect::<Vec<_>>(),
-            ["work"]
-        );
-    }
-
-    #[test]
     fn attach_or_create_rejects_an_invalid_name() {
-        let client = TmuxTerminalClient {
-            tmux_bin: "/bin/true".to_owned(),
-            home: "/".into(),
-        };
-
-        assert!(client.attach_or_create("").is_err());
+        assert!(adapter("/usr/bin/true").attach_or_create("").is_err());
     }
 
     #[test]
     fn attach_or_create_reports_process_start_failure() {
-        let error = attach_or_create(
-            "/no/such/mimux-test-tmux",
-            TmuxServerStart::direct(),
-            "work",
-        )
-        .unwrap_err();
+        let error = adapter("/no/such/mimux-test-tmux")
+            .attach_or_create("work")
+            .unwrap_err();
 
-        assert!(error.to_string().contains("failed to start tmux"));
+        assert!(
+            matches!(error, MultiplexerError::Start { driver: "tmux", source }
+            if source.kind() == std::io::ErrorKind::NotFound)
+        );
     }
 
     #[cfg(unix)]
     #[test]
     fn attach_or_create_reports_unsuccessful_exit() {
-        let error = attach_or_create("/bin/false", TmuxServerStart::direct(), "work").unwrap_err();
+        let error = adapter("/usr/bin/false")
+            .attach_or_create("work")
+            .unwrap_err();
 
-        assert!(error.to_string().contains("tmux exited with"));
+        assert!(
+            matches!(error, MultiplexerError::Exit { driver: "tmux", status }
+            if status.code() == Some(1))
+        );
     }
 
     #[cfg(unix)]
-    #[tokio::test]
-    async fn project_adapter_lists_exact_names_and_creates_with_an_exact_target_directory() {
-        let (fixture, executable) = fixture_tmux(
+    #[test]
+    fn project_adapter_lists_exact_names_and_creates_with_an_exact_target_directory() {
+        let (fixture, executable) = fixture_executable(
+            Tmux::LABEL,
             r#"
 printf '%s\n' "$*" >> "${0}.calls"
 case "$*" in
@@ -613,34 +345,21 @@ case "$*" in
 esac
 "#,
         );
-        let client = TmuxMuxClient {
-            tmux_bin: executable.clone(),
-        };
+        let client = adapter(executable);
+        let directory = ProjectPath::try_new("/projects/mux").unwrap();
 
-        let names = client.session_names().await.unwrap();
+        let names = client.session_names().unwrap();
         assert_eq!(
             names.iter().map(AsRef::<str>::as_ref).collect::<Vec<_>>(),
             ["mux", "mux-2"]
         );
-        let existing = client
-            .create_session(
-                &name("existing"),
-                &ProjectPath::try_new("/projects/mux").unwrap(),
-            )
-            .await
-            .unwrap_err();
+        let existing = client.create(&name("existing"), &directory).unwrap_err();
         assert!(matches!(
             existing,
-            MuxClientError::AlreadyExists { session_name }
+            TerminalClientError::AlreadyExists { session_name }
                 if session_name == name("existing")
         ));
-        create_project_session_with_start(
-            &executable,
-            TmuxServerStart::direct(),
-            &name("new"),
-            &ProjectPath::try_new("/projects/mux").unwrap(),
-        )
-        .unwrap();
+        client.create(&name("new"), &directory).unwrap();
 
         let calls = std::fs::read_to_string(format!("{executable}.calls")).unwrap();
         assert_eq!(
@@ -654,17 +373,28 @@ esac
     }
 
     #[cfg(unix)]
-    #[tokio::test]
-    async fn project_adapter_preserves_start_and_creation_failures() {
-        let missing = TmuxMuxClient {
-            tmux_bin: "/no/such/mimux-test-tmux".to_owned(),
-        };
+    #[test]
+    fn session_listing_is_empty_only_without_a_server() {
+        let sockets = tempfile::tempdir().unwrap();
+        let socket: &'static std::path::Path = sockets.path().join("default").leak();
+        let (_fixture, executable) = fixture_executable(Tmux::LABEL, "exit 1");
+        let tmux = Tmux::at(executable).with_server_socket(socket);
+
+        assert!(tmux.list_session_names().unwrap().is_empty());
+        let _server = std::os::unix::net::UnixListener::bind(socket).unwrap();
+        assert!(tmux.list_session_names().is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn project_adapter_preserves_start_and_creation_failures() {
         assert!(matches!(
-            missing.session_names().await,
-            Err(MuxClientError::Inspection { .. })
+            adapter("/no/such/mimux-test-tmux").session_names(),
+            Err(TerminalClientError::Inspection(_))
         ));
 
-        let (_fixture, executable) = fixture_tmux(
+        let (_fixture, executable) = fixture_executable(
+            Tmux::LABEL,
             r#"
 case "$*" in
   'has-session -t =new') exit 1 ;;
@@ -674,13 +404,11 @@ esac
 "#,
         );
         assert!(matches!(
-            create_project_session_with_start(
-                &executable,
-                TmuxServerStart::direct(),
+            adapter(executable).create(
                 &name("new"),
-                &ProjectPath::try_new("/projects/mux").unwrap(),
+                &ProjectPath::try_new("/projects/mux").unwrap()
             ),
-            Err(MuxClientError::Creation { .. })
+            Err(TerminalClientError::Creation(_))
         ));
     }
 }

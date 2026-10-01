@@ -1,9 +1,5 @@
 use anyhow::Context as _;
-use mimux_models::{
-    ProjectColor, ProjectFileIgnoreMode, ProjectId, ProjectMuxSessionName, ProjectName,
-    ProjectPath, ProjectPushNotifications, ViewableFileExtensions,
-    project::upload_directory::ProjectUploadDirectory,
-};
+use mimux_models::{NewProject, ProfileId};
 use thiserror::Error;
 
 use crate::{
@@ -14,23 +10,14 @@ use crate::{
 
 #[derive(Debug)]
 pub struct CreateProject {
-    pub profile_id: Option<mimux_models::ProfileId>,
-    pub project_id: ProjectId,
-    pub display_name: ProjectName,
-    pub directory: ProjectPath,
-    pub mux_session_name: ProjectMuxSessionName,
-    pub color: Option<ProjectColor>,
-    pub viewable_extensions: ViewableFileExtensions,
-    pub file_ignore_mode: ProjectFileIgnoreMode,
-    pub upload_directory: ProjectUploadDirectory,
-    pub terminal_layout: mimux_models::terminal_layout::ProjectTerminalLayout,
-    pub push_notifications: ProjectPushNotifications,
+    pub profile_id: Option<ProfileId>,
+    pub project: NewProject,
 }
 
 #[derive(Debug, Error)]
 pub enum CreateProjectError {
     #[error("profile not found: {0}")]
-    ProfileNotFound(mimux_models::ProfileId),
+    ProfileNotFound(ProfileId),
     #[error("profile project limit reached")]
     ProfileProjectLimitReached,
     #[error("project identity or metadata already exists")]
@@ -41,7 +28,7 @@ pub enum CreateProjectError {
     Unexpected(#[from] anyhow::Error),
 }
 
-/// Creates an enabled project without mutating multiplexer state.
+/// Creates an active project without mutating multiplexer state.
 #[cqrsy::command]
 pub async fn execute(command: CreateProject, db: &impl AppDb) -> Result<(), CreateProjectError> {
     let mut tx = db
@@ -59,7 +46,7 @@ pub async fn execute(command: CreateProject, db: &impl AppDb) -> Result<(), Crea
         }
     }
     db.projects()
-        .insert(&command, &mut tx)
+        .insert(&command.project, &mut tx)
         .await
         .map_err(|error| match error {
             ProjectWriteError::Conflict => CreateProjectError::AlreadyExists,
@@ -68,7 +55,7 @@ pub async fn execute(command: CreateProject, db: &impl AppDb) -> Result<(), Crea
         })?;
     if let Some(profile) = command.profile_id {
         db.profiles()
-            .append_project(profile, &command.project_id, &mut tx)
+            .append_project(profile, &command.project.id, &mut tx)
             .await?;
     }
     tx.commit().await.context("committing project creation")?;

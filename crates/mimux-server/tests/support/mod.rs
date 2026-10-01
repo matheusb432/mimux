@@ -19,7 +19,7 @@ pub fn migrate_data_home(data_home: &Path) {
     let directory = data_home.join("mimux");
     let _ = mimux_infra::connections::host_credential(&directory).unwrap();
     std::fs::write(
-        directory.join(mimux_infra::connections::HOST_CREDENTIAL_FILE),
+        directory.join(mimux_models::connections::HostCredentialFile::NAME),
         test_credential(),
     )
     .unwrap();
@@ -42,6 +42,10 @@ pub fn migrate_data_home(data_home: &Path) {
     .join()
     .unwrap();
 }
+
+/// Lets a server restarted on a fixed TCP port avoid claiming that number for UDP, which another
+/// socket may hold.
+pub const WEBTRANSPORT_PORT_EPHEMERAL_ARGS: [&str; 2] = ["--webtransport-port", "0"];
 
 /// Owns a running server and reaps it on drop, including after a readiness panic.
 /// Cleanup is best-effort and never panics.
@@ -218,6 +222,31 @@ pub async fn open_stream(
     request: mimux_wire::pb::stream_open::Request,
 ) -> streaming::ClientStream {
     stream_connection(port).await.open(request).await.unwrap()
+}
+
+/// Describes a project that takes every default setting.
+pub fn new_project(
+    id: &str,
+    display_name: &str,
+    directory: impl AsRef<Path>,
+    mux_session_name: &str,
+) -> mimux_models::NewProject {
+    mimux_models::NewProject::new(
+        mimux_models::ProjectId::try_new(id).unwrap(),
+        mimux_models::ProjectName::try_new(display_name).unwrap(),
+        mimux_models::ProjectPath::try_new(directory.as_ref()).unwrap(),
+        mimux_models::ProjectMuxSessionName::try_new(mux_session_name).unwrap(),
+    )
+}
+
+/// Requests the project's creation without profile membership.
+pub fn create_project_request(
+    project: &mimux_models::NewProject,
+) -> mimux_wire::pb::CreateProjectRequest {
+    mimux_wire::pb::CreateProjectRequest {
+        project: Some(project.into()),
+        profile_id: None,
+    }
 }
 
 pub mod streaming;

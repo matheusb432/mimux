@@ -32,18 +32,16 @@ async fn create_project_with_layout(
 ) {
     let directory = home.join(id);
     std::fs::create_dir(&directory).unwrap();
+    let project = support::new_project(id, id, &directory, &id.to_lowercase());
     client
         .create_project(pb::CreateProjectRequest {
-            profile_id: None,
-            project_id: id.into(),
-            display_name: id.into(),
-            directory: directory.to_string_lossy().into(),
-            mux_session_name: id.to_lowercase(),
-            file_ignore_mode: pb::ProjectFileIgnoreMode::GitIgnore.into(),
-            terminal_layout: Some(pb::ProjectTerminalLayout {
-                terminal_layout_id: selected,
+            project: Some(pb::NewProject {
+                terminal_layout: Some(pb::ProjectTerminalLayout {
+                    terminal_layout_id: selected,
+                }),
+                ..(&project).into()
             }),
-            ..Default::default()
+            profile_id: None,
         })
         .await
         .unwrap();

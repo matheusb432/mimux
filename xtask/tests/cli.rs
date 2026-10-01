@@ -155,6 +155,7 @@ fn ship_missing_commands_reports_bootstrap_recovery() {
         .stderr(predicates::str::contains("just ship"));
 }
 
+#[cfg(unix)]
 #[test]
 fn build_release_preserves_identical_assets_and_promotes_changed_output() {
     use std::{fs, os::unix::fs::PermissionsExt as _};

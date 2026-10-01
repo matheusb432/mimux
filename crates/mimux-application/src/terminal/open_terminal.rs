@@ -59,7 +59,7 @@ pub async fn execute(
 
 fn unavailable_error(lifecycle: TerminalShellLifecycle, session_name: SessionName) -> Error {
     match lifecycle {
-        TerminalShellLifecycle::Tmux => Error::SessionNotFound { session_name },
+        TerminalShellLifecycle::Multiplexer(_) => Error::SessionNotFound { session_name },
         TerminalShellLifecycle::Shell => Error::TargetUnavailable { session_name },
     }
 }

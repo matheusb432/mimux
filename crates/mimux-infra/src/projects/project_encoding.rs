@@ -1,5 +1,17 @@
 use anyhow::Context as _;
-use mimux_models::{ProjectFileIgnoreMode, ViewableFileExtension, ViewableFileExtensions};
+use mimux_models::{
+    ProjectFileIgnoreMode, ProjectStatus, ViewableFileExtension, ViewableFileExtensions,
+};
+
+/// Decodes the `paused_at IS NOT NULL` flag; the timestamp itself carries no status.
+pub(super) const fn decode_project_status(paused: bool) -> ProjectStatus {
+    if paused {
+        ProjectStatus::Paused
+    } else {
+        ProjectStatus::Active
+    }
+}
+
 pub(super) fn encode_viewable_extensions(
     extensions: &ViewableFileExtensions,
 ) -> anyhow::Result<String> {

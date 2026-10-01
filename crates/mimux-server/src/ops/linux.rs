@@ -72,7 +72,12 @@ pub fn run_up(args: &UpArgs, mux: Option<MultiplexerKind>) -> anyhow::Result<()>
 fn detached_server_args(port: u16, mux: Option<MultiplexerKind>) -> Vec<String> {
     let mut args = Vec::new();
     if let Some(mux) = mux {
-        args.extend(["--mux".to_owned(), mux.as_str().to_owned()]);
+        args.extend([
+            "--mux".to_owned(),
+            mimux_models::TerminalMultiplexer::from(mux)
+                .as_str()
+                .to_owned(),
+        ]);
     }
     args.extend([
         "--interface".to_owned(),

@@ -1,14 +1,10 @@
 //! Null adapters for hermetic mode.
 
 use mimux_application::ports::{
-    AutostartManager, AutostartManagerError, MuxClient, MuxClientError, TerminalClient,
-    TerminalClientError, TerminalSession, TerminalTarget,
+    AutostartManager, AutostartManagerError, TerminalClient, TerminalClientError, TerminalSession,
+    TerminalTarget,
 };
-use mimux_models::terminal::dimensions::TerminalDimensions;
-
-/// Project-scoped tmux capability with no multiplexer.
-#[derive(Debug, Clone)]
-pub struct NullMuxClient;
+use mimux_models::{ProjectPath, SessionName, terminal::dimensions::TerminalDimensions};
 
 #[derive(Clone, Copy, Debug)]
 pub struct NullAutostartManager;
@@ -22,37 +18,16 @@ impl AutostartManager for NullAutostartManager {
     }
 }
 
-impl MuxClient for NullMuxClient {
-    fn session_names(
-        &self,
-    ) -> impl Future<Output = Result<Vec<mimux_models::SessionName>, MuxClientError>> {
-        std::future::ready(Ok(Vec::new()))
-    }
-
-    fn create_session(
-        &self,
-        _session_name: &mimux_models::SessionName,
-        _directory: &mimux_models::ProjectPath,
-    ) -> impl Future<Output = Result<(), MuxClientError>> {
-        std::future::ready(Err(MuxClientError::Creation {
-            message: "hermetic mode cannot create tmux sessions".to_owned(),
-        }))
-    }
-}
-
 /// Terminal capability with no multiplexer.
 #[derive(Debug, Clone)]
 pub struct NullTerminalClient;
 
 impl TerminalClient for NullTerminalClient {
-    fn delete(
-        &self,
-        _session_name: &mimux_models::SessionName,
-    ) -> Result<bool, TerminalClientError> {
+    fn delete(&self, _session_name: &SessionName) -> Result<bool, TerminalClientError> {
         Ok(false)
     }
 
-    fn session_names(&self) -> Result<Vec<mimux_models::SessionName>, TerminalClientError> {
+    fn session_names(&self) -> Result<Vec<SessionName>, TerminalClientError> {
         Ok(Vec::new())
     }
 
@@ -73,10 +48,14 @@ impl TerminalClient for NullTerminalClient {
         )))
     }
 
-    fn create(&self, target: &TerminalTarget) -> Result<(), TerminalClientError> {
+    fn create(
+        &self,
+        session_name: &SessionName,
+        _directory: &ProjectPath,
+    ) -> Result<(), TerminalClientError> {
         Err(TerminalClientError::Creation(anyhow::anyhow!(
-            "hermetic mode cannot create terminal target '{}'",
-            target.session_name().as_ref()
+            "hermetic mode cannot create terminal session '{}'",
+            session_name.as_ref()
         )))
     }
 }
@@ -85,9 +64,9 @@ impl TerminalClient for NullTerminalClient {
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn null_adapters_list_nothing() {
-        assert!(NullMuxClient.session_names().await.unwrap().is_empty());
+    #[test]
+    fn null_adapters_list_nothing() {
+        assert!(NullTerminalClient.session_names().unwrap().is_empty());
         let name = mimux_models::terminal::SessionName::try_new("work".to_string()).unwrap();
         let target = TerminalTarget::MultiplexerSession { session_name: name };
         assert!(NullTerminalClient.target_exists(&target).is_err());
@@ -101,6 +80,6 @@ mod tests {
             .open(&target, TerminalDimensions::default())
             .err()
             .unwrap();
-        assert!(error.to_string().contains("failed to open"));
+        assert!(matches!(error, TerminalClientError::Open(_)));
     }
 }

@@ -2,10 +2,8 @@ use std::{collections::BTreeSet, fs, path::Path};
 
 use anyhow::{Context as _, Result, ensure};
 use mimux_wire::pb::ListDirectoryResponse;
-use serde::{Deserialize, Serialize};
 use tempfile::TempDir;
 
-pub(super) const RUN_COUNT: u8 = 3;
 pub(super) const CACHED_REQUEST_COUNT: u64 = 1_000;
 const WORKLOAD_REVISION: &str = "project-gitignore-v2";
 const SELF_IGNORED_DIRECTORY_COUNT: usize = 8;
@@ -83,7 +81,8 @@ fn write_numbered_files(directory: &Path, prefix: &str, count: usize) -> Result<
     Ok(())
 }
 
-pub(super) fn inspect_response(response: &ListDirectoryResponse) -> Result<SemanticObservation> {
+/// Rejects a listing that differs from the fixture's effective root entries.
+pub(super) fn ensure_expected_listing(response: &ListDirectoryResponse) -> Result<()> {
     let directory = response
         .directory
         .as_ref()
@@ -99,9 +98,7 @@ pub(super) fn inspect_response(response: &ListDirectoryResponse) -> Result<Seman
         names == expected,
         "directory listing mismatch; expected {expected:?}, received {names:?}"
     );
-    Ok(SemanticObservation {
-        root_entry_names: names,
-    })
+    Ok(())
 }
 
 fn expected_entry_names() -> Vec<String> {
@@ -115,36 +112,9 @@ fn expected_entry_names() -> Vec<String> {
     names.into_iter().collect()
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub(super) struct WorkloadManifest {
-    revision: String,
-    launches: u8,
-    cached_requests_per_launch: u64,
-    self_ignored_directories: usize,
-    proxy_ignored_directories: usize,
-    mixed_directories: usize,
-    ordinary_directories: usize,
-    files_per_ignored_directory: usize,
-    directly_ignored_files: usize,
-}
-
-impl WorkloadManifest {
-    pub(super) fn fixed() -> Self {
-        Self {
-            revision: WORKLOAD_REVISION.to_owned(),
-            launches: RUN_COUNT,
-            cached_requests_per_launch: CACHED_REQUEST_COUNT,
-            self_ignored_directories: SELF_IGNORED_DIRECTORY_COUNT,
-            proxy_ignored_directories: PROXY_IGNORED_DIRECTORY_COUNT,
-            mixed_directories: MIXED_DIRECTORY_COUNT,
-            ordinary_directories: ORDINARY_DIRECTORY_COUNT,
-            files_per_ignored_directory: FILES_PER_IGNORED_DIRECTORY,
-            directly_ignored_files: DIRECTLY_IGNORED_FILE_COUNT,
-        }
-    }
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub(super) struct SemanticObservation {
-    root_entry_names: Vec<String>,
+/// Names the fixture and request counts a compatible baseline shares.
+pub(super) fn identity() -> String {
+    format!(
+        "{WORKLOAD_REVISION}:{CACHED_REQUEST_COUNT}-cached-requests:{SELF_IGNORED_DIRECTORY_COUNT}-self-ignored:{PROXY_IGNORED_DIRECTORY_COUNT}-proxy-ignored:{MIXED_DIRECTORY_COUNT}-mixed:{ORDINARY_DIRECTORY_COUNT}-ordinary:{FILES_PER_IGNORED_DIRECTORY}-files-per-ignored:{DIRECTLY_IGNORED_FILE_COUNT}-directly-ignored"
+    )
 }

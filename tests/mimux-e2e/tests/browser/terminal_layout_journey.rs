@@ -34,12 +34,8 @@ async fn layouts_compose_independent_setups_and_edit_appearance() -> Result<()> 
         expect(page.get_by_label("Title", true))
             .to_have_value("Writing")
             .await?;
-        page.locator(handles::APP_BAR_NAVIGATION)
-            .click(None)
-            .await?;
-        page.locator(handles::APP_BAR_NAVIGATION)
-            .click(None)
-            .await?;
+        get_button(page, "Back to keybars").click(None).await?;
+        get_button(page, "Back to Layout").click(None).await?;
         open_layout_management(page, "terminal-layouts-row").await?;
         page.get_by_test_id("terminal-setup-create")
             .click(None)
@@ -56,6 +52,7 @@ async fn layouts_compose_independent_setups_and_edit_appearance() -> Result<()> 
             .to_have_text("writing")
             .await?;
         get_button(page, "Appearance").click(None).await?;
+        get_button(page, "Change icon").click(None).await?;
         page.get_by_test_id("terminal-layout-icon-search")
             .fill("book", None)
             .await?;

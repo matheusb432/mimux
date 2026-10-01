@@ -1,7 +1,7 @@
 use holt_book::{story, variant};
 use leptos::prelude::*;
 
-use crate::{checkbox::Checkbox, preview::ComponentPreview};
+use crate::{preview::ComponentPreview, shared::ui::checkbox::Checkbox};
 
 #[variant]
 fn interactive() -> AnyView {

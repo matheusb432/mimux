@@ -80,6 +80,24 @@ impl KeybarDraft {
         self.replace(placements)
     }
 
+    pub(super) fn move_to(
+        &mut self,
+        target: TerminalActionId,
+        destination: usize,
+    ) -> Result<(), KeybarDraftError> {
+        let mut placements = self.placements().to_vec();
+        if destination >= placements.len() {
+            return Err(KeybarDraftError::MoveUnavailable);
+        }
+        let index = placements
+            .iter()
+            .position(|candidate| *candidate == target)
+            .ok_or(KeybarDraftError::Missing)?;
+        let action = placements.remove(index);
+        placements.insert(destination, action);
+        self.replace(placements)
+    }
+
     fn replace(&mut self, placements: Vec<TerminalActionId>) -> Result<(), KeybarDraftError> {
         self.configuration = TerminalKeybarConfiguration::try_new(placements)
             .map_err(|_| KeybarDraftError::Invalid)?;
@@ -114,6 +132,23 @@ mod tests {
         assert_eq!(draft.placements(), &[escape, custom, paste]);
         assert_eq!(draft.remove(custom), Ok(()));
         assert_eq!(draft.placements(), &[escape, paste]);
+    }
+
+    #[test]
+    fn direct_moves_preserve_other_items_and_reject_out_of_bounds_destinations() {
+        let first = built_in(TerminalBuiltInAction::Escape);
+        let second = built_in(TerminalBuiltInAction::PasteClipboard);
+        let third = TerminalActionId::try_new(7).unwrap();
+        let mut draft = draft(vec![first, second, third]);
+        assert_eq!(draft.move_to(first, 2), Ok(()));
+        assert_eq!(draft.placements(), &[second, third, first]);
+        assert_eq!(draft.move_to(first, 0), Ok(()));
+        assert_eq!(draft.placements(), &[first, second, third]);
+        assert_eq!(
+            draft.move_to(first, 3),
+            Err(KeybarDraftError::MoveUnavailable)
+        );
+        assert_eq!(draft.placements(), &[first, second, third]);
     }
 
     #[test]

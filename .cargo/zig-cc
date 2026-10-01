@@ -1,0 +1,19 @@
+#!/bin/sh
+# Compiles C for Linux GNU targets with the mise-pinned Zig toolchain.
+set -eu
+
+host_target="--target=$(uname -m)-unknown-linux-gnu"
+for argument do
+  shift
+  case $argument in
+    # Native mode keeps host headers such as Debian's multiarch OpenSSL visible.
+    "$host_target") continue ;;
+    # Zig spells Rust's Linux triples without the vendor.
+    --target=*-unknown-linux-gnu) argument="${argument%-unknown-linux-gnu}-linux-gnu" ;;
+  esac
+  set -- "$@" "$argument"
+done
+
+# Baseline matches rustc's default CPU instead of Zig's native default. Zig also
+# enables trapping UBSan in unoptimized C, which turns benign upstream UB into crashes.
+exec zig cc -mcpu=baseline -fno-sanitize=undefined "$@"

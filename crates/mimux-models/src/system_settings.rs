@@ -47,20 +47,54 @@ pub struct FileIconThemeError {
     value: String,
 }
 
+/// Names a supported terminal multiplexer that owns persistent sessions.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum TerminalMultiplexer {
+    Tmux,
+    Zellij,
+}
+
+impl TerminalMultiplexer {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Tmux => "tmux",
+            Self::Zellij => "zellij",
+        }
+    }
+}
+
 /// Selects the process-wide lifecycle used for terminal shells.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub enum TerminalShellLifecycle {
-    Tmux,
+    /// Attaches persistent sessions owned by an external multiplexer.
+    Multiplexer(TerminalMultiplexer),
+    /// Runs login shells owned by the Mimux server process.
     #[default]
     Shell,
 }
 
 impl TerminalShellLifecycle {
+    pub const ALL: [Self; 3] = [
+        Self::Shell,
+        Self::Multiplexer(TerminalMultiplexer::Tmux),
+        Self::Multiplexer(TerminalMultiplexer::Zellij),
+    ];
+
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Tmux => "tmux",
+            Self::Multiplexer(multiplexer) => multiplexer.as_str(),
             Self::Shell => "shell",
+        }
+    }
+
+    /// Returns the multiplexer that owns persistent sessions, or `None` for direct shells.
+    #[must_use]
+    pub const fn multiplexer(self) -> Option<TerminalMultiplexer> {
+        match self {
+            Self::Multiplexer(multiplexer) => Some(multiplexer),
+            Self::Shell => None,
         }
     }
 }
@@ -70,7 +104,8 @@ impl TryFrom<&str> for TerminalShellLifecycle {
 
     fn try_from(value: &str) -> Result<Self, Self::Error> {
         match value {
-            "tmux" => Ok(Self::Tmux),
+            "tmux" => Ok(Self::Multiplexer(TerminalMultiplexer::Tmux)),
+            "zellij" => Ok(Self::Multiplexer(TerminalMultiplexer::Zellij)),
             "shell" => Ok(Self::Shell),
             value => Err(TerminalShellLifecycleError {
                 value: value.to_owned(),
@@ -152,13 +187,18 @@ mod tests {
             TerminalShellLifecycle::default(),
             TerminalShellLifecycle::Shell
         );
-        assert_eq!(TerminalShellLifecycle::Tmux.as_str(), "tmux");
-        assert_eq!(TerminalShellLifecycle::Shell.as_str(), "shell");
         assert_eq!(
-            TerminalShellLifecycle::try_from("shell").unwrap(),
-            TerminalShellLifecycle::Shell
+            TerminalShellLifecycle::ALL.map(TerminalShellLifecycle::as_str),
+            ["shell", "tmux", "zellij"]
         );
+        for lifecycle in TerminalShellLifecycle::ALL {
+            assert_eq!(
+                TerminalShellLifecycle::try_from(lifecycle.as_str()).unwrap(),
+                lifecycle
+            );
+        }
         assert!(TerminalShellLifecycle::try_from("direct").is_err());
+        assert!(TerminalShellLifecycle::try_from("Zellij").is_err());
     }
 
     #[test]

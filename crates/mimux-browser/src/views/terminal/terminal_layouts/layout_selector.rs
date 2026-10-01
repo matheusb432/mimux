@@ -199,8 +199,10 @@ fn CreateLayout(
     on_dirty: Callback<bool>,
 ) -> impl IntoView {
     let app_bar = RoutedAppBarController::provide();
+    // Reconfiguring the editor must not remount its guide and close a running tour.
+    let guide = Memo::new(move |_| app_bar.guide());
     view! {
-        <AppBar title=app_bar.title() on_back=app_bar.on_back()>
+        <AppBar title=app_bar.title() guide on_back=app_bar.on_back()>
             {move || app_bar.action()}
         </AppBar>
         <LayoutEditor on_back on_saved on_dirty />

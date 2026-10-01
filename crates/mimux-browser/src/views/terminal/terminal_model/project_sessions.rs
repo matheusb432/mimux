@@ -46,7 +46,7 @@ mod tests {
             ProjectMuxSessionName::try_new(canonical).unwrap(),
             ProjectPath::try_new(format!("/projects/{id}")).unwrap(),
             Some(ProjectColor::default()),
-            ProjectStatus::Enabled,
+            ProjectStatus::Active,
         )
     }
 

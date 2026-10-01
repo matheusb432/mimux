@@ -17,11 +17,13 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     translations.emit_diagnostics();
     translations.rerun_if_locales_changed();
+    // Locale string arrays are promoted constants.
     let attributes = r"#![allow(
         clippy::default_trait_access,
         clippy::excessive_nesting,
         clippy::expect_used,
         clippy::ignored_unit_patterns,
+        clippy::large_stack_arrays,
         clippy::match_same_arms,
         clippy::must_use_candidate,
         clippy::single_match_else,

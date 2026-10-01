@@ -8,8 +8,8 @@ pub(crate) mod project_terminal_tab_title;
 pub(crate) mod workspace_navigation;
 
 use mimux_models::{
-    Project, ProjectChanges, ProjectFileIgnoreMode, ProjectMuxSessionName, ProjectName,
-    ProjectPath, ProjectPushNotifications, SetField, ViewableFileExtensions,
+    NewProject, Project, ProjectChanges, ProjectFileIgnoreMode, ProjectId, ProjectMuxSessionName,
+    ProjectName, ProjectPath, ProjectPushNotifications, SetField, ViewableFileExtensions,
     project::upload_directory::ProjectUploadDirectory,
 };
 
@@ -48,6 +48,22 @@ impl ProjectMetadata {
         }
     }
 
+    /// Completes the metadata into a project to create; the form chooses no project color.
+    pub(crate) fn into_new_project(self, id: ProjectId) -> NewProject {
+        NewProject {
+            id,
+            display_name: self.display_name,
+            directory: self.directory,
+            mux_session_name: self.mux_session_name,
+            color: None,
+            viewable_extensions: self.viewable_extensions,
+            file_ignore_mode: self.file_ignore_mode,
+            upload_directory: self.upload_directory,
+            terminal_layout: self.terminal_layout,
+            push_notifications: self.push_notifications,
+        }
+    }
+
     /// Returns the metadata as it will read once the changes are stored.
     pub(crate) fn with_changes(mut self, changes: ProjectChanges) -> Self {
         changes.terminal_layout.apply(&mut self.terminal_layout);
@@ -82,13 +98,13 @@ impl From<&Project> for ProjectMetadata {
 }
 
 /// Keeps only projects that product consumers may expose outside catalog management.
-pub(crate) fn enabled_projects(projects: impl IntoIterator<Item = Project>) -> Vec<Project> {
-    projects.into_iter().filter(Project::is_enabled).collect()
+pub(crate) fn active_projects(projects: impl IntoIterator<Item = Project>) -> Vec<Project> {
+    projects.into_iter().filter(Project::is_active).collect()
 }
 
 #[cfg(test)]
 mod tests {
-    use mimux_models::{ProjectId, ProjectStatus};
+    use mimux_models::ProjectStatus;
 
     use super::*;
 
@@ -104,14 +120,14 @@ mod tests {
     }
 
     #[test]
-    fn product_catalog_excludes_disabled_projects() {
+    fn product_catalog_excludes_paused_projects() {
         let projects = [
-            project("AA", ProjectStatus::Enabled),
-            project("BB", ProjectStatus::Disabled),
+            project("AA", ProjectStatus::Active),
+            project("BB", ProjectStatus::Paused),
         ];
 
         assert_eq!(
-            enabled_projects(projects)
+            active_projects(projects)
                 .into_iter()
                 .map(|project| project.id().to_string())
                 .collect::<Vec<_>>(),
@@ -121,7 +137,7 @@ mod tests {
 
     #[test]
     fn unchanged_metadata_selects_no_fields() {
-        let project = project("MUX", ProjectStatus::Enabled);
+        let project = project("MUX", ProjectStatus::Active);
 
         assert!(
             ProjectMetadata::from(&project)
@@ -132,7 +148,7 @@ mod tests {
 
     #[test]
     fn edited_fields_are_selected_and_apply_back_onto_the_metadata() {
-        let project = project("MUX", ProjectStatus::Enabled);
+        let project = project("MUX", ProjectStatus::Active);
         let edited = ProjectMetadata {
             mux_session_name: ProjectMuxSessionName::try_new("mux-phone").unwrap(),
             push_notifications: ProjectPushNotifications::Disabled,

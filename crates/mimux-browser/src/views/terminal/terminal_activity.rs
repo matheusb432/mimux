@@ -3,10 +3,10 @@ use mimux_models::{
     SessionName,
     terminal_activity::{TerminalActivitySnapshot, TerminalActivitySubscriptions},
 };
-use mimux_transport::client::ConnState;
+use mimux_transport::client::{ConnState, ResumeStrategy};
 use mimux_wire::{
     terminal::TerminalReconnectPolicy,
-    terminal_activity::{self, TerminalActivityClientFrame, TerminalActivityServerFrame},
+    terminal_activity::{self, TerminalActivityClientFrame},
 };
 
 use super::{
@@ -143,7 +143,8 @@ fn open_activity_connection(
         expect_context::<super::available_terminal_sessions::AvailableTerminalSessionsContext>();
     TerminalConnection::start(TerminalConnectionConfig {
         client: expect_context::<mimux_client::MimuxClient>(),
-        request: mimux_wire::pb::stream_open::Request::Activity(true),
+        open_request: Box::new(|| mimux_wire::pb::stream_open::Request::Activity(true)),
+        resume_strategy: ResumeStrategy::Reopen,
         reconnect_policy_initial: TerminalReconnectPolicy::Automatic,
         on_open: Box::new(move |connection| {
             if let Some(subscriptions) = subscriptions.get_untracked() {
@@ -169,45 +170,29 @@ fn open_activity_connection(
             }
         }),
         on_frame: Box::new(move |connection, event| {
-            let Ok(frame) = terminal_activity::decode(event) else {
+            let Ok(snapshot) = terminal_activity::decode(&event) else {
                 context.snapshot.set(TerminalActivitySnapshot::Unavailable);
                 connection.close_protocol();
                 return;
             };
-            let recovering = connection.state() == ConnState::Degraded;
-            connection.record_valid_frame();
-            match frame {
-                TerminalActivityServerFrame::Snapshot(snapshot) => {
-                    connection.accept_handshake();
-                    if matches!(snapshot, TerminalActivitySnapshot::Unsupported) {
-                        connection.set_automatic_reconnect(false);
-                    }
-                    let sessions_changed =
-                        context
-                            .snapshot
-                            .with_untracked(|previous| match (previous, &snapshot) {
-                                (
-                                    TerminalActivitySnapshot::Known(previous),
-                                    TerminalActivitySnapshot::Known(next),
-                                ) => !previous.same_sessions(next),
-                                (_, TerminalActivitySnapshot::Known(_)) => true,
-                                _ => false,
-                            });
-                    context.receive(snapshot);
-                    if sessions_changed {
-                        available_sessions.refetch();
-                    }
-                }
-                TerminalActivityServerFrame::Heartbeat => {
-                    connection.send_encoded_frame(&terminal_activity::encode_client(
-                        TerminalActivityClientFrame::HeartbeatAck,
-                    ));
-                    if recovering {
-                        connection.send_encoded_frame(&terminal_activity::encode_client(
-                            TerminalActivityClientFrame::Refresh,
-                        ));
-                    }
-                }
+            connection.accept_handshake();
+            if matches!(snapshot, TerminalActivitySnapshot::Unsupported) {
+                connection.set_automatic_reconnect(false);
+            }
+            let sessions_changed =
+                context
+                    .snapshot
+                    .with_untracked(|previous| match (previous, &snapshot) {
+                        (
+                            TerminalActivitySnapshot::Known(previous),
+                            TerminalActivitySnapshot::Known(next),
+                        ) => !previous.same_sessions(next),
+                        (_, TerminalActivitySnapshot::Known(_)) => true,
+                        _ => false,
+                    });
+            context.receive(snapshot);
+            if sessions_changed {
+                available_sessions.refetch();
             }
         }),
     })

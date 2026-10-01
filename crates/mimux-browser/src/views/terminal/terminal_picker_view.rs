@@ -1,19 +1,22 @@
 use std::collections::HashMap;
 
-use leptos::prelude::*;
+use leptos::{prelude::*, task::spawn_local};
 use leptos_i18n::t_string;
+use mimux_client::MimuxClient;
 use mimux_i18n::{list_profiles_error_message, list_projects_error_message, use_i18n};
 use mimux_models::{Project, ProjectAppearance, SessionName};
 use mimux_ui_contracts::test_ids;
 
 use super::{
     available_terminal_sessions::AvailableTerminalSessionsContext,
-    profile_terminal_tabs::ProfileTerminalTabsContext,
+    home_tour, other_sessions_tour,
+    profile_terminal_tabs::{ProfileTerminalTabsContext, persist_closed_terminals},
+    terminal_activity::TerminalActivityContext,
     terminal_model::{
         project_sessions::project_for_session,
         terminal_tabs::{VisibleTerminalTab, visible_tabs},
     },
-    terminal_state::{TerminalSessions, TerminalSessionsContext},
+    terminal_state::{TerminalSessions, TerminalSessionsContext, TerminalStatus},
     ui::{
         manage_projects_action::ManageProjectsAction, profile_switcher::ProfileSwitcher,
         terminal_status::TerminalSessionStatusGlyph,
@@ -22,15 +25,19 @@ use super::{
 use crate::{
     app::application_navigation::use_app_navigation,
     shared::{
+        error::log_error,
         grpc::RequestError,
+        toast::toast_context::ToastContext,
         ui::{
             app_bar::AppBar,
             button::{Button, ButtonSize},
             chevron::Chevron,
+            dialog::{ConfirmationDialog, ConfirmationDialogContent, DialogActions},
+            guided_tour::GuidedTourButton,
             header_icon_button::HeaderIconButton,
+            icon_button::{IconButton, IconButtonTone, IconButtonVariant},
             list_row::ListRow,
             lucide_icon::LucideIcon,
-            page_title::PageTitleHelp,
             screen::Screen,
             screen_body::{ScreenBody, ScreenBodyPresentation},
             status_state::{StatusState, StatusStateVariant},
@@ -39,8 +46,8 @@ use crate::{
     views::{
         profiles::api::query::{invalidate_profile_queries, use_get_active_profile},
         projects::{
+            active_projects,
             api::query::{invalidate_project_queries, use_list_projects},
-            enabled_projects,
             project_appearance::ProjectAppearanceMark,
         },
     },
@@ -62,7 +69,7 @@ pub(crate) fn TerminalPickerView() -> impl IntoView {
     let profile_tabs = expect_context::<ProfileTerminalTabsContext>();
     let project_tabs = Memo::new(move |_| {
         let profile = profile.get().and_then(Result::ok).flatten();
-        let projects = enabled_projects(projects.get().and_then(Result::ok).unwrap_or_default());
+        let projects = active_projects(projects.get().and_then(Result::ok).unwrap_or_default());
         visible_tabs(
             profile.as_ref().map(mimux_models::Profile::projects),
             profile_tabs.tabs().as_ref(),
@@ -111,23 +118,13 @@ pub(crate) fn TerminalPickerView() -> impl IntoView {
     });
     view! {
         <Screen>
-            <AppBar
-                title
-                title_help=PageTitleHelp {
-                    label: t_string!(i18n, workspace.profile_projects_help).into(),
-                    text: t_string!(i18n, workspace.profile_projects_help).into(),
-                }
-            >
-                <div class="ml-auto flex items-center gap-1">
-                    <super::ui::terminal_tab_status::TerminalNoticeBadge />
+            <AppBar title title_visually_hidden=true>
+                <div class="flex min-w-0 flex-1 items-center">
                     <ProfileSwitcher />
+                    <GuidedTourButton tour=home_tour::HOME_TOUR anchor=home_tour::GUIDE_ANCHOR />
+                </div>
+                <div class="flex items-center gap-1">
                     <ManageProjectsAction />
-                    <HeaderIconButton
-                        aria_label=t_string!(i18n, workspace.new_project)
-                        on_click=Callback::new(move |()| navigation.settings.project_create())
-                    >
-                        <LucideIcon icon=icondata::LuPlus size=22 />
-                    </HeaderIconButton>
                     <HeaderIconButton
                         aria_label=t_string!(i18n, common.settings)
                         on_click=Callback::new(move |()| navigation.terminal.settings())
@@ -184,8 +181,12 @@ pub(crate) fn TerminalPickerView() -> impl IntoView {
                         navigation.terminal.terminal(target);
                     })
                 />
-                <div class="mt-6 [&>.list-row]:border-b-0">
+                <div
+                    class="mt-6 [&>.list-row]:border-b-0"
+                    data-tour=home_tour::MORE_PLACES_ANCHOR.value()
+                >
                     <WorkspaceLink
+                        attr:data-tour=home_tour::MANAGE_PROFILE_ANCHOR.value()
                         icon=icondata::LuSlidersHorizontal
                         label=t_string!(i18n, workspace.profile_settings).to_owned()
                         on_click=Callback::new(move |()| {
@@ -208,16 +209,103 @@ pub(crate) fn TerminalPickerView() -> impl IntoView {
                         icon=icondata::LuSquareTerminal
                         label=t_string!(i18n, workspace.other_sessions).to_owned()
                         on_click=Callback::new(move |()| navigation.terminal.other_sessions())
-                    />
+                    >
+                        <OtherSessionsNoticeBadge projects />
+                    </WorkspaceLink>
                     <WorkspaceLink
-                        icon=icondata::LuLayers
-                        label=t_string!(i18n, workspace.profiles).to_owned()
-                        test_id=test_ids::PROFILES_SETTINGS_ROW.value()
-                        on_click=Callback::new(move |()| navigation.settings.profiles())
+                        icon=icondata::LuFolderGit2
+                        label=t_string!(i18n, workspace.projects).to_owned()
+                        test_id=test_ids::PROJECTS_SETTINGS_ROW.value()
+                        on_click=Callback::new(move |()| navigation.settings.projects())
                     />
                 </div>
+                <CloseAllTerminalTabs />
             </ScreenBody>
         </Screen>
+    }
+}
+
+#[component]
+fn CloseAllTerminalTabs() -> impl IntoView {
+    let i18n = use_i18n();
+    let grpc_client = expect_context::<MimuxClient>();
+    let profile_tabs = expect_context::<ProfileTerminalTabsContext>();
+    let terminal_sessions = expect_context::<TerminalSessionsContext>().sessions;
+    let toasts = expect_context::<ToastContext>();
+    let open = RwSignal::new(false);
+    let pending = RwSignal::new(false);
+    let close = Callback::new(move |()| {
+        if pending.get_untracked() {
+            return;
+        }
+        let Some(tabs) = profile_tabs.tabs_untracked() else {
+            return;
+        };
+        let names = tabs.session_names().cloned().collect::<Vec<_>>();
+        if names.is_empty() {
+            open.set(false);
+            return;
+        }
+        let profile_id = tabs.profile_id();
+        pending.set(true);
+        let grpc_client = grpc_client.clone();
+        spawn_local(async move {
+            match persist_closed_terminals(&grpc_client, Some(profile_id), &names).await {
+                Ok(()) => {
+                    if profile_tabs.active_profile_id_untracked() == Some(profile_id) {
+                        terminal_sessions.update(|sessions| {
+                            sessions.close_sessions(&names);
+                        });
+                    }
+                    open.try_set(false);
+                }
+                Err(error) => {
+                    log_error("closing all profile project terminal tabs failed", error);
+                    toasts.error(t_string!(i18n, project_sessions.close_failed).to_owned());
+                }
+            }
+            pending.try_set(false);
+        });
+    });
+
+    view! {
+        <Show when=move || profile_tabs.tabs().is_some_and(|tabs| !tabs.tabs().is_empty())>
+            <div class="mt-4">
+                <ListRow
+                    test_id="close-all-terminal-tabs"
+                    disabled=Signal::derive(move || pending.get())
+                    on_click=Callback::new(move |()| open.set(true))
+                >
+                    <LucideIcon icon=icondata::LuX size=18 />
+                    <span class="min-w-0 flex-1 text-left">
+                        {t_string!(i18n, terminal.close_all_tabs)}
+                    </span>
+                </ListRow>
+            </div>
+        </Show>
+        <ConfirmationDialog open trigger_test_id="close-all-terminal-tabs">
+            <ConfirmationDialogContent
+                title=t_string!(i18n, terminal.close_all_tabs)
+                description=t_string!(i18n, terminal.close_all_tabs_description)
+                close_label=t_string!(i18n, common.close)
+                close_disabled=Signal::derive(move || pending.get())
+            >
+                <DialogActions slot:actions>
+                    <IconButton
+                        variant=IconButtonVariant::Primary
+                        tone=IconButtonTone::Danger
+                        aria_label_signal=Signal::derive(move || {
+                            t_string!(i18n, terminal.close_all_tabs)
+                        })
+                        aria_busy=Signal::derive(move || pending.get())
+                        disabled=Signal::derive(move || pending.get())
+                        on_click=close
+                    >
+                        <LucideIcon icon=icondata::LuX size=24 />
+                    </IconButton>
+                </DialogActions>
+            </ConfirmationDialogContent>
+        </ConfirmationDialog>
     }
 }
 
@@ -287,6 +375,7 @@ fn ProfileProjectRow(
     let target = entry.activation_name.clone();
     view! {
         <ListRow
+            attr:data-tour=home_tour::PROJECT_ANCHOR.value()
             test_id=test_ids::SESSION_BUTTON.value()
             data_tab_name=entry.name.to_string()
             on_click=Callback::new(move |()| on_select.run(target.clone()))
@@ -305,13 +394,72 @@ fn WorkspaceLink(
     label: String,
     on_click: Callback<()>,
     #[prop(optional, into)] test_id: Option<String>,
+    #[prop(optional)] children: Option<Children>,
 ) -> impl IntoView {
     view! {
         <ListRow on_click test_id=test_id.unwrap_or_default()>
             <LucideIcon icon size=18 />
             <span class="min-w-0 flex-1 text-left">{label}</span>
+            {children.map(|children| children())}
             <Chevron />
         </ListRow>
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct OtherSessionNotices {
+    count: usize,
+    failing: bool,
+}
+
+/// Counts open sessions outside every project that failed or have unviewed activity.
+#[component]
+fn OtherSessionsNoticeBadge(
+    projects: LocalResource<Result<Vec<Project>, RequestError>>,
+) -> impl IntoView {
+    let i18n = use_i18n();
+    let terminal = expect_context::<TerminalSessionsContext>();
+    let activity = expect_context::<TerminalActivityContext>();
+    let available = expect_context::<AvailableTerminalSessionsContext>();
+    let notices = Memo::new(move |_| {
+        let (Some(Ok(projects)), Some(Ok(available))) = (projects.get(), available.session_names())
+        else {
+            return OtherSessionNotices::default();
+        };
+        let selected = activity.selected();
+        terminal.sessions.with(|sessions| {
+            sessions
+                .sessions()
+                .iter()
+                .filter(|session| {
+                    selected.as_ref() != Some(&session.name)
+                        && project_for_session(&projects, &available, &session.name).is_none()
+                })
+                .fold(OtherSessionNotices::default(), |notices, session| {
+                    let failed = session.status() == TerminalStatus::Failed;
+                    let pending = activity.has_pending(std::slice::from_ref(&session.name));
+                    OtherSessionNotices {
+                        count: notices.count + usize::from(failed || pending),
+                        failing: notices.failing || failed,
+                    }
+                })
+        })
+    });
+    view! {
+        <span
+            role="status"
+            data-testid=test_ids::TERMINAL_NOTICE_BADGE.value()
+            aria-label=move || {
+                t_string!(i18n, terminal_activity.notice_count, count = notices.get().count)
+            }
+            class="terminal-notice-badge"
+            class:hidden=move || notices.get().count == 0
+            class:bg-terminal-failure=move || notices.get().failing
+            class:text-on-terminal-failure=move || notices.get().failing
+            class:bg-text=move || !notices.get().failing
+        >
+            {move || notices.get().count}
+        </span>
     }
 }
 
@@ -347,6 +495,7 @@ pub(crate) fn OtherSessionsView() -> impl IntoView {
             <AppBar
                 title=t_string!(i18n, workspace.other_sessions)
                 on_back=Callback::new(move |()| navigation.terminal.picker())
+                guide=other_sessions_tour::OTHER_SESSIONS_TOUR
             />
             <ScreenBody presentation=ScreenBodyPresentation::Picker>
                 <Show when=loading>
@@ -380,26 +529,29 @@ pub(crate) fn OtherSessionsView() -> impl IntoView {
                 <Show when=move || !loading() && !failed() && names.get().is_empty()>
                     <StatusState message=t_string!(i18n, workspace.no_sessions) />
                 </Show>
-                <For each=move || names.get() key=Clone::clone let:name>
-                    {
-                        let target = name.clone();
-                        view! {
-                            <ListRow
-                                test_id=test_ids::SESSION_BUTTON.value()
-                                data_tab_name=name.to_string()
-                                on_click=Callback::new(move |()| {
-                                    navigation.terminal.terminal(target.clone());
-                                })
-                            >
-                                <LucideIcon icon=icondata::LuSquareTerminal size=20 />
-                                <span class="min-w-0 flex-1 truncate text-left font-mono">
-                                    {name.to_string()}
-                                </span>
-                                <Chevron />
-                            </ListRow>
+                <div data-tour=other_sessions_tour::LIST_ANCHOR.value()>
+                    <For each=move || names.get() key=Clone::clone let:name>
+                        {
+                            let target = name.clone();
+                            view! {
+                                <ListRow
+                                    attr:data-tour=other_sessions_tour::SESSION_ANCHOR.value()
+                                    test_id=test_ids::SESSION_BUTTON.value()
+                                    data_tab_name=name.to_string()
+                                    on_click=Callback::new(move |()| {
+                                        navigation.terminal.terminal(target.clone());
+                                    })
+                                >
+                                    <LucideIcon icon=icondata::LuSquareTerminal size=20 />
+                                    <span class="min-w-0 flex-1 truncate text-left font-mono">
+                                        {name.to_string()}
+                                    </span>
+                                    <Chevron />
+                                </ListRow>
+                            }
                         }
-                    }
-                </For>
+                    </For>
+                </div>
             </ScreenBody>
         </Screen>
     }

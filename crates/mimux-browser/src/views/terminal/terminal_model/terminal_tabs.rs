@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use mimux_models::{ProfileProject, ProfileTerminalTabs, Project, ProjectId, SessionName};
 
 use super::project_sessions::project_session_names;
+use crate::shared::sequence::{SequenceDirection, nearest_available};
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(in crate::views::terminal) struct VisibleTerminalTab {
@@ -19,6 +20,15 @@ pub(in crate::views::terminal) struct VisibleTerminalTab {
 pub(in crate::views::terminal) enum TerminalTabDirection {
     Previous,
     Next,
+}
+
+impl From<TerminalTabDirection> for SequenceDirection {
+    fn from(direction: TerminalTabDirection) -> Self {
+        match direction {
+            TerminalTabDirection::Previous => Self::Previous,
+            TerminalTabDirection::Next => Self::Next,
+        }
+    }
 }
 
 impl VisibleTerminalTab {
@@ -161,11 +171,8 @@ pub(in crate::views::terminal) fn step_workspace_context(
     if let Some(name) = adjacent.and_then(|slot| tab.session_names.get(slot)) {
         return Some(name.clone());
     }
-    let project = match direction {
-        TerminalTabDirection::Previous => project.checked_sub(1)?,
-        TerminalTabDirection::Next => project + 1,
-    };
-    tabs.get(project).map(|tab| tab.activation_name.clone())
+    let next = nearest_available(tabs, project, direction.into(), |tab| tab.is_open)?;
+    Some(tabs[next].activation_name.clone())
 }
 
 #[cfg(test)]
@@ -204,7 +211,7 @@ mod tests {
             ProjectMuxSessionName::try_new(mux_session_name).unwrap(),
             mimux_models::ProjectPath::try_new(format!("/projects/{id}")).unwrap(),
             Some(ProjectColor::default()),
-            mimux_models::ProjectStatus::Enabled,
+            mimux_models::ProjectStatus::Active,
         )
     }
 
@@ -326,28 +333,51 @@ mod tests {
     }
 
     #[test]
-    fn horizontal_steps_reach_the_adjacent_project_even_before_it_is_open() {
-        let projects = [
-            tracked_project("AA", "first"),
-            tracked_project("BB", "closed"),
-            tracked_project("CC", "last"),
-        ];
-        let live = names(&["first", "closed", "last"]);
-        let profile = profile_projects(&["AA", "BB", "CC"]);
-        for open in [names(&[]), names(&["first"]), names(&["first", "last"])] {
-            let tabs = visible_tabs(Some(&profile), None, None, &projects, &live, &open);
+    fn horizontal_steps_skip_closed_projects_and_keep_the_selected_context() {
+        let projects = tracked_projects(&["AA", "BB", "CC", "DD", "EE"]);
+        let profile = profile_projects(&["AA", "BB", "CC", "DD", "EE"]);
+        let live = names(&["aa", "bb", "cc", "dd", "dd-1", "ee", "scratch"]);
+        let open = names(&["aa", "dd", "dd-1", "scratch"]);
+        let selections = HashMap::from([(ProjectId::try_new("DD").unwrap(), name("dd-1"))]);
+        let tabs = visible_tabs(
+            Some(&profile),
+            None,
+            Some(&selections),
+            &projects,
+            &live,
+            &open,
+        );
+
+        for (current, direction, expected) in [
+            ("aa", TerminalTabDirection::Next, Some("dd-1")),
+            ("dd", TerminalTabDirection::Previous, Some("aa")),
+            ("dd-1", TerminalTabDirection::Next, Some("scratch")),
+            ("scratch", TerminalTabDirection::Previous, Some("dd-1")),
+            ("aa", TerminalTabDirection::Previous, None),
+            ("scratch", TerminalTabDirection::Next, None),
+            ("unknown", TerminalTabDirection::Next, None),
+        ] {
             assert_eq!(
-                step_workspace_context(&tabs, &name("first"), TerminalTabDirection::Next),
-                Some(name("closed"))
+                step_workspace_context(&tabs, &name(current), direction),
+                expected.map(name),
+                "{current} {direction:?}"
             );
-            assert_eq!(
-                step_workspace_context(&tabs, &name("first"), TerminalTabDirection::Previous),
-                None
-            );
-            assert_eq!(
-                step_workspace_context(&tabs, &name("unknown"), TerminalTabDirection::Next),
-                None
-            );
+        }
+    }
+
+    #[test]
+    fn horizontal_steps_stop_when_every_other_project_is_closed() {
+        let projects = tracked_projects(&["AA", "BB", "CC"]);
+        let tabs = visible_tabs(
+            Some(&profile_projects(&["AA", "BB", "CC"])),
+            None,
+            None,
+            &projects,
+            &names(&["aa", "bb", "cc"]),
+            &names(&["bb"]),
+        );
+        for direction in [TerminalTabDirection::Previous, TerminalTabDirection::Next] {
+            assert_eq!(step_workspace_context(&tabs, &name("bb"), direction), None);
         }
     }
 

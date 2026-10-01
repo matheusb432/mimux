@@ -9,6 +9,8 @@ pub enum SettingsRowPresentation {
     Standard,
     /// Uses the compact rhythm of a popover menu.
     CompactMenu,
+    /// Places a field below its label on phone-sized screens.
+    Field,
 }
 
 /// Renders one settings or menu row, using a button when an action is provided.
@@ -26,7 +28,8 @@ pub fn SettingsRow(
     #[prop(optional, into)] aria_busy: Option<Signal<bool>>,
     #[prop(optional, into)] test_id: Option<String>,
 ) -> impl IntoView {
-    let standard = presentation == SettingsRowPresentation::Standard;
+    let standard = presentation != SettingsRowPresentation::CompactMenu;
+    let field = presentation == SettingsRowPresentation::Field;
     let compact_menu = presentation == SettingsRowPresentation::CompactMenu;
     let interactive = on_click.is_some();
     let test_id = test_id.unwrap_or_else(|| test_ids::SETTINGS_ROW.value().to_owned());
@@ -44,6 +47,7 @@ pub fn SettingsRow(
             {..}
             class="ui-settings-row"
             class:ui-settings-row-standard=standard
+            class:ui-settings-row-field=field
             class:ui-settings-row-compact=compact_menu
             class:ui-settings-row-interactive=interactive
             class:ui-settings-row-selected=move || selected.get()

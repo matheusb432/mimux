@@ -11,7 +11,8 @@ use crate::{
         grpc::report_request_error,
         toast::toast_context::ToastContext,
         ui::{
-            button::{Button, ButtonSize, ButtonVariant},
+            icon_button::{IconButton, IconButtonVariant},
+            lucide_icon::LucideIcon,
             note::Note,
         },
     },
@@ -27,6 +28,7 @@ use crate::{
 pub(super) struct ProfileTerminalLayoutState {
     saved: RwSignal<Option<TerminalLayoutId>>,
     value: RwSignal<ProjectTerminalLayout>,
+    save: Action<UpdateProfileTerminalLayout, ()>,
 }
 
 impl ProfileTerminalLayoutState {
@@ -44,9 +46,25 @@ impl ProfileTerminalLayoutState {
     }
 
     pub(super) fn new() -> Self {
+        let saved = RwSignal::new(None);
+        let i18n = use_i18n();
+        let toasts = expect_context::<ToastContext>();
+        let save = use_update_profile_terminal_layout(move |selection, result| match result {
+            Ok(()) => {
+                saved.set(selection);
+                toasts.success(t_string!(i18n, workspace.layout_saved));
+            }
+            Err(error) => toasts.error(report_request_error(
+                "saving profile layout failed",
+                i18n.get_locale_untracked(),
+                &error,
+                |locale, _| td_string!(locale, workspace.layout_failed).to_owned(),
+            )),
+        });
         Self {
-            saved: RwSignal::new(None),
+            saved,
             value: RwSignal::new(ProjectTerminalLayout::default()),
+            save,
         }
     }
 
@@ -64,43 +82,37 @@ impl ProfileTerminalLayoutState {
 }
 
 #[component]
-pub(super) fn ProfileTerminalLayout(
+pub(super) fn ProfileTerminalLayout(state: ProfileTerminalLayoutState) -> impl IntoView {
+    let i18n = use_i18n();
+    view! {
+        <TerminalLayoutField value=state.value label=t_string!(i18n, workspace.layout).to_owned() />
+        <Note>{t_string!(i18n, workspace.profile_hint)}</Note>
+    }
+}
+
+#[component]
+pub(super) fn ProfileTerminalLayoutSave(
     profile_id: ProfileId,
     state: ProfileTerminalLayoutState,
 ) -> impl IntoView {
     let i18n = use_i18n();
-    let toasts = expect_context::<ToastContext>();
-    let ProfileTerminalLayoutState { saved, value } = state;
-    let dirty = Signal::derive(move || state.dirty());
-    let update = use_update_profile_terminal_layout(move |selection, result| match result {
-        Ok(()) => {
-            saved.set(selection);
-            toasts.success(t_string!(i18n, workspace.layout_saved));
-        }
-        Err(error) => toasts.error(report_request_error(
-            "saving profile layout failed",
-            i18n.get_locale_untracked(),
-            &error,
-            |locale, _| td_string!(locale, workspace.layout_failed).to_owned(),
-        )),
-    });
     view! {
-        <TerminalLayoutField value label=t_string!(i18n, workspace.layout).to_owned() />
-        <Note>{t_string!(i18n, workspace.profile_hint)}</Note>
-        <Button
-            size=ButtonSize::Compact
-            variant=ButtonVariant::AccentSubtle
-            disabled=Signal::derive(move || !dirty.get() || update.pending().get())
+        <IconButton
+            variant=IconButtonVariant::Primary
+            aria_label=t_string!(i18n, common.save)
+            disabled=Signal::derive(move || !state.dirty())
+            aria_busy=state.save.pending()
             on_click=Callback::new(move |()| {
-                update
+                state
+                    .save
                     .dispatch_local(UpdateProfileTerminalLayout {
                         profile: profile_id,
-                        layout: value.get_untracked().selection(),
-                        observed: saved.get_untracked(),
+                        layout: state.value.get_untracked().selection(),
+                        observed: state.saved.get_untracked(),
                     });
             })
         >
-            {t_string!(i18n, common.save)}
-        </Button>
+            <LucideIcon icon=icondata::LuSave size=18 />
+        </IconButton>
     }
 }

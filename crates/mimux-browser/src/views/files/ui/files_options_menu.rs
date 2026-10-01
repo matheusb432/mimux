@@ -12,6 +12,7 @@ use crate::{
         grpc::report_request_error,
         toast::toast_context::ToastContext,
         ui::{
+            dialog::{DialogModal, DialogRoot},
             disclosure::use_disclosure_with_initial,
             header_icon_button::HeaderIconButton,
             list_item_text::{ListItemText, ListItemTextPresentation},
@@ -65,6 +66,7 @@ pub(in crate::views::files) fn FilesOptionsMenu(
 ) -> impl IntoView {
     let i18n = use_i18n();
     let disclosure = use_disclosure_with_initial(false);
+    let help_open = RwSignal::new(false);
     close_when_disabled(disabled, move || disclosure.close());
     let app_navigation = use_app_navigation();
     let active_profile_query = use_get_active_profile();
@@ -137,6 +139,10 @@ pub(in crate::views::files) fn FilesOptionsMenu(
                     <HiddenFilesButton on_select=Callback::new(move |()| {
                         disclosure.close_and_focus_trigger();
                     }) />
+                    <FilesHelpMenuItem on_select=Callback::new(move |()| {
+                        disclosure.close_and_focus_trigger();
+                        help_open.set(true);
+                    }) />
                     <SettingsRow
                         presentation=SettingsRowPresentation::CompactMenu
                         on_click=Callback::new(move |()| {
@@ -151,6 +157,35 @@ pub(in crate::views::files) fn FilesOptionsMenu(
                 </div>
             </Show>
         </div>
+        <FilesHelpDialog open=help_open />
+    }
+}
+
+#[component]
+fn FilesHelpMenuItem(on_select: Callback<()>) -> impl IntoView {
+    let i18n = use_i18n();
+    view! {
+        <SettingsRow presentation=SettingsRowPresentation::CompactMenu on_click=on_select>
+            <ListItemText presentation=ListItemTextPresentation::CompactMenu>
+                <span>{move || t_string!(i18n, files.about)}</span>
+            </ListItemText>
+        </SettingsRow>
+    }
+}
+
+#[component]
+fn FilesHelpDialog(open: RwSignal<bool>) -> impl IntoView {
+    let i18n = use_i18n();
+    view! {
+        <DialogRoot open>
+            <DialogModal
+                title=t_string!(i18n, files.about)
+                description=t_string!(i18n, files.help)
+                close_label=t_string!(i18n, common.close)
+            >
+                <span></span>
+            </DialogModal>
+        </DialogRoot>
     }
 }
 

@@ -4,18 +4,21 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
-        mpsc::{Receiver, Sender, channel},
     },
     thread::JoinHandle,
 };
 
 use mimux_application::ports::{
-    TerminalIo, TerminalWorkingDirectory, TerminalWorkingDirectoryError,
+    TerminalInput, TerminalIo, TerminalWorkingDirectory, TerminalWorkingDirectoryError,
 };
 use mimux_models::terminal::dimensions::TerminalDimensions;
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
+use tokio::sync::mpsc::Receiver;
 
 use crate::child_process_log::{ChildExit, ChildProcessLog, ChildProcessVerbosity};
+
+/// Client input frames queued for the PTY writer; each frame holds at most 64 KiB.
+const INPUT_QUEUE_DEPTH: usize = 32;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ChildSpec {
@@ -23,10 +26,20 @@ pub struct ChildSpec {
     pub args: Vec<String>,
 }
 
+/// Names the variables a multiplexer exports to identify its own panes.
+pub(crate) const NESTED_MULTIPLEXER_ENVIRONMENT: [&str; 5] = [
+    "TMUX",
+    "TMUX_PANE",
+    "ZELLIJ",
+    "ZELLIJ_SESSION_NAME",
+    "ZELLIJ_PANE_ID",
+];
+
 fn clear_nested_multiplexer(cmd: &mut CommandBuilder) {
-    // Prevent tmux from treating the child as a nested client.
-    cmd.env_remove("TMUX");
-    cmd.env_remove("TMUX_PANE");
+    // Prevent a multiplexer from treating the child as a nested client.
+    for name in NESTED_MULTIPLEXER_ENVIRONMENT {
+        cmd.env_remove(name);
+    }
 }
 
 fn configure_term(cmd: &mut CommandBuilder) {
@@ -37,7 +50,7 @@ fn configure_term(cmd: &mut CommandBuilder) {
 /// Owns a PTY child and reaps it on drop.
 pub struct PtyProcess {
     master: Box<dyn MasterPty + Send>,
-    input: Option<Sender<Vec<u8>>>,
+    input: Option<TerminalInput>,
     reader: Option<Box<dyn std::io::Read + Send>>,
     child: Option<Box<dyn portable_pty::Child + Send + Sync>>,
     write_handle: Option<JoinHandle<()>>,
@@ -134,10 +147,10 @@ impl PtyProcess {
         let reader = pair.master.try_clone_reader()?;
         let writer = pair.master.take_writer()?;
 
-        let (input, in_rx) = channel::<Vec<u8>>();
+        let (input, in_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(INPUT_QUEUE_DEPTH);
         let input_stopped = Arc::new(AtomicBool::new(false));
         let writer_stopped = Arc::clone(&input_stopped);
-        let write_handle = std::thread::spawn(move || write_input(writer, &in_rx, &writer_stopped));
+        let write_handle = std::thread::spawn(move || write_input(writer, in_rx, &writer_stopped));
 
         Ok(Self {
             master: pair.master,
@@ -178,6 +191,13 @@ impl PtyProcess {
         self.child.as_ref().and_then(|c| c.process_id())
     }
 
+    #[cfg(windows)]
+    pub(crate) fn has_exited(&mut self) -> bool {
+        self.child
+            .as_mut()
+            .is_none_or(|child| matches!(child.try_wait(), Ok(Some(_))))
+    }
+
     fn terminate(&mut self) {
         let child_label = self.child_label.clone();
         self.terminate_with_diagnostic(&mut |signal| {
@@ -199,8 +219,9 @@ impl PtyProcess {
     fn finish_input_writer(&mut self) {
         // Attachments may retain senders after the process ends, so wake the writer explicitly.
         self.input_stopped.store(true, Ordering::Release);
+        // A full queue already has a message that will wake the writer.
         if let Some(input) = self.input.take() {
-            let _ = input.send(Vec::new());
+            let _ = input.try_send(Vec::new());
         }
         if let Some(h) = self.write_handle.take() {
             let _ = h.join();
@@ -208,8 +229,12 @@ impl PtyProcess {
     }
 }
 
-fn write_input(mut writer: Box<dyn Write + Send>, input: &Receiver<Vec<u8>>, stopped: &AtomicBool) {
-    while let Ok(data) = input.recv() {
+fn write_input(
+    mut writer: Box<dyn Write + Send>,
+    mut input: Receiver<Vec<u8>>,
+    stopped: &AtomicBool,
+) {
+    while let Some(data) = input.blocking_recv() {
         if stopped.load(Ordering::Acquire) || writer.write_all(&data).is_err() {
             break;
         }
@@ -274,6 +299,10 @@ fn terminate_child(
     _emit_unexpected_signal: &mut impl FnMut(String),
 ) {
     let pid = child.process_id();
+    if let Ok(Some(status)) = child.try_wait() {
+        log.exited(pid, &child_exit(&status));
+        return;
+    }
     log.signaled(pid, "TerminateProcess");
     let _ = child.kill();
     if let Ok(status) = child.wait() {
@@ -430,16 +459,20 @@ mod tests {
     }
 
     #[test]
-    fn clear_nested_multiplexer_removes_tmux_attach_guard_vars() {
+    fn clear_nested_multiplexer_removes_attach_guard_vars() {
         let mut cmd = CommandBuilder::new("tmux");
         cmd.env("TMUX", "/tmp/tmux/default,1,0");
         cmd.env("TMUX_PANE", "%1");
+        cmd.env("ZELLIJ", "0");
+        cmd.env("ZELLIJ_SESSION_NAME", "work");
+        cmd.env("ZELLIJ_PANE_ID", "1");
         cmd.env("MIMUX_TEST_KEEP", "keep");
 
         clear_nested_multiplexer(&mut cmd);
 
-        assert!(cmd.get_env("TMUX").is_none());
-        assert!(cmd.get_env("TMUX_PANE").is_none());
+        for name in NESTED_MULTIPLEXER_ENVIRONMENT {
+            assert!(cmd.get_env(name).is_none(), "{name} survived");
+        }
         assert_eq!(
             cmd.get_env("MIMUX_TEST_KEEP"),
             Some(std::ffi::OsStr::new("keep"))

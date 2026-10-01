@@ -1,16 +1,110 @@
 use std::{path::PathBuf, process::Stdio, time::Duration};
 
 use anyhow::Context as _;
-use mimux_models::connections::{ConnectionOrigin, TailscaleAccess};
+use mimux_models::connections::{
+    ConnectionOrigin, TAILSCALE_CLI_DURATION_MAX, TailscaleAccess, TailscaleUnavailable,
+    TailscaleUnavailableReason,
+};
 use serde::Deserialize;
 use tokio::io::{AsyncRead, AsyncReadExt as _};
 
 use crate::child_process_log::{ChildExit, ChildProcessLog, ChildProcessVerbosity};
 
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+/// Time the server grants one `mimux tailscale` process: its Tailscale budget plus startup and
+/// report output.
+const MIMUX_CLI_DURATION_MAX: Duration =
+    TAILSCALE_CLI_DURATION_MAX.saturating_add(Duration::from_secs(2));
+
 #[derive(Clone)]
 pub struct TailscaleCli {
     executable: PathBuf,
     port: u16,
+}
+
+/// Failure to obtain a trustworthy report from the `mimux tailscale` subprocess.
+#[derive(Debug, thiserror::Error)]
+pub enum TailscaleCliError {
+    #[error(
+        "Install matching mimux and mimux-server binaries, then run `mimux tailscale status` for details."
+    )]
+    Incompatible(#[source] anyhow::Error),
+    #[error(
+        "the Mimux CLI did not finish within {} seconds",
+        MIMUX_CLI_DURATION_MAX.as_secs()
+    )]
+    TimedOut,
+    #[error("running the Mimux CLI failed; run `mimux tailscale status` for details")]
+    Process(#[source] anyhow::Error),
+    /// The CLI exited without a report. `diagnostic` holds its stderr for logs only.
+    #[error("the Mimux CLI failed; run `mimux tailscale status` for details")]
+    Rejected {
+        exit_code: Option<i32>,
+        diagnostic: String,
+    },
+}
+
+impl TailscaleCliError {
+    /// Classifies this failure as the Tailscale unavailability category clients present.
+    #[must_use]
+    pub const fn reason(&self) -> TailscaleUnavailableReason {
+        match self {
+            Self::Incompatible(_) => TailscaleUnavailableReason::CliIncompatible,
+            Self::TimedOut => TailscaleUnavailableReason::CommandTimedOut,
+            Self::Process(_) | Self::Rejected { .. } => TailscaleUnavailableReason::CommandFailed,
+        }
+    }
+}
+
+/// Failure to enable or disable the Mimux Serve mapping.
+#[derive(Debug, thiserror::Error)]
+pub enum SetTailscaleAccessError {
+    #[error(transparent)]
+    Cli(#[from] TailscaleCliError),
+    /// Serve configuration Mimux does not own blocks the change. `diagnostic` is for logs only.
+    #[error("the Tailscale Serve configuration conflicts with Mimux")]
+    Conflict { diagnostic: String },
+    #[error("Tailscale is unavailable ({})", .0.reason.code())]
+    Unavailable(TailscaleUnavailable),
+}
+
+/// `mimux tailscale` subcommand whose versioned report the server decodes.
+#[derive(Clone, Copy)]
+enum TailscaleCliCommand {
+    Status,
+    Enable,
+    Disable,
+}
+
+impl TailscaleCliCommand {
+    const fn argument(self) -> &'static str {
+        match self {
+            Self::Status => "status",
+            Self::Enable => "enable",
+            Self::Disable => "disable",
+        }
+    }
+
+    /// Returns the exit code documented for `state`, or `None` when this command cannot report it.
+    const fn exit_code(self, state: &CliState) -> Option<i32> {
+        match (self, state) {
+            (Self::Status | Self::Enable, CliState::Enabled { .. })
+            | (Self::Disable, CliState::Disabled) => Some(0),
+            (Self::Status, CliState::Disabled) => Some(3),
+            (_, CliState::Conflict { .. }) => Some(4),
+            (_, CliState::Unavailable { .. }) => Some(5),
+            (Self::Enable, CliState::Disabled) | (Self::Disable, CliState::Enabled { .. }) => None,
+        }
+    }
+
+    /// Exit codes that carry a versioned report for this command.
+    const fn reported_exit_codes(self) -> &'static [i32] {
+        match self {
+            Self::Status => &[0, 3, 4, 5],
+            Self::Enable | Self::Disable => &[0, 4, 5],
+        }
+    }
 }
 
 impl TailscaleCli {
@@ -23,48 +117,65 @@ impl TailscaleCli {
         match self.inspect().await {
             Ok(status) => status,
             Err(error) => {
-                tracing::warn!(%error, "inspecting Tailscale through mimux CLI failed");
-                TailscaleAccess::Unavailable("Install matching mimux and mimux-server binaries, then run `mimux tailscale status` for details.".to_owned())
+                tracing::warn!(error = ?error, "inspecting Tailscale through mimux CLI failed");
+                TailscaleAccess::Unavailable(TailscaleUnavailable {
+                    reason: error.reason(),
+                    message: error.to_string(),
+                })
             }
         }
     }
 
-    async fn inspect(&self) -> anyhow::Result<TailscaleAccess> {
-        let (_, stdout, _) = self.run(&["status", "--json"]).await?;
-        let report: CliReport =
-            serde_json::from_slice(&stdout).context("decoding the CLI Tailscale status")?;
-        anyhow::ensure!(
-            report.schema_version == 1,
-            "unsupported Tailscale CLI report version"
-        );
-        match report.state {
-            CliState::Enabled { url } => {
-                let origin = ConnectionOrigin::parse(&url)?;
-                anyhow::ensure!(origin.is_secure(), "Tailscale reported a non-HTTPS origin");
-                Ok(TailscaleAccess::Enabled(origin))
+    async fn inspect(&self) -> Result<TailscaleAccess, TailscaleCliError> {
+        self.report(TailscaleCliCommand::Status).await
+    }
+
+    /// Applies the requested mapping and returns the resulting access the CLI reported.
+    ///
+    /// # Errors
+    ///
+    /// Returns the typed conflict or unavailable reason from the CLI report, or a CLI failure
+    /// when no trustworthy report exists.
+    pub async fn set_enabled(
+        &self,
+        enabled: bool,
+    ) -> Result<TailscaleAccess, SetTailscaleAccessError> {
+        let command = if enabled {
+            TailscaleCliCommand::Enable
+        } else {
+            TailscaleCliCommand::Disable
+        };
+        match self.report(command).await? {
+            TailscaleAccess::Conflict(diagnostic) => {
+                Err(SetTailscaleAccessError::Conflict { diagnostic })
             }
-            CliState::Disabled => Ok(TailscaleAccess::Available),
-            CliState::Conflict { reason } => Ok(TailscaleAccess::Conflict(reason)),
-            CliState::Unavailable { reason } => Ok(TailscaleAccess::Unavailable(reason)),
+            TailscaleAccess::Unavailable(error) => Err(SetTailscaleAccessError::Unavailable(error)),
+            access => Ok(access),
         }
     }
 
-    pub async fn set_enabled(&self, enabled: bool) -> anyhow::Result<()> {
-        let (status, _, stderr) = self
-            .run(&[if enabled { "enable" } else { "disable" }])
-            .await?;
-        anyhow::ensure!(
-            status.success(),
-            "{}",
-            String::from_utf8_lossy(&stderr).trim()
-        );
-        Ok(())
+    /// Runs `command` with a JSON report and decodes the report its exit code promises.
+    async fn report(
+        &self,
+        command: TailscaleCliCommand,
+    ) -> Result<TailscaleAccess, TailscaleCliError> {
+        let (status, stdout, stderr) = self.run(&[command.argument(), "--json"]).await?;
+        if !status
+            .code()
+            .is_some_and(|code| command.reported_exit_codes().contains(&code))
+        {
+            return Err(TailscaleCliError::Rejected {
+                exit_code: status.code(),
+                diagnostic: String::from_utf8_lossy(&stderr).trim().to_owned(),
+            });
+        }
+        decode_report(command, status, &stdout).map_err(TailscaleCliError::Incompatible)
     }
 
     async fn run(
         &self,
         arguments: &[&str],
-    ) -> anyhow::Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>)> {
+    ) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>), TailscaleCliError> {
         let mut command = tokio::process::Command::new(&self.executable);
         command
             .args(["--port", &self.port.to_string(), "tailscale"])
@@ -73,21 +184,30 @@ impl TailscaleCli {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        // A detached server would otherwise open a console for this child.
+        #[cfg(windows)]
+        command.creation_flags(CREATE_NO_WINDOW);
         let log = ChildProcessLog::for_tokio_command(&command, ChildProcessVerbosity::Debug);
         let mut child = command
             .spawn()
-            .inspect_err(|error| log.spawn_failed(error))?;
+            .inspect_err(|error| log.spawn_failed(error))
+            .map_err(|error| match error.kind() {
+                std::io::ErrorKind::NotFound => TailscaleCliError::Incompatible(error.into()),
+                _ => TailscaleCliError::Process(error.into()),
+            })?;
         let pid = child.id();
         log.spawned(pid);
         let stdout = child
             .stdout
             .take()
-            .context("capturing the Mimux CLI output")?;
+            .context("capturing Mimux CLI stdout")
+            .map_err(TailscaleCliError::Process)?;
         let stderr = child
             .stderr
             .take()
-            .context("capturing the Mimux CLI diagnostic")?;
-        let result = tokio::time::timeout(Duration::from_secs(30), async {
+            .context("capturing Mimux CLI stderr")
+            .map_err(TailscaleCliError::Process)?;
+        let result = tokio::time::timeout(MIMUX_CLI_DURATION_MAX, async {
             tokio::try_join!(read_bounded(stdout), read_bounded(stderr), child.wait())
         })
         .await;
@@ -105,10 +225,47 @@ impl TailscaleCli {
                     log.exited(pid, &ChildExit::from(status));
                 }
                 match failure {
-                    Ok(Err(error)) => Err(error).context("reading Mimux CLI output"),
-                    _ => anyhow::bail!("the Mimux CLI did not finish within 30 seconds"),
+                    Ok(Err(error)) => Err(TailscaleCliError::Process(error.into())),
+                    _ => Err(TailscaleCliError::TimedOut),
                 }
             }
+        }
+    }
+}
+
+fn decode_report(
+    command: TailscaleCliCommand,
+    status: std::process::ExitStatus,
+    stdout: &[u8],
+) -> anyhow::Result<TailscaleAccess> {
+    let report: CliReport =
+        serde_json::from_slice(stdout).context("decoding the CLI Tailscale report")?;
+    anyhow::ensure!(
+        report.schema_version == 1,
+        "unsupported Tailscale CLI report version"
+    );
+    let expected_exit = command
+        .exit_code(&report.state)
+        .context("Tailscale CLI reported a state its command cannot produce")?;
+    anyhow::ensure!(
+        status.code() == Some(expected_exit),
+        "Tailscale CLI report disagrees with its exit status"
+    );
+    match report.state {
+        CliState::Enabled { url } => {
+            let origin = ConnectionOrigin::parse(&url)?;
+            anyhow::ensure!(origin.is_secure(), "Tailscale reported a non-HTTPS origin");
+            Ok(TailscaleAccess::Enabled(origin))
+        }
+        CliState::Disabled => Ok(TailscaleAccess::Available),
+        CliState::Conflict { reason } => Ok(TailscaleAccess::Conflict(reason)),
+        CliState::Unavailable { code, reason } => {
+            let reason_code = TailscaleUnavailableReason::from_code(&code)
+                .context("unsupported Tailscale unavailability code")?;
+            Ok(TailscaleAccess::Unavailable(TailscaleUnavailable {
+                reason: reason_code,
+                message: reason,
+            }))
         }
     }
 }
@@ -135,5 +292,5 @@ enum CliState {
     Enabled { url: String },
     Disabled,
     Conflict { reason: String },
-    Unavailable { reason: String },
+    Unavailable { code: String, reason: String },
 }

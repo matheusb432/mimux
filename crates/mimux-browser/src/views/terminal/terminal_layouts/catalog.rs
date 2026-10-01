@@ -7,7 +7,10 @@ use mimux_models::{
     terminal_layout::{TerminalLayout, TerminalLayoutId},
 };
 
-use super::api::{use_root_menus, use_terminal_keybars, use_terminal_layouts};
+use super::{
+    api::{use_root_menus, use_terminal_keybars, use_terminal_layouts},
+    catalog_tour,
+};
 use crate::{
     app::application_navigation::use_app_navigation,
     shared::{
@@ -116,15 +119,22 @@ fn SetupCatalog(kind: CatalogKind) -> impl IntoView {
             })
         }
     };
+    let guide = match kind {
+        CatalogKind::Layouts => catalog_tour::LAYOUTS_TOUR,
+        CatalogKind::Keybars => catalog_tour::KEYBARS_TOUR,
+        CatalogKind::Menus => catalog_tour::MENUS_TOUR,
+    };
     RoutedAppBarController::expect().configure(
         RoutedAppBarConfig::new(
             title,
             t_string!(i18n, terminal_layouts.back_to_layout),
             Callback::new(move |()| navigation.settings.terminal_layout_settings()),
         )
+        .with_guide(guide)
         .with_action(ViewFn::from(move || {
             view! {
                 <IconButton
+                    attr:data-tour=catalog_tour::CREATE_ANCHOR.value()
                     aria_label=create_label.to_owned()
                     test_id="terminal-setup-create"
                     on_click=create
@@ -161,7 +171,7 @@ fn SetupCatalog(kind: CatalogKind) -> impl IntoView {
                     }
                     Some(Ok(items)) => {
                         view! {
-                            <Card>
+                            <Card attr:data-tour=catalog_tour::LIST_ANCHOR.value()>
                                 <For each=move || items.clone() key=CatalogItem::identity let:item>
                                     <SetupRow item />
                                 </For>

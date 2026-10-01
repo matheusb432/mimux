@@ -137,7 +137,18 @@ fn get_system_settings_status(error: &GetSystemSettingsError) -> Status {
 }
 
 fn set_terminal_shell_lifecycle_status(error: &SetTerminalShellLifecycleError) -> Status {
-    unexpected_settings_status("saving terminal shell lifecycle failed", error)
+    match error {
+        SetTerminalShellLifecycleError::UnsupportedHost { .. } => logged_status(
+            "saving terminal shell lifecycle failed",
+            error,
+            Code::FailedPrecondition,
+            "the terminal multiplexer is unavailable on this host",
+            error_detail(ErrorReason::TerminalUnavailable),
+        ),
+        SetTerminalShellLifecycleError::Unexpected(_) => {
+            unexpected_settings_status("saving terminal shell lifecycle failed", error)
+        }
+    }
 }
 
 fn set_file_icon_theme_status(error: &SetFileIconThemeError) -> Status {

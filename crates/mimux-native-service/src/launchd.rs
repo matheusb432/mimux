@@ -5,6 +5,7 @@ pub(super) const LABEL: &str = "com.mimux.server";
 pub(super) struct LaunchAgent<'path> {
     pub server: &'path Path,
     pub port: u16,
+    pub home: &'path Path,
     pub standard_out: &'path Path,
     pub standard_error: &'path Path,
 }
@@ -23,6 +24,12 @@ impl LaunchAgent<'_> {
             key_string("ProcessType", "Interactive"),
             key_string("StandardOutPath", &self.standard_out.to_string_lossy()),
             key_string("StandardErrorPath", &self.standard_error.to_string_lossy()),
+            format!(
+                "  <key>EnvironmentVariables</key>\n  <dict>\n  {}\n  {}\n  </dict>",
+                key_string("PATH", &search_path(self.home)),
+                // tmux and shells otherwise run in the C locale and mangle non-ASCII text.
+                key_string("LC_CTYPE", "UTF-8"),
+            ),
         ];
         if let Some(directory) = self.server.parent() {
             entries.push(key_string("WorkingDirectory", &directory.to_string_lossy()));
@@ -35,6 +42,24 @@ impl LaunchAgent<'_> {
             entries.join("\n")
         )
     }
+}
+
+// launchd's default PATH misses per-user and package-manager tools.
+fn search_path(home: &Path) -> String {
+    let home = home.to_string_lossy();
+    [
+        &format!("{home}/.local/bin"),
+        &format!("{home}/.cargo/bin"),
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+        "/opt/local/bin",
+        "/usr/bin",
+        "/bin",
+        "/usr/sbin",
+        "/sbin",
+        "/Applications/Tailscale.app/Contents/MacOS",
+    ]
+    .join(":")
 }
 
 pub(super) fn reports_running(output: &str) -> bool {
@@ -74,6 +99,7 @@ mod tests {
         let agent = LaunchAgent {
             server: Path::new("/Applications/Mimux & tools/mimux-server"),
             port: 7681,
+            home: Path::new("/Users/mips"),
             standard_out: Path::new("/Users/mips/Library/Logs/Mimux/server.log"),
             standard_error: Path::new("/Users/mips/Library/Logs/Mimux/server.error.log"),
         };
@@ -86,6 +112,9 @@ mod tests {
         assert!(enabled.contains("<key>RunAtLoad</key>\n  <true/>"));
         assert!(enabled.contains("<string>--port</string>\n    <string>7681</string>"));
         assert!(!enabled.contains("tailscale"));
+        assert!(enabled.contains(
+            "<key>PATH</key>\n  <string>/Users/mips/.local/bin:/Users/mips/.cargo/bin:/opt/homebrew/bin:"
+        ));
     }
 
     #[test]
@@ -99,6 +128,7 @@ mod tests {
         let agent = LaunchAgent {
             server: Path::new("/opt/mimux/bin/mimux-server"),
             port: 7681,
+            home: Path::new("/Users/mips"),
             standard_out: Path::new("/tmp/out"),
             standard_error: Path::new("/tmp/error"),
         };

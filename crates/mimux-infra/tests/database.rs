@@ -41,6 +41,107 @@ async fn insert_project(pool: &sqlx::SqlitePool, project_id: &str) {
     .unwrap();
 }
 
+#[tokio::test]
+async fn project_tabs_upgrade_merges_shared_profile_tabs() {
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    let migrator = sqlx::migrate!("../mimux-migrator/migrations");
+    let previous = sqlx::migrate::Migrator::with_migrations(
+        migrator
+            .iter()
+            .filter(|migration| migration.version < 7)
+            .cloned()
+            .collect(),
+    );
+    previous.run(&pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO profile (name, position, appearance_color) VALUES \
+         ('work', 0, '#f47700'), ('personal', 1, '#ef72a8')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO project (project_id, display_name, directory, mux_session_name) \
+         VALUES ('MUX', 'Mimux', '/projects/mimux', 'mimux')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO profile_project (profile_id, project_id, position) \
+         VALUES (1, 'MUX', 0), (2, 'MUX', 0)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO profile_terminal_tab (profile_id, project_id, session_name) \
+         VALUES (1, 'MUX', 'mimux'), (2, 'MUX', 'mimux-1'), (2, 'MUX', 'mimux')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "WITH RECURSIVE numbers(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM numbers WHERE n < 15) \
+         INSERT INTO project (project_id, display_name, directory, mux_session_name) \
+         SELECT 'P' || char(64 + n), 'Extra ' || n, '/projects/extra_' || n, 'extra_' || n \
+         FROM numbers",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO profile_project (profile_id, project_id, position) \
+         SELECT 1, project_id, CAST(substr(mux_session_name, 7) AS INTEGER) \
+         FROM project WHERE project_id LIKE 'P%'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO profile_terminal_tab (profile_id, project_id, session_name) \
+         SELECT 1, project_id, mux_session_name \
+         FROM project WHERE project_id LIKE 'P%'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    migrator.run(&pool).await.unwrap();
+
+    let tabs: Vec<(String, String)> = sqlx::query_as(
+        "SELECT project_id, session_name FROM project_terminal_tab \
+         WHERE project_id = 'MUX' ORDER BY session_name",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        tabs,
+        [
+            ("MUX".to_owned(), "mimux".to_owned()),
+            ("MUX".to_owned(), "mimux-1".to_owned()),
+        ]
+    );
+    let work_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM project_terminal_tab \
+         JOIN profile_project USING (project_id) WHERE profile_id = 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(work_count, 16);
+    let violations: Vec<(String, i64, String, i64)> = sqlx::query_as("PRAGMA foreign_key_check")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert!(violations.is_empty());
+}
+
 #[test]
 fn database_path_uses_the_application_name() {
     assert_eq!(
@@ -57,13 +158,9 @@ async fn runtime_pool_creates_and_migrates_a_missing_database() {
     let pool = mimux_infra::db::build_runtime_pool(&database_path)
         .await
         .unwrap();
-    let version_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM _sqlx_migrations")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
 
     assert!(database_path.exists());
-    assert_eq!(version_count, 3);
+    mimux_infra::db::check_database_ready(&pool).await.unwrap();
 }
 
 #[tokio::test]
@@ -80,19 +177,6 @@ async fn migrator_creates_the_database_idempotently_and_runtime_accepts_it() {
     mimux_infra::db::migrate_database(&database_path, &migration_pool)
         .await
         .unwrap();
-    let ledger: Vec<(i64, String)> =
-        sqlx::query_as("SELECT version, description FROM _sqlx_migrations ORDER BY version")
-            .fetch_all(&migration_pool)
-            .await
-            .unwrap();
-    assert_eq!(
-        ledger,
-        [
-            (1, "initial schema".to_owned()),
-            (2, "profile terminal layout".to_owned()),
-            (3, "remove add session action".to_owned())
-        ]
-    );
     migration_pool.close().await;
 
     let runtime_pool = mimux_infra::db::build_runtime_pool(&database_path)
@@ -101,169 +185,6 @@ async fn migrator_creates_the_database_idempotently_and_runtime_accepts_it() {
     mimux_infra::db::check_database_ready(&runtime_pool)
         .await
         .unwrap();
-}
-
-#[tokio::test]
-async fn profile_layout_migration_preserves_existing_profiles_and_projects() {
-    let directory = tempfile::tempdir().unwrap();
-    let history = tempfile::tempdir().unwrap();
-    std::fs::write(
-        history.path().join("0001_initial_schema.sql"),
-        include_str!("../../mimux-migrator/migrations/0001_initial_schema.sql"),
-    )
-    .unwrap();
-    let path = mimux_infra::db::database_path_in(directory.path());
-    let pool = mimux_infra::db::build_migration_pool(&path).await.unwrap();
-    sqlx::migrate::Migrator::new(history.path())
-        .await
-        .unwrap()
-        .run(&pool)
-        .await
-        .unwrap();
-    insert_project(&pool, "UPG").await;
-    sqlx::query("INSERT INTO profile (profile_id, name, position) VALUES (1, 'Existing work', 0)")
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query(
-        "INSERT INTO profile_project (profile_id, project_id, position) VALUES (1, 'UPG', 0)",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-
-    mimux_infra::db::migrate_database(&path, &pool)
-        .await
-        .unwrap();
-    let profile: (String, Option<i64>) =
-        sqlx::query_as("SELECT name, terminal_layout_id FROM profile WHERE profile_id = 1")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(profile, ("Existing work".to_owned(), None));
-    let membership: (String, i64) =
-        sqlx::query_as("SELECT project_id, position FROM profile_project WHERE profile_id = 1")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(membership, ("UPG".to_owned(), 0));
-    mimux_infra::db::check_database_ready(&pool).await.unwrap();
-}
-
-async fn customize_add_session_action_surfaces(pool: &sqlx::SqlitePool) {
-    for statement in [
-        "INSERT INTO cmd_palette_menu (
-            cmd_palette_menu_id, root_cmd_palette_menu_id, display_name, icon_id
-         ) VALUES
-            (20, 20, 'Upgrade menu', 'circle-dot'),
-            (21, 20, 'Upgrade submenu', 'wrench')",
-        "INSERT INTO cmd_palette_menu_entry (
-            root_cmd_palette_menu_id, cmd_palette_menu_id, position, terminal_action_id
-         ) VALUES
-            (20, 20, 0, 6),
-            (20, 20, 1, 19),
-            (20, 20, 3, 20)",
-        "INSERT INTO cmd_palette_menu_entry (
-            root_cmd_palette_menu_id, cmd_palette_menu_id, position, child_cmd_palette_menu_id
-         ) VALUES (20, 20, 2, 21)",
-        "INSERT INTO terminal_keybar (terminal_keybar_id, title) VALUES (20, 'Upgrade bar')",
-        "INSERT INTO terminal_keybar_action (
-            terminal_keybar_id, position, terminal_action_id
-         ) VALUES (20, 0, 6), (20, 1, 19), (20, 2, 7)",
-        "INSERT INTO terminal_controls (terminal_controls_id, title) VALUES (20, 'Upgrade controls')",
-        "INSERT INTO terminal_control_variant VALUES
-            (20, 0, 390.0, 520.0, 390.0, 844.0),
-            (20, 1, 390.0, 256.0, 390.0, 844.0)",
-        "INSERT INTO terminal_control_placement VALUES
-            (20, 0, 0, 1, 8.0, 208.0),
-            (20, 0, 1, 25, 64.0, 208.0),
-            (20, 0, 2, 4, 316.0, 208.0)",
-    ] {
-        sqlx::query(statement).execute(pool).await.unwrap();
-    }
-}
-
-async fn assert_add_session_action_retired(pool: &sqlx::SqlitePool) {
-    let retired_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM terminal_action_built_in WHERE built_in_action = 'create_project_session'",
-    )
-    .fetch_one(pool)
-    .await
-    .unwrap();
-    assert_eq!(retired_count, 0);
-    let menu: Vec<(i64, Option<String>, Option<i64>)> = sqlx::query_as(
-        "SELECT entry.position, action.built_in_action, entry.child_cmd_palette_menu_id
-         FROM cmd_palette_menu_entry AS entry
-         LEFT JOIN terminal_action_built_in AS action USING (terminal_action_id)
-         WHERE entry.cmd_palette_menu_id = 20
-         ORDER BY entry.position",
-    )
-    .fetch_all(pool)
-    .await
-    .unwrap();
-    assert_eq!(
-        menu,
-        [
-            (0, Some("escape".to_owned()), None),
-            (1, None, Some(21)),
-            (2, Some("paste_clipboard".to_owned()), None),
-        ]
-    );
-    let keybar: Vec<(i64, String)> = sqlx::query_as(
-        "SELECT placement.position, action.built_in_action
-         FROM terminal_keybar_action AS placement
-         JOIN terminal_action_built_in AS action USING (terminal_action_id)
-         WHERE placement.terminal_keybar_id = 20
-         ORDER BY placement.position",
-    )
-    .fetch_all(pool)
-    .await
-    .unwrap();
-    assert_eq!(keybar, [(0, "escape".to_owned()), (1, "tab".to_owned())]);
-    let controls: Vec<(i64, i64)> = sqlx::query_as(
-        "SELECT position, terminal_control_id
-         FROM terminal_control_placement
-         WHERE terminal_controls_id = 20 AND keyboard_shown = 0
-         ORDER BY position",
-    )
-    .fetch_all(pool)
-    .await
-    .unwrap();
-    assert_eq!(controls, [(0, 1), (1, 4)]);
-}
-
-#[tokio::test]
-async fn add_session_action_migration_prunes_and_compacts_customized_surfaces() {
-    let directory = tempfile::tempdir().unwrap();
-    let history = tempfile::tempdir().unwrap();
-    for (name, contents) in [
-        (
-            "0001_initial_schema.sql",
-            include_str!("../../mimux-migrator/migrations/0001_initial_schema.sql"),
-        ),
-        (
-            "0002_profile_terminal_layout.sql",
-            include_str!("../../mimux-migrator/migrations/0002_profile_terminal_layout.sql"),
-        ),
-    ] {
-        std::fs::write(history.path().join(name), contents).unwrap();
-    }
-    let path = mimux_infra::db::database_path_in(directory.path());
-    let pool = mimux_infra::db::build_migration_pool(&path).await.unwrap();
-    sqlx::migrate::Migrator::new(history.path())
-        .await
-        .unwrap()
-        .run(&pool)
-        .await
-        .unwrap();
-
-    customize_add_session_action_surfaces(&pool).await;
-    mimux_infra::db::migrate_database(&path, &pool)
-        .await
-        .unwrap();
-
-    assert_add_session_action_retired(&pool).await;
-    mimux_infra::db::check_database_ready(&pool).await.unwrap();
 }
 
 #[tokio::test]
@@ -381,16 +302,19 @@ async fn system_settings_are_global_constrained_and_use_application_defaults() {
     .await;
     assert_sql_rejected(&pool, "DELETE FROM system_settings").await;
 
-    sqlx::query("UPDATE system_settings SET terminal_shell_lifecycle = 'shell'")
-        .execute(&pool)
-        .await
-        .unwrap();
-    let lifecycle: String =
-        sqlx::query_scalar("SELECT terminal_shell_lifecycle FROM system_settings")
-            .fetch_one(&pool)
+    for stored in ["tmux", "zellij", "shell"] {
+        sqlx::query("UPDATE system_settings SET terminal_shell_lifecycle = ?1")
+            .bind(stored)
+            .execute(&pool)
             .await
             .unwrap();
-    assert_eq!(lifecycle, "shell");
+        let lifecycle: String =
+            sqlx::query_scalar("SELECT terminal_shell_lifecycle FROM system_settings")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(lifecycle, stored);
+    }
 }
 
 #[tokio::test]
@@ -429,11 +353,11 @@ async fn profile_project_rejects_an_unknown_profile() {
     .await
     .unwrap_err();
 
-    assert!(error.to_string().contains("FOREIGN KEY constraint failed"));
+    assert!(matches!(error, sqlx::Error::Database(error) if error.is_foreign_key_violation()));
 }
 
 #[tokio::test]
-async fn profile_terminal_tabs_are_profile_scoped_and_follow_membership_lifetime() {
+async fn project_terminal_tabs_survive_profile_membership_changes_and_follow_project_lifetime() {
     let directory = tempfile::tempdir().unwrap();
     let pool = migrated_pool(directory.path()).await;
     insert_project(&pool, "AAA").await;
@@ -451,8 +375,8 @@ async fn profile_terminal_tabs_are_profile_scoped_and_follow_membership_lifetime
     .unwrap();
 
     sqlx::query(
-        "INSERT INTO profile_terminal_tab (profile_id, project_id, session_name) \
-         VALUES (1, 'AAA', 'shared'), (1, 'AAA', 'custom-name'), (2, 'BET', 'shared')",
+        "INSERT INTO project_terminal_tab (project_id, session_name) \
+         VALUES ('AAA', 'shared'), ('AAA', 'custom-name'), ('BET', 'other')",
     )
     .execute(&pool)
     .await
@@ -460,14 +384,14 @@ async fn profile_terminal_tabs_are_profile_scoped_and_follow_membership_lifetime
 
     assert_sql_rejected(
         &pool,
-        "INSERT INTO profile_terminal_tab (profile_id, project_id, session_name) \
-         VALUES (1, 'AAA', 'shared')",
+        "INSERT INTO project_terminal_tab (project_id, session_name) \
+         VALUES ('AAA', 'shared')",
     )
     .await;
     assert_sql_rejected(
         &pool,
-        "INSERT INTO profile_terminal_tab (profile_id, project_id, session_name) \
-         VALUES (1, 'BET', 'foreign-project')",
+        "INSERT INTO project_terminal_tab (project_id, session_name) \
+         VALUES ('UNKNOWN', 'foreign-project')",
     )
     .await;
 
@@ -475,13 +399,31 @@ async fn profile_terminal_tabs_are_profile_scoped_and_follow_membership_lifetime
         .execute(&pool)
         .await
         .unwrap();
-    let tabs: Vec<(i64, String)> = sqlx::query_as(
-        "SELECT profile_id, session_name FROM profile_terminal_tab ORDER BY profile_id",
+    let tabs: Vec<(String, String)> = sqlx::query_as(
+        "SELECT project_id, session_name FROM project_terminal_tab ORDER BY project_id, session_name",
     )
     .fetch_all(&pool)
     .await
     .unwrap();
-    assert_eq!(tabs, [(2, "shared".to_owned())]);
+    assert_eq!(
+        tabs,
+        [
+            ("AAA".to_owned(), "custom-name".to_owned()),
+            ("AAA".to_owned(), "shared".to_owned()),
+            ("BET".to_owned(), "other".to_owned())
+        ]
+    );
+
+    sqlx::query("DELETE FROM project WHERE project_id = 'AAA'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let remaining: Vec<String> =
+        sqlx::query_scalar("SELECT session_name FROM project_terminal_tab")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(remaining, ["other"]);
 }
 
 #[tokio::test]

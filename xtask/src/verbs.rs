@@ -1,5 +1,3 @@
-pub(crate) mod bench;
-pub(crate) mod bench_browser;
 pub mod build;
 pub mod check_structure;
 pub(crate) mod client;

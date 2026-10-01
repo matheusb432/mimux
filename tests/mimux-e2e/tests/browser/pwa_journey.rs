@@ -1,6 +1,7 @@
 //! Fresh server data through the installed service-worker client.
 
 use std::{
+    collections::HashMap,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -16,7 +17,10 @@ use mimux_e2e::{
     spec::Spec,
 };
 use mimux_wire::pb::CreateProfileRequest;
-use playwright_rs::{expect, protocol::BrowserContext};
+use playwright_rs::{
+    expect, expect_page,
+    protocol::{AriaRole, BrowserContext, GetByRoleOptions},
+};
 
 use crate::support::get_button;
 
@@ -65,12 +69,15 @@ async fn installed_client_reads_fresh_server_profiles() -> Result<()> {
         server.authorize(page).await?;
         page.goto(&server.origin(), None).await?;
 
-        page.locator(handles::PROFILES_SETTINGS_ROW)
+        page.locator(handles::TERMINAL_PROFILE_SWITCHER)
             .click(None)
             .await?;
-        expect(page.get_by_test_id(&handles::profile_row("work")))
-            .to_be_visible()
-            .await?;
+        expect(page.get_by_role(
+            AriaRole::Radio,
+            Some(GetByRoleOptions::default().name("work").exact(true)),
+        ))
+        .to_be_visible()
+        .await?;
 
         server
             .client()
@@ -83,37 +90,56 @@ async fn installed_client_reads_fresh_server_profiles() -> Result<()> {
 
         server.authorize(page).await?;
 
-        page.goto(&server.url("/settings/profiles"), None).await?;
-        expect(page.get_by_test_id(&handles::profile_row("personal")))
-            .to_be_visible()
-            .await?;
-        spec.session.context.set_offline(true).await?;
-        page.reload(None).await?;
-        expect(page.get_by_text("Your computer is disconnected", true))
-            .to_be_visible()
-            .await?;
-        page.locator(".connection-notice")
-            .get_by_text("Connections", true)
+        page.goto(&server.origin(), None).await?;
+        page.locator(handles::TERMINAL_PROFILE_SWITCHER)
             .click(None)
             .await?;
-        expect(page.get_by_text("Your computer is disconnected", true))
-            .to_be_visible()
+        expect(page.get_by_role(
+            AriaRole::Radio,
+            Some(GetByRoleOptions::default().name("personal").exact(true)),
+        ))
+        .to_be_visible()
+        .await?;
+        spec.session.context.set_offline(true).await?;
+        page.reload(None).await?;
+        let notice = page.locator(".connection-notice");
+        expect(notice.clone())
+            .to_have_attribute("data-connection-state", "disconnected")
+            .await?;
+        notice.get_by_text("Connections", true).click(None).await?;
+        expect(page.locator(handles::CONNECTION_STATUS))
+            .to_have_attribute("data-connection-state", "disconnected")
             .await?;
         expect(page.get_by_label("Pairing code", true))
             .to_have_count(0)
             .await?;
         get_button(page, "Back").click(None).await?;
-        expect(page.get_by_text("Connect phone", true))
-            .to_be_visible()
+        expect_page(page)
+            .to_have_url(&server.url("/settings"))
             .await?;
         get_button(page, "Back").click(None).await?;
-        page.locator(handles::PROFILES_SETTINGS_ROW)
-            .click(None)
-            .await?;
         spec.session.context.set_offline(false).await?;
         get_button(page, "Reconnect").click(None).await?;
-        expect(page.get_by_test_id(&handles::profile_row("personal")))
-            .to_be_visible()
+        page.locator(handles::TERMINAL_PROFILE_SWITCHER)
+            .click(None)
+            .await?;
+        expect(page.get_by_role(
+            AriaRole::Radio,
+            Some(GetByRoleOptions::default().name("personal").exact(true)),
+        ))
+        .to_be_visible()
+        .await?;
+
+        // A failed preview navigation must retain its response under the installed worker.
+        page.set_extra_http_headers(HashMap::from([(
+            "Referer".to_owned(),
+            format!("{}/", server.origin()),
+        )]))
+        .await?;
+        page.goto(&server.url(mimux_wire::file_preview::PATH), None)
+            .await?;
+        expect(page.get_by_role(AriaRole::Alert, None))
+            .to_contain_text("A file path is required.")
             .await?;
         Ok(())
     }

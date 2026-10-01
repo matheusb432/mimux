@@ -84,7 +84,6 @@ pub(in crate::views::terminal) enum TerminalFailure {
 pub(in crate::views::terminal) enum TerminalStatusKind {
     Connecting,
     Connected,
-    Degraded,
     Reconnecting,
     Failed,
 }
@@ -93,7 +92,6 @@ pub(in crate::views::terminal) enum TerminalStatusKind {
 pub(in crate::views::terminal) enum TerminalStatus {
     Connecting,
     Connected,
-    Degraded,
     Reconnecting { attempt: ReconnectAttempt },
     Failed,
 }
@@ -104,7 +102,6 @@ impl TerminalStatus {
         match self {
             Self::Connecting => TerminalStatusKind::Connecting,
             Self::Connected => TerminalStatusKind::Connected,
-            Self::Degraded => TerminalStatusKind::Degraded,
             Self::Reconnecting { .. } => TerminalStatusKind::Reconnecting,
             Self::Failed => TerminalStatusKind::Failed,
         }
@@ -119,7 +116,6 @@ pub(in crate::views::terminal) fn terminal_status_label(
     match status {
         TerminalStatus::Connecting => td_string!(locale, terminal_status.connecting).to_owned(),
         TerminalStatus::Connected => td_string!(locale, terminal_status.connected).to_owned(),
-        TerminalStatus::Degraded => td_string!(locale, terminal_status.degraded).to_owned(),
         TerminalStatus::Reconnecting { attempt } => td_string!(
             locale,
             terminal_status.reconnecting,
@@ -161,7 +157,6 @@ impl TerminalSession {
         match self.connection {
             ConnState::New | ConnState::Connecting => TerminalStatus::Connecting,
             ConnState::Connected => TerminalStatus::Connected,
-            ConnState::Degraded => TerminalStatus::Degraded,
             ConnState::Reconnecting { attempt } => TerminalStatus::Reconnecting { attempt },
             ConnState::Failed => TerminalStatus::Failed,
         }
@@ -169,7 +164,7 @@ impl TerminalSession {
 
     #[must_use]
     pub fn is_interactive(&self) -> bool {
-        matches!(self.connection, ConnState::Connected | ConnState::Degraded)
+        self.connection == ConnState::Connected
     }
 
     #[must_use]

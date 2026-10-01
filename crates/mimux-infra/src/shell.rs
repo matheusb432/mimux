@@ -182,8 +182,11 @@ impl TerminalClient for LocalShellTerminalClient {
             })
     }
 
-    fn create(&self, target: &TerminalTarget) -> Result<(), TerminalClientError> {
-        let (session_name, directory) = project_shell_target(target)?;
+    fn create(
+        &self,
+        session_name: &SessionName,
+        directory: &ProjectPath,
+    ) -> Result<(), TerminalClientError> {
         self.ensure_shell(
             session_name,
             directory,
@@ -261,26 +264,61 @@ mod tests {
         ));
     }
 
+    #[cfg(windows)]
     #[test]
-    fn session_inventory_contains_only_created_shells() {
+    fn exited_shell_leaves_the_inventory() {
         let directory = tempfile::tempdir().unwrap();
-        let client = LocalShellTerminalClient::default();
-        let first = TerminalTarget::ProjectShell {
+        let target = TerminalTarget::ProjectShell {
             session_name: name(),
             directory: ProjectPath::try_new(directory.path()).unwrap(),
         };
-        let second = TerminalTarget::ProjectShell {
-            session_name: SessionName::try_new("work-1").unwrap(),
-            directory: ProjectPath::try_new(directory.path()).unwrap(),
-        };
+        let client = LocalShellTerminalClient::default();
+        let mut session = client.open(&target, TerminalDimensions::default()).unwrap();
+        let (mut reader, input) = session.take_io().unwrap().into_parts();
+        let (output, received) = std::sync::mpsc::channel();
+        let pump = std::thread::spawn(move || {
+            let mut buffer = [0; 1024];
+            while let Ok(count @ 1..) = reader.read(&mut buffer)
+                && output.send(buffer[..count].to_vec()).is_ok()
+            {}
+        });
+        // The pseudo console withholds input until the terminal reports its cursor position.
+        let mut startup = Vec::new();
+        while !startup.windows(4).any(|window| window == b"\x1b[6n") {
+            let chunk = received
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap();
+            startup.extend(chunk);
+        }
+        input.try_send(b"\x1b[1;1Rexit\r".to_vec()).unwrap();
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !client.session_names().unwrap().is_empty() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the exited shell is still registered"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        drop(received);
+        pump.join().unwrap();
+    }
+
+    #[test]
+    fn session_inventory_contains_only_created_shells() {
+        let directory = tempfile::tempdir().unwrap();
+        let directory = ProjectPath::try_new(directory.path()).unwrap();
+        let client = LocalShellTerminalClient::default();
 
         assert!(client.session_names().unwrap().is_empty());
-        client.create(&second).unwrap();
+        client
+            .create(&SessionName::try_new("work-1").unwrap(), &directory)
+            .unwrap();
         assert_eq!(
             client.session_names().unwrap(),
             [SessionName::try_new("work-1").unwrap()]
         );
-        client.create(&first).unwrap();
+        client.create(&name(), &directory).unwrap();
         assert_eq!(
             client.session_names().unwrap(),
             [name(), SessionName::try_new("work-1").unwrap()]

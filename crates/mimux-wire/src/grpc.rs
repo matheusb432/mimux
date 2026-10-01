@@ -1,9 +1,10 @@
+mod connections;
 mod terminal_controls;
 
 use mimux_models::{
     CmdPaletteMenu, CmdPaletteMenuGraph, CmdPaletteMenuId, CmdPaletteMenuPlacementOption,
-    CmdPaletteMenuTarget, FileIconTheme, PatchField, Profile, ProfileFileFilter, ProfileId,
-    ProfileName, ProfileTerminalTab, ProfileTerminalTabs, Project, ProjectAppearance,
+    CmdPaletteMenuTarget, FileIconTheme, NewProject, PatchField, Profile, ProfileFileFilter,
+    ProfileId, ProfileName, ProfileTerminalTab, ProfileTerminalTabs, Project, ProjectAppearance,
     ProjectChanges, ProjectColor, ProjectFileIgnoreMode, ProjectIcon, ProjectId,
     ProjectMoveDirection, ProjectMuxSessionName, ProjectName, ProjectPath,
     ProjectPushNotifications, ProjectStatus, ProjectUpdateWarning, ProjectUpdateWarnings,
@@ -11,8 +12,8 @@ use mimux_models::{
     TerminalActionDefinition, TerminalActionIcon, TerminalActionId, TerminalActionLabel,
     TerminalActionPlacement, TerminalActionPlacements, TerminalActionText, TerminalBuiltInAction,
     TerminalKeyCombination, TerminalKeyCombinationKey, TerminalKeyCombinationModifier,
-    TerminalKeybarConfiguration, TerminalShellLifecycle, TerminalTextAction,
-    ViewableFileExtensions,
+    TerminalKeybarConfiguration, TerminalMultiplexer, TerminalShellLifecycle, TerminalTextAction,
+    ViewableFileExtensions, host_path,
     profiles::appearance::ProfileAppearance,
     project::{
         terminal_tab_title::ProjectTerminalTabTitle,
@@ -87,7 +88,7 @@ impl From<&Project> for pb::Project {
             upload_directory: Some(project.upload_directory().into()),
             id: project.id().to_string(),
             display_name: project.display_name().to_string(),
-            directory: project.path().to_string(),
+            directory: host_path::to_text(project.path().as_path()),
             mux_session_name: project.mux_session_name().to_string(),
             color: project.configured_color().map(|color| color.to_string()),
             status: i32::from(pb::ProjectStatus::from(project.status())),
@@ -154,6 +155,67 @@ impl TryFrom<pb::Project> for Project {
             project.push_notifications,
             "project.push_notifications",
         )?))
+    }
+}
+
+impl From<&NewProject> for pb::NewProject {
+    fn from(project: &NewProject) -> Self {
+        Self {
+            id: project.id.to_string(),
+            display_name: project.display_name.to_string(),
+            directory: host_path::to_text(project.directory.as_path()),
+            mux_session_name: project.mux_session_name.to_string(),
+            color: project.color.as_ref().map(ToString::to_string),
+            viewable_extensions: project
+                .viewable_extensions
+                .as_slice()
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+            file_ignore_mode: i32::from(pb::ProjectFileIgnoreMode::from(project.file_ignore_mode)),
+            upload_directory: Some((&project.upload_directory).into()),
+            push_notifications: i32::from(pb::ProjectPushNotifications::from(
+                project.push_notifications,
+            )),
+            terminal_layout: Some(project.terminal_layout.into()),
+        }
+    }
+}
+
+impl TryFrom<pb::NewProject> for NewProject {
+    type Error = DecodeModelError;
+
+    fn try_from(project: pb::NewProject) -> Result<Self, Self::Error> {
+        Ok(Self {
+            id: ProjectId::try_new(project.id)
+                .map_err(|_| DecodeModelError::InvalidField("project.id"))?,
+            display_name: ProjectName::try_new(project.display_name)
+                .map_err(|_| DecodeModelError::InvalidField("project.display_name"))?,
+            directory: ProjectPath::try_new(project.directory)
+                .map_err(|_| DecodeModelError::InvalidField("project.directory"))?,
+            mux_session_name: ProjectMuxSessionName::try_new(project.mux_session_name)
+                .map_err(|_| DecodeModelError::InvalidField("project.mux_session_name"))?,
+            color: project
+                .color
+                .map(ProjectColor::try_new)
+                .transpose()
+                .map_err(|_| DecodeModelError::InvalidField("project.color"))?,
+            viewable_extensions: ViewableFileExtensions::try_new(project.viewable_extensions)
+                .map_err(|_| DecodeModelError::InvalidField("project.viewable_extensions"))?,
+            file_ignore_mode: decode_project_file_ignore_mode(project.file_ignore_mode)?,
+            upload_directory: project
+                .upload_directory
+                .ok_or(DecodeModelError::MissingField("project.upload_directory"))?
+                .try_into()?,
+            push_notifications: decode_project_push_notifications(
+                project.push_notifications,
+                "project.push_notifications",
+            )?,
+            terminal_layout: project
+                .terminal_layout
+                .ok_or(DecodeModelError::MissingField("project.terminal_layout"))?
+                .try_into()?,
+        })
     }
 }
 
@@ -299,8 +361,8 @@ fn decode_string_patch<Value>(
 impl From<ProjectStatus> for pb::ProjectStatus {
     fn from(status: ProjectStatus) -> Self {
         match status {
-            ProjectStatus::Enabled => Self::Enabled,
-            ProjectStatus::Disabled => Self::Disabled,
+            ProjectStatus::Active => Self::Active,
+            ProjectStatus::Paused => Self::Paused,
         }
     }
 }
@@ -314,9 +376,7 @@ impl From<ProjectFileIgnoreMode> for pb::ProjectFileIgnoreMode {
     }
 }
 
-pub fn decode_project_file_ignore_mode(
-    value: i32,
-) -> Result<ProjectFileIgnoreMode, DecodeModelError> {
+fn decode_project_file_ignore_mode(value: i32) -> Result<ProjectFileIgnoreMode, DecodeModelError> {
     match pb::ProjectFileIgnoreMode::try_from(value)
         .map_err(|_| DecodeModelError::UnknownEnum("project.file_ignore_mode"))?
     {
@@ -338,7 +398,7 @@ impl From<ProjectPushNotifications> for pb::ProjectPushNotifications {
     }
 }
 
-pub fn decode_project_push_notifications(
+fn decode_project_push_notifications(
     value: i32,
     field: &'static str,
 ) -> Result<ProjectPushNotifications, DecodeModelError> {
@@ -396,7 +456,8 @@ fn decode_project_update_warning(
 impl From<TerminalShellLifecycle> for pb::TerminalShellLifecycle {
     fn from(lifecycle: TerminalShellLifecycle) -> Self {
         match lifecycle {
-            TerminalShellLifecycle::Tmux => Self::Tmux,
+            TerminalShellLifecycle::Multiplexer(TerminalMultiplexer::Tmux) => Self::Tmux,
+            TerminalShellLifecycle::Multiplexer(TerminalMultiplexer::Zellij) => Self::Zellij,
             TerminalShellLifecycle::Shell => Self::Shell,
         }
     }
@@ -411,7 +472,12 @@ pub fn decode_terminal_shell_lifecycle(
         pb::TerminalShellLifecycle::Unspecified => {
             Err(DecodeModelError::UnknownEnum("terminal_shell_lifecycle"))
         }
-        pb::TerminalShellLifecycle::Tmux => Ok(TerminalShellLifecycle::Tmux),
+        pb::TerminalShellLifecycle::Tmux => Ok(TerminalShellLifecycle::Multiplexer(
+            TerminalMultiplexer::Tmux,
+        )),
+        pb::TerminalShellLifecycle::Zellij => Ok(TerminalShellLifecycle::Multiplexer(
+            TerminalMultiplexer::Zellij,
+        )),
         pb::TerminalShellLifecycle::Shell => Ok(TerminalShellLifecycle::Shell),
     }
 }
@@ -442,8 +508,8 @@ fn decode_project_status(value: i32) -> Result<ProjectStatus, DecodeModelError> 
         .map_err(|_| DecodeModelError::UnknownEnum("project.status"))?
     {
         pb::ProjectStatus::Unspecified => Err(DecodeModelError::UnknownEnum("project.status")),
-        pb::ProjectStatus::Enabled => Ok(ProjectStatus::Enabled),
-        pb::ProjectStatus::Disabled => Ok(ProjectStatus::Disabled),
+        pb::ProjectStatus::Active => Ok(ProjectStatus::Active),
+        pb::ProjectStatus::Paused => Ok(ProjectStatus::Paused),
     }
 }
 
@@ -1335,7 +1401,7 @@ mod tests {
                 ProjectIcon::try_new("gamepad-2").unwrap(),
                 ProjectColor::try_new("#39a89f").unwrap(),
             ),
-            ProjectStatus::Enabled,
+            ProjectStatus::Active,
         )
         .with_file_ignore_mode(ProjectFileIgnoreMode::ShowAll)
         .with_push_notifications(ProjectPushNotifications::Enabled);
@@ -1343,6 +1409,56 @@ mod tests {
         let decoded = Project::try_from(pb::Project::from(&project)).unwrap();
 
         assert_eq!(decoded, project);
+    }
+
+    #[test]
+    fn new_project_round_trip_requires_every_setting() {
+        let project = NewProject {
+            color: Some(ProjectColor::try_new("#f47700").unwrap()),
+            viewable_extensions: ViewableFileExtensions::try_new(Vec::<String>::new()).unwrap(),
+            file_ignore_mode: ProjectFileIgnoreMode::ShowAll,
+            upload_directory: ProjectUploadDirectory::try_new(
+                ProjectUploadDirectoryKind::Absolute,
+                "/srv/uploads",
+            )
+            .unwrap(),
+            terminal_layout: ProjectTerminalLayout::selected(TerminalLayoutId::try_new(3).unwrap()),
+            push_notifications: ProjectPushNotifications::Disabled,
+            ..NewProject::new(
+                ProjectId::try_new("MUX").unwrap(),
+                ProjectName::try_new("Mimux").unwrap(),
+                ProjectPath::try_new("/srv/mimux").unwrap(),
+                ProjectMuxSessionName::try_new("mimux").unwrap(),
+            )
+        };
+        let encoded = pb::NewProject::from(&project);
+        assert_eq!(NewProject::try_from(encoded.clone()), Ok(project));
+
+        for (incomplete, error) in [
+            (
+                pb::NewProject {
+                    upload_directory: None,
+                    ..encoded.clone()
+                },
+                DecodeModelError::MissingField("project.upload_directory"),
+            ),
+            (
+                pb::NewProject {
+                    terminal_layout: None,
+                    ..encoded.clone()
+                },
+                DecodeModelError::MissingField("project.terminal_layout"),
+            ),
+            (
+                pb::NewProject {
+                    push_notifications: pb::ProjectPushNotifications::Unspecified.into(),
+                    ..encoded
+                },
+                DecodeModelError::UnknownEnum("project.push_notifications"),
+            ),
+        ] {
+            assert_eq!(NewProject::try_from(incomplete), Err(error));
+        }
     }
 
     #[test]
@@ -1389,7 +1505,7 @@ mod tests {
 
     #[test]
     fn terminal_shell_lifecycle_round_trips_and_rejects_unspecified() {
-        for lifecycle in [TerminalShellLifecycle::Tmux, TerminalShellLifecycle::Shell] {
+        for lifecycle in TerminalShellLifecycle::ALL {
             let encoded = i32::from(pb::TerminalShellLifecycle::from(lifecycle));
             assert_eq!(decode_terminal_shell_lifecycle(encoded).unwrap(), lifecycle);
         }

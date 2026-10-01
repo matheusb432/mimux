@@ -3,8 +3,6 @@ use std::{
     rc::Rc,
 };
 
-use futures_util::future::{Either, select};
-use gloo_timers::future::TimeoutFuture;
 use leptos::{prelude::*, task::spawn_local};
 use leptos_i18n::td_string;
 use mimux_i18n::Locale;
@@ -14,14 +12,12 @@ use super::super::{
     terminal_model::terminal_selection::{
         TerminalGridCell, TerminalSelectionDrag, TerminalSelectionEndpoints,
     },
-    terminal_runtime::terminal_clipboard::{
-        ClipboardError, ClipboardWriteRequest, request_clipboard_write,
-    },
     terminal_state::TerminalSessionsContext,
 };
-use crate::shared::toast::toast_context::ToastContext;
-
-const CLIPBOARD_WRITE_TIMEOUT_MS: u32 = 5_000;
+use crate::shared::{
+    clipboard::{self, ClipboardError},
+    toast::toast_context::ToastContext,
+};
 
 struct TerminalSelectionInteractionState {
     selecting: RwSignal<bool>,
@@ -176,15 +172,9 @@ impl TerminalSelectionInteraction {
         let Some(generation) = self.state.begin_write() else {
             return;
         };
-        let request = match request_clipboard_write(&text) {
-            Ok(request) => request,
-            Err(error) => {
-                self.state.clear_current_write(generation);
-                self.report_clipboard_error(error);
-                return;
-            }
-        };
-        self.spawn_clipboard_write(request, generation);
+        let copy = clipboard::copy_text(&text);
+        let interaction = self.clone();
+        spawn_local(async move { interaction.finish_clipboard_write(generation, copy.await) });
     }
 
     pub(in crate::views::terminal) fn cancel_selection(&self) {
@@ -304,20 +294,6 @@ impl TerminalSelectionInteraction {
         true
     }
 
-    fn spawn_clipboard_write(&self, request: ClipboardWriteRequest, generation: u64) {
-        let interaction = self.clone();
-        spawn_local(async move {
-            let request = request.resolve();
-            let timeout = TimeoutFuture::new(CLIPBOARD_WRITE_TIMEOUT_MS);
-            futures_util::pin_mut!(request);
-            futures_util::pin_mut!(timeout);
-            match select(request, timeout).await {
-                Either::Left((result, _)) => interaction.finish_clipboard_write(generation, result),
-                Either::Right(((), _)) => interaction.handle_clipboard_write_timeout(generation),
-            }
-        });
-    }
-
     fn finish_clipboard_write(&self, generation: u64, result: Result<(), ClipboardError>) {
         if !self.state.write_is_current(generation) {
             return;
@@ -336,16 +312,6 @@ impl TerminalSelectionInteraction {
         }
     }
 
-    fn handle_clipboard_write_timeout(&self, generation: u64) {
-        if !self.state.clear_current_write(generation) {
-            return;
-        }
-        self.state.toasts.warning(td_string!(
-            self.state.locale,
-            terminal_clipboard.write_timed_out
-        ));
-    }
-
     fn report_clipboard_error(&self, error: ClipboardError) {
         match error {
             ClipboardError::Unsupported => self.state.toasts.warning(td_string!(
@@ -358,6 +324,10 @@ impl TerminalSelectionInteraction {
                     terminal_clipboard.access_denied
                 ));
             }
+            ClipboardError::TimedOut => self.state.toasts.warning(td_string!(
+                self.state.locale,
+                terminal_clipboard.write_timed_out
+            )),
         }
     }
 

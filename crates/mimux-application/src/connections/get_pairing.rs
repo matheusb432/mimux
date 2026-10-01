@@ -1,22 +1,10 @@
-use mimux_models::connections::{ConnectionLabel, PairedDeviceId};
+use mimux_models::connections::{ConnectionLabel, PairedDeviceId, PairingState};
 
 use super::ConnectionError;
 
 pub struct GetPairing {
     pub credential_hash: [u8; 32],
     pub now_seconds: i64,
-}
-
-pub enum PairingState {
-    Pending {
-        expires_at: i64,
-    },
-    Paired {
-        device_id: PairedDeviceId,
-        label: ConnectionLabel,
-    },
-    Expired,
-    Unavailable,
 }
 
 #[cqrsy::query]
@@ -36,7 +24,9 @@ pub async fn execute(
             label: ConnectionLabel::parse(&label)?,
         }),
         Some((expires_at, _, _)) if expires_at <= request.now_seconds => Ok(PairingState::Expired),
-        Some((expires_at, _, _)) => Ok(PairingState::Pending { expires_at }),
+        Some((expires_at, _, _)) => Ok(PairingState::Pending {
+            expires_at_unix_seconds: expires_at,
+        }),
         None => Ok(PairingState::Unavailable),
     }
 }

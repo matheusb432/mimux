@@ -1,0 +1,30 @@
+syntax = "proto3";
+
+package mimux.v1;
+
+service TerminalSessionService {
+  rpc DeleteTerminalSession(DeleteTerminalSessionRequest) returns (DeleteTerminalSessionResponse);
+  rpc CheckTerminalSession(CheckTerminalSessionRequest) returns (CheckTerminalSessionResponse);
+  rpc ListTerminalSessions(ListTerminalSessionsRequest) returns (ListTerminalSessionsResponse);
+}
+
+message ListTerminalSessionsRequest {}
+
+message ListTerminalSessionsResponse {
+  repeated string session_names = 1;
+}
+
+message CheckTerminalSessionRequest {
+  string session_name = 1;
+}
+
+message CheckTerminalSessionResponse {
+  bool live = 1;
+}
+
+// Terminates the session process. Missing sessions return NOT_FOUND.
+message DeleteTerminalSessionRequest {
+  string session_name = 1;
+}
+
+message DeleteTerminalSessionResponse {}

@@ -3,14 +3,14 @@
 use mimux_application::{
     profiles::{add_profile_projects, create_profile, list_profiles},
     projects::{
-        create_project, delete_project, disable_project, enable_project, get_project,
-        list_projects, set_project_appearance, update_project,
+        create_project, delete_project, get_project, list_projects, pause_project, resume_project,
+        set_project_appearance, update_project,
     },
     push_notifications::list_push_targets,
 };
 use mimux_models::{
-    PatchField, ProfileName, Project, ProjectChanges, ProjectColor, ProjectFileIgnoreMode,
-    ProjectIcon, ProjectId, ProjectMuxSessionName, ProjectName, ProjectPath,
+    NewProject, PatchField, ProfileName, Project, ProjectChanges, ProjectColor,
+    ProjectFileIgnoreMode, ProjectIcon, ProjectId, ProjectMuxSessionName, ProjectName, ProjectPath,
     ProjectPushNotifications, ProjectStatus, ProjectUpdateWarnings, SetField,
     ViewableFileExtensions,
 };
@@ -51,17 +51,15 @@ async fn create_project(db: &mimux_infra::app_db::SqliteAppDb, id: &str, color: 
     create_project::execute(
         create_project::CreateProject {
             profile_id: None,
-            terminal_layout: mimux_models::terminal_layout::ProjectTerminalLayout::default(),
-            upload_directory:
-                mimux_models::project::upload_directory::ProjectUploadDirectory::default(),
-            project_id: id,
-            display_name: ProjectName::try_new(normalized.clone()).unwrap(),
-            directory: ProjectPath::try_new(format!("/projects/{normalized}")).unwrap(),
-            mux_session_name: ProjectMuxSessionName::try_new(normalized).unwrap(),
-            color: color.map(|color| ProjectColor::try_new(color).unwrap()),
-            viewable_extensions: mimux_models::ViewableFileExtensions::default(),
-            file_ignore_mode: ProjectFileIgnoreMode::GitIgnore,
-            push_notifications: ProjectPushNotifications::default(),
+            project: NewProject {
+                color: color.map(|color| ProjectColor::try_new(color).unwrap()),
+                ..NewProject::new(
+                    id,
+                    ProjectName::try_new(normalized.clone()).unwrap(),
+                    ProjectPath::try_new(format!("/projects/{normalized}")).unwrap(),
+                    ProjectMuxSessionName::try_new(normalized).unwrap(),
+                )
+            },
         },
         db,
     )
@@ -160,7 +158,7 @@ async fn catalog_waits_for_writes_and_never_publishes_rolled_back_changes() {
     database
         .db
         .projects()
-        .set_disabled(&project_id("MUX"), true, &mut tx)
+        .set_status(&project_id("MUX"), ProjectStatus::Paused, &mut tx)
         .await
         .unwrap();
     assert_eq!(
@@ -170,7 +168,7 @@ async fn catalog_waits_for_writes_and_never_publishes_rolled_back_changes() {
             .status(&project_id("MUX"), &mut tx)
             .await
             .unwrap(),
-        Some(ProjectStatus::Disabled)
+        Some(ProjectStatus::Paused)
     );
     let loading = list_projects::execute(list_projects::ListProjects, &database.db);
     tokio::pin!(loading);
@@ -184,12 +182,12 @@ async fn catalog_waits_for_writes_and_never_publishes_rolled_back_changes() {
         .await
         .unwrap()
         .unwrap();
-    assert!(loaded[0].is_enabled());
+    assert!(loaded[0].is_active());
     let mut tx = database.db.begin_write().await.unwrap();
     database
         .db
         .projects()
-        .set_disabled(&project_id("MUX"), true, &mut tx)
+        .set_status(&project_id("MUX"), ProjectStatus::Paused, &mut tx)
         .await
         .unwrap();
     drop(tx);
@@ -197,7 +195,7 @@ async fn catalog_waits_for_writes_and_never_publishes_rolled_back_changes() {
         list_projects::execute(list_projects::ListProjects, &database.db)
             .await
             .unwrap()[0]
-            .is_enabled()
+            .is_active()
     );
     database.db.shutdown().await.unwrap();
 }
@@ -205,7 +203,7 @@ async fn catalog_waits_for_writes_and_never_publishes_rolled_back_changes() {
 fn assert_updated_project_settings(project: &mimux_models::Project) {
     assert_eq!(project.display_name().as_ref(), "loom tools");
     assert_eq!(project.configured_color(), None);
-    assert_eq!(project.status(), ProjectStatus::Enabled);
+    assert_eq!(project.status(), ProjectStatus::Active);
     assert_eq!(
         project
             .viewable_extensions()
@@ -375,7 +373,7 @@ async fn push_targets_follow_the_device_subscription_unless_a_project_disables_t
 }
 
 #[tokio::test]
-async fn disable_retains_membership_without_order_enable_appends_and_delete_compacts() {
+async fn pause_retains_membership_without_order_resume_appends_and_delete_compacts() {
     let database = database().await;
     let mut connection = database.pool.acquire().await.unwrap();
     let profile_id = create_profile::execute(
@@ -399,8 +397,8 @@ async fn disable_retains_membership_without_order_enable_appends_and_delete_comp
     .await
     .unwrap();
 
-    disable_project::execute(
-        disable_project::DisableProject {
+    pause_project::execute(
+        pause_project::PauseProject {
             project_id: project_id("TWO"),
         },
         &database.db,
@@ -431,8 +429,8 @@ async fn disable_retains_membership_without_order_enable_appends_and_delete_comp
             .collect::<Vec<_>>(),
         ["ONE", "TRI"]
     );
-    let repeated = disable_project::execute(
-        disable_project::DisableProject {
+    let repeated = pause_project::execute(
+        pause_project::PauseProject {
             project_id: project_id("TWO"),
         },
         &database.db,
@@ -441,11 +439,11 @@ async fn disable_retains_membership_without_order_enable_appends_and_delete_comp
     .unwrap_err();
     assert!(matches!(
         repeated,
-        disable_project::DisableProjectError::AlreadyDisabled { .. }
+        pause_project::PauseProjectError::AlreadyPaused { .. }
     ));
 
-    enable_project::execute(
-        enable_project::EnableProject {
+    resume_project::execute(
+        resume_project::ResumeProject {
             project_id: project_id("TWO"),
         },
         &database.db,

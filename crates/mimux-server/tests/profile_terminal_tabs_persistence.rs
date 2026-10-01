@@ -4,7 +4,8 @@ use mimux_application::{
     profile_terminal_tabs::{
         close_profile_terminal_tabs, get_profile_terminal_tabs, open_profile_terminal_tab,
     },
-    projects::{disable_project, update_project},
+    profiles::{add_profile_projects, update_profile},
+    projects::{pause_project, update_project},
 };
 use mimux_models::{
     ProfileId, ProjectId, ProjectMuxSessionName, ProjectUpdateWarning, SessionName,
@@ -105,8 +106,31 @@ async fn open(
     .unwrap()
 }
 
+async fn seed_full_profile(
+    database: &TestDatabase,
+    profile_id: ProfileId,
+    first_position: i64,
+) -> Vec<ProjectId> {
+    let mut project_ids = Vec::new();
+    for index in 0_u8..16 {
+        let project_id = format!("A{}", char::from(b'A' + index));
+        let session_name = format!("project_{index}");
+        seed_project(
+            database,
+            profile_id,
+            &project_id,
+            &session_name,
+            i64::from(index) + first_position,
+        )
+        .await;
+        open(database, profile_id, &session_name).await;
+        project_ids.push(ProjectId::try_new(project_id).unwrap());
+    }
+    project_ids
+}
+
 #[tokio::test]
-async fn tab_mutations_are_idempotent_profile_scoped_and_survive_reconnect() {
+async fn tab_mutations_are_idempotent_shared_by_project_and_survive_reconnect() {
     let database = database().await;
     let work = seed_profile(&database, "work", 0).await;
     let personal = seed_profile(&database, "personal", 1).await;
@@ -137,19 +161,22 @@ async fn tab_mutations_are_idempotent_profile_scoped_and_survive_reconnect() {
     )
     .await
     .unwrap();
-    assert!(personal_tabs.tabs().is_empty());
+    assert_eq!(
+        personal_tabs.session_names().collect::<Vec<_>>(),
+        additional.session_names().collect::<Vec<_>>()
+    );
     drop(connection);
 
     let personal_tabs = open(&database, personal, "mimux").await;
     assert_eq!(
         personal_tabs.session_names().collect::<Vec<_>>(),
-        [&session_name("mimux")]
+        [&session_name("mimux"), &session_name("mimux-1")]
     );
 
     let mut connection = database.connection().await;
     let closed = close_profile_terminal_tabs::execute(
         close_profile_terminal_tabs::CloseProfileTerminalTabs {
-            profile_id: work,
+            profile_id: personal,
             session_names: vec![session_name("mimux-1")],
         },
         &mut connection,
@@ -159,6 +186,16 @@ async fn tab_mutations_are_idempotent_profile_scoped_and_survive_reconnect() {
     assert_eq!(
         closed.session_names().collect::<Vec<_>>(),
         [&session_name("mimux")]
+    );
+    let work_tabs = get_profile_terminal_tabs::execute(
+        get_profile_terminal_tabs::GetProfileTerminalTabs { profile_id: work },
+        &mut connection,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        work_tabs.session_names().collect::<Vec<_>>(),
+        closed.session_names().collect::<Vec<_>>()
     );
     drop(connection);
 
@@ -180,7 +217,137 @@ async fn tab_mutations_are_idempotent_profile_scoped_and_survive_reconnect() {
 }
 
 #[tokio::test]
-async fn project_session_rename_and_disable_close_affected_tabs() {
+async fn closing_profile_tabs_leaves_other_profiles_exclusive_projects_open() {
+    let database = database().await;
+    let work = seed_profile(&database, "work", 0).await;
+    let personal = seed_profile(&database, "personal", 1).await;
+    seed_project(&database, work, "MUX", "mimux", 0).await;
+    seed_project(&database, personal, "BET", "beta", 1).await;
+    sqlx::query(
+        "INSERT INTO profile_project (profile_id, project_id, position) VALUES (?1, 'MUX', 0)",
+    )
+    .bind(personal.as_ref())
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    open(&database, work, "mimux").await;
+    open(&database, personal, "beta").await;
+
+    let mut connection = database.connection().await;
+    let closed = close_profile_terminal_tabs::execute(
+        close_profile_terminal_tabs::CloseProfileTerminalTabs {
+            profile_id: work,
+            session_names: vec![session_name("mimux"), session_name("beta")],
+        },
+        &mut connection,
+    )
+    .await
+    .unwrap();
+    assert!(closed.tabs().is_empty());
+    let personal_tabs = get_profile_terminal_tabs::execute(
+        get_profile_terminal_tabs::GetProfileTerminalTabs {
+            profile_id: personal,
+        },
+        &mut connection,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        personal_tabs.session_names().collect::<Vec<_>>(),
+        [&session_name("beta")]
+    );
+}
+
+#[tokio::test]
+async fn opening_a_shared_project_respects_capacity_in_every_profile() {
+    let database = database().await;
+    let work = seed_profile(&database, "work", 0).await;
+    let personal = seed_profile(&database, "personal", 1).await;
+    seed_project(&database, work, "MUX", "mimux", 0).await;
+    sqlx::query(
+        "INSERT INTO profile_project (profile_id, project_id, position) VALUES (?1, 'MUX', 0)",
+    )
+    .bind(personal.as_ref())
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    seed_full_profile(&database, personal, 1).await;
+
+    let mut connection = database.connection().await;
+    let error = open_profile_terminal_tab::execute(
+        open_profile_terminal_tab::OpenProfileTerminalTab {
+            profile_id: work,
+            session_name: session_name("mimux"),
+        },
+        &mut connection,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        open_profile_terminal_tab::OpenProfileTerminalTabError::Capacity(id)
+            if id == personal
+    ));
+}
+
+#[tokio::test]
+async fn adding_a_project_rejects_tab_overflow_without_changing_membership() {
+    let database = database().await;
+    let work = seed_profile(&database, "work", 0).await;
+    let personal = seed_profile(&database, "personal", 1).await;
+    seed_project(&database, work, "MUX", "mimux", 0).await;
+    open(&database, work, "mimux").await;
+    let project_ids = seed_full_profile(&database, personal, 0).await;
+    let mux_id = ProjectId::try_new("MUX").unwrap();
+
+    let mut connection = database.connection().await;
+    let error = add_profile_projects::execute(
+        add_profile_projects::AddProfileProjects {
+            profile_id: personal,
+            project_ids: vec![mux_id.clone()],
+        },
+        &mut connection,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        add_profile_projects::AddProfileProjectsError::TerminalTabLimitReached
+    ));
+    drop(connection);
+
+    let mut connection = database.connection().await;
+    let error = update_profile::execute(
+        update_profile::UpdateProfile {
+            profile_id: personal,
+            projects: update_profile::ProfileProjectsUpdate::try_new(
+                project_ids.clone(),
+                project_ids.into_iter().chain([mux_id]).collect(),
+            )
+            .unwrap(),
+        },
+        &mut connection,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        update_profile::UpdateProfileError::TerminalTabLimitReached
+    ));
+    let tabs = get_profile_terminal_tabs::execute(
+        get_profile_terminal_tabs::GetProfileTerminalTabs {
+            profile_id: personal,
+        },
+        &mut connection,
+    )
+    .await
+    .unwrap();
+    assert_eq!(tabs.tabs().len(), 16);
+    assert!(!tabs.contains_session(&session_name("mimux")));
+}
+
+#[tokio::test]
+async fn project_session_rename_and_pause_close_affected_tabs() {
     let database = database().await;
     let db = mimux_infra::app_db::SqliteAppDb::new(database.pool.clone());
     let profile_id = seed_profile(&database, "work", 0).await;
@@ -216,8 +383,8 @@ async fn project_session_rename_and_disable_close_affected_tabs() {
 
     open(&database, profile_id, "renamed").await;
     let mut connection = database.connection().await;
-    disable_project::execute(
-        disable_project::DisableProject {
+    pause_project::execute(
+        pause_project::PauseProject {
             project_id: ProjectId::try_new("MUX").unwrap(),
         },
         &db,

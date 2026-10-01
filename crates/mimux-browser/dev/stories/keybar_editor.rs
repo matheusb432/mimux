@@ -11,27 +11,29 @@ use super::{
     },
 };
 use crate::{
-    badge::{Badge, BadgeTone},
-    button::{Button, ButtonSize},
-    card::{Card, CardPresentation},
-    chevron::Chevron,
-    dialog::{
-        DialogActions, DialogRoot, DialogSheet, DialogSheetPresentation, DialogTrigger,
-        DialogTriggerPresentation, use_dialog_control,
-    },
-    icon_button::IconButton,
-    icon_tile::{IconTile, IconTileSize},
-    key_combination_picker::KeyCombination,
-    keycap::{KeyTray, Keycap, KeycapVariant},
-    list_item_text::ListItemText,
-    lucide_icon::LucideIcon,
     preview::ComponentPreview,
     project_icon_catalog::project_icon_option,
-    reorderable_list_item::{
-        ReorderableListItem, ReorderableListItemContent, ReorderableListItemControls,
-        ReorderableListPlacement,
+    shared::ui::{
+        badge::{Badge, BadgeTone},
+        button::{Button, ButtonSize},
+        card::{Card, CardPresentation},
+        chevron::Chevron,
+        dialog::{
+            DialogActions, DialogRoot, DialogSheet, DialogSheetPresentation, DialogTrigger,
+            DialogTriggerPresentation, use_dialog_control,
+        },
+        icon_button::IconButton,
+        icon_tile::{IconTile, IconTileSize},
+        key_combination_picker::KeyCombination,
+        keycap::{KeyTray, Keycap, KeycapVariant},
+        list_item_text::ListItemText,
+        lucide_icon::LucideIcon,
+        reorderable_list_item::{
+            ReorderableListItem, ReorderableListItemContent, ReorderableListItemControls,
+            ReorderableListPlacement,
+        },
+        settings_row::SettingsRow,
     },
-    settings_row::SettingsRow,
 };
 
 const KEYBAR_ACTION_COUNT_MAX: usize = 32;
@@ -284,7 +286,6 @@ struct PreviewActionPresentation {
     label: String,
     detail: String,
     icon_id: String,
-    keybar_label: Option<&'static str>,
 }
 
 fn action_presentation(
@@ -296,7 +297,6 @@ fn action_presentation(
             label: action.label().to_owned(),
             detail: action.detail().to_owned(),
             icon_id: action.icon_id().to_owned(),
-            keybar_label: action.keybar_label(),
         }),
         PreviewTerminalActionTarget::Shared(action_id) => shared_actions
             .iter()
@@ -305,7 +305,6 @@ fn action_presentation(
                 label: action.label.clone(),
                 detail: action.detail(),
                 icon_id: action.icon_id.clone(),
-                keybar_label: None,
             }),
     }
 }
@@ -530,19 +529,7 @@ fn PreviewKeybarAction(
             KeycapVariant::Default
         }
     };
-    let content = presentation.keybar_label.map_or_else(
-        || {
-            let icon = preview_icon_data(&presentation.icon_id);
-            view! {
-                <span class="flex max-w-28 items-center gap-1.5 px-0.5">
-                    <LucideIcon icon size=14 />
-                    <span class="truncate">{presentation.label.clone()}</span>
-                </span>
-            }
-            .into_any()
-        },
-        |compact_label| view! { <span>{compact_label}</span> }.into_any(),
-    );
+    let icon = preview_icon_data(&presentation.icon_id);
 
     view! {
         <Keycap
@@ -554,7 +541,9 @@ fn PreviewKeybarAction(
                 state.status.set(format!("Preview activated {}.", label.get_value()));
             })
         >
-            {content}
+            <span aria-hidden="true">
+                <LucideIcon icon size=18 />
+            </span>
         </Keycap>
     }
     .into_any()
@@ -655,7 +644,7 @@ fn PreviewActionChooser(state: PreviewKeybarEditorState) -> impl IntoView {
                         each=move || {
                             PreviewBuiltInAction::ALL
                                 .into_iter()
-                                .filter(|action| action.keybar_label().is_none())
+                                .filter(|action| !action.is_terminal_key())
                                 .map(PreviewTerminalActionTarget::BuiltIn)
                                 .collect::<Vec<_>>()
                         }
@@ -674,7 +663,7 @@ fn PreviewActionChooser(state: PreviewKeybarEditorState) -> impl IntoView {
                         each=move || {
                             PreviewBuiltInAction::ALL
                                 .into_iter()
-                                .filter(|action| action.keybar_label().is_some())
+                                .filter(|action| action.is_terminal_key())
                                 .map(PreviewTerminalActionTarget::BuiltIn)
                                 .collect::<Vec<_>>()
                         }
@@ -761,15 +750,14 @@ mod tests {
             Err(PreviewKeybarDraftError::Duplicate(duplicate))
         );
 
-        let mut targets = PreviewBuiltInAction::ALL
-            .into_iter()
-            .map(PreviewTerminalActionTarget::BuiltIn)
-            .collect::<Vec<_>>();
-        targets.extend((1..=14).map(PreviewTerminalActionTarget::Shared));
+        let targets = (1..)
+            .map(PreviewTerminalActionTarget::Shared)
+            .take(KEYBAR_ACTION_COUNT_MAX)
+            .collect();
         let mut draft = PreviewKeybarDraft::try_new(targets).unwrap();
         assert_eq!(draft.targets().len(), KEYBAR_ACTION_COUNT_MAX);
         assert_eq!(
-            draft.add(PreviewTerminalActionTarget::Shared(15)),
+            draft.add(PreviewTerminalActionTarget::Shared(0)),
             Err(PreviewKeybarDraftError::Full)
         );
     }

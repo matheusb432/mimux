@@ -1,0 +1,118 @@
+syntax = "proto3";
+
+package mimux.v1;
+
+import "mimux/v1/pairing_stream.proto";
+import "mimux/v1/tailscale_access.proto";
+
+service ConnectionService {
+  rpc GetTailscaleAccess(GetTailscaleAccessRequest) returns (GetTailscaleAccessResponse);
+  rpc EnableTailscaleAccess(EnableTailscaleAccessRequest) returns (EnableTailscaleAccessResponse);
+  rpc DisableTailscaleAccess(DisableTailscaleAccessRequest) returns (DisableTailscaleAccessResponse);
+  rpc GetConnectionStatus(GetConnectionStatusRequest) returns (GetConnectionStatusResponse);
+  rpc EnableLanAccess(EnableLanAccessRequest) returns (EnableLanAccessResponse);
+  rpc DisableLanAccess(DisableLanAccessRequest) returns (DisableLanAccessResponse);
+  rpc GetConnectionAuthentication(GetConnectionAuthenticationRequest) returns (GetConnectionAuthenticationResponse);
+  rpc IssuePairingCredential(IssuePairingCredentialRequest) returns (IssuePairingCredentialResponse);
+  rpc GetPairingStatus(GetPairingStatusRequest) returns (GetPairingStatusResponse);
+  rpc OpenStreamConnection(OpenStreamConnectionRequest) returns (OpenStreamConnectionResponse);
+  rpc PairDevice(PairDeviceRequest) returns (PairDeviceResponse);
+  rpc ListPairedDevices(ListPairedDevicesRequest) returns (ListPairedDevicesResponse);
+  rpc RevokePairedDevice(RevokePairedDeviceRequest) returns (RevokePairedDeviceResponse);
+}
+
+message GetConnectionAuthenticationRequest {}
+
+// Authenticated bootstrap for one WebTransport session carrying independent streams.
+message OpenStreamConnectionRequest {}
+message OpenStreamConnectionResponse {
+  string url = 1;
+  repeated bytes certificate_hashes = 2;
+}
+
+message GetConnectionAuthenticationResponse {
+  bool authenticated = 1;
+  optional string device_id = 2;
+}
+message IssuePairingCredentialRequest {
+  string origin = 1;
+}
+message IssuePairingCredentialResponse {
+  reserved 1;
+  reserved "url";
+  int64 expires_at_unix_seconds = 2;
+  string origin = 3;
+  string credential = 4;
+}
+message GetPairingStatusRequest {
+  string credential = 1;
+}
+message GetPairingStatusResponse {
+  PairingStatus status = 1;
+}
+message PairDeviceRequest {
+  string credential = 1;
+  string label = 2;
+}
+
+message PairDeviceResponse {
+  string device_id = 1;
+}
+message ListPairedDevicesRequest {}
+message ListPairedDevicesResponse {
+  repeated PairedDevice devices = 1;
+}
+message PairedDevice {
+  string device_id = 1;
+  string label = 2;
+  string origin = 3;
+  int64 created_at_unix_seconds = 4;
+}
+message RevokePairedDeviceRequest {
+  string device_id = 1;
+}
+message RevokePairedDeviceResponse {}
+
+message GetConnectionStatusRequest {}
+message GetConnectionStatusResponse {
+  string local_origin = 1;
+  LanAccess lan = 2;
+}
+message LanAccess {
+  bool enabled = 1;
+  bool configured_enabled = 2;
+  uint32 port = 3;
+  reserved 4, 5, 7, 8;
+  reserved "hostname", "hostname_origin", "discovery_note", "error";
+  repeated string ip_origins = 6;
+  optional LanAccessIssue issue = 9;
+}
+enum LanAccessIssue {
+  LAN_ACCESS_ISSUE_UNSPECIFIED = 0;
+  // Another process holds the LAN port.
+  LAN_ACCESS_ISSUE_PORT_UNAVAILABLE = 1;
+  // LAN stopped, but its restart preference could not be saved.
+  LAN_ACCESS_ISSUE_RESTART_SETTING_UNSAVED = 2;
+}
+message EnableLanAccessRequest {
+  optional uint32 port = 1;
+}
+message EnableLanAccessResponse {}
+message DisableLanAccessRequest {}
+message DisableLanAccessResponse {}
+
+message GetTailscaleAccessRequest {}
+message GetTailscaleAccessResponse {
+  TailscaleAccess access = 1;
+}
+
+message EnableTailscaleAccessRequest {}
+// Carries the enabled access that the CLI reported after applying the mapping.
+message EnableTailscaleAccessResponse {
+  TailscaleAccess access = 1;
+}
+message DisableTailscaleAccessRequest {}
+// Carries the available access that the CLI reported after removing the mapping.
+message DisableTailscaleAccessResponse {
+  TailscaleAccess access = 1;
+}

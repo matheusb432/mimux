@@ -1,4 +1,4 @@
-//! Per-profile terminal-tab intent and browser-runtime reconciliation.
+//! Project terminal-tab intent as seen by a profile and browser-runtime reconciliation.
 
 use std::collections::HashMap;
 
@@ -47,12 +47,18 @@ impl ProfileTerminalTabsContext {
 
     #[must_use]
     pub(crate) fn tabs(self) -> Option<ProfileTerminalTabs> {
-        self.tabs.get()
+        let active_profile_id = self.active_profile_id.get();
+        self.tabs
+            .get()
+            .filter(|tabs| Some(tabs.profile_id()) == active_profile_id)
     }
 
     #[must_use]
     pub(crate) fn tabs_untracked(self) -> Option<ProfileTerminalTabs> {
-        self.tabs.get_untracked()
+        let active_profile_id = self.active_profile_id.get_untracked();
+        self.tabs
+            .get_untracked()
+            .filter(|tabs| Some(tabs.profile_id()) == active_profile_id)
     }
 
     #[must_use]

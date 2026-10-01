@@ -46,6 +46,7 @@ impl ProfileProjectsEditorPresentation {
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct ProfileProjectEntry {
     project_id: ProjectId,
+    display_name: String,
     path: Option<String>,
     appearance: Option<ProjectAppearance>,
 }
@@ -284,6 +285,7 @@ fn ProjectSection(
                         state
                         profile_name=profile_name.get_value()
                         project_id=entry.project_id
+                        display_name=entry.display_name
                         path=entry.path.unwrap_or_default()
                         appearance=entry.appearance
                         selected
@@ -329,6 +331,7 @@ fn project_entries(
     selected_ids: &[ProjectId],
     filter: &str,
 ) -> (Vec<ProfileProjectEntry>, Vec<ProfileProjectEntry>) {
+    let filter = filter.trim().to_lowercase();
     let selected = selected_ids
         .iter()
         .map(|project_id| {
@@ -338,19 +341,20 @@ fn project_entries(
                 .map_or_else(
                     || ProfileProjectEntry {
                         project_id: project_id.clone(),
+                        display_name: project_id.to_string(),
                         path: None,
                         appearance: None,
                     },
                     entry_from_project,
                 )
         })
-        .filter(|entry| entry_matches_filter(entry, filter))
+        .filter(|entry| entry_matches_filter(entry, &filter))
         .collect();
     let available = projects
         .iter()
-        .filter(|project| project.is_enabled() && !selected_ids.contains(project.id()))
+        .filter(|project| project.is_active() && !selected_ids.contains(project.id()))
         .map(entry_from_project)
-        .filter(|entry| entry_matches_filter(entry, filter))
+        .filter(|entry| entry_matches_filter(entry, &filter))
         .collect();
     (selected, available)
 }
@@ -358,19 +362,27 @@ fn project_entries(
 fn entry_from_project(project: &Project) -> ProfileProjectEntry {
     ProfileProjectEntry {
         project_id: project.id().clone(),
+        display_name: project.display_name().to_string(),
         path: Some(project.path().to_string()),
         appearance: Some(project.appearance().clone()),
     }
 }
 
-fn entry_matches_filter(entry: &ProfileProjectEntry, filter: &str) -> bool {
-    let filter = filter.trim().to_lowercase();
-    filter.is_empty()
-        || entry.project_id.as_ref().to_lowercase().contains(&filter)
+fn entry_matches_filter(entry: &ProfileProjectEntry, filter_normalized: &str) -> bool {
+    filter_normalized.is_empty()
+        || entry
+            .display_name
+            .to_lowercase()
+            .contains(filter_normalized)
+        || entry
+            .project_id
+            .as_ref()
+            .to_lowercase()
+            .contains(filter_normalized)
         || entry
             .path
             .as_ref()
-            .is_some_and(|path| path.to_lowercase().contains(&filter))
+            .is_some_and(|path| path.to_lowercase().contains(filter_normalized))
 }
 
 #[cfg(test)]
@@ -393,11 +405,11 @@ mod tests {
     }
 
     #[test]
-    fn entries_keep_profile_order_and_separate_enabled_available_projects() {
+    fn entries_keep_profile_order_and_separate_active_available_projects() {
         let projects = [
-            project("ONE", "/one", ProjectStatus::Enabled),
-            project("TWO", "/two", ProjectStatus::Enabled),
-            project("OFF", "/off", ProjectStatus::Disabled),
+            project("ONE", "/one", ProjectStatus::Active),
+            project("TWO", "/two", ProjectStatus::Active),
+            project("OFF", "/off", ProjectStatus::Paused),
         ];
         let selected = [
             ProjectId::try_new("TWO").unwrap(),
@@ -423,13 +435,17 @@ mod tests {
     }
 
     #[test]
-    fn filter_matches_identifiers_and_paths_without_case_sensitivity() {
-        let projects = [project(
-            "MUX",
-            "/home/user/projects/mimux",
-            ProjectStatus::Enabled,
+    fn filter_matches_names_identifiers_and_paths_without_case_sensitivity() {
+        let projects = [Project::new(
+            ProjectId::try_new("MUX").unwrap(),
+            ProjectName::try_new("Mobile workspace").unwrap(),
+            ProjectMuxSessionName::try_new("mimux").unwrap(),
+            ProjectPath::try_new("/home/user/projects/mimux").unwrap(),
+            Some(ProjectColor::default()),
+            ProjectStatus::Active,
         )];
 
+        assert_eq!(project_entries(&projects, &[], "MOBILE").1.len(), 1);
         assert_eq!(project_entries(&projects, &[], "mux").1.len(), 1);
         assert_eq!(project_entries(&projects, &[], "SELF").1.len(), 1);
         assert!(project_entries(&projects, &[], "notes").1.is_empty());

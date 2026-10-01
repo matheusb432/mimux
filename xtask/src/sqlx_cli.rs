@@ -70,18 +70,27 @@ fn version_probe(executable: &Path) -> VersionProbe {
     }
 }
 
+// `sqlite://` parses a Windows drive as the URL authority.
+pub(crate) fn sqlite_url(database_path: &Path) -> String {
+    let path = database_path.display().to_string();
+    let path = if cfg!(windows) {
+        path.replace('\\', "/")
+    } else {
+        path
+    };
+    format!("sqlite:{path}")
+}
+
 fn matches_version(output: &str) -> bool {
     output.split_whitespace().any(|part| part == VERSION)
 }
 
 fn sqlite_available(executable: &Path) -> Result<bool> {
     let database_dir = tempfile::tempdir()?;
-    let database_path = database_dir
-        .path()
-        .canonicalize()
+    let database_path = std::path::absolute(database_dir.path())
         .context("could not resolve SQLx capability probe directory")?
         .join("sqlx-cli-capability.db");
-    let database_url = format!("sqlite://{}", database_path.display());
+    let database_url = sqlite_url(&database_path);
     let arguments = [
         OsString::from("database"),
         OsString::from("create"),

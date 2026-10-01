@@ -12,7 +12,7 @@ macro_rules! profile_icon_options {
 
 crate::appearance_icon_catalog!(profile_icon_options);
 
-/// Uses one canonical identity for aliases of the same Lucide glyph.
+/// Uses one canonical identity for aliases of the same glyph.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct ProfileIcon(usize);
 
@@ -96,7 +96,7 @@ impl ProfileAppearance {
 
 #[derive(Debug, Error)]
 pub enum ProfileAppearanceError {
-    #[error("profile icon must belong to the Lucide catalog")]
+    #[error("profile icon must belong to the appearance catalog")]
     Icon,
     #[error("profile color must be a preset")]
     Color,

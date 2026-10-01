@@ -29,8 +29,10 @@ pub async fn setup(port: u16, configuration: &mut UserConfig) -> Result<Outcome,
     runtime.validate()?;
     let database_path = database_path()?;
     let settings = setup_settings(&database_path).await?;
-    if settings.terminal_shell_lifecycle == "tmux" {
-        require_tmux()?;
+    match settings.terminal_shell_lifecycle.as_str() {
+        "tmux" => require_multiplexer("tmux", "-V")?,
+        "zellij" => require_multiplexer("zellij", "--version")?,
+        _ => {}
     }
 
     let service = MimuxService::new(&runtime.server, port);
@@ -225,7 +227,7 @@ fn restore_after_persistence_failure(
     }
 }
 
-fn native_service_error(error: &mimux_native_service::Error) -> Error {
+pub(crate) fn native_service_error(error: &mimux_native_service::Error) -> Error {
     Error::Unavailable(error.to_string())
 }
 
@@ -283,12 +285,13 @@ fn require_binary_version(path: &Path, name: &str) -> Result<(), Error> {
     Ok(())
 }
 
-fn require_tmux() -> Result<(), Error> {
-    let output = command_output(Path::new("tmux"), &["-V"])?;
+/// Requires `program` to report its own name followed by a version.
+fn require_multiplexer(program: &str, version_flag: &str) -> Result<(), Error> {
+    let output = command_output(Path::new(program), &[version_flag])?;
     let version = String::from_utf8_lossy(&output.stdout);
-    if !output.status.success() || !version.trim().starts_with("tmux ") {
+    if !output.status.success() || !version.trim().starts_with(&format!("{program} ")) {
         return Err(Error::Unavailable(format!(
-            "`tmux -V` did not report a usable tmux installation: {}",
+            "`{program} {version_flag}` did not report a usable {program} installation: {}",
             diagnostic(&output)
         )));
     }

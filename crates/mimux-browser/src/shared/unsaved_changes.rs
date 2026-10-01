@@ -6,7 +6,7 @@ use wasm_bindgen::JsCast;
 
 use super::ui::{
     dialog::{ConfirmationDialog, ConfirmationDialogContent, DialogActions},
-    icon_button::{IconButton, IconButtonVariant},
+    icon_button::{IconButton, IconButtonTone, IconButtonVariant},
     lucide_icon::LucideIcon,
 };
 
@@ -126,6 +126,7 @@ pub(crate) fn UnsavedChangesDialog() -> impl IntoView {
                     <DialogActions slot:actions>
                         <IconButton
                             variant=IconButtonVariant::Primary
+                            tone=IconButtonTone::Danger
                             aria_label=td_string!(locale, unsaved_changes.discard)
                             on_click=Callback::new(move |()| {
                                 let action = guard.pending.get_value();

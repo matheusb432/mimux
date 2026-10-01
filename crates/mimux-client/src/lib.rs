@@ -204,10 +204,15 @@ impl MimuxClient {
 
 #[cfg(all(target_arch = "wasm32", feature = "grpc-web"))]
 impl MimuxClient {
-    /// Connects to a browser-accessible gRPC-Web endpoint.
+    /// Connects to a browser-accessible gRPC-Web endpoint, sending its cookies even when the
+    /// endpoint is another origin of the page's site.
     #[must_use]
     pub fn connect_grpc_web(endpoint: String) -> Self {
-        Self::new(tonic_web_wasm_client::Client::new(endpoint))
+        Self::new(tonic_web_wasm_client::Client::new_with_options(
+            endpoint,
+            tonic_web_wasm_client::options::FetchOptions::new()
+                .credentials(tonic_web_wasm_client::options::Credentials::Include),
+        ))
     }
 }
 

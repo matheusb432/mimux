@@ -1,10 +1,24 @@
 //! Shared process contract for supported terminal multiplexer adapters.
 
-use std::process::{Command, ExitStatus};
+use std::{
+    process::{Command, ExitStatus, Output},
+    time::Duration,
+};
 
 use mimux_models::terminal::{SessionName, SessionNameError};
 
-use crate::child_process_log::{ChildProcessVerbosity, run_logged_status};
+use crate::child_process_log::{
+    ChildProcessVerbosity, run_logged_output_within, run_logged_status,
+};
+
+mod adapter;
+pub(crate) mod driver;
+pub(crate) mod server_start;
+
+pub use adapter::MultiplexerAdapter;
+
+/// Bounds each non-interactive multiplexer command so a wedged server fails the caller.
+const COMMAND_DURATION_MAX: Duration = Duration::from_secs(3);
 
 /// Reports a terminal multiplexer command failure.
 ///
@@ -56,16 +70,7 @@ pub trait Multiplexer: mimux_application::ports::TerminalClient {
     fn executable(&self) -> &str;
 
     /// Returns whether the configured executable starts successfully.
-    fn executable_on_path(&self) -> bool {
-        run_logged_status(
-            Command::new(self.executable())
-                .arg("--version")
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null()),
-            ChildProcessVerbosity::Debug,
-        )
-        .is_ok_and(|status| status.success())
-    }
+    fn executable_on_path(&self) -> bool;
 
     /// Attaches the current terminal to a session, creating it when absent.
     ///
@@ -86,6 +91,25 @@ pub(crate) fn validated_session_names(raw_names: Vec<String>) -> Vec<SessionName
         .collect()
 }
 
+/// Runs a non-interactive multiplexer command within [`COMMAND_DURATION_MAX`].
+pub(crate) fn run_bounded(
+    driver: &'static str,
+    command: &mut Command,
+    verbosity: ChildProcessVerbosity,
+) -> Result<Output, String> {
+    run_logged_output_within(command, verbosity, COMMAND_DURATION_MAX)
+        .map_err(|error| format!("failed to run {driver}: {error}"))
+}
+
+pub(crate) fn output_failure(driver: &'static str, action: &str, output: &Output) -> String {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    format!(
+        "{driver} failed to {action} with {}: {}",
+        output.status,
+        stderr.trim()
+    )
+}
+
 pub(crate) fn run_interactive(
     driver: &'static str,
     command: &mut Command,
@@ -99,8 +123,34 @@ pub(crate) fn run_interactive(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::validated_session_names;
+
+    /// Links the shared fixture runner as `program`; it sources `<program>.fixture` beside the
+    /// link.
+    #[cfg(unix)]
+    pub(crate) fn fixture_executable(
+        program: &str,
+        script: &str,
+    ) -> (tempfile::TempDir, &'static str) {
+        const FIXTURE_RUNNER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/tmux");
+
+        let directory = tempfile::tempdir().unwrap();
+        let executable = directory.path().join(program);
+        std::fs::write(
+            directory.path().join(format!("{program}.fixture")),
+            format!("{script}\n"),
+        )
+        .unwrap();
+
+        // The inode passed to execve is never opened for writing by the test process. A writable
+        // descriptor for a runtime-written executable can be inherited across a parallel fork and
+        // cause ETXTBSY even after the creating thread closes it.
+        std::os::unix::fs::symlink(FIXTURE_RUNNER, &executable).unwrap();
+        // Drivers hold `&'static str` executables; each Nextest test runs in its own process.
+        let executable = executable.to_string_lossy().into_owned().leak();
+        (directory, executable)
+    }
 
     #[test]
     fn discovered_names_keep_only_exact_valid_identities() {

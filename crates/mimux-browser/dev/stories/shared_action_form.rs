@@ -1,12 +1,16 @@
 use leptos::prelude::*;
 
 use crate::{
-    button::{Button, ButtonVariant},
-    field_label::FieldLabel,
-    icon_picker::{IconPicker, IconPickerOption},
-    key_combination_picker::{KeyCombination, KeyCombinationPicker, KeyCombinationPickerLabels},
     project_icon_catalog::PROJECT_ICON_OPTIONS,
-    text_input::{TextInput, TextInputSurface},
+    shared::ui::{
+        button::{Button, ButtonVariant},
+        field_label::FieldLabel,
+        icon_picker::{IconPicker, IconPickerOption},
+        key_combination_picker::{
+            KeyCombination, KeyCombinationPicker, KeyCombinationPickerLabels,
+        },
+        text_input::{TextInput, TextInputSurface},
+    },
 };
 
 #[component]

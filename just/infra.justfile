@@ -8,11 +8,6 @@ build *args:
     @cargo run --quiet -p xtask -- database-setup
     @cargo build -p mimux-server {{ args }}
 
-# Apply migrations to the platform application database.
-[group('infra')]
-migrate:
-    @cargo run --quiet -p xtask -- migrate
-
 # Apply migrations to the disposable database used by local SQL compilation and `just up`.
 [group('infra')]
 migrate-dev:

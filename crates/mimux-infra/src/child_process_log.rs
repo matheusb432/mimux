@@ -1,10 +1,15 @@
 use std::{
     ffi::OsStr,
-    io,
+    io::{self, Read},
     process::{Command, ExitStatus, Output, Stdio},
+    thread::JoinHandle,
+    time::{Duration, Instant},
 };
 
 const TARGET: &str = "mimux_infra::child_process";
+const BOUNDED_OUTPUT_BYTES_MAX: u64 = 1024 * 1024;
+const BOUNDED_OUTPUT_POLL_INTERVAL_MIN: Duration = Duration::from_millis(1);
+const BOUNDED_OUTPUT_POLL_INTERVAL_MAX: Duration = Duration::from_millis(10);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ChildProcessVerbosity {
@@ -146,12 +151,17 @@ impl ChildProcessLog {
     }
 }
 
-pub(crate) fn run_logged_output(
+/// Runs a short-lived command, killing it when it outlives `duration_max`.
+///
+/// Each output stream keeps at most one mebibyte; a child that writes more blocks until the
+/// deadline kills it.
+pub(crate) fn run_logged_output_within(
     command: &mut Command,
     verbosity: ChildProcessVerbosity,
+    duration_max: Duration,
 ) -> io::Result<Output> {
     let log = ChildProcessLog::for_command(command, verbosity);
-    let child = command
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -159,11 +169,60 @@ pub(crate) fn run_logged_output(
         .inspect_err(|error| log.spawn_failed(error))?;
     let pid = Some(child.id());
     log.spawned(pid);
-    let output = child
-        .wait_with_output()
-        .inspect_err(|error| log.wait_failed(pid, error))?;
-    log.exited(pid, &ChildExit::from(output.status));
-    Ok(output)
+    let stdout = read_bounded_in_background(child.stdout.take());
+    let stderr = read_bounded_in_background(child.stderr.take());
+    let deadline = Instant::now() + duration_max;
+    // Most multiplexer commands exit within a few milliseconds, so polling starts fast.
+    let mut poll_interval = BOUNDED_OUTPUT_POLL_INTERVAL_MIN;
+    let status = loop {
+        if let Some(status) = child
+            .try_wait()
+            .inspect_err(|error| log.wait_failed(pid, error))?
+        {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            log.signaled(pid, "SIGKILL");
+            child.kill()?;
+            let status = child
+                .wait()
+                .inspect_err(|error| log.wait_failed(pid, error))?;
+            log.exited(pid, &ChildExit::from(status));
+            // A descendant may still hold the pipes, so the readers are left to finish alone.
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("child process exceeded {duration_max:?}"),
+            ));
+        }
+        std::thread::sleep(poll_interval);
+        poll_interval = (poll_interval * 2).min(BOUNDED_OUTPUT_POLL_INTERVAL_MAX);
+    };
+    log.exited(pid, &ChildExit::from(status));
+    Ok(Output {
+        status,
+        stdout: join_reader(stdout)?,
+        stderr: join_reader(stderr)?,
+    })
+}
+
+fn read_bounded_in_background(
+    stream: Option<impl Read + Send + 'static>,
+) -> JoinHandle<io::Result<Vec<u8>>> {
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if let Some(stream) = stream {
+            stream
+                .take(BOUNDED_OUTPUT_BYTES_MAX)
+                .read_to_end(&mut bytes)?;
+        }
+        Ok(bytes)
+    })
+}
+
+fn join_reader(reader: JoinHandle<io::Result<Vec<u8>>>) -> io::Result<Vec<u8>> {
+    reader
+        .join()
+        .map_err(|_| io::Error::other("child process output reader panicked"))?
 }
 
 pub(crate) fn run_logged_status(
@@ -200,25 +259,34 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn logged_output_captures_the_child_streams() {
-        let mut command = Command::new("sh");
-        command.args(["-c", "printf out; printf err >&2; exit 3"]);
+    fn bounded_output_captures_the_child_streams() {
+        let output = run_logged_output_within(
+            Command::new("sh").args(["-c", "printf out; printf err >&2; exit 3"]),
+            ChildProcessVerbosity::Debug,
+            Duration::from_secs(5),
+        )
+        .unwrap();
 
-        let output = run_logged_output(&mut command, ChildProcessVerbosity::Info).unwrap();
-
+        assert_eq!(output.status.code(), Some(3));
         assert_eq!(output.stdout, b"out");
         assert_eq!(output.stderr, b"err");
-        assert_eq!(
-            ChildExit::from(output.status),
-            ChildExit {
-                exit_code: Some(3),
-                signal: None,
-                success: false,
-            }
-        );
     }
 
     #[cfg(unix)]
+    #[test]
+    fn bounded_output_kills_a_child_that_outlives_its_deadline() {
+        let started = Instant::now();
+        let error = run_logged_output_within(
+            Command::new("sh").args(["-c", "exec sleep 30"]),
+            ChildProcessVerbosity::Debug,
+            Duration::from_millis(100),
+        )
+        .unwrap_err();
+
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
     #[test]
     fn logged_status_reports_a_missing_program_as_a_spawn_error() {
         let mut command = Command::new("/no/such/mimux-test-program");

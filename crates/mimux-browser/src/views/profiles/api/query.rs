@@ -62,7 +62,10 @@ pub(crate) fn active_profile_id(active_profile_resource: ActiveProfileMemo) -> O
 }
 
 pub(crate) fn invalidate_profile_queries() {
-    let query_client = expect_context::<QueryClient>();
+    invalidate_profile_queries_with_client(expect_context::<QueryClient>());
+}
+
+pub(crate) fn invalidate_profile_queries_with_client(query_client: QueryClient) {
     query_client.invalidate_query_scope(profiles_query());
     query_client.invalidate_query_scope(profile_query());
     query_client.invalidate_query_scope(active_profile_query());

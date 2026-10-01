@@ -2,7 +2,7 @@ use leptos::prelude::*;
 use leptos_i18n::t_string;
 use leptos_router::{
     AsPath, MatchNestedRoutes, ParamSegment, StaticSegment, WildcardSegment,
-    components::{Outlet, ParentRoute, Route, Routes},
+    components::{Outlet, ParentRoute, Redirect, Route, Routes},
 };
 use mimux_i18n::use_i18n;
 use mimux_models::{
@@ -22,10 +22,7 @@ use super::{
 use crate::{
     shared::ui::{screen::Screen, status_state::StatusState},
     views::{
-        profiles::profile_settings_view::{
-            ProfileSettingsView, profile_detail::ProfileDetailView,
-            profile_overview::ProfileOverview,
-        },
+        profiles::profile_settings_view::{ProfileSettingsView, profile_detail::ProfileDetailView},
         projects::project_settings_view::{
             ProjectSettingsView, project_create_view::ProjectCreateView,
             project_detail_view::ProjectDetailView, project_overview::ProjectOverview,
@@ -189,7 +186,10 @@ pub(super) fn AppRoutes() -> impl IntoView {
                         path=StaticSegment(AppRoute::ProfileSettings)
                         view=ProfileSettingsView
                     >
-                        <Route path=() view=ProfileOverview />
+                        <Route
+                            path=()
+                            view=|| view! { <Redirect path=AppRoute::TerminalPicker.path() /> }
+                        />
                         <ParentRoute path=ParamSegment("profile_id") view=SettingsDetailLayout>
                             <Route path=() view=ProfileDetailView />
                         </ParentRoute>

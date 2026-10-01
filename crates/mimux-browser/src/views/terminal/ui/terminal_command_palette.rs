@@ -41,6 +41,7 @@ pub fn TerminalCommandPalette(
                 type="button"
                 class="controls-control"
                 data-testid=test_ids::TERMINAL_COMMAND_PALETTE.value()
+                data-tour=crate::views::terminal::workspace_tour::COMMAND_PALETTE_ANCHOR.value()
                 aria-label=t_string!(i18n,terminal_palette.open)
                 aria-haspopup="dialog"
                 aria-expanded=move || state.open_signal().get().to_string()
@@ -69,11 +70,12 @@ pub(in crate::views::terminal) fn TerminalCommandPaletteSurface() -> impl IntoVi
                 <div class="terminal-control-menu-surface">
                     <RadialMenu
                         state
+                        collapse_on_close=false
                         labels=RadialMenuLabels {
                             actions: t_string!(i18n,terminal_palette.actions).to_owned(),
                             open: t_string!(i18n,terminal_palette.open).to_owned(),
-                            close: t_string!(i18n,terminal_palette.close).to_owned(),
-                            back: t_string!(i18n,terminal_palette.back).to_owned(),
+                            close: t_string!(i18n,common.close).to_owned(),
+                            back: t_string!(i18n,common.back).to_owned(),
                             trigger: t_string!(i18n,terminal_palette.trigger).to_owned(),
                         }
                         actions_id=TERMINAL_COMMAND_PALETTE_ACTIONS_ID

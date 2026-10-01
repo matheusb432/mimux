@@ -97,7 +97,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn returns_ordered_enabled_project_directories() {
+    async fn returns_ordered_active_project_directories() {
         let home = tempfile::tempdir().unwrap();
         let work = home.path().join("work");
         let personal = home.path().join("personal");
@@ -120,7 +120,7 @@ mod tests {
                 project(&personal, "PERS"),
             ])
             .await;
-        database.disable_project("FILE").await;
+        database.pause_project("FILE").await;
         let profile_id = database.profile_id("phone").await;
         let mut connection = database.pool().acquire().await.unwrap();
 

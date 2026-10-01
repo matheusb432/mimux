@@ -90,7 +90,7 @@ pub fn ColorPicker(
                     />
                 </label>
             </Show>
-            <div class="mt-2 grid grid-cols-5 gap-2">
+            <div class="mt-2 grid grid-cols-4 gap-2 sm:grid-cols-5">
                 {PresetColor::ALL
                     .into_iter()
                     .map(|option| {
@@ -108,7 +108,7 @@ pub fn ColorPicker(
                                     style=("background-color", color.to_string())
                                     aria-hidden="true"
                                 ></span>
-                                <span class="max-w-full truncate px-1 text-xs font-semibold text-dim">
+                                <span class="max-w-full px-1 text-center text-xs font-semibold leading-snug text-dim">
                                     {label}
                                 </span>
                             </SelectableTile>

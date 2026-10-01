@@ -3,20 +3,24 @@ use leptos::prelude::*;
 use leptos_use::use_timeout_fn;
 
 use crate::{
-    button::{Button, ButtonSize, ButtonType, ButtonVariant},
-    dialog::{
-        ConfirmationDialog, ConfirmationDialogContent, ConfirmationDialogTrigger,
-        ConfirmationDialogTriggerPresentation, DialogActions, DialogModal, DialogModalSize,
-        DialogNotificationProvider, DialogRoot, DialogTrigger, DialogTriggerPresentation,
-        use_dialog_control,
-    },
-    field_label::FieldLabel,
-    icon_button::{IconButton, IconButtonTone, IconButtonVariant},
-    lucide_icon::LucideIcon,
     preview::ComponentPreview,
-    status_state::{StatusState, StatusStateVariant},
-    text_input::TextInput,
-    toast::toast_context::{ToastContext, ToastLayer, provide_toasts},
+    shared::{
+        toast::toast_context::{ToastContext, ToastLayer, provide_toasts},
+        ui::{
+            button::{Button, ButtonSize, ButtonType, ButtonVariant},
+            dialog::{
+                ConfirmationDialog, ConfirmationDialogContent, ConfirmationDialogTrigger,
+                ConfirmationDialogTriggerPresentation, DialogActions, DialogModal, DialogModalSize,
+                DialogNotificationProvider, DialogRoot, DialogTrigger, DialogTriggerPresentation,
+                use_dialog_control,
+            },
+            field_label::FieldLabel,
+            icon_button::{IconButton, IconButtonTone, IconButtonVariant},
+            lucide_icon::LucideIcon,
+            status_state::{StatusState, StatusStateVariant},
+            text_input::TextInput,
+        },
+    },
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -117,7 +121,7 @@ fn DialogExampleContent(scenario: Scenario) -> impl IntoView {
                             variant=ButtonVariant::Ghost
                             size=ButtonSize::Compact
                             on_click=Callback::new(move |()| {
-                                toasts.error("Couldn't save. Try again.")
+                                toasts.error("Couldn't save. Try again.");
                             })
                         >
                             "Show error notification"

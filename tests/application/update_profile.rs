@@ -144,14 +144,14 @@ async fn update_reports_an_unknown_profile_without_writing() {
 }
 
 #[tokio::test]
-async fn update_rejects_missing_and_disabled_projects_without_partial_writes() {
+async fn update_rejects_missing_and_paused_projects_without_partial_writes() {
     let database = TestDatabase::new().await;
     let profile_id = database
         .insert_profile(ProfileFixture::new("work", 0))
         .await;
     insert_projects(&database, &["ONE", "TWO"]).await;
     database
-        .insert_project(ProjectFixture::new("OFF").disabled())
+        .insert_project(ProjectFixture::new("OFF").paused())
         .await;
     database
         .insert_profile_projects(profile_id, &[project_id("ONE")])

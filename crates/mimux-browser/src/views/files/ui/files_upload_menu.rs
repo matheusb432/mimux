@@ -43,7 +43,7 @@ pub(super) fn FilesUploadMenu(current_directory: Signal<Option<String>>) -> impl
             .get()?
             .ok()?
             .into_iter()
-            .find(|project| project.id() == project_id && project.is_enabled())
+            .find(|project| project.id() == project_id && project.is_active())
     });
     let project_directory = Signal::derive(move || {
         let project = project.get()?;

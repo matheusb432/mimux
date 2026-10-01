@@ -13,9 +13,10 @@ use mimux_application::files::{
     upload_file::{self, UploadFile},
     upload_project_file::{self, UploadProjectFile, UploadProjectFileError},
 };
+use mimux_ast_parser::{SyntaxToken, SyntaxTokenClass};
 use mimux_models::{
     FileSearchQuery, ProjectId, UploadDirectoryPath, UploadFileBytes, UploadFileName,
-    UploadFileNameError,
+    UploadFileNameError, host_path,
 };
 use mimux_wire::pb::{
     self, AllFilesScope, ErrorDetail, ErrorReason, FileEntry, FileEntryKind,
@@ -169,6 +170,10 @@ impl FileService for FileApi {
         Ok(Response::new(ReadFileResponse {
             content_type: file.content_type,
             data: file.bytes,
+            syntax_highlight: file
+                .syntax_tokens
+                .as_deref()
+                .and_then(encode_syntax_highlight),
         }))
     }
 
@@ -272,7 +277,7 @@ impl FileService for FileApi {
         .map_err(file_operation_status)?
         .map_err(upload_project_file_status)?;
         Ok(Response::new(UploadProjectFileResponse {
-            path: path.to_string_lossy().into_owned(),
+            path: host_path::to_text(&path),
         }))
     }
 
@@ -284,7 +289,7 @@ impl FileService for FileApi {
         let permit = admission.try_acquire().ok_or_else(busy_status)?;
         let request = request.into_inner();
         let directory = UploadDirectoryPath::try_new(request.directory_path).map_err(|error| {
-            let path = error.into_path().to_string_lossy().into_owned();
+            let path = host_path::to_text(&error.into_path());
             status(
                 Code::InvalidArgument,
                 "upload destination path must be absolute",
@@ -314,7 +319,7 @@ impl FileService for FileApi {
         .map_err(file_operation_status)?
         .map_err(upload_file_status)?;
         Ok(Response::new(UploadFileResponse {
-            path: uploaded.path.to_string_lossy().into_owned(),
+            path: host_path::to_text(&uploaded.path),
             size_bytes: uploaded.size,
         }))
     }
@@ -349,16 +354,14 @@ fn encode_profile_file_root(root: ProfileFileRoot) -> pb::ProfileFileRoot {
     let ProfileFileRoot { project_id, path } = root;
     pb::ProfileFileRoot {
         project_id: project_id.to_string(),
-        path: path.to_string_lossy().into_owned(),
+        path: host_path::to_text(&path),
     }
 }
 
 fn encode_directory_listing(listing: DirectoryListing) -> pb::DirectoryListing {
     pb::DirectoryListing {
-        path: listing.path.to_string_lossy().into_owned(),
-        parent: listing
-            .parent
-            .map(|path| path.to_string_lossy().into_owned()),
+        path: host_path::to_text(&listing.path),
+        parent: listing.parent.map(|path| host_path::to_text(&path)),
         entries: listing.entries.into_iter().map(encode_entry).collect(),
         next_page_token: listing.next_page_token,
     }
@@ -375,8 +378,8 @@ fn encode_entry(entry: DirectoryEntry) -> FileEntry {
 
 fn encode_search_file_entry(entry: search_files::SearchFileEntry) -> pb::SearchFileEntry {
     pb::SearchFileEntry {
-        path: entry.path.to_string_lossy().into_owned(),
-        root_path: entry.root_path.to_string_lossy().into_owned(),
+        path: host_path::to_text(&entry.path),
+        root_path: host_path::to_text(&entry.root_path),
         relative_path: entry.relative_path,
         project_id: entry.project_id.map(ProjectId::into_inner),
         name: entry.name,
@@ -391,6 +394,43 @@ fn encode_entry_kind(kind: files::FileEntryKind) -> i32 {
         files::FileEntryKind::SymlinkDirectory => FileEntryKind::SymlinkDirectory,
         files::FileEntryKind::SymlinkFile => FileEntryKind::SymlinkFile,
         files::FileEntryKind::Other => FileEntryKind::Other,
+    })
+}
+
+/// Returns `None` if a range exceeds 32 bits, which the application's highlighting cap rules out.
+fn encode_syntax_highlight(tokens: &[SyntaxToken]) -> Option<pb::SyntaxHighlight> {
+    let mut highlight = pb::SyntaxHighlight {
+        token_byte_gaps: Vec::with_capacity(tokens.len()),
+        token_byte_lengths: Vec::with_capacity(tokens.len()),
+        token_classes: Vec::with_capacity(tokens.len()),
+    };
+    let mut previous_end = 0;
+    for token in tokens {
+        let gap = token.byte_start().checked_sub(previous_end)?;
+        highlight.token_byte_gaps.push(u32::try_from(gap).ok()?);
+        highlight
+            .token_byte_lengths
+            .push(u32::try_from(token.byte_range().len()).ok()?);
+        highlight
+            .token_classes
+            .push(encode_syntax_token_class(token.class()));
+        previous_end = token.byte_end();
+    }
+    Some(highlight)
+}
+
+fn encode_syntax_token_class(class: SyntaxTokenClass) -> i32 {
+    i32::from(match class {
+        SyntaxTokenClass::Keyword => pb::SyntaxTokenClass::Keyword,
+        SyntaxTokenClass::String => pb::SyntaxTokenClass::String,
+        SyntaxTokenClass::Comment => pb::SyntaxTokenClass::Comment,
+        SyntaxTokenClass::Type => pb::SyntaxTokenClass::Type,
+        SyntaxTokenClass::Function => pb::SyntaxTokenClass::Function,
+        SyntaxTokenClass::Number => pb::SyntaxTokenClass::Number,
+        SyntaxTokenClass::Constant => pb::SyntaxTokenClass::Constant,
+        SyntaxTokenClass::Operator => pb::SyntaxTokenClass::Operator,
+        SyntaxTokenClass::Tag => pb::SyntaxTokenClass::Tag,
+        SyntaxTokenClass::Variable => pb::SyntaxTokenClass::Variable,
     })
 }
 
@@ -710,10 +750,10 @@ fn upload_project_file_status(error: UploadProjectFileError) -> Status {
                 ..error_detail(ErrorReason::ProjectNotFound)
             },
         ),
-        UploadProjectFileError::ProjectDisabled => status(
+        UploadProjectFileError::ProjectPaused => status(
             Code::FailedPrecondition,
-            "project is disabled",
-            error_detail(ErrorReason::ProjectAlreadyDisabled),
+            "project is paused",
+            error_detail(ErrorReason::ProjectAlreadyPaused),
         ),
         UploadProjectFileError::DestinationChanged => status(
             Code::FailedPrecondition,

@@ -2,8 +2,14 @@
 
 use std::{fs, path::Path, time::Duration};
 
-use anyhow::{Context as _, Result, ensure};
-use mimux_benchmarks::custom_report::{self, ReportCompatibility, SourceIdentity};
+use anyhow::{Context as _, Result};
+use mimux_benchmarks::{
+    comparison::{Comparison, Metric, Polarity},
+    custom_report::{self, LaunchReport, ReportEnvelope, ReportIdentity},
+    progress::Step,
+    report_options::ReportOptions,
+    statistics::mebibytes_from_bytes,
+};
 use mimux_e2e::{
     app::{self, ProfileFileFilterSeed, ServerOptions, TrackedProjectSeed},
     browser, handles, terminal,
@@ -12,7 +18,29 @@ use playwright_rs::{expect, protocol::CDPSession};
 use serde::{Deserialize, Serialize};
 
 const ARTIFACTS: &str = ".artifacts/benchmarks/terminal-browser";
+const SCHEMA_VERSION: u32 = 3;
+const WORKLOADS: [(usize, bool); 4] = [(4, false), (10, false), (4, true), (10, true)];
 const SWITCHES: u16 = 200;
+const METRICS: [Metric<Sample>; 3] = [
+    Metric {
+        name: "switch CPU (ms)",
+        polarity: Polarity::LowerIsBetter,
+        budget: None,
+        measure: Sample::switch_cpu_ms,
+    },
+    Metric {
+        name: "stationary CPU (ms/s)",
+        polarity: Polarity::LowerIsBetter,
+        budget: None,
+        measure: Sample::stationary_cpu_ms_per_second,
+    },
+    Metric {
+        name: "renderer PSS (MiB)",
+        polarity: Polarity::LowerIsBetter,
+        budget: None,
+        measure: Sample::renderer_pss_mebibytes,
+    },
+];
 const IDS: [&str; 10] = ["AA", "AB", "AC", "AD", "AE", "AF", "AG", "AH", "AI", "AJ"];
 
 #[derive(Deserialize, Serialize)]
@@ -49,131 +77,98 @@ impl Sample {
         (self.after_idle.renderer_cpu_seconds - self.before.renderer_cpu_seconds) * 1000.0
             / (self.after_idle.timestamp_seconds - self.before.timestamp_seconds)
     }
+
+    fn renderer_pss_mebibytes(&self) -> f64 {
+        mebibytes_from_bytes(self.after.renderer_pss_bytes)
+    }
 }
 
-#[derive(Deserialize, Serialize)]
-struct Report {
-    schema_version: u8,
-    compatibility: ReportCompatibility<String>,
-    source: SourceIdentity,
-    generated_unix_seconds: u64,
-    samples: Vec<Sample>,
+/// Measures renderer retention and tab-switch CPU for each terminal workload.
+struct TerminalBrowserReport {
+    browser_version: String,
+}
+
+impl LaunchReport for TerminalBrowserReport {
+    type Sample = Sample;
+    type Workload = (usize, bool);
+    type Details = ();
+
+    fn identity(&self) -> ReportIdentity {
+        ReportIdentity {
+            name: "terminal-browser".to_owned(),
+            directory: ARTIFACTS,
+            file_prefix: "",
+            schema_version: SCHEMA_VERSION,
+            workload: format!(
+                "terminal-browser-v3:{}:414x896:4,10-terminals:5000-lines:idle,2-streams-40-lines-50ms:3s-idle:200-tab-clicks:gc",
+                self.browser_version
+            ),
+        }
+    }
+
+    fn workloads(&self) -> &[(usize, bool)] {
+        &WORKLOADS
+    }
+
+    fn workload_label(&self, &(terminals, streaming): &(usize, bool)) -> String {
+        workload_label(terminals, streaming)
+    }
+
+    async fn measure(
+        &self,
+        step: &mut Step<'_>,
+        _launch: usize,
+        &(terminals, streaming): &(usize, bool),
+    ) -> Result<Vec<Sample>> {
+        Ok(vec![measure(step, terminals, streaming).await?])
+    }
+
+    fn step_summary(&self, samples: &[Sample]) -> String {
+        samples
+            .iter()
+            .map(|sample| {
+                format!(
+                    "{:.1} MiB renderer PSS; {:.1} ms CPU/switch; {:.1} ms CPU/s while stationary",
+                    sample.renderer_pss_mebibytes(),
+                    sample.switch_cpu_ms(),
+                    sample.stationary_cpu_ms_per_second()
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("; ")
+    }
+
+    fn details(&self) {}
+
+    fn compare(&self, comparison: &mut Comparison<'_, ReportEnvelope<Sample>>) {
+        for (terminals, streaming) in WORKLOADS {
+            comparison.metrics(&workload_label(terminals, streaming), &METRICS, |report| {
+                report
+                    .samples
+                    .iter()
+                    .filter(|sample| sample.terminals == terminals && sample.streaming == streaming)
+                    .collect()
+            });
+        }
+    }
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let update = custom_report::parse_update_flag("just bench-terminal-browser [--update]")?;
-    ensure!(
-        browser::Engine::from_env()? == browser::Engine::Chromium,
-        "requires Chromium"
-    );
-    let root = custom_report::workspace_root()?;
-    let directory = root.join(ARTIFACTS);
-    let probe = browser::open().await?;
-    let version = probe
-        .browser_cdp_session()
-        .await?
-        .send("Browser.getVersion", None)
-        .await?;
-    probe.close().await?;
-    let compatibility = ReportCompatibility::release(format!(
-        "terminal-browser-v3:{version}:414x896:4,10-terminals:5000-lines:idle,2-streams-40-lines-50ms:3s-idle:200-tab-clicks:gc"
-    ))?;
-    let baseline_path = directory.join("baseline.json");
-    let baseline: Option<Report> = if update && !baseline_path.exists() {
-        None
-    } else {
-        let report: Report = custom_report::read_json(
-            &baseline_path,
-            "browser baseline (initialize with --update)",
-        )?;
-        ensure!(
-            report.schema_version == 3 && report.compatibility == compatibility,
-            "browser baseline is incompatible"
-        );
-        Some(report)
-    };
-    fs::create_dir_all(&directory)?;
-    let mut samples = Vec::new();
-    for launch in 1..=3 {
-        for (terminals, streaming) in [(4, false), (10, false), (4, true), (10, true)] {
-            let sample =
-                tokio::time::timeout(Duration::from_secs(180), measure(terminals, streaming))
-                    .await??;
-            println!(
-                "launch {launch}, {terminals} terminals, streaming={streaming}: {} KiB renderer PSS; {:.1} ms CPU/switch; {:.1} ms CPU/s while stationary",
-                sample.after.renderer_pss_bytes / 1024,
-                sample.switch_cpu_ms(),
-                sample.stationary_cpu_ms_per_second()
-            );
-            samples.push(sample);
-        }
-    }
-    let report = Report {
-        schema_version: 3,
-        compatibility,
-        source: custom_report::source_identity(&root)?,
-        generated_unix_seconds: custom_report::generated_unix_seconds()?,
-        samples,
-    };
-    custom_report::write_json_atomic(&directory.join("current.json"), &report, "browser report")?;
-    if let Some(baseline) = baseline.as_ref() {
-        summarize(&report, baseline);
-    }
-    if update {
-        custom_report::write_json_atomic(&baseline_path, &report, "browser baseline")?;
-    }
-    Ok(())
+    let options = ReportOptions::parse_for("just bench-terminal-browser");
+    let browser_version = browser::chromium_version().await?;
+    custom_report::run(&options, &[TerminalBrowserReport { browser_version }]).await
 }
 
-fn summarize(report: &Report, baseline: &Report) {
-    for (terminals, streaming) in [(4, false), (10, false), (4, true), (10, true)] {
-        let matching =
-            |sample: &&Sample| sample.terminals == terminals && sample.streaming == streaming;
-        let switch_cpu = |report: &Report| {
-            report
-                .samples
-                .iter()
-                .filter(matching)
-                .map(Sample::switch_cpu_ms)
-                .collect::<Vec<_>>()
-        };
-        let stationary_cpu = |report: &Report| {
-            report
-                .samples
-                .iter()
-                .filter(matching)
-                .map(Sample::stationary_cpu_ms_per_second)
-                .collect::<Vec<_>>()
-        };
-        let memory = |report: &Report| {
-            report
-                .samples
-                .iter()
-                .filter(matching)
-                .map(|sample| sample.after.renderer_pss_bytes / 1024)
-                .collect::<Vec<_>>()
-        };
-        println!("{terminals} terminals, streaming={streaming}, by launch:");
-        println!(
-            "  switch CPU ms: {:.1?} -> {:.1?}",
-            switch_cpu(baseline),
-            switch_cpu(report)
-        );
-        println!(
-            "  stationary CPU ms/s: {:.1?} -> {:.1?}",
-            stationary_cpu(baseline),
-            stationary_cpu(report)
-        );
-        println!(
-            "  renderer PSS KiB: {:?} -> {:?}",
-            memory(baseline),
-            memory(report)
-        );
-    }
+fn workload_label(terminals: usize, streaming: bool) -> String {
+    format!(
+        "{terminals} terminals, {}",
+        if streaming { "streaming" } else { "idle" }
+    )
 }
 
-async fn measure(terminals: usize, streaming: bool) -> Result<Sample> {
+async fn measure(step: &mut Step<'_>, terminals: usize, streaming: bool) -> Result<Sample> {
+    step.phase("starting server");
     let workspace = tempfile::tempdir()?;
     let server = app::start(server_options(workspace.path(), terminals, streaming)?).await?;
     let session = browser::open().await?;
@@ -184,7 +179,9 @@ async fn measure(terminals: usize, streaming: bool) -> Result<Sample> {
     expect(page.locator(handles::TERMINAL_TAB_ITEM))
         .to_have_count(terminals)
         .await?;
+    step.phase("opening terminals");
     for index in 0..terminals {
+        step.count(index, terminals);
         page.locator(handles::terminal_tab(&format!("browser-{index:02}")))
             .click(None)
             .await?;
@@ -193,10 +190,13 @@ async fn measure(terminals: usize, streaming: bool) -> Result<Sample> {
     let browser_cdp = session.browser_cdp_session().await?;
     let page_cdp = session.context.new_cdp_session(page).await?;
     page_cdp.send("Performance.enable", None).await?;
+    step.phase("idling 3s");
     let before = snapshot(&browser_cdp, &page_cdp).await?;
     tokio::time::sleep(Duration::from_secs(3)).await;
     let after_idle = snapshot(&browser_cdp, &page_cdp).await?;
+    step.phase("switching tabs");
     for index in 0..SWITCHES {
+        step.count(index, SWITCHES);
         page.locator(handles::terminal_tab(&format!(
             "browser-{:02}",
             usize::from(index) % terminals

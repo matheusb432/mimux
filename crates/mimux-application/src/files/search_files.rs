@@ -8,7 +8,7 @@ use std::{
 use anyhow::Context as _;
 use mimux_models::{
     FileSearchMatch, FileSearchMatcher, FileSearchQuery, ProfileId, ProjectFileIgnoreMode,
-    ProjectId, ProjectPath,
+    ProjectId, ProjectPath, host_path,
 };
 
 use super::{FileEntryKind, list_directory::AbsoluteDirectoryPath, profile_file_scope};
@@ -554,11 +554,8 @@ fn inspect_entry(
 ) {
     let entry_depth = directory.depth.saturating_add(1);
     let path = directory.path.join(&entry.name);
-    let relative_path = path
-        .strip_prefix(&directory.root.path)
-        .unwrap_or(&path)
-        .to_string_lossy()
-        .into_owned();
+    let relative_path =
+        host_path::to_text(path.strip_prefix(&directory.root.path).unwrap_or(&path));
     let kind = FileEntryKind::from_metadata(entry.is_symlink, entry.metadata.as_ref());
     if depth_max != 0 && kind == FileEntryKind::Directory {
         if entry_depth < depth_max {

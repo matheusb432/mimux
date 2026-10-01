@@ -142,6 +142,7 @@ struct WorkspaceCrate<'metadata> {
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Role {
     Models,
+    BackendLibrary,
     Wire,
     Application,
     Infra,
@@ -152,6 +153,7 @@ enum Role {
     Distribution,
     Transport,
     Frontend,
+    RpcClient,
     Client,
     Automation,
     TestHarness,
@@ -161,10 +163,11 @@ enum Role {
 const PACKAGE_ROLES: &[(&str, Role)] = &[
     ("mimux", Role::Distribution),
     ("mimux-application", Role::Application),
+    ("mimux-ast-parser", Role::BackendLibrary),
     ("mimux-benchmarks", Role::TestHarness),
     ("mimux-browser", Role::Client),
     ("mimux-cli", Role::Cli),
-    ("mimux-client", Role::Frontend),
+    ("mimux-client", Role::RpcClient),
     ("mimux-e2e", Role::TestHarness),
     ("mimux-i18n", Role::Frontend),
     ("mimux-infra", Role::Infra),
@@ -192,60 +195,82 @@ fn forbidden_rule(source: Role, target: Role) -> Option<&'static str> {
         return None;
     }
     Some(match (source, target) {
-        (Role::Server, Role::Frontend | Role::Client | Role::Transport) => {
+        (Role::Server, Role::Frontend | Role::RpcClient | Role::Client | Role::Transport) => {
             "server may not depend on frontend crates"
         }
         (
-            Role::Frontend | Role::Client | Role::Transport,
-            Role::Server | Role::Application | Role::Infra,
+            Role::Frontend | Role::RpcClient | Role::Client | Role::Transport,
+            Role::Server | Role::Application | Role::Infra | Role::BackendLibrary,
         ) => "frontend crates may not depend on backend crates",
         (Role::Models | Role::NativeService, _) => {
             "models and native-service adapters may not depend on workspace crates"
         }
+        (Role::BackendLibrary, _) => "backend libraries may not depend on workspace crates",
         (Role::Wire, _) => "wire may depend only on models",
-        (Role::Application, _) => "application may depend only on models or wire",
+        (Role::Application, _) => {
+            "application may depend only on models, wire, or backend libraries"
+        }
         (Role::Infra, _) => {
-            "infra may depend only on application, models, migration, or native-service adapters"
+            "infra may depend only on application, models, backend libraries, migration, or native-service adapters"
         }
         (Role::Migrator, _) => "migration library may not depend on workspace crates",
-        (Role::Server, _) => "server may depend only on models, wire, application, or infra",
-        (Role::Cli, _) => "installed CLI may depend only on native-service adapters",
+        (Role::Server, _) => {
+            "server may depend only on models, wire, application, infra, or backend libraries"
+        }
+        (Role::Cli, _) => {
+            "installed CLI may depend only on native service, models, wire, and the reusable gRPC client"
+        }
         (Role::Distribution, _) => "distribution may depend only on installed process-root crates",
         (Role::Transport, _) => "transport may depend only on wire",
-        (Role::Frontend, _) => "frontend crates may not depend on the client process root",
+        (Role::Frontend | Role::RpcClient, _) => {
+            "frontend crates may not depend on the client process root"
+        }
         (Role::Client, _) => {
             "client may depend only on models, wire, transport, or frontend libraries"
         }
-        (Role::Automation, _) => "automation may depend only on infrastructure and test support",
+        (Role::Automation, _) => {
+            "automation may not depend on product or test crates, which every recipe would recompile"
+        }
         (Role::TestHarness | Role::Unclassified, _) => return None,
     })
 }
 
 fn allowed(source: Role, target: Role) -> bool {
     match source {
-        Role::Models | Role::NativeService | Role::Migrator | Role::Unclassified => false,
+        Role::Models
+        | Role::BackendLibrary
+        | Role::NativeService
+        | Role::Migrator
+        | Role::Unclassified => false,
         Role::Wire => target == Role::Models,
-        Role::Application => matches!(target, Role::Models | Role::Wire),
+        Role::Application => matches!(target, Role::Models | Role::Wire | Role::BackendLibrary),
         Role::Infra => matches!(
             target,
-            Role::Models | Role::Application | Role::NativeService | Role::Migrator
+            Role::Models
+                | Role::Application
+                | Role::BackendLibrary
+                | Role::NativeService
+                | Role::Migrator
         ),
         Role::Server => matches!(
             target,
-            Role::Models | Role::Wire | Role::Application | Role::Infra
+            Role::Models | Role::Wire | Role::Application | Role::Infra | Role::BackendLibrary
         ),
         Role::Distribution => matches!(target, Role::Cli | Role::Server),
         Role::Transport => target == Role::Wire,
-        Role::Frontend => matches!(
+        Role::Frontend | Role::RpcClient => matches!(
             target,
-            Role::Models | Role::Wire | Role::Transport | Role::Frontend
+            Role::Models | Role::Wire | Role::Transport | Role::Frontend | Role::RpcClient
         ),
         Role::Client => matches!(
             target,
-            Role::Models | Role::Wire | Role::Transport | Role::Frontend
+            Role::Models | Role::Wire | Role::Transport | Role::Frontend | Role::RpcClient
         ),
-        Role::Cli => target == Role::NativeService,
-        Role::Automation => matches!(target, Role::Automation | Role::Infra | Role::TestHarness),
+        Role::Cli => matches!(
+            target,
+            Role::NativeService | Role::RpcClient | Role::Models | Role::Wire
+        ),
+        Role::Automation => target == Role::Automation,
         Role::TestHarness => true,
     }
 }
@@ -323,7 +348,7 @@ const fn dependency_kind_name(kind: DependencyKind) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{Role, classify};
+    use super::{Role, classify, forbidden_rule};
 
     #[test]
     fn benchmark_package_is_a_test_harness() {
@@ -352,12 +377,30 @@ mod tests {
     }
 
     #[test]
-    fn grpc_client_is_a_frontend_library() {
-        assert!(matches!(classify("mimux-client"), Some(Role::Frontend)));
+    fn installed_cli_may_use_grpc_client_but_not_ui_libraries() {
+        let rpc_client = classify("mimux-client").unwrap();
+        let ui_library = classify("mimux-ui-contracts").unwrap();
+        assert!(forbidden_rule(Role::Cli, rpc_client).is_none());
+        assert!(forbidden_rule(Role::Cli, ui_library).is_some());
+    }
+
+    #[test]
+    fn syntax_parser_is_a_backend_library() {
+        assert!(matches!(
+            classify("mimux-ast-parser"),
+            Some(Role::BackendLibrary)
+        ));
     }
 
     #[test]
     fn installable_package_is_a_distribution_root() {
         assert!(matches!(classify("mimux"), Some(Role::Distribution)));
+    }
+
+    #[test]
+    fn automation_may_not_depend_on_product_or_test_crates() {
+        for target in [Role::Infra, Role::Server, Role::TestHarness] {
+            assert!(forbidden_rule(Role::Automation, target).is_some());
+        }
     }
 }

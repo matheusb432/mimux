@@ -1,15 +1,10 @@
 use std::{collections::HashSet, sync::Arc};
 
-use mimux_models::{
-    ProjectId, ProjectMuxSessionName, ProjectPath, SessionName, TerminalShellLifecycle,
-};
+use mimux_models::{ProjectId, ProjectMuxSessionName, ProjectPath, SessionName};
 use thiserror::Error;
 
 use crate::{
-    ports::{
-        MuxClient, MuxClientError, TerminalClient, TerminalClientError, TerminalTarget,
-        app_db::AppDb,
-    },
+    ports::{TerminalClient, TerminalClientError, app_db::AppDb},
     projects::project_store::ProjectReadStore,
 };
 
@@ -21,8 +16,6 @@ pub struct CreateProjectTerminalSessions {
 
 #[derive(Debug, Error)]
 pub enum ProjectTerminalSessionCreationError {
-    #[error(transparent)]
-    Multiplexer(#[from] MuxClientError),
     #[error(transparent)]
     Terminal(#[from] TerminalClientError),
     #[error("terminal session creation worker stopped")]
@@ -54,7 +47,7 @@ pub enum CreateProjectTerminalSessionsError {
     },
 }
 
-/// Creates the selected sessions for one enabled project in configured slot order.
+/// Creates the selected sessions for one active project in configured slot order.
 ///
 /// All database-backed validation completes against one read snapshot before the first
 /// terminal mutation. If a later creation fails, the error reports every session already created
@@ -62,9 +55,7 @@ pub enum CreateProjectTerminalSessionsError {
 #[cqrsy::command]
 pub async fn execute(
     command: CreateProjectTerminalSessions,
-    lifecycle: &TerminalShellLifecycle,
     db: &impl AppDb,
-    multiplexer: &impl MuxClient,
     terminal: Arc<dyn TerminalClient>,
 ) -> Result<(), CreateProjectTerminalSessionsError> {
     validate_selection_shape(&command.session_names)?;
@@ -72,7 +63,7 @@ pub async fn execute(
     let projects = db.projects().list(db).await?;
     let project = projects
         .iter()
-        .find(|project| project.id() == &command.project_id && project.is_enabled())
+        .find(|project| project.id() == &command.project_id && project.is_active())
         .ok_or_else(|| CreateProjectTerminalSessionsError::ProjectNotFound {
             project_id: command.project_id.clone(),
         })?;
@@ -80,7 +71,7 @@ pub async fn execute(
     let mux_session_name = project.mux_session_name().clone();
     let other_session_names = projects
         .iter()
-        .filter(|project| project.id() != &command.project_id && project.is_enabled())
+        .filter(|project| project.id() != &command.project_id && project.is_active())
         .map(|project| SessionName::from(project.mux_session_name().clone()))
         .collect::<Vec<_>>();
     let session_names = validate_and_order_selection(
@@ -89,15 +80,7 @@ pub async fn execute(
         &other_session_names,
         &command.session_names,
     )?;
-
-    match *lifecycle {
-        TerminalShellLifecycle::Tmux => {
-            create_mux_sessions(multiplexer, command.project_id, &directory, session_names).await
-        }
-        TerminalShellLifecycle::Shell => {
-            create_shell_sessions(terminal, command.project_id, directory, session_names).await
-        }
-    }
+    create_sessions(terminal, command.project_id, directory, session_names).await
 }
 
 fn validate_selection_shape(
@@ -143,28 +126,7 @@ fn validate_and_order_selection(
         .collect())
 }
 
-async fn create_mux_sessions(
-    multiplexer: &impl MuxClient,
-    project_id: ProjectId,
-    directory: &ProjectPath,
-    session_names: Vec<SessionName>,
-) -> Result<(), CreateProjectTerminalSessionsError> {
-    let mut created_session_names = Vec::with_capacity(session_names.len());
-    for session_name in session_names {
-        if let Err(source) = multiplexer.create_session(&session_name, directory).await {
-            return Err(CreateProjectTerminalSessionsError::Creation {
-                project_id,
-                session_name,
-                created_session_names,
-                source: source.into(),
-            });
-        }
-        created_session_names.push(session_name);
-    }
-    Ok(())
-}
-
-async fn create_shell_sessions(
+async fn create_sessions(
     terminal: Arc<dyn TerminalClient>,
     project_id: ProjectId,
     directory: ProjectPath,
@@ -172,12 +134,12 @@ async fn create_shell_sessions(
 ) -> Result<(), CreateProjectTerminalSessionsError> {
     let mut created_session_names = Vec::with_capacity(session_names.len());
     for session_name in session_names {
-        let target = TerminalTarget::ProjectShell {
-            session_name: session_name.clone(),
-            directory: directory.clone(),
-        };
         let terminal = Arc::clone(&terminal);
-        let result = tokio::task::spawn_blocking(move || terminal.create(&target)).await;
+        let (worker_session_name, worker_directory) = (session_name.clone(), directory.clone());
+        let result = tokio::task::spawn_blocking(move || {
+            terminal.create(&worker_session_name, &worker_directory)
+        })
+        .await;
         let result = result.map_err(ProjectTerminalSessionCreationError::Worker);
         if let Err(source) =
             result.and_then(|result| result.map_err(ProjectTerminalSessionCreationError::Terminal))
@@ -198,24 +160,44 @@ async fn create_shell_sessions(
 mod tests {
     use std::{collections::VecDeque, sync::Mutex};
 
-    use super::*;
+    use mimux_models::terminal::dimensions::TerminalDimensions;
 
-    struct FailingMuxClient {
-        results: Mutex<VecDeque<Result<(), MuxClientError>>>,
+    use super::*;
+    use crate::ports::{TerminalSession, TerminalTarget};
+
+    struct FailingTerminalClient {
+        results: Mutex<VecDeque<Result<(), TerminalClientError>>>,
     }
 
-    impl MuxClient for FailingMuxClient {
-        fn session_names(&self) -> impl Future<Output = Result<Vec<SessionName>, MuxClientError>> {
-            std::future::ready(Ok(Vec::new()))
+    impl TerminalClient for FailingTerminalClient {
+        fn session_names(&self) -> Result<Vec<SessionName>, TerminalClientError> {
+            Ok(Vec::new())
         }
 
-        fn create_session(
+        fn target_exists(&self, _target: &TerminalTarget) -> Result<bool, TerminalClientError> {
+            Ok(false)
+        }
+
+        fn open(
+            &self,
+            _target: &TerminalTarget,
+            _dimensions: TerminalDimensions,
+        ) -> Result<Box<dyn TerminalSession>, TerminalClientError> {
+            Err(TerminalClientError::Open(anyhow::anyhow!(
+                "creation tests open no terminals"
+            )))
+        }
+
+        fn create(
             &self,
             _session_name: &SessionName,
             _directory: &ProjectPath,
-        ) -> impl Future<Output = Result<(), MuxClientError>> {
-            let result = self.results.lock().unwrap().pop_front().unwrap();
-            std::future::ready(result)
+        ) -> Result<(), TerminalClientError> {
+            self.results.lock().unwrap().pop_front().unwrap()
+        }
+
+        fn delete(&self, _session_name: &SessionName) -> Result<bool, TerminalClientError> {
+            Ok(false)
         }
     }
 
@@ -225,18 +207,18 @@ mod tests {
 
     #[tokio::test]
     async fn reports_sessions_created_before_a_batch_failure() {
-        let multiplexer = FailingMuxClient {
+        let terminal = Arc::new(FailingTerminalClient {
             results: Mutex::new(VecDeque::from([
                 Ok(()),
-                Err(MuxClientError::Creation {
-                    message: "injected failure".to_owned(),
-                }),
+                Err(TerminalClientError::Creation(anyhow::anyhow!(
+                    "injected failure"
+                ))),
             ])),
-        };
-        let error = create_mux_sessions(
-            &multiplexer,
+        });
+        let error = create_sessions(
+            terminal,
             ProjectId::try_new("MUX").unwrap(),
-            &ProjectPath::try_new("/projects/mux").unwrap(),
+            ProjectPath::try_new("/projects/mux").unwrap(),
             vec![session_name("mux-1"), session_name("mux-2")],
         )
         .await

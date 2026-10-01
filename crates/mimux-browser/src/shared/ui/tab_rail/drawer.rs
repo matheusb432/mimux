@@ -2,7 +2,9 @@ use leptos::{html, prelude::*};
 use leptos_use::{UseEventListenerOptions, use_event_listener, use_event_listener_with_options};
 use wasm_bindgen::JsCast;
 
-use super::super::{disclosure::Disclosure, lucide_icon::LucideIcon};
+use super::super::{
+    disclosure::Disclosure, guided_tour::GuidedTourAnchor, lucide_icon::LucideIcon,
+};
 
 /// Supplies a collapsible surface immediately below a tab rail.
 #[slot]
@@ -10,6 +12,8 @@ pub struct TabRailDrawer {
     pub disclosure: Disclosure,
     #[prop(into)]
     pub label: Signal<String>,
+    #[prop(optional)]
+    pub tour_anchor: Option<GuidedTourAnchor>,
     pub children: ChildrenFn,
 }
 
@@ -18,6 +22,7 @@ pub(super) fn TabRailDrawerSurface(drawer: TabRailDrawer) -> impl IntoView {
     let TabRailDrawer {
         disclosure,
         label,
+        tour_anchor,
         children,
     } = drawer;
     let surface = NodeRef::new();
@@ -37,6 +42,7 @@ pub(super) fn TabRailDrawerSurface(drawer: TabRailDrawer) -> impl IntoView {
                     node_ref=disclosure.trigger_ref()
                     type="button"
                     class="ui-tab-rail-control ui-tab-rail-drawer-trigger"
+                    data-tour=tour_anchor.map(GuidedTourAnchor::value)
                     aria-label=move || label.get()
                     title=move || label.get()
                     aria-expanded=move || disclosure.is_open().to_string()
@@ -44,7 +50,7 @@ pub(super) fn TabRailDrawerSurface(drawer: TabRailDrawer) -> impl IntoView {
                 >
                     <span class="ui-tab-rail-drawer-grip" aria-hidden="true">
                         <span class="ui-tab-rail-drawer-chevron">
-                            <LucideIcon icon=icondata::LuChevronDown size=14 />
+                            <LucideIcon icon=icondata::LuChevronDown size=20 />
                         </span>
                     </span>
                 </button>

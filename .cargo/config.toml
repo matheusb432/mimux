@@ -10,3 +10,6 @@ xtask = "run -p xtask --"
 
 [env]
 DATABASE_URL = "sqlite://.run/dev-state/data/mimux/mimux.db"
+# C dependencies for Linux targets compile with the mise-pinned Zig toolchain.
+CC_x86_64_unknown_linux_gnu = { value = ".cargo/zig-cc", relative = true }
+CC_aarch64_unknown_linux_gnu = { value = ".cargo/zig-cc", relative = true }

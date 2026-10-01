@@ -4,6 +4,7 @@ mod appearance_icons;
 pub mod cmd_palette;
 pub mod connections;
 pub mod files;
+pub mod host_path;
 pub mod patch_field;
 pub mod profile_terminal_tabs;
 pub mod profiles;
@@ -42,10 +43,11 @@ pub use project::{
     PROJECT_TMUX_SESSIONS_MAX, Project, ProjectAppearance, ProjectColor, ProjectFileIgnoreMode,
     ProjectFileIgnoreModeError, ProjectIcon, ProjectIconError, ProjectId, ProjectIdError,
     ProjectMuxSessionName, ProjectMuxSessionNameError, ProjectName, ProjectNameError, ProjectPath,
-    ProjectPathError, ProjectPushNotifications, ProjectStatus, VIEWABLE_FILE_EXTENSIONS_MAX,
-    ViewableFileExtension, ViewableFileExtensionError, ViewableFileExtensions,
-    ViewableFileExtensionsError,
+    ProjectPathError, ProjectPushNotifications, ProjectPushNotificationsError, ProjectStatus,
+    VIEWABLE_FILE_EXTENSIONS_MAX, ViewableFileExtension, ViewableFileExtensionError,
+    ViewableFileExtensions, ViewableFileExtensionsError,
     changes::ProjectChanges,
+    new_project::NewProject,
     update_warnings::{ProjectUpdateWarning, ProjectUpdateWarnings},
 };
 pub use push_notifications::{
@@ -55,7 +57,7 @@ pub use push_notifications::{
 };
 pub use set_field::SetField;
 pub use system_settings::{
-    FileIconTheme, FileIconThemeError, SystemSettings, TerminalShellLifecycle,
+    FileIconTheme, FileIconThemeError, SystemSettings, TerminalMultiplexer, TerminalShellLifecycle,
     TerminalShellLifecycleError,
 };
 pub use terminal::{SessionName, SessionNameError, terminal_control_byte};

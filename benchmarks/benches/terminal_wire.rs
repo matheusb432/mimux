@@ -3,11 +3,16 @@ use std::{fmt::Display, hint::black_box};
 use criterion::{Criterion, criterion_group, criterion_main};
 use mimux_benchmarks::{Benchmark, BenchmarkCase};
 use mimux_models::SessionName;
-use mimux_wire::terminal::{
-    TerminalClientFrame, TerminalData, TerminalDimensions, TerminalReconnectPolicy,
-    TerminalRejection, TerminalServerFrame, TerminalTarget, decode_terminal_client_frame,
-    decode_terminal_server_frame, encode_terminal_client_frame, encode_terminal_server_frame,
+use mimux_wire::{
+    pb,
+    terminal::{
+        TerminalClientFrame, TerminalData, TerminalDimensions, TerminalHello,
+        TerminalReconnectPolicy, TerminalRejection, TerminalServerFrame, TerminalTarget,
+        decode_terminal_client_frame, decode_terminal_hello, decode_terminal_server_frame,
+        encode_terminal_client_frame, encode_terminal_hello, encode_terminal_server_frame,
+    },
 };
+use prost::Message as _;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 const PAYLOAD_1B: usize = 1;
@@ -19,7 +24,6 @@ const PAYLOAD_64K: usize = 64 * 1024;
 #[serde(tag = "type")]
 enum RawClientControl {
     Resize { cols: u16, rows: u16 },
-    HeartbeatAck,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -31,7 +35,6 @@ enum RawRejection {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "type")]
 enum RawServerControl {
-    Heartbeat,
     Rejected { error: RawRejection },
     Ended,
 }
@@ -124,6 +127,22 @@ fn bench_client_frame(
     });
 }
 
+fn bench_hello(c: &mut Criterion, hello: &TerminalHello) {
+    let encoded = encode_terminal_hello(hello).encode_to_vec();
+    c.bench_function(BenchmarkCase::WireClientHelloEncode.as_str(), |b| {
+        b.iter(|| black_box(encode_terminal_hello(black_box(hello)).encode_to_vec()));
+    });
+    c.bench_function(BenchmarkCase::WireClientHelloDecode.as_str(), |b| {
+        b.iter(|| {
+            black_box(
+                pb::TerminalClientHello::decode(black_box(encoded.as_slice()))
+                    .map_err(|_| ())
+                    .and_then(|hello| decode_terminal_hello(hello).map_err(|_| ())),
+            )
+        });
+    });
+}
+
 fn bench_server_frame(
     c: &mut Criterion,
     encode_case: BenchmarkCase,
@@ -205,17 +224,9 @@ fn bench_client_controls(
             rows: 40,
         },
     );
-    bench_raw_control(
+    bench_hello(
         c,
-        BenchmarkCase::WireRawClientHeartbeatAckEncode,
-        BenchmarkCase::WireRawClientHeartbeatAckDecode,
-        &RawClientControl::HeartbeatAck,
-    );
-    bench_client_frame(
-        c,
-        BenchmarkCase::WireClientHelloEncode,
-        BenchmarkCase::WireClientHelloDecode,
-        &TerminalClientFrame::Hello {
+        &TerminalHello {
             target: TerminalTarget::Named(session_name.clone()),
             dimensions,
         },
@@ -226,41 +237,17 @@ fn bench_client_controls(
         BenchmarkCase::WireClientResizeDecode,
         &TerminalClientFrame::Resize(dimensions),
     );
-    bench_client_frame(
-        c,
-        BenchmarkCase::WireClientHeartbeatAckEncode,
-        BenchmarkCase::WireClientHeartbeatAckDecode,
-        &TerminalClientFrame::HeartbeatAck,
-    );
 }
 
 fn bench_server_controls(c: &mut Criterion, session_name: &SessionName) {
-    let heartbeat = TerminalServerFrame::Heartbeat;
-    bench_raw_control(
-        c,
-        BenchmarkCase::WireRawServerHeartbeatEncode,
-        BenchmarkCase::WireRawServerHeartbeatDecode,
-        &RawServerControl::Heartbeat,
-    );
-    c.bench_function(BenchmarkCase::WireHeartbeat.as_str(), |b| {
-        b.iter(|| black_box(encode_terminal_server_frame(black_box(&heartbeat))));
-    });
-
     bench_server_frame(
         c,
         BenchmarkCase::WireServerHelloEncode,
         BenchmarkCase::WireServerHelloDecode,
         &TerminalServerFrame::Hello {
-            resume_probe_supported: true,
             reconnect_policy: TerminalReconnectPolicy::Explicit,
             stream_state: mimux_wire::terminal::TerminalStreamState::Fresh,
         },
-    );
-    bench_server_frame(
-        c,
-        BenchmarkCase::WireServerHeartbeatEncode,
-        BenchmarkCase::WireServerHeartbeatDecode,
-        &heartbeat,
     );
     let rejection = TerminalServerFrame::Rejected {
         error: TerminalRejection::SessionNotFound {

@@ -17,8 +17,6 @@ ctrlc = { version = "3", features = ["termination"] }
 sha2 = { workspace = true }
 tempfile = { workspace = true }
 cargo_metadata = { workspace = true }
-mimux-benchmarks = { workspace = true }
-mimux-infra = { workspace = true }
 resvg = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

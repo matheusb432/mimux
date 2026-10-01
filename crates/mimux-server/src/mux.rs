@@ -3,8 +3,12 @@
 use std::{path::PathBuf, sync::Arc};
 
 use mimux_application::ports::TerminalClient;
-use mimux_infra::multiplexer::Multiplexer;
-use mimux_models::TerminalShellLifecycle;
+use mimux_infra::{
+    multiplexer::{Multiplexer, MultiplexerAdapter},
+    tmux::Tmux,
+    zellij::Zellij,
+};
+use mimux_models::{TerminalMultiplexer, TerminalShellLifecycle};
 
 use crate::cli::MultiplexerKind;
 
@@ -13,7 +17,7 @@ use crate::cli::MultiplexerKind;
 /// # Examples
 ///
 /// ```
-/// use mimux_models::TerminalShellLifecycle;
+/// use mimux_models::{TerminalMultiplexer, TerminalShellLifecycle};
 /// use mimux_server::{cli::MultiplexerKind, mux::resolve_terminal_shell_lifecycle};
 ///
 /// assert_eq!(
@@ -22,19 +26,19 @@ use crate::cli::MultiplexerKind;
 /// );
 /// assert_eq!(
 ///     resolve_terminal_shell_lifecycle(
-///         Some(MultiplexerKind::Tmux),
+///         Some(MultiplexerKind::Zellij),
 ///         TerminalShellLifecycle::Shell,
 ///     ),
-///     TerminalShellLifecycle::Tmux
+///     TerminalShellLifecycle::Multiplexer(TerminalMultiplexer::Zellij)
 /// );
 /// ```
 #[must_use]
-pub const fn resolve_terminal_shell_lifecycle(
+pub fn resolve_terminal_shell_lifecycle(
     explicit: Option<MultiplexerKind>,
     configured: TerminalShellLifecycle,
 ) -> TerminalShellLifecycle {
     match explicit {
-        Some(MultiplexerKind::Tmux) => TerminalShellLifecycle::Tmux,
+        Some(kind) => TerminalShellLifecycle::Multiplexer(TerminalMultiplexer::from(kind)),
         None => configured,
     }
 }
@@ -55,10 +59,7 @@ pub fn compose_terminal(
     home: PathBuf,
 ) -> Arc<dyn TerminalClient> {
     match lifecycle {
-        Some(TerminalShellLifecycle::Tmux) => Arc::new(mimux_infra::tmux::TmuxTerminalClient {
-            tmux_bin: "tmux".to_owned(),
-            home,
-        }),
+        Some(TerminalShellLifecycle::Multiplexer(multiplexer)) => compose_driver(multiplexer, home),
         Some(TerminalShellLifecycle::Shell) => {
             Arc::new(mimux_infra::shell::LocalShellTerminalClient::default())
         }
@@ -71,18 +72,17 @@ pub fn compose_terminal(
 /// # Examples
 ///
 /// ```
-/// use mimux_server::{cli::MultiplexerKind, mux::compose_driver};
+/// use mimux_models::TerminalMultiplexer;
+/// use mimux_server::mux::compose_driver;
 ///
-/// let driver = compose_driver(MultiplexerKind::Tmux, "/home/user".into());
-/// assert_eq!(driver.label(), "tmux");
+/// let driver = compose_driver(TerminalMultiplexer::Zellij, "/home/user".into());
+/// assert_eq!(driver.label(), "zellij");
 /// ```
 #[must_use]
-pub fn compose_driver(kind: MultiplexerKind, home: PathBuf) -> Box<dyn Multiplexer> {
-    match kind {
-        MultiplexerKind::Tmux => Box::new(mimux_infra::tmux::TmuxTerminalClient {
-            tmux_bin: "tmux".to_owned(),
-            home,
-        }),
+pub fn compose_driver(multiplexer: TerminalMultiplexer, home: PathBuf) -> Arc<dyn Multiplexer> {
+    match multiplexer {
+        TerminalMultiplexer::Tmux => Arc::new(MultiplexerAdapter::new(Tmux::default(), home)),
+        TerminalMultiplexer::Zellij => Arc::new(MultiplexerAdapter::new(Zellij::default(), home)),
     }
 }
 
@@ -95,9 +95,9 @@ mod tests {
         assert_eq!(
             resolve_terminal_shell_lifecycle(
                 Some(crate::cli::MultiplexerKind::Tmux),
-                TerminalShellLifecycle::Shell,
+                TerminalShellLifecycle::Multiplexer(TerminalMultiplexer::Zellij),
             ),
-            TerminalShellLifecycle::Tmux
+            TerminalShellLifecycle::Multiplexer(TerminalMultiplexer::Tmux)
         );
         assert_eq!(
             resolve_terminal_shell_lifecycle(None, TerminalShellLifecycle::Shell),

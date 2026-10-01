@@ -2,7 +2,9 @@ use anyhow::{Context as _, Result};
 use mimux_e2e::{
     app::{self, ProfileFileFilterSeed, ServerOptions, TrackedProjectSeed},
     browser::Engine,
-    console, handles,
+    console,
+    evidence::Recording,
+    handles,
     spec::Spec,
 };
 use playwright_rs::{
@@ -22,12 +24,10 @@ async fn place_quick_upload(page: &Page, server: &app::ServerProcess) -> Result<
     get_button_within(&dialog(page), "Quick upload")
         .click(None)
         .await?;
-    page.locator(handles::COMMAND_PALETTE_SAVE)
-        .click(None)
-        .await?;
-    expect(page.get_by_text("Saved command palette for \"work\"", true))
-        .to_be_visible()
-        .await?;
+    let save = page.locator(handles::COMMAND_PALETTE_SAVE);
+    save.click(None).await?;
+    expect(save.clone()).to_be_disabled().await?;
+    expect(save).to_have_attribute("aria-busy", "false").await?;
     Ok(())
 }
 
@@ -47,6 +47,9 @@ async fn upload_note(spec: &Spec, destination: &str, final_path: &str) -> Result
         .await?;
     let upload = get_button_within(&get_group(page, "Command palette actions"), "Quick upload");
     expect(upload.clone()).to_be_enabled().await?;
+    Recording::new(spec.session.engine, "quick_upload_palette")?
+        .finish(page, true)
+        .await?;
     upload.click(None).await?;
     page.get_by_test_id("quick-upload-input")
         .set_input_files_payload(
@@ -72,6 +75,9 @@ async fn upload_note(spec: &Spec, destination: &str, final_path: &str) -> Result
     .await?;
     expect(page.get_by_test_id("quick-upload-folder"))
         .to_have_text(destination)
+        .await?;
+    Recording::new(spec.session.engine, "quick_upload_confirmation")?
+        .finish(page, true)
         .await?;
     page.get_by_test_id("quick-upload-confirm")
         .click(None)
@@ -129,13 +135,15 @@ async fn quick_upload_uses_the_active_project_and_opens_its_uploads() -> Result<
         page.locator(handles::file_row("uploads-project"))
             .click(None)
             .await?;
-        get_button(page, "Upload file").click(None).await?;
+        page.locator(handles::FILES_UPLOAD_BUTTON)
+            .click(None)
+            .await?;
         get_button(page, "Open uploads folder").click(None).await?;
-        expect(page.get_by_text("No uploads yet", true))
+        expect(page.locator(handles::FILES_EMPTY_DIRECTORY))
             .to_be_visible()
             .await?;
         page.reload(None).await?;
-        expect(page.get_by_text("No uploads yet", true))
+        expect(page.locator(handles::FILES_EMPTY_DIRECTORY))
             .to_be_visible()
             .await?;
         page.locator(handles::TERMINAL_TAB_BUTTON)
@@ -154,7 +162,7 @@ async fn quick_upload_uses_the_active_project_and_opens_its_uploads() -> Result<
             .into_owned();
         upload_note(&spec, &destination.to_string_lossy(), &second).await?;
         get_button(page, "Copy path").click(None).await?;
-        expect(page.get_by_text("Path copied", true))
+        expect(page.locator(handles::toast("success")))
             .to_be_visible()
             .await?;
         expect(dialog(page)).to_be_hidden().await?;
@@ -185,7 +193,7 @@ async fn quick_upload_uses_the_active_project_and_opens_its_uploads() -> Result<
         page.locator(handles::file_row("note (1).md"))
             .click(None)
             .await?;
-        expect(page.locator(handles::FILES_SOURCE_PREVIEW))
+        expect(page.locator(handles::FILES_MARKDOWN_PREVIEW))
             .to_contain_text("Uploaded from Terminal")
             .await?;
         errors.assert_silent()

@@ -144,7 +144,7 @@ mod tests {
                 ProjectMuxSessionName::try_new("mimux").unwrap(),
             ),
             &SessionName::try_new("mimux").unwrap(),
-            TerminalAttentionReason::Bell,
+            &TerminalAttentionReason::Bell,
         );
 
         let request = build_request(&key_pair, &subscription, &notification).unwrap();

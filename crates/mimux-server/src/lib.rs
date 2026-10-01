@@ -2,6 +2,7 @@
 
 pub mod cli;
 mod connections;
+mod data;
 mod file_operations;
 pub mod grpc;
 pub mod http;
@@ -28,13 +29,17 @@ pub use stream::ECHO_TERM;
 /// # Examples
 ///
 /// ```
-/// use mimux_server::{build_picker_child, cli::MultiplexerKind};
+/// use mimux_models::TerminalMultiplexer;
+/// use mimux_server::build_picker_child;
 ///
-/// let spec = build_picker_child("mimux-server", Some(MultiplexerKind::Tmux));
-/// assert_eq!(spec.args, ["--mux", "tmux", "pick"]);
+/// let spec = build_picker_child("mimux-server", Some(TerminalMultiplexer::Zellij));
+/// assert_eq!(spec.args, ["--mux", "zellij", "pick"]);
 /// ```
 #[must_use]
-pub fn build_picker_child(self_exe: &str, resolved_mux: Option<cli::MultiplexerKind>) -> ChildSpec {
+pub fn build_picker_child(
+    self_exe: &str,
+    resolved_mux: Option<mimux_models::TerminalMultiplexer>,
+) -> ChildSpec {
     let mut args = Vec::new();
     if let Some(mux) = resolved_mux {
         args.extend(["--mux".to_owned(), mux.as_str().to_owned()]);
@@ -73,7 +78,10 @@ mod tests {
 
     #[test]
     fn picker_child_reenters_the_selected_multiplexer() {
-        let spec = build_picker_child("/bin/mimux-server", Some(crate::cli::MultiplexerKind::Tmux));
+        let spec = build_picker_child(
+            "/bin/mimux-server",
+            Some(mimux_models::TerminalMultiplexer::Tmux),
+        );
 
         assert_eq!(spec.program, "/bin/mimux-server");
         assert_eq!(spec.args, ["--mux", "tmux", "pick"]);

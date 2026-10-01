@@ -1,0 +1,89 @@
+//! Command vocabulary that differs between supported multiplexer executables.
+
+use std::{path::PathBuf, process::Command};
+
+use mimux_models::{ProjectPath, SessionName};
+
+use super::server_start::MultiplexerServerStart;
+use crate::pty::NESTED_MULTIPLEXER_ENVIRONMENT;
+
+/// Builds and interprets one multiplexer's commands for [`super::MultiplexerAdapter`].
+pub(crate) trait MultiplexerDriver: Clone + Send + Sync + 'static {
+    /// Names the multiplexer in configuration, logs, and errors.
+    const LABEL: &'static str;
+    /// Prints the version without contacting a server.
+    const VERSION_FLAG: &'static str;
+
+    fn executable(&self) -> &'static str;
+
+    /// Reports whether the multiplexer's command line can address `name`.
+    fn addresses(_name: &SessionName) -> bool {
+        true
+    }
+
+    /// Lists the raw names of running sessions.
+    fn list_session_names(&self) -> Result<Vec<String>, String>;
+
+    fn session_exists(&self, name: &SessionName) -> Result<bool, String> {
+        Ok(self
+            .list_session_names()?
+            .iter()
+            .any(|raw| raw == name.as_ref()))
+    }
+
+    /// Finds the working directory of the session's focused pane.
+    fn session_working_directory(&self, name: &SessionName) -> anyhow::Result<PathBuf>;
+
+    /// Attaches a client to an existing session without ever creating one.
+    fn attach_args(name: &SessionName) -> Vec<String>;
+
+    /// Attaches the calling terminal to a session, creating it when absent.
+    fn attach_or_create_command(
+        &self,
+        server_start: MultiplexerServerStart,
+        name: &SessionName,
+    ) -> Command;
+
+    /// Creates a detached session whose first pane starts in `directory`.
+    fn create_session_command(
+        &self,
+        server_start: MultiplexerServerStart,
+        name: &SessionName,
+        directory: &ProjectPath,
+    ) -> Command;
+
+    fn delete_session_command(&self, name: &SessionName) -> Command;
+
+    /// Starts a command with the caller's nested-session variables removed.
+    fn command(&self, server_start: Option<MultiplexerServerStart>) -> Command {
+        let mut command = match server_start {
+            Some(server_start) => server_start.command(Self::LABEL, self.executable()),
+            None => Command::new(self.executable()),
+        };
+        // Inside a multiplexer pane, these would redirect commands to the caller's own session.
+        for name in NESTED_MULTIPLEXER_ENVIRONMENT {
+            command.env_remove(name);
+        }
+        command
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MultiplexerDriver as _;
+    use crate::{pty::NESTED_MULTIPLEXER_ENVIRONMENT, tmux::Tmux};
+
+    #[test]
+    fn commands_drop_nested_session_identity() {
+        let command = Tmux::default().command(None);
+        let removed = command
+            .get_envs()
+            .filter(|(_, value)| value.is_none())
+            .map(|(name, _)| name.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+
+        for name in NESTED_MULTIPLEXER_ENVIRONMENT {
+            assert!(removed.iter().any(|removed| removed == name), "{name} kept");
+        }
+    }
+}

@@ -6,27 +6,32 @@
 use std::net::IpAddr;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use mimux_models::TerminalMultiplexer;
 
 /// Selects the terminal multiplexer adapter.
 ///
 /// # Examples
 ///
 /// ```
+/// use mimux_models::TerminalMultiplexer;
 /// use mimux_server::cli::MultiplexerKind;
 ///
-/// assert_eq!(MultiplexerKind::Tmux.as_str(), "tmux");
+/// assert_eq!(
+///     TerminalMultiplexer::from(MultiplexerKind::Zellij),
+///     TerminalMultiplexer::Zellij
+/// );
 /// ```
 #[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MultiplexerKind {
     Tmux,
+    Zellij,
 }
 
-impl MultiplexerKind {
-    /// Returns the exact command-line value for this driver.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Tmux => "tmux",
+impl From<MultiplexerKind> for TerminalMultiplexer {
+    fn from(kind: MultiplexerKind) -> Self {
+        match kind {
+            MultiplexerKind::Tmux => Self::Tmux,
+            MultiplexerKind::Zellij => Self::Zellij,
         }
     }
 }
@@ -57,10 +62,11 @@ pub struct ServeArgs {
     /// UDP interface for WebTransport. Defaults to IPv4 and IPv6 on all interfaces.
     #[arg(long, default_value = "::")]
     pub webtransport_interface: IpAddr,
-    /// UDP port for WebTransport. Defaults to the HTTP listener port.
+    /// UDP port for WebTransport. Defaults to the HTTP port; `--port 0` selects an ephemeral one.
     #[arg(long)]
     pub webtransport_port: Option<u16>,
-    /// Multiplexer override. Without it, the persisted global terminal setting is used.
+    /// Multiplexer override. Without it, the persisted global terminal setting is used; `status`
+    /// and `pick` fall back to tmux when that setting is unreadable or selects direct shells.
     #[arg(long, value_enum, global = true, conflicts_with = "hermetic")]
     pub mux: Option<MultiplexerKind>,
     /// Uses `.run/dev-state/` configuration and null multiplexer and project adapters.
@@ -84,6 +90,11 @@ pub enum Cmd {
     },
     /// Runs the interactive multiplexer session picker.
     Pick(PickArgs),
+    #[command(
+        subcommand,
+        about = "Runs a one-shot data snapshot operation for `mimux data`."
+    )]
+    Data(crate::data::DataCommand),
 }
 
 /// Flags for `up`.
@@ -163,9 +174,12 @@ mod tests {
     }
 
     #[test]
-    fn mux_accepts_tmux_and_rejects_unknown_values() {
+    fn mux_accepts_supported_drivers_and_rejects_unknown_values() {
         let tmux = Cli::try_parse_from(["mimux-server", "--mux", "tmux"]).unwrap();
         assert_eq!(tmux.serve.mux, Some(MultiplexerKind::Tmux));
+
+        let zellij = Cli::try_parse_from(["mimux-server", "status", "--mux", "zellij"]).unwrap();
+        assert_eq!(zellij.serve.mux, Some(MultiplexerKind::Zellij));
 
         assert!(Cli::try_parse_from(["mimux-server", "--mux", "screen"]).is_err());
     }

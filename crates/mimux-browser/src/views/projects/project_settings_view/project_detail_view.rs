@@ -1,9 +1,9 @@
-use leptos::prelude::*;
+use leptos::{html, prelude::*};
 use leptos_i18n::{t_string, td_string};
 use leptos_router::hooks::use_params_map;
 use mimux_i18n::{
-    delete_project_error_message, disable_project_error_message, enable_project_error_message,
-    list_projects_error_message, set_project_appearance_error_message,
+    delete_project_error_message, list_projects_error_message, pause_project_error_message,
+    resume_project_error_message, set_project_appearance_error_message,
     update_project_error_message, use_i18n,
 };
 use mimux_models::{Project, ProjectChanges, ProjectId, ProjectUpdateWarnings};
@@ -11,6 +11,7 @@ use mimux_ui_contracts::test_ids;
 
 use super::{
     project_appearance::{ProjectAppearanceEditor, ProjectAppearanceEditorState},
+    project_detail_tour,
     project_form::{PROJECT_METADATA_FORM_ID, ProjectForm, ProjectFormMode},
     project_update_confirmation::ProjectUpdateConfirmation,
 };
@@ -32,6 +33,7 @@ use crate::{
             list_item_text::ListItemText,
             lucide_icon::LucideIcon,
             screen_body::{ScreenBody, ScreenBodyPresentation},
+            select::{Select, SelectOption},
             status_state::{StatusState, StatusStateVariant},
             tab_rail::{
                 TabRail, TabRailItem, TabRailItemTrigger, TabRailLabel, TabRailPresentation,
@@ -40,16 +42,13 @@ use crate::{
         },
         unsaved_changes::use_unsaved_changes,
     },
-    views::{
-        profiles::api::query::invalidate_profile_queries,
-        projects::{
-            ProjectMetadata,
-            api::{
-                SetProjectAppearance, UpdateProject,
-                query::{invalidate_project_queries, use_get_project},
-                unacknowledged_warnings, use_delete_project, use_disable_project,
-                use_enable_project, use_set_project_appearance, use_update_project,
-            },
+    views::projects::{
+        ProjectMetadata,
+        api::{
+            SetProjectAppearance, UpdateProject,
+            query::{invalidate_project_queries, use_get_project},
+            unacknowledged_warnings, use_delete_project, use_pause_project, use_resume_project,
+            use_set_project_appearance, use_update_project,
         },
     },
 };
@@ -88,17 +87,12 @@ pub(crate) fn ProjectDetailView() -> impl IntoView {
 }
 
 #[component]
-pub(crate) fn ProjectDetail(
-    project_id: ProjectId,
-    #[prop(optional)] initial_terminal: bool,
-) -> impl IntoView {
+pub(crate) fn ProjectDetail(project_id: ProjectId) -> impl IntoView {
     let i18n = use_i18n();
     let project_resource = use_get_project(project_id);
-    let active_tab = RwSignal::new(if initial_terminal {
-        ProjectEditorTab::Terminal
-    } else {
-        ProjectEditorTab::Details
-    });
+    // Invalidation republishes the cached value before fetching; it must not reset the form.
+    let project_resource = Memo::new(move |_| project_resource.get());
+    let active_tab = RwSignal::new(ProjectEditorTab::Details);
 
     view! {
         <Transition fallback=move || {
@@ -152,11 +146,21 @@ fn ProjectDetailContent(project: Project, active_tab: RwSignal<ProjectEditorTab>
     let i18n = use_i18n();
     let app_navigation = use_app_navigation();
     let toasts = expect_context::<ToastContext>();
+    let editor_scroll = NodeRef::<html::Div>::new();
+    let select_tab = Callback::new(move |tab: ProjectEditorTab| {
+        active_tab.set(tab);
+        if let Some(body) = editor_scroll.get_untracked() {
+            body.set_scroll_top(0);
+        }
+    });
     let project_id = project.id().clone();
     let project_id_label = project_id.to_string();
+    let project_deleted = RwSignal::new(false);
     let metadata_dirty = RwSignal::new(false);
     let appearance_state = ProjectAppearanceEditorState::new(project.appearance().clone());
-    use_unsaved_changes(move || metadata_dirty.get() || appearance_state.is_dirty());
+    use_unsaved_changes(move || {
+        !project_deleted.get() && (metadata_dirty.get() || appearance_state.is_dirty())
+    });
 
     let pending_update = RwSignal::new(None::<UpdateProject>);
     let update_warnings = RwSignal::new(ProjectUpdateWarnings::default());
@@ -221,66 +225,58 @@ fn ProjectDetailContent(project: Project, active_tab: RwSignal<ProjectEditorTab>
         }
     });
 
-    let disabled_project_id = project_id_label.clone();
-    let disable_project = use_disable_project(move |result| {
-        invalidate_profile_queries();
-        match result {
-            Ok(()) => toasts.success(td_string!(
+    let paused_project_id = project_id_label.clone();
+    let pause_project = use_pause_project(move |result| match result {
+        Ok(()) => toasts.success(td_string!(
+            i18n.get_locale_untracked(),
+            project_detail.paused_project,
+            project_id = paused_project_id.as_str()
+        )),
+        Err(error) => {
+            toasts.error(report_request_error(
+                "pausing a project failed",
                 i18n.get_locale_untracked(),
-                project_detail.disabled_project,
-                project_id = disabled_project_id.as_str()
-            )),
-            Err(error) => {
-                toasts.error(report_request_error(
-                    "disabling a project failed",
-                    i18n.get_locale_untracked(),
-                    &error,
-                    disable_project_error_message,
-                ));
-            }
+                &error,
+                pause_project_error_message,
+            ));
         }
     });
 
-    let enabled_project_id = project_id_label.clone();
-    let enable_project = use_enable_project(move |result| {
-        invalidate_profile_queries();
-        match result {
-            Ok(()) => toasts.success(td_string!(
+    let resumed_project_id = project_id_label.clone();
+    let resume_project = use_resume_project(move |result| match result {
+        Ok(()) => toasts.success(td_string!(
+            i18n.get_locale_untracked(),
+            project_detail.resumed_project,
+            project_id = resumed_project_id.as_str()
+        )),
+        Err(error) => {
+            toasts.error(report_request_error(
+                "resuming a project failed",
                 i18n.get_locale_untracked(),
-                project_detail.enabled_project,
-                project_id = enabled_project_id.as_str()
-            )),
-            Err(error) => {
-                toasts.error(report_request_error(
-                    "enabling a project failed",
-                    i18n.get_locale_untracked(),
-                    &error,
-                    enable_project_error_message,
-                ));
-            }
+                &error,
+                resume_project_error_message,
+            ));
         }
     });
 
     let deleted_project_id = project_id_label.clone();
-    let delete_project = use_delete_project(move |result| {
-        invalidate_profile_queries();
-        match result {
-            Ok(()) => {
-                toasts.success(td_string!(
-                    i18n.get_locale_untracked(),
-                    project_detail.deleted,
-                    project_id = deleted_project_id.as_str()
-                ));
-                app_navigation.terminal.picker();
-            }
-            Err(error) => {
-                toasts.error(report_request_error(
-                    "deleting a project failed",
-                    i18n.get_locale_untracked(),
-                    &error,
-                    delete_project_error_message,
-                ));
-            }
+    let delete_project = use_delete_project(move |result| match result {
+        Ok(()) => {
+            project_deleted.try_set(true);
+            toasts.success(td_string!(
+                i18n.get_locale_untracked(),
+                project_detail.deleted,
+                project_id = deleted_project_id.as_str()
+            ));
+            app_navigation.terminal.picker();
+        }
+        Err(error) => {
+            toasts.error(report_request_error(
+                "deleting a project failed",
+                i18n.get_locale_untracked(),
+                &error,
+                delete_project_error_message,
+            ));
         }
     });
 
@@ -289,21 +285,21 @@ fn ProjectDetailContent(project: Project, active_tab: RwSignal<ProjectEditorTab>
     let appearance_editor_project_id = project_id.clone();
     let appearance_project_name = project.display_name().clone();
     let appearance_session_name = project.mux_session_name().clone();
-    let project_id_for_disable = RwSignal::new(project_id.clone());
-    let project_id_for_enable = RwSignal::new(project_id.clone());
+    let project_id_for_pause = RwSignal::new(project_id.clone());
+    let project_id_for_resume = RwSignal::new(project_id.clone());
     let project_id_for_delete = RwSignal::new(project_id);
-    let enabled = project.is_enabled();
-    let active_hint = StoredValue::new(if enabled {
-        t_string!(i18n, project_detail.enabled_hint).to_owned()
+    let active = project.is_active();
+    let active_hint = StoredValue::new(if active {
+        t_string!(i18n, project_detail.active_hint).to_owned()
     } else {
-        t_string!(i18n, project_detail.disabled_hint).to_owned()
+        t_string!(i18n, project_detail.paused_hint).to_owned()
     });
     let app_bar_title = project.display_name().to_string();
-    let disable_dialog_project_id = project_id_label.clone();
+    let pause_dialog_project_id = project_id_label.clone();
     let delete_dialog_project_id = project_id_label;
-    let disable_confirmation_open = RwSignal::new(false);
+    let pause_confirmation_open = RwSignal::new(false);
     let active_pending =
-        Signal::derive(move || disable_project.pending().get() || enable_project.pending().get());
+        Signal::derive(move || pause_project.pending().get() || resume_project.pending().get());
     let metadata_save_disabled =
         Signal::derive(move || !metadata_dirty.get() || update_project.pending().get());
     let appearance_save_disabled = Signal::derive(move || {
@@ -321,6 +317,7 @@ fn ProjectDetailContent(project: Project, active_tab: RwSignal<ProjectEditorTab>
                 variant=IconButtonVariant::Primary
                 button_type=ButtonType::Submit
                 form_id=PROJECT_METADATA_FORM_ID
+                attr:data-tour=project_detail_tour::SAVE_ANCHOR.value()
                 aria_label=t_string!(i18n, project_detail.save)
                 test_id=test_ids::PROJECT_SAVE.value()
                 disabled=metadata_save_disabled
@@ -333,6 +330,7 @@ fn ProjectDetailContent(project: Project, active_tab: RwSignal<ProjectEditorTab>
         ProjectEditorTab::Appearance => view! {
             <IconButton
                 variant=IconButtonVariant::Primary
+                attr:data-tour=project_detail_tour::SAVE_ANCHOR.value()
                 aria_label=t_string!(i18n, project_appearance.save)
                 test_id=test_ids::PROJECT_SAVE.value()
                 disabled=appearance_save_disabled
@@ -350,31 +348,85 @@ fn ProjectDetailContent(project: Project, active_tab: RwSignal<ProjectEditorTab>
             t_string!(i18n, project_detail.back_to_projects),
             Callback::new(move |()| app_navigation.terminal.picker()),
         )
-        .with_action(app_bar_action),
+        .with_action(app_bar_action)
+        .with_guide(project_detail_tour::PROJECT_DETAIL_TOUR),
     );
 
     view! {
-        <TabRail
-            presentation=TabRailPresentation::Embedded
-            aria_label=t_string!(i18n, project_detail.editor_tabs).to_owned()
+        <div
+            class="settings-editor-section-selector"
+            data-tour=project_detail_tour::SECTIONS_ANCHOR.value()
         >
-            <ProjectEditorTabItem
-                tab=ProjectEditorTab::Terminal
-                active_tab
-                label=t_string!(i18n, workspace.layout).to_owned()
+            <label for="project-editor-section">{t_string!(i18n, project_detail.section)}</label>
+            <Select
+                id="project-editor-section"
+                aria_label=Signal::derive(move || {
+                    t_string!(i18n, project_detail.section).to_owned()
+                })
+                options=Signal::derive(move || {
+                    vec![
+                        SelectOption::new("terminal", t_string!(i18n, workspace.layout), false),
+                        SelectOption::new(
+                            "details",
+                            t_string!(i18n, project_detail.details_tab),
+                            false,
+                        ),
+                        SelectOption::new(
+                            "appearance",
+                            t_string!(i18n, project_detail.appearance_tab),
+                            false,
+                        ),
+                    ]
+                })
+                selected_value=Signal::derive(move || {
+                    match active_tab.get() {
+                        ProjectEditorTab::Terminal => "terminal",
+                        ProjectEditorTab::Details => "details",
+                        ProjectEditorTab::Appearance => "appearance",
+                    }
+                        .to_owned()
+                })
+                on_change=Callback::new(move |section: String| {
+                    select_tab
+                        .run(
+                            match section.as_str() {
+                                "details" => ProjectEditorTab::Details,
+                                "appearance" => ProjectEditorTab::Appearance,
+                                _ => ProjectEditorTab::Terminal,
+                            },
+                        );
+                })
             />
-            <ProjectEditorTabItem
-                tab=ProjectEditorTab::Details
-                active_tab
-                label=t_string!(i18n, project_detail.details_tab).to_owned()
-            />
-            <ProjectEditorTabItem
-                tab=ProjectEditorTab::Appearance
-                active_tab
-                label=t_string!(i18n, project_detail.appearance_tab).to_owned()
-            />
-        </TabRail>
-        <ScreenBody presentation=ScreenBodyPresentation::Settings>
+        </div>
+        <div
+            class="settings-editor-section-tabs"
+            data-tour=project_detail_tour::SECTIONS_ANCHOR.value()
+        >
+            <TabRail
+                presentation=TabRailPresentation::Embedded
+                aria_label=t_string!(i18n, project_detail.editor_tabs).to_owned()
+            >
+                <ProjectEditorTabItem
+                    tab=ProjectEditorTab::Terminal
+                    active_tab
+                    select_tab
+                    label=t_string!(i18n, workspace.layout).to_owned()
+                />
+                <ProjectEditorTabItem
+                    tab=ProjectEditorTab::Details
+                    active_tab
+                    select_tab
+                    label=t_string!(i18n, project_detail.details_tab).to_owned()
+                />
+                <ProjectEditorTabItem
+                    tab=ProjectEditorTab::Appearance
+                    active_tab
+                    select_tab
+                    label=t_string!(i18n, project_detail.appearance_tab).to_owned()
+                />
+            </TabRail>
+        </div>
+        <ScreenBody presentation=ScreenBodyPresentation::Settings node_ref=editor_scroll>
             <div class:hidden=move || active_tab.get() == ProjectEditorTab::Appearance>
                 <div class="flex items-center justify-between gap-3">
                     <Show when=move || active_tab.get() == ProjectEditorTab::Details>
@@ -422,60 +474,68 @@ fn ProjectDetailContent(project: Project, active_tab: RwSignal<ProjectEditorTab>
                 />
 
                 <div class:hidden=move || active_tab.get() != ProjectEditorTab::Details>
-                    <Eyebrow>{t_string!(i18n, project_detail.danger_zone)}</Eyebrow>
-                    <div class="ui-danger-zone">
-                        <ConfirmationDialog
-                            open=disable_confirmation_open
-                            trigger_test_id=test_ids::PROJECT_ACTIVE.value()
-                        >
-                            <div class="flex min-h-touch-target items-center gap-3">
-                                <ListItemText>
-                                    <span>{t_string!(i18n, project_detail.active)}</span>
-                                    <span>{active_hint.get_value()}</span>
-                                </ListItemText>
-                                <Toggle
-                                    checked=Signal::derive(move || enabled)
-                                    disabled=active_pending
-                                    aria_busy=active_pending
-                                    aria_label=t_string!(i18n, project_detail.active)
-                                    test_id=test_ids::PROJECT_ACTIVE.value()
-                                    on_change=Callback::new(move |active| {
-                                        if active {
-                                            enable_project
-                                                .dispatch_local(project_id_for_enable.get_untracked());
-                                        } else {
-                                            disable_confirmation_open.set(true);
-                                        }
-                                    })
-                                />
-                            </div>
-                            <ConfirmationDialogContent
-                                close_label=t_string!(i18n, common.close)
-                                close_disabled=disable_project.pending()
-                                title=td_string!(
-                                    i18n.get_locale(),
-                                   project_detail.disable_title,
-                                   project_id = disable_dialog_project_id.as_str()
-                                )
-                                description=t_string!(i18n, project_detail.disable_description)
+                    <div class="mt-6" data-tour=project_detail_tour::AVAILABILITY_ANCHOR.value()>
+                        <Eyebrow>{t_string!(i18n, project_detail.availability)}</Eyebrow>
+                        <div class="ui-form-panel">
+                            <ConfirmationDialog
+                                open=pause_confirmation_open
+                                trigger_test_id=test_ids::PROJECT_ACTIVE.value()
                             >
-                                <DialogActions slot:actions>
-                                    <IconButton
-                                        variant=IconButtonVariant::Primary
-                                        aria_label=t_string!(i18n, project_detail.disable)
-                                        tone=IconButtonTone::Danger
-                                        aria_busy=disable_project.pending()
-                                        on_click=Callback::new(move |()| {
-                                            disable_project
-                                                .dispatch_local(project_id_for_disable.get_untracked());
+                                <div class="flex min-h-touch-target items-center gap-3">
+                                    <ListItemText>
+                                        <span>{t_string!(i18n, project_detail.active)}</span>
+                                        <span>{active_hint.get_value()}</span>
+                                    </ListItemText>
+                                    <Toggle
+                                        checked=Signal::derive(move || active)
+                                        disabled=active_pending
+                                        aria_busy=active_pending
+                                        aria_label=t_string!(i18n, project_detail.active)
+                                        test_id=test_ids::PROJECT_ACTIVE.value()
+                                        on_change=Callback::new(move |active| {
+                                            if active {
+                                                resume_project
+                                                    .dispatch_local(project_id_for_resume.get_untracked());
+                                            } else {
+                                                pause_confirmation_open.set(true);
+                                            }
                                         })
-                                    >
-                                        <LucideIcon icon=icondata::LuPower size=24 />
-                                    </IconButton>
-                                </DialogActions>
-                            </ConfirmationDialogContent>
-                        </ConfirmationDialog>
-                        <div class="ui-delete-section mt-4">
+                                    />
+                                </div>
+                                <ConfirmationDialogContent
+                                    close_label=t_string!(i18n, common.close)
+                                    close_disabled=pause_project.pending()
+                                    title=td_string!(
+                                        i18n.get_locale(),
+                                   project_detail.pause_title,
+                                   project_id = pause_dialog_project_id.as_str()
+                                    )
+                                    description=t_string!(i18n, project_detail.pause_description)
+                                >
+                                    <DialogActions slot:actions>
+                                        <IconButton
+                                            variant=IconButtonVariant::Primary
+                                            aria_label=t_string!(i18n, project_detail.pause)
+                                            tone=IconButtonTone::Danger
+                                            aria_busy=pause_project.pending()
+                                            on_click=Callback::new(move |()| {
+                                                pause_project
+                                                    .dispatch_local(project_id_for_pause.get_untracked());
+                                            })
+                                        >
+                                            <LucideIcon icon=icondata::LuPower size=24 />
+                                        </IconButton>
+                                    </DialogActions>
+                                </ConfirmationDialogContent>
+                            </ConfirmationDialog>
+                        </div>
+                    </div>
+                    <div class="mt-6">
+                        <Eyebrow>{t_string!(i18n, project_detail.danger_zone)}</Eyebrow>
+                        <div
+                            class="ui-danger-zone"
+                            data-tour=project_detail_tour::DELETE_ANCHOR.value()
+                        >
                             <p class="text-sm font-semibold text-text">
                                 {t_string!(i18n, project_detail.delete)}
                             </p>
@@ -532,6 +592,7 @@ fn ProjectDetailContent(project: Project, active_tab: RwSignal<ProjectEditorTab>
 fn ProjectEditorTabItem(
     tab: ProjectEditorTab,
     active_tab: RwSignal<ProjectEditorTab>,
+    select_tab: Callback<ProjectEditorTab>,
     label: String,
 ) -> impl IntoView {
     let active = Signal::derive(move || active_tab.get() == tab);
@@ -547,7 +608,7 @@ fn ProjectEditorTabItem(
                 active
                 available
                 aria_label
-                on_click=Callback::new(move |()| active_tab.set(tab))
+                on_click=Callback::new(move |()| select_tab.run(tab))
             >
                 <TabRailLabel>{label}</TabRailLabel>
             </TabRailItemTrigger>

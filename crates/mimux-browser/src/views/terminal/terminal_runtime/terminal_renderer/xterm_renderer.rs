@@ -182,6 +182,9 @@ impl XtermLayout {
             return;
         }
         self.fit.fit();
+        // Resizing can remeasure the font after FitAddon has chosen rows and columns.
+        // Fit once more using the updated cell size before repainting.
+        self.fit.fit();
         self.terminal.refresh(0, self.terminal.rows() - 1);
         self.terminal.scroll_to_bottom();
     }

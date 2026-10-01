@@ -2,12 +2,14 @@ use holt_book::{story, variant};
 use leptos::prelude::*;
 
 use crate::{
-    disclosure::use_disclosure_with_initial,
-    lucide_icon::LucideIcon,
     preview::ComponentPreview,
-    tab_rail::{
-        TabRail, TabRailItem, TabRailItemTrigger, TabRailLabel, TabRailPresentation,
-        drawer::TabRailDrawer,
+    shared::ui::{
+        disclosure::use_disclosure_with_initial,
+        lucide_icon::LucideIcon,
+        tab_rail::{
+            TabRail, TabRailItem, TabRailItemTrigger, TabRailLabel, TabRailPresentation,
+            drawer::TabRailDrawer,
+        },
     },
 };
 
@@ -56,7 +58,7 @@ fn CenteredRailDemo(
                                         active=selected
                                         available=true
                                         aria_label=name.to_owned()
-                                        on_click=Callback::new(move |_| select.run(index))
+                                        on_click=Callback::new(move |()| select.run(index))
                                     >
                                         <TabRailLabel>{name}</TabRailLabel>
                                     </TabRailItemTrigger>

@@ -44,6 +44,7 @@ async fn create_arrangement(page: &Page) -> Result<()> {
     get_button(page, "Move Keyboard joystick")
         .click(None)
         .await?;
+    get_button(page, "Settings").click(None).await?;
     get_button(page, "Remove Keyboard joystick")
         .click(None)
         .await?;

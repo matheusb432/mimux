@@ -6,7 +6,10 @@ use super::{
     terminal_model::terminal_tabs::TerminalTabDirection,
     terminal_state::{SessionGeneration, TerminalSessionsContext},
 };
-use crate::shared::ui::tab_rail::scrub::TabRailScrub;
+use crate::{
+    shared::ui::tab_rail::scrub::TabRailScrub,
+    views::settings::workspace_rail_storage::WorkspaceRailPreference,
+};
 
 struct Drag {
     generation: SessionGeneration,
@@ -15,6 +18,7 @@ struct Drag {
     next: Option<SessionName>,
     width: f64,
     displacement: i32,
+    preview_enabled: bool,
 }
 
 impl Drag {
@@ -42,7 +46,8 @@ pub(super) struct TerminalRailGesture {
 
 impl TerminalRailGesture {
     pub(super) fn provide(viewport: NodeRef<html::Div>, navigate: Callback<SessionName>) {
-        let rail = TabRailScrub::new();
+        let preference = expect_context::<WorkspaceRailPreference>();
+        let rail = TabRailScrub::with_swipe_preview(preference.swipe_preview_enabled);
         provide_context(rail);
         let gesture = Self {
             viewport,
@@ -99,12 +104,16 @@ impl TerminalRailGesture {
         if width <= 0.0 {
             return;
         }
-        self.rail.begin();
+        let preview_enabled = self.rail.swipe_preview_enabled();
+        if preview_enabled {
+            self.rail.begin();
+        }
         self.drag.set_value(Some(Drag {
             generation,
             from,
             width,
             displacement,
+            preview_enabled,
             previous: resolve.run(TerminalTabDirection::Previous),
             next: resolve.run(TerminalTabDirection::Next),
         }));
@@ -117,16 +126,19 @@ impl TerminalRailGesture {
                 return;
             };
             drag.displacement = displacement;
-            self.rail.preview(
-                drag.target().unwrap_or(&drag.from).as_ref(),
-                drag.progress(),
-            );
+            if drag.preview_enabled {
+                self.rail.preview(
+                    drag.target().unwrap_or(&drag.from).as_ref(),
+                    drag.progress(),
+                );
+            }
         });
     }
 
     pub(super) fn release(self, generation: SessionGeneration, displacement: i32) {
         self.track(generation, displacement);
         let drag = self.drag.try_update_value(Option::take).flatten();
+        let preview_enabled = drag.as_ref().is_some_and(|drag| drag.preview_enabled);
         if let Some(drag) = drag.filter(|drag| drag.generation == generation)
             && self
                 .terminals
@@ -142,7 +154,9 @@ impl TerminalRailGesture {
         {
             self.navigate.run(target.clone());
         }
-        self.rail.finish();
+        if preview_enabled {
+            self.rail.finish();
+        }
     }
 
     pub(super) fn cancel(self, generation: SessionGeneration) {
@@ -155,7 +169,12 @@ impl TerminalRailGesture {
     }
 
     pub(super) fn reset(self) {
-        if self.drag.try_update_value(Option::take).flatten().is_some() {
+        if self
+            .drag
+            .try_update_value(Option::take)
+            .flatten()
+            .is_some_and(|drag| drag.preview_enabled)
+        {
             self.rail.finish();
         }
     }

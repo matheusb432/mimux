@@ -11,11 +11,13 @@ use crate::{
             button::{Button, ButtonSize, ButtonVariant},
             card::Card,
             chevron::Chevron,
+            dialog::{DialogSheet, DialogSheetPresentation},
             icon_tile::{IconTile, IconTileSize},
             list_item_text::ListItemText,
             lucide_icon::LucideIcon,
             settings_row::SettingsRow,
             status_state::{StatusState, StatusStateVariant},
+            text_input::{TextInput, TextInputType},
         },
     },
     views::terminal::terminal_actions::{
@@ -23,15 +25,74 @@ use crate::{
     },
 };
 
+/// Presents a searchable shared-action chooser followed by options that create new entries.
 #[component]
-pub(crate) fn CreateSharedActionOption(
-    on_click: Callback<()>,
-    #[prop(into)] test_id: String,
+pub(crate) fn TerminalActionChooserSheet(
+    #[prop(into)] title: String,
+    #[prop(into)] description: String,
+    actions: Signal<Vec<TerminalAction>>,
+    actions_resource: LocalResource<Result<Vec<TerminalAction>, RequestError>>,
+    unavailable_targets: Signal<Vec<TerminalActionId>>,
+    on_select: Callback<(TerminalActionId, String)>,
+    on_create_action: Callback<()>,
+    /// Shares the search query with `leading_choices`.
+    #[prop(optional)]
+    query: Option<RwSignal<String>>,
+    /// Choices listed between the search field and the shared actions.
+    #[prop(optional, into)]
+    leading_choices: ViewFn,
+    /// Options listed after the shared-action creation option.
+    #[prop(optional, into)]
+    create_options: ViewFn,
 ) -> impl IntoView {
+    let i18n = use_i18n();
+    let query = query.unwrap_or_else(|| RwSignal::new(String::new()));
+
+    view! {
+        <DialogSheet
+            close_label=t_string!(i18n, common.close)
+            title
+            description
+            presentation=DialogSheetPresentation::Floating
+        >
+            <div class="min-w-0">
+                <TerminalActionSearch query />
+                {leading_choices.run()}
+                <TerminalActionChoices
+                    actions
+                    actions_resource
+                    unavailable_targets
+                    selected_target=Signal::derive(|| None)
+                    on_select
+                    query
+                />
+                <CreateOptions on_create_action create_options=create_options.clone() />
+            </div>
+        </DialogSheet>
+    }
+}
+
+#[component]
+fn CreateOptions(on_create_action: Callback<()>, create_options: ViewFn) -> impl IntoView {
     let i18n = use_i18n();
 
     view! {
-        <SettingsRow test_id on_click>
+        <p class="profile-editor-section-label mb-2">
+            {move || t_string!(i18n, command_palette.create_new)}
+        </p>
+        <Card>
+            <CreateSharedActionOption on_click=on_create_action />
+            {create_options.run()}
+        </Card>
+    }
+}
+
+#[component]
+fn CreateSharedActionOption(on_click: Callback<()>) -> impl IntoView {
+    let i18n = use_i18n();
+
+    view! {
+        <SettingsRow test_id=test_ids::TERMINAL_ACTION_CREATE_TRIGGER.value() on_click>
             <IconTile size=IconTileSize::Compact>
                 <LucideIcon icon=icondata::LuKeyboard size=18 />
             </IconTile>
@@ -51,12 +112,33 @@ pub(crate) fn TerminalActionChoices(
     unavailable_targets: Signal<Vec<TerminalActionId>>,
     selected_target: Signal<Option<TerminalActionId>>,
     on_select: Callback<(TerminalActionId, String)>,
+    #[prop(optional)] query: Option<RwSignal<String>>,
 ) -> impl IntoView {
     let i18n = use_i18n();
+    let own_search = query.is_none();
+    let query = query.unwrap_or_else(|| RwSignal::new(String::new()));
+    let matching = Memo::new(move |_| {
+        actions
+            .get()
+            .into_iter()
+            .filter(|action| action_matches_query(action, i18n.get_locale(), &query.get()))
+            .collect::<Vec<_>>()
+    });
+    let actions_by_availability = Memo::new(move |_| {
+        matching
+            .get()
+            .into_iter()
+            .partition::<Vec<_>, _>(|action| !unavailable_targets.get().contains(&action.id()))
+    });
+    let available =
+        Signal::derive(move || actions_by_availability.with(|(available, _)| available.clone()));
+    let added = Signal::derive(move || actions_by_availability.with(|(_, added)| added.clone()));
+    let render_action = move |action| view! { <SharedActionOption action unavailable_targets selected_target on_select /> };
 
     view! {
+        {own_search.then(|| view! { <TerminalActionSearch query /> })}
         <p class="mb-2 mt-4 terminal-action-section-title">
-            {move || t_string!(i18n, command_palette.shared_actions)}
+            {move || t_string!(i18n, terminal_editor.available_actions)}
         </p>
         {move || match actions_resource.get() {
             None => {
@@ -69,33 +151,11 @@ pub(crate) fn TerminalActionChoices(
                     .into_any()
             }
             Some(Err(error)) => {
-                let detail = report_request_error(
-                    "listing terminal actions failed",
-                    i18n.get_locale(),
-                    &error,
-                    list_terminal_actions_error_message,
-                );
-                let action: Children = Box::new(move || {
-                    view! {
-                        <Button
-                            variant=ButtonVariant::AccentSubtle
-                            size=ButtonSize::Compact
-                            on_click=Callback::new(move |()| {
-                                invalidate_terminal_action_queries();
-                            })
-                        >
-                            {t_string!(i18n, common.retry)}
-                        </Button>
-                    }
-                        .into_any()
-                });
                 view! {
-                    <StatusState
-                        message=t_string!(i18n, command_palette.load_actions_failed)
-                        detail=Some(detail)
-                        action=Some(action)
-                        variant=StatusStateVariant::Error
-                    />
+                    <TerminalActionsLoadFailure detail=terminal_actions_error_detail(
+                        &error,
+                        i18n.get_locale(),
+                    ) />
                 }
                     .into_any()
             }
@@ -111,20 +171,31 @@ pub(crate) fn TerminalActionChoices(
                 view! {
                     <Card>
                         <For
-                            each=move || actions.get()
+                            each=move || available.get()
                             key=TerminalAction::id
-                            children=move |action| {
-                                view! {
-                                    <SharedActionOption
-                                        action
-                                        unavailable_targets
-                                        selected_target
-                                        on_select
-                                    />
-                                }
-                            }
+                            children=render_action
                         />
                     </Card>
+                    <Show when=move || matching.get().is_empty()>
+                        <p class="terminal-action-empty">
+                            {t_string!(i18n, terminal_editor.no_matches)}
+                        </p>
+                    </Show>
+                    <Show when=move || !added.get().is_empty()>
+                        <details class="terminal-actions-added">
+                            <summary>
+                                {t_string!(i18n, terminal_editor.already_added)} " ("
+                                {move || added.get().len()}")"
+                            </summary>
+                            <Card>
+                                <For
+                                    each=move || added.get()
+                                    key=TerminalAction::id
+                                    children=render_action
+                                />
+                            </Card>
+                        </details>
+                    </Show>
                 }
                     .into_any()
             }
@@ -172,10 +243,98 @@ fn SharedActionOption(
                 <LucideIcon icon color size=18 />
             </IconTile>
             <ListItemText>
-                <span>{configured_label.get_value().unwrap_or_default()}</span>
+                <span>
+                    {configured_label
+                        .get_value()
+                        .filter(|value| !value.is_empty())
+                        .unwrap_or_else(|| label.get_value())}
+                </span>
                 <span>{detail}</span>
             </ListItemText>
             <Chevron />
         </SettingsRow>
+    }
+}
+
+#[component]
+pub(crate) fn TerminalActionSearch(query: RwSignal<String>) -> impl IntoView {
+    let i18n = use_i18n();
+    view! {
+        <div class="terminal-action-search">
+            <TextInput
+                value=query
+                input_type=TextInputType::Search
+                aria_label=t_string!(i18n, terminal_editor.search_actions)
+                placeholder=t_string!(i18n, terminal_editor.search_actions)
+                on_input=Callback::new(move |value| query.set(value))
+            />
+        </div>
+    }
+}
+
+pub(crate) fn action_matches_query(
+    action: &TerminalAction,
+    locale: mimux_i18n::Locale,
+    query: &str,
+) -> bool {
+    let presentation = terminal_action_presentation(locale, action);
+    chooser_entry_matches_query(&presentation.label, &presentation.detail, query)
+}
+
+/// Matches the trimmed query case-insensitively against a chooser entry's label or detail.
+pub(crate) fn chooser_entry_matches_query(label: &str, detail: &str, query: &str) -> bool {
+    let query = query.trim().to_lowercase();
+    query.is_empty()
+        || label.to_lowercase().contains(&query)
+        || detail.to_lowercase().contains(&query)
+}
+
+#[component]
+pub(crate) fn TerminalActionsLoadFailure(detail: String) -> impl IntoView {
+    let i18n = use_i18n();
+    let action: Children = Box::new(move || {
+        view! {
+            <Button
+                variant=ButtonVariant::AccentSubtle
+                size=ButtonSize::Compact
+                on_click=Callback::new(move |()| invalidate_terminal_action_queries())
+            >
+                {t_string!(i18n, common.retry)}
+            </Button>
+        }
+        .into_any()
+    });
+    view! {
+        <StatusState
+            message=t_string!(i18n, command_palette.load_actions_failed)
+            detail=Some(detail)
+            action=Some(action)
+            variant=StatusStateVariant::Error
+        />
+    }
+}
+
+pub(crate) fn terminal_actions_error_detail(
+    error: &RequestError,
+    locale: mimux_i18n::Locale,
+) -> String {
+    report_request_error(
+        "listing terminal actions failed",
+        locale,
+        error,
+        list_terminal_actions_error_message,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::chooser_entry_matches_query;
+
+    #[test]
+    fn chooser_query_matches_label_or_detail_ignoring_case_and_padding() {
+        assert!(chooser_entry_matches_query("Paste", "Clipboard", "  "));
+        assert!(chooser_entry_matches_query("Paste", "Clipboard", " PAS "));
+        assert!(chooser_entry_matches_query("Paste", "Clipboard", "board"));
+        assert!(!chooser_entry_matches_query("Paste", "Clipboard", "copy"));
     }
 }

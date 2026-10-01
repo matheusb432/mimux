@@ -10,6 +10,8 @@ pub enum TextInputType {
     Text,
     /// Exposes browser search-input behavior.
     Search,
+    /// Opens the platform's web-address keyboard without automatic capitalization.
+    Url,
 }
 
 impl TextInputType {
@@ -18,6 +20,7 @@ impl TextInputType {
         match self {
             Self::Text => "text",
             Self::Search => "search",
+            Self::Url => "url",
         }
     }
 }
@@ -84,7 +87,7 @@ pub fn TextInput(
     let error_description_id = error_id.clone();
 
     view! {
-        <div class="w-full">
+        <div class="ui-text-field w-full" data-feedback=error.is_some().then_some("true")>
             <div class="relative w-full">
                 <input
                     id=id

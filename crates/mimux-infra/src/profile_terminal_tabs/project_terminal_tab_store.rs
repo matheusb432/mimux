@@ -12,7 +12,7 @@ impl ProjectTerminalTabStore<SqliteAppDbTransaction> for SqliteTerminalTabStore 
         tx: &mut SqliteAppDbTransaction,
     ) -> anyhow::Result<()> {
         sqlx::query!(
-            "DELETE FROM profile_terminal_tab WHERE project_id = ?1",
+            "DELETE FROM project_terminal_tab WHERE project_id = ?1",
             id.as_ref()
         )
         .execute(tx.connection())
@@ -26,7 +26,7 @@ impl ProjectTerminalTabStore<SqliteAppDbTransaction> for SqliteTerminalTabStore 
         name: &ProjectMuxSessionName,
         tx: &mut SqliteAppDbTransaction,
     ) -> anyhow::Result<()> {
-        sqlx::query!("DELETE FROM profile_terminal_tab WHERE project_id = ?1 AND EXISTS (SELECT 1 FROM project WHERE project_id = ?1 AND mux_session_name <> ?2)", id.as_ref(), name.as_ref()).execute(tx.connection()).await.context("closing terminal tabs after project session rename")?;
+        sqlx::query!("DELETE FROM project_terminal_tab WHERE project_id = ?1 AND EXISTS (SELECT 1 FROM project WHERE project_id = ?1 AND mux_session_name <> ?2)", id.as_ref(), name.as_ref()).execute(tx.connection()).await.context("closing terminal tabs after project session rename")?;
         Ok(())
     }
 }

@@ -108,7 +108,7 @@ fn OneShotTerminalActionKeycap(
                 handlers.activate(activate_selection.get_value());
             })
         >
-            <TerminalActionKeycapContent presentation />
+            <TerminalActionKeycapContent icon=presentation.icon color=presentation.color />
         </Keycap>
     }
 }
@@ -123,9 +123,11 @@ fn RepeatingTerminalActionKeycap(
     let available_selection = StoredValue::new(selection.clone());
     let pressed_selection = StoredValue::new(selection.clone());
     let repeated_selection = StoredValue::new(selection);
+    let repeated = StoredValue::new(false);
     let disabled = Signal::derive(move || !handlers.is_available(available_selection.get_value()));
     let Pausable { pause, resume, .. } = use_interval_fn_with_options(
         move || {
+            repeated.set_value(true);
             handlers.activate(repeated_selection.get_value());
         },
         u64::from(TERMINAL_KEY_REPEAT_INTERVAL_MS),
@@ -136,8 +138,12 @@ fn RepeatingTerminalActionKeycap(
     let UseTimeoutFnReturn { start, stop, .. } =
         use_timeout_fn(move |()| resume(), f64::from(TERMINAL_KEY_REPEAT_DELAY_MS));
     let press = Callback::new(move |event: web_sys::PointerEvent| {
-        event.prevent_default();
-        handlers.activate(pressed_selection.get_value());
+        let touch = event.pointer_type() == "touch";
+        repeated.set_value(!touch);
+        if !touch {
+            event.prevent_default();
+            handlers.activate(pressed_selection.get_value());
+        }
         start(());
     });
     let release = Callback::new(move |_: web_sys::PointerEvent| {
@@ -147,8 +153,24 @@ fn RepeatingTerminalActionKeycap(
     let aria_label = presentation.label.clone();
 
     view! {
-        <Keycap aria_label test_id disabled on_pointer_down=press on_pointer_release=release>
-            <TerminalActionKeycapContent presentation />
+        <Keycap
+            aria_label
+            test_id
+            disabled
+            on_pointer_down=press
+            on_pointer_release=release
+            on_click=Callback::new(move |()| {
+                let activated = repeated.get_value();
+                repeated.set_value(false);
+                if !activated {
+                    handlers.activate(pressed_selection.get_value());
+                }
+            })
+            on_keyboard_activate=Callback::new(move |()| {
+                handlers.activate(pressed_selection.get_value());
+            })
+        >
+            <TerminalActionKeycapContent icon=presentation.icon color=presentation.color />
         </Keycap>
     }
 }
@@ -159,15 +181,37 @@ fn render_action(
     locale: mimux_i18n::Locale,
 ) -> AnyView {
     let presentation = terminal_action_presentation(locale, &selection);
-    let test_id = presentation.keybar_content.compact_label().map_or_else(
-        || test_ids::terminal_keybar_action(&terminal_action_key(target)),
-        test_ids::terminal_key,
-    );
+    let test_id = action_test_id(target, selection.definition());
     if repeats_while_held(selection.definition()) {
         view! { <RepeatingTerminalActionKeycap selection presentation test_id /> }.into_any()
     } else {
         view! { <OneShotTerminalActionKeycap selection presentation test_id /> }.into_any()
     }
+}
+
+fn action_test_id(target: TerminalActionId, definition: &TerminalActionDefinition) -> String {
+    let label = match definition {
+        TerminalActionDefinition::BuiltIn(action) => match action {
+            TerminalBuiltInAction::Escape => Some("Esc"),
+            TerminalBuiltInAction::Tab => Some("Tab"),
+            TerminalBuiltInAction::Control => Some("Ctrl"),
+            TerminalBuiltInAction::Alt => Some("Alt"),
+            TerminalBuiltInAction::Interrupt => Some("^C"),
+            TerminalBuiltInAction::Backspace => Some("\u{232b}"),
+            TerminalBuiltInAction::Left => Some("\u{2190}"),
+            TerminalBuiltInAction::Up => Some("\u{2191}"),
+            TerminalBuiltInAction::Down => Some("\u{2193}"),
+            TerminalBuiltInAction::Right => Some("\u{2192}"),
+            TerminalBuiltInAction::Home => Some("Home"),
+            TerminalBuiltInAction::End => Some("End"),
+            _ => None,
+        },
+        TerminalActionDefinition::KeyCombination(_) | TerminalActionDefinition::Text(_) => None,
+    };
+    label.map_or_else(
+        || test_ids::terminal_keybar_action(&terminal_action_key(target)),
+        test_ids::terminal_key,
+    )
 }
 
 #[component]
@@ -178,6 +222,7 @@ pub fn TerminalKeybar() -> impl IntoView {
 
     view! {
         <KeyTray
+            attr:data-tour=super::super::workspace_tour::KEYBAR_ANCHOR.value()
             test_id=test_ids::TERMINAL_KEYBAR.value()
             aria_label=t_string!(i18n, terminal_controls.shortcut_keys)
         >

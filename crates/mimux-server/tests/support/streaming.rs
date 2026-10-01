@@ -8,11 +8,9 @@ use std::{
     time::Duration,
 };
 
+use bytes::Bytes;
 use futures_util::{Sink, SinkExt as _, Stream, StreamExt as _};
-use mimux_wire::{
-    pb,
-    streaming::{StreamMessage, codec::FrameCodec},
-};
+use mimux_wire::{pb, streaming::codec::FrameCodec};
 use prost::Message as _;
 use tonic::Status;
 
@@ -58,6 +56,21 @@ impl StreamConnection {
     }
 
     pub async fn open(&self, request: pb::stream_open::Request) -> Result<ClientStream, Status> {
+        let mut stream = self.open_raw().await?;
+        stream
+            .send(Bytes::from(
+                pb::StreamOpen {
+                    request: Some(request),
+                }
+                .encode_to_vec(),
+            ))
+            .await
+            .map_err(unavailable)?;
+        Ok(stream)
+    }
+
+    /// Opens a stream without sending its [`pb::StreamOpen`] frame.
+    pub async fn open_raw(&self) -> Result<ClientStream, Status> {
         let (send, receive) = tokio::time::timeout(Duration::from_secs(5), async {
             self.0
                 .connection
@@ -69,20 +82,10 @@ impl StreamConnection {
         })
         .await
         .map_err(|_| Status::deadline_exceeded("Opening a stream timed out."))??;
-        let mut stream = ClientStream {
+        Ok(ClientStream {
             framed: tokio_util::codec::Framed::new(tokio::io::join(receive, send), FrameCodec),
             _session: self.0.clone(),
-        };
-        stream
-            .send(StreamMessage::binary(
-                pb::StreamOpen {
-                    request: Some(request),
-                }
-                .encode_to_vec(),
-            ))
-            .await
-            .map_err(unavailable)?;
-        Ok(stream)
+        })
     }
 }
 
@@ -103,33 +106,28 @@ pub struct ClientStream {
 impl ClientStream {
     pub async fn message<T: prost::Message + Default>(&mut self) -> Result<Option<T>, Status> {
         match self.next().await {
-            Some(Ok(StreamMessage::Binary(bytes))) => T::decode(bytes)
+            Some(Ok(bytes)) => T::decode(bytes)
                 .map(Some)
                 .map_err(|_| Status::data_loss("Invalid stream message.")),
-            Some(Ok(StreamMessage::Error(error))) => Err(Status::with_details(
-                tonic::Code::from_i32(error.code),
-                error.message,
-                error.details.into(),
-            )),
-            Some(Ok(StreamMessage::Close(_))) | None => Ok(None),
+            None => Ok(None),
             Some(Err(error)) => Err(unavailable(error)),
         }
     }
 }
 
 impl Stream for ClientStream {
-    type Item = io::Result<StreamMessage>;
+    type Item = io::Result<Bytes>;
     fn poll_next(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         Pin::new(&mut self.framed).poll_next(context)
     }
 }
-impl Sink<StreamMessage> for ClientStream {
+impl Sink<Bytes> for ClientStream {
     type Error = io::Error;
     fn poll_ready(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut self.framed).poll_ready(context)
     }
-    fn start_send(mut self: Pin<&mut Self>, message: StreamMessage) -> io::Result<()> {
-        Pin::new(&mut self.framed).start_send(message)
+    fn start_send(mut self: Pin<&mut Self>, frame: Bytes) -> io::Result<()> {
+        Pin::new(&mut self.framed).start_send(frame)
     }
     fn poll_flush(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut self.framed).poll_flush(context)

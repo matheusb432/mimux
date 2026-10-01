@@ -9,16 +9,15 @@ use crate::{
     shared::{
         grpc::RequestError,
         ui::{
-            card::Card,
             chevron::Chevron,
-            dialog::{DialogSheet, DialogSheetPresentation, use_dialog_control},
+            dialog::use_dialog_control,
             icon_tile::{IconTile, IconTileSize},
             list_item_text::ListItemText,
             lucide_icon::LucideIcon,
             settings_row::SettingsRow,
         },
     },
-    views::terminal::ui::action_chooser::{CreateSharedActionOption, TerminalActionChoices},
+    views::terminal::ui::action_chooser::TerminalActionChooserSheet,
 };
 
 fn unavailable_action_targets(state: CommandPaletteEditorState) -> Vec<TerminalActionId> {
@@ -84,57 +83,42 @@ pub(super) fn CommandPaletteEntryChooser(
     });
 
     view! {
-        <DialogSheet
-            close_label=t_string!(i18n, common.close)
+        <TerminalActionChooserSheet
             title=t_string!(i18n, command_palette.add_entry_title)
             description=t_string!(i18n, command_palette.add_entry_description)
-            presentation=DialogSheetPresentation::Floating
-        >
-            <div class="min-w-0">
-                <CreateEntryOptions create_action create_menu menu_creation_disabled />
-                <TerminalActionChoices
-                    actions
-                    actions_resource
-                    unavailable_targets
-                    selected_target=Signal::derive(|| None)
-                    on_select=select
-                />
-            </div>
-        </DialogSheet>
+            actions
+            actions_resource
+            unavailable_targets
+            on_select=select
+            on_create_action=create_action
+            create_options=ViewFn::from(move || {
+                view! { <CreateSubmenuOption create_menu menu_creation_disabled /> }
+            })
+        />
     }
 }
 
 #[component]
-fn CreateEntryOptions(
-    create_action: Callback<()>,
+fn CreateSubmenuOption(
     create_menu: Callback<()>,
     menu_creation_disabled: Signal<bool>,
 ) -> impl IntoView {
     let i18n = use_i18n();
 
     view! {
-        <p class="profile-editor-section-label mb-2">
-            {move || t_string!(i18n, command_palette.create_new)}
-        </p>
-        <Card>
-            <CreateSharedActionOption
-                on_click=create_action
-                test_id=test_ids::TERMINAL_ACTION_CREATE_TRIGGER.value()
-            />
-            <SettingsRow
-                test_id=test_ids::COMMAND_PALETTE_CREATE_SUBMENU.value()
-                disabled=menu_creation_disabled
-                on_click=create_menu
-            >
-                <IconTile size=IconTileSize::Compact>
-                    <LucideIcon icon=icondata::LuFolderTree size=18 />
-                </IconTile>
-                <ListItemText>
-                    <span>{move || t_string!(i18n, command_palette.create_submenu)}</span>
-                    <span>{move || t_string!(i18n, command_palette.create_submenu_hint)}</span>
-                </ListItemText>
-                <Chevron />
-            </SettingsRow>
-        </Card>
+        <SettingsRow
+            test_id=test_ids::COMMAND_PALETTE_CREATE_SUBMENU.value()
+            disabled=menu_creation_disabled
+            on_click=create_menu
+        >
+            <IconTile size=IconTileSize::Compact>
+                <LucideIcon icon=icondata::LuFolderTree size=18 />
+            </IconTile>
+            <ListItemText>
+                <span>{move || t_string!(i18n, command_palette.create_submenu)}</span>
+                <span>{move || t_string!(i18n, command_palette.create_submenu_hint)}</span>
+            </ListItemText>
+            <Chevron />
+        </SettingsRow>
     }
 }

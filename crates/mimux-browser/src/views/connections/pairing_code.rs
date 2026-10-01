@@ -1,46 +1,37 @@
 use futures_util::future::{AbortHandle, Abortable};
 use leptos::{prelude::*, task::spawn_local};
-use mimux_client::MimuxClient;
-use mimux_wire::{pb, pb::IssuePairingCredentialResponse};
+use leptos_i18n::t_string;
+use mimux_client::{MimuxClient, request};
+use mimux_i18n::use_i18n;
+use mimux_models::connections::{ConnectionLabel, PairingCredential, PairingGrant, PairingState};
+use mimux_wire::pb;
+use num_traits::ToPrimitive as _;
 
 #[component]
-pub(super) fn PairingCode(
-    grant: IssuePairingCredentialResponse,
-    on_paired: Callback<()>,
-) -> impl IntoView {
-    let (address, code) = grant
-        .url
-        .split_once("/#pair=")
-        .map(|(address, code)| (address.to_owned(), code.to_owned()))
-        .unwrap_or_default();
+pub(super) fn PairingCode(grant: PairingGrant, on_paired: Callback<()>) -> impl IntoView {
+    let i18n = use_i18n();
+    let url = grant.url();
+    let code = grant.credential.expose().to_owned();
     let progress = RwSignal::new(PairingProgress::Waiting);
     subscribe_pairing(
-        code.clone(),
+        grant.credential,
         grant.expires_at_unix_seconds,
         progress,
         on_paired,
     );
-    let remaining = RwSignal::new(0_i64);
-    let expires_at = grant.expires_at_unix_seconds;
-    let update = move || {
-        remaining.set((expires_at - now_seconds()).max(0));
-    };
-    update();
-    let timer = set_interval_with_handle(update, std::time::Duration::from_secs(1)).ok();
-    on_cleanup(move || {
-        if let Some(timer) = timer {
-            timer.clear();
-        }
-    });
-    let svg = qrcode::QrCode::new(grant.url.as_bytes())
+    let remaining = pairing_remaining_seconds(grant.expires_at_unix_seconds);
+    let svg = qrcode::QrCode::new(url.as_bytes())
         .map(|code| code.render::<qrcode::render::svg::Color>().build())
         .ok();
     view! {
-        <div class="connection-section" data-testid="pairing-code">
+        <div class="connection-pairing" data-testid="pairing-code">
+            <p class="connection-address">{grant.origin.as_str().to_owned()}</p>
             <Show when=move || matches!(progress.get(), PairingProgress::Paired(_))>
-                <p role="status" class="connection-heading" data-testid="pairing-complete">
+                <p role="status" class="connection-success" data-testid="pairing-complete">
                     {move || match progress.get() {
-                        PairingProgress::Paired(label) => format!("{label} is paired"),
+                        PairingProgress::Paired(label) => {
+                            t_string!(i18n, connections.paired, device = label.as_str())
+                        }
                         _ => String::new(),
                     }}
                 </p>
@@ -57,69 +48,109 @@ pub(super) fn PairingCode(
                     view! {
                         <Show when=move || !matches!(progress.get(), PairingProgress::Paired(_))>
                             <p role="status" class="connection-description">
-                                "This code is no longer available. Create another to pair a device."
+                                {move || {
+                                    if progress.get() == PairingProgress::Expired {
+                                        t_string!(i18n, connections.code_expired)
+                                    } else {
+                                        t_string!(i18n, connections.code_unavailable)
+                                    }
+                                }}
                             </p>
                         </Show>
                     }
                 }
             >
-                <p class="connection-address">{address.clone()}</p>
-                <p class="connection-pairing-digits" data-testid="pairing-digits">
-                    {code.clone()}
-                </p>
-                <p class="connection-description">
-                    "Open the address above and enter the code, or scan this QR with your phone camera."
-                </p>
-                {svg
-                    .clone()
-                    .map(|svg| {
-                        view! {
-                            <div
-                                class="connection-qr"
-                                role="img"
-                                aria-label="Phone pairing QR code"
-                                inner_html=svg
-                            ></div>
-                        }
-                    })}
-                <p class="connection-description">
-                    {move || {
-                        format!("Expires in {}:{:02}", remaining.get() / 60, remaining.get() % 60)
-                    }}
-                </p>
+                <div class="connection-pairing-layout">
+                    <div class="connection-pairing-instructions">
+                        <p class="connection-heading">{t_string!(i18n, connections.enter_code)}</p>
+                        <p class="connection-pairing-digits" data-testid="pairing-digits">
+                            {code.clone()}
+                        </p>
+                        <p class="connection-description">
+                            {t_string!(i18n, connections.code_instructions)}
+                        </p>
+                        <p class="connection-description">
+                            {move || {
+                                t_string!(
+                                    i18n, connections.expires, time = format!("{}:{:02}", remaining.get() / 60, remaining.get() % 60)
+                                )
+                            }}
+                        </p>
+                    </div>
+                    {svg
+                        .clone()
+                        .map(|svg| {
+                            view! {
+                                <div
+                                    class="connection-qr"
+                                    role="img"
+                                    aria-label=t_string!(i18n, connections.qr_label)
+                                    inner_html=svg
+                                ></div>
+                            }
+                        })}
+                </div>
                 <Show when=move || progress.get() == PairingProgress::Disconnected>
                     <p role="status" class="connection-description">
-                        "Reconnecting to check pairing..."
+                        {t_string!(i18n, connections.pairing_retry)}
                     </p>
                 </Show>
-                <p class="connection-address" data-testid="pairing-url">
-                    {grant.url.clone()}
-                </p>
+                <details>
+                    <summary class="connection-details-toggle">
+                        {t_string!(i18n, connections.pairing_link)}
+                    </summary>
+                    <p class="connection-address" data-testid="pairing-url">
+                        {url.clone()}
+                    </p>
+                </details>
             </Show>
         </div>
     }
 }
 
-#[allow(
-    clippy::cast_possible_truncation,
-    reason = "Unix seconds from the browser clock fit i64"
-)]
+fn pairing_remaining_seconds(expires_at: i64) -> ReadSignal<i64> {
+    let remaining = RwSignal::new(0_i64);
+    let update = move || {
+        remaining.set(expires_at.saturating_sub(now_seconds()).max(0));
+    };
+    update();
+    let timer = set_interval_with_handle(update, std::time::Duration::from_secs(1)).ok();
+    on_cleanup(move || {
+        if let Some(timer) = timer {
+            timer.clear();
+        }
+    });
+    remaining.read_only()
+}
+
 fn now_seconds() -> i64 {
-    (js_sys::Date::now() / 1000.0) as i64
+    (js_sys::Date::now() / 1000.0).to_i64().unwrap_or(0)
 }
 
 #[derive(Clone, PartialEq, Eq)]
 enum PairingProgress {
     Waiting,
-    Paired(String),
+    Paired(ConnectionLabel),
     Expired,
     Unavailable,
     Disconnected,
 }
 
+impl PairingProgress {
+    /// Decodes one server pairing status, or `None` when the server sent an invalid status.
+    fn decode(status: Option<pb::PairingStatus>) -> Option<Self> {
+        Some(match PairingState::try_from(status?).ok()? {
+            PairingState::Pending { .. } => Self::Waiting,
+            PairingState::Paired { label, .. } => Self::Paired(label),
+            PairingState::Expired => Self::Expired,
+            PairingState::Unavailable => Self::Unavailable,
+        })
+    }
+}
+
 async fn watch_pairing(
     client: MimuxClient,
-    credential: String,
+    credential: PairingCredential,
     expires_at: i64,
     progress: RwSignal<PairingProgress>,
     on_paired: Callback<()>,
@@ -127,22 +158,19 @@ async fn watch_pairing(
     let remaining_ms =
         u32::try_from(expires_at.saturating_sub(now_seconds()).clamp(0, 900) * 1000).unwrap_or(0);
     let operation = async {
-        loop {
-            let response = crate::shared::streaming::Updates::open(
-                client.clone(),
-                pb::stream_open::Request::Pairing(pb::WatchPairingRequest {
-                    credential: credential.clone(),
-                }),
-            )
-            .await;
-            if let Ok(response) = response
-                && consume_pairing(response, progress, on_paired).await
-            {
-                return;
-            }
-            progress.set(PairingProgress::Disconnected);
-            gloo_timers::future::TimeoutFuture::new(2000).await;
+        let response = crate::shared::streaming::Updates::open(
+            client.clone(),
+            pb::stream_open::Request::Pairing(pb::WatchPairingRequest {
+                credential: credential.expose().to_owned(),
+            }),
+        )
+        .await;
+        if let Ok(response) = response
+            && consume_pairing(response, progress, on_paired).await
+        {
+            return;
         }
+        poll_pairing(client, credential, progress, on_paired).await;
     };
     let timeout = gloo_timers::future::TimeoutFuture::new(remaining_ms);
     futures_util::pin_mut!(operation, timeout);
@@ -154,8 +182,46 @@ async fn watch_pairing(
     }
 }
 
+async fn poll_pairing(
+    client: MimuxClient,
+    credential: PairingCredential,
+    progress: RwSignal<PairingProgress>,
+    on_paired: Callback<()>,
+) {
+    loop {
+        let mut client = client.connections();
+        let operation = client.get_pairing_status(request(pb::GetPairingStatusRequest {
+            credential: credential.expose().to_owned(),
+        }));
+        let timeout = gloo_timers::future::TimeoutFuture::new(5_000);
+        futures_util::pin_mut!(operation, timeout);
+        let next = match futures_util::future::select(operation, timeout).await {
+            futures_util::future::Either::Left((Ok(response), _)) => {
+                PairingProgress::decode(response.into_inner().status)
+                    .unwrap_or(PairingProgress::Disconnected)
+            }
+            // Retrying cannot succeed once the server rejected the code or this browser.
+            futures_util::future::Either::Left((Err(status), _))
+                if matches!(
+                    status.code(),
+                    tonic::Code::InvalidArgument
+                        | tonic::Code::Unauthenticated
+                        | tonic::Code::PermissionDenied
+                ) =>
+            {
+                PairingProgress::Unavailable
+            }
+            _ => PairingProgress::Disconnected,
+        };
+        if update_progress(next, progress, on_paired) {
+            return;
+        }
+        gloo_timers::future::TimeoutFuture::new(2_000).await;
+    }
+}
+
 fn subscribe_pairing(
-    credential: String,
+    credential: PairingCredential,
     expires_at: i64,
     progress: RwSignal<PairingProgress>,
     on_paired: Callback<()>,
@@ -186,28 +252,29 @@ async fn consume_pairing(
     on_paired: Callback<()>,
 ) -> bool {
     while let Ok(Some(update)) = updates.message().await {
-        let next = match update.state {
-            Some(pb::watch_pairing_response::State::ExpiresAtUnixSeconds(_)) => {
-                PairingProgress::Waiting
-            }
-            Some(pb::watch_pairing_response::State::Paired(device)) => {
-                PairingProgress::Paired(device.label)
-            }
-            Some(pb::watch_pairing_response::State::Expired(true)) => PairingProgress::Expired,
-            Some(pb::watch_pairing_response::State::Unavailable(true)) => {
-                PairingProgress::Unavailable
-            }
-            _ => break,
+        let Some(next) = PairingProgress::decode(update.status) else {
+            break;
         };
-        let paired = matches!(next, PairingProgress::Paired(_));
-        let terminal = next != PairingProgress::Waiting;
-        progress.set(next);
-        if paired {
-            on_paired.run(());
-        }
-        if terminal {
+        if update_progress(next, progress, on_paired) {
             return true;
         }
     }
     false
+}
+
+fn update_progress(
+    next: PairingProgress,
+    progress: RwSignal<PairingProgress>,
+    on_paired: Callback<()>,
+) -> bool {
+    let paired = matches!(next, PairingProgress::Paired(_));
+    let terminal = !matches!(
+        next,
+        PairingProgress::Waiting | PairingProgress::Disconnected
+    );
+    progress.set(next);
+    if paired {
+        on_paired.run(());
+    }
+    terminal
 }

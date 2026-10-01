@@ -5,11 +5,15 @@ use leptos_i18n::{t_string, td_string};
 use leptos_router::hooks::use_params_map;
 use mimux_i18n::{list_profiles_error_message, update_profile_error_message, use_i18n};
 use mimux_models::{Profile, ProfileId};
+use mimux_ui_contracts::test_ids;
 use mimux_wire::pb::ErrorReason;
 
 use self::details::{ProfileDetailsEditor, ProfileDetailsEditorState, ProfileDetailsSave};
-use super::profile_appearance_editor::{
-    ProfileAppearanceEditor, ProfileAppearanceEditorState, ProfileAppearanceSave,
+use super::{
+    manage_profile_tour,
+    profile_appearance_editor::{
+        ProfileAppearanceEditor, ProfileAppearanceEditorState, ProfileAppearanceSave,
+    },
 };
 use crate::{
     app::application_navigation::use_app_navigation,
@@ -22,9 +26,6 @@ use crate::{
             lucide_icon::LucideIcon,
             screen_body::{ScreenBody, ScreenBodyPresentation},
             status_state::{StatusState, StatusStateVariant},
-            tab_rail::{
-                TabRail, TabRailItem, TabRailItemTrigger, TabRailLabel, TabRailPresentation,
-            },
         },
         unsaved_changes::use_unsaved_changes,
     },
@@ -33,14 +34,6 @@ use crate::{
         profile_projects::{ProfileProjectsEditor, ProfileProjectsEditorState},
     },
 };
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ProfileEditorTab {
-    Terminal,
-    Details,
-    Projects,
-    Appearance,
-}
 
 #[component]
 pub(crate) fn ProfileDetailView() -> impl IntoView {
@@ -54,7 +47,7 @@ pub(crate) fn ProfileDetailView() -> impl IntoView {
             .and_then(|value| ProfileId::try_new(value).ok())
     });
     RoutedAppBarController::expect().configure(RoutedAppBarConfig::new(
-        t_string!(i18n, profile_overview.title),
+        t_string!(i18n, workspace.profile_settings),
         t_string!(i18n, common.back),
         Callback::new(move |()| app_navigation.settings.back()),
     ));
@@ -75,7 +68,8 @@ pub(crate) fn ProfileDetailView() -> impl IntoView {
 fn ProfileDetail(profile_id: ProfileId) -> impl IntoView {
     let i18n = use_i18n();
     let profile_resource = use_get_profile(profile_id);
-    let active_tab = RwSignal::new(ProfileEditorTab::Terminal);
+    // Reconcile only changed snapshots, never the cached value replayed during a save.
+    let profile_resource = Memo::new(move |_| profile_resource.get());
     let details_state = ProfileDetailsEditorState::new(profile_id);
     let appearance_state = ProfileAppearanceEditorState::new(profile_id);
     let projects_state = ProfileProjectsEditorState::new();
@@ -94,7 +88,7 @@ fn ProfileDetail(profile_id: ProfileId) -> impl IntoView {
         <Transition fallback=move || {
             view! {
                 <StatusState
-                    message=t_string!(i18n, profile_overview.loading)
+                    message=t_string!(i18n, profile_detail.loading)
                     variant=StatusStateVariant::Loading
                 />
             }
@@ -128,7 +122,6 @@ fn ProfileDetail(profile_id: ProfileId) -> impl IntoView {
                     view! {
                         <ProfileDetailContent
                             profile
-                            active_tab
                             details_state
                             projects_state
                             appearance_state
@@ -145,7 +138,6 @@ fn ProfileDetail(profile_id: ProfileId) -> impl IntoView {
 #[component]
 fn ProfileDetailContent(
     profile: Profile,
-    active_tab: RwSignal<ProfileEditorTab>,
     details_state: ProfileDetailsEditorState,
     projects_state: ProfileProjectsEditorState,
     appearance_state: ProfileAppearanceEditorState,
@@ -183,14 +175,11 @@ fn ProfileDetailContent(
             update.dispatch_local(command);
         }
     });
-    let action = ViewFn::from(move || match active_tab.get() {
-        ProfileEditorTab::Terminal => ().into_any(),
-        ProfileEditorTab::Details => {
-            view! { <ProfileDetailsSave state=details_state /> }.into_any()
-        }
-        ProfileEditorTab::Projects => view! {
+    let action = ViewFn::from(move || {
+        view! {
             <IconButton
                 variant=IconButtonVariant::Primary
+                attr:data-tour=manage_profile_tour::SAVE_PROJECTS_ANCHOR.value()
                 aria_label=t_string!(i18n, profile_detail.save_projects)
                 disabled=save_projects_disabled
                 aria_busy=update.pending()
@@ -199,53 +188,57 @@ fn ProfileDetailContent(
                 <LucideIcon icon=icondata::LuSave size=18 />
             </IconButton>
         }
-        .into_any(),
-        ProfileEditorTab::Appearance => {
-            view! { <ProfileAppearanceSave profile_id state=appearance_state /> }.into_any()
-        }
     });
     RoutedAppBarController::expect().configure(
         RoutedAppBarConfig::new(
-            profile_name.to_string(),
+            t_string!(
+                i18n,
+                profile_detail.manage_title,
+                profile_name = profile_name.to_string()
+            ),
             t_string!(i18n, common.back),
             Callback::new(move |()| navigation.settings.back()),
         )
-        .with_action(action),
+        .with_action(action)
+        .with_guide(manage_profile_tour::MANAGE_PROFILE_TOUR),
     );
     view! {
-        <TabRail
-            presentation=TabRailPresentation::Embedded
-            aria_label=t_string!(i18n, profile_detail.editor_tabs)
-        >
-            <ProfileEditorTabItem
-                tab=ProfileEditorTab::Terminal
-                active_tab
-                label=t_string!(i18n, workspace.layout).to_owned()
-            />
-            <ProfileEditorTabItem
-                tab=ProfileEditorTab::Details
-                active_tab
-                label=t_string!(i18n, project_detail.details_tab).to_owned()
-            />
-            <ProfileEditorTabItem
-                tab=ProfileEditorTab::Projects
-                active_tab
-                label=t_string!(i18n, profile_detail.projects_tab).to_owned()
-            />
-            <ProfileEditorTabItem
-                tab=ProfileEditorTab::Appearance
-                active_tab
-                label=t_string!(i18n, project_detail.appearance_tab).to_owned()
-            />
-        </TabRail>
         <ScreenBody presentation=ScreenBodyPresentation::Settings>
-            <div class:hidden=move || active_tab.get() != ProfileEditorTab::Terminal>
-                <terminal_layout::ProfileTerminalLayout profile_id state=terminal_state />
-            </div>
-            <div class:hidden=move || active_tab.get() != ProfileEditorTab::Details>
+            <section
+                class="profile-management-layout"
+                data-tour=manage_profile_tour::LAYOUT_ANCHOR.value()
+            >
+                <div class="min-w-0 flex-1">
+                    <terminal_layout::ProfileTerminalLayout state=terminal_state />
+                </div>
+                <terminal_layout::ProfileTerminalLayoutSave profile_id state=terminal_state />
+            </section>
+            <ProfileProjectsEditor
+                attr:data-tour=manage_profile_tour::PROJECTS_ANCHOR.value()
+                profile_name=profile_name.clone()
+                state=projects_state
+                pending=update.pending().into()
+            />
+            <details class="profile-management-section">
+                <summary data-tour=manage_profile_tour::APPEARANCE_ANCHOR
+                    .value()>{t_string!(i18n, project_detail.appearance_tab)}</summary>
+                <div class="flex justify-end mb-3">
+                    <ProfileAppearanceSave profile_id state=appearance_state />
+                </div>
+                <ProfileAppearanceEditor profile_id state=appearance_state />
+            </details>
+            <details
+                class="profile-management-section"
+                data-testid=test_ids::PROFILE_DETAILS_SECTION.value()
+            >
+                <summary data-tour=manage_profile_tour::DETAILS_ANCHOR
+                    .value()>{t_string!(i18n, project_detail.details_tab)}</summary>
+                <div class="flex justify-end mb-3">
+                    <ProfileDetailsSave state=details_state />
+                </div>
                 <ProfileDetailsEditor
                     profile_id
-                    profile_name=profile_name.clone()
+                    profile_name
                     state=details_state
                     on_deleted=Callback::new(move |()| {
                         details_state.discard();
@@ -254,38 +247,7 @@ fn ProfileDetailContent(
                         terminal_state.discard();
                     })
                 />
-            </div>
-            <div class:hidden=move || active_tab.get() != ProfileEditorTab::Projects>
-                <ProfileProjectsEditor
-                    profile_name
-                    state=projects_state
-                    pending=update.pending().into()
-                />
-            </div>
-            <div class:hidden=move || active_tab.get() != ProfileEditorTab::Appearance>
-                <ProfileAppearanceEditor profile_id state=appearance_state />
-            </div>
+            </details>
         </ScreenBody>
-    }
-}
-
-#[component]
-fn ProfileEditorTabItem(
-    tab: ProfileEditorTab,
-    active_tab: RwSignal<ProfileEditorTab>,
-    label: String,
-) -> impl IntoView {
-    let active = Signal::derive(move || active_tab.get() == tab);
-    view! {
-        <TabRailItem active available=true>
-            <TabRailItemTrigger
-                active
-                available=true
-                aria_label=label.clone()
-                on_click=Callback::new(move |()| active_tab.set(tab))
-            >
-                <TabRailLabel>{label}</TabRailLabel>
-            </TabRailItemTrigger>
-        </TabRailItem>
     }
 }

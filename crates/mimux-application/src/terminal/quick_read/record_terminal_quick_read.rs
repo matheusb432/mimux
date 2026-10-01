@@ -177,6 +177,7 @@ mod tests {
         TerminalQuickReadCandidate(path.to_owned())
     }
 
+    #[cfg(unix)]
     fn file_system(home_directory: &Path, regular_files: &[&Path]) -> TestFileSystem {
         TestFileSystem {
             home_directory: Some(home_directory.to_path_buf()),
@@ -206,6 +207,7 @@ mod tests {
         )
     }
 
+    #[cfg(unix)]
     #[test]
     fn repeated_relative_candidates_share_one_directory_lookup_and_metadata_check() {
         let first = Path::new("/project/first.md");
@@ -247,6 +249,7 @@ mod tests {
         assert_eq!(file_system.metadata_calls.load(Ordering::Relaxed), 3);
     }
 
+    #[cfg(unix)]
     #[test]
     fn command_resolves_relative_home_and_absolute_paths_with_only_required_capabilities() {
         let project = Path::new("/project");
@@ -303,6 +306,7 @@ mod tests {
         assert_eq!(file_system.metadata_calls.load(Ordering::Relaxed), 4);
     }
 
+    #[cfg(unix)]
     #[test]
     fn command_accepts_any_extension_and_leaves_history_unchanged_for_non_files() {
         let project = Path::new("/project");

@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use super::ProjectPath;
+use crate::host_path;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ProjectUploadDirectoryKind {
@@ -39,11 +40,17 @@ impl ProjectUploadDirectory {
         path: impl Into<String>,
     ) -> Result<Self, ProjectUploadDirectoryError> {
         let path = path.into();
+        let is_valid_for_kind = match kind {
+            ProjectUploadDirectoryKind::Absolute => host_path::is_absolute(&path),
+            ProjectUploadDirectoryKind::Relative => !host_path::is_anchored(&path),
+        };
         if path.is_empty()
             || path.len() > 4096
             || path.contains('\0')
-            || path.split('/').any(|part| matches!(part, "." | ".."))
-            || path.starts_with('/') != (kind == ProjectUploadDirectoryKind::Absolute)
+            || path
+                .split(['/', '\\'])
+                .any(|part| matches!(part, "." | ".."))
+            || !is_valid_for_kind
         {
             return Err(ProjectUploadDirectoryError);
         }
@@ -52,7 +59,7 @@ impl ProjectUploadDirectory {
 
     #[must_use]
     pub fn kind(&self) -> ProjectUploadDirectoryKind {
-        if self.0.starts_with('/') {
+        if host_path::is_absolute(&self.0) {
             ProjectUploadDirectoryKind::Absolute
         } else {
             ProjectUploadDirectoryKind::Relative
@@ -106,6 +113,8 @@ mod tests {
             "assets/../uploads",
             "./uploads",
             "/uploads",
+            "..\\uploads",
+            "C:uploads",
             "bad\0path",
         ] {
             assert!(

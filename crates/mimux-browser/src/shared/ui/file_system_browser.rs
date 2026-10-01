@@ -1,6 +1,6 @@
 //! Reusable filesystem navigation and list presentation.
 
-use leptos::prelude::*;
+use leptos::{html, prelude::*};
 
 use super::{
     chevron::Chevron,
@@ -67,6 +67,53 @@ pub fn join_directory_path(directory: &str, name: &str) -> String {
     }
 }
 
+/// Returns the last nonempty path segment, or `/` when none exists.
+pub(crate) fn file_name(path: &str) -> String {
+    path.rsplit('/')
+        .find(|segment| !segment.is_empty())
+        .unwrap_or("/")
+        .to_string()
+}
+
+/// Keeps a file extension visible while the basename yields to available width.
+#[component]
+pub(crate) fn FileNameLabel(
+    name: String,
+    #[prop(optional)] match_indices: Vec<usize>,
+    #[prop(optional, into)] match_test_id: String,
+) -> impl IntoView {
+    let (base, extension) = file_name_parts(&name);
+    let split = base.chars().count();
+    let (base_indices, extension_indices): (Vec<_>, Vec<_>) =
+        match_indices.into_iter().partition(|index| *index < split);
+    let extension_indices = extension_indices
+        .into_iter()
+        .map(|index| index - split)
+        .collect();
+    let base = base.to_owned();
+    let extension = extension.to_owned();
+    view! {
+        <span class="flex min-w-0 max-w-full" title=name>
+            <span class="min-w-0 truncate">
+                <HighlightedText
+                    text=base
+                    indices=base_indices
+                    match_test_id=match_test_id.clone()
+                />
+            </span>
+            <span class="shrink-0">
+                <HighlightedText text=extension indices=extension_indices match_test_id />
+            </span>
+        </span>
+    }
+}
+
+fn file_name_parts(name: &str) -> (&str, &str) {
+    name.rfind('.')
+        .filter(|index| *index > 0 && name.len() - index <= 13)
+        .map_or((name, ""), |index| name.split_at(index))
+}
+
 /// Renders a horizontally scrollable, navigable filesystem breadcrumb trail.
 #[component]
 pub fn DirectoryBreadcrumbs(
@@ -75,17 +122,22 @@ pub fn DirectoryBreadcrumbs(
     #[prop(optional, into)] test_id: Option<String>,
 ) -> impl IntoView {
     let current = entries.len().saturating_sub(1);
-    let test_id = StoredValue::new(test_id);
+    let trail = NodeRef::<html::Div>::new();
+    Effect::new(move |_| {
+        if let Some(trail) = trail.get() {
+            trail.set_scroll_left(trail.scroll_width());
+        }
+    });
 
     view! {
-        <div class="ui-file-system-breadcrumbs">
+        <div node_ref=trail class="ui-file-system-breadcrumbs">
             {entries
                 .into_iter()
                 .enumerate()
-                .map(|(index, entry)| {
+                .map(move |(index, entry)| {
                     let active = index == current;
                     let destination = entry.destination;
-                    let test_id = test_id.get_value();
+                    let test_id = test_id.clone();
                     view! {
                         {(index > 0)
                             .then(|| {
@@ -199,13 +251,27 @@ pub fn FileSystemEntryRow(
                 {icon}
             </IconTile>
             <ListItemText presentation=text_presentation>
-                <span>
-                    <HighlightedText
-                        text=label
-                        indices=label_match_indices
-                        match_test_id=match_test_id.clone()
-                    />
-                </span>
+                {if kind == FileSystemRowKind::File {
+                    view! {
+                        <FileNameLabel
+                            name=label
+                            match_indices=label_match_indices
+                            match_test_id=match_test_id.clone()
+                        />
+                    }
+                        .into_any()
+                } else {
+                    view! {
+                        <span>
+                            <HighlightedText
+                                text=label
+                                indices=label_match_indices
+                                match_test_id=match_test_id.clone()
+                            />
+                        </span>
+                    }
+                        .into_any()
+                }}
                 {detail
                     .map(|detail| {
                         view! {
@@ -227,6 +293,19 @@ pub fn FileSystemEntryRow(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extensions_preserve_unicode_names_without_treating_dotfiles_as_extensions() {
+        assert_eq!(file_name_parts("projeto-área.rs"), ("projeto-área", ".rs"));
+        assert_eq!(file_name_parts(".gitignore"), (".gitignore", ""));
+        assert_eq!(file_name_parts("Makefile"), ("Makefile", ""));
+    }
+
+    #[test]
+    fn file_name_takes_the_last_segment() {
+        assert_eq!(file_name("/home/u/notes.md"), "notes.md");
+        assert_eq!(file_name("/"), "/");
+    }
 
     #[test]
     fn absolute_breadcrumbs_walk_path_prefixes() {

@@ -1,6 +1,10 @@
 //! Application settings navigation and global system settings.
 
+mod application_settings_tour;
 pub(crate) mod application_settings_view;
 pub(crate) mod push_device;
 pub(crate) mod system_settings;
+mod system_settings_tour;
 pub(crate) mod system_settings_view;
+pub(crate) mod workspace_rail_storage;
+pub(crate) mod workspace_resume_preference;

@@ -1,6 +1,8 @@
 //! Dialog-based folder selection built from the shared filesystem browser.
 
 use leptos::prelude::*;
+use leptos_i18n::t_string;
+use mimux_i18n::use_i18n;
 
 use super::{
     dialog::{
@@ -9,12 +11,13 @@ use super::{
     },
     file_system_browser::{
         DirectoryBreadcrumbs, DirectoryDestination, FileSystemEntryRow, FileSystemRowKind,
-        absolute_directory_breadcrumbs, join_directory_path,
+        absolute_directory_breadcrumbs, file_name, join_directory_path,
     },
     icon_button::{IconButton, IconButtonVariant},
     lucide_icon::LucideIcon,
     search_input::{SearchInput, SearchInputTrigger, use_search_input},
     status_state::{StatusState, StatusStateVariant},
+    text_input::TextInput,
 };
 
 /// User-facing copy supplied by the feature that hosts a [`FolderPicker`].
@@ -131,8 +134,20 @@ fn FolderPickerDialog(
 ) -> impl IntoView {
     let dialog = use_dialog_control();
     let query = RwSignal::new(String::new());
+    let show_hidden = RwSignal::new(false);
+    let i18n = use_i18n();
     let search = use_search_input();
-    let navigate = Callback::new(move |path| {
+    let path_draft = RwSignal::new(None::<String>);
+    let path_value = Signal::derive(move || {
+        path_draft.get().unwrap_or_else(|| {
+            state.with(|state| match state {
+                FolderPickerState::Ready(directory) => directory.path.clone(),
+                FolderPickerState::Loading | FolderPickerState::Error(_) => String::new(),
+            })
+        })
+    });
+    let navigate = Callback::new(move |path: String| {
+        path_draft.set(Some(path.clone()));
         query.set(String::new());
         search.dismiss();
         on_navigate.run(path);
@@ -141,33 +156,21 @@ fn FolderPickerDialog(
     view! {
         <DialogModal
             title=labels.with_value(|labels| labels.title.clone())
-            description=labels.with_value(|labels| labels.description.clone())
+            description=""
             size=DialogModalSize::Expanded
             close_label=labels.with_value(|labels| labels.close.clone())
+            on_close=Callback::new(move |()| {
+                path_draft.set(None);
+                query.set(String::new());
+                search.dismiss();
+            })
         >
-            <div class="ui-folder-picker-search mb-2">
-                <SearchInputTrigger
-                    controller=search
-                    aria_label=labels.with_value(|labels| labels.search.clone())
-                    test_id="folder-picker-search-trigger"
-                />
-                <SearchInput
-                    controller=search
-                    query
-                    aria_label=labels.with_value(|labels| labels.search.clone())
-                    placeholder=labels.with_value(|labels| labels.search_placeholder.clone())
-                    close_aria_label=labels.with_value(|labels| labels.close_search.clone())
-                    input_test_id="folder-picker-search-input"
-                    close_test_id="folder-picker-search-close"
-                    max_length=4096
-                    on_submit=Callback::new(move |query: String| {
-                        let path = query.trim();
-                        if path.starts_with('/') {
-                            navigate.run(path.to_owned());
-                        }
-                    })
-                />
-            </div>
+            <p class="sr-only">{labels.with_value(|labels| labels.description.clone())}</p>
+            <FolderPickerPath
+                path=path_value
+                on_input=Callback::new(move |path| path_draft.set(Some(path)))
+                on_navigate=navigate
+            />
             <div class="min-h-0 flex-1 overflow-y-auto">
                 {move || match state.get() {
                     FolderPickerState::Loading => {
@@ -185,7 +188,51 @@ fn FolderPickerDialog(
                     }
                     FolderPickerState::Ready(directory) => {
                         view! {
-                            <FolderPickerListing directory labels query on_navigate=navigate />
+                            <div class="relative mb-2 flex min-h-11 items-center justify-between gap-2">
+                                <h3 class="min-w-0 truncate text-sm font-semibold">
+                                    {file_name(&directory.path)}
+                                </h3>
+                                <SearchInputTrigger
+                                    controller=search
+                                    aria_label=labels.with_value(|labels| labels.search.clone())
+                                    test_id="folder-picker-search-trigger"
+                                />
+                                <SearchInput
+                                    controller=search
+                                    query
+                                    aria_label=labels.with_value(|labels| labels.search.clone())
+                                    placeholder=labels
+                                        .with_value(|labels| labels.search_placeholder.clone())
+                                    close_aria_label=labels
+                                        .with_value(|labels| labels.close_search.clone())
+                                    input_test_id="folder-picker-search-input"
+                                    close_test_id="folder-picker-search-close"
+                                    max_length=4096
+                                    on_submit=Callback::new(move |query: String| {
+                                        let path = query.trim();
+                                        if path.starts_with('/') {
+                                            navigate.run(path.to_owned());
+                                        }
+                                    })
+                                />
+                            </div>
+                            <label class="flex min-h-11 items-center gap-2 text-sm text-dim">
+                                <input
+                                    type="checkbox"
+                                    prop:checked=move || show_hidden.get()
+                                    on:change=move |event| {
+                                        show_hidden.set(event_target_checked(&event));
+                                    }
+                                />
+                                {move || t_string!(i18n, directory_picker.show_hidden)}
+                            </label>
+                            <FolderPickerListing
+                                directory
+                                labels
+                                query
+                                show_hidden
+                                on_navigate=navigate
+                            />
                         }
                             .into_any()
                     }
@@ -208,11 +255,51 @@ fn FolderPickerDialog(
 }
 
 #[component]
+fn FolderPickerPath(
+    path: Signal<String>,
+    on_input: Callback<String>,
+    on_navigate: Callback<String>,
+) -> impl IntoView {
+    let i18n = use_i18n();
+    let navigate = Callback::new(move |()| {
+        let value = path.get_untracked();
+        let value = value.trim();
+        if value.starts_with('/') {
+            on_navigate.run(value.to_owned());
+        }
+    });
+    view! {
+        <div class="mb-2 flex items-center gap-2">
+            <TextInput
+                value=path
+                on_input
+                placeholder="/"
+                aria_label=t_string!(i18n, directory_picker.path).to_owned()
+                test_id="folder-picker-path-input"
+                on_keydown=Callback::new(move |event: leptos::ev::KeyboardEvent| {
+                    if event.key() == "Enter" {
+                        event.prevent_default();
+                        navigate.run(());
+                    }
+                })
+            />
+            <IconButton
+                disabled=Signal::derive(move || !path.get().trim().starts_with('/'))
+                on_click=navigate
+            >
+                <LucideIcon icon=icondata::LuArrowRight size=18 />
+            </IconButton>
+        </div>
+    }
+}
+
+#[component]
 fn FolderPickerSelection(
     state: Signal<FolderPickerState>,
     label: String,
     on_select: Callback<String>,
 ) -> impl IntoView {
+    let i18n = use_i18n();
     let directory_path = Signal::derive(move || {
         state.with(|state| match state {
             FolderPickerState::Ready(directory) => Some(directory.path.clone()),
@@ -223,20 +310,24 @@ fn FolderPickerSelection(
 
     view! {
         <div class="ui-folder-picker-footer">
-            <span class="ui-folder-picker-directory" title=move || directory_path.get()>
-                {move || {
-                    directory_path
-                        .with(|path| {
-                            path.as_deref()
-                                .map(|path| {
-                                    path.rsplit('/')
-                                        .find(|name| !name.is_empty())
-                                        .unwrap_or("/")
-                                        .to_owned()
-                                })
-                        })
-                }}
-            </span>
+            <label class="ui-folder-picker-directory">
+                <span class="sr-only">{move || t_string!(i18n, directory_picker.destination)}</span>
+                <textarea
+                    class="w-full resize-none rounded-lg border border-line bg-bg p-2 font-mono text-xs text-dim"
+                    rows=move || {
+                        directory_path
+                            .with(|path| {
+                                path.as_ref()
+                                    .map_or(2, |path| path.chars().count().div_ceil(32).clamp(2, 4))
+                            })
+                    }
+                    readonly
+                    prop:value=move || directory_path.get().unwrap_or_default()
+                    on:focus=move |event| {
+                        event_target::<web_sys::HtmlTextAreaElement>(&event).select();
+                    }
+                ></textarea>
+            </label>
             <IconButton
                 variant=IconButtonVariant::Primary
                 aria_label=label
@@ -258,6 +349,7 @@ fn FolderPickerListing(
     directory: FolderPickerDirectory,
     labels: StoredValue<FolderPickerLabels>,
     query: RwSignal<String>,
+    show_hidden: RwSignal<bool>,
     on_navigate: Callback<String>,
 ) -> impl IntoView {
     let directories = StoredValue::new(directory.directories);
@@ -267,7 +359,8 @@ fn FolderPickerListing(
             directories
                 .iter()
                 .filter(|entry| {
-                    query.starts_with('/') || entry.name.to_lowercase().contains(&query)
+                    (show_hidden.get() || !entry.name.starts_with('.'))
+                        && (query.starts_with('/') || entry.name.to_lowercase().contains(&query))
                 })
                 .cloned()
                 .collect::<Vec<_>>()

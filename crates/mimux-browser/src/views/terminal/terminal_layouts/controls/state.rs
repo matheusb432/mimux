@@ -60,7 +60,7 @@ impl Workspace {
             viewport: RwSignal::new(super::viewport::Viewport {
                 hidden,
                 keyboard_height,
-                fit: false,
+                fit: true,
             }),
             draft: RwSignal::new(controls.variants().clone()),
             saved: RwSignal::new(controls),

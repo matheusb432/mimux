@@ -1,4 +1,5 @@
 mod draft;
+mod drag;
 
 use leptos::prelude::*;
 use leptos_i18n::{t_string, td_string};
@@ -21,17 +22,15 @@ use crate::{
         toast::toast_context::ToastContext,
         ui::{
             app_bar::{RoutedAppBarConfig, RoutedAppBarController},
-            button::{Button, ButtonSize},
+            button::{Button, ButtonSize, ButtonVariant},
             card::{Card, CardPresentation},
             chevron::Chevron,
-            dialog::{
-                DialogRoot, DialogSheet, DialogSheetPresentation, DialogTrigger,
-                DialogTriggerPresentation, use_dialog_control,
-            },
+            dialog::{DialogRoot, DialogTrigger, DialogTriggerPresentation, use_dialog_control},
             icon_tile::{IconTile, IconTileSize},
             keycap::{KeyTray, Keycap, KeycapVariant},
             list_item_text::ListItemText,
             lucide_icon::LucideIcon,
+            note::Note,
             reorderable_list_item::{
                 ReorderableListItem, ReorderableListItemContent, ReorderableListItemControls,
                 ReorderableListPlacement,
@@ -55,8 +54,7 @@ use crate::{
         },
         terminal_layouts::api::use_keybar_metadata,
         ui::{
-            action_chooser::{CreateSharedActionOption, TerminalActionChoices},
-            keycap_content::TerminalActionKeycapContent,
+            action_chooser::TerminalActionChooserSheet, keycap_content::TerminalActionKeycapContent,
         },
     },
 };
@@ -68,6 +66,8 @@ struct KeybarEditorState {
     draft: RwSignal<Option<KeybarDraft>>,
     saved: RwSignal<Option<KeybarDraft>>,
     status: RwSignal<Option<String>>,
+    selected: RwSignal<Option<TerminalActionId>>,
+    arrange: RwSignal<bool>,
 }
 
 impl KeybarEditorState {
@@ -98,7 +98,9 @@ impl KeybarEditorState {
     }
 
     fn add(self, target: TerminalActionId) -> Result<(), KeybarDraftError> {
-        self.mutate(|draft| draft.add(target))
+        self.mutate(|draft| draft.add(target))?;
+        self.selected.set(Some(target));
+        Ok(())
     }
 
     fn remove(self, target: TerminalActionId) -> Result<(), KeybarDraftError> {
@@ -278,10 +280,13 @@ pub(super) fn TerminalKeybarEditor(
         draft: RwSignal::new(None),
         saved: RwSignal::new(None),
         status: RwSignal::new(None),
+        selected: RwSignal::new(None),
+        arrange: RwSignal::new(false),
     };
     use_unsaved_changes(move || state.dirty());
+    let configuration_snapshot = Memo::new(move |_| resource.get());
     Effect::new(move |_| {
-        if let Some(Ok(configuration)) = resource.get()
+        if let Some(Ok(configuration)) = configuration_snapshot.get()
             && !state.dirty_untracked()
         {
             state.load(&configuration);
@@ -302,6 +307,7 @@ pub(super) fn TerminalKeybarEditor(
             t_string!(i18n, keybar.back_to_catalog),
             Callback::new(move |()| navigation.settings.terminal_keybars()),
         ),
+        super::terminal_keybar_tour::TERMINAL_KEYBAR_TOUR,
         t_string!(i18n, keybar.save_keybar).to_owned(),
         test_ids::PROFILE_KEYBAR_SAVE.value(),
     );
@@ -328,20 +334,7 @@ pub(super) fn TerminalKeybarEditor(
         <Show when=move || state.draft.with(Option::is_none)>
             <KeybarLoadState resource terminal_keybar_id />
         </Show>
-        <p class="profile-editor-status" aria-live="polite">
-            {move || {
-                state
-                    .status
-                    .get()
-                    .unwrap_or_else(|| {
-                        if state.dirty() {
-                            t_string!(i18n, keybar.unsaved).to_owned()
-                        } else {
-                            t_string!(i18n, terminal_layouts.edit_actions_hint).to_owned()
-                        }
-                    })
-            }}
-        </p>
+        <KeybarEditorStatus state />
         <SharedActionDialog
             request=action_request
             on_created=Callback::new(move |id| {
@@ -365,6 +358,27 @@ pub(super) fn TerminalKeybarEditor(
 }
 
 #[component]
+fn KeybarEditorStatus(state: KeybarEditorState) -> impl IntoView {
+    let i18n = use_i18n();
+    view! {
+        <p class="profile-editor-status" aria-live="polite">
+            {move || {
+                state
+                    .status
+                    .get()
+                    .unwrap_or_else(|| {
+                        if state.dirty() {
+                            t_string!(i18n, keybar.unsaved).to_owned()
+                        } else {
+                            t_string!(i18n, terminal_layouts.edit_actions_hint).to_owned()
+                        }
+                    })
+            }}
+        </p>
+    }
+}
+
+#[component]
 fn KeybarEditorBody(
     terminal_keybar_id: TerminalKeybarId,
     state: KeybarEditorState,
@@ -375,9 +389,17 @@ fn KeybarEditorBody(
     embedded: bool,
 ) -> impl IntoView {
     let i18n = use_i18n();
-    let arrange = RwSignal::new(false);
+    let arrange = state.arrange;
+    let scroll = NodeRef::<leptos::html::Div>::new();
     view! {
-        <div class="profile-editor-scroll layout-workspace-actions">
+        <div
+            class="keybar-editor-preview"
+            data-tour=super::terminal_keybar_tour::PREVIEW_ANCHOR.value()
+        >
+            <p>{t_string!(i18n, keybar.live_keybar)}</p>
+            <KeybarPreview state actions />
+        </div>
+        <div node_ref=scroll class="profile-editor-scroll layout-workspace-actions">
             {(!embedded)
                 .then(|| {
                     view! {
@@ -398,7 +420,11 @@ fn KeybarEditorBody(
                             />
                         </div>
                     }
-                })} <div class="layout-workspace-list-toolbar">
+                })}
+            <div
+                class="layout-workspace-list-toolbar"
+                data-tour=super::terminal_keybar_tour::TOOLBAR_ANCHOR.value()
+            >
                 <Show when=move || !state.is_full()>
                     <DialogRoot>
                         <DialogTrigger
@@ -414,22 +440,25 @@ fn KeybarEditorBody(
                 <super::layout_workspace::ArrangeButton
                     active=arrange
                     disabled=Signal::derive(move || state.placements().is_empty())
+                    on_toggle=Callback::new(move |()| state.status.set(None))
                 />
             </div>
+            <Show when=move || arrange.get()>
+                <Note>{t_string!(i18n, terminal_editor.reorder_hint)}</Note>
+            </Show>
             <Card
+                attr:data-tour=super::terminal_keybar_tour::LIST_ANCHOR.value()
                 presentation=CardPresentation::List
                 role="list"
                 aria_label=t_string!(i18n, keybar.ordered_actions)
             >
                 <For each=move || state.placements() key=|target| *target let:target>
-                    <KeybarActionRow state actions target on_edit_action arrange />
+                    <KeybarActionRow state actions target on_edit_action arrange scroll />
                 </For>
-            </Card> <Show when=move || state.placements().is_empty()>
+            </Card>
+            <Show when=move || state.placements().is_empty()>
                 <StatusState message=t_string!(i18n, terminal_layouts.empty_keybar) />
-            </Show> <details class="layout-workspace-preview">
-                <summary>{t_string!(i18n, keybar.live_keybar)}</summary>
-                <KeybarPreview state actions />
-            </details>
+            </Show>
             {(!embedded)
                 .then(|| {
                     view! {
@@ -445,21 +474,62 @@ fn KeybarEditorBody(
 #[component]
 fn KeybarPreview(state: KeybarEditorState, actions: Signal<Vec<TerminalAction>>) -> impl IntoView {
     let i18n = use_i18n();
+    let preview = NodeRef::<leptos::html::Div>::new();
+    Effect::new(move |_| {
+        let selected = state.selected.get();
+        if preview.get().is_some() && selected.is_some() {
+            leptos::leptos_dom::helpers::request_animation_frame(move || {
+                reveal_selected_preview_action(preview);
+            });
+        }
+    });
 
     view! {
-        <KeyTray
-            test_id=test_ids::PROFILE_KEYBAR_PREVIEW.value()
-            aria_label=t_string!(i18n, keybar.live_keybar)
-        >
-            <For
-                each=move || state.placements()
-                key=|target| terminal_action_key(*target)
-                children=move |target| {
-                    view! { <KeybarPreviewAction state actions target /> }
-                }
-            />
-        </KeyTray>
+        <div node_ref=preview>
+            <KeyTray
+                test_id=test_ids::PROFILE_KEYBAR_PREVIEW.value()
+                aria_label=t_string!(i18n, keybar.live_keybar)
+            >
+                <For
+                    each=move || state.placements()
+                    key=|target| terminal_action_key(*target)
+                    children=move |target| {
+                        view! { <KeybarPreviewAction state actions target /> }
+                    }
+                />
+            </KeyTray>
+        </div>
     }
+}
+
+fn reveal_selected_preview_action(preview: NodeRef<leptos::html::Div>) {
+    use wasm_bindgen::JsCast;
+    let Some(preview) = preview.try_get_untracked().flatten() else {
+        return;
+    };
+    let Some(scroll) = preview
+        .query_selector(".ui-key-tray-scroll")
+        .ok()
+        .flatten()
+        .and_then(|element| element.dyn_into::<web_sys::HtmlElement>().ok())
+    else {
+        return;
+    };
+    let Some(selected) = scroll
+        .query_selector("button[aria-pressed='true']")
+        .ok()
+        .flatten()
+    else {
+        return;
+    };
+    let selected_bounds = selected.get_bounding_client_rect();
+    let scroll_bounds = scroll.get_bounding_client_rect();
+    scroll.scroll_to_with_x_and_y(
+        f64::from(scroll.scroll_left()) + selected_bounds.left()
+            - scroll_bounds.left()
+            - (f64::from(scroll.client_width()) - selected_bounds.width()) / 2.0,
+        0.0,
+    );
 }
 
 #[component]
@@ -485,19 +555,29 @@ fn KeybarPreviewAction(
                 .map(|selection| {
                     let presentation = terminal_action_presentation(i18n.get_locale(), &selection);
                     let label = presentation.label.clone();
-                    let variant = match selection.definition() {
-                        mimux_models::TerminalActionDefinition::BuiltIn(
-                            TerminalBuiltInAction::Interrupt,
-                        ) => KeycapVariant::Danger,
-                        _ => KeycapVariant::Default,
-                    };
+                    let variant = Signal::derive(move || {
+                        if state.selected.get() == Some(target) {
+                            KeycapVariant::Active
+                        } else {
+                            match selection.definition() {
+                                mimux_models::TerminalActionDefinition::BuiltIn(
+                                    TerminalBuiltInAction::Interrupt,
+                                ) => KeycapVariant::Danger,
+                                _ => KeycapVariant::Default,
+                            }
+                        }
+                    });
                     view! {
                         <Keycap
                             variant
                             disabled
+                            aria_pressed=Signal::derive(move || Some(
+                                state.selected.get() == Some(target),
+                            ))
                             aria_label=presentation.label.clone()
                             test_id=test_ids::terminal_keybar_action(&terminal_action_key(target))
                             on_click=Callback::new(move |()| {
+                                state.selected.set(Some(target));
                                 state
                                     .status
                                     .set(
@@ -511,7 +591,10 @@ fn KeybarPreviewAction(
                                     );
                             })
                         >
-                            <TerminalActionKeycapContent presentation />
+                            <TerminalActionKeycapContent
+                                icon=presentation.icon
+                                color=presentation.color
+                            />
                         </Keycap>
                     }
                 })
@@ -526,6 +609,7 @@ fn KeybarActionRow(
     target: TerminalActionId,
     on_edit_action: Callback<TerminalAction>,
     arrange: RwSignal<bool>,
+    scroll: NodeRef<leptos::html::Div>,
 ) -> impl IntoView {
     let i18n = use_i18n();
     let presentation = Memo::new(move |_| {
@@ -546,6 +630,10 @@ fn KeybarActionRow(
     let action_id = Some(target);
     let edit = action_id.map(|action_id| {
         Callback::new(move |()| {
+            state.selected.set(Some(target));
+            if arrange.get_untracked() {
+                return;
+            }
             if let Some(action) = actions
                 .get_untracked()
                 .into_iter()
@@ -558,11 +646,19 @@ fn KeybarActionRow(
     let edit_label = Signal::derive(move || {
         action_id.map(|_| {
             let label = presentation.get().label;
-            td_string!(
-                i18n.get_locale(),
-                command_palette.edit_action,
-                label = label.as_str()
-            )
+            if arrange.get() {
+                td_string!(
+                    i18n.get_locale(),
+                    terminal_editor.arrange_action,
+                    label = label.as_str()
+                )
+            } else {
+                td_string!(
+                    i18n.get_locale(),
+                    command_palette.edit_action,
+                    label = label.as_str()
+                )
+            }
         })
     });
     let move_up = Callback::new(move |()| {
@@ -599,8 +695,17 @@ fn KeybarActionRow(
     view! {
         <ReorderableListItem
             placement
+            animate=Signal::derive(move || !arrange.get())
             test_id=test_ids::profile_keybar_placement(&terminal_action_key(target))
         >
+            <Show when=move || arrange.get()>
+                <drag::KeybarDragHandle
+                    state
+                    target
+                    scroll
+                    label=Signal::derive(move || presentation.get().label)
+                />
+            </Show>
             <ReorderableListItemContent on_click=edit aria_label=edit_label>
                 <IconTile size=IconTileSize::Compact>
                     {move || {
@@ -622,7 +727,7 @@ fn KeybarActionRow(
                 </Show>
             </ReorderableListItemContent>
             <Show when=move || {
-                arrange.get()
+                arrange.get() && state.selected.get() == Some(target)
             }>
                 {move || {
                     let label = presentation.get().label;
@@ -642,15 +747,49 @@ fn KeybarActionRow(
                     label = label.as_str()
                     );
                     view! {
-                        <ReorderableListItemControls
-                            placement
-                            on_move_up=move_up
-                            on_move_down=move_down
-                            on_remove=remove
-                            move_up_label
-                            move_down_label
-                            remove_label
-                        />
+                        <div class="keybar-row-move-actions">
+                            <Button
+                                size=ButtonSize::Compact
+                                variant=ButtonVariant::Secondary
+                                aria_label=t_string!(i18n, terminal_editor.move_first)
+                                disabled=Signal::derive(move || {
+                                    !placement
+                                        .get()
+                                        .is_some_and(ReorderableListPlacement::can_move_up)
+                                })
+                                on_click=Callback::new(move |()| {
+                                    let _ = state.mutate(|draft| draft.move_to(target, 0));
+                                })
+                            >
+                                <LucideIcon icon=icondata::LuChevronsUp size=18 />
+                            </Button>
+                            <Button
+                                size=ButtonSize::Compact
+                                variant=ButtonVariant::Secondary
+                                aria_label=t_string!(i18n, terminal_editor.move_last)
+                                disabled=Signal::derive(move || {
+                                    !placement
+                                        .get()
+                                        .is_some_and(ReorderableListPlacement::can_move_down)
+                                })
+                                on_click=Callback::new(move |()| {
+                                    let destination = state.placements().len().saturating_sub(1);
+                                    let _ = state
+                                        .mutate(|draft| draft.move_to(target, destination));
+                                })
+                            >
+                                <LucideIcon icon=icondata::LuChevronsDown size=18 />
+                            </Button>
+                            <ReorderableListItemControls
+                                placement
+                                on_move_up=move_up
+                                on_move_down=move_down
+                                on_remove=remove
+                                move_up_label
+                                move_down_label
+                                remove_label
+                            />
+                        </div>
                     }
                 }}
             </Show>
@@ -673,8 +812,6 @@ fn missing_action_presentation(
         detail: td_string!(locale, keybar.edit_failed).to_owned(),
         icon: terminal_action_icon("missing"),
         color: None,
-        keybar_content:
-            crate::views::terminal::terminal_actions::TerminalActionKeybarContent::IconAndLabel,
     }
 }
 
@@ -704,31 +841,15 @@ fn KeybarActionChooser(
     });
 
     view! {
-        <DialogSheet
-            close_label=t_string!(i18n, common.close)
+        <TerminalActionChooserSheet
             title=t_string!(i18n, keybar.add_action_title)
             description=t_string!(i18n, keybar.add_action_description)
-            presentation=DialogSheetPresentation::Floating
-        >
-            <div class="min-w-0">
-                <p class="profile-editor-section-label mb-2">
-                    {move || t_string!(i18n, command_palette.create_new)}
-                </p>
-                <Card>
-                    <CreateSharedActionOption
-                        on_click=create
-                        test_id=test_ids::TERMINAL_ACTION_CREATE_TRIGGER.value()
-                    />
-                </Card>
-                <TerminalActionChoices
-                    actions
-                    actions_resource
-                    unavailable_targets
-                    selected_target=Signal::derive(|| None)
-                    on_select=select
-                />
-            </div>
-        </DialogSheet>
+            actions
+            actions_resource
+            unavailable_targets
+            on_select=select
+            on_create_action=create
+        />
     }
 }
 

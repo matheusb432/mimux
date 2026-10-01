@@ -29,7 +29,7 @@ pub(super) async fn load(
          AND profile_project.position IS NOT NULL
         LEFT JOIN project
           ON project.project_id = profile_project.project_id
-         AND project.disabled_at IS NULL
+         AND project.paused_at IS NULL
         WHERE profile.profile_id = ?1
         ORDER BY profile_project.position
         "#,
@@ -52,9 +52,9 @@ pub(super) async fn load(
                 .map(|project_id| (project_id, row.directory, row.file_ignore_mode))
         })
         .map(|(project_id, directory, file_ignore_mode)| {
-            let directory = directory.context("enabled profile project has no directory")?;
+            let directory = directory.context("active profile project has no directory")?;
             let file_ignore_mode =
-                file_ignore_mode.context("enabled profile project has no file ignore mode")?;
+                file_ignore_mode.context("active profile project has no file ignore mode")?;
             Ok(StoredProfileProject {
                 project_id: ProjectId::try_new(project_id)
                     .context("validating stored project ID")?,

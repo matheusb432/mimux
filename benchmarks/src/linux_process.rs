@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeSet, fs};
 
-use anyhow::{Context as _, Result, ensure};
+use anyhow::{Context as _, Result};
 
 #[derive(Clone, Copy)]
 pub struct ProcessTree {
@@ -19,7 +19,7 @@ impl ProcessTree {
     pub fn new(root_pid: u32) -> Result<Self> {
         Ok(Self {
             root_pid,
-            page_size: system_configuration(libc::_SC_PAGESIZE, "page size")?,
+            page_size: page_size()?,
         })
     }
 
@@ -152,14 +152,20 @@ impl ProcessTree {
     }
 }
 
-fn system_configuration(name: libc::c_int, label: &str) -> Result<u64> {
+#[cfg(unix)]
+fn page_size() -> Result<u64> {
     // SAFETY: sysconf is read-only and this name returns scalar process configuration.
-    let value = unsafe { libc::sysconf(name) };
-    ensure!(value > 0, "could not read Linux {label}");
-    u64::try_from(value).with_context(|| format!("Linux {label} does not fit u64"))
+    let value = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    anyhow::ensure!(value > 0, "could not read Linux page size");
+    u64::try_from(value).context("Linux page size does not fit u64")
 }
 
-#[cfg(test)]
+#[cfg(not(unix))]
+fn page_size() -> Result<u64> {
+    anyhow::bail!("process-tree measurements require Linux /proc")
+}
+
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use std::{process::Command, sync::mpsc, thread, time::Duration};
 

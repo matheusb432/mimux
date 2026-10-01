@@ -2,10 +2,12 @@ use holt_book::{story, variant};
 use leptos::prelude::*;
 
 use crate::{
-    icon_button::{IconButton, IconButtonTone, IconButtonVariant},
-    lucide_icon::LucideIcon,
     preview::ComponentPreview,
-    text_input::{TextInput, TextInputSize},
+    shared::ui::{
+        icon_button::{IconButton, IconButtonTone, IconButtonVariant},
+        lucide_icon::LucideIcon,
+        text_input::{TextInput, TextInputSize},
+    },
 };
 
 #[variant]

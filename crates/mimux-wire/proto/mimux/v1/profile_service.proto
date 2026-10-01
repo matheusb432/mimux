@@ -1,0 +1,186 @@
+syntax = "proto3";
+
+package mimux.v1;
+
+import "google/protobuf/field_mask.proto";
+
+service ProfileService {
+  rpc EnsureActiveProfile(EnsureActiveProfileRequest) returns (EnsureActiveProfileResponse);
+  rpc UpdateProfileTerminalLayout(UpdateProfileTerminalLayoutRequest) returns (UpdateProfileTerminalLayoutResponse);
+  rpc UpdateProfileAppearance(UpdateProfileAppearanceRequest) returns (UpdateProfileAppearanceResponse);
+  rpc ListProfiles(ListProfilesRequest) returns (ListProfilesResponse);
+  rpc GetProfile(GetProfileRequest) returns (GetProfileResponse);
+  rpc GetActiveProfile(GetActiveProfileRequest) returns (GetActiveProfileResponse);
+  rpc CreateProfile(CreateProfileRequest) returns (CreateProfileResponse);
+  rpc UpdateProfile(UpdateProfileRequest) returns (UpdateProfileResponse);
+  rpc MoveProfileProject(MoveProfileProjectRequest) returns (MoveProfileProjectResponse);
+  rpc DeleteProfile(DeleteProfileRequest) returns (DeleteProfileResponse);
+  rpc SetProfileFileFilter(SetProfileFileFilterRequest) returns (SetProfileFileFilterResponse);
+  rpc DeleteProfileProject(DeleteProfileProjectRequest) returns (DeleteProfileProjectResponse);
+  rpc AddProfileProjects(AddProfileProjectsRequest) returns (AddProfileProjectsResponse);
+  rpc SetActiveProfile(SetActiveProfileRequest) returns (SetActiveProfileResponse);
+}
+
+message ListProfilesRequest {}
+
+message ListProfilesResponse {
+  reserved 1;
+  reserved "active_profile_name";
+  repeated Profile profiles = 2;
+}
+
+message GetProfileRequest {
+  int64 profile_id = 1;
+}
+
+message GetProfileResponse {
+  Profile profile = 1;
+}
+
+message GetActiveProfileRequest {}
+
+message EnsureActiveProfileRequest {}
+message EnsureActiveProfileResponse {
+  int64 profile_id = 1;
+}
+
+message GetActiveProfileResponse {
+  Profile profile = 1;
+}
+
+message CreateProfileRequest {
+  string profile_name = 1;
+}
+
+message CreateProfileResponse {
+  int64 profile_id = 1;
+}
+
+message UpdateProfileRequest {
+  int64 profile_id = 1;
+  ProfileChanges changes = 2;
+  google.protobuf.FieldMask update_mask = 3;
+  ProfilePreconditions preconditions = 4;
+}
+
+message ProfileChanges {
+  ProfileProjectIds projects = 1;
+}
+
+message ProfilePreconditions {
+  ProfileProjectIds projects = 1;
+}
+
+message ProfileProjectIds {
+  repeated string project_ids = 1;
+}
+
+message UpdateProfileResponse {}
+
+message MoveProfileProjectRequest {
+  reserved 1;
+  reserved "profile_name";
+  string project_id = 2;
+  uint32 position = 3;
+  ProjectMoveDirection direction = 4;
+  string adjacent_project_id = 5;
+  int64 profile_id = 6;
+}
+
+message MoveProfileProjectResponse {}
+
+enum ProjectMoveDirection {
+  PROJECT_MOVE_DIRECTION_UNSPECIFIED = 0;
+  PROJECT_MOVE_DIRECTION_UP = 1;
+  PROJECT_MOVE_DIRECTION_DOWN = 2;
+}
+
+message DeleteProfileRequest {
+  reserved 1;
+  reserved "profile_name";
+  int64 profile_id = 2;
+}
+
+message DeleteProfileResponse {}
+
+message SetProfileFileFilterRequest {
+  reserved 1;
+  reserved "profile_name";
+  ProfileFileFilter file_filter = 2;
+  int64 profile_id = 3;
+}
+
+message SetProfileFileFilterResponse {}
+
+enum ProfileFileFilter {
+  PROFILE_FILE_FILTER_UNSPECIFIED = 0;
+  PROFILE_FILE_FILTER_PROFILE_PROJECTS = 1;
+  PROFILE_FILE_FILTER_ALL_FILES = 2;
+}
+
+message DeleteProfileProjectRequest {
+  reserved 1;
+  reserved "profile_name";
+  string project_id = 2;
+  int64 profile_id = 3;
+}
+
+message DeleteProfileProjectResponse {}
+
+message AddProfileProjectsRequest {
+  reserved 1;
+  reserved "profile_name";
+  repeated string project_ids = 2;
+  int64 profile_id = 3;
+}
+
+message AddProfileProjectsResponse {}
+
+message SetActiveProfileRequest {
+  reserved 1;
+  reserved "profile_name";
+  int64 profile_id = 2;
+}
+
+message SetActiveProfileResponse {}
+
+message Profile {
+  string name = 1;
+  repeated ProfileProject projects = 2;
+  ProfileFileFilter file_filter = 3;
+  int64 profile_id = 4;
+  ProfileAppearance appearance = 5;
+  optional int64 terminal_layout_id = 6;
+}
+
+message ProfileTerminalLayout {
+  // Unset inherits the application default.
+  optional int64 terminal_layout_id = 1;
+}
+
+message UpdateProfileTerminalLayoutRequest {
+  int64 profile_id = 1;
+  ProfileTerminalLayout terminal_layout = 2;
+  ProfileTerminalLayout terminal_layout_observed = 3;
+}
+
+message UpdateProfileTerminalLayoutResponse {}
+
+message ProfileAppearance {
+  string icon = 1;
+  string color = 2;
+}
+
+message UpdateProfileAppearanceRequest {
+  int64 profile_id = 1;
+  ProfileAppearance appearance = 2;
+  ProfileAppearance appearance_observed = 3;
+}
+
+message UpdateProfileAppearanceResponse {}
+
+message ProfileProject {
+  string project_id = 1;
+  reserved 2;
+  reserved "appearance";
+}

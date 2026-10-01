@@ -5,14 +5,13 @@ use mimux_models::{
     TerminalActionId,
     terminal_controls::{TERMINAL_CONTROLS_MAX, TerminalControlTarget, TerminalControlWidget},
 };
-use mimux_ui_contracts::test_ids;
 
 use super::state::Workspace;
 use crate::{
     shared::ui::{
         card::Card,
         chevron::Chevron,
-        dialog::{DialogRoot, DialogSheet, DialogSheetPresentation},
+        dialog::DialogRoot,
         icon_button::IconButton,
         icon_tile::{IconTile, IconTileSize},
         list_item_text::ListItemText,
@@ -20,7 +19,7 @@ use crate::{
         settings_row::SettingsRow,
     },
     views::terminal::ui::{
-        action_chooser::{CreateSharedActionOption, TerminalActionChoices},
+        action_chooser::{TerminalActionChooserSheet, chooser_entry_matches_query},
         shared_action_dialog::ActionDialogRequest,
     },
 };
@@ -29,6 +28,7 @@ use crate::{
 pub(super) fn ControlLibrary(workspace: Workspace) -> impl IntoView {
     let i18n = use_i18n();
     let open = RwSignal::new(false);
+    let query = RwSignal::new(String::new());
     let actions = Signal::derive(move || {
         workspace
             .actions()
@@ -71,46 +71,53 @@ pub(super) fn ControlLibrary(workspace: Workspace) -> impl IntoView {
             <LucideIcon icon=icondata::LuPlus size=20 />
         </IconButton>
         <DialogRoot open>
-            <DialogSheet
+            <TerminalActionChooserSheet
                 title=t_string!(i18n, floating_controls.add_title)
                 description=t_string!(i18n, floating_controls.add_hint)
-                close_label=t_string!(i18n, common.close)
-                presentation=DialogSheetPresentation::Floating
-            >
-                <div class="min-w-0">
-                    <p class="profile-editor-section-label mb-2">
-                        {move || t_string!(i18n, command_palette.create_new)}
-                    </p>
-                    <Card>
-                        <CreateSharedActionOption
-                            on_click=create_action
-                            test_id=test_ids::TERMINAL_ACTION_CREATE_TRIGGER.value()
-                        />
-                    </Card>
-                    <p class="terminal-action-section-title mb-2 mt-4">
-                        {move || t_string!(i18n, floating_controls.title)}
-                    </p>
-                    <Card>
-                        <ControlWidgetChoices workspace open />
-                    </Card>
-                    <TerminalActionChoices
-                        actions
-                        actions_resource=workspace.actions()
-                        unavailable_targets=unavailable_actions
-                        selected_target=Signal::derive(|| None)
-                        on_select=select_action
-                    />
-                </div>
-            </DialogSheet>
+                actions
+                actions_resource=workspace.actions()
+                unavailable_targets=unavailable_actions
+                on_select=select_action
+                on_create_action=create_action
+                query
+                leading_choices=ViewFn::from(move || {
+                    view! {
+                        <p class="terminal-action-section-title mb-2 mt-4">
+                            {move || t_string!(i18n, floating_controls.title)}
+                        </p>
+                        <Card>
+                            <ControlWidgetChoices workspace open query />
+                        </Card>
+                    }
+                })
+            />
         </DialogRoot>
     }
 }
 
 #[component]
-fn ControlWidgetChoices(workspace: Workspace, open: RwSignal<bool>) -> impl IntoView {
+fn ControlWidgetChoices(
+    workspace: Workspace,
+    open: RwSignal<bool>,
+    query: RwSignal<String>,
+) -> impl IntoView {
     view! {
         <For
-            each=move || TerminalControlWidget::ALL
+            each=move || {
+                let query = query.get();
+                let mut widgets = TerminalControlWidget::ALL
+                    .into_iter()
+                    .filter(|widget| {
+                        let item = workspace.presentation(TerminalControlTarget::Widget(*widget));
+                        chooser_entry_matches_query(&item.label, &item.detail, &query)
+                    })
+                    .collect::<Vec<_>>();
+                widgets
+                    .sort_by_key(|widget| {
+                        workspace.variant().contains(TerminalControlTarget::Widget(*widget))
+                    });
+                widgets
+            }
             key=|widget| *widget
             children=move |widget| {
                 let target = TerminalControlTarget::Widget(widget);
@@ -131,6 +138,13 @@ fn ControlWidgetChoices(workspace: Workspace, open: RwSignal<bool>) -> impl Into
                         </IconTile>
                         <ListItemText>
                             <span>{label.get_value()}</span>
+                            <Show when=move || workspace.variant().contains(target)>
+                                <span>
+                                    {leptos_i18n::td_string!(
+                                        workspace.locale.get(), terminal_editor.already_added
+                                    )}
+                                </span>
+                            </Show>
                             <Show when=move || !detail.get_value().is_empty()>
                                 <span>{detail.get_value()}</span>
                             </Show>

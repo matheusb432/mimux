@@ -9,11 +9,12 @@ The root `Cargo.toml` owns current workspace membership. This document owns the 
 | Models | Validated domain vocabulary, entities, value objects, and local invariants |
 | Wire | Protobuf gRPC and WebTransport boundary types |
 | Application | Feature operations, business decisions, transaction boundaries, and external capability ports |
+| Backend libraries | Pure backend computation without workspace dependencies, such as Tree-sitter syntax highlighting |
 | Infrastructure | Concrete database, filesystem, project-source, multiplexer, and PTY adapters |
 | Native service | Platform-specific current-user registration and lifecycle shared by installed process roots |
 | Migration library | Embedded migration catalog, serialized application, and ledger validation |
 | Server | gRPC, embedded assets, WebTransport, server-process CLI, process composition, and long-lived stream lifecycles |
-| Installed CLI | TOML configuration, native user-service lifecycle, local health, and explicit Tailscale Serve management through executable boundaries |
+| Installed CLI | TOML configuration, native user-service lifecycle, local health, explicit Tailscale Serve management, and authenticated project RPC commands |
 | Distribution | The single Cargo package that exposes the CLI and server process roots as installed binaries |
 | Frontend transport | Sans-I/O client connection state |
 | Frontend libraries | Reusable client support independent of the client process root |
@@ -29,16 +30,17 @@ Within the workspace crate graph:
 - Every workspace package has an architecture role; unclassified packages fail the architecture gate.
 - Models do not depend on other workspace crates.
 - Wire depends only on models.
-- Application depends only on models and wire.
+- Backend libraries do not depend on other workspace crates.
+- Application depends only on models, wire, and backend libraries.
 - Native service does not depend on other workspace crates.
 - The migration library does not depend on other workspace crates.
-- Infrastructure depends only on models, application, the migration library, and native service.
-- The server may depend on models, wire, application, and infrastructure, never frontend crates.
-- The installed CLI depends only on native service and does not call server endpoints. It validates the installed server executable and keeps external configuration decisions local to its process root.
+- Infrastructure depends only on models, application, backend libraries, the migration library, and native service.
+- The server may depend on models, wire, application, infrastructure, and backend libraries, never frontend crates.
+- The installed CLI may depend on native service, models, wire, and the reusable gRPC client. Project commands use that client with the private host credential; service, health, and access commands keep their existing executable boundaries.
 - The distribution package depends only on the installed CLI and server process roots. It contains no product decisions.
 - Frontend transport depends only on wire.
 - Frontend libraries and the client may depend on models, wire, transport, and frontend libraries, never backend crates.
-- Automation may depend on infrastructure for explicit database maintenance. Test harnesses may drive the complete product.
+- Automation may not depend on product or test crates, because every `just` recipe that runs xtask would recompile them first. Test harnesses may drive the complete product.
 
 Keep this policy at crate granularity. Source layout, operation names, handler thickness, and purity inside a crate require semantic review rather than source-scanning gates.
 
@@ -61,6 +63,8 @@ Application ports represent meaningful application-facing capabilities. Infrastr
 The server is the process root and a transport adapter. An endpoint translates boundary values, calls exactly one application operation, and maps the result to the protocol response. If a request needs multiple operations or a feature decision, compose that behavior in a new application operation. Long-lived byte and event pumps remain in the server because they own connection and process lifecycles rather than feature policy.
 
 Wire DTOs own serialization. Do not put domain decisions in wire types or expose server/framework types to application and model crates.
+
+The browser's `std::path` follows Unix rules whatever the server host is. Encode server paths for the wire with `mimux_models::host_path::to_text`, which writes Windows paths with `/` separators, and validate absolute paths from either side with `host_path::is_absolute`.
 
 ## Frontend architecture
 

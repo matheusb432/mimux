@@ -1,4 +1,4 @@
-use std::fmt;
+use std::{fmt, time::Duration};
 
 use thiserror::Error;
 
@@ -46,6 +46,45 @@ impl ConnectionCredential {
 impl fmt::Debug for ConnectionCredential {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("ConnectionCredential([redacted])")
+    }
+}
+
+/// On-disk format of the private host credential that authorizes local process roots.
+///
+/// The server writes the file beside its database; the installed CLI and the server's
+/// connection command read it. Each adapter owns only the file I/O.
+pub struct HostCredentialFile;
+
+#[derive(Debug, Error)]
+pub enum HostCredentialError {
+    #[error("the host credential must be readable only by its owner; set its permissions to 600")]
+    SharedPermissions,
+    #[error("the host credential is invalid")]
+    Invalid(#[from] ConnectionCredentialError),
+}
+
+impl HostCredentialFile {
+    /// File name inside the Mimux data directory.
+    pub const NAME: &'static str = "host-credential";
+    /// Bytes to read: one 64-character credential plus one byte that exposes trailing data.
+    pub const READ_BYTES_MAX: u64 = 65;
+
+    /// Decodes file `contents` read through [`Self::READ_BYTES_MAX`].
+    ///
+    /// `unix_mode` carries the file's Unix permission bits where the platform has them.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when group or other users can access the file or its contents are not
+    /// one encoded credential.
+    pub fn decode(
+        unix_mode: Option<u32>,
+        contents: String,
+    ) -> Result<ConnectionCredential, HostCredentialError> {
+        if unix_mode.is_some_and(|mode| mode & 0o077 != 0) {
+            return Err(HostCredentialError::SharedPermissions);
+        }
+        Ok(ConnectionCredential::parse(contents)?)
     }
 }
 
@@ -156,6 +195,26 @@ impl ConnectionOrigin {
     pub fn authority(&self) -> &str {
         &self.0[url::Position::BeforeHost..url::Position::AfterPort]
     }
+
+    #[must_use]
+    pub fn host(&self) -> &str {
+        self.0.host_str().unwrap_or_default()
+    }
+
+    /// Returns the host when it is a DNS name rather than an IP address.
+    #[must_use]
+    pub fn domain(&self) -> Option<&str> {
+        self.0.domain()
+    }
+
+    /// Returns the origin with this scheme at `authority`, such as another host a page calls.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `authority` is not a host with an optional port.
+    pub fn with_authority(&self, authority: &str) -> Result<Self, ConnectionValueError> {
+        Self::parse(&format!("{}://{authority}", self.0.scheme()))
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -166,16 +225,226 @@ pub struct PairedDevice {
     pub created_at: i64,
 }
 
+/// URL fragment parameter that carries a pairing code to the browser.
+pub const PAIRING_URL_FRAGMENT_PARAMETER: &str = "pair";
+
+/// One-use pairing code issued for one connection origin.
+#[derive(Clone, Debug)]
+pub struct PairingGrant {
+    pub origin: ConnectionOrigin,
+    pub credential: PairingCredential,
+    pub expires_at_unix_seconds: i64,
+}
+
+impl PairingGrant {
+    /// Link that opens `origin` with the code filled in, as printed and encoded in QR codes.
+    #[must_use]
+    pub fn url(&self) -> String {
+        format!(
+            "{}/#{PAIRING_URL_FRAGMENT_PARAMETER}={}",
+            self.origin.as_str(),
+            self.credential.expose()
+        )
+    }
+}
+
+/// Splits a link produced by [`PairingGrant::url`] into its origin and pairing code.
+///
+/// # Errors
+///
+/// Returns an error when `url` is not an origin followed by a pairing-code fragment.
+pub fn parse_pairing_url(
+    url: &str,
+) -> Result<(ConnectionOrigin, PairingCredential), ConnectionValueError> {
+    let (origin, credential) = url
+        .split_once(&format!("/#{PAIRING_URL_FRAGMENT_PARAMETER}="))
+        .ok_or(ConnectionValueError)?;
+    Ok((
+        ConnectionOrigin::parse(origin)?,
+        PairingCredential::parse(credential.to_owned()).map_err(|_| ConnectionValueError)?,
+    ))
+}
+
+/// Committed state of one issued pairing code.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PairingState {
+    Pending {
+        expires_at_unix_seconds: i64,
+    },
+    Paired {
+        device_id: PairedDeviceId,
+        label: ConnectionLabel,
+    },
+    Expired,
+    /// The code was replaced by a newer code or never existed.
+    Unavailable,
+}
+
 #[derive(Clone, Debug)]
 pub struct LanConfiguration {
     pub enabled: bool,
     pub port: u16,
 }
 
+/// Running state of optional LAN access.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LanStatus {
+    /// The LAN listener is running.
+    pub enabled: bool,
+    /// LAN access restarts with the server.
+    pub configured_enabled: bool,
+    pub port: u16,
+    /// Addresses phones can open while the listener runs.
+    pub ip_origins: Vec<ConnectionOrigin>,
+    pub issue: Option<LanAccessIssue>,
+}
+
+/// Last LAN activation or deactivation problem.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LanAccessIssue {
+    /// Another process holds the LAN port.
+    PortUnavailable,
+    /// LAN stopped, but its restart preference could not be saved.
+    RestartSettingUnsaved,
+}
+
+impl LanAccessIssue {
+    /// Stable machine-readable name for CLI reports.
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::PortUnavailable => "port_unavailable",
+            Self::RestartSettingUnsaved => "restart_setting_unsaved",
+        }
+    }
+}
+
+/// Longest time one `mimux tailscale` invocation may spend on all of its `tailscale` calls.
+///
+/// The server stops the CLI shortly after this budget, so its typed timeout still reaches a
+/// browser whose request deadline is longer.
+pub const TAILSCALE_CLI_DURATION_MAX: Duration = Duration::from_secs(10);
+
 #[derive(Clone, Debug)]
 pub enum TailscaleAccess {
     Enabled(ConnectionOrigin),
     Available,
     Conflict(String),
-    Unavailable(String),
+    Unavailable(TailscaleUnavailable),
+}
+
+#[derive(Clone, Debug, Error)]
+#[error("{message}")]
+pub struct TailscaleUnavailable {
+    pub reason: TailscaleUnavailableReason,
+    pub message: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TailscaleUnavailableReason {
+    NotInstalled,
+    NotConnected,
+    NodeMissing,
+    DnsUnavailable,
+    HttpsUnavailable,
+    VersionUnsupported,
+    CommandFailed,
+    CommandTimedOut,
+    CliIncompatible,
+}
+
+impl TailscaleUnavailableReason {
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::NotInstalled => "not_installed",
+            Self::NotConnected => "not_connected",
+            Self::NodeMissing => "node_missing",
+            Self::DnsUnavailable => "dns_unavailable",
+            Self::HttpsUnavailable => "https_unavailable",
+            Self::VersionUnsupported => "version_unsupported",
+            Self::CommandFailed => "command_failed",
+            Self::CommandTimedOut => "command_timed_out",
+            Self::CliIncompatible => "cli_incompatible",
+        }
+    }
+
+    #[must_use]
+    pub fn from_code(code: &str) -> Option<Self> {
+        match code {
+            "not_installed" => Some(Self::NotInstalled),
+            "not_connected" => Some(Self::NotConnected),
+            "node_missing" => Some(Self::NodeMissing),
+            "dns_unavailable" => Some(Self::DnsUnavailable),
+            "https_unavailable" => Some(Self::HttpsUnavailable),
+            "version_unsupported" => Some(Self::VersionUnsupported),
+            "command_failed" => Some(Self::CommandFailed),
+            "command_timed_out" => Some(Self::CommandTimedOut),
+            "cli_incompatible" => Some(Self::CliIncompatible),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pairing_urls_round_trip_and_reject_other_links() {
+        let grant = PairingGrant {
+            origin: ConnectionOrigin::parse("http://192.168.1.20:7682").unwrap(),
+            credential: PairingCredential::parse("123456".to_owned()).unwrap(),
+            expires_at_unix_seconds: 0,
+        };
+        assert_eq!(grant.url(), "http://192.168.1.20:7682/#pair=123456");
+        let (origin, credential) = parse_pairing_url(&grant.url()).unwrap();
+        assert_eq!(origin, grant.origin);
+        assert_eq!(credential.expose(), "123456");
+        for url in [
+            "http://192.168.1.20:7682/",
+            "http://192.168.1.20:7682/#pair=12345",
+            "not an origin/#pair=123456",
+        ] {
+            assert!(parse_pairing_url(url).is_err());
+        }
+    }
+
+    #[test]
+    fn origins_change_authority_without_accepting_paths_or_users() {
+        let page = ConnectionOrigin::parse("https://desktop.example.ts.net").unwrap();
+        assert_eq!(
+            page.with_authority("laptop.example.ts.net:8443")
+                .unwrap()
+                .as_str(),
+            "https://laptop.example.ts.net:8443"
+        );
+        for authority in ["laptop.example/path", "user@laptop.example", ""] {
+            assert!(page.with_authority(authority).is_err(), "{authority}");
+        }
+    }
+
+    #[test]
+    fn host_credential_requires_owner_only_permissions_and_one_credential() {
+        let credential = "a".repeat(64);
+        for mode in [None, Some(0o100_600), Some(0o100_400), Some(0o100_700)] {
+            assert!(HostCredentialFile::decode(mode, credential.clone()).is_ok());
+        }
+        for mode in [0o100_640, 0o100_604, 0o100_660] {
+            assert!(matches!(
+                HostCredentialFile::decode(Some(mode), credential.clone()),
+                Err(HostCredentialError::SharedPermissions)
+            ));
+        }
+        for contents in [
+            format!("{credential}a"),
+            format!("{credential}\n"),
+            String::new(),
+        ] {
+            assert!(matches!(
+                HostCredentialFile::decode(Some(0o600), contents),
+                Err(HostCredentialError::Invalid(_))
+            ));
+        }
+    }
 }

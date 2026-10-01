@@ -5,6 +5,7 @@ use mimux_e2e::{
     evidence::Recording,
     handles, pointer, poll, profile_projects,
     spec::Spec,
+    terminal,
 };
 use playwright_rs::{
     expect,
@@ -12,7 +13,7 @@ use playwright_rs::{
 };
 
 #[tokio::test]
-async fn touch_terminal_uses_available_width_after_rotation() -> Result<()> {
+async fn touch_terminal_fits_after_startup_and_rotation() -> Result<()> {
     let workspace = tempfile::tempdir()?;
     let server_options = ServerOptions::tracked_projects(vec![TrackedProjectSeed::new(
         workspace.path(),
@@ -20,7 +21,7 @@ async fn touch_terminal_uses_available_width_after_rotation() -> Result<()> {
         "fit",
         "fit",
     )])?;
-    let spec = Spec::start("touch_terminal_width", server_options).await?;
+    let spec = Spec::start("touch_terminal_fit", server_options).await?;
     let outcome = async {
         let server = &spec.server;
         let page = &spec.session.page;
@@ -29,15 +30,13 @@ async fn touch_terminal_uses_available_width_after_rotation() -> Result<()> {
         expect(page.locator(handles::TERM_HOST))
             .to_be_visible()
             .await?;
-        for (width, height) in [(414, 896), (393, 851), (851, 393), (414, 896)] {
-            page.set_viewport_size(playwright_rs::protocol::Viewport { width, height })
-                .await?;
-            poll::until(
-                "terminal grid fits the touch viewport",
-                std::time::Duration::from_secs(5),
-                || touch_terminal_fills_width(page),
-            )
-            .await?;
+        page.locator(handles::XTERM_HELPER_TEXTAREA).focus().await?;
+        page.keyboard().type_text("fit-ready", None).await?;
+        terminal::expect_output_contains(page, "fit-ready").await?;
+        expect_touch_terminal_fit(page).await?;
+        for (width, height) in [(393, 851), (851, 393), (414, 896)] {
+            page.set_viewport_size(Viewport { width, height }).await?;
+            expect_touch_terminal_fit(page).await?;
         }
         Ok(())
     }
@@ -45,7 +44,16 @@ async fn touch_terminal_uses_available_width_after_rotation() -> Result<()> {
     spec.finish(outcome).await
 }
 
-async fn touch_terminal_fills_width(page: &playwright_rs::Page) -> Result<bool> {
+async fn expect_touch_terminal_fit(page: &playwright_rs::Page) -> Result<()> {
+    poll::until(
+        "terminal grid fits the touch viewport",
+        std::time::Duration::from_secs(5),
+        || touch_terminal_fills_viewport(page),
+    )
+    .await
+}
+
+async fn touch_terminal_fills_viewport(page: &playwright_rs::Page) -> Result<bool> {
     let host = page
         .locator(handles::TERM_HOST)
         .bounding_box()
@@ -56,10 +64,15 @@ async fn touch_terminal_fills_width(page: &playwright_rs::Page) -> Result<bool> 
         .bounding_box()
         .await?
         .context("terminal screen bounds")?;
-    let columns = crate::xterm::snapshot(page).await?.columns;
-    let cell_width = screen.width / f64::from(columns);
+    let grid = crate::xterm::snapshot(page).await?;
+    let cell_width = screen.width / f64::from(grid.columns);
+    let cell_height = screen.height / f64::from(grid.rows);
     let unused_width = host.width - screen.width;
-    Ok(unused_width >= 0.0 && unused_width < cell_width + 2.1)
+    let unused_height = host.height - screen.height;
+    Ok(unused_width >= 0.0
+        && unused_width < cell_width + 2.1
+        && unused_height >= 0.0
+        && unused_height < cell_height + 0.1)
 }
 
 #[tokio::test]

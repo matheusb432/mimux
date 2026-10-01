@@ -52,33 +52,3 @@ latency_nanoseconds_slope_confidence_interval_lower = 51.049
 latency_nanoseconds_slope = 51.461
 latency_nanoseconds_slope_confidence_interval_upper = 51.897
 
-[[case]]
-name = "heartbeat-cycle"
-timed_input_events = 1
-
-[[case.run]]
-run_number = 1
-sample_count = 100
-outlier_count = 9
-load_average_1m = 3.15
-latency_nanoseconds_slope_confidence_interval_lower = 30.188
-latency_nanoseconds_slope = 30.341
-latency_nanoseconds_slope_confidence_interval_upper = 30.547
-
-[[case.run]]
-run_number = 2
-sample_count = 100
-outlier_count = 4
-load_average_1m = 2.93
-latency_nanoseconds_slope_confidence_interval_lower = 30.552
-latency_nanoseconds_slope = 30.676
-latency_nanoseconds_slope_confidence_interval_upper = 30.819
-
-[[case.run]]
-run_number = 3
-sample_count = 100
-outlier_count = 4
-load_average_1m = 3.08
-latency_nanoseconds_slope_confidence_interval_lower = 30.523
-latency_nanoseconds_slope = 30.751
-latency_nanoseconds_slope_confidence_interval_upper = 30.983

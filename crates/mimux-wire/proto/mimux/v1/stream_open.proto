@@ -1,0 +1,20 @@
+syntax = "proto3";
+
+package mimux.v1;
+
+import "mimux/v1/pairing_stream.proto";
+import "mimux/v1/profile_terminal_tabs_stream.proto";
+import "mimux/v1/terminal_stream.proto";
+
+// First frame on each stream. Every stream frame is one message preceded by its unsigned 32-bit
+// big-endian encoded byte length.
+message StreamOpen {
+  reserved 1;
+
+  oneof request {
+    TerminalClientHello terminal = 5;
+    bool activity = 2;
+    WatchProfileTerminalTabsRequest profile_tabs = 3;
+    WatchPairingRequest pairing = 4;
+  }
+}

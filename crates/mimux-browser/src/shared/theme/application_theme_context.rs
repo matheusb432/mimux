@@ -1,21 +1,23 @@
 //! Persists theme selection and applies it to the document root.
 
-use codee::string::FromToStringCodec;
 use leptos::prelude::*;
-use leptos_use::storage::use_local_storage;
 use wasm_bindgen::JsCast;
 
-use super::application_theme_palette;
+use super::application_theme_palette::ApplicationThemeId;
+use crate::shared::browser_storage::BrowserStorageKey;
+
+const APPLICATION_THEME_STORAGE_KEY: BrowserStorageKey<ApplicationThemeId> =
+    BrowserStorageKey::new("mimux.theme");
 
 /// Shared, local-storage-backed theme selection.
 #[derive(Clone, Copy)]
 pub struct ThemeContext {
-    pub name: Signal<String>,
-    pub set_name: WriteSignal<String>,
+    pub name: Signal<ApplicationThemeId>,
+    pub set_name: WriteSignal<ApplicationThemeId>,
 }
 
 /// Applies a built-in theme to `:root`.
-fn apply(name: &str) {
+fn apply(theme: ApplicationThemeId) {
     let Some(root) = document().document_element() else {
         return;
     };
@@ -23,17 +25,14 @@ fn apply(name: &str) {
         return;
     };
 
-    let _ = el.set_attribute(
-        "data-theme",
-        application_theme_palette::resolve_theme_id(name),
-    );
+    let _ = el.set_attribute("data-theme", theme.as_str());
 }
 
 /// Provides persisted theme state and reapplies it after each change.
 pub fn provide_theme() -> ThemeContext {
-    let (name, set_name, _) = use_local_storage::<String, FromToStringCodec>("mimux.theme");
+    let (name, set_name) = APPLICATION_THEME_STORAGE_KEY.use_value();
 
-    Effect::new(move |_| apply(&name.get()));
+    Effect::new(move |_| apply(name.get()));
 
     let context = ThemeContext { name, set_name };
     provide_context(context);

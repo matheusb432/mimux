@@ -1,26 +1,59 @@
+use std::{fmt, str::FromStr};
+
 use leptos::prelude::*;
 use leptos_router::{NavigateOptions, hooks::use_location};
-use mimux_models::SessionName;
+use mimux_models::{ProfileId, SessionName};
 
 use super::{
     application_router::AppRoute,
     workspace_route::{SECTION_QUERY, TERMINAL_QUERY},
 };
 use crate::{
-    shared::unsaved_changes::use_guarded_navigate,
+    shared::{browser_storage::BrowserStorageKey, unsaved_changes::use_guarded_navigate},
     views::{
         profiles::api::query::use_get_active_profile,
         projects::workspace_navigation::ProjectSection,
+        settings::workspace_resume_preference::WorkspaceResumePreference,
     },
 };
 
-const STORAGE_KEY: &str = "mimux.workspace.v1";
+const WORKSPACE_RESUME_STORAGE_KEY: BrowserStorageKey<SavedWorkspaceLocation> =
+    BrowserStorageKey::new("mimux.workspace.v1");
+
+struct SavedWorkspaceLocation {
+    profile_id: ProfileId,
+    url: String,
+}
+
+impl SavedWorkspaceLocation {
+    fn new(profile_id: ProfileId, url: String) -> Option<Self> {
+        valid_workspace_url(&url).then_some(Self { profile_id, url })
+    }
+}
+
+impl FromStr for SavedWorkspaceLocation {
+    type Err = ();
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let (profile_id, url) = value.split_once('\n').ok_or(())?;
+        let profile_id = profile_id.parse::<i64>().map_err(|_| ())?;
+        let profile_id = ProfileId::try_new(profile_id).map_err(|_| ())?;
+        Self::new(profile_id, url.to_owned()).ok_or(())
+    }
+}
+
+impl fmt::Display for SavedWorkspaceLocation {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}\n{}", self.profile_id, self.url)
+    }
+}
 
 pub(super) fn provide_workspace_resume() {
     let location = use_location();
     let startup_home = location.pathname.get_untracked() == AppRoute::TerminalPicker.path()
         && location.search.get_untracked().is_empty();
     let initialized = StoredValue::new(false);
+    let resume_preference = expect_context::<WorkspaceResumePreference>();
     let profile = use_get_active_profile();
     let navigate = use_guarded_navigate();
     Effect::new(move |_| {
@@ -37,14 +70,15 @@ pub(super) fn provide_workspace_resume() {
         if !initialized.get_value() {
             initialized.set_value(true);
             if startup_home
-                && let Ok(Some(saved)) = storage.get_item(STORAGE_KEY)
-                && let Some((id, url)) = saved.split_once('\n')
-                && id == profile.id().to_string()
-                && valid_workspace_url(url)
-                && url != AppRoute::TerminalPicker.path()
+                && resume_preference
+                    .resume_last_session_on_startup
+                    .get_untracked()
+                && let Ok(Some(saved)) = WORKSPACE_RESUME_STORAGE_KEY.read(&storage)
+                && saved.profile_id == profile.id()
+                && saved.url != AppRoute::TerminalPicker.path()
             {
                 navigate(
-                    url,
+                    &saved.url,
                     NavigateOptions {
                         replace: true,
                         ..NavigateOptions::default()
@@ -58,8 +92,8 @@ pub(super) fn provide_workspace_resume() {
         } else {
             format!("{path}?{search}")
         };
-        if valid_workspace_url(&url) {
-            let _ = storage.set_item(STORAGE_KEY, &format!("{}\n{url}", profile.id()));
+        if let Some(saved) = SavedWorkspaceLocation::new(profile.id(), url) {
+            let _ = WORKSPACE_RESUME_STORAGE_KEY.write(&storage, &saved);
         }
     });
 }
@@ -84,4 +118,25 @@ fn valid_workspace_url(value: &str) -> bool {
         && query
             .get(SECTION_QUERY)
             .is_none_or(|section| ProjectSection::parse(section).is_some())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saved_workspace_location_requires_a_profile_and_valid_route() {
+        let stored = "2\n/workspaces/projects/mux/1/files";
+        let decoded = stored.parse::<SavedWorkspaceLocation>().unwrap();
+        assert_eq!(decoded.profile_id, ProfileId::try_new(2).unwrap());
+        assert_eq!(decoded.to_string(), stored);
+        for invalid in [
+            "0\n/workspaces/projects/mux/1/files",
+            "2\n/workspaces/projects/mux/8/files",
+            "2\n/settings/system",
+            "not-a-profile\n/",
+        ] {
+            assert!(invalid.parse::<SavedWorkspaceLocation>().is_err());
+        }
+    }
 }

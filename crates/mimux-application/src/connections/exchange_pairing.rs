@@ -4,7 +4,10 @@ use super::{ConnectionError, PAIRED_DEVICES_MAX};
 
 pub struct ExchangePairing {
     pub credential_hash: [u8; 32],
-    pub origin: ConnectionOrigin,
+    /// The address the code was issued for, which the exchange must reach.
+    pub grant_origin: ConnectionOrigin,
+    /// The page that receives the device credential; it may call from another origin.
+    pub device_origin: ConnectionOrigin,
     pub device_id: PairedDeviceId,
     pub device_hash: [u8; 32],
     pub label: ConnectionLabel,
@@ -29,7 +32,7 @@ pub async fn execute(
     .bind(request.device_id.as_str())
     .bind(request.label.as_str())
     .bind(request.credential_hash.as_slice())
-    .bind(request.origin.as_str())
+    .bind(request.grant_origin.as_str())
     .bind(request.now_seconds)
     .execute(&mut *transaction)
     .await?;
@@ -38,7 +41,7 @@ pub async fn execute(
     }
     sqlx::query("INSERT INTO paired_device (device_id, credential_hash, label, origin, created_at) VALUES (?, ?, ?, ?, ?)")
         .bind(request.device_id.as_str()).bind(request.device_hash.as_slice()).bind(request.label.as_str())
-        .bind(request.origin.as_str()).bind(request.now_seconds).execute(&mut *transaction).await?;
+        .bind(request.device_origin.as_str()).bind(request.now_seconds).execute(&mut *transaction).await?;
     transaction.commit().await?;
     Ok(request.device_id)
 }

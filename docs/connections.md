@@ -10,7 +10,7 @@ This prepares and starts the current-user service when necessary. When network a
 
 For phone terminals, use the Tailscale HTTPS address. Follow [Tailscale setup](tailscale-access.md), then choose Pair a device in Connections. Allow the WebTransport UDP port on the computer as described [below](#webtransport-streams). Plain LAN HTTP supports files and ordinary requests, but cannot open terminal streams.
 
-On a phone, add Mimux to the Home Screen before pairing, then open the new icon and enter the code. The mobile browser presents installation instructions first, with an option to continue in the browser. Browser and installed-app sessions pair separately. [Apple documents the Share, Add to Home Screen, and Open as Web App controls](https://support.apple.com/guide/iphone/iphea86e5236/ios). Scanning the QR fills the browser code; the installed app can use the same code while it remains unused. The phone needs no Mimux binary. LAN file access needs no Tailscale account; connect both devices to the same router.
+At the HTTPS address, add Mimux to the phone's Home Screen before pairing, then open the new icon and enter the code. The mobile browser presents installation instructions first, with an option to continue in the browser. LAN HTTP opens the pairing form directly and explains that terminals and app installation require HTTPS. Browser and installed-app sessions pair separately. [Apple documents the Share, Add to Home Screen, and Open as Web App controls](https://support.apple.com/guide/iphone/iphea86e5236/ios). Scanning the QR fills the browser code; the installed app can use the same code while it remains unused. The phone needs no Mimux binary. LAN file access needs no Tailscale account; connect both devices to the same router.
 
 ## Addresses and trust
 
@@ -23,6 +23,10 @@ Enabling or disabling LAN preserves the loopback listener, Tailscale target, and
 Pairing codes expire after 15 minutes and work once. Their hashes, origin, and expiry are committed to SQLite before the CLI or browser receives them. Generating a new code replaces the pending code for that address. The server allows five pairing attempts per minute across clients. The browser removes the code from a QR URL before exchanging it. Device credentials remain long random values stored in HttpOnly cookies; the server stores their hashes. Pairing persists across server restarts until revoked or browser storage is lost or cleared. Browser cookie retention limits still apply.
 
 The authenticated WebTransport pairing stream sends the current pending, paired, expired, or unavailable state. Pairing commits the device and completion record in one transaction before notifying watchers. The issuing view displays the device name and refreshes the device list on completion. Completion records survive restarts until expired grants are cleaned up; stream state itself is not persisted. Watchers are limited to eight concurrent streams and 15 minutes, and disconnecting releases the subscription.
+
+When the pairing stream cannot open or is interrupted, the issuing view checks the same committed status through authenticated HTTP requests until pairing completes, the code expires, or the view closes. This lets a browser using LAN HTTP observe completion too. It does not enable terminal streams over HTTP.
+
+Connections identifies the current browser in the device list. Revocation asks for confirmation before removing access; revoking the current browser returns it to pairing immediately.
 
 The browser stores a paired marker in localStorage to open an existing client immediately while its cookie is checked. The marker grants no access. A disconnected or unpaired client retains application navigation, with pairing and recovery available under Settings > Connections. After pairing or an explicit successful reconnect, the browser reloads application data.
 
@@ -55,7 +59,7 @@ Select an address reported by `mimux lan status`. A requested occupied port fail
 
 The global `--port` selects the existing loopback service, while `--listen-port` selects the independent LAN listener. Existing port precedence remains `--port`, `MIMUX_PORT`, user configuration, then 7681. Run `mimux setup` to update a registered service after changing its loopback port.
 
-Connection JSON output uses `schema_version: 1`. LAN status distinguishes the running listener (`enabled`) from the saved restart preference (`configured_enabled`) and includes LAN IP addresses and any activation error. Control commands require the matching installed server binary and its current-user state directory. They never infer authority from a local TCP connection.
+Connection JSON output uses `schema_version: 1`. LAN status distinguishes the running listener (`enabled`) from the saved restart preference (`configured_enabled`) and includes LAN IP addresses and the last activation problem as a stable `issue` code: `port_unavailable` or `restart_setting_unsaved`. Control commands require the matching installed server binary and its current-user state directory. They never infer authority from a local TCP connection.
 
 ## Tailscale and installation
 
@@ -71,7 +75,15 @@ Pair separately at the HTTPS origin. LAN and Tailscale have separate browser sto
 
 LAN HTTP still serves files and ordinary requests. Terminal, activity, profile-tab, and pairing updates now use WebTransport, which requires the page to use HTTPS or a browser-trusted loopback origin. Use the Tailscale HTTPS address for the phone PWA. Clipboard APIs, push notifications, and service-worker caching also require a secure page. At the Tailscale HTTPS address, use the browser's Add to Home Screen or Install action. After successful caching, Mimux can open a disconnected screen when the server is down or the proxy fails; terminal and file operations still require the computer.
 
-MUX-0218 is verified through isolated CLI, server, and browser automation. Independent-computer and physical-phone verification is tracked in MUX-0221; it has not been established by the development machine's Tailscale setup. An independent phone client managing several computers is MUX-0220.
+MUX-0218 is verified through isolated CLI, server, and browser automation. Independent-computer and physical-phone verification is tracked in MUX-0221; it has not been established by the development machine's Tailscale setup.
+
+## Several computers in one app
+
+One installed app can use every computer in your tailnet. Install it from one computer's Tailscale HTTPS address. On each other computer, enable Tailscale access and run `mimux pair --via tailscale`. In the app, open Connections, choose Add computer, and enter that computer's HTTPS address and code. The app pairs and switches to it. Computers in Connections lists every paired computer and switches between them; switching reloads the app. Update every computer to a version with this feature.
+
+The app calls other computers from its own address. A computer accepts such calls only from its own site, the registrable domain that browsers compare for `SameSite` cookies. In a tailnet, every address shares the `<tailnet>.ts.net` site, so computers in another tailnet or on the public internet are refused. The device credential remains an HttpOnly cookie for the other computer's address, bound to the app's address, so that computer lists the device under the app's address. Each computer needs its own reachable WebTransport UDP port, as described [below](#webtransport-streams).
+
+Push notifications and plain LAN HTTP addresses still work only on the computer that served the app. Browser preferences are shared by all computers because they belong to the app's address.
 
 ## WebTransport streams
 

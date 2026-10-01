@@ -1,5 +1,6 @@
 use crate::terminal_layout::ProjectTerminalLayout;
 pub mod changes;
+pub mod new_project;
 pub mod terminal_tab_title;
 pub mod update_warnings;
 pub mod upload_directory;
@@ -291,8 +292,8 @@ pub struct ProjectMuxSessionName(String);
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum ProjectStatus {
-    Enabled,
-    Disabled,
+    Active,
+    Paused,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
@@ -358,6 +359,36 @@ impl ProjectPushNotifications {
             (_, false) => Self::Disabled,
         }
     }
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::FollowsDevice => "follows_device",
+            Self::Enabled => "enabled",
+            Self::Disabled => "disabled",
+        }
+    }
+}
+
+impl TryFrom<&str> for ProjectPushNotifications {
+    type Error = ProjectPushNotificationsError;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        match value {
+            "follows_device" => Ok(Self::FollowsDevice),
+            "enabled" => Ok(Self::Enabled),
+            "disabled" => Ok(Self::Disabled),
+            _ => Err(ProjectPushNotificationsError {
+                value: value.to_owned(),
+            }),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Error, Eq, PartialEq)]
+#[error("invalid project push notification setting: {value}")]
+pub struct ProjectPushNotificationsError {
+    value: String,
 }
 
 /// Decodes the stored flag: `NULL` follows the device, `1` enables, and `0` disables.
@@ -383,8 +414,16 @@ impl From<ProjectPushNotifications> for Option<bool> {
 
 impl ProjectStatus {
     #[must_use]
-    pub const fn is_enabled(self) -> bool {
-        matches!(self, Self::Enabled)
+    pub const fn is_active(self) -> bool {
+        matches!(self, Self::Active)
+    }
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Paused => "paused",
+        }
     }
 }
 
@@ -416,8 +455,7 @@ pub struct ProjectPath(PathBuf);
 impl ProjectPath {
     pub fn try_new(path: impl Into<PathBuf>) -> Result<Self, ProjectPathError> {
         let path = path.into();
-        let is_linux_absolute = path.as_os_str().as_encoded_bytes().starts_with(b"/");
-        if !path.is_absolute() && !is_linux_absolute {
+        if !crate::host_path::is_absolute(&path) {
             return Err(ProjectPathError { path });
         }
 
@@ -684,8 +722,8 @@ impl Project {
     }
 
     #[must_use]
-    pub const fn is_enabled(&self) -> bool {
-        self.status.is_enabled()
+    pub const fn is_active(&self) -> bool {
+        self.status.is_active()
     }
 }
 
@@ -744,7 +782,7 @@ mod tests {
             ProjectMuxSessionName::try_new("mimux-work").unwrap(),
             ProjectPath::try_new("/home/user/projects/mimux").unwrap(),
             Some(ProjectColor::try_new("#EF5E54").unwrap()),
-            ProjectStatus::Enabled,
+            ProjectStatus::Active,
         );
 
         assert_eq!(project.id().as_ref(), "MUX");
@@ -764,7 +802,7 @@ mod tests {
         assert_eq!(project.appearance().color_override(), None);
         assert_eq!(project.viewable_extensions().as_slice()[0].as_str(), "md");
         assert_eq!(project.file_ignore_mode(), ProjectFileIgnoreMode::GitIgnore);
-        assert_eq!(project.status(), ProjectStatus::Enabled);
+        assert_eq!(project.status(), ProjectStatus::Active);
     }
 
     #[test]
@@ -811,6 +849,21 @@ mod tests {
             Ok(ProjectFileIgnoreMode::ShowAll)
         );
         assert!(ProjectFileIgnoreMode::try_from("unknown").is_err());
+    }
+
+    #[test]
+    fn project_push_notification_settings_round_trip_their_names() {
+        for setting in [
+            ProjectPushNotifications::FollowsDevice,
+            ProjectPushNotifications::Enabled,
+            ProjectPushNotifications::Disabled,
+        ] {
+            assert_eq!(
+                ProjectPushNotifications::try_from(setting.as_str()),
+                Ok(setting)
+            );
+        }
+        assert!(ProjectPushNotifications::try_from("Enabled").is_err());
     }
 
     #[test]

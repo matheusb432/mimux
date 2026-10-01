@@ -53,6 +53,11 @@
   .ui-selectable-tile-icon { @apply grid aspect-square min-h-touch-target place-items-center motion-safe:transition-transform motion-safe:hover:-translate-y-0.5 hover:bg-surface2; }
   .ui-settings-row { @apply flex min-h-touch-target w-full items-center gap-3 border-0 border-b border-line bg-transparent px-3 text-left text-text last:border-b-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent; }
   .ui-settings-row-standard { @apply py-2.5; }
+  .ui-settings-row-field { @apply grid grid-cols-2; }
+  @media (width < 40rem) {
+    .ui-settings-row-field { @apply flex flex-col items-stretch gap-3 py-3; }
+    .ui-settings-row-field > * { @apply w-full max-w-none; }
+  }
   .ui-settings-row-compact { @apply py-2; }
   .ui-settings-row-interactive { @apply cursor-pointer hover:bg-surface2 disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent; }
   .ui-settings-row-selected { @apply ring-2 ring-inset ring-accent; }

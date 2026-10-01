@@ -1,0 +1,193 @@
+syntax = "proto3";
+
+package mimux.v1;
+
+service FileService {
+  rpc GetProfileFileScope(GetProfileFileScopeRequest) returns (GetProfileFileScopeResponse);
+  rpc ListDirectory(ListDirectoryRequest) returns (ListDirectoryResponse);
+  rpc SearchFiles(SearchFilesRequest) returns (SearchFilesResponse);
+  rpc ReadFile(ReadFileRequest) returns (ReadFileResponse);
+  rpc GetUploadFileConstraints(GetUploadFileConstraintsRequest) returns (GetUploadFileConstraintsResponse);
+  rpc UploadFile(UploadFileRequest) returns (UploadFileResponse);
+  rpc UploadProjectFile(UploadProjectFileRequest) returns (UploadProjectFileResponse);
+}
+
+message GetProfileFileScopeRequest {
+  int64 profile_id = 1;
+}
+
+message GetProfileFileScopeResponse {
+  ProfileFileScope scope = 1;
+}
+
+message ProfileFileScope {
+  oneof value {
+    AllFilesScope all_files = 1;
+    ProjectDirectoryScope project_directories = 2;
+  }
+}
+
+message AllFilesScope {}
+
+message ProjectDirectoryScope {
+  repeated ProfileFileRoot roots = 1;
+}
+
+message ProfileFileRoot {
+  string project_id = 1;
+  string path = 2;
+}
+
+message ListDirectoryRequest {
+  oneof target {
+    HomeDirectory home = 1;
+    string absolute_path = 2;
+    ProjectDirectory project = 3;
+    ProjectDirectory project_uploads = 6;
+  }
+  // Zero selects 200 entries; the maximum is 500.
+  uint32 page_size = 4;
+  // Opaque continuation for the same directory and visibility settings.
+  optional string page_token = 5;
+  // Include dot-prefixed entries while retaining project ignore rules.
+  bool show_hidden_files = 7;
+}
+
+message HomeDirectory {}
+
+message ProjectDirectory {
+  string project_id = 1;
+  string path = 2;
+}
+
+message ListDirectoryResponse {
+  DirectoryListing directory = 1;
+}
+
+message DirectoryListing {
+  string path = 1;
+  optional string parent = 2;
+  reserved 3;
+  reserved "filter_root";
+  repeated FileEntry entries = 4;
+  // Absent when the listing is complete. Pages read the current filesystem.
+  optional string next_page_token = 5;
+}
+
+message FileEntry {
+  string name = 1;
+  FileEntryKind kind = 2;
+  optional uint64 size_bytes = 3;
+  optional uint64 modified_unix_seconds = 4;
+}
+
+enum FileEntryKind {
+  FILE_ENTRY_KIND_UNSPECIFIED = 0;
+  FILE_ENTRY_KIND_DIRECTORY = 1;
+  FILE_ENTRY_KIND_FILE = 2;
+  FILE_ENTRY_KIND_SYMLINK_DIRECTORY = 3;
+  FILE_ENTRY_KIND_SYMLINK_FILE = 4;
+  FILE_ENTRY_KIND_OTHER = 5;
+}
+
+message SearchFilesRequest {
+  string query = 1;
+  oneof target {
+    HomeDirectory home = 2;
+    string absolute_path = 3;
+    ProjectDirectory project = 4;
+    int64 profile_id = 5;
+  }
+  // Match immediate children only, retaining traversal and result limits.
+  bool folder_only = 6;
+  // Include dot-prefixed entries and descend into hidden directories.
+  bool show_hidden_files = 7;
+}
+
+message SearchFilesResponse {
+  repeated SearchFileEntry entries = 1;
+  repeated SearchFilesIncompleteReason incomplete_reasons = 2;
+}
+
+message SearchFileEntry {
+  string path = 1;
+  string root_path = 2;
+  string relative_path = 3;
+  optional string project_id = 4;
+  string name = 5;
+  FileEntryKind kind = 6;
+}
+
+enum SearchFilesIncompleteReason {
+  SEARCH_FILES_INCOMPLETE_REASON_UNSPECIFIED = 0;
+  SEARCH_FILES_INCOMPLETE_REASON_DEPTH_LIMIT = 1;
+  SEARCH_FILES_INCOMPLETE_REASON_ENTRY_LIMIT = 2;
+  SEARCH_FILES_INCOMPLETE_REASON_RESULT_LIMIT = 3;
+  SEARCH_FILES_INCOMPLETE_REASON_TIME_LIMIT = 4;
+  SEARCH_FILES_INCOMPLETE_REASON_LOCATION_UNAVAILABLE = 5;
+}
+
+message ReadFileRequest {
+  string path = 1;
+}
+
+message ReadFileResponse {
+  string content_type = 1;
+  bytes data = 2;
+  // Present only for UTF-8 data in a supported language within the server's highlighting cap.
+  SyntaxHighlight syntax_highlight = 3;
+}
+
+// Semantic token ranges over `ReadFileResponse.data`, ordered and disjoint.
+// The lists have equal lengths. Token `i` starts `token_byte_gaps[i]` bytes after
+// the end of token `i - 1`, or after the start of the data for the first token,
+// and covers `token_byte_lengths[i]` bytes.
+message SyntaxHighlight {
+  repeated uint32 token_byte_gaps = 1;
+  repeated uint32 token_byte_lengths = 2;
+  repeated SyntaxTokenClass token_classes = 3;
+}
+
+enum SyntaxTokenClass {
+  SYNTAX_TOKEN_CLASS_UNSPECIFIED = 0;
+  SYNTAX_TOKEN_CLASS_KEYWORD = 1;
+  SYNTAX_TOKEN_CLASS_STRING = 2;
+  SYNTAX_TOKEN_CLASS_COMMENT = 3;
+  SYNTAX_TOKEN_CLASS_TYPE = 4;
+  SYNTAX_TOKEN_CLASS_FUNCTION = 5;
+  SYNTAX_TOKEN_CLASS_NUMBER = 6;
+  SYNTAX_TOKEN_CLASS_CONSTANT = 7;
+  SYNTAX_TOKEN_CLASS_OPERATOR = 8;
+  SYNTAX_TOKEN_CLASS_TAG = 9;
+  SYNTAX_TOKEN_CLASS_VARIABLE = 10;
+}
+
+message GetUploadFileConstraintsRequest {}
+
+message GetUploadFileConstraintsResponse {
+  reserved 1;
+  reserved "extensions_allowed";
+  uint64 size_bytes_max = 2;
+}
+
+message UploadFileRequest {
+  string directory_path = 1;
+  string file_name = 2;
+  bytes data = 3;
+}
+
+message UploadProjectFileRequest {
+  string project_id = 1;
+  string directory_path = 2;
+  string file_name = 3;
+  bytes data = 4;
+}
+
+message UploadProjectFileResponse {
+  string path = 1;
+}
+
+message UploadFileResponse {
+  string path = 1;
+  uint64 size_bytes = 2;
+}

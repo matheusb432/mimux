@@ -16,10 +16,15 @@ name = "mimux_cli"
 path = "src/lib.rs"
 
 [dependencies]
+anstyle = "1"
 anyhow = { workspace = true }
 clap = { workspace = true }
+clap-cargo = "0.18.3"
 directories = { workspace = true }
+mimux-client = { workspace = true }
+mimux-models = { workspace = true }
 mimux-native-service = { workspace = true }
+mimux-wire = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sqlx = { workspace = true }
@@ -27,10 +32,14 @@ tempfile = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["rt", "time"] }
 toml_edit = "0.25.13"
+tonic = { workspace = true }
 wait-timeout = { workspace = true }
 
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 listeners = "0.6.1"
+
+[dev-dependencies]
+prost = { workspace = true }
 
 [lints]
 workspace = true

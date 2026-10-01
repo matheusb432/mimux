@@ -92,7 +92,7 @@ fn SetupChooserContent(workspace: Workspace) -> impl IntoView {
         }
     });
     view! {
-        <div class="layout-workspace-panel-heading">
+        <div class="layout-workspace-panel-heading" data-tour=super::SETUP_TOUR_ANCHOR.value()>
             <h2>
                 {move || match workspace.section.get() {
                     Section::Keybar => t_string!(i18n, terminal_layouts.keybar_field),

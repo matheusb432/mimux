@@ -21,15 +21,17 @@ use upload_directory_field::UploadDirectoryField;
 use crate::{
     shared::{
         grpc::report_request_error,
-        toast::toast_context::ToastContext,
         ui::{
-            button::{Button, ButtonType},
+            button::ButtonType,
             checkbox::Checkbox,
             field_label::FieldLabel,
             folder_picker::{
                 FolderPicker, FolderPickerDirectory, FolderPickerLabels, FolderPickerState,
             },
+            guided_tour::GuidedTourAnchor,
+            icon_button::{IconButton, IconButtonVariant},
             list_item_text::ListItemText,
+            lucide_icon::LucideIcon,
             text_input::{TextInput, TextInputSurface},
         },
     },
@@ -52,6 +54,15 @@ const DISPLAY_NAME_INPUT_ID: &str = "project-form-display-name";
 const DIRECTORY_INPUT_ID: &str = "project-form-directory";
 const MUX_SESSION_NAME_INPUT_ID: &str = "project-form-mux-session-name";
 pub(super) const PROJECT_METADATA_FORM_ID: &str = "project-metadata-form";
+
+pub(super) const DIRECTORY_TOUR_ANCHOR: GuidedTourAnchor =
+    GuidedTourAnchor::new("project-form-directory");
+pub(super) const DISPLAY_NAME_TOUR_ANCHOR: GuidedTourAnchor =
+    GuidedTourAnchor::new("project-form-display-name");
+pub(super) const ADVANCED_TOUR_ANCHOR: GuidedTourAnchor =
+    GuidedTourAnchor::new("project-form-advanced");
+pub(super) const CREATE_TOUR_ANCHOR: GuidedTourAnchor =
+    GuidedTourAnchor::new("project-form-create");
 
 const INVALID_PROJECT_ID: &str = "invalid_project_id";
 const INVALID_DISPLAY_NAME: &str = "invalid_display_name";
@@ -104,6 +115,42 @@ impl ProjectFormValues {
                 .unwrap_or_default(),
             directory: directory.to_string(),
         }
+    }
+
+    fn with_directory(&self, directory: String, suggest: bool) -> Self {
+        let mut next = self.clone();
+        next.directory.clone_from(&directory);
+        if !suggest {
+            return next;
+        }
+        let previous = ProjectPath::try_new(self.directory.clone())
+            .map(|path| Self::suggested_from_directory(&path))
+            .unwrap_or_default();
+        let suggested = ProjectPath::try_new(directory)
+            .map(|path| Self::suggested_from_directory(&path))
+            .unwrap_or_default();
+        for (current, old, suggestion) in [
+            (
+                &mut next.project_id,
+                previous.project_id,
+                suggested.project_id,
+            ),
+            (
+                &mut next.display_name,
+                previous.display_name,
+                suggested.display_name,
+            ),
+            (
+                &mut next.mux_session_name,
+                previous.mux_session_name,
+                suggested.mux_session_name,
+            ),
+        ] {
+            if current.is_empty() || *current == old {
+                *current = suggestion;
+            }
+        }
+        next
     }
 
     fn validated(
@@ -261,7 +308,6 @@ pub(super) fn ProjectForm(
     #[prop(into)] submit_label: String,
 ) -> impl IntoView {
     let i18n = use_i18n();
-    let toasts = expect_context::<ToastContext>();
     let (project, creating) = match &mode {
         ProjectFormMode::Create { .. } => (None, true),
         ProjectFormMode::Update { project, .. } => (Some(project.clone()), false),
@@ -337,7 +383,7 @@ pub(super) fn ProjectForm(
     let mux_session_name_form = form.clone();
     let submit_form = form.clone();
     let submit = Callback::new(move |()| {
-        if pending.get_untracked() || directory.with_untracked(String::is_empty) {
+        if pending.get_untracked() {
             return;
         }
         submission_attempted.set(true);
@@ -393,33 +439,28 @@ pub(super) fn ProjectForm(
             )),
         }
     });
-    let fields_disabled = Signal::derive(move || pending.get() || directory.with(String::is_empty));
+    let fields_disabled = pending;
     let directory_form_for_picker = form.clone();
     let select_directory = Callback::new(move |path: String| {
-        let Ok(path) = ProjectPath::try_new(path) else {
-            return;
-        };
-        directory.set(path.to_string());
-        set_form_field(
-            &directory_form_for_picker,
-            DIRECTORY_FIELD,
-            path.to_string(),
-        );
-        if creating {
-            let suggested = ProjectFormValues::suggested_from_directory(&path);
-            for (field, signal, value) in [
-                (PROJECT_ID_FIELD, project_id, suggested.project_id),
-                (DISPLAY_NAME_FIELD, display_name, suggested.display_name),
-                (
-                    MUX_SESSION_NAME_FIELD,
-                    mux_session_name,
-                    suggested.mux_session_name,
-                ),
-            ] {
-                signal.set(value.clone());
-                set_form_field(&directory_form_for_picker, field, value);
-            }
-            toasts.success(t_string!(i18n, project_form.suggested_values));
+        let values = ProjectFormValues {
+            project_id: project_id.get_untracked(),
+            display_name: display_name.get_untracked(),
+            directory: directory.get_untracked(),
+            mux_session_name: mux_session_name.get_untracked(),
+        }
+        .with_directory(path, creating);
+        for (field, signal, value) in [
+            (DIRECTORY_FIELD, directory, values.directory),
+            (PROJECT_ID_FIELD, project_id, values.project_id),
+            (DISPLAY_NAME_FIELD, display_name, values.display_name),
+            (
+                MUX_SESSION_NAME_FIELD,
+                mux_session_name,
+                values.mux_session_name,
+            ),
+        ] {
+            signal.set(value.clone());
+            set_form_field(&directory_form_for_picker, field, value);
         }
     });
 
@@ -449,11 +490,16 @@ pub(super) fn ProjectForm(
             <div class="ui-form-panel" class:hidden=move || !terminal_only.get()>
                 <crate::views::terminal::terminal_layouts::layout_selector::ProjectTerminalLayoutField value=terminal_layout />
             </div>
-            <div class="ui-form-panel" class:hidden=move || terminal_only.get()>
-                <fieldset class="flex min-w-0 flex-col gap-1.5" disabled=move || pending.get()>
+            <div class="ui-form-panel project-form-fields" class:hidden=move || terminal_only.get()>
+                <fieldset
+                    class="flex min-w-0 flex-col gap-1.5"
+                    data-tour=DIRECTORY_TOUR_ANCHOR.value()
+                    disabled=move || pending.get()
+                >
                     <FieldLabel
                         for_id=DIRECTORY_INPUT_ID
                         label=t_string!(i18n, project_form.directory)
+                        hint=t_string!(i18n, project_form.directory_hint)
                     />
                     <TextInput
                         id=DIRECTORY_INPUT_ID
@@ -463,9 +509,8 @@ pub(super) fn ProjectForm(
                         placeholder=t_string!(i18n, project_form.directory_placeholder)
                         aria_label=t_string!(i18n, project_form.directory)
                         error=directory_error
-                        read_only=true
                         required=true
-                        on_input=Callback::new(|_| {})
+                        on_input=select_directory
                     />
                     <FolderPicker
                         state=picker_state
@@ -484,25 +529,7 @@ pub(super) fn ProjectForm(
                     />
                 </fieldset>
                 <ProjectTextField
-                    id=PROJECT_ID_INPUT_ID
-                    name=PROJECT_ID_FIELD
-                    label=t_string!(i18n, project_form.project_id)
-                    hint=t_string!(i18n, project_form.project_id_hint)
-                    placeholder=t_string!(i18n, project_form.project_id_placeholder)
-                    value=project_id
-                    error=project_id_error
-                    disabled=Signal::derive(move || !creating || fields_disabled.get())
-                    required=true
-                    on_input=Callback::new(move |value: String| {
-                        if creating {
-                            let session = value.trim().to_ascii_lowercase();
-                            mux_session_name.set(session.clone());
-                            set_form_field(&project_id_form, MUX_SESSION_NAME_FIELD, session);
-                        }
-                        set_form_field(&project_id_form, PROJECT_ID_FIELD, value);
-                    })
-                />
-                <ProjectTextField
+                    attr:data-tour=DISPLAY_NAME_TOUR_ANCHOR.value()
                     id=DISPLAY_NAME_INPUT_ID
                     name=DISPLAY_NAME_FIELD
                     label=t_string!(i18n, project_form.display_name)
@@ -515,77 +542,119 @@ pub(super) fn ProjectForm(
                         set_form_field(&display_name_form, DISPLAY_NAME_FIELD, value);
                     })
                 />
-                <ProjectTextField
-                    id=MUX_SESSION_NAME_INPUT_ID
-                    name=MUX_SESSION_NAME_FIELD
-                    label=t_string!(i18n, project_form.mux_session_name)
-                    hint=t_string!(i18n, project_form.mux_session_name_hint)
-                    placeholder=t_string!(i18n, project_form.mux_session_name_placeholder)
-                    value=mux_session_name
-                    error=mux_session_name_error
-                    disabled=fields_disabled
-                    required=true
-                    on_input=Callback::new(move |value| {
-                        set_form_field(&mux_session_name_form, MUX_SESSION_NAME_FIELD, value);
-                    })
-                />
-                <UploadDirectoryField
-                    initial=initial_upload_directory.get_value()
-                    value=upload_directory
-                    project_directory=directory
-                    disabled=fields_disabled
-                    submission_attempted
-                />
-                <Checkbox
-                    checked=Signal::derive(move || {
-                        file_ignore_mode.get() == ProjectFileIgnoreMode::GitIgnore
-                    })
-                    disabled=fields_disabled
-                    aria_label=t_string!(i18n, project_form.hide_git_ignored_files)
-                    on_change=Callback::new(move |enabled| {
-                        file_ignore_mode
-                            .set(
-                                if enabled {
-                                    ProjectFileIgnoreMode::GitIgnore
-                                } else {
-                                    ProjectFileIgnoreMode::ShowAll
-                                },
-                            );
-                    })
+                <details
+                    class="project-form-advanced"
+                    open=move || !creating || submission_attempted.get()
                 >
-                    <ListItemText>
-                        <span>{t_string!(i18n, project_form.hide_git_ignored_files)}</span>
-                        <span>{t_string!(i18n, project_form.hide_git_ignored_files_hint)}</span>
-                    </ListItemText>
-                </Checkbox>
-                <Show when=move || push_device_subscribed.get()>
-                    <Checkbox
-                        checked=Signal::from(push_notifications_enabled)
-                        disabled=fields_disabled
-                        aria_label=t_string!(i18n, project_form.push_notifications)
-                        on_change=Callback::new(move |enabled| {
-                            push_notifications_enabled.set(enabled);
-                        })
-                    >
-                        <ListItemText>
-                            <span>{t_string!(i18n, project_form.push_notifications)}</span>
-                            <span>{t_string!(i18n, project_form.push_notifications_hint)}</span>
-                        </ListItemText>
-                    </Checkbox>
-                </Show>
+                    <summary data-tour=ADVANCED_TOUR_ANCHOR
+                        .value()>{t_string!(i18n, project_form.advanced)}</summary>
+                    <div class="project-form-fields flex min-w-0 flex-col gap-4">
+                        <ProjectTextField
+                            id=PROJECT_ID_INPUT_ID
+                            name=PROJECT_ID_FIELD
+                            label=t_string!(i18n, project_form.project_id)
+                            hint=t_string!(i18n, project_form.project_id_hint)
+                            placeholder=t_string!(i18n, project_form.project_id_placeholder)
+                            value=project_id
+                            error=project_id_error
+                            disabled=Signal::derive(move || !creating || fields_disabled.get())
+                            required=true
+                            on_input=Callback::new(move |value: String| {
+                                if creating {
+                                    let session = value.trim().to_ascii_lowercase();
+                                    mux_session_name.set(session.clone());
+                                    set_form_field(
+                                        &project_id_form,
+                                        MUX_SESSION_NAME_FIELD,
+                                        session,
+                                    );
+                                }
+                                set_form_field(&project_id_form, PROJECT_ID_FIELD, value);
+                            })
+                        />
+                        <ProjectTextField
+                            id=MUX_SESSION_NAME_INPUT_ID
+                            name=MUX_SESSION_NAME_FIELD
+                            label=t_string!(i18n, project_form.mux_session_name)
+                            hint=t_string!(i18n, project_form.mux_session_name_hint)
+                            placeholder=t_string!(i18n, project_form.mux_session_name_placeholder)
+                            value=mux_session_name
+                            error=mux_session_name_error
+                            disabled=fields_disabled
+                            required=true
+                            on_input=Callback::new(move |value| {
+                                set_form_field(
+                                    &mux_session_name_form,
+                                    MUX_SESSION_NAME_FIELD,
+                                    value,
+                                );
+                            })
+                        />
+                        <UploadDirectoryField
+                            initial=initial_upload_directory.get_value()
+                            value=upload_directory
+                            project_directory=directory
+                            disabled=fields_disabled
+                            submission_attempted
+                        />
+                        <Checkbox
+                            checked=Signal::derive(move || {
+                                file_ignore_mode.get() == ProjectFileIgnoreMode::GitIgnore
+                            })
+                            disabled=fields_disabled
+                            aria_label=t_string!(i18n, project_form.hide_git_ignored_files)
+                            on_change=Callback::new(move |enabled| {
+                                file_ignore_mode
+                                    .set(
+                                        if enabled {
+                                            ProjectFileIgnoreMode::GitIgnore
+                                        } else {
+                                            ProjectFileIgnoreMode::ShowAll
+                                        },
+                                    );
+                            })
+                        >
+                            <ListItemText>
+                                <span>{t_string!(i18n, project_form.hide_git_ignored_files)}</span>
+                                <span>
+                                    {t_string!(i18n, project_form.hide_git_ignored_files_hint)}
+                                </span>
+                            </ListItemText>
+                        </Checkbox>
+                        <Show when=move || push_device_subscribed.get()>
+                            <Checkbox
+                                checked=Signal::from(push_notifications_enabled)
+                                disabled=fields_disabled
+                                aria_label=t_string!(i18n, project_form.push_notifications)
+                                on_change=Callback::new(move |enabled| {
+                                    push_notifications_enabled.set(enabled);
+                                })
+                            >
+                                <ListItemText>
+                                    <span>{t_string!(i18n, project_form.push_notifications)}</span>
+                                    <span>
+                                        {t_string!(i18n, project_form.push_notifications_hint)}
+                                    </span>
+                                </ListItemText>
+                            </Checkbox>
+                        </Show>
+                    </div>
+                </details>
             </div>
 
             {creating
                 .then(|| {
                     view! {
-                        <div class="mt-4 flex justify-end">
-                            <Button
+                        <div class="project-create-actions" data-tour=CREATE_TOUR_ANCHOR.value()>
+                            <IconButton
+                                variant=IconButtonVariant::Primary
                                 button_type=ButtonType::Submit
-                                loading=pending
+                                aria_label=submit_label
+                                aria_busy=pending
                                 disabled=fields_disabled
                             >
-                                {submit_label.clone()}
-                            </Button>
+                                <LucideIcon icon=icondata::LuPlus size=24 />
+                            </IconButton>
                         </div>
                     }
                 })}
@@ -612,7 +681,7 @@ fn ProjectTextField(
     });
 
     view! {
-        <div class="flex flex-col gap-1.5">
+        <div class="project-text-field flex flex-col gap-1.5">
             {hint
                 .map_or_else(
                     || view! { <FieldLabel for_id=id.clone() label=label.clone() /> }.into_any(),
@@ -711,6 +780,38 @@ mod tests {
         assert_eq!(values.display_name, "my-project");
         assert_eq!(values.project_id, "MPRJ");
         assert_eq!(values.mux_session_name, "mprj");
+    }
+
+    #[test]
+    fn directory_edits_update_suggestions_without_overwriting_custom_fields() {
+        let suggested = ProjectFormValues::default().with_directory("/srv/mobile".to_owned(), true);
+        let mut customized = suggested.clone();
+        customized.display_name = "My workspace".to_owned();
+        customized.mux_session_name = "custom-session".to_owned();
+        let changed = customized.with_directory("/srv/terminal".to_owned(), true);
+        assert_eq!(changed.project_id, "TRMN");
+        assert_eq!(changed.display_name, "My workspace");
+        assert_eq!(changed.mux_session_name, "custom-session");
+        assert_eq!(changed.directory, "/srv/terminal");
+
+        let updated = suggested.with_directory("/srv/terminal".to_owned(), false);
+        assert_eq!(updated.project_id, suggested.project_id);
+        assert_eq!(updated.display_name, suggested.display_name);
+        assert_eq!(updated.mux_session_name, suggested.mux_session_name);
+        let invalid = customized.with_directory("relative/path".to_owned(), true);
+        assert_eq!(invalid.directory, "relative/path");
+        assert!(invalid.project_id.is_empty());
+        assert_eq!(invalid.display_name, "My workspace");
+        assert_eq!(invalid.mux_session_name, "custom-session");
+
+        let cleared = suggested.with_directory(String::new(), true);
+        assert!(cleared.project_id.is_empty());
+        assert!(cleared.display_name.is_empty());
+        assert!(cleared.mux_session_name.is_empty());
+        let replaced = cleared.with_directory("/srv/terminal".to_owned(), true);
+        assert_eq!(replaced.project_id, "TRMN");
+        assert_eq!(replaced.display_name, "terminal");
+        assert_eq!(replaced.mux_session_name, "trmn");
     }
 
     #[test]

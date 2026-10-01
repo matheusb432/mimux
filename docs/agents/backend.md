@@ -12,7 +12,7 @@ Keep application operations local to their feature. Add a shared helper or port 
 
 ## Diagnostics
 
-The server process root installs the only `tracing` subscriber. It writes JSONL records to `mimux-server.jsonl` under the log directory selected by `paths::resolve_log_directory`: `~/.local/state/mimux/logs` for an installed release server, `$XDG_STATE_HOME/mimux/logs` when that variable is set, and `.run/dev-state/logs` for hermetic and debug runs. The same records reach stderr, so the systemd journal keeps a copy. `MIMUX_LOG` accepts a `tracing` env-filter directive such as `debug` or `mimux_infra=debug` and defaults to `info`.
+The server process root installs the only `tracing` subscriber. It writes JSONL records to `mimux-server.jsonl` under the log directory selected by `paths::resolve_log_directory`: `~/.local/state/mimux/logs` for an installed release server, `$XDG_STATE_HOME/mimux/logs` when that variable is set, and `.run/dev-state/logs` for hermetic and debug runs. On Linux, and whenever stderr is a terminal, the same records reach stderr, so the systemd journal keeps a copy; launchd's unrotated stderr file on macOS receives only panics and startup failures. `MIMUX_LOG` accepts a `tracing` env-filter directive such as `debug` or `mimux_infra=debug` and defaults to `info`.
 
 Emit diagnostics as structured `tracing` events with named fields. Log every external child process at the adapter boundary: the spawned command, its pid, each signal Mimux sends, and its exit status. Routine tmux pane scans and quick-read directory lookups log at debug level and their process failures at warn. Directory lookup diagnostics at info would feed back into quick-read when a terminal follows the server log.
 
@@ -22,7 +22,7 @@ The migration catalog lives in `crates/mimux-migrator/migrations` and uses gaple
 
 SQLx checks queries online against the ignored `.run/dev-state/data/mimux/mimux.db`. `just setup`, `just infra migrate-dev`, and the build automation initialize that disposable database without a query cache.
 
-Infrastructure applies the embedded catalog while constructing the server's runtime pool, before any listener is bound or application state is read. A per-database lock serializes concurrent starts, SQLx applies each migration transactionally, and readiness validation rejects dirty, unknown, or changed ledger entries. `just infra migrate` enters the same library through xtask for explicit maintenance; there is no shipped migrator executable.
+Infrastructure applies the embedded catalog while constructing the server's runtime pool, before any listener is bound or application state is read. A per-database lock serializes concurrent starts, SQLx applies each migration transactionally, and readiness validation rejects dirty, unknown, or changed ledger entries. Starting the server is the only way to migrate the platform database; there is no shipped migrator executable.
 
 ## Application database stores
 
@@ -40,7 +40,8 @@ The process root stops and joins the adapter worker after draining requests. Wor
 - Join spawned work. Abort-on-drop is a safety net, not the normal lifecycle.
 - Bound queues, admission, waits, and shutdown. Treat saturation as a visible stop or refusal instead of buffering without limit.
 - Keep blocking reads, process shutdown, and thread joins off asynchronous workers.
-- Keep protocol frames, capacities, heartbeat policy, and shutdown timings in source-owned types and tests rather than duplicating their values in agent documentation.
+- Let the WebTransport connection's QUIC keep-alive and idle timeout detect a vanished peer. A lost connection ends every stream on it, so streams carry no application heartbeats.
+- Keep protocol frames, capacities, keep-alive timing, and shutdown timings in source-owned types and tests rather than duplicating their values in agent documentation.
 
 ## Backend tests
 

@@ -1,41 +1,80 @@
-use std::{fs, path::Path};
+use std::path::PathBuf;
 
-use anyhow::{Context as _, Result, ensure};
+use anyhow::Result;
 use mimux_benchmarks::{
-    custom_report::{ReportCompatibility, SourceIdentity, read_json},
-    statistics::{median_u64, percentile_u64},
+    budget::Budget,
+    comparison::{Comparison, Metric, Polarity},
+    custom_report::{LaunchReport, ReportEnvelope, ReportIdentity},
+    progress::Step,
+    statistics::{
+        mean, measurement_f64, mebibytes_from_bytes, microseconds_from_nanoseconds,
+        milliseconds_from_nanoseconds, percentile_95,
+    },
 };
 use serde::{Deserialize, Serialize};
 
-use super::workload::{RUN_COUNT, SemanticObservation, WorkloadManifest};
+use super::workload::{self, BenchmarkFixture};
 
-const REPORT_SCHEMA_VERSION: u32 = 2;
-pub(super) const ARTIFACT_DIRECTORY: &str = ".artifacts/benchmarks/file-ignore";
-pub(super) const CURRENT_REPORT: &str = ".artifacts/benchmarks/file-ignore/current.json";
-pub(super) const BASELINE_REPORT: &str = ".artifacts/benchmarks/file-ignore/baseline.json";
+const REPORT_SCHEMA_VERSION: u32 = 3;
+const ARTIFACT_DIRECTORY: &str = ".artifacts/benchmarks/file-ignore";
 
-pub(super) type FileIgnoreCompatibility = ReportCompatibility<WorkloadManifest>;
-
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
-struct AcceptanceBudgets {
-    cold_wall_time_ns_max: u64,
-    cached_p95_extra_ns_max: u64,
-    cached_cpu_ratio_percent_max: u64,
-    peak_rss_ratio_percent_max: u64,
-    peak_rss_extra_bytes_max: u64,
-}
-
-impl AcceptanceBudgets {
-    const fn fixed() -> Self {
-        Self {
-            cold_wall_time_ns_max: 100_000_000,
-            cached_p95_extra_ns_max: 250_000,
-            cached_cpu_ratio_percent_max: 125,
-            peak_rss_ratio_percent_max: 110,
-            peak_rss_extra_bytes_max: 8 * 1_024 * 1_024,
-        }
-    }
-}
+/// Peak memory may grow by 10% or 8 MiB, whichever is larger.
+const PEAK_RSS_BUDGET: Budget = Budget::Growth {
+    factor: 1.1,
+    increase: 8.0,
+};
+const COLD_METRICS: [Metric<LaunchSample>; 2] = [
+    Metric {
+        name: "wall time (ms)",
+        polarity: Polarity::LowerIsBetter,
+        budget: Some(Budget::Ceiling(100.0)),
+        measure: |sample| milliseconds_from_nanoseconds(sample.cold.wall_time_ns),
+    },
+    Metric {
+        name: "peak process-tree RSS (MiB)",
+        polarity: Polarity::LowerIsBetter,
+        budget: Some(PEAK_RSS_BUDGET),
+        measure: |sample| mebibytes_from_bytes(sample.cold.peak_process_tree_rss_bytes),
+    },
+];
+const CACHED_METRICS: [Metric<LaunchSample>; 5] = [
+    Metric {
+        name: "request latency (µs)",
+        polarity: Polarity::LowerIsBetter,
+        budget: None,
+        measure: |sample| mean(sample.cached.latencies_microseconds()).unwrap_or(f64::NAN),
+    },
+    Metric {
+        name: "request latency p95 (µs)",
+        polarity: Polarity::LowerIsBetter,
+        budget: Some(Budget::increase(250.0)),
+        measure: |sample| {
+            percentile_95(&sample.cached.latencies_microseconds().collect::<Vec<_>>())
+                .unwrap_or(f64::NAN)
+        },
+    },
+    Metric {
+        name: "server CPU per request (µs)",
+        polarity: Polarity::LowerIsBetter,
+        budget: Some(Budget::factor(1.25)),
+        measure: |sample| {
+            microseconds_from_nanoseconds(sample.cached.server_cpu_time_ns)
+                / measurement_f64(sample.cached.request_count)
+        },
+    },
+    Metric {
+        name: "peak process-tree RSS (MiB)",
+        polarity: Polarity::LowerIsBetter,
+        budget: Some(PEAK_RSS_BUDGET),
+        measure: |sample| mebibytes_from_bytes(sample.cached.peak_process_tree_rss_bytes),
+    },
+    Metric {
+        name: "retained process-tree RSS (MiB)",
+        polarity: Polarity::LowerIsBetter,
+        budget: None,
+        measure: |sample| mebibytes_from_bytes(sample.cached.process_tree_rss_bytes_after),
+    },
+];
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(super) struct WorkloadSample {
@@ -43,297 +82,72 @@ pub(super) struct WorkloadSample {
     pub(super) wall_time_ns: u64,
     pub(super) latency_samples_ns: Vec<u64>,
     pub(super) server_cpu_time_ns: u64,
-    pub(super) process_tree_rss_bytes_before: u64,
     pub(super) peak_process_tree_rss_bytes: u64,
     pub(super) process_tree_rss_bytes_after: u64,
 }
 
+impl WorkloadSample {
+    fn latencies_microseconds(&self) -> impl Iterator<Item = f64> {
+        self.latency_samples_ns
+            .iter()
+            .copied()
+            .map(microseconds_from_nanoseconds)
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(super) struct LaunchSample {
-    pub(super) launch: u8,
+    pub(super) launch: usize,
     pub(super) cold: WorkloadSample,
     pub(super) cached: WorkloadSample,
-    pub(super) semantics: SemanticObservation,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
-struct AggregateMetrics {
-    cold_wall_time_ns_median: u64,
-    cold_wall_time_ns_max: u64,
-    cached_wall_time_ns_per_request_median: u64,
-    cached_latency_ns_p50: u64,
-    cached_latency_ns_p95: u64,
-    cached_latency_ns_p99: u64,
-    cached_server_cpu_time_ns_per_request_median: u64,
-    peak_process_tree_rss_bytes_median: u64,
-    retained_process_tree_rss_bytes_median: u64,
+/// Lists one release-server project through its gRPC boundary, cold and then cached.
+pub(super) struct FileIgnoreReport {
+    pub(super) server_executable: PathBuf,
+    pub(super) fixture: BenchmarkFixture,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-struct Finding {
-    metric: String,
-    baseline_value: Option<u64>,
-    current_value: u64,
-    observed_value: u64,
-    acceptance_limit: String,
-    unit: String,
-    passed: bool,
-}
+impl LaunchReport for FileIgnoreReport {
+    type Sample = LaunchSample;
+    type Workload = ();
+    type Details = ();
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-struct BaselineReference {
-    revision: String,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub(super) struct BenchmarkReport {
-    schema_version: u32,
-    generated_unix_seconds: u64,
-    source: SourceIdentity,
-    compatibility: FileIgnoreCompatibility,
-    budgets: AcceptanceBudgets,
-    baseline_reference: Option<BaselineReference>,
-    samples: Vec<LaunchSample>,
-    aggregate: AggregateMetrics,
-    findings: Vec<Finding>,
-    all_budgets_passed: bool,
-    decision: String,
-}
-
-impl BenchmarkReport {
-    pub(super) fn build(
-        generated_unix_seconds: u64,
-        source: SourceIdentity,
-        compatibility: FileIgnoreCompatibility,
-        samples: Vec<LaunchSample>,
-        baseline: Option<&Self>,
-    ) -> Result<Self> {
-        let aggregate = aggregate(&samples)?;
-        let budgets = AcceptanceBudgets::fixed();
-        let findings = build_findings(&aggregate, baseline, &budgets);
-        let all_budgets_passed = findings.iter().all(|finding| finding.passed);
-        Ok(Self {
+    fn identity(&self) -> ReportIdentity {
+        ReportIdentity {
+            name: "file-ignore".to_owned(),
+            directory: ARTIFACT_DIRECTORY,
+            file_prefix: "",
             schema_version: REPORT_SCHEMA_VERSION,
-            generated_unix_seconds,
-            source,
-            compatibility,
-            budgets,
-            baseline_reference: baseline.map(|report| BaselineReference {
-                revision: report.source.revision().to_owned(),
-            }),
-            samples,
-            aggregate,
-            findings,
-            all_budgets_passed,
-            decision: decision(baseline.is_some(), all_budgets_passed),
-        })
-    }
-
-    pub(super) const fn all_budgets_passed(&self) -> bool {
-        self.all_budgets_passed
-    }
-}
-
-fn aggregate(samples: &[LaunchSample]) -> Result<AggregateMetrics> {
-    ensure!(
-        samples.len() == usize::from(RUN_COUNT),
-        "benchmark must contain {RUN_COUNT} launches"
-    );
-    let semantics = &samples[0].semantics;
-    ensure!(
-        samples.iter().all(|sample| sample.semantics == *semantics),
-        "benchmark launches returned different directory listings"
-    );
-    let cached_latencies = samples
-        .iter()
-        .flat_map(|sample| sample.cached.latency_samples_ns.iter().copied())
-        .collect::<Vec<_>>();
-    let cold_wall_time_ns_max = samples
-        .iter()
-        .map(|sample| sample.cold.wall_time_ns)
-        .max()
-        .context("benchmark returned no cold samples")?;
-    Ok(AggregateMetrics {
-        cold_wall_time_ns_median: median_u64(
-            samples.iter().map(|sample| sample.cold.wall_time_ns),
-        )?,
-        cold_wall_time_ns_max,
-        cached_wall_time_ns_per_request_median: median_u64(
-            samples
-                .iter()
-                .map(|sample| sample.cached.wall_time_ns / sample.cached.request_count),
-        )?,
-        cached_latency_ns_p50: percentile_u64(&cached_latencies, 50)?,
-        cached_latency_ns_p95: percentile_u64(&cached_latencies, 95)?,
-        cached_latency_ns_p99: percentile_u64(&cached_latencies, 99)?,
-        cached_server_cpu_time_ns_per_request_median: median_u64(
-            samples
-                .iter()
-                .map(|sample| sample.cached.server_cpu_time_ns / sample.cached.request_count),
-        )?,
-        peak_process_tree_rss_bytes_median: median_u64(samples.iter().map(|sample| {
-            sample
-                .cold
-                .peak_process_tree_rss_bytes
-                .max(sample.cached.peak_process_tree_rss_bytes)
-        }))?,
-        retained_process_tree_rss_bytes_median: median_u64(
-            samples
-                .iter()
-                .map(|sample| sample.cached.process_tree_rss_bytes_after),
-        )?,
-    })
-}
-
-fn build_findings(
-    current: &AggregateMetrics,
-    baseline: Option<&BenchmarkReport>,
-    budgets: &AcceptanceBudgets,
-) -> Vec<Finding> {
-    let baseline_metrics = baseline.map(|report| report.aggregate);
-    let mut findings = vec![Finding {
-        metric: "cold_wall_time".to_owned(),
-        baseline_value: baseline_metrics.map(|metrics| metrics.cold_wall_time_ns_max),
-        current_value: current.cold_wall_time_ns_max,
-        observed_value: current.cold_wall_time_ns_max,
-        acceptance_limit: format!("value <= {}", budgets.cold_wall_time_ns_max),
-        unit: "nanoseconds".to_owned(),
-        passed: current.cold_wall_time_ns_max <= budgets.cold_wall_time_ns_max,
-    }];
-    let Some(baseline) = baseline_metrics else {
-        return findings;
-    };
-
-    let cached_p95_delta = current
-        .cached_latency_ns_p95
-        .saturating_sub(baseline.cached_latency_ns_p95);
-    findings.push(Finding {
-        metric: "cached_latency_p95".to_owned(),
-        baseline_value: Some(baseline.cached_latency_ns_p95),
-        current_value: current.cached_latency_ns_p95,
-        observed_value: cached_p95_delta,
-        acceptance_limit: format!("delta <= {}", budgets.cached_p95_extra_ns_max),
-        unit: "nanoseconds".to_owned(),
-        passed: cached_p95_delta <= budgets.cached_p95_extra_ns_max,
-    });
-
-    let cpu_limit = percentage_limit(
-        baseline.cached_server_cpu_time_ns_per_request_median,
-        budgets.cached_cpu_ratio_percent_max,
-    );
-    findings.push(Finding {
-        metric: "cached_server_cpu_time_per_request".to_owned(),
-        baseline_value: Some(baseline.cached_server_cpu_time_ns_per_request_median),
-        current_value: current.cached_server_cpu_time_ns_per_request_median,
-        observed_value: current.cached_server_cpu_time_ns_per_request_median,
-        acceptance_limit: format!(
-            "value <= {cpu_limit} ({}% of baseline)",
-            budgets.cached_cpu_ratio_percent_max
-        ),
-        unit: "nanoseconds".to_owned(),
-        passed: current.cached_server_cpu_time_ns_per_request_median <= cpu_limit,
-    });
-
-    let rss_ratio_limit = percentage_limit(
-        baseline.peak_process_tree_rss_bytes_median,
-        budgets.peak_rss_ratio_percent_max,
-    );
-    let rss_absolute_limit = baseline
-        .peak_process_tree_rss_bytes_median
-        .saturating_add(budgets.peak_rss_extra_bytes_max);
-    let rss_limit = rss_ratio_limit.max(rss_absolute_limit);
-    findings.push(Finding {
-        metric: "peak_process_tree_rss".to_owned(),
-        baseline_value: Some(baseline.peak_process_tree_rss_bytes_median),
-        current_value: current.peak_process_tree_rss_bytes_median,
-        observed_value: current.peak_process_tree_rss_bytes_median,
-        acceptance_limit: format!(
-            "value <= {rss_limit} ({}% or +{} bytes)",
-            budgets.peak_rss_ratio_percent_max, budgets.peak_rss_extra_bytes_max
-        ),
-        unit: "bytes".to_owned(),
-        passed: current.peak_process_tree_rss_bytes_median <= rss_limit,
-    });
-    findings
-}
-
-fn percentage_limit(value: u64, percentage: u64) -> u64 {
-    let scaled = u128::from(value).saturating_mul(u128::from(percentage)) / 100;
-    u64::try_from(scaled).unwrap_or(u64::MAX)
-}
-
-fn decision(has_baseline: bool, all_budgets_passed: bool) -> String {
-    match (has_baseline, all_budgets_passed) {
-        (false, true) => "capture the compatible file-ignore performance baseline".to_owned(),
-        (true, true) => {
-            "retain effective-directory filtering; semantics and resource budgets pass".to_owned()
+            workload: workload::identity(),
         }
-        (_, false) => "reject the measured implementation; a resource budget failed".to_owned(),
+    }
+
+    fn workloads(&self) -> &[()] {
+        &[()]
+    }
+
+    async fn measure(
+        &self,
+        step: &mut Step<'_>,
+        launch: usize,
+        (): &(),
+    ) -> Result<Vec<LaunchSample>> {
+        let sample =
+            super::collect_launch(step, launch, &self.server_executable, self.fixture.path())
+                .await?;
+        Ok(vec![sample])
+    }
+
+    fn details(&self) {}
+
+    fn compare(&self, comparison: &mut Comparison<'_, ReportEnvelope<LaunchSample>>) {
+        comparison
+            .metrics("cold listing", &COLD_METRICS, launches)
+            .metrics("cached listings", &CACHED_METRICS, launches);
     }
 }
 
-pub(super) fn load_baseline(
-    path: &Path,
-    update: bool,
-    compatibility: &FileIgnoreCompatibility,
-) -> Result<Option<BenchmarkReport>> {
-    if !path.is_file() {
-        ensure!(
-            update,
-            "{BASELINE_REPORT} is missing; establish it with `just bench-files --update`"
-        );
-        return Ok(None);
-    }
-    let baseline = read_json::<BenchmarkReport>(path, "file-ignore benchmark baseline")?;
-    ensure!(
-        baseline.schema_version == REPORT_SCHEMA_VERSION,
-        "file-ignore benchmark baseline schema {} is incompatible with schema {REPORT_SCHEMA_VERSION}",
-        baseline.schema_version
-    );
-    ensure!(
-        baseline.compatibility == *compatibility,
-        "file-ignore benchmark baseline is incompatible with this runner or workload"
-    );
-    Ok(Some(baseline))
-}
-
-pub(super) fn create_artifact_directory(root: &Path) -> Result<()> {
-    fs::create_dir_all(root.join(ARTIFACT_DIRECTORY))
-        .context("creating the file-ignore benchmark artifact directory")
-}
-
-pub(super) fn print(report: &BenchmarkReport, baseline: Option<&BenchmarkReport>) {
-    println!("file-ignore comparison source={}", report.source.revision());
-    for sample in &report.samples {
-        let cached_p95 = percentile_u64(&sample.cached.latency_samples_ns, 95).unwrap_or_default();
-        println!(
-            "sample launch={} cold_us={} cached_p95_us={} cached_cpu_ns_per_rpc={} peak_rss_kib={}",
-            sample.launch,
-            sample.cold.wall_time_ns / 1_000,
-            cached_p95 / 1_000,
-            sample.cached.server_cpu_time_ns / sample.cached.request_count,
-            sample
-                .cold
-                .peak_process_tree_rss_bytes
-                .max(sample.cached.peak_process_tree_rss_bytes)
-                / 1_024,
-        );
-    }
-    for finding in &report.findings {
-        println!(
-            "finding metric={} baseline={:?} current={} observed={} limit={} unit={} passed={}",
-            finding.metric,
-            finding.baseline_value,
-            finding.current_value,
-            finding.observed_value,
-            finding.acceptance_limit,
-            finding.unit,
-            finding.passed,
-        );
-    }
-    if let Some(baseline) = baseline {
-        println!("compatible_baseline_source={}", baseline.source.revision());
-    }
-    println!("decision={}", report.decision);
-    println!("current_report={CURRENT_REPORT}");
+fn launches(report: &ReportEnvelope<LaunchSample>) -> Vec<&LaunchSample> {
+    report.samples.iter().collect()
 }

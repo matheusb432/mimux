@@ -13,12 +13,14 @@ use axum::{
 };
 use mimux_application::connections::{get_lan_configuration, save_lan_configuration};
 use mimux_infra::connections::lan_addresses;
-use mimux_models::connections::{ConnectionOrigin, LanConfiguration};
-use mimux_wire::pb;
+use mimux_models::connections::{ConnectionOrigin, LanAccessIssue, LanConfiguration, LanStatus};
+use mimux_wire::pb::ErrorReason;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
+use tonic::Code;
 
 use super::ListenerCancellation;
+use crate::grpc::connections::connection_error;
 
 pub(crate) struct LanRuntime {
     database: sqlx::SqlitePool,
@@ -29,7 +31,7 @@ pub(crate) struct LanRuntime {
 struct LanState {
     configuration: LanConfiguration,
     running: Option<RunningLan>,
-    error: Option<String>,
+    issue: Option<LanAccessIssue>,
 }
 
 struct RunningLan {
@@ -46,7 +48,7 @@ impl LanRuntime {
             state: Mutex::new(LanState {
                 configuration,
                 running: None,
-                error: None,
+                issue: None,
             }),
         }))
     }
@@ -68,8 +70,10 @@ impl LanRuntime {
             return if port.is_none_or(|port| port == state.configuration.port) {
                 Ok(())
             } else {
-                Err(tonic::Status::failed_precondition(
+                Err(connection_error(
+                    Code::FailedPrecondition,
                     "Disable LAN access before changing its port.",
+                    ErrorReason::LanEnabledOnAnotherPort,
                 ))
             };
         }
@@ -77,22 +81,36 @@ impl LanRuntime {
             .application
             .get()
             .and_then(Weak::upgrade)
-            .ok_or_else(|| tonic::Status::unavailable("Connection setup is starting."))?;
+            .ok_or_else(|| {
+                connection_error(
+                    Code::Unavailable,
+                    "Connection setup is starting.",
+                    ErrorReason::Busy,
+                )
+            })?;
         let port = port.unwrap_or(state.configuration.port);
         let listener =
             match tokio::net::TcpListener::bind((std::net::Ipv4Addr::UNSPECIFIED, port)).await {
                 Ok(listener) => listener,
                 Err(error) => {
                     tracing::warn!(%error, port, "binding LAN listener failed");
-                    let message =
-                        format!("LAN port {port} is unavailable. Choose another port and retry.");
-                    state.error = Some(message.clone());
-                    return Err(tonic::Status::unavailable(message));
+                    state.issue = Some(LanAccessIssue::PortUnavailable);
+                    return Err(connection_error(
+                        Code::Unavailable,
+                        format!("LAN port {port} is unavailable. Choose another port and retry."),
+                        ErrorReason::LanPortUnavailable,
+                    ));
                 }
             };
         let port = listener
             .local_addr()
-            .map_err(|_| tonic::Status::internal("The LAN listener address is unavailable."))?
+            .map_err(|_| {
+                connection_error(
+                    Code::Internal,
+                    "The LAN listener address is unavailable.",
+                    ErrorReason::Unexpected,
+                )
+            })?
             .port();
         let mut configuration = state.configuration.clone();
         configuration.enabled = true;
@@ -129,7 +147,7 @@ impl LanRuntime {
             cancellation,
             server,
         });
-        state.error = None;
+        state.issue = None;
         Ok(())
     }
 
@@ -143,14 +161,11 @@ impl LanRuntime {
         if let Err(error) =
             save_lan_configuration::execute(configuration.clone(), &self.database).await
         {
-            state.error = Some(
-                "LAN stopped, but its restart setting could not be saved. Retry disabling LAN."
-                    .to_owned(),
-            );
+            state.issue = Some(LanAccessIssue::RestartSettingUnsaved);
             return Err(crate::grpc::connections::connection_status(&error));
         }
         state.configuration = configuration;
-        state.error = None;
+        state.issue = None;
         Ok(())
     }
 
@@ -160,36 +175,36 @@ impl LanRuntime {
         }
     }
 
-    pub(crate) async fn status(&self) -> pb::LanAccess {
+    pub(crate) async fn status(&self) -> LanStatus {
         let state = self.state.lock().await;
         let configuration = &state.configuration;
-        let mut response = pb::LanAccess {
-            enabled: state
-                .running
-                .as_ref()
-                .is_some_and(|running| !running.server.is_finished()),
-            configured_enabled: configuration.enabled,
-            port: u32::from(configuration.port),
-            error: state.error.clone(),
-            ..Default::default()
-        };
-        if response.enabled {
-            response.ip_origins = lan_addresses::addresses()
+        let enabled = state
+            .running
+            .as_ref()
+            .is_some_and(|running| !running.server.is_finished());
+        let ip_origins = if enabled {
+            lan_addresses::addresses()
                 .unwrap_or_default()
                 .into_iter()
-                .map(|ip| format!("http://{ip}:{}", configuration.port))
-                .collect();
+                .filter_map(|ip| {
+                    ConnectionOrigin::parse(&format!("http://{ip}:{}", configuration.port)).ok()
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        LanStatus {
+            enabled,
+            configured_enabled: configuration.enabled,
+            port: configuration.port,
+            ip_origins,
+            issue: state.issue,
         }
-        response
     }
 
     pub(crate) async fn permits_origin(&self, origin: &ConnectionOrigin) -> bool {
         let status = self.status().await;
-        status.enabled
-            && status
-                .ip_origins
-                .iter()
-                .any(|candidate| candidate == origin.as_str())
+        status.enabled && status.ip_origins.contains(origin)
     }
 }
 

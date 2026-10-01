@@ -10,8 +10,10 @@ pub mod hermetic;
 pub mod multiplexer;
 pub mod pty;
 pub mod shell;
+pub mod snapshot;
 pub mod tmux;
 pub mod web_push;
+pub mod zellij;
 
 pub mod app_db;
 pub mod profile_terminal_tabs;

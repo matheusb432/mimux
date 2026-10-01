@@ -43,13 +43,17 @@ async fn writes_complete_while_refetch_is_blocked_and_background_work_warms_the_
             .await
             .unwrap()
             .unwrap()
-            .is_enabled()
+            .is_active()
     );
     let loading = db.state.project_cache.loading.lock().await;
-    for disabled in [true, false, true] {
+    for status in [
+        ProjectStatus::Paused,
+        ProjectStatus::Active,
+        ProjectStatus::Paused,
+    ] {
         let mut tx = db.begin_write().await.unwrap();
         db.projects()
-            .set_disabled(&project_id(), disabled, &mut tx)
+            .set_status(&project_id(), status, &mut tx)
             .await
             .unwrap();
         tokio::time::timeout(Duration::from_secs(1), tx.commit())
@@ -59,7 +63,7 @@ async fn writes_complete_while_refetch_is_blocked_and_background_work_warms_the_
     }
     assert!(db.state.project_cache.cached().await.is_none());
     drop(loading);
-    assert!(!await_cached(&db).await[0].is_enabled());
+    assert!(!await_cached(&db).await[0].is_active());
 
     // A warm read succeeds even when every database connection is held elsewhere.
     let mut connections = Vec::new();
@@ -71,7 +75,7 @@ async fn writes_complete_while_refetch_is_blocked_and_background_work_warms_the_
             .await
             .unwrap()
             .unwrap()[0]
-            .is_enabled()
+            .is_active()
     );
     assert!(
         !tokio::time::timeout(
@@ -82,7 +86,7 @@ async fn writes_complete_while_refetch_is_blocked_and_background_work_warms_the_
         .unwrap()
         .unwrap()
         .unwrap()
-        .is_enabled()
+        .is_active()
     );
     assert!(
         tokio::time::timeout(
@@ -104,7 +108,7 @@ async fn cancelled_commit_caller_cannot_release_readers_before_sqlite_finishes()
     db.projects().list(&db).await.unwrap();
     let mut tx = db.begin_write().await.unwrap();
     db.projects()
-        .set_disabled(&project_id(), true, &mut tx)
+        .set_status(&project_id(), ProjectStatus::Paused, &mut tx)
         .await
         .unwrap();
     let (entered, waiting) = oneshot::channel();
@@ -142,7 +146,7 @@ async fn cancelled_commit_caller_cannot_release_readers_before_sqlite_finishes()
             .await
             .unwrap()
             .unwrap()[0]
-            .is_enabled()
+            .is_active()
     );
     db.shutdown().await.unwrap();
 }
@@ -153,7 +157,7 @@ async fn rejected_commit_does_not_publish_the_mutation() {
     db.projects().list(&db).await.unwrap();
     let mut tx = db.begin_write().await.unwrap();
     db.projects()
-        .set_disabled(&project_id(), true, &mut tx)
+        .set_status(&project_id(), ProjectStatus::Paused, &mut tx)
         .await
         .unwrap();
     tx.connection()
@@ -162,7 +166,7 @@ async fn rejected_commit_does_not_publish_the_mutation() {
         .unwrap()
         .set_commit_hook(|| false);
     assert!(tx.commit().await.is_err());
-    assert!(db.projects().list(&db).await.unwrap()[0].is_enabled());
+    assert!(db.projects().list(&db).await.unwrap()[0].is_active());
     db.shutdown().await.unwrap();
 }
 
@@ -175,10 +179,10 @@ async fn project_status_reads_see_their_write_transaction() {
             .status(&project_id(), &mut write)
             .await
             .unwrap(),
-        Some(ProjectStatus::Enabled)
+        Some(ProjectStatus::Active)
     );
     db.projects()
-        .set_disabled(&project_id(), true, &mut write)
+        .set_status(&project_id(), ProjectStatus::Paused, &mut write)
         .await
         .unwrap();
     assert_eq!(
@@ -186,10 +190,10 @@ async fn project_status_reads_see_their_write_transaction() {
             .status(&project_id(), &mut write)
             .await
             .unwrap(),
-        Some(ProjectStatus::Disabled)
+        Some(ProjectStatus::Paused)
     );
     write.commit().await.unwrap();
-    assert!(!db.projects().list(&db).await.unwrap()[0].is_enabled());
+    assert!(!db.projects().list(&db).await.unwrap()[0].is_active());
     db.shutdown().await.unwrap();
 }
 

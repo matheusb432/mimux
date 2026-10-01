@@ -1,9 +1,19 @@
 //! Measures visible TUI catch-up and simulated foreground recovery through real isolated tmux.
 
-use std::{fs, path::Path, time::Duration};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use anyhow::{Context as _, Result, ensure};
-use mimux_benchmarks::custom_report::{self, ReportCompatibility, SourceIdentity};
+use mimux_benchmarks::{
+    comparison::{Comparison, Metric, Polarity},
+    custom_report::{self, LaunchReport, ReportEnvelope, ReportIdentity},
+    progress::Step,
+    report_options::ReportOptions,
+    statistics::measurement_f64,
+};
 use mimux_e2e::{app, browser, console, handles, terminal};
 use playwright_rs::{expect, protocol::CDPSession};
 use serde::{Deserialize, Serialize};
@@ -12,7 +22,29 @@ use serde::{Deserialize, Serialize};
 mod fixture;
 
 const DIRECTORY: &str = ".artifacts/benchmarks/terminal-stream";
+const SCHEMA_VERSION: u32 = 3;
+const TERMINAL_COUNTS: [usize; 2] = [1, 10];
 const ITERATIONS: usize = 12;
+const METRICS: [Metric<Sample>; 3] = [
+    Metric {
+        name: "elapsed (ms)",
+        polarity: Polarity::LowerIsBetter,
+        budget: None,
+        measure: |sample| sample.observation.elapsed_ms,
+    },
+    Metric {
+        name: "output frames",
+        polarity: Polarity::Neutral,
+        budget: None,
+        measure: |sample| measurement_f64(sample.observation.output_frames),
+    },
+    Metric {
+        name: "renderer replacements",
+        polarity: Polarity::LowerIsBetter,
+        budget: None,
+        measure: |sample| measurement_f64(sample.observation.renderer_replacements),
+    },
+];
 const WARMUPS: usize = 2;
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
@@ -33,6 +65,16 @@ impl Workload {
         Self::ForegroundDisconnected,
         Self::ForegroundUnresponsive,
     ];
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Typing => "typing",
+            Self::RedrawBurst => "redraw burst",
+            Self::ForegroundConnected => "foreground, connected",
+            Self::ForegroundDisconnected => "foreground, disconnected",
+            Self::ForegroundUnresponsive => "foreground, unresponsive",
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -60,111 +102,113 @@ struct Sample {
     browser_heap_bytes: f64,
 }
 
-#[derive(Deserialize, Serialize)]
-struct Report {
-    schema_version: u8,
-    compatibility: ReportCompatibility<String>,
-    source: SourceIdentity,
+/// The release server a stream report measured, which may differ from the runner's revision.
+#[derive(Clone, Deserialize, Serialize)]
+struct ServedExecutable {
     server_executable: String,
     server_sha256: String,
-    generated_unix_seconds: u64,
-    samples: Vec<Sample>,
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
-    let update = custom_report::parse_update_flag("just bench-terminal-stream [--update]")?;
-    ensure!(
-        browser::Engine::from_env()? == browser::Engine::Chromium,
-        "stream report requires Chromium"
-    );
-    let root = custom_report::workspace_root()?;
-    let directory = root.join(DIRECTORY);
-    let probe = browser::open().await?;
-    let version = probe
-        .browser_cdp_session()
-        .await?
-        .send("Browser.getVersion", None)
-        .await?;
-    probe.close().await?;
-    let tmux = std::process::Command::new("tmux").arg("-V").output()?;
-    ensure!(tmux.status.success(), "tmux version failed");
-    let compatibility = ReportCompatibility::release(format!(
-        "terminal-stream-v3:webtransport:udp-pause-850ms:receive-chunks:{version}:{}:414x896:loopback:real-tmux:1,10-terminals:2-background-redraws-50ms:typing:128-screen-burst:foreground-250ms:closed-and-unresponsive:probe-10ms:3-launches:{ITERATIONS}-samples:{WARMUPS}-warmup",
-        String::from_utf8(tmux.stdout)?.trim()
-    ))?;
-    let baseline_path = directory.join("baseline.json");
-    let baseline = baseline(&baseline_path, &compatibility, update)?;
-    let server_executable = app::server_exe().context("missing release server")?;
-    let hash = std::process::Command::new("sha256sum")
-        .arg(&server_executable)
-        .output()?;
-    ensure!(hash.status.success(), "server executable hash failed");
-    let server_sha256 = String::from_utf8(hash.stdout)?
-        .split_whitespace()
-        .next()
-        .context("missing server executable hash")?
-        .to_owned();
-    fs::create_dir_all(&directory)?;
-    let mut samples = Vec::new();
-    for launch in 1..=3 {
-        for terminals in [1, 10] {
-            let measured = tokio::time::timeout(
-                Duration::from_secs(180),
-                measure(&directory, launch, terminals),
-            )
-            .await??;
-            println!(
-                "launch {launch}, {terminals} terminals: {} samples",
-                measured.len()
-            );
-            samples.extend(measured);
+impl ServedExecutable {
+    fn inspect() -> Result<Self> {
+        let path = app::server_exe().context("missing release server")?;
+        let hash = std::process::Command::new("sha256sum")
+            .arg(&path)
+            .output()?;
+        ensure!(hash.status.success(), "server executable hash failed");
+        let server_sha256 = String::from_utf8(hash.stdout)?
+            .split_whitespace()
+            .next()
+            .context("missing server executable hash")?
+            .to_owned();
+        Ok(Self {
+            server_executable: path.display().to_string(),
+            server_sha256,
+        })
+    }
+}
+
+type Report = ReportEnvelope<Sample, ServedExecutable>;
+
+/// Measures typing, redraw, and foreground recovery for each terminal count.
+struct TerminalStreamReport {
+    browser_version: String,
+    tmux_version: String,
+    served_executable: ServedExecutable,
+    /// Receives failure artifacts.
+    directory: PathBuf,
+}
+
+impl LaunchReport for TerminalStreamReport {
+    type Sample = Sample;
+    type Workload = usize;
+    type Details = ServedExecutable;
+
+    fn identity(&self) -> ReportIdentity {
+        ReportIdentity {
+            name: "terminal-stream".to_owned(),
+            directory: DIRECTORY,
+            file_prefix: "",
+            schema_version: SCHEMA_VERSION,
+            workload: format!(
+                "terminal-stream-v3:webtransport:udp-pause-850ms:receive-chunks:{}:{}:414x896:loopback:real-tmux:1,10-terminals:2-background-redraws-50ms:typing:128-screen-burst:foreground-250ms:closed-and-unresponsive:probe-10ms:{ITERATIONS}-samples:{WARMUPS}-warmup",
+                self.browser_version, self.tmux_version
+            ),
         }
     }
-    let report = Report {
-        schema_version: 3,
-        compatibility,
-        source: custom_report::source_identity(&root)?,
-        server_executable: server_executable.display().to_string(),
-        server_sha256,
-        generated_unix_seconds: custom_report::generated_unix_seconds()?,
-        samples,
-    };
-    custom_report::write_json_atomic(
-        &directory.join("current.json"),
-        &report,
-        "terminal stream report",
-    )?;
-    summary("current", &report);
-    if let Some(baseline) = &baseline {
-        summary("baseline", baseline);
+
+    fn workloads(&self) -> &[usize] {
+        &TERMINAL_COUNTS
     }
-    if update {
-        custom_report::write_json_atomic(&baseline_path, &report, "terminal stream baseline")?;
+
+    fn workload_label(&self, terminals: &usize) -> String {
+        format!("{terminals} terminals")
     }
-    Ok(())
+
+    async fn measure(
+        &self,
+        step: &mut Step<'_>,
+        launch: usize,
+        terminals: &usize,
+    ) -> Result<Vec<Sample>> {
+        measure(step, &self.directory, launch, *terminals).await
+    }
+
+    fn details(&self) -> ServedExecutable {
+        self.served_executable.clone()
+    }
+
+    fn compare(&self, comparison: &mut Comparison<'_, Report>) {
+        for terminals in TERMINAL_COUNTS {
+            for workload in Workload::ALL {
+                comparison.metrics_by_launch(
+                    &format!("{terminals} terminals, {}", workload.label()),
+                    &METRICS,
+                    |sample| sample.launch,
+                    |report| workload_samples(report, terminals, workload),
+                );
+            }
+        }
+    }
+
+    fn check_baseline(&self, baseline: &Report) -> Result<()> {
+        check_baseline_samples(baseline)
+    }
 }
 
-fn baseline(
-    path: &Path,
-    compatibility: &ReportCompatibility<String>,
-    update: bool,
-) -> Result<Option<Report>> {
-    if update && !path.exists() {
-        return Ok(None);
-    }
-    let report: Report =
-        custom_report::read_json(path, "terminal stream baseline (initialize with --update)")?;
+fn check_baseline_samples(report: &Report) -> Result<()> {
+    let launches = report
+        .samples
+        .iter()
+        .map(|sample| sample.launch)
+        .max()
+        .unwrap_or_default();
     ensure!(
-        report.schema_version == 3 && &report.compatibility == compatibility,
-        "terminal stream baseline is incompatible"
-    );
-    ensure!(
-        report.samples.len() == 3 * 2 * Workload::ALL.len() * ITERATIONS,
+        report.samples.len() == launches * TERMINAL_COUNTS.len() * Workload::ALL.len() * ITERATIONS,
         "terminal stream baseline has an incomplete sample set"
     );
-    for launch in 1..=3 {
-        for terminals in [1, 10] {
+    for launch in 1..=launches {
+        for terminals in TERMINAL_COUNTS {
             for workload in Workload::ALL {
                 ensure!(
                     report
@@ -181,40 +225,39 @@ fn baseline(
             }
         }
     }
-    Ok(Some(report))
+    Ok(())
 }
 
-fn summary(label: &str, report: &Report) {
-    for terminals in [1, 10] {
-        for workload in Workload::ALL {
-            let matching = report
-                .samples
-                .iter()
-                .filter(|sample| sample.terminals == terminals && sample.workload == workload)
-                .collect::<Vec<_>>();
-            let mut elapsed = matching
-                .iter()
-                .map(|sample| sample.observation.elapsed_ms)
-                .collect::<Vec<_>>();
-            elapsed.sort_by(f64::total_cmp);
-            let frames: u64 = matching
-                .iter()
-                .map(|sample| sample.observation.output_frames)
-                .sum();
-            let replacements: u64 = matching
-                .iter()
-                .map(|sample| sample.observation.renderer_replacements)
-                .sum();
-            println!(
-                "{label} {terminals} terminals {workload:?}: p50 {:.2} ms, p95 {:.2} ms; {frames} output frames; {replacements} renderer replacements",
-                elapsed[elapsed.len() / 2],
-                elapsed[(elapsed.len() * 95 / 100).min(elapsed.len() - 1)]
-            );
-        }
-    }
+#[tokio::main]
+async fn main() -> Result<()> {
+    let options = ReportOptions::parse_for("just bench-terminal-stream");
+    let browser_version = browser::chromium_version().await?;
+    let tmux = std::process::Command::new("tmux").arg("-V").output()?;
+    ensure!(tmux.status.success(), "tmux version failed");
+    let report = TerminalStreamReport {
+        browser_version,
+        tmux_version: String::from_utf8(tmux.stdout)?.trim().to_owned(),
+        served_executable: ServedExecutable::inspect()?,
+        directory: custom_report::workspace_root()?.join(DIRECTORY),
+    };
+    custom_report::run(&options, &[report]).await
 }
 
-async fn measure(directory: &Path, launch: usize, terminals: usize) -> Result<Vec<Sample>> {
+fn workload_samples(report: &Report, terminals: usize, workload: Workload) -> Vec<&Sample> {
+    report
+        .samples
+        .iter()
+        .filter(|sample| sample.terminals == terminals && sample.workload == workload)
+        .collect()
+}
+
+async fn measure(
+    step: &mut Step<'_>,
+    directory: &Path,
+    launch: usize,
+    terminals: usize,
+) -> Result<Vec<Sample>> {
+    step.phase("starting server");
     let workspace = tempfile::tempdir()?;
     let (mut options, _tmux) = fixture::create(workspace.path(), terminals)?;
     let log = workspace.path().join("server.log");
@@ -222,7 +265,7 @@ async fn measure(directory: &Path, launch: usize, terminals: usize) -> Result<Ve
     let server = app::start(options).await?;
     let session = browser::open().await?;
     let errors = console::capture_errors(&session.page).await?;
-    let outcome = measure_session(&session, &server, launch, terminals).await;
+    let outcome = measure_session(step, &session, &server, launch, terminals).await;
     if let Err(error) = &outcome {
         let failure = directory.join(format!("failure-{launch}-{terminals}"));
         fs::create_dir_all(&failure)?;
@@ -240,7 +283,7 @@ async fn measure(directory: &Path, launch: usize, terminals: usize) -> Result<Ve
             .page
             .screenshot_to_file(&failure.join("page.png"), None)
             .await?;
-        eprintln!("failure artifacts: {}", failure.display());
+        step.eprintln(format!("failure artifacts: {}", failure.display()));
     }
     let close = session.close().await;
     let samples = outcome?;
@@ -250,6 +293,7 @@ async fn measure(directory: &Path, launch: usize, terminals: usize) -> Result<Ve
 }
 
 async fn measure_session(
+    step: &mut Step<'_>,
     session: &browser::Session,
     server: &app::ServerProcess,
     launch: usize,
@@ -261,7 +305,9 @@ async fn measure_session(
     server.authorize(page).await?;
     page.goto(&server.url("/terminal?term=stream-00"), None)
         .await?;
+    step.phase("opening terminals");
     for index in (0..terminals).rev() {
+        step.count(terminals - 1 - index, terminals);
         page.locator(handles::terminal_tab(&format!("stream-{index:02}")))
             .click(None)
             .await?;
@@ -274,7 +320,9 @@ async fn measure_session(
     let mut samples = Vec::new();
     let mut sequence = 0;
     for workload in Workload::ALL {
+        step.phase(workload.label());
         for iteration in 0..(WARMUPS + ITERATIONS) {
+            step.count(iteration, WARMUPS + ITERATIONS);
             sequence += 1;
             let resume = prepare_background(page, server, workload).await?;
             let before = metrics(&cdp).await?;

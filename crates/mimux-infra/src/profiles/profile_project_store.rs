@@ -129,7 +129,7 @@ impl ProfileProjectStore<SqliteAppDbTransaction> for SqliteProfileStore {
             )
             .execute(&mut *connection)
             .await
-            .context("appending enabled project membership")?;
+            .context("appending active project membership")?;
         }
 
         Ok(())

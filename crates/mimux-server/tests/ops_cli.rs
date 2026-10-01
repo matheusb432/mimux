@@ -270,6 +270,85 @@ fn up_refuses_a_port_owned_by_another_process() {
     assert!(!directory.path().join(".run/serve.pid").exists());
 }
 
+fn zellij_fixture() -> tempfile::TempDir {
+    use std::os::unix::fs::PermissionsExt;
+
+    let directory = tempfile::tempdir().unwrap();
+    let executable = directory.path().join("zellij");
+    std::fs::write(
+        &executable,
+        "#!/bin/sh\ncase \"$*\" in\n  --version) printf 'zellij test\\n' ;;\n  'list-sessions --no-formatting') printf 'work [Created 1s ago]\\n' ;;\n  *) printf 'unexpected zellij args: %s\\n' \"$*\" >&2; exit 64 ;;\nesac\n",
+    ).unwrap();
+    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+    directory
+}
+
+fn save_terminal_shell_lifecycle(data_home: &Path, lifecycle: &'static str) {
+    support::migrate_data_home(data_home);
+    let database_path = mimux_infra::db::database_path_in(data_home);
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async move {
+            let mut connection = mimux_infra::db::connect_existing(&database_path)
+                .await
+                .unwrap();
+            sqlx::query("UPDATE system_settings SET terminal_shell_lifecycle = ?1")
+                .bind(lifecycle)
+                .execute(&mut connection)
+                .await
+                .unwrap();
+        });
+}
+
+#[test]
+fn status_without_mux_lists_the_saved_multiplexer() {
+    let _port_guard = lock_port_allocator();
+    let directory = tempfile::tempdir().unwrap();
+    let data_home = tempfile::tempdir().unwrap();
+    save_terminal_shell_lifecycle(data_home.path(), "zellij");
+    let zellij = zellij_fixture();
+    let port = free_port();
+
+    let output = bin_with_data_home(data_home.path())
+        .current_dir(directory.path())
+        .env("MIMUX_PORT", port.to_string())
+        .env("PATH", path_with(zellij.path()))
+        .arg("status")
+        .output()
+        .unwrap();
+
+    assert_success(&output);
+    assert!(
+        String::from_utf8_lossy(&output.stdout).ends_with("\nzellij sessions:\n  work\n"),
+        "stdout: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert!(output.stderr.is_empty());
+}
+
+#[test]
+fn status_without_mux_or_database_uses_tmux_and_creates_no_database() {
+    let _port_guard = lock_port_allocator();
+    let fixture = StatusFixture::new();
+    let port = free_port();
+
+    let output = bin_with_data_home(fixture.data_home.path())
+        .current_dir(fixture.directory.path())
+        .env("MIMUX_PORT", port.to_string())
+        .env("PATH", path_with(fixture.tmux.path()))
+        .args(["status", "--json"])
+        .output()
+        .unwrap();
+
+    assert_success(&output);
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["sessions"], serde_json::json!(["work"]));
+    assert!(output.stderr.is_empty());
+    assert!(!mimux_infra::db::database_path_in(fixture.data_home.path()).exists());
+}
+
 #[test]
 fn pick_exits_cleanly_on_eof() {
     // Null stdin models a closed PTY and must terminate the picker.

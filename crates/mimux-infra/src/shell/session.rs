@@ -3,21 +3,24 @@ use std::{
     io::Read,
     path::Path,
     sync::{
-        Arc, Mutex, MutexGuard,
-        mpsc::{Receiver, Sender, SyncSender, TrySendError, sync_channel},
+        Arc, Mutex, MutexGuard, Weak,
+        mpsc::{Receiver, SyncSender, TrySendError, sync_channel},
     },
     thread::JoinHandle,
 };
 
 use anyhow::Context as _;
 use mimux_application::ports::{
-    TerminalIo, TerminalSession, TerminalWorkingDirectory, TerminalWorkingDirectoryError,
+    TerminalInput, TerminalIo, TerminalSession, TerminalWorkingDirectory,
+    TerminalWorkingDirectoryError,
 };
 use mimux_models::terminal::dimensions::TerminalDimensions;
 
 use crate::pty::PtyProcess;
 
 const ATTACHMENT_OUTPUT_QUEUE_DEPTH: usize = 32;
+#[cfg(windows)]
+const EXIT_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
 const DETACHED_OUTPUT_BYTES_MAX: usize = 1024 * 1024;
 const PTY_READ_BUFFER_BYTES: usize = 8 * 1024;
 
@@ -108,9 +111,11 @@ impl ShellOutput {
 
 pub(super) struct ManagedShell {
     process: Mutex<Option<PtyProcess>>,
-    input: Option<Sender<Vec<u8>>>,
+    input: Option<TerminalInput>,
     output: Mutex<ShellOutput>,
     output_handle: Mutex<Option<JoinHandle<()>>>,
+    #[cfg(windows)]
+    exit_watch_handle: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl ManagedShell {
@@ -130,6 +135,8 @@ impl ManagedShell {
             input: Some(input),
             output: Mutex::new(ShellOutput::default()),
             output_handle: Mutex::new(None),
+            #[cfg(windows)]
+            exit_watch_handle: Mutex::new(None),
         });
         let weak_shell = Arc::downgrade(&shell);
         let output_handle = std::thread::Builder::new()
@@ -137,6 +144,15 @@ impl ManagedShell {
             .spawn(move || pump_output(reader, &weak_shell))
             .context("spawning persistent shell output pump")?;
         *lock_recover(&shell.output_handle) = Some(output_handle);
+        #[cfg(windows)]
+        {
+            let weak_shell = Arc::downgrade(&shell);
+            let exit_watch_handle = std::thread::Builder::new()
+                .name(format!("mimux-{child_label}-exit"))
+                .spawn(move || close_after_exit(&weak_shell))
+                .context("spawning persistent shell exit watch")?;
+            *lock_recover(&shell.exit_watch_handle) = Some(exit_watch_handle);
+        }
         Ok(shell)
     }
 
@@ -150,6 +166,13 @@ impl ManagedShell {
         if let Some(output_handle) = output_handle {
             let _ = output_handle.join();
         }
+        #[cfg(windows)]
+        {
+            let exit_watch_handle = lock_recover(&self.exit_watch_handle).take();
+            if let Some(exit_watch_handle) = exit_watch_handle {
+                let _ = exit_watch_handle.join();
+            }
+        }
     }
 
     pub(super) fn is_ended(&self) -> bool {
@@ -160,7 +183,7 @@ impl ManagedShell {
         let identity = Arc::new(AttachmentIdentity);
         let (sender, receiver) = sync_channel(ATTACHMENT_OUTPUT_QUEUE_DEPTH);
         let detached = lock_recover(&self.output).attach(Arc::clone(&identity), sender)?;
-        let reader = ShellAttachmentReader::new(detached, receiver);
+        let reader = ShellAttachmentReader::new(detached, receiver, Arc::downgrade(self));
         Some(Box::new(ShellAttachment {
             shell: Arc::clone(self),
             identity,
@@ -195,6 +218,12 @@ impl Drop for ManagedShell {
         {
             let _ = output_handle.join();
         }
+        #[cfg(windows)]
+        if let Some(exit_watch_handle) = get_mut_recover(&mut self.exit_watch_handle).take()
+            && exit_watch_handle.thread().id() != std::thread::current().id()
+        {
+            let _ = exit_watch_handle.join();
+        }
     }
 }
 
@@ -215,36 +244,68 @@ fn pump_output(mut reader: Box<dyn Read + Send>, weak_shell: &std::sync::Weak<Ma
     }
 }
 
+// ConPTY keeps its output pipe open after shell exit, so the output pump cannot detect exit.
+#[cfg(windows)]
+fn close_after_exit(weak_shell: &Weak<ManagedShell>) {
+    loop {
+        std::thread::sleep(EXIT_POLL_INTERVAL);
+        let Some(shell) = weak_shell.upgrade() else {
+            return;
+        };
+        let mut process = lock_recover(&shell.process);
+        let Some(running) = process.as_mut() else {
+            return;
+        };
+        if running.has_exited() {
+            let exited = process.take();
+            drop(process);
+            if let Some(exited) = exited {
+                exited.shutdown();
+            }
+            return;
+        }
+    }
+}
+
+/// Reads one attachment's output, ending at shell exit and failing once the attachment is detached.
 struct ShellAttachmentReader {
     detached: VecDeque<Vec<u8>>,
     receiver: Receiver<Vec<u8>>,
+    shell: Weak<ManagedShell>,
     current: Vec<u8>,
     current_offset: usize,
 }
 
 impl ShellAttachmentReader {
-    fn new(detached: VecDeque<Vec<u8>>, receiver: Receiver<Vec<u8>>) -> Self {
+    fn new(
+        detached: VecDeque<Vec<u8>>,
+        receiver: Receiver<Vec<u8>>,
+        shell: Weak<ManagedShell>,
+    ) -> Self {
         Self {
             detached,
             receiver,
+            shell,
             current: Vec::new(),
             current_offset: 0,
         }
     }
 
-    fn next_chunk(&mut self) -> Option<Vec<u8>> {
-        self.detached
-            .pop_front()
-            .or_else(|| self.receiver.recv().ok())
-    }
-
-    fn refill_current(&mut self) -> bool {
-        let Some(next) = self.next_chunk() else {
-            return false;
-        };
-        self.current = next;
-        self.current_offset = 0;
-        true
+    fn next_chunk(&mut self) -> std::io::Result<Option<Vec<u8>>> {
+        if let Some(chunk) = self.detached.pop_front() {
+            return Ok(Some(chunk));
+        }
+        match self.receiver.recv() {
+            Ok(chunk) => Ok(Some(chunk)),
+            // A replacement attachment or a full queue detaches this reader from a running shell.
+            Err(_) if self.shell.upgrade().is_some_and(|shell| !shell.is_ended()) => {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::ConnectionAborted,
+                    "shell attachment was detached",
+                ))
+            }
+            Err(_) => Ok(None),
+        }
     }
 }
 
@@ -253,9 +314,12 @@ impl Read for ShellAttachmentReader {
         if buffer.is_empty() {
             return Ok(0);
         }
-        while self.current_offset >= self.current.len() && self.refill_current() {}
-        if self.current_offset >= self.current.len() {
-            return Ok(0);
+        while self.current_offset >= self.current.len() {
+            let Some(next) = self.next_chunk()? else {
+                return Ok(0);
+            };
+            self.current = next;
+            self.current_offset = 0;
         }
         let available = &self.current[self.current_offset..];
         let count = available.len().min(buffer.len());
@@ -318,6 +382,28 @@ mod tests {
 
         assert_eq!(output.detached_bytes, 1);
         assert_eq!(output.detached, [vec![2]]);
+    }
+
+    fn read_until_end(reader: &mut dyn Read) -> std::io::Result<()> {
+        let mut buffer = [0; 256];
+        while reader.read(&mut buffer)? > 0 {}
+        Ok(())
+    }
+
+    #[test]
+    fn detached_attachment_fails_while_its_shell_runs_and_ends_with_the_shell() {
+        let directory = tempfile::tempdir().unwrap();
+        let shell =
+            ManagedShell::spawn(directory.path(), "test", TerminalDimensions::default()).unwrap();
+        let (mut replaced, _) = shell.attach().unwrap().take_io().unwrap().into_parts();
+        let mut current = shell.attach().unwrap();
+        let (mut current_reader, _) = current.take_io().unwrap().into_parts();
+
+        let error = read_until_end(replaced.as_mut()).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::ConnectionAborted);
+
+        shell.shutdown();
+        read_until_end(current_reader.as_mut()).unwrap();
     }
 
     #[test]

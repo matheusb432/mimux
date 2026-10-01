@@ -56,23 +56,6 @@ pub(crate) struct TerminalActionPresentation {
     pub(crate) detail: String,
     pub(crate) icon: icondata::Icon,
     pub(crate) color: Option<RgbColor>,
-    pub(crate) keybar_content: TerminalActionKeybarContent,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum TerminalActionKeybarContent {
-    CompactLabel(&'static str),
-    IconAndLabel,
-    IconOnly,
-}
-
-impl TerminalActionKeybarContent {
-    pub(crate) const fn compact_label(self) -> Option<&'static str> {
-        match self {
-            Self::CompactLabel(label) => Some(label),
-            Self::IconAndLabel | Self::IconOnly => None,
-        }
-    }
 }
 
 pub(crate) fn action_configuration_icon_id(configuration: &TerminalActionConfiguration) -> &str {
@@ -114,24 +97,12 @@ pub(crate) fn terminal_action_presentation(
 ) -> TerminalActionPresentation {
     let configuration = action.configuration();
     let configured_label = action_configuration_configured_label(locale, configuration);
-    let keybar_content = match (configuration.appearance(), action.definition()) {
-        (None, TerminalActionDefinition::BuiltIn(action)) => {
-            built_in_keybar_label(*action).map(TerminalActionKeybarContent::CompactLabel)
-        }
-        _ => None,
-    }
-    .unwrap_or(if configured_label.is_some() {
-        TerminalActionKeybarContent::IconAndLabel
-    } else {
-        TerminalActionKeybarContent::IconOnly
-    });
     TerminalActionPresentation {
         label: action_configuration_label(locale, configuration),
         configured_label,
         detail: terminal_action_detail(locale, action.definition()),
         icon: terminal_action_icon(action_configuration_icon_id(configuration)),
         color: configuration.color_override(),
-        keybar_content,
     }
 }
 
@@ -194,10 +165,10 @@ fn built_in_detail(locale: Locale, action: TerminalBuiltInAction) -> String {
 
 pub(crate) fn built_in_icon_id(action: TerminalBuiltInAction) -> &'static str {
     match action {
-        TerminalBuiltInAction::Escape
-        | TerminalBuiltInAction::Tab
-        | TerminalBuiltInAction::Control
-        | TerminalBuiltInAction::Alt => "keyboard",
+        TerminalBuiltInAction::Escape => "keyboard-escape",
+        TerminalBuiltInAction::Tab => "keyboard-tab",
+        TerminalBuiltInAction::Control => "chevron-up",
+        TerminalBuiltInAction::Alt => "option",
         TerminalBuiltInAction::Interrupt => "circle-x",
         TerminalBuiltInAction::Backspace => "delete",
         TerminalBuiltInAction::Left => "arrow-left",
@@ -212,29 +183,6 @@ pub(crate) fn built_in_icon_id(action: TerminalBuiltInAction) -> &'static str {
         TerminalBuiltInAction::OpenSettings => "settings-2",
         TerminalBuiltInAction::CycleTheme => "palette",
         TerminalBuiltInAction::QuickUpload => "upload",
-    }
-}
-
-fn built_in_keybar_label(action: TerminalBuiltInAction) -> Option<&'static str> {
-    match action {
-        TerminalBuiltInAction::Escape => Some("Esc"),
-        TerminalBuiltInAction::Tab => Some("Tab"),
-        TerminalBuiltInAction::Control => Some("Ctrl"),
-        TerminalBuiltInAction::Alt => Some("Alt"),
-        TerminalBuiltInAction::Interrupt => Some("^C"),
-        TerminalBuiltInAction::Backspace => Some("\u{232b}"),
-        TerminalBuiltInAction::Left => Some("\u{2190}"),
-        TerminalBuiltInAction::Up => Some("\u{2191}"),
-        TerminalBuiltInAction::Down => Some("\u{2193}"),
-        TerminalBuiltInAction::Right => Some("\u{2192}"),
-        TerminalBuiltInAction::Home => Some("Home"),
-        TerminalBuiltInAction::End => Some("End"),
-        TerminalBuiltInAction::OpenTerminalPicker
-        | TerminalBuiltInAction::PasteClipboard
-        | TerminalBuiltInAction::BeginSelection
-        | TerminalBuiltInAction::OpenSettings
-        | TerminalBuiltInAction::CycleTheme
-        | TerminalBuiltInAction::QuickUpload => None,
     }
 }
 
@@ -359,7 +307,7 @@ mod tests {
     }
 
     #[test]
-    fn built_in_presentation_covers_compact_and_full_keybar_actions() {
+    fn built_in_presentation_keeps_localized_action_names() {
         let escape =
             terminal_action_presentation(Locale::pt_BR, &built_in(TerminalBuiltInAction::Escape));
         let paste = terminal_action_presentation(
@@ -368,19 +316,13 @@ mod tests {
         );
 
         assert_eq!(escape.label, "Escape");
-        assert_eq!(
-            escape.keybar_content,
-            TerminalActionKeybarContent::CompactLabel("Esc")
-        );
+        assert_eq!(escape.configured_label.as_deref(), Some("Escape"));
         assert_eq!(paste.label, "Paste clipboard");
-        assert_eq!(
-            paste.keybar_content,
-            TerminalActionKeybarContent::IconAndLabel
-        );
+        assert_eq!(paste.configured_label.as_deref(), Some("Paste clipboard"));
     }
 
     #[test]
-    fn unlabeled_custom_action_uses_icon_only_keybar_content() {
+    fn unlabeled_custom_action_uses_its_icon_name() {
         let action = TerminalAction::new(
             TerminalActionId::try_new(8).unwrap(),
             TerminalActionConfiguration::new(
@@ -396,10 +338,6 @@ mod tests {
         let presentation = terminal_action_presentation(Locale::en, &action);
 
         assert_eq!(presentation.label, "Terminal");
-        assert_eq!(
-            presentation.keybar_content,
-            TerminalActionKeybarContent::IconOnly
-        );
         assert_eq!(presentation.configured_label, None);
     }
 

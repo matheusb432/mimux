@@ -16,7 +16,7 @@ use tonic::{Code, Request, Response, Status};
 
 use crate::{
     grpc::{acquire_database_connection, error_detail, invalid_argument, logged_status, status},
-    state::AppState,
+    state::{AppState, CommittedChange},
 };
 
 #[derive(Clone)]
@@ -58,7 +58,9 @@ impl PushNotificationService for PushNotificationApi {
         )
         .await
         .map_err(|error| register_push_subscription_status(&error))?;
-        self.state.profile_terminal_tab_changes.notify_all();
+        self.state
+            .committed_changes
+            .publish(CommittedChange::PushSubscriptions);
         Ok(Response::new(RegisterPushSubscriptionResponse {}))
     }
 
@@ -74,7 +76,9 @@ impl PushNotificationService for PushNotificationApi {
         )
         .await
         .map_err(|error| unregister_push_subscription_status(&error))?;
-        self.state.profile_terminal_tab_changes.notify_all();
+        self.state
+            .committed_changes
+            .publish(CommittedChange::PushSubscriptions);
         Ok(Response::new(UnregisterPushSubscriptionResponse {}))
     }
 }

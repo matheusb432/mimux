@@ -2,11 +2,7 @@ use std::time::Duration;
 
 use futures_util::{SinkExt as _, StreamExt as _};
 use mimux_models::terminal_activity::TerminalActivitySnapshot;
-use mimux_wire::{
-    streaming::StreamMessage,
-    terminal::{HEARTBEAT_PERIOD_MS, LIVENESS_TIMEOUT_MS},
-    terminal_activity::{self, TerminalActivityClientFrame, TerminalActivityServerFrame},
-};
+use mimux_wire::terminal_activity::{self, TerminalActivityClientFrame};
 use tokio::sync::watch;
 
 use super::StreamSocket;
@@ -18,11 +14,7 @@ pub(super) async fn handler(
     access: crate::connections::ConnectionAccess,
 ) {
     let Some(monitor) = state.terminal_activity else {
-        let _ = send(
-            &mut socket,
-            &TerminalActivityServerFrame::Snapshot(TerminalActivitySnapshot::Unsupported),
-        )
-        .await;
+        let _ = send(&mut socket, &TerminalActivitySnapshot::Unsupported).await;
         return;
     };
     let Some((updates, subscription)) = monitor.subscribe() else {
@@ -31,11 +23,13 @@ pub(super) async fn handler(
     watch_activity(socket, updates, subscription, access.cancellation).await;
 }
 
-async fn send(socket: &mut StreamSocket, frame: &TerminalActivityServerFrame) -> bool {
+async fn send(socket: &mut StreamSocket, snapshot: &TerminalActivitySnapshot) -> bool {
     matches!(
         tokio::time::timeout(
             Duration::from_secs(1),
-            socket.send(StreamMessage::binary(terminal_activity::encode(frame)))
+            socket
+                .writer
+                .send(bytes::Bytes::from(terminal_activity::encode(snapshot)))
         )
         .await,
         Ok(Ok(()))
@@ -49,43 +43,28 @@ async fn watch_activity(
     cancellation: crate::connections::ConnectionCancellation,
 ) {
     let initial = updates.borrow_and_update().clone();
-    if !send(&mut socket, &TerminalActivityServerFrame::Snapshot(initial)).await {
+    if !send(&mut socket, &initial).await {
         return;
     }
-    let mut heartbeat = tokio::time::interval(Duration::from_millis(HEARTBEAT_PERIOD_MS));
-    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut seen = tokio::time::Instant::now();
     loop {
         tokio::select! {
             () = cancellation.cancelled() => return,
             result = updates.changed() => {
                 if result.is_err() { return; }
                 let snapshot = updates.borrow_and_update().clone();
-                if !send(&mut socket, &TerminalActivityServerFrame::Snapshot(snapshot)).await { return; }
+                if !send(&mut socket, &snapshot).await { return; }
             }
-            message = socket.next() => {
-                match message {
-                    Some(Ok(StreamMessage::Binary(bytes))) => {
-                        seen = tokio::time::Instant::now();
-                        match terminal_activity::decode_client(&bytes) {
-                            Ok(TerminalActivityClientFrame::HeartbeatAck) => {},
-                            Ok(TerminalActivityClientFrame::Subscribe(sessions)) => {
-                                if !subscription.set_sessions(sessions) { return; }
-                            }
-                            Ok(TerminalActivityClientFrame::Refresh) => {
-                                let snapshot = updates.borrow_and_update().clone();
-                                if !send(&mut socket, &TerminalActivityServerFrame::Snapshot(snapshot)).await { return; }
-                            }
-                            Err(_) => return,
-                        }
+            message = socket.reader.next() => {
+                let Some(Ok(bytes)) = message else { return; };
+                match terminal_activity::decode_client(&bytes) {
+                    Ok(TerminalActivityClientFrame::Subscribe(sessions)) => {
+                        if !subscription.set_sessions(sessions) { return; }
                     }
-                    _ => return,
-                }
-            }
-            _ = heartbeat.tick() => {
-                if seen.elapsed() >= Duration::from_millis(LIVENESS_TIMEOUT_MS)
-                    || !send(&mut socket, &TerminalActivityServerFrame::Heartbeat).await {
-                    return;
+                    Ok(TerminalActivityClientFrame::Refresh) => {
+                        let snapshot = updates.borrow_and_update().clone();
+                        if !send(&mut socket, &snapshot).await { return; }
+                    }
+                    Err(_) => return,
                 }
             }
         }

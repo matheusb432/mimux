@@ -33,12 +33,12 @@ pub async fn execute(
     } else {
         let id = sqlx::query_scalar!("INSERT INTO profile (name, position, file_filter) VALUES ('Default', 0, 'all_files') RETURNING profile_id AS `profile_id!: i64`")
             .fetch_one(&mut *transaction).await.context("creating default workspace")?;
-        // Before profiles were used, every enabled project was available from home.
+        // Before profiles were used, every active project was available from home.
         // Preserve that entry point up to the profile's existing capacity.
         sqlx::query!(
             "INSERT INTO profile_project (profile_id, project_id, position)
             SELECT ?1, project_id, ROW_NUMBER() OVER (ORDER BY display_name) - 1
-            FROM project WHERE disabled_at IS NULL ORDER BY display_name LIMIT ?2",
+            FROM project WHERE paused_at IS NULL ORDER BY display_name LIMIT ?2",
             id,
             super::PROFILE_PROJECTS_MAX
         )

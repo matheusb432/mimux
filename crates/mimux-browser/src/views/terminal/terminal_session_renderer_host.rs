@@ -33,7 +33,7 @@ use crate::{
     shared::{error::log_error, toast::toast_context::ToastContext},
     views::{
         profiles::api::query::use_get_active_profile,
-        projects::{api::query::use_list_projects, enabled_projects},
+        projects::{active_projects, api::query::use_list_projects},
         terminal::{
             available_terminal_sessions::AvailableTerminalSessionsContext,
             terminal_settings::{
@@ -151,7 +151,7 @@ fn use_terminal_project_navigation() -> Callback<TerminalTabDirection, Option<Se
             .and_then(Result::ok)
             .flatten();
         let profile_projects = active_profile.as_ref().map(mimux_models::Profile::projects);
-        let projects = enabled_projects(
+        let projects = active_projects(
             projects_resource
                 .get_untracked()
                 .and_then(Result::ok)

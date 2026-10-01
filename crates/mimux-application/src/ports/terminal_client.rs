@@ -1,8 +1,4 @@
-use std::{
-    io::Read,
-    path::PathBuf,
-    sync::{Arc, mpsc::Sender},
-};
+use std::{io::Read, path::PathBuf, sync::Arc};
 
 use mimux_models::{ProjectPath, SessionName, terminal::dimensions::TerminalDimensions};
 use thiserror::Error;
@@ -30,10 +26,13 @@ impl TerminalTarget {
     }
 }
 
+/// Bounded terminal input; a full queue backpressures the sender until the terminal reads.
+pub type TerminalInput = tokio::sync::mpsc::Sender<Vec<u8>>;
+
 /// The owned byte streams transferred from one terminal session to its bridge.
 pub struct TerminalIo {
     reader: Box<dyn Read + Send>,
-    input: Sender<Vec<u8>>,
+    input: TerminalInput,
 }
 
 /// Resolves the live working directory represented by one terminal attachment.
@@ -51,12 +50,12 @@ impl TerminalWorkingDirectory for UnavailableTerminalWorkingDirectory {
 
 impl TerminalIo {
     #[must_use]
-    pub fn new(reader: Box<dyn Read + Send>, input: Sender<Vec<u8>>) -> Self {
+    pub fn new(reader: Box<dyn Read + Send>, input: TerminalInput) -> Self {
         Self { reader, input }
     }
 
     #[must_use]
-    pub fn into_parts(self) -> (Box<dyn Read + Send>, Sender<Vec<u8>>) {
+    pub fn into_parts(self) -> (Box<dyn Read + Send>, TerminalInput) {
         (self.reader, self.input)
     }
 }
@@ -108,12 +107,17 @@ pub trait TerminalClient: Send + Sync + 'static {
         dimensions: TerminalDimensions,
     ) -> Result<Box<dyn TerminalSession>, TerminalClientError>;
 
-    /// Creates a detached terminal session for the prepared target.
+    /// Creates a detached project terminal session whose shell starts in `directory`.
     ///
     /// # Errors
     ///
-    /// Returns an error when the adapter cannot create the session.
-    fn create(&self, target: &TerminalTarget) -> Result<(), TerminalClientError>;
+    /// Returns an error when the adapter cannot create the session, including
+    /// [`TerminalClientError::AlreadyExists`] when it refuses to reuse a live session.
+    fn create(
+        &self,
+        session_name: &SessionName,
+        directory: &ProjectPath,
+    ) -> Result<(), TerminalClientError>;
 
     /// Terminates a named session, returning false when it is absent.
     ///
@@ -143,8 +147,12 @@ impl<T: TerminalClient + ?Sized> TerminalClient for Arc<T> {
         (**self).open(target, dimensions)
     }
 
-    fn create(&self, target: &TerminalTarget) -> Result<(), TerminalClientError> {
-        (**self).create(target)
+    fn create(
+        &self,
+        session_name: &SessionName,
+        directory: &ProjectPath,
+    ) -> Result<(), TerminalClientError> {
+        (**self).create(session_name, directory)
     }
 }
 
@@ -158,6 +166,8 @@ pub enum TerminalClientError {
     Open(#[source] anyhow::Error),
     #[error("failed to create terminal target")]
     Creation(#[source] anyhow::Error),
+    #[error("terminal session already exists: {session_name}")]
+    AlreadyExists { session_name: SessionName },
     #[error("{adapter} terminal adapter does not support {target_kind} targets")]
     UnsupportedTarget {
         adapter: &'static str,

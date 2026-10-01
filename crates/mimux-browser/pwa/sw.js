@@ -1,4 +1,4 @@
-const CACHE_VERSION = '2026-09-22-webtransport-streams';
+const CACHE_VERSION = '2026-09-27-preview-navigation';
 const SHELL_CACHE = `mimux-shell-${CACHE_VERSION}`;
 const FILE_ICON_CACHE_VERSION = 'catppuccin-1.26.0-material-5.38.1-catalog-1';
 const FILE_ICON_CACHE = `mimux-file-icons-${FILE_ICON_CACHE_VERSION}`;
@@ -9,6 +9,7 @@ const STATIC_SHELL = [
   '/manifest.webmanifest',
   '/app-icon.svg',
   '/pwa-register.js',
+  '/preview-window.js',
   '/xterm/xterm.css',
   '/xterm/xterm.js',
   '/xterm/addon-fit.js',
@@ -112,6 +113,19 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin) return;
+
+  // File previews are navigations, but an API failure must not render the app inside the frame.
+  if (url.pathname.startsWith('/api/')) {
+    if (url.pathname.startsWith('/api/files/preview/') && event.request.mode === 'navigate') {
+      // Forwarded fetches lose their navigation destination; preserve it for preview controls.
+      const headers = new Headers(event.request.headers);
+      headers.set('x-mimux-preview-destination', event.request.destination);
+      event.respondWith(fetch(event.request, { headers }));
+      return;
+    }
+    event.respondWith(fetch(event.request));
+    return;
+  }
 
   if (event.request.mode === 'navigate') {
     event.respondWith(navigateWithOfflineFallback(event.request));

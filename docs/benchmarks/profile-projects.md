@@ -3,14 +3,14 @@
 Run `just bench-profile-projects --update` to record a local baseline, then
 `just bench-profile-projects` to compare a changed release client. Reports live in
 `.artifacts/benchmarks/profile-projects/{baseline,current}.json`. The runner rejects
-missing or incompatible baselines before measuring; `--update` compares an existing
-compatible baseline before replacing it atomically.
+missing or incompatible baselines before measuring; `--update` prints an existing
+compatible baseline for reference and replaces any baseline atomically.
 
 The workload opens the production profile editor with 6 or 30 catalog projects,
 leaving one project available. Each fresh Chromium phone context warms up four
 gestures, then records 24 gestures: left swipe to remove, left swipe to add, grip
-drag down two rows, and grip drag back up. Three independent launches run each
-catalog size. Fixtures, navigation, touch pointer paths, and animation settling
+drag down two rows, and grip drag back up. Three independent launches, or the
+count passed with `--launches`, run each catalog size. Fixtures, navigation, touch pointer paths, and animation settling
 are shared with the focused browser contracts in `mimux-e2e`.
 
 Only the rendering window is measured: immediately before pointerdown through the
@@ -23,7 +23,7 @@ draft, so the measured actions do not persist anything or wait for an RPC.
 The report preserves every gesture's raw sample. Browser Performance counters
 provide style recalculation and layout duration/counts; Chromium timeline events
 provide paint CPU duration. Their sum is reported as rendering work per gesture,
-with median and p95. Renderer scripting is reported separately. These values are
+averaged within each launch. Renderer scripting is reported separately. These values are
 CPU work, not gesture duration or input latency; they do not measure GPU execution,
 physical display latency, or allocation traffic. Browser version, viewport,
 workload, host, and release toolchain are part of baseline compatibility.
@@ -65,8 +65,8 @@ percentage to an individual change.
 
 The current workload is v2: swipes arm at 50% and animate to completion before
 changing membership. Its settling helper also waits for subsequent list motion.
-Archive an existing v1 `baseline.json` before initializing v2 with `--update`;
-the two workloads are intentionally incompatible.
+The two workloads are intentionally incompatible, so `--update` replaces a v1
+`baseline.json`; archive it first to keep it.
 
 ## Historical v1 comparison, 2026-09-20
 

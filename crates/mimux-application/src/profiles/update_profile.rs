@@ -5,7 +5,10 @@ use mimux_models::{ProfileId, ProjectId};
 use sqlx::{QueryBuilder, Sqlite};
 use thiserror::Error;
 
-use crate::{database, profiles::profile_project_limit_reached_after_addition};
+use crate::{
+    database,
+    profiles::{profile_project_limit_reached_after_addition, profile_terminal_tab_limit_reached},
+};
 
 const PROFILE_PROJECT_IDS_PER_UPDATE_MAX: usize = 256;
 
@@ -63,6 +66,8 @@ pub enum UpdateProfileError {
     Conflict,
     #[error("profile project limit reached")]
     ProjectLimitReached,
+    #[error("profile terminal tab limit reached")]
+    TerminalTabLimitReached,
     #[error(transparent)]
     Unexpected(#[from] anyhow::Error),
 }
@@ -99,7 +104,7 @@ pub async fn execute(
         FROM profile_project
         JOIN project
           ON project.project_id = profile_project.project_id
-         AND project.disabled_at IS NULL
+         AND project.paused_at IS NULL
         WHERE profile_project.profile_id = ?1
           AND profile_project.position IS NOT NULL
         ORDER BY profile_project.position
@@ -146,6 +151,9 @@ pub async fn execute(
     .context("counting profile projects after update")?;
     if profile_project_limit_reached_after_addition(project_added, profile_project_count) {
         return Err(UpdateProfileError::ProjectLimitReached);
+    }
+    if profile_terminal_tab_limit_reached(&mut transaction, profile_id).await? {
+        return Err(UpdateProfileError::TerminalTabLimitReached);
     }
 
     transaction
@@ -255,7 +263,7 @@ async fn validate_projects_available(
     }
 
     let mut query = QueryBuilder::<Sqlite>::new(
-        "SELECT project_id FROM project WHERE disabled_at IS NULL AND project_id IN (",
+        "SELECT project_id FROM project WHERE paused_at IS NULL AND project_id IN (",
     );
     let mut separated = query.separated(", ");
     for project_id in project_ids {

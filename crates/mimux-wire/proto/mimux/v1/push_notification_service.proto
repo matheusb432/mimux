@@ -1,0 +1,30 @@
+syntax = "proto3";
+
+package mimux.v1;
+
+service PushNotificationService {
+  rpc GetPushNotificationServerKey(GetPushNotificationServerKeyRequest) returns (GetPushNotificationServerKeyResponse);
+  rpc RegisterPushSubscription(RegisterPushSubscriptionRequest) returns (RegisterPushSubscriptionResponse);
+  rpc UnregisterPushSubscription(UnregisterPushSubscriptionRequest) returns (UnregisterPushSubscriptionResponse);
+}
+
+message GetPushNotificationServerKeyRequest {}
+
+message GetPushNotificationServerKeyResponse {
+  bytes vapid_public_key = 1;
+}
+
+message RegisterPushSubscriptionRequest {
+  string endpoint = 1;
+  string app_origin = 2;
+  bytes p256dh = 3;
+  bytes auth = 4;
+}
+
+message RegisterPushSubscriptionResponse {}
+
+message UnregisterPushSubscriptionRequest {
+  string endpoint = 1;
+}
+
+message UnregisterPushSubscriptionResponse {}

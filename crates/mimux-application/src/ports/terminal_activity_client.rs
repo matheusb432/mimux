@@ -1,16 +1,22 @@
-use mimux_models::SessionName;
+use mimux_models::{
+    SessionName,
+    terminal_activity::{TerminalNotification, TerminalPaneId},
+};
 use thiserror::Error;
 
+/// `Ready` once the observer attaches, then each signal a program sends through its output.
+/// Other output produces no event.
 #[derive(Debug, Eq, PartialEq)]
 pub enum TerminalOutputEvent {
     Ready,
-    Output,
     Bell,
+    Notification(TerminalNotification),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TerminalPaneInspection {
     pub session_name: SessionName,
+    pub pane_id: TerminalPaneId,
     pub foreground_process_name: String,
 }
 

@@ -1,21 +1,19 @@
-use futures_util::future::{Either, select};
-use gloo_timers::future::TimeoutFuture;
 use leptos::{prelude::*, task::spawn_local};
-use leptos_i18n::t_string;
 use mimux_i18n::use_i18n;
 use mimux_models::UploadDirectoryPath;
 
 use super::super::{
-    profile_terminal_tabs::ProfileTerminalTabsContext,
-    terminal_runtime::terminal_clipboard::request_clipboard_write,
-    terminal_state::TerminalSessionsContext,
+    profile_terminal_tabs::ProfileTerminalTabsContext, terminal_state::TerminalSessionsContext,
 };
 use crate::{
-    shared::toast::toast_context::ToastContext,
+    shared::{clipboard, toast::toast_context::ToastContext},
     views::{
-        files::upload_file::{
-            UploadDestination, UploadFileAction, UploadFileControl, UploadTestIds,
-            constraints::use_upload_file_constraints,
+        files::{
+            ui::copy_path::report_path_copy,
+            upload_file::{
+                UploadDestination, UploadFileAction, UploadFileControl, UploadTestIds,
+                constraints::use_upload_file_constraints,
+            },
         },
         projects::api::query::use_list_projects,
     },
@@ -44,7 +42,7 @@ pub(in crate::views::terminal) fn TerminalQuickUpload() -> impl IntoView {
             .get()?
             .ok()?
             .into_iter()
-            .find(|project| project.id() == &project_id && project.is_enabled())?;
+            .find(|project| project.id() == &project_id && project.is_active())?;
         let path = UploadDirectoryPath::try_new(project.upload_directory().resolve(project.path()))
             .ok()?;
         Some(UploadDestination::Project { project_id, path })
@@ -52,21 +50,9 @@ pub(in crate::views::terminal) fn TerminalQuickUpload() -> impl IntoView {
     let toasts = expect_context::<ToastContext>();
     let i18n = use_i18n();
     let on_copy = Callback::new(move |path: String| {
-        let request = request_clipboard_write(&path);
+        let copy = clipboard::copy_text(&path);
         spawn_local(async move {
-            let copied = if let Ok(request) = request {
-                let request = request.resolve();
-                let timeout = TimeoutFuture::new(5000);
-                futures_util::pin_mut!(request, timeout);
-                matches!(select(request, timeout).await, Either::Left((Ok(()), _)))
-            } else {
-                false
-            };
-            if copied {
-                toasts.success(t_string!(i18n, files.path_copied));
-            } else {
-                toasts.error(t_string!(i18n, files.path_copy_failed));
-            }
+            report_path_copy(copy.await, toasts, i18n.get_locale_untracked());
         });
     });
     view! { <UploadFileAction directory constraints control test_ids=UploadTestIds::QUICK on_copy /> }

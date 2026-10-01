@@ -1,0 +1,156 @@
+use std::str::FromStr;
+
+use clap::Args;
+use mimux_client::{MimuxClient, request};
+use mimux_models::{
+    NewProject, ProfileId, ProjectColor, ProjectFileIgnoreMode, ProjectId, ProjectMuxSessionName,
+    ProjectName, ProjectPath, ProjectPushNotifications, ProjectStatus, ViewableFileExtensions,
+    project::upload_directory::{ProjectUploadDirectory, ProjectUploadDirectoryKind},
+    terminal_layout::{ProjectTerminalLayout, TerminalLayoutId},
+};
+use mimux_wire::pb::CreateProjectRequest;
+use serde::Deserialize;
+
+use super::{mutation_output, rpc_error};
+use crate::{error::Error, output::Outcome};
+
+#[derive(Debug, Args)]
+#[command(after_long_help = r#"Example:
+  mimux project add '{"id":"MUX","display_name":"Mimux","directory":"/srv/mimux","mux_session_name":"mimux"}'
+
+Optional fields: color, viewable_extensions, file_ignore_mode, upload_directory,
+push_notifications, terminal_layout, profile_id.
+
+Defaults: md extensions, gitignore filtering, .mimux/uploaded uploads,
+device push setting, user terminal layout, and no profile membership."#)]
+pub(crate) struct Arguments {
+    /// Emit the project ID and active state as JSON.
+    #[arg(long)]
+    json: bool,
+    /// One JSON object describing the project.
+    #[arg(value_name = "JSON_PAYLOAD")]
+    payload: ProjectAddPayload,
+}
+
+/// The validated `project add` object: the project to create and its optional profile.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(try_from = "ProjectAddJson")]
+struct ProjectAddPayload {
+    project: NewProject,
+    profile_id: Option<ProfileId>,
+}
+
+impl FromStr for ProjectAddPayload {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        if !value.trim_start().starts_with('{') {
+            return Err("project add JSON must be one object".to_owned());
+        }
+        serde_json::from_str(value).map_err(|error| format!("project add JSON is invalid: {error}"))
+    }
+}
+
+/// The raw `project add` object; omitted optional fields keep [`NewProject::new`]'s defaults.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProjectAddJson {
+    id: String,
+    display_name: String,
+    directory: String,
+    mux_session_name: String,
+    color: Option<String>,
+    viewable_extensions: Option<Vec<String>>,
+    file_ignore_mode: Option<String>,
+    upload_directory: Option<UploadDirectoryJson>,
+    push_notifications: Option<String>,
+    terminal_layout: Option<TerminalLayoutJson>,
+    profile_id: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UploadDirectoryJson {
+    kind: String,
+    path: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TerminalLayoutJson {
+    terminal_layout_id: Option<i64>,
+}
+
+impl TryFrom<ProjectAddJson> for ProjectAddPayload {
+    type Error = String;
+
+    fn try_from(json: ProjectAddJson) -> Result<Self, Self::Error> {
+        let mut project = NewProject::new(
+            ProjectId::try_new(json.id)
+                .map_err(|_| "id must contain 2–4 ASCII letters".to_owned())?,
+            ProjectName::try_new(json.display_name)
+                .map_err(|error| format!("invalid display_name: {error}"))?,
+            ProjectPath::try_new(json.directory)
+                .map_err(|error| format!("invalid directory: {error}"))?,
+            ProjectMuxSessionName::try_new(json.mux_session_name)
+                .map_err(|error| format!("invalid mux_session_name: {error}"))?,
+        );
+        if let Some(color) = json.color {
+            project.color = Some(
+                ProjectColor::try_new(color).map_err(|error| format!("invalid color: {error}"))?,
+            );
+        }
+        if let Some(extensions) = json.viewable_extensions {
+            project.viewable_extensions = ViewableFileExtensions::try_new(extensions)
+                .map_err(|error| format!("invalid viewable_extensions: {error}"))?;
+        }
+        if let Some(mode) = json.file_ignore_mode {
+            project.file_ignore_mode = ProjectFileIgnoreMode::try_from(mode.as_str())
+                .map_err(|error| format!("invalid file_ignore_mode: {error}"))?;
+        }
+        if let Some(directory) = json.upload_directory {
+            let kind = ProjectUploadDirectoryKind::try_from(directory.kind.as_str())
+                .map_err(|error| format!("invalid upload_directory.kind: {error}"))?;
+            project.upload_directory = ProjectUploadDirectory::try_new(kind, directory.path)
+                .map_err(|error| format!("invalid upload_directory.path: {error}"))?;
+        }
+        if let Some(setting) = json.push_notifications {
+            project.push_notifications = ProjectPushNotifications::try_from(setting.as_str())
+                .map_err(|error| format!("invalid push_notifications: {error}"))?;
+        }
+        if let Some(TerminalLayoutJson {
+            terminal_layout_id: Some(id),
+        }) = json.terminal_layout
+        {
+            project.terminal_layout = ProjectTerminalLayout::selected(
+                TerminalLayoutId::try_new(id)
+                    .map_err(|error| format!("invalid terminal_layout_id: {error}"))?,
+            );
+        }
+        let profile_id = json
+            .profile_id
+            .map(ProfileId::try_new)
+            .transpose()
+            .map_err(|error| format!("invalid profile_id: {error}"))?;
+        Ok(Self {
+            project,
+            profile_id,
+        })
+    }
+}
+
+pub(super) async fn run(client: &MimuxClient, arguments: Arguments) -> Result<Outcome, Error> {
+    let ProjectAddPayload {
+        project,
+        profile_id,
+    } = arguments.payload;
+    client
+        .projects()
+        .create_project(request(CreateProjectRequest {
+            project: Some((&project).into()),
+            profile_id: profile_id.map(|id| *id.as_ref()),
+        }))
+        .await
+        .map_err(|status| rpc_error(&status))?;
+    mutation_output("Added", ProjectStatus::Active, &project.id, arguments.json)
+}

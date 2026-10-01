@@ -9,8 +9,8 @@ use mimux_e2e::{
 use playwright_rs::{
     expect,
     protocol::{
-        AddStyleTagOptions, AriaRole, DragToOptions, GetByRoleOptions, Locator, Page, Position,
-        Viewport,
+        AddStyleTagOptions, AriaRole, BoundingBox, DragToOptions, GetByRoleOptions, Locator, Page,
+        Position, Viewport,
     },
 };
 
@@ -49,6 +49,13 @@ async fn open_command_opacity_editor(page: &Page, settings_url: &str) -> Result<
     .await?;
     button(page, "Arrange controls").click(None).await?;
     button(page, "Move Command menu").click(None).await?;
+    page.locator(".controls-inspector")
+        .get_by_role(
+            AriaRole::Button,
+            Some(GetByRoleOptions::default().name("Settings").exact(true)),
+        )
+        .click(None)
+        .await?;
     button(page, "Edit control opacity").click(None).await?;
     Ok(())
 }
@@ -109,6 +116,35 @@ async fn ensure_editor_header_layout(header: &Locator, keyboard_mode: &Locator) 
     Ok(())
 }
 
+async fn open_actual_size_canvas(page: &Page, terminal: &BoundingBox) -> Result<Locator> {
+    button(page, "Arrange controls").click(None).await?;
+    expect(button(page, "Fit"))
+        .to_have_attribute("aria-pressed", "true")
+        .await?;
+    button(page, "100%").click(None).await?;
+    let canvas = page
+        .get_by_role(
+            AriaRole::Region,
+            Some(
+                GetByRoleOptions::default()
+                    .name("Terminal controls canvas")
+                    .exact(true),
+            ),
+        )
+        .locator(".controls-canvas");
+    poll::until(
+        "editor uses terminal dimensions",
+        Duration::from_secs(5),
+        || async {
+            let bounds = canvas.bounding_box().await?.context("editor canvas")?;
+            Ok((bounds.width - terminal.width).abs() < 1.0
+                && (bounds.height - terminal.height).abs() < 1.0)
+        },
+    )
+    .await?;
+    Ok(canvas)
+}
+
 #[tokio::test]
 async fn controls_editor_matches_the_terminal_and_respects_phone_insets() -> Result<()> {
     let workspace = tempfile::tempdir()?;
@@ -153,18 +189,7 @@ async fn controls_editor_matches_the_terminal_and_respects_phone_insets() -> Res
                 Some(GetByRoleOptions::default().name(name).exact(true)),
             )
         };
-        button("Arrange controls").click(None).await?;
-        let canvas = page.get_by_label("Terminal controls canvas", true);
-        poll::until(
-            "editor uses terminal dimensions",
-            Duration::from_secs(5),
-            || async {
-                let bounds = canvas.bounding_box().await?.context("editor canvas")?;
-                Ok((bounds.width - terminal.width).abs() < 1.0
-                    && (bounds.height - terminal.height).abs() < 1.0)
-            },
-        )
-        .await?;
+        let canvas = open_actual_size_canvas(page, &terminal).await?;
         let header = page
             .get_by_role(
                 AriaRole::Dialog,
@@ -176,7 +201,7 @@ async fn controls_editor_matches_the_terminal_and_respects_phone_insets() -> Res
             )
             .locator(".ui-app-bar");
         ensure_editor_header_layout(&header, &button("Keyboard hidden")).await?;
-        button("Toggle fit / actual size").click(None).await?;
+        button("Fit").click(None).await?;
         poll::until(
             "fit preserves terminal proportions",
             Duration::from_secs(5),
@@ -190,6 +215,9 @@ async fn controls_editor_matches_the_terminal_and_respects_phone_insets() -> Res
         .await?;
         drag_in_fitted_canvas(&button("Move Keyboard joystick"), &canvas).await?;
         button("Keyboard shown").click(None).await?;
+        page.locator(".controls-keyboard-settings > summary")
+            .click(None)
+            .await?;
         let maximum = page
             .get_by_label("Keyboard height", true)
             .get_attribute("max")

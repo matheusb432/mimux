@@ -14,8 +14,8 @@ use mimux_application::{
 };
 use mimux_infra::{app_db::SqliteAppDb, db, fs::LocalFileSystem};
 use mimux_models::{
-    Project, ProjectFileIgnoreMode, ProjectId, ProjectMuxSessionName, ProjectName, ProjectPath,
-    ProjectStatus,
+    NewProject, Project, ProjectFileIgnoreMode, ProjectId, ProjectMuxSessionName, ProjectName,
+    ProjectPath, ProjectStatus,
 };
 
 struct TestDatabase {
@@ -38,16 +38,18 @@ impl TestDatabase {
             create_project::execute(
                 create_project::CreateProject {
                     profile_id: None,
-                    project_id: project.id().clone(),
-                    display_name: project.display_name().clone(),
-                    directory: project.path().clone(),
-                    mux_session_name: project.mux_session_name().clone(),
-                    color: project.configured_color(),
-                    viewable_extensions: project.viewable_extensions().clone(),
-                    file_ignore_mode: project.file_ignore_mode(),
-                    upload_directory: project.upload_directory().clone(),
-                    terminal_layout: project.terminal_layout(),
-                    push_notifications: project.push_notifications(),
+                    project: NewProject {
+                        id: project.id().clone(),
+                        display_name: project.display_name().clone(),
+                        directory: project.path().clone(),
+                        mux_session_name: project.mux_session_name().clone(),
+                        color: project.configured_color(),
+                        viewable_extensions: project.viewable_extensions().clone(),
+                        file_ignore_mode: project.file_ignore_mode(),
+                        upload_directory: project.upload_directory().clone(),
+                        terminal_layout: project.terminal_layout(),
+                        push_notifications: project.push_notifications(),
+                    },
                 },
                 &self.db,
             )
@@ -120,7 +122,14 @@ async fn pages_have_a_total_order_and_continue_after_a_removed_entry() {
     for name in ["zeta", "alpha"] {
         std::fs::create_dir(home.path().join(name)).unwrap();
     }
-    for name in ["apple", "Apple", "beta"] {
+    std::fs::write(home.path().join("apple"), "").unwrap();
+    let case_sensitive = !home.path().join("Apple").exists();
+    let file_names: &[&str] = if case_sensitive {
+        &["Apple", "beta"]
+    } else {
+        &["beta"]
+    };
+    for name in file_names {
         std::fs::write(home.path().join(name), "").unwrap();
     }
     let file_system = TempFileSystem::new(home.path());
@@ -145,11 +154,14 @@ async fn pages_have_a_total_order_and_continue_after_a_removed_entry() {
         .collect::<Vec<_>>();
     std::fs::remove_dir(home.path().join("zeta")).unwrap();
     for _ in 0..2 {
+        let Some(page_token) = token.take() else {
+            break;
+        };
         let listing = list_directory::execute(
             ListDirectory {
                 show_hidden_files: false,
                 target: DirectoryTarget::Home,
-                page: DirectoryPage::try_new(2, token.as_deref()).unwrap(),
+                page: DirectoryPage::try_new(2, Some(&page_token)).unwrap(),
             },
             &file_system,
             &PassThroughVisibility,
@@ -160,7 +172,12 @@ async fn pages_have_a_total_order_and_continue_after_a_removed_entry() {
         names.extend(listing.entries.into_iter().map(|entry| entry.name));
         token = listing.next_page_token;
     }
-    assert_eq!(names, ["alpha", "zeta", "Apple", "apple", "beta"]);
+    let expected: &[&str] = if case_sensitive {
+        &["alpha", "zeta", "Apple", "apple", "beta"]
+    } else {
+        &["alpha", "zeta", "apple", "beta"]
+    };
+    assert_eq!(names, expected);
     assert!(token.is_none());
 }
 
@@ -211,11 +228,10 @@ async fn lists_home_and_sorts_directories_before_files() {
 
     let listing = list(DirectoryTarget::Home, &file_system).await.unwrap();
 
-    assert_eq!(listing.path, home.path().canonicalize().unwrap());
+    assert_eq!(listing.path, dunce::canonicalize(home.path()).unwrap());
     assert_eq!(
         listing.parent,
-        home.path()
-            .canonicalize()
+        dunce::canonicalize(home.path())
             .unwrap()
             .parent()
             .map(PathBuf::from)
@@ -294,7 +310,7 @@ async fn project_listing_uses_its_persisted_file_visibility_setting() {
         ProjectMuxSessionName::try_new("mimux").unwrap(),
         ProjectPath::try_new(project_root.path()).unwrap(),
         None,
-        ProjectStatus::Enabled,
+        ProjectStatus::Active,
     );
     database.store_projects(&[project]).await;
 

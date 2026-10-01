@@ -1,7 +1,7 @@
 use anyhow::Context as _;
 use mimux_models::{
     Project, ProjectAppearance, ProjectColor, ProjectIcon, ProjectId, ProjectMuxSessionName,
-    ProjectName, ProjectPath, ProjectPushNotifications, ProjectStatus,
+    ProjectName, ProjectPath, ProjectPushNotifications,
     project::{
         terminal_tab_title::ProjectTerminalTabTitle,
         upload_directory::{ProjectUploadDirectory, ProjectUploadDirectoryKind},
@@ -9,7 +9,9 @@ use mimux_models::{
     terminal_layout::{ProjectTerminalLayout, TerminalLayoutId},
 };
 
-use super::project_encoding::{decode_file_ignore_mode, decode_viewable_extensions};
+use super::project_encoding::{
+    decode_file_ignore_mode, decode_project_status, decode_viewable_extensions,
+};
 
 struct ProjectRow {
     project_id: String,
@@ -26,7 +28,7 @@ struct ProjectRow {
     upload_directory_kind: String,
     upload_directory: String,
     push_notifications_enabled: Option<bool>,
-    disabled: bool,
+    paused: bool,
 }
 
 pub(super) async fn load_projects(
@@ -50,7 +52,7 @@ pub(super) async fn load_projects(
             upload_directory_kind AS "upload_directory_kind!",
             upload_directory AS "upload_directory!",
             push_notifications_enabled AS "push_notifications_enabled: bool",
-            disabled_at IS NOT NULL AS "disabled!: bool"
+            paused_at IS NOT NULL AS "paused!: bool"
         FROM project
         ORDER BY project_id
 "#
@@ -97,7 +99,7 @@ fn decode_project(row: ProjectRow) -> anyhow::Result<Project> {
         ProjectPath::try_new(row.directory).context("validating stored project directory")?,
         configured_color,
         appearance,
-        project_status(row.disabled),
+        decode_project_status(row.paused),
     )
     .with_terminal_layout(decode_terminal_layout(row.terminal_layout_id)?)
     .with_viewable_extensions(viewable_extensions)
@@ -123,12 +125,4 @@ fn decode_terminal_layout(id: Option<i64>) -> anyhow::Result<ProjectTerminalLayo
             ProjectTerminalLayout::default,
             ProjectTerminalLayout::selected,
         ))
-}
-
-fn project_status(disabled: bool) -> ProjectStatus {
-    if disabled {
-        ProjectStatus::Disabled
-    } else {
-        ProjectStatus::Enabled
-    }
 }

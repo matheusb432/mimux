@@ -178,12 +178,7 @@ fn use_dialog_presence(
                 on_close.run(());
             }
         };
-        let reduced_motion = window()
-            .match_media("(prefers-reduced-motion: reduce)")
-            .ok()
-            .flatten()
-            .is_some_and(|query| query.matches());
-        if reduced_motion {
+        if super::super::reduced_motion::prefers_reduced_motion() {
             finish();
         } else {
             match set_timeout_with_handle(finish.clone(), Duration::from_millis(120)) {

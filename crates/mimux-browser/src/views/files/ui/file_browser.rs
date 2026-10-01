@@ -5,8 +5,9 @@ use gloo_timers::future::TimeoutFuture;
 use leptos::prelude::*;
 use leptos_i18n::{t_string, td_string};
 use mimux_i18n::{Locale, list_files_error_message, list_profiles_error_message, use_i18n};
-use mimux_models::FileSearchMatch;
+use mimux_models::{FileSearchMatch, UploadDirectoryPath};
 use mimux_ui_contracts::test_ids;
+use num_traits::ToPrimitive as _;
 
 use crate::{
     app::application_navigation::use_app_navigation,
@@ -19,7 +20,7 @@ use crate::{
             file_icon::{FileIcon, FileIconKind},
             file_size::format_file_size,
             file_system_browser::{
-                DirectoryBreadcrumb, DirectoryBreadcrumbs, DirectoryDestination,
+                DirectoryBreadcrumb, DirectoryBreadcrumbs, DirectoryDestination, FileNameLabel,
                 FileSystemEntryRow, FileSystemRowKind, absolute_directory_breadcrumbs,
                 join_directory_path,
             },
@@ -49,8 +50,13 @@ use crate::{
             },
             directory_pages::{DirectoryPages, PageLoadState, use_directory_pages},
             files_route::{FilesRoute, FilesRouteContext},
+            files_tour,
             files_view_state::{FileSearchMode, FilesViewState},
             ui::project_root_mark::ProjectRootMark,
+            upload_file::{
+                UploadDestination, UploadFileAction, UploadFileControl, UploadTestIds,
+                constraints::use_upload_file_constraints,
+            },
         },
         profiles::api::query::{active_profile_id, use_get_active_profile},
     },
@@ -126,7 +132,11 @@ pub(in crate::views::files) fn FileBrowser() -> impl IntoView {
     });
 
     view! {
-        <ScreenBody presentation=ScreenBodyPresentation::Files on_scroll>
+        <ScreenBody
+            attr:data-tour=files_tour::LISTING_ANCHOR.value()
+            presentation=ScreenBodyPresentation::Files
+            on_scroll
+        >
             <Transition fallback=|| ()>
                 {move || {
                     if let Some(request) = search.request.get() {
@@ -485,7 +495,7 @@ fn ProfileFilterRows(roots: Vec<ProfileFileRoot>, disabled: bool) -> impl IntoVi
             <Show when=move || {
                 file_search::normalized_query(&query.get()).is_some()
                     && !file_search::is_absolute_query(&query.get())
-                    && ranked_roots.get().is_empty()
+                    && ranked_roots.with(Vec::is_empty)
             }>
                 <QuietNoMatches />
             </Show>
@@ -658,13 +668,11 @@ fn ServerSearchRow(entry: SearchFileEntry, query: String, disabled: bool) -> imp
                     |project_id| view! { <ProjectRootMark project_id /> }.into_any(),
                 )}
             <ListItemText presentation=ListItemTextPresentation::MonospaceDetail>
-                <span>
-                    <HighlightedText
-                        text=name
-                        indices=name_indices
-                        match_test_id=test_ids::FILES_SEARCH_MATCH.value()
-                    />
-                </span>
+                <FileNameLabel
+                    name
+                    match_indices=name_indices
+                    match_test_id=test_ids::FILES_SEARCH_MATCH.value()
+                />
                 <span>
                     <HighlightedText
                         text=location
@@ -729,11 +737,10 @@ fn DirectoryRows(
     entries: Vec<FileEntry>,
     disabled: bool,
 ) -> impl IntoView {
-    let i18n = use_i18n();
     let files_state = expect_context::<FilesViewState>();
     let query = files_state.query();
     let dir = path.clone();
-    let entries_for_rows = entries.clone();
+    let entries_empty = entries.is_empty();
     let sort_order =
         expect_context::<crate::views::files::sort_order_storage::FileSortOrderContext>();
     let project_root_for_parent = filter_root.clone();
@@ -742,9 +749,9 @@ fn DirectoryRows(
     let parent_destination = parent_directory_destination(&path, parent, filter_root.as_ref());
     let displayed_entries = Memo::new(move |_| {
         let query = query.get();
-        let mut displayed = file_search::ranked_entries(&query, &entries_for_rows)
+        let mut displayed = file_search::ranked_entries(&query, &entries)
             .into_iter()
-            .map(|ranked| (entries_for_rows[ranked.index].clone(), ranked.matched))
+            .map(|ranked| (entries[ranked.index].clone(), ranked.matched))
             .collect::<Vec<_>>();
         if file_search::normalized_query(&query).is_none() || file_search::is_absolute_query(&query)
         {
@@ -766,26 +773,14 @@ fn DirectoryRows(
                     />
                 }
             })}
-        {entries
-            .is_empty()
+        {entries_empty
             .then(|| {
-                let message = if expect_context::<FilesRouteContext>()
-                    .current
-                    .get()
-                    .is_some_and(|route| {
-                        matches!(route, FilesRoute::Directory(directory) if directory.is_uploads())
-                    })
-                {
-                    t_string!(i18n, files.no_uploads).to_owned()
-                } else {
-                    t_string!(i18n, files.empty_directory).to_owned()
-                };
-                view! { <StatusState message variant=StatusStateVariant::Empty /> }
+                view! { <EmptyDirectory path /> }
             })}
         <Show when=move || {
-            !entries.is_empty() && file_search::normalized_query(&query.get()).is_some()
+            !entries_empty && file_search::normalized_query(&query.get()).is_some()
                 && !file_search::is_absolute_query(&query.get())
-                && displayed_entries.get().is_empty()
+                && displayed_entries.with(Vec::is_empty)
         }>
             <QuietNoMatches />
         </Show>
@@ -805,6 +800,148 @@ fn DirectoryRows(
             }
         </For>
     }
+}
+
+/// Why a directory listing with no visible entries shows as empty.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum EmptyDirectoryReason {
+    NoMatches,
+    NoUploads,
+    /// The unfiltered listing is still loading.
+    Checking,
+    Empty,
+    HiddenByFilters,
+    /// The unfiltered listing failed.
+    Unknown,
+}
+
+impl EmptyDirectoryReason {
+    fn message(self, locale: Locale) -> &'static str {
+        match self {
+            Self::NoMatches => td_string!(locale, files.no_matches),
+            Self::NoUploads => td_string!(locale, files.no_uploads),
+            Self::Checking | Self::Unknown => td_string!(locale, files.empty_listing),
+            Self::Empty => td_string!(locale, files.empty_directory),
+            Self::HiddenByFilters => td_string!(locale, files.empty_filtered),
+        }
+    }
+
+    fn detail(self, locale: Locale) -> Option<&'static str> {
+        (self == Self::HiddenByFilters).then(|| td_string!(locale, files.empty_filtered_help))
+    }
+}
+
+/// Whether the visible listing may omit entries that the unfiltered listing includes.
+const fn listing_may_hide_entries(show_hidden_files: bool, project_filtered: bool) -> bool {
+    !show_hidden_files || project_filtered
+}
+
+#[component]
+fn EmptyDirectory(path: String) -> impl IntoView {
+    let i18n = use_i18n();
+    let files_state = expect_context::<FilesViewState>();
+    let route = expect_context::<FilesRouteContext>().current.get();
+    let (upload_project, project_filtered) = match &route {
+        Some(FilesRoute::Directory(directory)) if directory.is_uploads() => {
+            (directory.project().map(|(id, _)| id.clone()), false)
+        }
+        Some(FilesRoute::Directory(directory)) => (None, directory.project().is_some()),
+        Some(FilesRoute::Root) | None => (None, false),
+    };
+    let is_uploads = upload_project.is_some();
+    let unfiltered_path = path.clone();
+    let destination = UploadDirectoryPath::try_new(path)
+        .ok()
+        .map(|path| match upload_project {
+            Some(project_id) => UploadDestination::Project { project_id, path },
+            None => UploadDestination::Directory(path),
+        });
+    let destination = Signal::derive(move || destination.clone());
+    let control = UploadFileControl::new("files-empty-upload");
+    let constraints = use_upload_file_constraints();
+    view! {
+        <div data-testid=test_ids::FILES_EMPTY_DIRECTORY
+            .value()>
+            {move || {
+                let reason = if files_state.normalized_query().is_some() {
+                    EmptyDirectoryReason::NoMatches
+                } else if is_uploads {
+                    EmptyDirectoryReason::NoUploads
+                } else if listing_may_hide_entries(
+                    files_state.show_hidden_files(),
+                    project_filtered,
+                ) {
+                    return view! {
+                        <UnfilteredEmptyDirectoryStatus path=unfiltered_path.clone() control />
+                    }
+                        .into_any();
+                } else {
+                    EmptyDirectoryReason::Empty
+                };
+                empty_directory_status(i18n.get_locale(), reason, control)
+            }}
+        </div>
+        <UploadFileAction
+            directory=destination
+            constraints
+            control
+            test_ids=UploadTestIds::EMPTY_DIRECTORY
+        />
+    }
+}
+
+/// Distinguishes an empty directory from one whose entries are all hidden by visibility filters.
+#[component]
+fn UnfilteredEmptyDirectoryStatus(path: String, control: UploadFileControl) -> impl IntoView {
+    let i18n = use_i18n();
+    let generation = expect_context::<FilesViewState>().listing_generation();
+    let unfiltered = list_directory::use_list_directory(move || list_directory::ListDirectory {
+        target: DirectoryTarget::AbsolutePath(path.clone()),
+        generation: generation.get(),
+        show_hidden_files: true,
+    });
+    move || {
+        let reason = match unfiltered.get() {
+            None => EmptyDirectoryReason::Checking,
+            Some((_, Ok(listing))) if listing.entries.is_empty() => EmptyDirectoryReason::Empty,
+            Some((_, Ok(_))) => EmptyDirectoryReason::HiddenByFilters,
+            Some((_, Err(_))) => EmptyDirectoryReason::Unknown,
+        };
+        empty_directory_status(i18n.get_locale(), reason, control)
+    }
+}
+
+fn empty_directory_status(
+    locale: Locale,
+    reason: EmptyDirectoryReason,
+    control: UploadFileControl,
+) -> AnyView {
+    view! {
+        <StatusState
+            message=reason.message(locale)
+            detail=reason.detail(locale).map(str::to_owned)
+            variant=StatusStateVariant::Empty
+            action=Some(
+                Box::new(move || {
+                    view! {
+                        <Button
+                            variant=ButtonVariant::AccentSubtle
+                            size=ButtonSize::Compact
+                            test_id="files-empty-upload"
+                            disabled=Signal::derive(move || !control.is_available())
+                            on_click=Callback::new(move |()| {
+                                control.open();
+                            })
+                        >
+                            {td_string!(locale, files.upload)}
+                        </Button>
+                    }
+                        .into_any()
+                }),
+            )
+        />
+    }
+    .into_any()
 }
 
 #[component]
@@ -868,13 +1005,7 @@ fn EntryRow(
     let navigation = expect_context::<FilesRouteContext>();
     let full = join_directory_path(&dir, &entry.name);
     let dir_like = entry.kind.is_dir_like();
-    let openable = matches!(
-        entry.kind,
-        FileEntryKind::Directory
-            | FileEntryKind::File
-            | FileEntryKind::SymlinkDirectory
-            | FileEntryKind::SymlinkFile
-    );
+    let openable = entry.kind.is_openable();
     let is_link = matches!(
         entry.kind,
         FileEntryKind::SymlinkDirectory | FileEntryKind::SymlinkFile
@@ -922,13 +1053,8 @@ fn EntryRow(
 }
 
 /// Returns Unix time from the browser clock, which is available on the WASM target.
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "Date::now returns non-negative unix milliseconds; seconds fit u64"
-)]
 fn unix_time_seconds() -> u64 {
-    (js_sys::Date::now() / 1000.0) as u64
+    (js_sys::Date::now() / 1000.0).to_u64().unwrap_or(0)
 }
 
 fn parent_directory_destination(

@@ -1,16 +1,16 @@
 //! Pure file-search query classification, normalization, and ranking.
 
-use mimux_models::{FileSearchMatch, FileSearchMatcher, FileSearchQuery};
+use mimux_models::{FileSearchMatch, FileSearchMatcher, FileSearchQuery, host_path};
 
 use super::list_directory::FileEntry;
 
 pub(in crate::views::files) fn is_absolute_query(query: &str) -> bool {
-    query.starts_with('/')
+    host_path::is_absolute(query)
 }
 
 pub(in crate::views::files) fn normalized_absolute_submission(query: &str) -> Option<String> {
     let query = query.trim();
-    query.starts_with('/').then(|| query.to_string())
+    host_path::is_absolute(query).then(|| query.to_string())
 }
 
 pub(in crate::views::files) struct RankedFileEntry {

@@ -1,5 +1,7 @@
 use leptos::prelude::*;
 
+use super::drag_click_guard::{DragClickGuard, drag_threshold_reached};
+
 /// Selects the semantic tone of a [`Keycap`].
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum KeycapVariant {
@@ -28,6 +30,7 @@ pub fn Keycap(
     children: Children,
     #[prop(optional, into)] variant: Signal<KeycapVariant>,
     #[prop(optional)] on_click: Option<Callback<()>>,
+    #[prop(optional)] on_keyboard_activate: Option<Callback<()>>,
     #[prop(optional)] on_pointer_down: Option<Callback<web_sys::PointerEvent>>,
     #[prop(optional)] on_pointer_release: Option<Callback<web_sys::PointerEvent>>,
     #[prop(optional, into)] aria_pressed: Signal<Option<bool>>,
@@ -35,17 +38,21 @@ pub fn Keycap(
     #[prop(optional, into)] test_id: Option<String>,
     #[prop(optional, into)] disabled: Signal<bool>,
 ) -> impl IntoView {
+    let title = aria_label.clone();
     view! {
         <button
             type="button"
             class=move || format!("group ui-keycap {}", variant.get().as_class())
             data-testid=test_id
             aria-label=aria_label
+            title=title
             aria-pressed=move || aria_pressed.get().map(|pressed| pressed.to_string())
             prop:disabled=move || disabled.get()
             tabindex="-1"
-            on:click=move |_| {
-                if let Some(on_click) = on_click {
+            on:click=move |event| {
+                if event.detail() == 0 && let Some(on_keyboard_activate) = on_keyboard_activate {
+                    on_keyboard_activate.run(());
+                } else if let Some(on_click) = on_click {
                     on_click.run(());
                 }
             }
@@ -92,6 +99,9 @@ pub fn KeyTray(
     #[prop(optional, into)] aria_label: Option<String>,
     #[prop(optional, into)] test_id: Option<String>,
 ) -> impl IntoView {
+    let scrolling = NodeRef::<leptos::html::Div>::new();
+    let start = StoredValue::new(None::<(i32, i32)>);
+    let click_guard = DragClickGuard::install(scrolling);
     view! {
         // Preserve the current focus while a key action runs.
         <nav
@@ -100,7 +110,28 @@ pub fn KeyTray(
             class="ui-key-tray"
             on:mousedown=|event| event.prevent_default()
         >
-            <div class="ui-key-tray-scroll">{children()}</div>
+            <div
+                node_ref=scrolling
+                class="ui-key-tray-scroll"
+                on:pointerdown=move |event| {
+                    start.set_value(Some((event.client_x(), event.client_y())));
+                    click_guard.reset();
+                }
+                on:pointermove=move |event| {
+                    if !click_guard.is_dragged() && let Some((x, y)) = start.get_value()
+                        && drag_threshold_reached(event.client_x() - x, event.client_y() - y)
+                    {
+                        click_guard.mark_dragged();
+                    }
+                }
+                on:pointerup=move |_| start.set_value(None)
+                on:pointercancel=move |_| {
+                    start.set_value(None);
+                    click_guard.mark_dragged();
+                }
+            >
+                <div class="ui-key-tray-content">{children()}</div>
+            </div>
         </nav>
     }
 }

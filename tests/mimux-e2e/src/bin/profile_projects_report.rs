@@ -1,9 +1,14 @@
 //! Rendering costs of the production profile editor, excluding setup and persistence.
 
-use std::{fs, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
-use anyhow::{Context as _, Result, ensure};
-use mimux_benchmarks::custom_report::{self, ReportCompatibility, SourceIdentity};
+use anyhow::{Context as _, Result};
+use mimux_benchmarks::{
+    comparison::{Comparison, Metric, Polarity},
+    custom_report::{self, LaunchReport, ReportEnvelope, ReportIdentity},
+    progress::Step,
+    report_options::ReportOptions,
+};
 use mimux_e2e::{app, browser, handles, pointer::PointerPath, profile_projects};
 use parking_lot::Mutex;
 use playwright_rs::{expect, protocol::CDPSession};
@@ -11,10 +16,53 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 const DIRECTORY: &str = ".artifacts/benchmarks/profile-projects";
-const WORKLOAD: &str = "profile-projects-v2:50-percent-animated-completion:chromium:414x896:6,30-catalog:12-steps-16ms:4-warmup:24-samples:3-launches";
+const SCHEMA_VERSION: u32 = 2;
+const CATALOG_SIZES: [usize; 2] = [6, 30];
+const GESTURES: usize = 28;
+const ACTIONS: [&str; 4] = ["remove", "add", "drag-down", "drag-up"];
+const METRICS: [Metric<Sample>; 6] = [
+    Metric {
+        name: "render (ms)",
+        polarity: Polarity::LowerIsBetter,
+        budget: None,
+        measure: |sample| sample.layout_ms + sample.style_ms + sample.paint_ms,
+    },
+    Metric {
+        name: "style (ms)",
+        polarity: Polarity::LowerIsBetter,
+        budget: None,
+        measure: |sample| sample.style_ms,
+    },
+    Metric {
+        name: "layout (ms)",
+        polarity: Polarity::LowerIsBetter,
+        budget: None,
+        measure: |sample| sample.layout_ms,
+    },
+    Metric {
+        name: "paint (ms)",
+        polarity: Polarity::LowerIsBetter,
+        budget: None,
+        measure: |sample| sample.paint_ms,
+    },
+    Metric {
+        name: "script (ms)",
+        polarity: Polarity::LowerIsBetter,
+        budget: None,
+        measure: |sample| sample.script_ms,
+    },
+    Metric {
+        name: "layouts",
+        polarity: Polarity::LowerIsBetter,
+        budget: None,
+        measure: |sample| sample.layout_count,
+    },
+];
+const WORKLOAD: &str = "profile-projects-v2:50-percent-animated-completion:chromium:414x896:6,30-catalog:12-steps-16ms:4-warmup:24-samples";
 
 #[derive(Deserialize, Serialize)]
 struct Sample {
+    launch: usize,
     projects: usize,
     action: String,
     layout_ms: f64,
@@ -25,82 +73,80 @@ struct Sample {
     style_count: f64,
 }
 
-#[derive(Deserialize, Serialize)]
-struct Report {
-    schema_version: u8,
-    compatibility: ReportCompatibility<String>,
-    source: SourceIdentity,
-    generated_unix_seconds: u64,
-    samples: Vec<Sample>,
+/// Measures profile-editor gestures for each catalog size.
+struct ProfileProjectsReport {
+    browser_version: String,
+}
+
+impl LaunchReport for ProfileProjectsReport {
+    type Sample = Sample;
+    type Workload = usize;
+    type Details = ();
+
+    fn identity(&self) -> ReportIdentity {
+        ReportIdentity {
+            name: "profile-projects".to_owned(),
+            directory: DIRECTORY,
+            file_prefix: "",
+            schema_version: SCHEMA_VERSION,
+            workload: format!("{WORKLOAD}:{}", self.browser_version),
+        }
+    }
+
+    fn workloads(&self) -> &[usize] {
+        &CATALOG_SIZES
+    }
+
+    fn workload_label(&self, projects: &usize) -> String {
+        format!("{projects} catalog projects")
+    }
+
+    async fn measure(
+        &self,
+        step: &mut Step<'_>,
+        launch: usize,
+        projects: &usize,
+    ) -> Result<Vec<Sample>> {
+        measure(step, launch, *projects).await
+    }
+
+    fn details(&self) {}
+
+    fn compare(&self, comparison: &mut Comparison<'_, ReportEnvelope<Sample>>) {
+        for projects in CATALOG_SIZES {
+            for action in ACTIONS {
+                comparison.metrics_by_launch(
+                    &format!("{projects} projects, {action}"),
+                    &METRICS,
+                    |sample| sample.launch,
+                    |report| action_samples(report, projects, action),
+                );
+            }
+        }
+    }
+}
+
+fn action_samples<'report>(
+    report: &'report ReportEnvelope<Sample>,
+    projects: usize,
+    action: &str,
+) -> Vec<&'report Sample> {
+    report
+        .samples
+        .iter()
+        .filter(|sample| sample.projects == projects && sample.action == action)
+        .collect()
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let update = custom_report::parse_update_flag("just bench-profile-projects [--update]")?;
-    ensure!(
-        browser::Engine::from_env()? == browser::Engine::Chromium,
-        "Chromium required"
-    );
-    let root = custom_report::workspace_root()?;
-    let directory = root.join(DIRECTORY);
-    let baseline_path = directory.join("baseline.json");
-    let probe = browser::open().await?;
-    let version = probe
-        .browser_cdp_session()
-        .await?
-        .send("Browser.getVersion", None)
-        .await?;
-    probe.close().await?;
-    let compatibility = ReportCompatibility::release(format!("{WORKLOAD}:{version}"))?;
-    let baseline: Option<Report> = if update && !baseline_path.exists() {
-        None
-    } else {
-        let baseline: Report = custom_report::read_json(
-            &baseline_path,
-            "profile editor baseline; initialize with --update",
-        )?;
-        ensure!(
-            baseline.schema_version == 1 && baseline.compatibility == compatibility,
-            "incompatible profile editor baseline"
-        );
-        Some(baseline)
-    };
-    let mut samples = Vec::new();
-    for launch in 1..=3 {
-        for projects in [6, 30] {
-            samples
-                .extend(tokio::time::timeout(Duration::from_secs(120), measure(projects)).await??);
-            println!("completed launch {launch}, {projects} catalog projects");
-        }
-    }
-    let report = Report {
-        schema_version: 1,
-        compatibility,
-        source: custom_report::source_identity(&root)?,
-        generated_unix_seconds: custom_report::generated_unix_seconds()?,
-        samples,
-    };
-    fs::create_dir_all(&directory)?;
-    custom_report::write_json_atomic(
-        &directory.join("current.json"),
-        &report,
-        "profile editor report",
-    )?;
-    for projects in [6, 30] {
-        for action in ["remove", "add", "drag-down", "drag-up"] {
-            print_metrics("current", &report, projects, action);
-            baseline
-                .as_ref()
-                .inspect(|baseline| print_metrics("baseline", baseline, projects, action));
-        }
-    }
-    if update {
-        custom_report::write_json_atomic(&baseline_path, &report, "profile editor baseline")?;
-    }
-    Ok(())
+    let options = ReportOptions::parse_for("just bench-profile-projects");
+    let browser_version = browser::chromium_version().await?;
+    custom_report::run(&options, &[ProfileProjectsReport { browser_version }]).await
 }
 
-async fn measure(projects: usize) -> Result<Vec<Sample>> {
+async fn measure(step: &mut Step<'_>, launch: usize, projects: usize) -> Result<Vec<Sample>> {
+    step.phase("starting server");
     let workspace = tempfile::tempdir()?;
     let server = app::start(profile_projects::server_options(
         workspace.path(),
@@ -109,7 +155,7 @@ async fn measure(projects: usize) -> Result<Vec<Sample>> {
     )?)
     .await?;
     let session = browser::open().await?;
-    let outcome = measure_session(&session, &server, projects).await;
+    let outcome = measure_session(step, &session, &server, launch, projects).await;
     let close = session.close().await;
     let samples = outcome?;
     close?;
@@ -117,11 +163,14 @@ async fn measure(projects: usize) -> Result<Vec<Sample>> {
 }
 
 async fn measure_session(
+    step: &mut Step<'_>,
     session: &browser::Session,
     server: &app::ServerProcess,
+    launch: usize,
     projects: usize,
 ) -> Result<Vec<Sample>> {
     let page = &session.page;
+    step.phase("opening profile editor");
     profile_projects::open(page, server, projects).await?;
     let cdp = session.context.new_cdp_session(page).await?;
     cdp.send("Performance.enable", None).await?;
@@ -140,8 +189,10 @@ async fn measure_session(
         async { Ok(()) }
     });
     let mut samples = Vec::new();
-    for iteration in 0..28 {
-        let action = ["remove", "add", "drag-down", "drag-up"][iteration % 4];
+    step.phase("gestures");
+    for iteration in 0..GESTURES {
+        step.count(iteration, GESTURES);
+        let action = ACTIONS[iteration % ACTIONS.len()];
         let drag = iteration % 4 >= 2;
         let project = if drag { "PAB" } else { "PAA" };
         let row = page.get_by_test_id(&handles::profile_project_option(project));
@@ -185,6 +236,7 @@ async fn measure_session(
         }
         if iteration >= 4 {
             samples.push(Sample {
+                launch,
                 projects,
                 action: action.to_owned(),
                 layout_ms: (after[0] - before[0]) * 1000.0,
@@ -223,30 +275,4 @@ async fn metrics(cdp: &CDPSession) -> Result<[f64; 5]> {
             .with_context(|| format!("missing {name}"))?;
     }
     Ok(values)
-}
-
-fn print_metrics(label: &str, report: &Report, projects: usize, action: &str) {
-    let samples = report
-        .samples
-        .iter()
-        .filter(|sample| sample.projects == projects && sample.action == action)
-        .collect::<Vec<_>>();
-    let percentile = |metric: fn(&Sample) -> f64, percent: usize| {
-        let mut values = samples
-            .iter()
-            .map(|sample| metric(sample))
-            .collect::<Vec<_>>();
-        values.sort_by(f64::total_cmp);
-        values[(values.len() * percent).div_ceil(100).saturating_sub(1)]
-    };
-    println!(
-        "{label} {projects} {action}: render p50/p95 {:.3}/{:.3} ms; style/layout/paint p50 {:.3}/{:.3}/{:.3} ms; script p50 {:.3} ms; layouts {:.0}",
-        percentile(|s| s.layout_ms + s.style_ms + s.paint_ms, 50),
-        percentile(|s| s.layout_ms + s.style_ms + s.paint_ms, 95),
-        percentile(|s| s.style_ms, 50),
-        percentile(|s| s.layout_ms, 50),
-        percentile(|s| s.paint_ms, 50),
-        percentile(|s| s.script_ms, 50),
-        percentile(|s| s.layout_count, 50)
-    );
 }

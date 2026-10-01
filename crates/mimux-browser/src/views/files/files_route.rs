@@ -1,7 +1,7 @@
 use std::path::{Component, Path};
 
 use leptos::prelude::*;
-use mimux_models::ProjectId;
+use mimux_models::{ProjectId, host_path};
 use thiserror::Error;
 
 use super::api::{get_profile_file_scope::ProfileFileRoot, list_directory::DirectoryTarget};
@@ -100,7 +100,7 @@ impl FilesDirectory {
 }
 
 fn absolute_path(path: &str) -> bool {
-    path.starts_with('/')
+    host_path::is_absolute(path)
         && !path.contains('\0')
         && !Path::new(path)
             .components()

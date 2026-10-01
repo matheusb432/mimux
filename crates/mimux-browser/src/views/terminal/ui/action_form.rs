@@ -19,6 +19,7 @@ use crate::{
         checkbox::Checkbox,
         color_picker::ColorPicker,
         field_label::FieldLabel,
+        guided_tour::GuidedTourAnchor,
         icon_button::{IconButton, IconButtonVariant},
         key_combination_picker::{
             KeyCombination, KeyCombinationPicker, KeyCombinationPickerLabels,
@@ -34,13 +35,18 @@ use crate::{
 
 const ACTION_FORM_ID: &str = "terminal-action-form";
 
+pub(crate) const LABEL_TOUR_ANCHOR: GuidedTourAnchor = GuidedTourAnchor::new("action-form-label");
+pub(crate) const INPUT_TOUR_ANCHOR: GuidedTourAnchor = GuidedTourAnchor::new("action-form-input");
+pub(crate) const COLOR_TOUR_ANCHOR: GuidedTourAnchor = GuidedTourAnchor::new("action-form-color");
+pub(crate) const SAVE_TOUR_ANCHOR: GuidedTourAnchor = GuidedTourAnchor::new("action-form-save");
+
 #[component]
 pub(crate) fn TerminalActionForm(
+    #[prop(optional)] dirty: Option<RwSignal<bool>>,
     #[prop(optional_no_strip)] initial: Option<TerminalActionConfiguration>,
     pending: Signal<bool>,
     submit_disabled: RwSignal<bool>,
     on_submit: Callback<TerminalActionConfiguration>,
-    #[prop(optional)] dirty: Option<RwSignal<bool>>,
     #[prop(optional, into)] saved: Signal<Option<TerminalActionConfiguration>>,
     #[prop(optional)] children: Option<Children>,
 ) -> impl IntoView {
@@ -168,28 +174,30 @@ fn ActionFormFields(
                 {move || t_string!(i18n, command_palette.shared_definition_notice)}
             </p>
 
-            <CommandPaletteItemFields
-                label
-                icon_id
-                color
-                on_label_input=Callback::new(move |value: String| {
-                    set_action_form_field(&label_form, LABEL_FIELD, value.into());
-                })
-                on_icon_change=Callback::new(move |value: String| {
-                    set_action_form_field(&icon_form, ICON_FIELD, value.into());
-                })
-                label_text=t_string!(i18n, command_palette.action_label).to_owned()
-                label_placeholder=t_string!(i18n, command_palette.action_label_placeholder)
-                    .to_owned()
-                label_input_id=test_ids::TERMINAL_ACTION_LABEL.value().to_owned()
-                icon_search_test_id=test_ids::TERMINAL_ACTION_ICON_SEARCH.value().to_owned()
-                icon_option_test_id=Callback::new(|icon_id: String| {
-                    test_ids::terminal_action_icon_option(&icon_id)
-                })
-                error=label_error
-                disabled=pending
-                label_required=false
-            />
+            <div data-tour=LABEL_TOUR_ANCHOR.value()>
+                <CommandPaletteItemFields
+                    label
+                    icon_id
+                    color
+                    on_label_input=Callback::new(move |value: String| {
+                        set_action_form_field(&label_form, LABEL_FIELD, value.into());
+                    })
+                    on_icon_change=Callback::new(move |value: String| {
+                        set_action_form_field(&icon_form, ICON_FIELD, value.into());
+                    })
+                    label_text=t_string!(i18n, command_palette.action_label).to_owned()
+                    label_placeholder=t_string!(i18n, command_palette.action_label_placeholder)
+                        .to_owned()
+                    label_input_id=test_ids::TERMINAL_ACTION_LABEL.value().to_owned()
+                    icon_search_test_id=test_ids::TERMINAL_ACTION_ICON_SEARCH.value().to_owned()
+                    icon_option_test_id=Callback::new(|icon_id: String| {
+                        test_ids::terminal_action_icon_option(&icon_id)
+                    })
+                    error=label_error
+                    disabled=pending
+                    label_required=false
+                />
+            </div>
 
             {preserved_definition
                 .get_value()
@@ -232,6 +240,7 @@ pub(crate) fn TerminalActionFormSubmit(
     view! {
         <IconButton
             variant=IconButtonVariant::Primary
+            attr:data-tour=SAVE_TOUR_ANCHOR.value()
             button_type=ButtonType::Submit
             form_id=ACTION_FORM_ID
             test_id=submit_test_id
@@ -252,7 +261,7 @@ fn ActionColorField(form: FormHandle<ActionFormValues>, pending: Signal<bool>) -
         Signal::derive(move || values.with(|values| values.validated_color().ok().flatten()));
     let color_form = form.clone();
     view! {
-        <details class="ui-appearance-disclosure">
+        <details class="ui-appearance-disclosure" data-tour=COLOR_TOUR_ANCHOR.value()>
             <summary>
                 {move || {
                     view! { <LucideIcon icon=icondata::LuPalette color=color.get() size=20 /> }
@@ -317,7 +326,7 @@ fn ActionDefinitionFields(
     let field_form = form.clone();
 
     view! {
-        <div class="mt-4">
+        <div class="mt-4" data-tour=INPUT_TOUR_ANCHOR.value()>
             <div class="flex items-center justify-between gap-3">
                 <p class="ui-field-label">{move || t_string!(i18n, command_palette.input_type)}</p>
                 <ToggleGroup aria_label=t_string!(i18n, command_palette.input_type)>

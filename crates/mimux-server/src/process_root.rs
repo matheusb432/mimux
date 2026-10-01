@@ -3,14 +3,14 @@ use std::{net::SocketAddr, path::PathBuf, time::Duration};
 use anyhow::Context as _;
 use clap::Parser as _;
 use mimux_application::{ports::FileSystemProbe as _, system_settings::get_system_settings};
-use mimux_models::TerminalShellLifecycle;
+use mimux_models::{TerminalMultiplexer, TerminalShellLifecycle};
 
 use crate::{
     build_picker_child,
     cli::{Cli, Cmd, MultiplexerKind, ServeArgs},
     is_loopback,
     mux::{compose_driver, compose_terminal, resolve_terminal_shell_lifecycle},
-    state::{AppState, ConfiguredAutostartManager, ConfiguredMuxClient, DynTerminal, StreamState},
+    state::{AppState, ConfiguredAutostartManager, DynTerminal, StreamState},
 };
 
 /// Parses and runs the `mimux-server` process root.
@@ -29,7 +29,7 @@ pub async fn run() -> anyhow::Result<()> {
         Some(Cmd::Status { json }) => {
             ensure_multiplexer_available(cli.serve.hermetic)?;
             let multiplexer = compose_driver(
-                cli.serve.mux.unwrap_or(MultiplexerKind::Tmux),
+                operational_multiplexer(cli.serve.mux).await?,
                 resolved_home()?,
             );
             crate::ops::run_status(multiplexer.as_ref(), json)
@@ -37,12 +37,85 @@ pub async fn run() -> anyhow::Result<()> {
         Some(Cmd::Pick(arguments)) => {
             ensure_multiplexer_available(cli.serve.hermetic)?;
             let multiplexer = compose_driver(
-                cli.serve.mux.unwrap_or(MultiplexerKind::Tmux),
+                operational_multiplexer(cli.serve.mux).await?,
                 resolved_home()?,
             );
             crate::picker::run_pick(multiplexer.as_ref(), arguments.attach.as_deref())
         }
+        Some(Cmd::Data(command)) => {
+            let data_root = application_data_root(
+                cli.serve.hermetic,
+                &std::env::current_dir()?,
+                cfg!(debug_assertions),
+            );
+            crate::data::run(
+                command,
+                &mimux_infra::db::database_path_in(data_root.as_path()),
+            )
+            .await
+        }
     }
+}
+
+/// Resolves the `status` and `pick` multiplexer from `--mux`, then the saved setting.
+///
+/// Tmux covers an unreadable setting and the direct-shell lifecycle, which owns no multiplexer
+/// sessions.
+async fn operational_multiplexer(
+    explicit: Option<MultiplexerKind>,
+) -> anyhow::Result<TerminalMultiplexer> {
+    if let Some(kind) = explicit {
+        return Ok(kind.into());
+    }
+    let data_root = application_data_root(false, &std::env::current_dir()?, cfg!(debug_assertions));
+    Ok(
+        saved_terminal_shell_lifecycle(&mimux_infra::db::database_path_in(data_root.as_path()))
+            .await
+            .and_then(TerminalShellLifecycle::multiplexer)
+            .unwrap_or(TerminalMultiplexer::Tmux),
+    )
+}
+
+/// Reads the saved lifecycle without creating or migrating the database.
+///
+/// A missing database means no saved choice; any other failure is reported and ignored.
+async fn saved_terminal_shell_lifecycle(
+    database_path: &std::path::Path,
+) -> Option<TerminalShellLifecycle> {
+    if !database_path.exists() {
+        return None;
+    }
+    let lifecycle = async {
+        let mut connection = mimux_infra::db::connect_existing(database_path).await?;
+        anyhow::Ok(
+            get_system_settings::execute(get_system_settings::GetSystemSettings, &mut connection)
+                .await?
+                .terminal_shell_lifecycle(),
+        )
+    }
+    .await;
+    lifecycle
+        .inspect_err(|error| {
+            eprintln!("mimux-server: using tmux because the saved terminal setting is unreadable: {error:#}");
+        })
+        .ok()
+}
+
+fn application_data_root(
+    hermetic: bool,
+    working_directory: &std::path::Path,
+    debug_build: bool,
+) -> crate::paths::DataRoot {
+    crate::paths::resolve_data_root(
+        hermetic,
+        xdg_home_for_platform(
+            std::env::var("XDG_DATA_HOME").ok(),
+            cfg!(target_os = "linux"),
+        ),
+        debug_build,
+        working_directory,
+        mimux_infra::db::real_data_root(),
+    )
 }
 
 fn ensure_multiplexer_available(hermetic: bool) -> anyhow::Result<()> {
@@ -74,6 +147,8 @@ fn platform_state_root() -> Option<PathBuf> {
 }
 
 async fn run_serve(arguments: ServeArgs) -> anyhow::Result<()> {
+    #[cfg(windows)]
+    release_owned_console();
     let working_directory = std::env::current_dir()?;
     let debug_build = cfg!(debug_assertions);
     let log_directory = crate::paths::resolve_log_directory(
@@ -125,16 +200,7 @@ async fn serve(
     let port = crate::ops::resolve_port(arguments.port, |key| std::env::var(key).ok());
     let self_executable = std::env::current_exe()?.to_string_lossy().into_owned();
 
-    let data_root = crate::paths::resolve_data_root(
-        arguments.hermetic,
-        xdg_home_for_platform(
-            std::env::var("XDG_DATA_HOME").ok(),
-            cfg!(target_os = "linux"),
-        ),
-        debug_build,
-        working_directory,
-        mimux_infra::db::real_data_root(),
-    );
+    let data_root = application_data_root(arguments.hermetic, working_directory, debug_build);
     let database_path = mimux_infra::db::database_path_in(data_root.as_path());
     let pool = mimux_infra::db::build_runtime_pool(&database_path)
         .await
@@ -156,23 +222,13 @@ async fn serve(
     };
     let active_lifecycle = resolve_terminal_shell_lifecycle(arguments.mux, configured_lifecycle);
     let terminal_adapter_lifecycle = (!arguments.hermetic).then_some(active_lifecycle);
-    let multiplexer_kind = matches!(
-        terminal_adapter_lifecycle,
-        Some(TerminalShellLifecycle::Tmux)
-    )
-    .then_some(MultiplexerKind::Tmux);
+    let multiplexer = terminal_adapter_lifecycle.and_then(TerminalShellLifecycle::multiplexer);
     let home = resolved_home()?;
     let terminal: DynTerminal = compose_terminal(terminal_adapter_lifecycle, home.clone());
-    let mux = match multiplexer_kind {
-        Some(MultiplexerKind::Tmux) => {
-            ConfiguredMuxClient::Tmux(mimux_infra::tmux::TmuxMuxClient {
-                tmux_bin: "tmux".to_owned(),
-            })
-        }
-        None => ConfiguredMuxClient::None(mimux_infra::hermetic::NullMuxClient),
-    };
+    let terminal_activity_client =
+        (multiplexer == Some(TerminalMultiplexer::Tmux)).then(mimux_infra::tmux::Tmux::default);
 
-    let picker = build_picker_child(&self_executable, multiplexer_kind);
+    let picker = build_picker_child(&self_executable, multiplexer);
     let autostart = compose_autostart_manager(arguments.hermetic, &self_executable, port);
     let push = mimux_infra::web_push::WebPushGateway::new()?;
     let state = AppState::new(
@@ -180,7 +236,7 @@ async fn serve(
         autostart,
         push,
         StreamState::new(picker, working_directory.to_path_buf()),
-        mux,
+        terminal_activity_client,
         terminal,
         active_lifecycle,
     );
@@ -191,9 +247,11 @@ async fn serve(
     let bound_address = listener
         .local_addr()
         .context("reading the mimux-server listener address")?;
+    // Reusing an ephemeral TCP port number for UDP can collide with another UDP socket, so
+    // `--port 0` leaves both choices to the system; clients learn the UDP port at bootstrap.
     let transport = crate::webtransport::TransportRuntime::bind(SocketAddr::new(
         arguments.webtransport_interface,
-        arguments.webtransport_port.unwrap_or(bound_address.port()),
+        arguments.webtransport_port.unwrap_or(port),
     ))?;
     let (application, grpc_health, lan, security) =
         compose_connections(&state, &database_path, bound_address, &transport).await?;
@@ -259,16 +317,22 @@ async fn compose_connections(
         origin,
         tailscale,
     );
-    let _ = security.transport.set(std::sync::Arc::downgrade(transport));
     let lan = crate::connections::lan::LanRuntime::new(state.database.clone()).await?;
     let grpc_api = crate::grpc::GrpcApi::build(state.clone())
         .await?
-        .with_connections(security.clone(), lan.clone())
+        .with_connections(security.clone(), lan.clone(), transport.clone())
         .await;
     let (grpc_router, grpc_health) = grpc_api.into_parts();
-    let application = crate::http::router(state.clone()).merge(grpc_router).layer(
-        axum::middleware::from_fn_with_state(security.clone(), crate::connections::protect),
-    );
+    let application = crate::http::router(state.clone())
+        .merge(grpc_router)
+        .layer(axum::middleware::from_fn_with_state(
+            security.clone(),
+            crate::connections::protect,
+        ))
+        .layer(axum::middleware::from_fn_with_state(
+            crate::connections::cross_origin_layer(),
+            crate::connections::allow_cross_origin,
+        ));
     let application = std::sync::Arc::new(application);
     lan.initialize(&application).await?;
     Ok((application, grpc_health, lan, security))
@@ -281,12 +345,12 @@ async fn serve_application(
     grpc_health: crate::grpc::GrpcHealth,
 ) -> anyhow::Result<()> {
     let activity_cancellation = tokio_util::sync::CancellationToken::new();
-    let activity_worker = match (state.terminal_activity, state.mux) {
-        (Some(monitor), ConfiguredMuxClient::Tmux(client)) => {
+    let activity_worker = match (state.terminal_activity, state.terminal_activity_client) {
+        (Some(monitor), Some(client)) => {
             let push = crate::terminal_activity::AttentionPushDispatch {
                 database: state.database,
                 gateway: state.push,
-                project_changes: state.profile_terminal_tab_changes.subscribe(),
+                committed_changes: state.committed_changes.subscribe(),
             };
             Some(tokio::spawn(monitor.run(
                 client,
@@ -322,6 +386,20 @@ fn compose_autostart_manager(
         ConfiguredAutostartManager::Native(mimux_infra::autostart::NativeAutostartManager::new(
             server, port,
         ))
+    }
+}
+
+// Hide Task Scheduler's console while preserving a caller's shared terminal.
+#[cfg(windows)]
+fn release_owned_console() {
+    use windows_sys::Win32::System::Console::{FreeConsole, GetConsoleProcessList};
+
+    let mut process_ids = [0_u32; 2];
+    // SAFETY: the length passed matches the process ID buffer.
+    let attached = unsafe { GetConsoleProcessList(process_ids.as_mut_ptr(), 2) };
+    if attached == 1 {
+        // SAFETY: FreeConsole has no preconditions.
+        unsafe { FreeConsole() };
     }
 }
 

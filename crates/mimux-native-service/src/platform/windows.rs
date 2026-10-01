@@ -26,6 +26,8 @@ use windows::{
 use crate::{Error, ServiceStatus};
 
 const TASK_NAME: &str = "Mimux Server";
+// Priority 5 gives the server and its child shells the normal process class.
+const NORMAL_TASK_PRIORITY: i32 = 5;
 
 /// The installed Mimux scheduled task and the arguments needed to register it.
 #[derive(Clone, Debug)]
@@ -242,6 +244,9 @@ impl Scheduler {
             settings
                 .SetExecutionTimeLimit(&BSTR::from("PT0S"))
                 .platform("removing the Mimux task execution limit")?;
+            settings
+                .SetPriority(NORMAL_TASK_PRIORITY)
+                .platform("selecting normal Mimux task priority")?;
 
             if autostart {
                 let trigger = definition

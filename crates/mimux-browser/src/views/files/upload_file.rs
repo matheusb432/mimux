@@ -11,6 +11,7 @@ use mimux_i18n::{Locale, upload_file_error_message, use_i18n};
 use mimux_models::{ProjectId, UploadDirectoryPath, UploadFileNameError};
 use mimux_ui_contracts::test_ids;
 use mimux_wire::pb::ErrorReason;
+use num_traits::ToPrimitive as _;
 use selection::{UploadSelection, UploadSelectionError};
 use thiserror::Error;
 
@@ -459,12 +460,7 @@ fn exact_browser_file_size(size: f64) -> Option<u64> {
         return None;
     }
 
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "Blob.size is checked above as an exact nonnegative JavaScript integer"
-    )]
-    Some(size as u64)
+    size.to_u64()
 }
 
 #[cfg(test)]
@@ -546,6 +542,13 @@ pub(crate) struct UploadTestIds {
 }
 
 impl UploadTestIds {
+    pub(crate) const EMPTY_DIRECTORY: Self = Self {
+        input: "files-empty-upload-input",
+        folder: "files-empty-upload-folder",
+        confirm: "files-empty-upload-confirm",
+        error: "files-empty-upload-error",
+    };
+
     pub(crate) const QUICK: Self = Self {
         input: "quick-upload-input",
         folder: "quick-upload-folder",

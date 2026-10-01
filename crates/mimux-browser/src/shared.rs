@@ -1,9 +1,12 @@
 //! Domain-free presentation and browser infrastructure.
 
+pub(crate) mod browser_storage;
+pub(crate) mod clipboard;
 pub(crate) mod error;
 pub(crate) mod file;
 pub(crate) mod grpc;
 pub(crate) mod haptic_feedback;
+pub(crate) mod sequence;
 pub(crate) mod theme;
 pub(crate) mod toast;
 pub(crate) mod ui;

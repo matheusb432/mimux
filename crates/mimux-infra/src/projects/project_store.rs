@@ -2,16 +2,18 @@ use std::sync::Arc;
 
 use anyhow::Context as _;
 use mimux_application::projects::{
-    create_project::CreateProject,
     project_store::{ProjectReadStore, ProjectWriteError, ProjectWriteStore},
     set_project_appearance::SetProjectAppearance,
 };
 use mimux_models::{
-    PatchField, Project, ProjectChanges, ProjectFileIgnoreMode, ProjectId, ProjectStatus,
-    project::upload_directory::ProjectUploadDirectory,
+    NewProject, PatchField, Project, ProjectChanges, ProjectFileIgnoreMode, ProjectId,
+    ProjectStatus, project::upload_directory::ProjectUploadDirectory,
 };
 
-use super::{project_cache::before_project_write, project_encoding::encode_viewable_extensions};
+use super::{
+    project_cache::before_project_write,
+    project_encoding::{decode_project_status, encode_viewable_extensions},
+};
 use crate::app_db::{SqliteAppDb, SqliteAppDbTransaction};
 
 pub struct SqliteProjectStore;
@@ -37,8 +39,8 @@ impl ProjectWriteStore<SqliteAppDbTransaction> for SqliteProjectStore {
         id: &ProjectId,
         tx: &mut SqliteAppDbTransaction,
     ) -> anyhow::Result<Option<ProjectStatus>> {
-        let disabled = sqlx::query_scalar!(
-            r#"SELECT disabled_at IS NOT NULL AS "disabled!: bool"
+        let paused = sqlx::query_scalar!(
+            r#"SELECT paused_at IS NOT NULL AS "paused!: bool"
                FROM project
                WHERE project_id = ?1"#,
             id.as_ref(),
@@ -46,30 +48,24 @@ impl ProjectWriteStore<SqliteAppDbTransaction> for SqliteProjectStore {
         .fetch_optional(tx.connection())
         .await
         .context("reading project status")?;
-        Ok(disabled.map(|disabled| {
-            if disabled {
-                ProjectStatus::Disabled
-            } else {
-                ProjectStatus::Enabled
-            }
-        }))
+        Ok(paused.map(decode_project_status))
     }
 
     async fn insert(
         &self,
-        command: &CreateProject,
+        project: &NewProject,
         tx: &mut SqliteAppDbTransaction,
     ) -> Result<(), ProjectWriteError> {
         before_project_write(tx).await;
         let connection = tx.connection();
-        let color = command.color.map(|color| color.to_string());
-        let viewable_extensions = encode_viewable_extensions(&command.viewable_extensions)
+        let color = project.color.map(|color| color.to_string());
+        let viewable_extensions = encode_viewable_extensions(&project.viewable_extensions)
             .context("preparing project viewable file extensions")?;
-        let file_ignore_mode = command.file_ignore_mode.as_str();
-        let upload_directory_kind = command.upload_directory.kind().as_str();
-        let upload_directory = command.upload_directory.as_str();
-        let terminal_layout_id = command.terminal_layout.selection().map(|id| *id.as_ref());
-        let push_notifications_enabled = Option::<bool>::from(command.push_notifications);
+        let file_ignore_mode = project.file_ignore_mode.as_str();
+        let upload_directory_kind = project.upload_directory.kind().as_str();
+        let upload_directory = project.upload_directory.as_str();
+        let terminal_layout_id = project.terminal_layout.selection().map(|id| *id.as_ref());
+        let push_notifications_enabled = Option::<bool>::from(project.push_notifications);
         let result = sqlx::query!(
             r#"
         INSERT INTO project (
@@ -87,10 +83,10 @@ impl ProjectWriteStore<SqliteAppDbTransaction> for SqliteProjectStore {
         )
         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
         "#,
-            command.project_id.as_ref(),
-            command.display_name.as_ref(),
-            command.directory.to_string(),
-            command.mux_session_name.as_ref(),
+            project.id.as_ref(),
+            project.display_name.as_ref(),
+            project.directory.to_string(),
+            project.mux_session_name.as_ref(),
             color,
             viewable_extensions,
             file_ignore_mode,
@@ -169,7 +165,7 @@ impl ProjectWriteStore<SqliteAppDbTransaction> for SqliteProjectStore {
         UPDATE project
         SET appearance_icon = ?2, appearance_color_override = ?3, terminal_tab_title = ?4
         WHERE project_id = ?1
-          AND disabled_at IS NULL
+          AND paused_at IS NULL
         "#,
             command.project_id.as_ref(),
             command.icon.as_str(),
@@ -181,14 +177,15 @@ impl ProjectWriteStore<SqliteAppDbTransaction> for SqliteProjectStore {
         .context("setting project appearance")?;
         Ok(result.rows_affected() != 0)
     }
-    async fn set_disabled(
+    async fn set_status(
         &self,
         id: &ProjectId,
-        disabled: bool,
+        status: ProjectStatus,
         tx: &mut SqliteAppDbTransaction,
     ) -> anyhow::Result<()> {
         before_project_write(tx).await;
-        sqlx::query!("UPDATE project SET disabled_at = CASE WHEN ?2 THEN strftime('%Y-%m-%dT%H:%M:%fZ', 'now') ELSE NULL END WHERE project_id = ?1", id.as_ref(), disabled)
+        let paused = status == ProjectStatus::Paused;
+        sqlx::query!("UPDATE project SET paused_at = CASE WHEN ?2 THEN strftime('%Y-%m-%dT%H:%M:%fZ', 'now') ELSE NULL END WHERE project_id = ?1", id.as_ref(), paused)
             .execute(tx.connection()).await.context("setting project status")?;
         Ok(())
     }

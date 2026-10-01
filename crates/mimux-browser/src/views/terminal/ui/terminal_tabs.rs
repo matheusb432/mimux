@@ -45,7 +45,7 @@ use crate::{
     views::{
         profiles::api::query::use_get_active_profile,
         projects::{
-            api::query::use_list_projects, enabled_projects,
+            active_projects, api::query::use_list_projects,
             project_terminal_tab_title::ProjectTerminalTabTitleContent,
         },
     },
@@ -59,7 +59,7 @@ pub(in crate::views::terminal) fn use_visible_terminal_tabs() -> Memo<Vec<Visibl
     let profile_tabs = expect_context::<ProfileTerminalTabsContext>();
     Memo::new(move |_| {
         let active_profile = active_profile_resource.get().and_then(Result::ok).flatten();
-        let projects = enabled_projects(
+        let projects = active_projects(
             projects_resource
                 .get()
                 .and_then(Result::ok)
@@ -103,6 +103,7 @@ pub(in crate::views::terminal) fn TerminalTabs(
         <TabRail
             test_id=test_ids::TERMINAL_TABS.value()
             aria_label=t_string!(i18n, terminal.open_tabs)
+            tour_anchor=super::super::workspace_tour::TABS_ANCHOR
             presentation=TabRailPresentation::Centered
             leading=ViewFn::from(move || {
                 view! {
@@ -135,6 +136,7 @@ pub(in crate::views::terminal) fn TerminalTabs(
             <TabRailDrawer
                 slot:drawer
                 disclosure=controls
+                tour_anchor=super::super::workspace_tour::DRAWER_ANCHOR
                 label=Signal::derive(move || {
                     t_string!(i18n, terminal.workspace_controls).to_owned()
                 })

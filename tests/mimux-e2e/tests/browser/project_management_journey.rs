@@ -1,4 +1,4 @@
-//! Managed-project catalog creation, editing, availability, and deletion.
+//! Managed-project catalog creation, editing, pause/resume, and deletion.
 
 use anyhow::{Context, Result};
 use mimux_client::request;
@@ -9,11 +9,11 @@ use mimux_e2e::{
 };
 use mimux_wire::pb::{AddProfileProjectsRequest, CreateProfileRequest};
 use playwright_rs::{
-    expect,
-    protocol::{AriaRole, Page, SelectOption},
+    expect, expect_page,
+    protocol::{AriaRole, GetByRoleOptions, Page, SelectOption},
 };
 
-use crate::support::{dialog, get_button, get_button_within};
+use crate::support::{dialog, filter_has_text, get_button, get_button_within};
 
 async fn seed_profile_membership(server: &app::ServerProcess) -> Result<()> {
     let client = server
@@ -43,12 +43,18 @@ async fn seed_profile_membership(server: &app::ServerProcess) -> Result<()> {
 async fn profile_project_count(
     page: &Page,
     server: &app::ServerProcess,
-    expected: &str,
+    expected: usize,
 ) -> Result<()> {
-    page.goto(&server.url("/settings/profiles"), None).await?;
-    let profile = page.get_by_test_id(&handles::profile_row("work"));
-    expect(profile.get_by_text(expected, true))
-        .to_be_visible()
+    page.goto(&server.origin(), None).await?;
+    page.locator(handles::TERMINAL_PROFILE_SWITCHER)
+        .click(None)
+        .await?;
+    let profiles = page.get_by_role(
+        AriaRole::Radiogroup,
+        Some(GetByRoleOptions::default().name("Profiles").exact(true)),
+    );
+    expect(filter_has_text(&profiles.locator("label"), "work"))
+        .to_have_attribute("data-project-count", &expected.to_string())
         .await?;
     Ok(())
 }
@@ -57,22 +63,11 @@ async fn cancel_then_confirm_session_warnings(page: &Page) -> Result<()> {
     let save_project = get_button(page, "Save changes");
     save_project.click(None).await?;
     let confirmation = page.get_by_role(AriaRole::Alertdialog, None);
-    expect(confirmation.get_by_text("Save project changes?", true))
-        .to_be_visible()
-        .await?;
-    expect(confirmation.get_by_text("Session \"mimux-work\" will not be renamed.", true))
-        .to_be_visible()
-        .await?;
-    expect(confirmation.get_by_text("Existing sessions keep their directory.", true))
-        .to_be_visible()
-        .await?;
+    expect(confirmation.clone()).to_be_visible().await?;
     get_button_within(&confirmation, "Close")
         .click(None)
         .await?;
     expect(confirmation.clone()).not().to_be_visible().await?;
-    expect(page.get_by_text("Unsaved", true))
-        .to_be_visible()
-        .await?;
     expect(page.get_by_label("Multiplexer session name", true))
         .to_have_value("mimux-phone")
         .await?;
@@ -111,7 +106,12 @@ async fn project_edits_and_availability_reconcile_profile_views() -> Result<()> 
         seed_profile_membership(server).await?;
         let page = &spec.session.page;
         server.authorize(page).await?;
-        page.goto(&server.url("/settings/projects/MX"), None)
+        page.goto(&server.origin(), None).await?;
+        page.locator(handles::PROJECTS_SETTINGS_ROW)
+            .click(None)
+            .await?;
+        page.get_by_test_id(&handles::project_row("MX"))
+            .click(None)
             .await?;
         expect(page.get_by_label("Project ID", true))
             .to_be_disabled()
@@ -129,19 +129,16 @@ async fn project_edits_and_availability_reconcile_profile_views() -> Result<()> 
             .click(None)
             .await?;
         let picker = dialog(page);
-        expect(picker.get_by_text("This folder has no child directories.", true))
-            .to_be_visible()
+        expect(picker.get_by_label("Selected folder path", true))
+            .to_have_value(&project_directory.to_string_lossy())
             .await?;
-        get_button_within(&picker, "Search folders")
-            .click(None)
-            .await?;
-        let folder_search = picker.get_by_role(AriaRole::Searchbox, None);
+        let folder_search = picker.get_by_label("Folder path", true);
         folder_search
             .fill(&updated_directory.to_string_lossy(), None)
             .await?;
         folder_search.press("Enter", None).await?;
-        expect(picker.get_by_text("This folder has no child directories.", true))
-            .to_be_visible()
+        expect(picker.get_by_label("Selected folder path", true))
+            .to_have_value(&updated_directory.to_string_lossy())
             .await?;
         get_button_within(&picker, "Choose this folder")
             .click(None)
@@ -156,21 +153,11 @@ async fn project_edits_and_availability_reconcile_profile_views() -> Result<()> 
         expect(page.get_by_label("Multiplexer session name", true))
             .to_have_value("mimux-work")
             .await?;
-        expect(page.get_by_text(
-            "Suggested values were inferred from selected directory.",
-            true,
-        ))
-        .not()
-        .to_be_visible()
-        .await?;
         page.get_by_label("Multiplexer session name", true)
             .fill("mimux-phone", None)
             .await?;
         page.get_by_text("Hide files ignored by Git", true)
             .click(None)
-            .await?;
-        expect(page.get_by_text("Unsaved", true))
-            .to_be_visible()
             .await?;
         let upload_folder = workspace.path().join("external-uploads");
         page.get_by_label("Upload folder", true)
@@ -181,11 +168,10 @@ async fn project_edits_and_availability_reconcile_profile_views() -> Result<()> 
             .await?;
         expect(save_project.clone()).to_be_enabled().await?;
         cancel_then_confirm_session_warnings(page).await?;
-        expect(page.get_by_text("Updated project \"MX\"", true))
-            .to_be_visible()
-            .await?;
-        expect(get_button(page, "Save changes"))
-            .to_be_disabled()
+        expect(save_project.clone()).to_be_disabled().await?;
+        // A disabled save is also pending; the reload below must not cancel it.
+        expect(save_project)
+            .to_have_attribute("aria-busy", "false")
             .await?;
         expect(page.get_by_label("Hide files ignored by Git", true))
             .not()
@@ -204,27 +190,41 @@ async fn project_edits_and_availability_reconcile_profile_views() -> Result<()> 
             .scroll_into_view_if_needed()
             .await?;
 
-        get_button(page, "Appearance").click(None).await?;
+        page.get_by_label("Section", true)
+            .select_option(SelectOption::Value("appearance".into()), None)
+            .await?;
         let save_appearance = get_button(page, "Save appearance");
         expect(save_appearance.clone()).to_be_disabled().await?;
+        get_button(page, "Change icon").click(None).await?;
         page.locator(handles::PROJECT_ICON_SEARCH)
             .fill("gamepad", None)
             .await?;
         page.get_by_test_id(&handles::project_icon_option("gamepad-2"))
             .click(None)
             .await?;
-        expect(page.get_by_text("Unsaved", true))
-            .to_be_visible()
-            .await?;
         expect(save_appearance.clone()).to_be_enabled().await?;
         save_appearance.click(None).await?;
-        expect(page.get_by_text("Updated appearance for \"MX\"", true))
-            .to_be_visible()
+        expect(save_appearance.clone()).to_be_disabled().await?;
+        expect(save_appearance)
+            .to_have_attribute("aria-busy", "false")
             .await?;
-        expect(get_button(page, "Save appearance"))
-            .to_be_disabled()
+        page.reload(None).await?;
+        page.get_by_label("Section", true)
+            .select_option(SelectOption::Value("appearance".into()), None)
             .await?;
-        get_button(page, "Details").click(None).await?;
+        get_button(page, "Change icon").click(None).await?;
+        page.locator(handles::PROJECT_ICON_SEARCH)
+            .fill("gamepad", None)
+            .await?;
+        expect(page.get_by_test_id(&handles::project_icon_option("gamepad-2")))
+            .to_have_attribute("aria-pressed", "true")
+            .await?;
+        get_button_within(&dialog(page), "Close")
+            .click(None)
+            .await?;
+        page.get_by_label("Section", true)
+            .select_option(SelectOption::Value("details".into()), None)
+            .await?;
         expect(page.get_by_label("Display name", true))
             .to_have_value("Mimux Phone")
             .await?;
@@ -232,50 +232,38 @@ async fn project_edits_and_availability_reconcile_profile_views() -> Result<()> 
         let active_project = page.get_by_label("Active", true);
         expect(active_project.clone()).to_be_checked().await?;
         active_project.click(None).await?;
-        let disable_confirmation = dialog(page);
-        expect(disable_confirmation.get_by_text("re-enabling appends it to each profile", false))
-            .to_be_visible()
-            .await?;
-        get_button_within(&disable_confirmation, "Disable project")
+        let pause_confirmation = dialog(page);
+        expect(pause_confirmation.clone()).to_be_visible().await?;
+        get_button_within(&pause_confirmation, "Pause project")
             .click(None)
-            .await?;
-        expect(page.get_by_text("Disabled project \"MX\"", true))
-            .to_be_visible()
             .await?;
         expect(page.get_by_label("Active", true))
             .not()
             .to_be_checked()
             .await?;
 
-        profile_project_count(page, server, "0 projects").await?;
+        profile_project_count(page, server, 0).await?;
 
         page.goto(&server.url("/settings/projects/MX"), None)
             .await?;
         page.get_by_label("Active", true).click(None).await?;
-        expect(page.get_by_text("Enabled project \"MX\"", true))
-            .to_be_visible()
+        expect(page.get_by_label("Active", true))
+            .to_be_checked()
             .await?;
 
-        profile_project_count(page, server, "1 project").await?;
+        profile_project_count(page, server, 1).await?;
 
         page.goto(&server.url("/settings/projects/MX"), None)
             .await?;
         get_button(page, "Delete project").click(None).await?;
         let delete_confirmation = dialog(page);
-        expect(delete_confirmation.get_by_text("Existing tmux sessions are not cleaned up", false))
-            .to_be_visible()
-            .await?;
+        expect(delete_confirmation.clone()).to_be_visible().await?;
         get_button_within(&delete_confirmation, "Delete")
             .click(None)
             .await?;
-        expect(page.get_by_text("Deleted project \"MX\"", true))
-            .to_be_visible()
-            .await?;
-        expect(page.get_by_text("Add your first project to start working.", true))
-            .to_be_visible()
-            .await?;
+        expect_page(page).to_have_url(&server.url("/")).await?;
 
-        profile_project_count(page, server, "0 projects").await?;
+        profile_project_count(page, server, 0).await?;
         Ok(())
     })
     .await;

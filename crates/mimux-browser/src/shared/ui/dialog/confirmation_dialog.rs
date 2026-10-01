@@ -66,6 +66,7 @@ pub fn ConfirmationDialogContent(
     #[prop(into)] description: String,
     #[prop(into)] close_label: String,
     #[prop(optional, into)] close_disabled: Signal<bool>,
+    #[prop(optional)] on_dismiss: Option<Callback<()>>,
     #[prop(optional)] on_close: Option<Callback<()>>,
     #[prop(optional)] actions: Option<DialogActions>,
     #[prop(optional)] children: Option<ChildrenFn>,
@@ -76,6 +77,7 @@ pub fn ConfirmationDialogContent(
             description
             close_label
             close_disabled
+            on_dismiss
             on_close=on_close
             actions=actions
             presentation=DialogPresentation::Confirmation

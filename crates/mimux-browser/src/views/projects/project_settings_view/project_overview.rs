@@ -4,6 +4,7 @@ use mimux_i18n::{list_projects_error_message, use_i18n};
 use mimux_models::Project;
 use mimux_ui_contracts::test_ids;
 
+use super::project_overview_tour;
 use crate::{
     app::application_navigation::{AppNavigation, use_app_navigation},
     shared::{
@@ -14,6 +15,7 @@ use crate::{
             button::{Button, ButtonSize, ButtonVariant},
             card::{Card, CardPresentation},
             eyebrow::Eyebrow,
+            guided_tour::GuidedTourAnchor,
             header_icon_button::HeaderIconButton,
             list_item_text::ListItemText,
             lucide_icon::LucideIcon,
@@ -56,13 +58,18 @@ pub(crate) fn ProjectOverview() -> impl IntoView {
                         attr:aria-hidden=move || search.is_open().then_some("true")
                         inert=move || search.is_open()
                     >
-                        <PageTitle title=t_string!(i18n, project_overview.title) />
+                        <PageTitle
+                            title=t_string!(i18n, project_overview.title)
+                            guide=project_overview_tour::PROJECT_OVERVIEW_TOUR
+                        />
                         <SearchInputTrigger
+                            attr:data-tour=project_overview_tour::SEARCH_ANCHOR.value()
                             controller=search
                             test_id=test_ids::PROJECT_SEARCH_BUTTON.value()
                             aria_label=t_string!(i18n, project_overview.search)
                         />
                         <HeaderIconButton
+                            attr:data-tour=project_overview_tour::CREATE_ANCHOR.value()
                             test_id=test_ids::PROJECT_CREATE_TRIGGER.value()
                             aria_label=t_string!(i18n, project_overview.new_project)
                             on_click=Callback::new(move |()| {
@@ -166,16 +173,18 @@ fn ProjectGroups(
         };
         return view! { <StatusState message variant=StatusStateVariant::Empty /> }.into_any();
     }
-    let (enabled, disabled): (Vec<_>, Vec<_>) = projects.into_iter().partition(Project::is_enabled);
+    let (active, paused): (Vec<_>, Vec<_>) = projects.into_iter().partition(Project::is_active);
     view! {
         <ProjectGroup
-            title=t_string!(i18n, project_overview.enabled)
-            projects=enabled
+            title=t_string!(i18n, project_overview.active)
+            tour_anchor=project_overview_tour::ACTIVE_ANCHOR
+            projects=active
             app_navigation
         />
         <ProjectGroup
-            title=t_string!(i18n, project_overview.disabled)
-            projects=disabled
+            title=t_string!(i18n, project_overview.paused)
+            tour_anchor=project_overview_tour::PAUSED_ANCHOR
+            projects=paused
             app_navigation
         />
     }
@@ -203,6 +212,7 @@ fn filter_projects(projects: Vec<Project>, query: &str) -> Vec<Project> {
 #[component]
 fn ProjectGroup(
     #[prop(into)] title: String,
+    tour_anchor: GuidedTourAnchor,
     projects: Vec<Project>,
     app_navigation: AppNavigation,
 ) -> impl IntoView {
@@ -213,13 +223,13 @@ fn ProjectGroup(
 
     view! {
         <Eyebrow>{title}</Eyebrow>
-        <Card presentation=CardPresentation::List>
+        <Card attr:data-tour=tour_anchor.value() presentation=CardPresentation::List>
             <For each=move || projects.clone() key=|project| project.id().clone() let:project>
                 {
                     let project_id = project.id().clone();
                     let project_id_label = project_id.to_string();
                     let display_name = project.display_name().to_string();
-                    let enabled = project.is_enabled();
+                    let active = project.is_active();
                     let appearance = project.appearance().clone();
                     let project_id_for_navigation = project_id.clone();
                     let open_project_label = td_string!(
@@ -232,14 +242,14 @@ fn ProjectGroup(
                             test_id=test_ids::project_row(&project_id_label)
                             aria_label=open_project_label
                             on_click=Callback::new(move |()| {
-                                app_navigation.settings.project(project_id_for_navigation.clone());
+                                app_navigation.settings.project(&project_id_for_navigation);
                             })
                         >
                             <ProjectAppearanceMark appearance size=20 />
                             <ListItemText>
                                 <span>{display_name}</span>
                             </ListItemText>
-                            <Badge tone=if enabled {
+                            <Badge tone=if active {
                                 BadgeTone::Accent
                             } else {
                                 BadgeTone::Muted

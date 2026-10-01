@@ -56,34 +56,14 @@ impl FilesNavigation {
 #[derive(Clone, Copy)]
 pub(crate) struct SettingsNavigation {
     back: Callback<()>,
-    application: Callback<()>,
-    profiles: Callback<()>,
+    route: Callback<AppRoute>,
+    detail: Callback<String>,
     profile: Callback<ProfileId>,
-    project: Callback<ProjectId>,
-    project_create: Callback<()>,
-    projects: Callback<()>,
-    system: Callback<()>,
-    connections: Callback<()>,
-    terminal: Callback<()>,
-    terminal_action: Callback<TerminalActionId>,
-    terminal_action_create: Callback<()>,
-    terminal_action_placements: Callback<TerminalActionId>,
-    terminal_layout_settings: Callback<()>,
-    terminal_layouts: Callback<()>,
-    terminal_layout_create: Callback<()>,
-    terminal_layout: Callback<TerminalLayoutId>,
-    terminal_keybars: Callback<()>,
-    terminal_keybar_create: Callback<()>,
-    terminal_keybar: Callback<TerminalKeybarId>,
-    command_palette_menus: Callback<()>,
-    command_palette_menu_create: Callback<()>,
-    command_palette_menu: Callback<CmdPaletteMenuId>,
-    terminal_actions: Callback<()>,
 }
 
 impl SettingsNavigation {
     pub(crate) fn connections(self) {
-        self.connections.run(());
+        self.route.run(AppRoute::Connections);
     }
 
     pub(crate) fn back(self) {
@@ -91,82 +71,88 @@ impl SettingsNavigation {
     }
 
     pub(crate) fn application(self) {
-        self.application.run(());
-    }
-
-    pub(crate) fn profiles(self) {
-        self.profiles.run(());
+        self.route.run(AppRoute::ApplicationSettings);
     }
 
     pub(crate) fn profile(self, profile_id: ProfileId) {
         self.profile.run(profile_id);
     }
 
-    pub(crate) fn project(self, project_id: ProjectId) {
-        self.project.run(project_id);
+    pub(crate) fn project(self, project_id: &ProjectId) {
+        self.detail.run(AppRoute::project_url(project_id));
     }
 
     pub(crate) fn project_create(self) {
-        self.project_create.run(());
+        self.route.run(AppRoute::ProjectCreate);
     }
 
     pub(crate) fn projects(self) {
-        self.projects.run(());
+        self.route.run(AppRoute::ProjectSettings);
     }
 
     pub(crate) fn system(self) {
-        self.system.run(());
+        self.route.run(AppRoute::SystemSettings);
     }
 
     pub(crate) fn terminal(self) {
-        self.terminal.run(());
+        self.route.run(AppRoute::TerminalSettings);
     }
 
     pub(crate) fn terminal_action(self, action_id: TerminalActionId) {
-        self.terminal_action.run(action_id);
+        self.detail.run(AppRoute::terminal_action_url(action_id));
     }
 
     pub(crate) fn terminal_action_create(self) {
-        self.terminal_action_create.run(());
+        self.route.run(AppRoute::TerminalActionCreate);
     }
 
     pub(crate) fn terminal_action_placements(self, action_id: TerminalActionId) {
-        self.terminal_action_placements.run(action_id);
+        self.detail
+            .run(AppRoute::terminal_action_placements_url(action_id));
     }
 
     pub(crate) fn terminal_layout_settings(self) {
-        self.terminal_layout_settings.run(());
+        self.route.run(AppRoute::TerminalLayoutSettings);
     }
 
     pub(crate) fn terminal_layouts(self) {
-        self.terminal_layouts.run(());
+        self.route.run(AppRoute::TerminalLayouts);
     }
+
     pub(crate) fn terminal_layout_create(self) {
-        self.terminal_layout_create.run(());
+        self.route.run(AppRoute::TerminalLayoutCreate);
     }
+
     pub(crate) fn terminal_layout(self, id: TerminalLayoutId) {
-        self.terminal_layout.run(id);
+        self.detail.run(AppRoute::terminal_layout_url(id));
     }
+
     pub(crate) fn terminal_keybars(self) {
-        self.terminal_keybars.run(());
+        self.route.run(AppRoute::TerminalKeybars);
     }
+
     pub(crate) fn terminal_keybar_create(self) {
-        self.terminal_keybar_create.run(());
+        self.route.run(AppRoute::TerminalKeybarCreate);
     }
+
     pub(crate) fn terminal_keybar(self, id: TerminalKeybarId) {
-        self.terminal_keybar.run(id);
+        self.detail.run(AppRoute::terminal_keybar_url(id));
     }
+
     pub(crate) fn command_palette_menus(self) {
-        self.command_palette_menus.run(());
+        self.route.run(AppRoute::CommandPaletteMenus);
     }
+
     pub(crate) fn command_palette_menu_create(self) {
-        self.command_palette_menu_create.run(());
+        self.route.run(AppRoute::CommandPaletteMenuCreate);
     }
+
     pub(crate) fn command_palette_menu(self, id: CmdPaletteMenuId) {
-        self.command_palette_menu.run(id);
+        self.detail.run(AppRoute::command_palette_menu_url(id));
     }
+
     pub(crate) fn terminal_actions(self) {
-        self.terminal_actions.run(());
+        self.route.run(AppRoute::TerminalActions);
     }
 }
 
@@ -275,12 +261,13 @@ where
     fn navigate_to_terminal(&self, request: &TerminalNavigationRequest) {
         let target = self.workspace.url(&request.session_name);
         let path = self.location.pathname.get_untracked();
-        let canonicalizing =
-            path == AppRoute::TerminalSession.path() && target != request.source_url;
+        let replace = (path == AppRoute::TerminalSession.path()
+            || super::workspace_route::WorkspaceRoute::parse(&path, "").is_some())
+            && target != request.source_url;
         (self.navigate)(
             &target,
             NavigateOptions {
-                replace: canonicalizing,
+                replace,
                 ..NavigateOptions::default()
             },
         );
@@ -393,98 +380,11 @@ fn settings_navigation<N>(navigate: N, location: &Location) -> SettingsNavigatio
 where
     N: Fn(&str, NavigateOptions) + Clone + Send + Sync + 'static,
 {
-    let location = (*location).clone();
     SettingsNavigation {
-        connections: settings_route_navigation(navigate.clone(), &location, AppRoute::Connections),
-        back: settings_back_navigation(navigate.clone(), &location),
-        application: settings_route_navigation(
-            navigate.clone(),
-            &location,
-            AppRoute::ApplicationSettings,
-        ),
-        profiles: settings_route_navigation(navigate.clone(), &location, AppRoute::ProfileSettings),
-        profile: profile_settings_navigation(navigate.clone(), &location),
-        project: settings_entity_navigation(navigate.clone(), &location, |id| {
-            AppRoute::project_url(&id)
-        }),
-        project_create: settings_route_navigation(
-            navigate.clone(),
-            &location,
-            AppRoute::ProjectCreate,
-        ),
-        projects: settings_route_navigation(navigate.clone(), &location, AppRoute::ProjectSettings),
-        system: settings_route_navigation(navigate.clone(), &location, AppRoute::SystemSettings),
-        terminal: settings_route_navigation(
-            navigate.clone(),
-            &location,
-            AppRoute::TerminalSettings,
-        ),
-        terminal_action: terminal_action_settings_navigation(
-            navigate.clone(),
-            &location,
-            AppRoute::terminal_action_url,
-        ),
-        terminal_action_create: settings_route_navigation(
-            navigate.clone(),
-            &location,
-            AppRoute::TerminalActionCreate,
-        ),
-        terminal_action_placements: terminal_action_settings_navigation(
-            navigate.clone(),
-            &location,
-            AppRoute::terminal_action_placements_url,
-        ),
-        terminal_layout_settings: settings_route_navigation(
-            navigate.clone(),
-            &location,
-            AppRoute::TerminalLayoutSettings,
-        ),
-        terminal_layouts: settings_route_navigation(
-            navigate.clone(),
-            &location,
-            AppRoute::TerminalLayouts,
-        ),
-        terminal_layout_create: settings_route_navigation(
-            navigate.clone(),
-            &location,
-            AppRoute::TerminalLayoutCreate,
-        ),
-        terminal_layout: settings_entity_navigation(
-            navigate.clone(),
-            &location,
-            AppRoute::terminal_layout_url,
-        ),
-        terminal_keybars: settings_route_navigation(
-            navigate.clone(),
-            &location,
-            AppRoute::TerminalKeybars,
-        ),
-        terminal_keybar_create: settings_route_navigation(
-            navigate.clone(),
-            &location,
-            AppRoute::TerminalKeybarCreate,
-        ),
-        terminal_keybar: settings_entity_navigation(
-            navigate.clone(),
-            &location,
-            AppRoute::terminal_keybar_url,
-        ),
-        command_palette_menus: settings_route_navigation(
-            navigate.clone(),
-            &location,
-            AppRoute::CommandPaletteMenus,
-        ),
-        command_palette_menu_create: settings_route_navigation(
-            navigate.clone(),
-            &location,
-            AppRoute::CommandPaletteMenuCreate,
-        ),
-        command_palette_menu: settings_entity_navigation(
-            navigate.clone(),
-            &location,
-            AppRoute::command_palette_menu_url,
-        ),
-        terminal_actions: settings_route_navigation(navigate, &location, AppRoute::TerminalActions),
+        back: settings_back_navigation(navigate.clone(), location),
+        route: settings_route_navigation(navigate.clone(), location),
+        detail: settings_detail_navigation(navigate.clone(), location),
+        profile: profile_settings_navigation(navigate, location),
     }
 }
 
@@ -517,34 +417,12 @@ where
     })
 }
 
-fn terminal_action_settings_navigation<N>(
-    navigate: N,
-    location: &Location,
-    destination: fn(TerminalActionId) -> String,
-) -> Callback<TerminalActionId>
+fn settings_route_navigation<N>(navigate: N, location: &Location) -> Callback<AppRoute>
 where
     N: Fn(&str, NavigateOptions) + Clone + Send + Sync + 'static,
 {
     let location = location.clone();
-    Callback::new(move |action_id| {
-        navigate(
-            &destination(action_id),
-            NavigateOptions {
-                state: State::new(Some(JsValue::from_str(&settings_return_path(
-                    &location.state.get_untracked(),
-                )))),
-                ..NavigateOptions::default()
-            },
-        );
-    })
-}
-
-fn settings_route_navigation<N>(navigate: N, location: &Location, route: AppRoute) -> Callback<()>
-where
-    N: Fn(&str, NavigateOptions) + Clone + Send + Sync + 'static,
-{
-    let location = location.clone();
-    Callback::new(move |()| {
+    Callback::new(move |route| {
         let path = location.pathname.get_untracked();
         let return_to = if path == AppRoute::TerminalSession.path()
             || path.starts_with("/settings/profiles/")
@@ -557,22 +435,17 @@ where
     })
 }
 
-fn settings_entity_navigation<N, Id>(
-    navigate: N,
-    location: &Location,
-    destination: fn(Id) -> String,
-) -> Callback<Id>
+fn settings_detail_navigation<N>(navigate: N, location: &Location) -> Callback<String>
 where
-    Id: Send + Sync + 'static,
     N: Fn(&str, NavigateOptions) + Clone + Send + Sync + 'static,
 {
-    let location = location.clone();
-    Callback::new(move |id: Id| {
+    let state = location.state;
+    Callback::new(move |url: String| {
         navigate(
-            &destination(id),
+            &url,
             NavigateOptions {
                 state: State::new(Some(JsValue::from_str(&settings_return_path(
-                    &location.state.get_untracked(),
+                    &state.get_untracked(),
                 )))),
                 ..NavigateOptions::default()
             },

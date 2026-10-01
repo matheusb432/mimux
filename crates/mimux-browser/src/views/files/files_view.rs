@@ -16,7 +16,8 @@ use crate::{
     },
     views::{
         files::{
-            files_route::{FilesRoute, FilesRouteContext},
+            files_route::FilesRouteContext,
+            files_tour,
             files_view_state::{FilesViewState, active_profile_file_filter},
             ui::{
                 file_browser::{FileBrowser, FilesBreadcrumbs},
@@ -43,12 +44,18 @@ pub(crate) fn FilesView(
         files_state.clear_search();
     });
     let active_profile_query = use_get_active_profile();
-    let profile_fetch_state = Memo::new(move |_| {
-        active_profile_query.with(|profile| match profile {
-            None => ProfileFetchState::Loading,
-            Some(Err(_)) => ProfileFetchState::Failed,
-            Some(Ok(_)) => ProfileFetchState::Ready,
+    // Tracks only the fetch outcome so a changed profile keeps the mounted browser and its listing.
+    let profile_fetch_outcome = Memo::new(move |_| {
+        active_profile_query.with(|profile| {
+            profile
+                .as_ref()
+                .map(|result| result.as_ref().map(|_| ()).map_err(Clone::clone))
         })
+    });
+    let profile_fetch_state = Memo::new(move |_| match profile_fetch_outcome.get() {
+        None => ProfileFetchState::Loading,
+        Some(Err(_)) => ProfileFetchState::Failed,
+        Some(Ok(())) => ProfileFetchState::Ready,
     });
 
     Effect::new(move |_| {
@@ -58,7 +65,6 @@ pub(crate) fn FilesView(
         };
         let profile_filter = active_profile_file_filter(active_profile.as_ref());
         if files_state.observe_profile_filter(profile_filter) {
-            navigation.navigate.run(FilesRoute::Root);
             files_state.invalidate_listings();
         }
     });
@@ -66,10 +72,10 @@ pub(crate) fn FilesView(
     view! {
         <Screen>
             <FilesAppBar profile_fetch_state on_back />
-            <div class="px-3">
+            <div class="px-3" data-tour=files_tour::BREADCRUMBS_ANCHOR.value()>
                 <FilesBreadcrumbs />
             </div>
-            {move || match active_profile_query.get() {
+            {move || match profile_fetch_outcome.get() {
                 None => ().into_any(),
                 Some(Err(error)) => {
                     let action = Box::new(move || {
@@ -100,7 +106,7 @@ pub(crate) fn FilesView(
                     }
                         .into_any()
                 }
-                Some(Ok(_)) => view! { <FileBrowser /> }.into_any(),
+                Some(Ok(())) => view! { <FileBrowser /> }.into_any(),
             }}
             <FileViewerShelf viewing />
         </Screen>

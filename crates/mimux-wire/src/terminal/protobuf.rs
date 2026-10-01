@@ -1,6 +1,6 @@
 use bytes::{Buf, Bytes};
 pub use mimux_models::terminal::dimensions::{TerminalDimensions, TerminalDimensionsError};
-use mimux_models::{RecentFilePath, RecentFiles, SessionName};
+use mimux_models::{RecentFilePath, RecentFiles, SessionName, host_path};
 use prost::Message as _;
 use thiserror::Error;
 
@@ -65,15 +65,17 @@ pub enum TerminalDataError {
     TooLarge { actual_bytes: usize },
 }
 
+/// Opens a terminal stream as its [`pb::StreamOpen`] request.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TerminalHello {
+    pub target: TerminalTarget,
+    pub dimensions: TerminalDimensions,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TerminalClientFrame {
-    Hello {
-        target: TerminalTarget,
-        dimensions: TerminalDimensions,
-    },
     Input(TerminalData),
     Resize(TerminalDimensions),
-    HeartbeatAck,
     ResumeProbe(u64),
 }
 
@@ -101,11 +103,9 @@ pub enum TerminalServerFrame {
     Hello {
         reconnect_policy: TerminalReconnectPolicy,
         stream_state: TerminalStreamState,
-        resume_probe_supported: bool,
     },
     Output(TerminalData),
     RecentFiles(RecentFiles),
-    Heartbeat,
     ResumeProbeAck(u64),
     Rejected {
         error: TerminalRejection,
@@ -152,7 +152,6 @@ pub fn decode_terminal_client_frame(
         .payload
         .ok_or(DecodeTerminalFrameError::MissingPayload)?;
     match payload {
-        pb::terminal_client_frame::Payload::Hello(hello) => decode_client_hello(hello),
         pb::terminal_client_frame::Payload::Input(input) => Ok(TerminalClientFrame::Input(
             TerminalData::try_new(input.data)?,
         )),
@@ -162,9 +161,6 @@ pub fn decode_terminal_client_frame(
                     .dimensions
                     .ok_or(DecodeTerminalFrameError::MissingDimensions)?,
             )?))
-        }
-        pb::terminal_client_frame::Payload::HeartbeatAck(_) => {
-            Ok(TerminalClientFrame::HeartbeatAck)
         }
         pb::terminal_client_frame::Payload::ResumeProbe(probe) => {
             Ok(TerminalClientFrame::ResumeProbe(probe.nonce))
@@ -187,7 +183,6 @@ pub fn decode_terminal_server_frame(
     match payload {
         pb::terminal_server_frame::Payload::Hello(hello) => Ok(TerminalServerFrame::Hello {
             reconnect_policy: decode_reconnect_policy(hello.reconnect_policy)?,
-            resume_probe_supported: hello.resume_probe_supported,
             stream_state: if hello.fresh_screen {
                 TerminalStreamState::Fresh
             } else {
@@ -211,7 +206,6 @@ pub fn decode_terminal_server_frame(
                     .map_err(|_| DecodeTerminalFrameError::InvalidRecentFiles)?,
             ))
         }
-        pb::terminal_server_frame::Payload::Heartbeat(_) => Ok(TerminalServerFrame::Heartbeat),
         pb::terminal_server_frame::Payload::ResumeProbeAck(probe) => {
             Ok(TerminalServerFrame::ResumeProbeAck(probe.nonce))
         }
@@ -228,28 +222,12 @@ fn client_frame_to_proto(frame: &TerminalClientFrame) -> pb::TerminalClientFrame
     use pb::terminal_client_frame::Payload;
 
     let payload = match frame {
-        TerminalClientFrame::Hello { target, dimensions } => {
-            Payload::Hello(pb::TerminalClientHello {
-                target: Some(match target {
-                    TerminalTarget::Named(session_name) => {
-                        pb::terminal_client_hello::Target::SessionName(
-                            session_name.as_ref().to_owned(),
-                        )
-                    }
-                    TerminalTarget::Picker => {
-                        pb::terminal_client_hello::Target::Picker(pb::TerminalPickerTarget {})
-                    }
-                }),
-                dimensions: Some(dimensions_to_proto(*dimensions)),
-            })
-        }
         TerminalClientFrame::Input(data) => Payload::Input(pb::TerminalInput {
             data: data.0.clone(),
         }),
         TerminalClientFrame::Resize(dimensions) => Payload::Resize(pb::TerminalResize {
             dimensions: Some(dimensions_to_proto(*dimensions)),
         }),
-        TerminalClientFrame::HeartbeatAck => Payload::HeartbeatAck(pb::TerminalHeartbeatAck {}),
         TerminalClientFrame::ResumeProbe(nonce) => {
             Payload::ResumeProbe(pb::TerminalResumeProbe { nonce: *nonce })
         }
@@ -266,21 +244,21 @@ fn server_frame_to_proto(frame: &TerminalServerFrame) -> pb::TerminalServerFrame
         TerminalServerFrame::Hello {
             reconnect_policy,
             stream_state,
-            resume_probe_supported,
         } => Payload::Hello(pb::TerminalServerHello {
             reconnect_policy: encode_reconnect_policy(*reconnect_policy).into(),
             fresh_screen: *stream_state == TerminalStreamState::Fresh,
-            resume_probe_supported: *resume_probe_supported,
         }),
         TerminalServerFrame::Output(data) => Payload::Output(pb::TerminalOutput {
             data: data.0.clone(),
         }),
         TerminalServerFrame::RecentFiles(recent_files) => {
             Payload::RecentFiles(pb::TerminalRecentFiles {
-                paths: recent_files.iter().map(ToString::to_string).collect(),
+                paths: recent_files
+                    .iter()
+                    .map(|path| host_path::to_text(path.as_path()))
+                    .collect(),
             })
         }
-        TerminalServerFrame::Heartbeat => Payload::Heartbeat(pb::TerminalHeartbeat {}),
         TerminalServerFrame::ResumeProbeAck(nonce) => {
             Payload::ResumeProbeAck(pb::TerminalResumeProbe { nonce: *nonce })
         }
@@ -326,9 +304,24 @@ fn decode_dimensions(
     TerminalDimensions::try_new(dimensions.columns, dimensions.rows)
 }
 
-fn decode_client_hello(
+#[must_use]
+pub fn encode_terminal_hello(hello: &TerminalHello) -> pb::TerminalClientHello {
+    pb::TerminalClientHello {
+        target: Some(match &hello.target {
+            TerminalTarget::Named(session_name) => {
+                pb::terminal_client_hello::Target::SessionName(session_name.as_ref().to_owned())
+            }
+            TerminalTarget::Picker => {
+                pb::terminal_client_hello::Target::Picker(pb::TerminalPickerTarget {})
+            }
+        }),
+        dimensions: Some(dimensions_to_proto(hello.dimensions)),
+    }
+}
+
+pub fn decode_terminal_hello(
     hello: pb::TerminalClientHello,
-) -> Result<TerminalClientFrame, DecodeTerminalFrameError> {
+) -> Result<TerminalHello, DecodeTerminalFrameError> {
     let target = match hello
         .target
         .ok_or(DecodeTerminalFrameError::MissingTarget)?
@@ -348,7 +341,7 @@ fn decode_client_hello(
             .dimensions
             .ok_or(DecodeTerminalFrameError::MissingDimensions)?,
     )?;
-    Ok(TerminalClientFrame::Hello { target, dimensions })
+    Ok(TerminalHello { target, dimensions })
 }
 
 fn rejection_to_proto(rejection: &TerminalRejection) -> pb::TerminalRejected {
@@ -406,31 +399,21 @@ mod tests {
     }
 
     #[test]
-    fn named_hello_round_trips() {
-        let frame = TerminalClientFrame::Hello {
-            target: TerminalTarget::Named(session_name()),
-            dimensions: dimensions(),
-        };
+    fn hellos_round_trip() {
+        for target in [
+            TerminalTarget::Named(session_name()),
+            TerminalTarget::Picker,
+        ] {
+            let hello = TerminalHello {
+                target,
+                dimensions: dimensions(),
+            };
 
-        let encoded = encode_terminal_client_frame(&frame);
-
-        assert_eq!(
-            decode_terminal_client_frame(encoded.as_slice()).unwrap(),
-            frame
-        );
-    }
-
-    #[test]
-    fn picker_hello_round_trips() {
-        let frame = TerminalClientFrame::Hello {
-            target: TerminalTarget::Picker,
-            dimensions: dimensions(),
-        };
-
-        assert_eq!(
-            decode_terminal_client_frame(encode_terminal_client_frame(&frame).as_slice()).unwrap(),
-            frame
-        );
+            assert_eq!(
+                decode_terminal_hello(encode_terminal_hello(&hello)).unwrap(),
+                hello
+            );
+        }
     }
 
     #[test]
@@ -462,7 +445,6 @@ mod tests {
         let client_frames = [
             TerminalClientFrame::Input(TerminalData::try_new(b"input".as_slice()).unwrap()),
             TerminalClientFrame::Resize(dimensions()),
-            TerminalClientFrame::HeartbeatAck,
             TerminalClientFrame::ResumeProbe(u64::MAX),
         ];
         for frame in client_frames {
@@ -477,7 +459,6 @@ mod tests {
             TerminalServerFrame::Hello {
                 reconnect_policy: TerminalReconnectPolicy::Automatic,
                 stream_state: TerminalStreamState::Fresh,
-                resume_probe_supported: true,
             },
             TerminalServerFrame::Output(TerminalData::try_new(b"output".as_slice()).unwrap()),
             TerminalServerFrame::RecentFiles(
@@ -487,7 +468,6 @@ mod tests {
                 ])
                 .unwrap(),
             ),
-            TerminalServerFrame::Heartbeat,
             TerminalServerFrame::ResumeProbeAck(u64::MAX),
             TerminalServerFrame::Rejected {
                 error: TerminalRejection::SessionNotFound {
@@ -516,19 +496,14 @@ mod tests {
         assert!(decode_terminal_client_frame([0xff].as_slice()).is_err());
         assert!(decode_terminal_client_frame([].as_slice()).is_err());
 
-        let noncanonical = pb::TerminalClientFrame {
-            payload: Some(pb::terminal_client_frame::Payload::Hello(
-                pb::TerminalClientHello {
-                    target: Some(pb::terminal_client_hello::Target::SessionName(
-                        "bad name".to_owned(),
-                    )),
-                    dimensions: Some(dimensions_to_proto(dimensions())),
-                },
+        let noncanonical = pb::TerminalClientHello {
+            target: Some(pb::terminal_client_hello::Target::SessionName(
+                "bad name".to_owned(),
             )),
-        }
-        .encode_to_vec();
+            dimensions: Some(dimensions_to_proto(dimensions())),
+        };
         assert!(matches!(
-            decode_terminal_client_frame(noncanonical.as_slice()),
+            decode_terminal_hello(noncanonical),
             Err(DecodeTerminalFrameError::InvalidSessionName)
         ));
 
@@ -537,7 +512,6 @@ mod tests {
                 pb::TerminalServerHello {
                     reconnect_policy: pb::TerminalReconnectPolicy::Unspecified.into(),
                     fresh_screen: false,
-                    resume_probe_supported: false,
                 },
             )),
         }
@@ -549,27 +523,13 @@ mod tests {
     }
 
     #[test]
-    fn older_server_hello_does_not_enable_resume_probes() {
-        // Hello { reconnect_policy: Automatic, fresh_screen: true }, before field 3 existed.
-        let frame = decode_terminal_server_frame([10, 4, 8, 1, 16, 1].as_slice()).unwrap();
-        assert_eq!(
-            frame,
-            TerminalServerFrame::Hello {
-                reconnect_policy: TerminalReconnectPolicy::Automatic,
-                stream_state: TerminalStreamState::Fresh,
-                resume_probe_supported: false,
-            }
-        );
-    }
-
-    #[test]
     fn unknown_fields_are_tolerated() {
-        let mut encoded = encode_terminal_server_frame(&TerminalServerFrame::Heartbeat);
+        let mut encoded = encode_terminal_server_frame(&TerminalServerFrame::Ended);
         encoded.extend([0x78, 0x01]);
 
         assert_eq!(
             decode_terminal_server_frame(encoded.as_slice()).unwrap(),
-            TerminalServerFrame::Heartbeat
+            TerminalServerFrame::Ended
         );
     }
 }

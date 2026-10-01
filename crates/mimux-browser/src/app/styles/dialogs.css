@@ -52,3 +52,21 @@
   .ui-dialog-body .ui-form-body { @apply overflow-visible p-0; }
   .ui-dialog-body .ui-form-panel { @apply m-0 max-w-none border-0 bg-transparent p-0 shadow-none; }
 }
+
+@layer components {
+  .ui-guided-tour { @apply fixed inset-0 m-0 h-full max-h-none w-full max-w-none overflow-hidden border-0 bg-transparent p-0 text-text; }
+  .ui-guided-tour::backdrop { @apply bg-transparent; }
+  .ui-guided-tour-spotlight { @apply pointer-events-none absolute rounded-xl motion-safe:transition-[left,top,width,height] motion-safe:duration-200 motion-safe:ease-out; box-shadow: 0 0 0 200vmax var(--scrim); }
+  .ui-guided-tour-card { @apply absolute flex flex-col gap-2 overflow-y-auto overscroll-contain rounded-2xl border border-line bg-surface px-4 pb-3 pt-2 shadow-dialog; animation: dialog-enter 160ms ease-out both; }
+  .ui-guided-tour-header { @apply -mr-2 flex items-center justify-between gap-2; }
+  .ui-guided-tour-progress { @apply text-caption font-semibold uppercase tracking-overline text-dim; }
+  .ui-guided-tour-title { @apply m-0 text-base font-bold leading-snug; }
+  .ui-guided-tour-body { @apply m-0 text-sm leading-relaxed text-dim; }
+  .ui-guided-tour-actions { @apply mt-1 flex items-center justify-end gap-3; }
+  .ui-guided-tour-icon { @apply relative grid place-items-center; }
+  .ui-guided-tour-unseen { @apply pointer-events-none absolute -right-1 -top-1 size-2 rounded-full bg-accent; }
+
+  @media (prefers-reduced-motion: reduce) {
+    .ui-guided-tour-card { animation: none; }
+  }
+}

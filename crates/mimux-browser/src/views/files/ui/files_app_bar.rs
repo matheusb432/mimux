@@ -11,7 +11,6 @@ use crate::{
         header_icon_button::HeaderIconButton,
         loading_ping::LoadingPing,
         lucide_icon::LucideIcon,
-        page_title::PageTitleHelp,
         search_input::{
             SearchInput, SearchInputController, SearchInputTrigger, use_search_input_with_open,
         },
@@ -28,6 +27,7 @@ use crate::{
                 list_directory::DirectoryTarget,
             },
             files_route::{FilesRoute, FilesRouteContext},
+            files_tour,
             files_view_state::{FileSearchMode, FilesViewState, active_profile_file_filter},
             read_file,
             ui::{files_options_menu::FilesOptionsMenu, project_root_mark::ProjectRootMark},
@@ -226,10 +226,6 @@ fn FilesAppBarContent(
                             |directory| directory.title,
                         )
                 })
-                help=Some(PageTitleHelp {
-                    label: t_string!(i18n, files.about).into(),
-                    text: Signal::derive(move || t_string!(i18n, files.help).to_owned()),
-                })
                 icon=Some(
                     ViewFn::from(move || {
                         directory
@@ -240,16 +236,16 @@ fn FilesAppBarContent(
                 )
             />
             <Show when=move || upload_directory.get().is_some()>
-                <FilesAppBarAction>
+                <FilesAppBarAction attr:data-tour=files_tour::UPLOAD_ANCHOR.value()>
                     <super::files_upload_menu::FilesUploadMenu current_directory=upload_directory />
                 </FilesAppBarAction>
             </Show>
-            <FilesAppBarAction>
+            <FilesAppBarAction attr:data-tour=files_tour::OPTIONS_ANCHOR.value()>
                 <Show when=move || profile_fetch_state.get().is_ready()>
                     <FilesOptionsMenu disabled=controls_disabled />
                 </Show>
             </FilesAppBarAction>
-            <FilesAppBarAction>
+            <FilesAppBarAction attr:data-tour=files_tour::SEARCH_ANCHOR.value()>
                 <SearchInputTrigger
                     controller=search
                     test_id=test_ids::FILES_SEARCH_BUTTON.value()

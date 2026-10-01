@@ -1,7 +1,9 @@
 pub mod get_profile_file_scope;
 pub mod get_upload_file_constraints;
 pub mod list_directory;
+pub mod open_file_preview;
 pub mod read_file;
+pub mod read_file_preview;
 pub mod search_files;
 pub mod upload_file;
 pub mod upload_project_file;

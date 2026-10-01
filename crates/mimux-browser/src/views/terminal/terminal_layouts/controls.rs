@@ -65,7 +65,10 @@ pub(super) fn TerminalControlsEditor(
                 {t_string!(i18n,floating_controls.shared)}
             </p>
             <VariantSummaries workspace />
-            <Button on_click=Callback::new(move |()| editor_open.set(true))>
+            <Button
+                attr:data-tour=super::controls_tour::ARRANGE_ANCHOR.value()
+                on_click=Callback::new(move |()| editor_open.set(true))
+            >
                 <LucideIcon icon=icondata::LuMove size=18 />
                 {t_string!(i18n,floating_controls.arrange)}
             </Button>
@@ -278,7 +281,7 @@ fn ModeSwitch(workspace: Workspace) -> impl IntoView {
 #[component]
 fn VariantSummaries(workspace: Workspace) -> impl IntoView {
     view! {
-        <div class="controls-summaries">
+        <div class="controls-summaries" data-tour=super::controls_tour::VARIANTS_ANCHOR.value()>
             {[false, true]
                 .into_iter()
                 .map(move |shown| {

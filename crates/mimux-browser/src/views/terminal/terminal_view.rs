@@ -49,7 +49,7 @@ use crate::{
         },
     },
     views::{
-        projects::{api::query::use_list_projects, enabled_projects},
+        projects::{active_projects, api::query::use_list_projects},
         terminal::terminal_settings::{
             terminal_settings_model::{TerminalFontSize, TerminalSettings, TerminalTheme},
             terminal_settings_storage::TerminalSettingsContext,
@@ -103,6 +103,7 @@ struct TerminalVisibility(Memo<bool>);
 #[component]
 fn MissingMuxSessionDialog() -> impl IntoView {
     let i18n = use_i18n();
+    let app_navigation = use_app_navigation();
     let dialog_state = expect_context::<TerminalSessionsContext>().missing_session_dialog;
     let projects_resource = use_list_projects();
     let profile_tabs = expect_context::<ProfileTerminalTabsContext>();
@@ -119,7 +120,7 @@ fn MissingMuxSessionDialog() -> impl IntoView {
                     .get()
                     .and_then(Result::ok)
                     .and_then(|projects| {
-                        let projects = enabled_projects(projects);
+                        let projects = active_projects(projects);
                         durable_project_id
                             .as_ref()
                             .and_then(|project_id| {
@@ -167,6 +168,10 @@ fn MissingMuxSessionDialog() -> impl IntoView {
                     view! {
                         <ConfirmationDialogContent
                             close_label=t_string!(i18n, common.close)
+                            on_dismiss=Callback::new(move |()| {
+                                dialog_state.dismiss();
+                                app_navigation.terminal.picker();
+                            })
                             on_close=Callback::new(move |()| dialog_state.dismiss())
                             title=t_string!(i18n, terminal.missing_session_title)
                             description
@@ -250,6 +255,10 @@ fn MissingProjectMuxSessionDialogContent(
     view! {
         <ConfirmationDialogContent
             close_label=t_string!(i18n, common.close)
+            on_dismiss=Callback::new(move |()| {
+                dialog_state.dismiss();
+                app_navigation.terminal.picker();
+            })
             on_close=Callback::new(move |()| dialog_state.dismiss())
             close_disabled=pending
             title=t_string!(i18n, terminal.missing_project_session_title)
@@ -323,6 +332,9 @@ fn MissingSessionCloseAction(
             busy.try_set(false);
             if closed && dialog_state.session_name().as_ref() == Some(&closed_name) {
                 dialog_state.dismiss();
+                if terminal.active_terminal.get_untracked().is_none() {
+                    app_navigation.terminal.picker();
+                }
             }
         });
     });
@@ -411,6 +423,7 @@ fn TerminalLayout(content: Callback<SessionName, AnyView>) -> impl IntoView {
             <div
                 node_ref=viewport
                 class="terminal-session-viewport"
+                data-tour=super::workspace_tour::TERMINAL_ANCHOR.value()
                 class:hidden=move || { terminal_sessions_ctx.active_terminal.get().is_none() }
             >
                 <For

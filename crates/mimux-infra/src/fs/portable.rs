@@ -16,8 +16,9 @@ use mimux_application::ports::{
 pub struct LocalFileSystem;
 
 impl FileSystemProbe for LocalFileSystem {
+    // `dirs` ignores USERPROFILE, which Windows child processes need.
     fn home_dir(&self) -> Option<PathBuf> {
-        dirs::home_dir()
+        std::env::home_dir()
     }
 
     fn metadata(&self, path: &Path) -> Result<FileMetadata, FileSystemError> {
@@ -29,7 +30,7 @@ impl FileSystemProbe for LocalFileSystem {
 
 impl FileSystem for LocalFileSystem {
     fn open(&self, path: &Path) -> Result<Box<dyn OpenedPath>, FileSystemError> {
-        let path = path.canonicalize().map_err(|error| io_error(&error))?;
+        let path = dunce::canonicalize(path).map_err(|error| io_error(&error))?;
         let metadata = path
             .metadata()
             .map(|metadata| file_metadata(&metadata))
@@ -137,13 +138,16 @@ impl OpenedPath for LocalOpenedPath {
         for entry in std::fs::read_dir(&self.path).map_err(|error| io_error(&error))? {
             let entry = entry.map_err(|error| io_error(&error))?;
             let file_type = entry.file_type().map_err(|error| io_error(&error))?;
+            // DirEntry caches stale NTFS directory timestamps and does not follow symlinks.
+            let metadata = if file_type.is_symlink() || (cfg!(windows) && file_type.is_dir()) {
+                std::fs::metadata(entry.path())
+            } else {
+                entry.metadata()
+            };
             entries.push(FileDirectoryEntry {
                 name: entry.file_name().to_string_lossy().into_owned(),
                 is_symlink: file_type.is_symlink(),
-                metadata: entry
-                    .metadata()
-                    .ok()
-                    .map(|metadata| file_metadata(&metadata)),
+                metadata: metadata.ok().map(|metadata| file_metadata(&metadata)),
             });
             if entries.len() > entries_max {
                 entries.truncate(entries_max);

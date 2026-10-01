@@ -16,7 +16,6 @@ pub(crate) enum TabHealth {
     Connected,
     Attention,
     Connecting,
-    Degraded,
     Reconnecting,
     Failed,
 }
@@ -25,7 +24,6 @@ impl TabHealth {
     fn from_status(status: Option<TerminalStatus>, attention: bool) -> Self {
         match status {
             Some(TerminalStatus::Connecting) => Self::Connecting,
-            Some(TerminalStatus::Degraded) => Self::Degraded,
             Some(TerminalStatus::Reconnecting { .. }) => Self::Reconnecting,
             Some(TerminalStatus::Failed) => Self::Failed,
             _ if attention => Self::Attention,
@@ -40,7 +38,6 @@ impl TabHealth {
             Self::Connected => "connected",
             Self::Attention => "attention",
             Self::Connecting => "connecting",
-            Self::Degraded => "degraded",
             Self::Reconnecting => "reconnecting",
             Self::Failed => "failed",
         }
@@ -138,48 +135,6 @@ pub(super) fn TerminalSessionSegments(
                     }
                 })
                 .collect_view()}
-        </span>
-    }
-}
-
-#[component]
-pub(crate) fn TerminalNoticeBadge() -> impl IntoView {
-    let i18n = use_i18n();
-    let terminal = expect_context::<TerminalSessionsContext>();
-    let activity = expect_context::<TerminalActivityContext>();
-    let notices = Memo::new(move |_| {
-        let selected = activity.selected();
-        terminal.sessions.with(|sessions| {
-            sessions
-                .sessions()
-                .iter()
-                .filter(|session| selected.as_ref() != Some(&session.name))
-                .fold((0usize, false), |(count, failing), session| {
-                    let failed = session.status() == TerminalStatus::Failed;
-                    (
-                        count
-                            + usize::from(
-                                failed || activity.has_pending(std::slice::from_ref(&session.name)),
-                            ),
-                        failing || failed,
-                    )
-                })
-        })
-    });
-    view! {
-        <span
-            role="status"
-            data-testid=test_ids::TERMINAL_NOTICE_BADGE.value()
-            aria-label=move || {
-                t_string!(i18n, terminal_activity.notice_count, count = notices.get().0)
-            }
-            class="terminal-notice-badge"
-            class:hidden=move || notices.get().0 == 0
-            class:bg-terminal-failure=move || notices.get().1
-            class:text-on-terminal-failure=move || notices.get().1
-            class:bg-text=move || !notices.get().1
-        >
-            {move || notices.get().0}
         </span>
     }
 }

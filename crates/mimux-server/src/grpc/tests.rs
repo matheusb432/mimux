@@ -4,9 +4,9 @@ use mimux_wire::pb::{
     AddProfileProjectsRequest, CloseProfileTerminalTabsRequest, CreateProfileRequest,
     CreateProjectRequest, DisableAutostartRequest, EnableAutostartRequest, ErrorDetail,
     ErrorReason, FileIconTheme, GetSystemSettingsRequest, GetUploadFileConstraintsRequest,
-    GetUploadFileConstraintsResponse, OpenProfileTerminalTabRequest, SetFileIconThemeRequest,
-    WatchProfileTerminalTabsRequest, file_service_client::FileServiceClient,
-    profile_service_client::ProfileServiceClient,
+    GetUploadFileConstraintsResponse, MoveProfileProjectRequest, OpenProfileTerminalTabRequest,
+    ProjectMoveDirection, SetFileIconThemeRequest, WatchProfileTerminalTabsRequest,
+    file_service_client::FileServiceClient, profile_service_client::ProfileServiceClient,
     profile_terminal_tab_service_client::ProfileTerminalTabServiceClient,
     project_service_client::ProjectServiceClient,
     system_settings_service_client::SystemSettingsServiceClient,
@@ -27,7 +27,7 @@ use tonic_reflection::pb::v1::{
 };
 
 use super::{GrpcApi, serve};
-use crate::state::{AppState, ConfiguredAutostartManager, ConfiguredMuxClient, StreamState};
+use crate::state::{AppState, ConfiguredAutostartManager, StreamState};
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
@@ -75,9 +75,11 @@ impl TestServer {
                 crate::build_picker_child("mimux-server", None),
                 PathBuf::from("/"),
             ),
-            ConfiguredMuxClient::None(mimux_infra::hermetic::NullMuxClient),
+            None,
             Arc::new(mimux_infra::hermetic::NullTerminalClient),
-            mimux_models::TerminalShellLifecycle::Tmux,
+            mimux_models::TerminalShellLifecycle::Multiplexer(
+                mimux_models::TerminalMultiplexer::Tmux,
+            ),
         );
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -97,10 +99,14 @@ impl TestServer {
             tailscale,
         );
         let lan = crate::connections::lan::LanRuntime::new(state.database.clone()).await?;
+        let transport = crate::webtransport::TransportRuntime::bind(std::net::SocketAddr::from((
+            std::net::Ipv4Addr::LOCALHOST,
+            0,
+        )))?;
         let db = state.db.clone();
         let grpc_api = GrpcApi::build(state.clone())
             .await?
-            .with_connections(security, lan)
+            .with_connections(security, lan, transport)
             .await;
         let (router, health) = grpc_api.into_parts();
         let (shutdown, shutdown_receiver) = oneshot::channel();
@@ -227,21 +233,7 @@ async fn file_icon_theme_mutation_is_validated_and_visible_through_system_settin
 #[tokio::test]
 async fn profile_terminal_tabs_stream_initial_and_mutated_snapshots() -> TestResult {
     let server = TestServer::start().await?;
-    ProjectServiceClient::new(server.channel.clone())
-        .create_project(CreateProjectRequest {
-            profile_id: None,
-            terminal_layout: None,
-            upload_directory: None,
-            project_id: "MUX".to_owned(),
-            display_name: "mimux".to_owned(),
-            directory: "/srv/mimux".to_owned(),
-            mux_session_name: "mimux".to_owned(),
-            color: None,
-            viewable_extensions: vec!["md".to_owned()],
-            file_ignore_mode: mimux_wire::pb::ProjectFileIgnoreMode::GitIgnore.into(),
-            push_notifications: None,
-        })
-        .await?;
+    create_project(&server.channel, "MUX", "mimux").await?;
     let profile_id = ProfileServiceClient::new(server.channel.clone())
         .create_profile(CreateProfileRequest {
             profile_name: "work".to_owned(),
@@ -255,6 +247,19 @@ async fn profile_terminal_tabs_stream_initial_and_mutated_snapshots() -> TestRes
             project_ids: vec!["MUX".to_owned()],
         })
         .await?;
+    let another_profile_id = ProfileServiceClient::new(server.channel.clone())
+        .create_profile(CreateProfileRequest {
+            profile_name: "personal".to_owned(),
+        })
+        .await?
+        .into_inner()
+        .profile_id;
+    ProfileServiceClient::new(server.channel.clone())
+        .add_profile_projects(AddProfileProjectsRequest {
+            profile_id: another_profile_id,
+            project_ids: vec!["MUX".to_owned()],
+        })
+        .await?;
 
     let mut client = ProfileTerminalTabServiceClient::new(server.channel.clone());
     let mut updates = super::profile_terminal_tabs::watch(
@@ -262,8 +267,16 @@ async fn profile_terminal_tabs_stream_initial_and_mutated_snapshots() -> TestRes
         WatchProfileTerminalTabsRequest { profile_id },
     )
     .await?;
+    let mut another_updates = super::profile_terminal_tabs::watch(
+        &server.state,
+        WatchProfileTerminalTabsRequest {
+            profile_id: another_profile_id,
+        },
+    )
+    .await?;
     let initial = next_tabs(&mut updates).await?;
     assert!(initial.tabs.is_empty());
+    assert!(next_tabs(&mut another_updates).await?.tabs.is_empty());
 
     client
         .open_profile_terminal_tab(OpenProfileTerminalTabRequest {
@@ -275,6 +288,7 @@ async fn profile_terminal_tabs_stream_initial_and_mutated_snapshots() -> TestRes
     assert_eq!(opened.tabs.len(), 1);
     assert_eq!(opened.tabs[0].project_id, "MUX");
     assert_eq!(opened.tabs[0].session_name, "mimux");
+    assert_eq!(next_tabs(&mut another_updates).await?.tabs, opened.tabs);
 
     client
         .open_profile_terminal_tab(OpenProfileTerminalTabRequest {
@@ -291,6 +305,7 @@ async fn profile_terminal_tabs_stream_initial_and_mutated_snapshots() -> TestRes
             .collect::<Vec<_>>(),
         ["mimux", "mimux-1"]
     );
+    assert_eq!(next_tabs(&mut another_updates).await?.tabs, second.tabs);
 
     client
         .close_profile_terminal_tabs(CloseProfileTerminalTabsRequest {
@@ -301,6 +316,7 @@ async fn profile_terminal_tabs_stream_initial_and_mutated_snapshots() -> TestRes
     let closed = next_tabs(&mut updates).await?;
     assert_eq!(closed.tabs.len(), 1);
     assert_eq!(closed.tabs[0].session_name, "mimux");
+    assert_eq!(next_tabs(&mut another_updates).await?.tabs, closed.tabs);
 
     let status = client
         .open_profile_terminal_tab(OpenProfileTerminalTabRequest {
@@ -317,6 +333,84 @@ async fn profile_terminal_tabs_stream_initial_and_mutated_snapshots() -> TestRes
     );
 
     server.stop().await
+}
+
+#[tokio::test]
+async fn profile_terminal_tabs_stream_follows_project_reordering() -> TestResult {
+    let server = TestServer::start().await?;
+    create_project(&server.channel, "ONE", "one").await?;
+    create_project(&server.channel, "TWO", "two").await?;
+    let mut profiles = ProfileServiceClient::new(server.channel.clone());
+    let profile_id = profiles
+        .create_profile(CreateProfileRequest {
+            profile_name: "work".to_owned(),
+        })
+        .await?
+        .into_inner()
+        .profile_id;
+    profiles
+        .add_profile_projects(AddProfileProjectsRequest {
+            profile_id,
+            project_ids: vec!["ONE".to_owned(), "TWO".to_owned()],
+        })
+        .await?;
+    let mut tabs = ProfileTerminalTabServiceClient::new(server.channel.clone());
+    for session_name in ["one", "two"] {
+        tabs.open_profile_terminal_tab(OpenProfileTerminalTabRequest {
+            profile_id,
+            session_name: session_name.to_owned(),
+        })
+        .await?;
+    }
+    let mut updates = super::profile_terminal_tabs::watch(
+        &server.state,
+        WatchProfileTerminalTabsRequest { profile_id },
+    )
+    .await?;
+    let session_names = |tabs: &mimux_wire::pb::ProfileTerminalTabs| {
+        tabs.tabs
+            .iter()
+            .map(|tab| tab.session_name.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        session_names(&next_tabs(&mut updates).await?),
+        ["one", "two"]
+    );
+
+    profiles
+        .move_profile_project(MoveProfileProjectRequest {
+            profile_id,
+            project_id: "TWO".to_owned(),
+            position: 1,
+            direction: ProjectMoveDirection::Up.into(),
+            adjacent_project_id: "ONE".to_owned(),
+        })
+        .await?;
+    assert_eq!(
+        session_names(&next_tabs(&mut updates).await?),
+        ["two", "one"]
+    );
+
+    server.stop().await
+}
+
+async fn create_project(channel: &Channel, project_id: &str, session_name: &str) -> TestResult {
+    ProjectServiceClient::new(channel.clone())
+        .create_project(CreateProjectRequest {
+            project: Some(
+                (&mimux_models::NewProject::new(
+                    mimux_models::ProjectId::try_new(project_id)?,
+                    mimux_models::ProjectName::try_new(session_name)?,
+                    mimux_models::ProjectPath::try_new(format!("/srv/{session_name}"))?,
+                    mimux_models::ProjectMuxSessionName::try_new(session_name)?,
+                ))
+                    .into(),
+            ),
+            profile_id: None,
+        })
+        .await?;
+    Ok(())
 }
 
 async fn next_tabs(

@@ -5,7 +5,7 @@ use std::{
 
 use anyhow::Context;
 use sqlx::{
-    SqlitePool,
+    Connection as _, SqliteConnection, SqlitePool,
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions},
 };
 
@@ -46,6 +46,13 @@ pub async fn build_runtime_pool(path: &Path) -> anyhow::Result<SqlitePool> {
     migrate_database(path, &pool).await?;
     check_database_ready(&pool).await?;
     Ok(pool)
+}
+
+/// Opens an existing database without creating or migrating it.
+pub async fn connect_existing(path: &Path) -> anyhow::Result<SqliteConnection> {
+    SqliteConnection::connect_with(&connect_options(path))
+        .await
+        .with_context(|| format!("opening existing database {}", path.display()))
 }
 
 pub async fn build_migration_pool(path: &Path) -> anyhow::Result<SqlitePool> {

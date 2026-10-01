@@ -9,26 +9,25 @@ use std::{
 
 use mimux_wire::pb::{
     AddProfileProjectsRequest, CheckTerminalSessionRequest, CreateProfileRequest,
-    CreateProjectRequest, CreateProjectTerminalSessionsRequest, CreateTerminalActionRequest,
-    DeleteProfileProjectRequest, DeleteProfileRequest, DeleteProjectRequest,
-    DeleteTerminalActionRequest, DisableProjectRequest, EnableProjectRequest, ErrorDetail,
+    CreateProjectTerminalSessionsRequest, CreateTerminalActionRequest, DeleteProfileProjectRequest,
+    DeleteProfileRequest, DeleteProjectRequest, DeleteTerminalActionRequest, ErrorDetail,
     ErrorReason, GetActiveProfileRequest, GetCommandPaletteMenuGraphRequest,
     GetProfileFileScopeRequest, GetProfileRequest, GetProjectRequest,
     GetPushNotificationServerKeyRequest, GetTerminalActionPlacementsRequest,
     GetTerminalKeybarRequest, GetUploadFileConstraintsRequest, ListDirectoryRequest,
     ListProfilesRequest, ListProjectsRequest, ListTerminalActionsRequest,
-    ListTerminalSessionsRequest, MoveProfileProjectRequest, ProfileChanges, ProfileFileFilter,
-    ProfilePreconditions, ProfileProjectIds, ProjectChanges, ProjectDirectory,
+    ListTerminalSessionsRequest, MoveProfileProjectRequest, PauseProjectRequest, ProfileChanges,
+    ProfileFileFilter, ProfilePreconditions, ProfileProjectIds, ProjectChanges, ProjectDirectory,
     ProjectMoveDirection, ProjectStatus, ProjectUpdateWarning, ProjectViewableExtensions,
     ReadFileRequest, RegisterPushSubscriptionRequest, ReplaceCommandPaletteMenuGraphRequest,
-    ReplaceTerminalActionPlacementsRequest, ReplaceTerminalKeybarRequest, SearchFilesRequest,
-    SetActiveProfileRequest, SetProfileFileFilterRequest, SetProjectAppearanceRequest,
-    StringPatchField, TerminalActionAppearance, TerminalActionConfiguration,
-    TerminalActionDefinition, TerminalActionPlacement, TerminalBuiltInAction, TerminalTextAction,
-    UnregisterPushSubscriptionRequest, UpdateProfileRequest, UpdateProjectRequest,
-    UpdateTerminalActionRequest, UploadFileRequest, file_service_client::FileServiceClient,
-    list_directory_request, profile_service_client::ProfileServiceClient,
-    project_service_client::ProjectServiceClient,
+    ReplaceTerminalActionPlacementsRequest, ReplaceTerminalKeybarRequest, ResumeProjectRequest,
+    SearchFilesRequest, SetActiveProfileRequest, SetProfileFileFilterRequest,
+    SetProjectAppearanceRequest, StringPatchField, SyntaxTokenClass, TerminalActionAppearance,
+    TerminalActionConfiguration, TerminalActionDefinition, TerminalActionPlacement,
+    TerminalBuiltInAction, TerminalTextAction, UnregisterPushSubscriptionRequest,
+    UpdateProfileRequest, UpdateProjectRequest, UpdateTerminalActionRequest, UploadFileRequest,
+    file_service_client::FileServiceClient, list_directory_request,
+    profile_service_client::ProfileServiceClient, project_service_client::ProjectServiceClient,
     push_notification_service_client::PushNotificationServiceClient, search_files_request,
     string_patch_field, terminal_action_definition,
     terminal_action_service_client::TerminalActionServiceClient,
@@ -51,7 +50,9 @@ fn spawn_hermetic_server(port: u16, home: &Path, workspace: &Path) -> Child {
             "--interface",
             "127.0.0.1",
         ])
+        .args(support::WEBTRANSPORT_PORT_EPHEMERAL_ARGS)
         .env("HOME", home)
+        .env("USERPROFILE", home)
         .current_dir(workspace)
         .stdout(std::process::Stdio::piped())
         .spawn()
@@ -84,23 +85,12 @@ async fn profile_project_addition_rpcs_report_the_profile_capacity() {
     let project_ids = (0..31).map(numbered_project_id).collect::<Vec<_>>();
     for (index, project_id) in project_ids.iter().enumerate() {
         projects
-            .create_project(CreateProjectRequest {
-                profile_id: None,
-                terminal_layout: None,
-                upload_directory: None,
-                project_id: project_id.clone(),
-                display_name: format!("project {index}"),
-                directory: home
-                    .path()
-                    .join(format!("project-{index}"))
-                    .to_string_lossy()
-                    .into_owned(),
-                mux_session_name: format!("project-{index}"),
-                color: None,
-                viewable_extensions: Vec::new(),
-                file_ignore_mode: mimux_wire::pb::ProjectFileIgnoreMode::GitIgnore.into(),
-                push_notifications: None,
-            })
+            .create_project(support::create_project_request(&support::new_project(
+                project_id,
+                &format!("project {index}"),
+                home.path().join(format!("project-{index}")),
+                &format!("project-{index}"),
+            )))
             .await
             .unwrap();
     }
@@ -453,6 +443,46 @@ async fn hidden_file_visibility_binds_directory_pages_and_search_traversal() {
 }
 
 #[tokio::test]
+async fn read_file_highlights_only_supported_source() {
+    let home = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let source = home.path().join("main.rs");
+    let plain = home.path().join("notes.txt");
+    for path in [&source, &plain] {
+        std::fs::write(path, "fn main() {}\n").unwrap();
+    }
+    let server = support::spawn_on_free_port(|port| {
+        spawn_hermetic_server(port, home.path(), workspace.path())
+    });
+    let mut client = FileServiceClient::new(connect(server.port()).await);
+
+    let highlighted = client
+        .read_file(ReadFileRequest {
+            path: source.to_string_lossy().into_owned(),
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .syntax_highlight
+        .unwrap();
+    let plain = client
+        .read_file(ReadFileRequest {
+            path: plain.to_string_lossy().into_owned(),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+
+    assert_eq!(highlighted.token_byte_gaps[0], 0);
+    assert_eq!(highlighted.token_byte_lengths[0], 2);
+    assert_eq!(
+        highlighted.token_classes[0],
+        i32::from(SyntaxTokenClass::Keyword)
+    );
+    assert_eq!(plain.syntax_highlight, None);
+}
+
+#[tokio::test]
 async fn directory_pages_and_folder_search_cover_entries_beyond_the_first_page() {
     let home = tempfile::tempdir().unwrap();
     let workspace = tempfile::tempdir().unwrap();
@@ -735,7 +765,7 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
             home.path().join("one"),
             "one",
             None,
-            vec!["md".to_owned()],
+            vec!["md"],
         ),
         (
             "TWO",
@@ -746,20 +776,14 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
             Vec::new(),
         ),
     ] {
+        let project = mimux_models::NewProject {
+            color: color.map(|color| mimux_models::ProjectColor::try_new(color).unwrap()),
+            viewable_extensions: mimux_models::ViewableFileExtensions::try_new(viewable_extensions)
+                .unwrap(),
+            ..support::new_project(project_id, display_name, directory, mux_session_name)
+        };
         projects
-            .create_project(CreateProjectRequest {
-                profile_id: None,
-                terminal_layout: None,
-                upload_directory: None,
-                project_id: project_id.to_owned(),
-                display_name: display_name.to_owned(),
-                directory: directory.to_string_lossy().into_owned(),
-                mux_session_name: mux_session_name.to_owned(),
-                color: color.map(str::to_owned),
-                viewable_extensions,
-                file_ignore_mode: mimux_wire::pb::ProjectFileIgnoreMode::GitIgnore.into(),
-                push_notifications: None,
-            })
+            .create_project(support::create_project_request(&project))
             .await
             .unwrap();
     }
@@ -863,19 +887,12 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
             .any(|entry| entry.name == "debug.log")
     );
     let duplicate = projects
-        .create_project(CreateProjectRequest {
-            profile_id: None,
-            terminal_layout: None,
-            upload_directory: None,
-            project_id: "ONE".to_owned(),
-            display_name: "duplicate".to_owned(),
-            directory: "/projects/duplicate".to_owned(),
-            mux_session_name: "duplicate".to_owned(),
-            color: None,
-            viewable_extensions: vec!["md".to_owned()],
-            file_ignore_mode: mimux_wire::pb::ProjectFileIgnoreMode::GitIgnore.into(),
-            push_notifications: None,
-        })
+        .create_project(support::create_project_request(&support::new_project(
+            "ONE",
+            "duplicate",
+            "/projects/duplicate",
+            "duplicate",
+        )))
         .await
         .unwrap_err();
     assert_eq!(duplicate.code(), Code::AlreadyExists);
@@ -1115,19 +1132,19 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
     }
 
     projects
-        .disable_project(DisableProjectRequest {
+        .pause_project(PauseProjectRequest {
             project_id: "TWO".to_owned(),
         })
         .await
         .unwrap();
-    let already_disabled = projects
-        .disable_project(DisableProjectRequest {
+    let already_paused = projects
+        .pause_project(PauseProjectRequest {
             project_id: "TWO".to_owned(),
         })
         .await
         .unwrap_err();
-    assert_eq!(already_disabled.code(), Code::FailedPrecondition);
-    let enabled_profile_ids = profiles
+    assert_eq!(already_paused.code(), Code::FailedPrecondition);
+    let active_profile_project_ids = profiles
         .list_profiles(ListProfilesRequest {})
         .await
         .unwrap()
@@ -1137,9 +1154,9 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
         .iter()
         .map(|project| project.project_id.clone())
         .collect::<Vec<_>>();
-    assert_eq!(enabled_profile_ids, ["ONE"]);
+    assert_eq!(active_profile_project_ids, ["ONE"]);
     projects
-        .enable_project(EnableProjectRequest {
+        .resume_project(ResumeProjectRequest {
             project_id: "TWO".to_owned(),
         })
         .await
@@ -1459,19 +1476,12 @@ async fn list_directory_hides_directories_with_only_git_ignored_descendants() {
     });
     let channel = connect(server.port()).await;
     ProjectServiceClient::new(channel.clone())
-        .create_project(CreateProjectRequest {
-            profile_id: None,
-            terminal_layout: None,
-            upload_directory: None,
-            project_id: "IGN".to_owned(),
-            display_name: "ignore fixture".to_owned(),
-            directory: project.path().to_string_lossy().into_owned(),
-            mux_session_name: "ignore_fixture".to_owned(),
-            color: None,
-            viewable_extensions: Vec::new(),
-            file_ignore_mode: mimux_wire::pb::ProjectFileIgnoreMode::GitIgnore.into(),
-            push_notifications: None,
-        })
+        .create_project(support::create_project_request(&support::new_project(
+            "IGN",
+            "ignore fixture",
+            project.path(),
+            "ignore_fixture",
+        )))
         .await
         .unwrap();
 
@@ -1513,20 +1523,12 @@ async fn create_persisted_projects(home: &Path, workspace: &Path) {
         ),
         ("LOM", "loom", "/h/projects/loom", "loom_tools", None),
     ] {
+        let project = mimux_models::NewProject {
+            color: color.map(|color| mimux_models::ProjectColor::try_new(color).unwrap()),
+            ..support::new_project(project_id, display_name, directory, mux_session_name)
+        };
         projects
-            .create_project(CreateProjectRequest {
-                profile_id: None,
-                terminal_layout: None,
-                upload_directory: None,
-                project_id: project_id.to_owned(),
-                display_name: display_name.to_owned(),
-                directory: directory.to_owned(),
-                mux_session_name: mux_session_name.to_owned(),
-                color: color.map(str::to_owned),
-                viewable_extensions: vec!["md".to_owned()],
-                file_ignore_mode: mimux_wire::pb::ProjectFileIgnoreMode::GitIgnore.into(),
-                push_notifications: None,
-            })
+            .create_project(support::create_project_request(&project))
             .await
             .unwrap();
     }
@@ -1627,7 +1629,7 @@ async fn project_catalog_persists_across_server_restarts() {
         response
             .projects
             .iter()
-            .all(|project| project.status == i32::from(ProjectStatus::Enabled))
+            .all(|project| project.status == i32::from(ProjectStatus::Active))
     );
 }
 
@@ -1659,19 +1661,12 @@ async fn project_catalog_stays_fresh_after_each_mutation() {
     assert!(catalog(&mut projects).await.is_empty());
     for id in ["ZED", "LOM"] {
         projects
-            .create_project(CreateProjectRequest {
-                profile_id: None,
-                terminal_layout: None,
-                upload_directory: None,
-                project_id: id.to_owned(),
-                display_name: id.to_owned(),
-                directory: format!("/projects/{id}"),
-                mux_session_name: id.to_ascii_lowercase(),
-                color: None,
-                viewable_extensions: vec!["md".to_owned()],
-                file_ignore_mode: mimux_wire::pb::ProjectFileIgnoreMode::GitIgnore.into(),
-                push_notifications: None,
-            })
+            .create_project(support::create_project_request(&support::new_project(
+                id,
+                id,
+                format!("/projects/{id}"),
+                &id.to_ascii_lowercase(),
+            )))
             .await
             .unwrap();
         assert!(
@@ -1717,23 +1712,23 @@ async fn project_catalog_stays_fresh_after_each_mutation() {
     assert_eq!(appearance.icon, "folder-heart");
     assert_eq!(appearance.color, "#123456");
     projects
-        .disable_project(DisableProjectRequest {
+        .pause_project(PauseProjectRequest {
             project_id: "LOM".to_owned(),
         })
         .await
         .unwrap();
     let listed = catalog(&mut projects).await;
     assert_eq!(listed.len(), 2);
-    assert_eq!(listed[0].status, i32::from(ProjectStatus::Disabled));
+    assert_eq!(listed[0].status, i32::from(ProjectStatus::Paused));
     projects
-        .enable_project(EnableProjectRequest {
+        .resume_project(ResumeProjectRequest {
             project_id: "LOM".to_owned(),
         })
         .await
         .unwrap();
     assert_eq!(
         catalog(&mut projects).await[0].status,
-        i32::from(ProjectStatus::Enabled)
+        i32::from(ProjectStatus::Active)
     );
     projects
         .delete_project(DeleteProjectRequest {
@@ -1760,15 +1755,9 @@ async fn project_uploads_create_ignored_directories_and_number_collisions() {
     let channel = connect(server.port()).await;
     let mut projects = ProjectServiceClient::new(channel.clone());
     projects
-        .create_project(CreateProjectRequest {
-            profile_id: None,
-            project_id: "UP".into(),
-            display_name: "Uploads".into(),
-            directory: root.to_string_lossy().into_owned(),
-            mux_session_name: "uploads".into(),
-            file_ignore_mode: mimux_wire::pb::ProjectFileIgnoreMode::GitIgnore as i32,
-            ..Default::default()
-        })
+        .create_project(support::create_project_request(&support::new_project(
+            "UP", "Uploads", &root, "uploads",
+        )))
         .await
         .unwrap();
     let destination = root.join(".mimux/uploaded");
@@ -1821,8 +1810,8 @@ async fn project_uploads_create_ignored_directories_and_number_collisions() {
     assert_eq!(
         names,
         [
-            destination.join("note (1).md").to_string_lossy(),
-            destination.join("note (2).md").to_string_lossy()
+            mimux_models::host_path::to_text(&destination.join("note (1).md")),
+            mimux_models::host_path::to_text(&destination.join("note (2).md"))
         ]
     );
     assert_eq!(std::fs::read(&first).unwrap(), b"original");
@@ -1869,15 +1858,12 @@ async fn project_upload_settings_round_trip_and_reject_an_outdated_confirmation(
     let channel = connect(server.port()).await;
     let mut projects = ProjectServiceClient::new(channel.clone());
     projects
-        .create_project(CreateProjectRequest {
-            profile_id: None,
-            project_id: "UP".into(),
-            display_name: "Uploads".into(),
-            directory: home.path().to_string_lossy().into_owned(),
-            mux_session_name: "uploads".into(),
-            file_ignore_mode: mimux_wire::pb::ProjectFileIgnoreMode::GitIgnore as i32,
-            ..Default::default()
-        })
+        .create_project(support::create_project_request(&support::new_project(
+            "UP",
+            "Uploads",
+            home.path(),
+            "uploads",
+        )))
         .await
         .unwrap();
     let project = projects

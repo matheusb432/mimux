@@ -51,6 +51,25 @@ pub fn get_button_within(scope: &Locator, name: &str) -> Locator {
     scope.get_by_role(AriaRole::Button, Some(named_exactly(name)))
 }
 
+/// Opens or closes a `<details>` disclosure, clicking its summary only when its state differs,
+/// then waits for the requested state.
+///
+/// # Errors
+///
+/// Returns an error when the disclosure is missing or does not reach the requested state.
+pub async fn set_disclosure_open(disclosure: &Locator, open: bool) -> Result<()> {
+    if disclosure.get_attribute("open").await?.is_some() != open {
+        disclosure.locator("summary").click(None).await?;
+    }
+    let state = expect(disclosure.clone());
+    if open {
+        state.to_have_attribute("open", "").await?;
+    } else {
+        state.not().to_have_attribute("open", "").await?;
+    }
+    Ok(())
+}
+
 /// The page's dialog, wherever it portals to.
 #[must_use]
 pub fn dialog(page: &Page) -> Locator {

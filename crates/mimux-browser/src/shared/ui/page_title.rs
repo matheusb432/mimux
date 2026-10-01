@@ -1,6 +1,10 @@
 use leptos::prelude::*;
 
-use super::{disclosure::use_disclosure_with_initial, lucide_icon::LucideIcon};
+use super::{
+    disclosure::use_disclosure_with_initial,
+    guided_tour::{GuidedTour, GuidedTourButton},
+    lucide_icon::LucideIcon,
+};
 
 #[derive(Clone, Copy)]
 pub struct PageTitleHelp {
@@ -13,6 +17,7 @@ pub fn PageTitle(
     #[prop(into)] title: Signal<String>,
     #[prop(optional_no_strip)] icon: Option<ViewFn>,
     #[prop(optional_no_strip)] help: Option<PageTitleHelp>,
+    #[prop(optional, into)] guide: MaybeProp<GuidedTour>,
     #[prop(optional, into)] test_id: Option<String>,
 ) -> impl IntoView {
     view! {
@@ -29,6 +34,7 @@ pub fn PageTitle(
                     {move || title.get()}
                 </h1>
                 {help.map(|help| view! { <TitleHelp help /> })}
+                {move || guide.get().map(|tour| view! { <GuidedTourButton tour /> })}
             </div>
         </div>
     }

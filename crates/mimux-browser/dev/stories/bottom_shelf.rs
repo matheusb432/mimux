@@ -2,10 +2,12 @@ use holt_book::{story, variant};
 use leptos::prelude::*;
 
 use crate::{
-    bottom_shelf::{BottomShelf, BottomShelfHeaderSelect, BottomShelfHeaderStart},
-    button::{Button, ButtonVariant},
     preview::ComponentPreview,
-    select::SelectOption,
+    shared::ui::{
+        bottom_shelf::{BottomShelf, BottomShelfHeaderSelect, BottomShelfHeaderStart},
+        button::{Button, ButtonVariant},
+        select::SelectOption,
+    },
 };
 
 const HTML_PREVIEW_FILE_NAME: &str = "2026-09-03T03-50-17-110413933Z-eace4e0.html";
@@ -63,7 +65,7 @@ fn html_file_preview() -> AnyView {
     view! {
         <ComponentPreview>
             <Button on_click=Callback::new(move |()| {
-                open.set(true)
+                open.set(true);
             })>"Open long HTML filename"</Button>
             <BottomShelf
                 open

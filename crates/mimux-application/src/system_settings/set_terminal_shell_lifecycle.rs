@@ -1,5 +1,5 @@
 use anyhow::Context as _;
-use mimux_models::{SystemSettings, TerminalShellLifecycle};
+use mimux_models::{SystemSettings, TerminalMultiplexer, TerminalShellLifecycle};
 use thiserror::Error;
 
 #[derive(Debug)]
@@ -9,6 +9,8 @@ pub struct SetTerminalShellLifecycle {
 
 #[derive(Debug, Error)]
 pub enum SetTerminalShellLifecycleError {
+    #[error("{} needs a Unix host", multiplexer.as_str())]
+    UnsupportedHost { multiplexer: TerminalMultiplexer },
     #[error(transparent)]
     Unexpected(#[from] anyhow::Error),
 }
@@ -20,6 +22,12 @@ pub async fn execute(
     connection: &mut sqlx::SqliteConnection,
 ) -> Result<SystemSettings, SetTerminalShellLifecycleError> {
     let terminal_shell_lifecycle = command.terminal_shell_lifecycle;
+    // Windows cannot restore tmux or zellij sessions after a restart.
+    if !cfg!(unix)
+        && let Some(multiplexer) = terminal_shell_lifecycle.multiplexer()
+    {
+        return Err(SetTerminalShellLifecycleError::UnsupportedHost { multiplexer });
+    }
     let result = sqlx::query!(
         r#"
         UPDATE system_settings

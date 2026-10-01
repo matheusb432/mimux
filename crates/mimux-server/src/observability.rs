@@ -1,6 +1,6 @@
 use std::{
     env, fs,
-    io::{self, Write},
+    io::{self, IsTerminal as _, Write},
     path::PathBuf,
 };
 
@@ -95,7 +95,9 @@ fn build_dispatch(
     let (file_writer, worker, dropped_records) =
         build_non_blocking_writer(reporting_writer, settings.queued_record_count);
 
-    let stderr_layer = tracing_subscriber::fmt::layer().with_writer(io::stderr);
+    // launchd does not rotate stderr; the JSONL log already keeps these records.
+    let stderr_layer = (cfg!(target_os = "linux") || io::stderr().is_terminal())
+        .then(|| tracing_subscriber::fmt::layer().with_writer(io::stderr));
     let json_layer = tracing_subscriber::fmt::layer()
         .json()
         .with_current_span(true)

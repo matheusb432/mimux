@@ -385,13 +385,10 @@ fn advance_tick_remainder(
 }
 
 fn keyboard_drive_direction(axes: JoystickAxes, key: &str) -> Option<CardinalDirection> {
-    match key {
-        "ArrowLeft" if axes.includes_horizontal() => Some(CardinalDirection::Left),
-        "ArrowRight" if axes.includes_horizontal() => Some(CardinalDirection::Right),
-        "ArrowUp" => Some(CardinalDirection::Up),
-        "ArrowDown" => Some(CardinalDirection::Down),
-        _ => None,
-    }
+    CardinalDirection::from_arrow_key(key).filter(|direction| {
+        axes.includes_horizontal()
+            || matches!(direction, CardinalDirection::Up | CardinalDirection::Down)
+    })
 }
 
 #[cfg(test)]

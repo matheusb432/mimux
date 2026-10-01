@@ -2,7 +2,7 @@ use mimux_client::{MimuxClient, request};
 use mimux_models::{FileSearchQuery, ProfileId, ProjectId};
 use mimux_wire::pb::{self, HomeDirectory, SearchFilesRequest, search_files_request};
 
-use super::list_directory::DirectoryTarget;
+use super::list_directory::{DirectoryTarget, FileEntryKind};
 use crate::shared::grpc::RequestError;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -20,25 +20,6 @@ pub(in crate::views::files) struct SearchFilesQuery {
     pub(in crate::views::files) show_hidden_files: bool,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(in crate::views::files) enum SearchFileEntryKind {
-    Directory,
-    File,
-    SymlinkDirectory,
-    SymlinkFile,
-    Other,
-}
-
-impl SearchFileEntryKind {
-    pub(in crate::views::files) const fn is_dir_like(self) -> bool {
-        matches!(self, Self::Directory | Self::SymlinkDirectory)
-    }
-
-    pub(in crate::views::files) const fn is_openable(self) -> bool {
-        !matches!(self, Self::Other)
-    }
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(in crate::views::files) struct SearchFileEntry {
     pub(in crate::views::files) path: String,
@@ -46,7 +27,7 @@ pub(in crate::views::files) struct SearchFileEntry {
     pub(in crate::views::files) relative_path: String,
     pub(in crate::views::files) project_id: Option<ProjectId>,
     pub(in crate::views::files) name: String,
-    pub(in crate::views::files) kind: SearchFileEntryKind,
+    pub(in crate::views::files) kind: FileEntryKind,
 }
 
 impl SearchFileEntry {
@@ -132,14 +113,7 @@ fn decode_result(response: pb::SearchFilesResponse) -> Result<SearchFilesResult,
 }
 
 fn decode_entry(entry: pb::SearchFileEntry) -> Option<SearchFileEntry> {
-    let kind = match pb::FileEntryKind::try_from(entry.kind).ok()? {
-        pb::FileEntryKind::Unspecified => return None,
-        pb::FileEntryKind::Directory => SearchFileEntryKind::Directory,
-        pb::FileEntryKind::File => SearchFileEntryKind::File,
-        pb::FileEntryKind::SymlinkDirectory => SearchFileEntryKind::SymlinkDirectory,
-        pb::FileEntryKind::SymlinkFile => SearchFileEntryKind::SymlinkFile,
-        pb::FileEntryKind::Other => SearchFileEntryKind::Other,
-    };
+    let kind = FileEntryKind::decode(entry.kind)?;
     let project_id = entry.project_id.map(ProjectId::try_new).transpose().ok()?;
     Some(SearchFileEntry {
         path: entry.path,
@@ -182,7 +156,7 @@ mod tests {
             relative_path: "src/main.rs".to_owned(),
             project_id: None,
             name: "main.rs".to_owned(),
-            kind: SearchFileEntryKind::File,
+            kind: FileEntryKind::File,
         };
 
         assert_eq!(entry.relative_location(), "src");

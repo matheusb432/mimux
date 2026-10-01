@@ -14,11 +14,13 @@ async fn keybar_and_shared_action_persist() -> Result<()> {
         let page = &spec.session.page;
         open_layout_workspace(page, &spec.server).await?;
         get_button(page, "Arrange").click(None).await?;
+        get_button(page, "Arrange Escape").click(None).await?;
         get_button(page, "Remove Escape").click(None).await?;
         page.locator(handles::PROFILE_KEYBAR_ADD_ACTION)
             .click(None)
             .await?;
         create_text_action(page, "Git status", "git status --short").await?;
+        get_button(page, "Done").click(None).await?;
         get_button(page, "Edit Git status").click(None).await?;
         page.locator(handles::TERMINAL_ACTION_LABEL)
             .fill("Working tree", None)

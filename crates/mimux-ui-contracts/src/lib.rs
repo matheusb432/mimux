@@ -58,7 +58,6 @@ pub mod test_ids {
     define_test_id!(PUSH_DEVICE_TOGGLE, "push-device-toggle");
     define_test_id!(TERMINAL_SETTINGS_ROW, "terminal-settings-row");
     define_test_id!(TERMINAL_SHARED_ACTIONS_ROW, "terminal-shared-actions-row");
-    define_test_id!(PROFILES_SETTINGS_ROW, "profiles-settings-row");
     define_test_id!(PROJECTS_SETTINGS_ROW, "projects-settings-row");
     define_test_id!(PROJECT_FOLDER_PICKER, "project-folder-picker");
     define_test_id!(PROJECT_CUSTOM_COLOR_INPUT, "project-custom-color-input");
@@ -69,6 +68,8 @@ pub mod test_ids {
     define_test_id!(PROJECT_SAVE, "project-save");
     define_test_id!(PROJECT_ACTIVE, "project-active");
     define_test_id!(FILES_ROW, "files-row");
+    define_test_id!(FILES_EMPTY_DIRECTORY, "files-empty-directory");
+    define_test_id!(CONNECTION_STATUS, "connection-status");
     define_test_id!(FILES_BREADCRUMB, "files-breadcrumb");
     define_test_id!(FILES_SEARCH_BUTTON, "files-search-button");
     define_test_id!(FILES_SEARCH_INPUT, "files-search-input");
@@ -85,6 +86,7 @@ pub mod test_ids {
     define_test_id!(FILES_UPLOAD_ERROR, "files-upload-error");
     define_test_id!(FILES_SOURCE_PREVIEW, "files-source-preview");
     define_test_id!(FILES_HTML_FRAME, "files-html-frame");
+    define_test_id!(FILES_MARKDOWN_PREVIEW, "files-markdown-preview");
     define_test_id!(FILES_PREVIEW_MODE, "files-preview-mode");
     define_test_id!(EYEBROW, "eyebrow");
     define_test_id!(TERMINAL_KEYBAR, "terminal-keybar");
@@ -97,6 +99,11 @@ pub mod test_ids {
     define_test_id!(APPLICATION_LANGUAGE, "application-language");
     define_test_id!(TERMINAL_SHELL_LIFECYCLE, "terminal-shell-lifecycle");
     define_test_id!(FILE_ICON_THEME, "file-icon-theme");
+    define_test_id!(
+        WORKSPACE_RAIL_PREVIEW_TOGGLE,
+        "workspace-rail-preview-toggle"
+    );
+    define_test_id!(RESUME_LAST_SESSION_TOGGLE, "resume-last-session-toggle");
     define_test_id!(FILE_SORT_ORDER, "file-sort-order");
     define_test_id!(AUTOSTART, "autostart");
     define_test_id!(TERMINAL_HOST, "terminal-host");
@@ -115,6 +122,7 @@ pub mod test_ids {
     define_test_id!(TERMINAL_PROFILE_SWITCHER, "terminal-profile-switcher");
     define_test_id!(PROFILE_APPEARANCE_SAVE, "profile-appearance-save");
     define_test_id!(PROFILE_APPEARANCE_ERROR, "profile-appearance-error");
+    define_test_id!(PROFILE_DETAILS_SECTION, "profile-details-section");
     define_test_id!(PROFILE_ICON_SEARCH, "profile-icon-search");
     define_test_id!(PROFILE_COLOR_INPUT, "profile-color-input");
     define_test_id!(PROFILE_CREATE_TRIGGER, "profile-create-trigger");
@@ -214,12 +222,6 @@ pub mod test_ids {
     #[must_use]
     pub fn profile_icon_option(icon: &str) -> String {
         format!("profile-icon-option:{icon}")
-    }
-
-    /// Returns the test ID for the overview row of the named profile.
-    #[must_use]
-    pub fn profile_row(name: &str) -> String {
-        repeated_entity("profile-row", name)
     }
 
     /// Returns the test ID for the overview row of the managed project.
@@ -330,7 +332,6 @@ mod tests {
     #[test]
     fn repeated_entity_test_ids_include_their_stable_identity() {
         assert_eq!(test_ids::terminal_key("Esc"), "terminal-key:Esc");
-        assert_eq!(test_ids::profile_row("work"), "profile-row:work");
         assert_eq!(test_ids::project_row("MUX"), "project-row:MUX");
         assert_eq!(
             test_ids::project_session_creation_option("delta-1"),

@@ -29,19 +29,19 @@ impl ProfileFixture {
 
 pub(crate) struct ProjectFixture {
     pub(crate) project_id: ProjectId,
-    pub(crate) disabled: bool,
+    pub(crate) paused: bool,
 }
 
 impl ProjectFixture {
     pub(crate) fn new(value: &str) -> Self {
         Self {
             project_id: project_id(value),
-            disabled: false,
+            paused: false,
         }
     }
 
-    pub(crate) const fn disabled(mut self) -> Self {
-        self.disabled = true;
+    pub(crate) const fn paused(mut self) -> Self {
+        self.paused = true;
         self
     }
 }

@@ -1,12 +1,51 @@
-use codee::string::FromToStringCodec;
+use std::{convert::Infallible, fmt, str::FromStr};
+
 use leptos::prelude::*;
-use leptos_use::storage::use_local_storage;
 use mimux_models::{FileSearchQuery, Profile, ProfileFileFilter, ProfileId, ProfileName};
 
 use super::{api::list_directory::DirectoryTarget, directory_pages::DirectoryPageCache};
+use crate::{
+    shared::browser_storage::BrowserStorageKey, views::projects::api::query::use_list_projects,
+};
 
-const SEARCH_MODE_STORAGE_KEY: &str = "mimux.files.search-mode";
-const SHOW_HIDDEN_FILES_STORAGE_KEY: &str = "mimux.files.show-hidden-files";
+const SEARCH_MODE_STORAGE_KEY: BrowserStorageKey<FileSearchMode> =
+    BrowserStorageKey::new("mimux.files.search-mode");
+const SHOW_HIDDEN_FILES_STORAGE_KEY: BrowserStorageKey<bool> =
+    BrowserStorageKey::new("mimux.files.show-hidden-files");
+
+#[derive(Clone, Copy)]
+struct FileListingGeneration(RwSignal<u64>);
+
+pub(crate) fn provide_file_listing_generation() {
+    let generation = RwSignal::new(0_u64);
+    provide_context(FileListingGeneration(generation));
+    let projects = use_list_projects();
+    Effect::new(move |previous: Option<Option<_>>| {
+        let previous = previous.flatten();
+        let Some(Ok(projects)) = projects.get() else {
+            return previous;
+        };
+        let settings = projects
+            .iter()
+            .map(|project| {
+                (
+                    project.id().clone(),
+                    project.path().clone(),
+                    project.file_ignore_mode(),
+                    project.upload_directory().clone(),
+                    project.status(),
+                )
+            })
+            .collect::<Vec<_>>();
+        if previous
+            .as_ref()
+            .is_some_and(|previous| previous != &settings)
+        {
+            generation.update(|generation| *generation = generation.wrapping_add(1));
+        }
+        Some(settings)
+    });
+}
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) enum FileSearchMode {
@@ -28,6 +67,20 @@ impl FileSearchMode {
             "recursive" => Self::Recursive,
             _ => Self::Folder,
         }
+    }
+}
+
+impl fmt::Display for FileSearchMode {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.storage_value())
+    }
+}
+
+impl FromStr for FileSearchMode {
+    type Err = Infallible;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Ok(Self::from_storage(value))
     }
 }
 
@@ -75,7 +128,7 @@ pub(super) struct FilesViewState {
     query: RwSignal<String>,
     search_open: RwSignal<bool>,
     search_mode: Signal<FileSearchMode>,
-    set_search_mode: WriteSignal<String>,
+    set_search_mode: WriteSignal<FileSearchMode>,
     show_hidden_files: Signal<bool>,
     set_show_hidden_files: WriteSignal<bool>,
     server_search_pending: RwSignal<bool>,
@@ -88,16 +141,12 @@ pub(super) struct FilesViewState {
 
 impl FilesViewState {
     pub(super) fn new() -> Self {
-        let (stored_search_mode, set_search_mode, _) =
-            use_local_storage::<String, FromToStringCodec>(SEARCH_MODE_STORAGE_KEY);
-        let (show_hidden_files, set_show_hidden_files, _) =
-            use_local_storage::<bool, FromToStringCodec>(SHOW_HIDDEN_FILES_STORAGE_KEY);
+        let (search_mode, set_search_mode) = SEARCH_MODE_STORAGE_KEY.use_value();
+        let (show_hidden_files, set_show_hidden_files) = SHOW_HIDDEN_FILES_STORAGE_KEY.use_value();
         Self {
             query: RwSignal::new(String::new()),
             search_open: RwSignal::new(false),
-            search_mode: Signal::derive(move || {
-                FileSearchMode::from_storage(&stored_search_mode.get())
-            }),
+            search_mode,
             set_search_mode,
             show_hidden_files,
             set_show_hidden_files,
@@ -105,7 +154,7 @@ impl FilesViewState {
             server_search_fetching: RwSignal::new(false),
             viewing: RwSignal::new(None),
             observed_profile_filter: RwSignal::new(ObservedProfileFileFilter::Unobserved),
-            listing_generation: RwSignal::new(0),
+            listing_generation: expect_context::<FileListingGeneration>().0,
             directory_pages: RwSignal::new(DirectoryPageCache::default()),
         }
     }
@@ -142,7 +191,7 @@ impl FilesViewState {
         if let Some(query) = self.normalized_query_untracked() {
             self.query.set(query.into_inner());
         }
-        self.set_search_mode.set(mode.storage_value().to_owned());
+        self.set_search_mode.set(mode);
     }
 
     pub(super) fn server_search_pending(self) -> RwSignal<bool> {
@@ -199,7 +248,6 @@ impl FilesViewState {
     }
 
     pub(super) fn invalidate_listings(self) {
-        self.directory_pages.set(DirectoryPageCache::default());
         self.listing_generation.update(|generation| {
             *generation = generation.wrapping_add(1);
         });
@@ -209,6 +257,13 @@ impl FilesViewState {
 pub(crate) fn provide_files_state() {
     let state = FilesViewState::new();
     super::api::get_profile_file_scope::preload_active_profile_file_scope(state.listing_generation);
+    Effect::new(move |previous: Option<u64>| {
+        let generation = state.listing_generation.get();
+        if previous.is_some_and(|previous| previous != generation) {
+            state.directory_pages.set(DirectoryPageCache::default());
+        }
+        generation
+    });
     Effect::new(move |previous: Option<bool>| {
         let show_hidden_files = state.show_hidden_files();
         if previous.is_some_and(|previous| previous != show_hidden_files) {
