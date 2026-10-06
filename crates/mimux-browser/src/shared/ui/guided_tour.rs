@@ -159,7 +159,7 @@ pub(crate) fn GuidedTourIcon(control: GuidedTourControl) -> impl IntoView {
             <LucideIcon icon=icondata::LuCircleHelp size=16 />
             <span
                 class="ui-guided-tour-unseen"
-                class:hidden=move || !control.unseen.get()
+                class:ui-guided-tour-unseen-hidden=move || !control.unseen.get()
                 aria-hidden="true"
             ></span>
         </span>

@@ -175,9 +175,13 @@ fn SetupChooserContent(workspace: Workspace) -> impl IntoView {
                                 }
                             >
                                 <span>{choice.1}</span>
-                                <span class:invisible=move || {
-                                    workspace.setup(workspace.section.get()) != Some(choice.0)
-                                }>
+                                <span
+                                    class="layout-workspace-selected-check"
+                                    data-hidden=move || {
+                                        (workspace.setup(workspace.section.get()) != Some(choice.0))
+                                            .to_string()
+                                    }
+                                >
                                     <LucideIcon icon=icondata::LuCheck size=18 />
                                 </span>
                             </button>

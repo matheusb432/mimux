@@ -81,7 +81,7 @@ mod tests {
     use super::*;
 
     fn project_id(value: &str) -> ProjectId {
-        ProjectId::try_new(value).unwrap()
+        ProjectId::try_new(value.to_owned()).unwrap()
     }
 
     #[test]

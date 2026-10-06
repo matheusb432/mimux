@@ -1,0 +1,20 @@
+
+@use "../../shared/styles/management";
+
+@mixin glyphs {
+  @include management.appearance-glyphs;
+}
+
+@mixin mark-styles {
+  .profile-appearance-mark {
+    display: grid;
+    width: var(--spacing-touch-target);
+    height: var(--spacing-touch-target);
+    flex-shrink: 0;
+    place-items: center;
+    border-radius: var(--radius-lg);
+    border-style: solid;
+    border-width: 1px;
+    background-color: var(--icon-button);
+  }
+}

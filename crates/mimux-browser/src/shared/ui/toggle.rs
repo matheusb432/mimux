@@ -16,7 +16,7 @@ pub fn Toggle(
             type="button"
             role="switch"
             id=id
-            class="group ui-toggle"
+            class="ui-toggle"
             data-testid=test_id
             aria-label=aria_label
             aria-checked=move || checked.get().to_string()

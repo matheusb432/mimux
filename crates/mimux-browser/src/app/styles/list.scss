@@ -1,0 +1,10 @@
+@use "../../shared/ui/list_row" as list-row;
+@use "../../shared/ui/selection_list" as selection-list;
+
+@layer components {
+  @include list-row.base;
+}
+
+@layer compositions {
+  @include selection-list.presentation;
+}

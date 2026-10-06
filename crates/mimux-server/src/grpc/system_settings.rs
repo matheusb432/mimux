@@ -1,25 +1,96 @@
+use std::pin::Pin;
+
+use futures_util::{Stream, StreamExt as _, stream};
 use mimux_application::system_settings::{
     get_system_settings::{self, GetSystemSettingsError},
     set_autostart::{self, SetAutostartError},
     set_file_icon_theme::{self, SetFileIconThemeError},
     set_terminal_shell_lifecycle::{self, SetTerminalShellLifecycleError},
+    set_terminal_tab_title_mode::{self, SetTerminalTabTitleModeError},
 };
-use mimux_models::SystemSettings;
+use mimux_models::{SystemSettings, TerminalShellLifecycle};
 use mimux_wire::{
-    decode_file_icon_theme, decode_terminal_shell_lifecycle,
+    decode_file_icon_theme, decode_terminal_shell_lifecycle, decode_terminal_tab_title_mode,
     pb::{
         DisableAutostartRequest, DisableAutostartResponse, EnableAutostartRequest,
         EnableAutostartResponse, ErrorReason, GetSystemSettingsRequest, GetSystemSettingsResponse,
         SetFileIconThemeRequest, SetFileIconThemeResponse, SetTerminalShellLifecycleRequest,
-        SetTerminalShellLifecycleResponse, system_settings_service_server::SystemSettingsService,
+        SetTerminalShellLifecycleResponse, SetTerminalTabTitleModeRequest,
+        SetTerminalTabTitleModeResponse, WatchSystemSettingsResponse,
+        system_settings_service_server::SystemSettingsService,
     },
 };
+use tokio::sync::broadcast::error::RecvError;
 use tonic::{Code, Request, Response, Status};
 
 use crate::{
     grpc::{acquire_database_connection, error_detail, invalid_argument, logged_status},
-    state::AppState,
+    state::{AppState, CommittedChange},
 };
+
+pub(crate) type SystemSettingsStream =
+    Pin<Box<dyn Stream<Item = Result<WatchSystemSettingsResponse, Status>> + Send + 'static>>;
+
+/// Sends the current settings, then the settings after each committed change.
+pub(crate) async fn watch(state: &AppState) -> Result<SystemSettingsStream, Status> {
+    let receiver = state.committed_changes.subscribe();
+    let initial = load_settings(state).await?;
+    let initial = stream::once(async move { Ok(initial) });
+    let changes = stream::unfold(
+        (receiver, state.clone()),
+        |(mut receiver, state)| async move {
+            loop {
+                match receiver.recv().await {
+                    Ok(CommittedChange::SystemSettings) | Err(RecvError::Lagged(_)) => {}
+                    Ok(
+                        CommittedChange::Profile(_)
+                        | CommittedChange::ProjectCatalog
+                        | CommittedChange::PushSubscriptions,
+                    ) => continue,
+                    Err(RecvError::Closed) => return None,
+                }
+                let update = load_settings(&state).await;
+                return Some((update, (receiver, state)));
+            }
+        },
+    );
+    Ok(Box::pin(initial.chain(changes)))
+}
+
+async fn load_settings(state: &AppState) -> Result<WatchSystemSettingsResponse, Status> {
+    let mut connection = acquire_database_connection(&state.database).await?;
+    let settings =
+        get_system_settings::execute(get_system_settings::GetSystemSettings, &mut connection)
+            .await
+            .map_err(|error| get_system_settings_status(&error))?;
+    Ok(WatchSystemSettingsResponse {
+        settings: Some(encode_settings(
+            settings,
+            state.active_terminal_shell_lifecycle,
+        )),
+    })
+}
+
+fn encode_settings(
+    settings: SystemSettings,
+    active_terminal_shell_lifecycle: TerminalShellLifecycle,
+) -> mimux_wire::pb::SystemSettings {
+    mimux_wire::pb::SystemSettings {
+        configured_terminal_shell_lifecycle: i32::from(
+            mimux_wire::pb::TerminalShellLifecycle::from(settings.terminal_shell_lifecycle()),
+        ),
+        active_terminal_shell_lifecycle: i32::from(mimux_wire::pb::TerminalShellLifecycle::from(
+            active_terminal_shell_lifecycle,
+        )),
+        autostart_enabled: settings.autostart_enabled(),
+        file_icon_theme: i32::from(mimux_wire::pb::FileIconTheme::from(
+            settings.file_icon_theme(),
+        )),
+        terminal_tab_title_mode: i32::from(mimux_wire::pb::TerminalTabTitleMode::from(
+            settings.terminal_tab_title_mode(),
+        )),
+    }
+}
 
 #[derive(Clone)]
 pub(super) struct SystemSettingsApi {
@@ -31,21 +102,12 @@ impl SystemSettingsApi {
         Self { state }
     }
 
-    fn response_settings(&self, settings: SystemSettings) -> mimux_wire::pb::SystemSettings {
-        mimux_wire::pb::SystemSettings {
-            configured_terminal_shell_lifecycle: i32::from(
-                mimux_wire::pb::TerminalShellLifecycle::from(settings.terminal_shell_lifecycle()),
-            ),
-            active_terminal_shell_lifecycle: i32::from(
-                mimux_wire::pb::TerminalShellLifecycle::from(
-                    self.state.active_terminal_shell_lifecycle,
-                ),
-            ),
-            autostart_enabled: settings.autostart_enabled(),
-            file_icon_theme: i32::from(mimux_wire::pb::FileIconTheme::from(
-                settings.file_icon_theme(),
-            )),
-        }
+    /// Announces a committed change before encoding the settings it produced.
+    fn changed_settings(&self, settings: SystemSettings) -> mimux_wire::pb::SystemSettings {
+        self.state
+            .committed_changes
+            .publish(CommittedChange::SystemSettings);
+        encode_settings(settings, self.state.active_terminal_shell_lifecycle)
     }
 
     async fn set_autostart(&self, enabled: bool) -> Result<(), Status> {
@@ -56,7 +118,11 @@ impl SystemSettingsApi {
             &self.state.autostart,
         )
         .await
-        .map_err(|error| set_autostart_status(&error))
+        .map_err(|error| set_autostart_status(&error))?;
+        self.state
+            .committed_changes
+            .publish(CommittedChange::SystemSettings);
+        Ok(())
     }
 }
 
@@ -72,7 +138,10 @@ impl SystemSettingsService for SystemSettingsApi {
                 .await
                 .map_err(|error| get_system_settings_status(&error))?;
         Ok(Response::new(GetSystemSettingsResponse {
-            settings: Some(self.response_settings(settings)),
+            settings: Some(encode_settings(
+                settings,
+                self.state.active_terminal_shell_lifecycle,
+            )),
         }))
     }
 
@@ -93,7 +162,7 @@ impl SystemSettingsService for SystemSettingsApi {
         .await
         .map_err(|error| set_terminal_shell_lifecycle_status(&error))?;
         Ok(Response::new(SetTerminalShellLifecycleResponse {
-            settings: Some(self.response_settings(settings)),
+            settings: Some(self.changed_settings(settings)),
         }))
     }
 
@@ -111,7 +180,28 @@ impl SystemSettingsService for SystemSettingsApi {
         .await
         .map_err(|error| set_file_icon_theme_status(&error))?;
         Ok(Response::new(SetFileIconThemeResponse {
-            settings: Some(self.response_settings(settings)),
+            settings: Some(self.changed_settings(settings)),
+        }))
+    }
+
+    async fn set_terminal_tab_title_mode(
+        &self,
+        request: Request<SetTerminalTabTitleModeRequest>,
+    ) -> Result<Response<SetTerminalTabTitleModeResponse>, Status> {
+        let terminal_tab_title_mode =
+            decode_terminal_tab_title_mode(request.into_inner().terminal_tab_title_mode)
+                .map_err(|_| invalid_argument("terminal_tab_title_mode"))?;
+        let mut connection = acquire_database_connection(&self.state.database).await?;
+        let settings = set_terminal_tab_title_mode::execute(
+            set_terminal_tab_title_mode::SetTerminalTabTitleMode {
+                terminal_tab_title_mode,
+            },
+            &mut connection,
+        )
+        .await
+        .map_err(|error| set_terminal_tab_title_mode_status(&error))?;
+        Ok(Response::new(SetTerminalTabTitleModeResponse {
+            settings: Some(self.changed_settings(settings)),
         }))
     }
 
@@ -153,6 +243,10 @@ fn set_terminal_shell_lifecycle_status(error: &SetTerminalShellLifecycleError) -
 
 fn set_file_icon_theme_status(error: &SetFileIconThemeError) -> Status {
     unexpected_settings_status("saving file icon theme failed", error)
+}
+
+fn set_terminal_tab_title_mode_status(error: &SetTerminalTabTitleModeError) -> Status {
+    unexpected_settings_status("saving terminal tab title mode failed", error)
 }
 
 fn set_autostart_status(error: &SetAutostartError) -> Status {

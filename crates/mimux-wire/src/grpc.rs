@@ -7,13 +7,14 @@ use mimux_models::{
     ProfileId, ProfileName, ProfileTerminalTab, ProfileTerminalTabs, Project, ProjectAppearance,
     ProjectChanges, ProjectColor, ProjectFileIgnoreMode, ProjectIcon, ProjectId,
     ProjectMoveDirection, ProjectMuxSessionName, ProjectName, ProjectPath,
-    ProjectPushNotifications, ProjectStatus, ProjectUpdateWarning, ProjectUpdateWarnings,
-    SessionName, SetField, TerminalAction, TerminalActionAppearance, TerminalActionConfiguration,
-    TerminalActionDefinition, TerminalActionIcon, TerminalActionId, TerminalActionLabel,
-    TerminalActionPlacement, TerminalActionPlacements, TerminalActionText, TerminalBuiltInAction,
-    TerminalKeyCombination, TerminalKeyCombinationKey, TerminalKeyCombinationModifier,
-    TerminalKeybarConfiguration, TerminalMultiplexer, TerminalShellLifecycle, TerminalTextAction,
-    ViewableFileExtensions, host_path,
+    ProjectPushNotifications, ProjectQuickReadMode, ProjectStatus, ProjectUpdateWarning,
+    ProjectUpdateWarnings, SessionName, SetField, TerminalAction, TerminalActionAppearance,
+    TerminalActionConfiguration, TerminalActionDefinition, TerminalActionIcon, TerminalActionId,
+    TerminalActionLabel, TerminalActionPlacement, TerminalActionPlacements, TerminalActionText,
+    TerminalBuiltInAction, TerminalKeyCombination, TerminalKeyCombinationKey,
+    TerminalKeyCombinationModifier, TerminalKeybarConfiguration, TerminalMultiplexer,
+    TerminalShellLifecycle, TerminalTabTitleMode, TerminalTextAction, ViewableFileExtensions,
+    host_path,
     profiles::appearance::ProfileAppearance,
     project::{
         terminal_tab_title::ProjectTerminalTabTitle,
@@ -86,6 +87,9 @@ impl From<&Project> for pb::Project {
     fn from(project: &Project) -> Self {
         Self {
             upload_directory: Some(project.upload_directory().into()),
+            quick_read_mode: Some(i32::from(pb::ProjectQuickReadMode::from(
+                project.quick_read_mode(),
+            ))),
             id: project.id().to_string(),
             display_name: project.display_name().to_string(),
             directory: host_path::to_text(project.path().as_path()),
@@ -128,11 +132,11 @@ impl TryFrom<pb::Project> for Project {
                 .map_err(|_| DecodeModelError::InvalidField("project.display_name"))?,
             ProjectMuxSessionName::try_new(project.mux_session_name)
                 .map_err(|_| DecodeModelError::InvalidField("project.mux_session_name"))?,
-            ProjectPath::try_new(project.directory)
+            ProjectPath::try_new(project.directory.into())
                 .map_err(|_| DecodeModelError::InvalidField("project.directory"))?,
             project
                 .color
-                .map(ProjectColor::try_new)
+                .map(|value| ProjectColor::try_new(&value))
                 .transpose()
                 .map_err(|_| DecodeModelError::InvalidField("project.color"))?,
             ProjectAppearance::try_from(
@@ -149,6 +153,13 @@ impl TryFrom<pb::Project> for Project {
                 .try_into()?,
         )
         .with_viewable_extensions(viewable_extensions)
+        .with_quick_read_mode(
+            project
+                .quick_read_mode
+                .map(decode_project_quick_read_mode)
+                .transpose()?
+                .unwrap_or_default(),
+        )
         .with_file_ignore_mode(file_ignore_mode)
         .with_upload_directory(upload_directory)
         .with_push_notifications(decode_project_push_notifications(
@@ -161,6 +172,9 @@ impl TryFrom<pb::Project> for Project {
 impl From<&NewProject> for pb::NewProject {
     fn from(project: &NewProject) -> Self {
         Self {
+            quick_read_mode: Some(i32::from(pb::ProjectQuickReadMode::from(
+                project.quick_read_mode,
+            ))),
             id: project.id.to_string(),
             display_name: project.display_name.to_string(),
             directory: host_path::to_text(project.directory.as_path()),
@@ -187,17 +201,22 @@ impl TryFrom<pb::NewProject> for NewProject {
 
     fn try_from(project: pb::NewProject) -> Result<Self, Self::Error> {
         Ok(Self {
+            quick_read_mode: project
+                .quick_read_mode
+                .map(decode_project_quick_read_mode)
+                .transpose()?
+                .unwrap_or_default(),
             id: ProjectId::try_new(project.id)
                 .map_err(|_| DecodeModelError::InvalidField("project.id"))?,
             display_name: ProjectName::try_new(project.display_name)
                 .map_err(|_| DecodeModelError::InvalidField("project.display_name"))?,
-            directory: ProjectPath::try_new(project.directory)
+            directory: ProjectPath::try_new(project.directory.into())
                 .map_err(|_| DecodeModelError::InvalidField("project.directory"))?,
             mux_session_name: ProjectMuxSessionName::try_new(project.mux_session_name)
                 .map_err(|_| DecodeModelError::InvalidField("project.mux_session_name"))?,
             color: project
                 .color
-                .map(ProjectColor::try_new)
+                .map(|value| ProjectColor::try_new(&value))
                 .transpose()
                 .map_err(|_| DecodeModelError::InvalidField("project.color"))?,
             viewable_extensions: ViewableFileExtensions::try_new(project.viewable_extensions)
@@ -222,6 +241,10 @@ impl TryFrom<pb::NewProject> for NewProject {
 impl From<&ProjectChanges> for pb::ProjectChanges {
     fn from(changes: &ProjectChanges) -> Self {
         Self {
+            quick_read_mode: changes
+                .quick_read_mode
+                .map(|mode| i32::from(pb::ProjectQuickReadMode::from(mode)))
+                .into_option(),
             terminal_layout: changes.terminal_layout.map(Into::into).into_option(),
             display_name: changes
                 .display_name
@@ -272,6 +295,11 @@ impl TryFrom<pb::ProjectChanges> for ProjectChanges {
 
     fn try_from(changes: pb::ProjectChanges) -> Result<Self, Self::Error> {
         Ok(Self {
+            quick_read_mode: changes
+                .quick_read_mode
+                .map(decode_project_quick_read_mode)
+                .transpose()?
+                .into(),
             terminal_layout: changes
                 .terminal_layout
                 .map(ProjectTerminalLayout::try_from)
@@ -281,7 +309,7 @@ impl TryFrom<pb::ProjectChanges> for ProjectChanges {
                 ProjectName::try_new(value).ok()
             })?,
             directory: decode_set_field(changes.directory, "directory", |value| {
-                ProjectPath::try_new(value).ok()
+                ProjectPath::try_new(value.into()).ok()
             })?,
             mux_session_name: decode_set_field(
                 changes.mux_session_name,
@@ -289,7 +317,7 @@ impl TryFrom<pb::ProjectChanges> for ProjectChanges {
                 |value| ProjectMuxSessionName::try_new(value).ok(),
             )?,
             color: decode_string_patch(changes.color, "color", |value| {
-                ProjectColor::try_new(value).ok()
+                ProjectColor::try_new(&value).ok()
             })?,
             viewable_extensions: decode_set_field(
                 changes.viewable_extensions,
@@ -312,6 +340,27 @@ impl TryFrom<pb::ProjectChanges> for ProjectChanges {
                 .transpose()?
                 .into(),
         })
+    }
+}
+
+impl From<ProjectQuickReadMode> for pb::ProjectQuickReadMode {
+    fn from(mode: ProjectQuickReadMode) -> Self {
+        match mode {
+            ProjectQuickReadMode::All => Self::All,
+            ProjectQuickReadMode::Include => Self::Include,
+            ProjectQuickReadMode::Exclude => Self::Exclude,
+            ProjectQuickReadMode::Disabled => Self::Disabled,
+        }
+    }
+}
+
+fn decode_project_quick_read_mode(value: i32) -> Result<ProjectQuickReadMode, DecodeModelError> {
+    match pb::ProjectQuickReadMode::try_from(value) {
+        Ok(pb::ProjectQuickReadMode::All) => Ok(ProjectQuickReadMode::All),
+        Ok(pb::ProjectQuickReadMode::Include) => Ok(ProjectQuickReadMode::Include),
+        Ok(pb::ProjectQuickReadMode::Exclude) => Ok(ProjectQuickReadMode::Exclude),
+        Ok(pb::ProjectQuickReadMode::Disabled) => Ok(ProjectQuickReadMode::Disabled),
+        _ => Err(DecodeModelError::InvalidField("quick_read_mode")),
     }
 }
 
@@ -503,6 +552,31 @@ pub fn decode_file_icon_theme(value: i32) -> Result<FileIconTheme, DecodeModelEr
     }
 }
 
+impl From<TerminalTabTitleMode> for pb::TerminalTabTitleMode {
+    fn from(mode: TerminalTabTitleMode) -> Self {
+        match mode {
+            TerminalTabTitleMode::Name => Self::Name,
+            TerminalTabTitleMode::Terminal => Self::Terminal,
+            TerminalTabTitleMode::NameAndTerminal => Self::NameAndTerminal,
+        }
+    }
+}
+
+pub fn decode_terminal_tab_title_mode(
+    value: i32,
+) -> Result<TerminalTabTitleMode, DecodeModelError> {
+    match pb::TerminalTabTitleMode::try_from(value)
+        .map_err(|_| DecodeModelError::UnknownEnum("terminal_tab_title_mode"))?
+    {
+        pb::TerminalTabTitleMode::Unspecified => {
+            Err(DecodeModelError::UnknownEnum("terminal_tab_title_mode"))
+        }
+        pb::TerminalTabTitleMode::Name => Ok(TerminalTabTitleMode::Name),
+        pb::TerminalTabTitleMode::Terminal => Ok(TerminalTabTitleMode::Terminal),
+        pb::TerminalTabTitleMode::NameAndTerminal => Ok(TerminalTabTitleMode::NameAndTerminal),
+    }
+}
+
 fn decode_project_status(value: i32) -> Result<ProjectStatus, DecodeModelError> {
     match pb::ProjectStatus::try_from(value)
         .map_err(|_| DecodeModelError::UnknownEnum("project.status"))?
@@ -602,11 +676,11 @@ impl TryFrom<pb::ProjectAppearance> for ProjectAppearance {
     fn try_from(appearance: pb::ProjectAppearance) -> Result<Self, Self::Error> {
         let icon = ProjectIcon::try_new(appearance.icon)
             .map_err(|_| DecodeModelError::InvalidField("project_appearance.icon"))?;
-        let color = ProjectColor::try_new(appearance.color)
+        let color = ProjectColor::try_new(&appearance.color)
             .map_err(|_| DecodeModelError::InvalidField("project_appearance.color"))?;
         let color_override = appearance
             .color_override
-            .map(ProjectColor::try_new)
+            .map(|value| ProjectColor::try_new(&value))
             .transpose()
             .map_err(|_| DecodeModelError::InvalidField("project_appearance.color_override"))?;
         Ok(match color_override {
@@ -1128,7 +1202,7 @@ impl TryFrom<pb::CommandPaletteMenu> for CmdPaletteMenu {
     type Error = DecodeModelError;
 
     fn try_from(menu: pb::CommandPaletteMenu) -> Result<Self, Self::Error> {
-        Ok(Self::new(
+        Self::try_new(
             CmdPaletteMenuId::try_new(menu.command_palette_menu_id).map_err(|_| {
                 DecodeModelError::InvalidField("command_palette_menu.command_palette_menu_id")
             })?,
@@ -1140,7 +1214,8 @@ impl TryFrom<pb::CommandPaletteMenu> for CmdPaletteMenu {
                 .into_iter()
                 .map(CmdPaletteMenuTarget::try_from)
                 .collect::<Result<Vec<_>, _>>()?,
-        ))
+        )
+        .map_err(|_| DecodeModelError::InvalidField("command_palette_menu.entries"))
     }
 }
 
@@ -1225,7 +1300,7 @@ impl TryFrom<pb::TerminalActionAppearance> for TerminalActionAppearance {
                 .map_err(|_| DecodeModelError::InvalidField("appearance.icon"))?,
             value
                 .color
-                .map(RgbColor::try_new)
+                .map(|value| RgbColor::try_new(&value))
                 .transpose()
                 .map_err(|_| DecodeModelError::InvalidField("appearance.color"))?,
         ))
@@ -1292,7 +1367,7 @@ impl TryFrom<pb::TerminalLayoutConfiguration> for TerminalLayoutConfiguration {
                 .map_err(|_| DecodeModelError::InvalidField("title"))?,
             TerminalLayoutIcon::try_new(configuration.icon)
                 .map_err(|_| DecodeModelError::InvalidField("icon"))?,
-            RgbColor::try_new(configuration.color)
+            RgbColor::try_new(&configuration.color)
                 .map_err(|_| DecodeModelError::InvalidField("color"))?,
             CmdPaletteMenuId::try_new(configuration.cmd_palette_menu_id)
                 .map_err(|_| DecodeModelError::InvalidField("cmd_palette_menu_id"))?,
@@ -1359,7 +1434,7 @@ impl TryFrom<pb::TerminalLayoutChanges> for mimux_models::terminal_layout::Termi
                 .into(),
             color: changes
                 .color
-                .map(RgbColor::try_new)
+                .map(|value| RgbColor::try_new(&value))
                 .transpose()
                 .map_err(|_| DecodeModelError::InvalidField("color"))?
                 .into(),
@@ -1390,15 +1465,73 @@ mod tests {
     use super::*;
 
     #[test]
+    fn quick_read_wire_defaults_and_patch_presence_preserve_project_intent() {
+        let new = NewProject::new(
+            ProjectId::try_new("MUX".to_owned()).unwrap(),
+            ProjectName::try_new("Mimux".to_owned()).unwrap(),
+            ProjectPath::try_new("/projects/mimux".into()).unwrap(),
+            ProjectMuxSessionName::try_new("mimux".to_owned()).unwrap(),
+        );
+        let legacy = pb::NewProject {
+            quick_read_mode: None,
+            ..pb::NewProject::from(&new)
+        };
+        assert_eq!(
+            NewProject::try_from(legacy).unwrap().quick_read_mode,
+            ProjectQuickReadMode::All
+        );
+        for mode in [
+            ProjectQuickReadMode::All,
+            ProjectQuickReadMode::Include,
+            ProjectQuickReadMode::Exclude,
+            ProjectQuickReadMode::Disabled,
+        ] {
+            let selected = NewProject {
+                quick_read_mode: mode,
+                ..new.clone()
+            };
+            assert_eq!(
+                NewProject::try_from(pb::NewProject::from(&selected)),
+                Ok(selected)
+            );
+            let changes = ProjectChanges {
+                quick_read_mode: SetField::Set(mode),
+                ..ProjectChanges::default()
+            };
+            assert_eq!(
+                ProjectChanges::try_from(pb::ProjectChanges::from(&changes)),
+                Ok(changes)
+            );
+        }
+        for invalid in [0, -1, 999] {
+            let raw = pb::ProjectChanges {
+                quick_read_mode: Some(invalid),
+                ..pb::ProjectChanges::default()
+            };
+            assert_eq!(
+                ProjectChanges::try_from(raw),
+                Err(DecodeModelError::InvalidField("quick_read_mode"))
+            );
+            assert!(
+                NewProject::try_from(pb::NewProject {
+                    quick_read_mode: Some(invalid),
+                    ..pb::NewProject::from(&new)
+                })
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
     fn project_response_round_trip_revalidates_the_model() {
         let project = Project::new_with_appearance(
-            ProjectId::try_new("MUX").unwrap(),
-            ProjectName::try_new("mimux").unwrap(),
-            ProjectMuxSessionName::try_new("mimux").unwrap(),
-            ProjectPath::try_new("/srv/mimux").unwrap(),
+            ProjectId::try_new("MUX".to_owned()).unwrap(),
+            ProjectName::try_new("mimux".to_owned()).unwrap(),
+            ProjectMuxSessionName::try_new("mimux".to_owned()).unwrap(),
+            ProjectPath::try_new("/srv/mimux".into()).unwrap(),
             Some(ProjectColor::try_new("#f47700").unwrap()),
             ProjectAppearance::with_color_override(
-                ProjectIcon::try_new("gamepad-2").unwrap(),
+                ProjectIcon::try_new("gamepad-2".to_owned()).unwrap(),
                 ProjectColor::try_new("#39a89f").unwrap(),
             ),
             ProjectStatus::Active,
@@ -1419,16 +1552,16 @@ mod tests {
             file_ignore_mode: ProjectFileIgnoreMode::ShowAll,
             upload_directory: ProjectUploadDirectory::try_new(
                 ProjectUploadDirectoryKind::Absolute,
-                "/srv/uploads",
+                "/srv/uploads".to_owned(),
             )
             .unwrap(),
             terminal_layout: ProjectTerminalLayout::selected(TerminalLayoutId::try_new(3).unwrap()),
             push_notifications: ProjectPushNotifications::Disabled,
             ..NewProject::new(
-                ProjectId::try_new("MUX").unwrap(),
-                ProjectName::try_new("Mimux").unwrap(),
-                ProjectPath::try_new("/srv/mimux").unwrap(),
-                ProjectMuxSessionName::try_new("mimux").unwrap(),
+                ProjectId::try_new("MUX".to_owned()).unwrap(),
+                ProjectName::try_new("Mimux".to_owned()).unwrap(),
+                ProjectPath::try_new("/srv/mimux".into()).unwrap(),
+                ProjectMuxSessionName::try_new("mimux".to_owned()).unwrap(),
             )
         };
         let encoded = pb::NewProject::from(&project);
@@ -1487,12 +1620,12 @@ mod tests {
             ProfileId::try_new(9).unwrap(),
             vec![
                 ProfileTerminalTab::new(
-                    ProjectId::try_new("MUX").unwrap(),
-                    SessionName::try_new("mimux").unwrap(),
+                    ProjectId::try_new("MUX".to_owned()).unwrap(),
+                    SessionName::try_new("mimux".to_owned()).unwrap(),
                 ),
                 ProfileTerminalTab::new(
-                    ProjectId::try_new("MUX").unwrap(),
-                    SessionName::try_new("mimux-1").unwrap(),
+                    ProjectId::try_new("MUX".to_owned()).unwrap(),
+                    SessionName::try_new("mimux-1".to_owned()).unwrap(),
                 ),
             ],
         )
@@ -1550,7 +1683,7 @@ mod tests {
     #[test]
     fn command_palette_text_action_round_trip_retains_submit() {
         let definition = TerminalActionDefinition::Text(TerminalTextAction::new(
-            TerminalActionText::try_new("git status --short").unwrap(),
+            TerminalActionText::try_new("git status --short".to_owned()).unwrap(),
             true,
         ));
 
@@ -1564,9 +1697,9 @@ mod tests {
     fn terminal_action_round_trip_retains_an_absent_label() {
         let configuration = TerminalActionConfiguration::new(
             None,
-            TerminalActionIcon::try_new("terminal").unwrap(),
+            TerminalActionIcon::try_new("terminal".to_owned()).unwrap(),
             TerminalActionDefinition::Text(TerminalTextAction::new(
-                TerminalActionText::try_new("hx").unwrap(),
+                TerminalActionText::try_new("hx".to_owned()).unwrap(),
                 true,
             )),
         );
@@ -1587,12 +1720,12 @@ mod tests {
         let expected = TerminalActionPlacements::try_new(
             vec![CmdPaletteMenuPlacementOption::new(
                 menu_id,
-                TerminalActionLabel::try_new("personal").unwrap(),
+                TerminalActionLabel::try_new("personal".to_owned()).unwrap(),
                 true,
             )],
             vec![TerminalKeybar::new(
                 keybar_id,
-                TerminalKeybarTitle::try_new("work").unwrap(),
+                TerminalKeybarTitle::try_new("work".to_owned()).unwrap(),
             )],
             placement,
         )
@@ -1643,13 +1776,16 @@ mod tests {
     #[test]
     fn project_changes_round_trip_preserves_every_selected_operation() {
         let changes = ProjectChanges {
+            quick_read_mode: SetField::Set(ProjectQuickReadMode::Exclude),
             terminal_layout: SetField::NoAction,
-            display_name: SetField::Set(ProjectName::try_new("Mimux").unwrap()),
-            directory: SetField::Set(ProjectPath::try_new("/srv/mimux").unwrap()),
-            mux_session_name: SetField::Set(ProjectMuxSessionName::try_new("mimux").unwrap()),
+            display_name: SetField::Set(ProjectName::try_new("Mimux".to_owned()).unwrap()),
+            directory: SetField::Set(ProjectPath::try_new("/srv/mimux".into()).unwrap()),
+            mux_session_name: SetField::Set(
+                ProjectMuxSessionName::try_new("mimux".to_owned()).unwrap(),
+            ),
             color: PatchField::Set(ProjectColor::try_new("#abcdef").unwrap()),
             viewable_extensions: SetField::Set(
-                ViewableFileExtensions::try_new(["md", "rs"]).unwrap(),
+                ViewableFileExtensions::try_new(["md", "rs"].map(str::to_owned).to_vec()).unwrap(),
             ),
             file_ignore_mode: SetField::Set(ProjectFileIgnoreMode::ShowAll),
             upload_directory: SetField::Set(ProjectUploadDirectory::default()),

@@ -1,6 +1,10 @@
-use std::{io::Read, path::PathBuf, sync::Arc};
+use std::{io::Read, sync::Arc};
 
-use mimux_models::{ProjectPath, SessionName, terminal::dimensions::TerminalDimensions};
+use mimux_models::{
+    ProjectPath, SessionName,
+    files::AbsolutePath,
+    terminal::{TerminalVisibility, dimensions::TerminalDimensions},
+};
 use thiserror::Error;
 
 /// A validated terminal destination prepared by the application layer.
@@ -37,14 +41,33 @@ pub struct TerminalIo {
 
 /// Resolves the live working directory represented by one terminal attachment.
 pub trait TerminalWorkingDirectory: Send + Sync {
-    fn current_directory(&self) -> Result<PathBuf, TerminalWorkingDirectoryError>;
+    fn current_directory(&self) -> Result<AbsolutePath, TerminalWorkingDirectoryError>;
 }
 
 struct UnavailableTerminalWorkingDirectory;
 
 impl TerminalWorkingDirectory for UnavailableTerminalWorkingDirectory {
-    fn current_directory(&self) -> Result<PathBuf, TerminalWorkingDirectoryError> {
+    fn current_directory(&self) -> Result<AbsolutePath, TerminalWorkingDirectoryError> {
         Err(TerminalWorkingDirectoryError::Unavailable)
+    }
+}
+
+/// Applies a viewer's visibility to one terminal attachment.
+pub trait TerminalVisibilityControl: Send + Sync {
+    /// Lets a hidden attachment stop sizing windows it shares with other clients.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the terminal adapter cannot apply the change.
+    fn set_visibility(&self, visibility: TerminalVisibility) -> anyhow::Result<()>;
+}
+
+/// Controls an attachment that shares no windows with other clients.
+struct UnsharedTerminalVisibility;
+
+impl TerminalVisibilityControl for UnsharedTerminalVisibility {
+    fn set_visibility(&self, _visibility: TerminalVisibility) -> anyhow::Result<()> {
+        Ok(())
     }
 }
 
@@ -69,7 +92,10 @@ pub trait TerminalSession: Send {
     fn working_directory(&self) -> Arc<dyn TerminalWorkingDirectory> {
         Arc::new(UnavailableTerminalWorkingDirectory)
     }
-    fn resize(&self, cols: u16, rows: u16) -> anyhow::Result<()>;
+    fn visibility_control(&self) -> Arc<dyn TerminalVisibilityControl> {
+        Arc::new(UnsharedTerminalVisibility)
+    }
+    fn resize(&self, dimensions: TerminalDimensions) -> anyhow::Result<()>;
     fn shutdown(self: Box<Self>);
 }
 
@@ -105,6 +131,7 @@ pub trait TerminalClient: Send + Sync + 'static {
         &self,
         target: &TerminalTarget,
         dimensions: TerminalDimensions,
+        visibility: TerminalVisibility,
     ) -> Result<Box<dyn TerminalSession>, TerminalClientError>;
 
     /// Creates a detached project terminal session whose shell starts in `directory`.
@@ -143,8 +170,9 @@ impl<T: TerminalClient + ?Sized> TerminalClient for Arc<T> {
         &self,
         target: &TerminalTarget,
         dimensions: TerminalDimensions,
+        visibility: TerminalVisibility,
     ) -> Result<Box<dyn TerminalSession>, TerminalClientError> {
-        (**self).open(target, dimensions)
+        (**self).open(target, dimensions, visibility)
     }
 
     fn create(

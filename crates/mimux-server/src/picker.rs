@@ -2,20 +2,22 @@
 //!
 //! [`resolve_choice`] parses input; [`run_pick`] owns terminal and process I/O.
 
+use mimux_models::SessionName;
+
 /// What the user's menu input means against the current session list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PickAction {
     Quit,
     None,
     New,
-    Attach(String),
+    Attach(SessionName),
     Invalid,
 }
 
 /// Maps a user's menu input to an action against the current session list.
 /// Numbers are 1-based menu indices; anything else attaches by exact name.
 #[must_use]
-pub fn resolve_choice(choice: &str, sessions: &[String]) -> PickAction {
+pub fn resolve_choice(choice: &str, sessions: &[SessionName]) -> PickAction {
     let c = choice.trim();
     match c {
         "q" => PickAction::Quit,
@@ -25,7 +27,7 @@ pub fn resolve_choice(choice: &str, sessions: &[String]) -> PickAction {
     }
 }
 
-fn resolve_candidate(candidate: &str, sessions: &[String]) -> PickAction {
+fn resolve_candidate(candidate: &str, sessions: &[SessionName]) -> PickAction {
     if candidate.bytes().all(|byte| byte.is_ascii_digit()) {
         return candidate
             .parse::<usize>()
@@ -36,11 +38,12 @@ fn resolve_candidate(candidate: &str, sessions: &[String]) -> PickAction {
                 PickAction::Attach(session.clone())
             });
     }
-    if sessions.iter().any(|session| session == candidate) {
-        PickAction::Attach(candidate.to_owned())
-    } else {
-        PickAction::Invalid
-    }
+    sessions
+        .iter()
+        .find(|session| session.as_ref() == candidate)
+        .map_or(PickAction::Invalid, |session| {
+            PickAction::Attach(session.clone())
+        })
 }
 
 enum PickLoop {
@@ -48,7 +51,7 @@ enum PickLoop {
     Stop,
 }
 
-fn render_sessions(label: &str, sessions: &[String]) {
+fn render_sessions(label: &str, sessions: &[SessionName]) {
     println!("=== {label} sessions ===");
     if sessions.is_empty() {
         println!("  (none running)");
@@ -59,7 +62,7 @@ fn render_sessions(label: &str, sessions: &[String]) {
     }
 }
 
-fn attach_or_report(multiplexer: &dyn mimux_infra::multiplexer::Multiplexer, target: &str) {
+fn attach_or_report(multiplexer: &dyn mimux_infra::multiplexer::Multiplexer, target: &SessionName) {
     if let Err(error) = multiplexer.attach_or_create(target) {
         println!("{error}");
         std::thread::sleep(std::time::Duration::from_millis(800));
@@ -79,7 +82,10 @@ fn prompt_new_session(
     if stdin.lock().read_line(line)? == 0 {
         return Ok(PickLoop::Stop);
     }
-    attach_or_report(multiplexer, line.trim());
+    match SessionName::normalize(std::mem::take(line)) {
+        Ok(name) => attach_or_report(multiplexer, &name),
+        Err(error) => println!("{error}"),
+    }
     Ok(PickLoop::Continue)
 }
 
@@ -113,11 +119,7 @@ fn run_pick_iteration(
     use std::io::{BufRead as _, Write as _};
 
     print!("\x1b[2J\x1b[H");
-    let sessions = multiplexer
-        .live_sessions()
-        .into_iter()
-        .map(|name| name.as_ref().to_owned())
-        .collect::<Vec<_>>();
+    let sessions = multiplexer.live_sessions();
     render_sessions(multiplexer.label(), &sessions);
     println!("\n  n) new session    q) quit    [number/name] to attach");
     print!("pick: ");
@@ -137,7 +139,7 @@ fn run_pick_iteration(
 /// Returns an error when terminal I/O or the selected multiplexer command fails.
 pub fn run_pick(
     multiplexer: &dyn mimux_infra::multiplexer::Multiplexer,
-    attach: Option<&str>,
+    attach: Option<&SessionName>,
 ) -> anyhow::Result<()> {
     if let Some(session) = attach {
         multiplexer.attach_or_create(session)?;
@@ -156,7 +158,10 @@ mod tests {
 
     #[test]
     fn choice_q_quits_empty_reloops_n_news() {
-        let s = vec!["a".to_string(), "b".to_string()];
+        let s = vec![
+            SessionName::try_new("a".to_owned()).unwrap(),
+            SessionName::try_new("b".to_owned()).unwrap(),
+        ];
         assert_eq!(resolve_choice("q", &s), PickAction::Quit);
         assert_eq!(resolve_choice("", &s), PickAction::None);
         assert_eq!(resolve_choice("  ", &s), PickAction::None);
@@ -165,17 +170,20 @@ mod tests {
 
     #[test]
     fn choice_number_attaches_one_based() {
-        let s = vec!["a".to_string(), "b".to_string()];
-        assert_eq!(resolve_choice("1", &s), PickAction::Attach("a".into()));
-        assert_eq!(resolve_choice("2", &s), PickAction::Attach("b".into()));
+        let s = vec![
+            SessionName::try_new("a".to_owned()).unwrap(),
+            SessionName::try_new("b".to_owned()).unwrap(),
+        ];
+        assert_eq!(resolve_choice("1", &s), PickAction::Attach(s[0].clone()));
+        assert_eq!(resolve_choice("2", &s), PickAction::Attach(s[1].clone()));
         assert_eq!(resolve_choice("0", &s), PickAction::Invalid);
         assert_eq!(resolve_choice("3", &s), PickAction::Invalid);
     }
 
     #[test]
     fn choice_name_attaches_unknown_invalid() {
-        let s = vec!["a".to_string()];
-        assert_eq!(resolve_choice("a", &s), PickAction::Attach("a".into()));
+        let s = vec![SessionName::try_new("a".to_owned()).unwrap()];
+        assert_eq!(resolve_choice("a", &s), PickAction::Attach(s[0].clone()));
         assert_eq!(resolve_choice("zz", &s), PickAction::Invalid);
     }
 }

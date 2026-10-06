@@ -1,0 +1,59 @@
+@use "../../../shared/styles/mixins" as ui;
+
+@mixin terminal-status-glyph-components {
+  .terminal-status-glyph {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: var(--spacing);
+  }
+}
+
+@mixin terminal-status-idle-composition {
+  .terminal-status-idle {
+    display: inline-flex;
+    flex-shrink: 0;
+    color: var(--accent);
+  }
+
+  .terminal-status-ended {
+    display: inline-flex;
+    flex-shrink: 0;
+    color: var(--faint);
+  }
+
+  .terminal-status-icon {
+    display: inline-flex;
+
+    @include ui.motion {
+      &.terminal-status-spinning {
+        animation: var(--animate-spin);
+      }
+    }
+  }
+
+  .terminal-status-retry-count {
+    @include ui.type(caption);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@mixin terminal-status-glyph-composition {
+  .terminal-status-glyph {
+    &.terminal-status-connecting {
+      color: var(--dim);
+    }
+
+    &.terminal-status-connected {
+      color: var(--accent);
+    }
+
+    &.terminal-status-warning {
+      color: var(--warning);
+    }
+
+    &.terminal-status-failed {
+      color: var(--danger);
+    }
+  }
+}

@@ -10,11 +10,11 @@ pub(crate) fn profile_id(value: i64) -> ProfileId {
 }
 
 pub(crate) fn profile_name(value: &str) -> ProfileName {
-    ProfileName::try_new(value).unwrap()
+    ProfileName::try_new(value.to_owned()).unwrap()
 }
 
 pub(crate) fn project_id(value: &str) -> ProjectId {
-    ProjectId::try_new(value).unwrap()
+    ProjectId::try_new(value.to_owned()).unwrap()
 }
 
 pub(crate) fn numbered_project_ids(count: usize) -> Vec<ProjectId> {

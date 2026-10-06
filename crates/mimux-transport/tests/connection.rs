@@ -3,7 +3,9 @@
 use mimux_transport::{
     Millis,
     client::{ConnCore, ConnEffect, ConnInput, ConnState, ConnectionDeadline, ResumeStrategy},
-    limits::{BACKOFF_MAX_MS, RESUME_PROBE_TIMEOUT_MS, ReconnectAttempt},
+    limits::{
+        BACKOFF_MAX_MS, CONNECTION_READY_TIMEOUT_MS, RESUME_PROBE_TIMEOUT_MS, ReconnectAttempt,
+    },
 };
 
 const RECONNECT_ATTEMPTS: [ReconnectAttempt; 5] = [
@@ -309,6 +311,63 @@ fn acknowledged_foreground_probe_keeps_the_stream_after_short_or_long_background
             1
         );
     }
+}
+
+#[test]
+fn foreground_replacement_deadline_includes_the_probe_wait() {
+    let mut client = connected_with_resume_probe();
+    let resumed_at = 60_000;
+    let _ = resume_probe(&mut client, resumed_at);
+    client.handle_input(ConnInput::Timeout(resumed_at + RESUME_PROBE_TIMEOUT_MS));
+    assert!(drain_client(&mut client).contains(&ConnEffect::OpenSocket));
+    assert_eq!(active_deadline(&client.poll_effect()), resumed_at + 2_000);
+
+    client.handle_input(ConnInput::Timeout(resumed_at + 2_000));
+    let effects = drain_client(&mut client);
+    let recover = effects
+        .iter()
+        .position(|effect| *effect == ConnEffect::RecoverTransport)
+        .unwrap();
+    let close = effects
+        .iter()
+        .position(|effect| *effect == ConnEffect::CloseSocket)
+        .unwrap();
+    assert!(recover < close);
+    assert!(effects.contains(&ConnEffect::CloseSocket));
+    assert_eq!(
+        client.state(),
+        ConnState::Reconnecting {
+            attempt: ReconnectAttempt::First,
+        }
+    );
+    let retry_at = active_deadline(&client.poll_effect());
+    client.handle_input(ConnInput::Timeout(retry_at));
+    assert!(drain_client(&mut client).contains(&ConnEffect::OpenSocket));
+    assert_eq!(
+        active_deadline(&client.poll_effect()),
+        retry_at + CONNECTION_READY_TIMEOUT_MS
+    );
+}
+
+#[test]
+fn foreground_restarts_an_exhausted_transient_cycle() {
+    let mut client = ConnCore::new(0, ResumeStrategy::Reopen);
+    let mut now = 0;
+    for _ in 0..5 {
+        client.handle_input(ConnInput::SocketClosed(now));
+        let _ = drain_client(&mut client);
+        now = active_deadline(&client.poll_effect());
+        client.handle_input(ConnInput::Timeout(now));
+        let _ = drain_client(&mut client);
+    }
+    client.handle_input(ConnInput::SocketClosed(now));
+    let _ = drain_client(&mut client);
+    assert_eq!(client.state(), ConnState::Failed);
+
+    client.handle_input(ConnInput::VisibilityResumed(now + 60_000));
+    let effects = drain_client(&mut client);
+    assert_eq!(client.state(), ConnState::Connecting);
+    assert!(effects.contains(&ConnEffect::OpenSocket));
 }
 
 #[test]

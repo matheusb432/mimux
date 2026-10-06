@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use mimux_models::files::AbsolutePath;
 use serde::{Deserialize, Deserializer};
 
 /// Distinguishes the tiled layout from the floating panes drawn above it.
@@ -50,21 +51,20 @@ pub(super) struct ZellijPane {
 /// which one a client sees.
 pub(super) fn active_pane_working_directory(
     tabs: &[ZellijTab],
-    panes: &[ZellijPane],
-) -> Option<PathBuf> {
+    panes: Vec<ZellijPane>,
+) -> Option<AbsolutePath> {
     let tab = tabs
         .iter()
         .filter(|tab| tab.active)
         .min_by_key(|tab| tab.position)?;
-    panes
-        .iter()
+    let path = panes
+        .into_iter()
         .filter(|pane| {
             pane.tab_position == tab.position && pane.is_focused && pane.layer == tab.focused_layer
         })
         .find(|pane| !pane.is_plugin && !pane.exited)?
-        .pane_cwd
-        .clone()
-        .filter(|directory| directory.is_absolute())
+        .pane_cwd?;
+    AbsolutePath::try_new(path).ok()
 }
 
 #[cfg(all(test, unix))]
@@ -105,17 +105,19 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            active_pane_working_directory(&tabs, &panes),
+            active_pane_working_directory(&tabs, panes).map(AbsolutePath::into_inner),
             Some(PathBuf::from("/projects/mux"))
         );
     }
 
     #[test]
     fn the_active_tab_selects_among_per_tab_focused_panes() {
-        let panes = [
-            terminal(0, true, PaneLayer::Tiled, "/first"),
-            terminal(1, true, PaneLayer::Tiled, "/second"),
-        ];
+        let panes = || {
+            vec![
+                terminal(0, true, PaneLayer::Tiled, "/first"),
+                terminal(1, true, PaneLayer::Tiled, "/second"),
+            ]
+        };
 
         assert_eq!(
             active_pane_working_directory(
@@ -123,8 +125,9 @@ mod tests {
                     tab(0, false, PaneLayer::Tiled),
                     tab(1, true, PaneLayer::Tiled)
                 ],
-                &panes
-            ),
+                panes()
+            )
+            .map(AbsolutePath::into_inner),
             Some(PathBuf::from("/second"))
         );
         assert_eq!(
@@ -133,25 +136,30 @@ mod tests {
                     tab(0, false, PaneLayer::Tiled),
                     tab(1, false, PaneLayer::Tiled)
                 ],
-                &panes
-            ),
+                panes()
+            )
+            .map(AbsolutePath::into_inner),
             None
         );
     }
 
     #[test]
     fn visible_floating_panes_take_focus_over_the_tiled_layout() {
-        let panes = [
-            terminal(0, true, PaneLayer::Tiled, "/tiled"),
-            terminal(0, true, PaneLayer::Floating, "/floating"),
-        ];
+        let panes = || {
+            vec![
+                terminal(0, true, PaneLayer::Tiled, "/tiled"),
+                terminal(0, true, PaneLayer::Floating, "/floating"),
+            ]
+        };
 
         assert_eq!(
-            active_pane_working_directory(&[tab(0, true, PaneLayer::Floating)], &panes),
+            active_pane_working_directory(&[tab(0, true, PaneLayer::Floating)], panes())
+                .map(AbsolutePath::into_inner),
             Some(PathBuf::from("/floating"))
         );
         assert_eq!(
-            active_pane_working_directory(&[tab(0, true, PaneLayer::Tiled)], &panes),
+            active_pane_working_directory(&[tab(0, true, PaneLayer::Tiled)], panes())
+                .map(AbsolutePath::into_inner),
             Some(PathBuf::from("/tiled"))
         );
     }
@@ -164,13 +172,20 @@ mod tests {
         exited.exited = true;
         let tabs = [tab(0, true, PaneLayer::Tiled)];
 
-        assert_eq!(active_pane_working_directory(&tabs, &[plugin]), None);
-        assert_eq!(active_pane_working_directory(&tabs, &[exited]), None);
+        assert_eq!(
+            active_pane_working_directory(&tabs, vec![plugin]).map(AbsolutePath::into_inner),
+            None
+        );
+        assert_eq!(
+            active_pane_working_directory(&tabs, vec![exited]).map(AbsolutePath::into_inner),
+            None
+        );
         assert_eq!(
             active_pane_working_directory(
                 &tabs,
-                &[terminal(0, true, PaneLayer::Tiled, "relative")]
-            ),
+                vec![terminal(0, true, PaneLayer::Tiled, "relative")]
+            )
+            .map(AbsolutePath::into_inner),
             None
         );
     }

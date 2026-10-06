@@ -6,10 +6,12 @@ use mimux_models::SessionName;
 use mimux_wire::{
     pb,
     terminal::{
-        TerminalClientFrame, TerminalData, TerminalDimensions, TerminalHello,
-        TerminalReconnectPolicy, TerminalRejection, TerminalServerFrame, TerminalTarget,
-        decode_terminal_client_frame, decode_terminal_hello, decode_terminal_server_frame,
-        encode_terminal_client_frame, encode_terminal_hello, encode_terminal_server_frame,
+        TerminalBandwidthMode, TerminalClientFrame, TerminalData, TerminalDimensions,
+        TerminalHello, TerminalReconnectPolicy, TerminalRejection, TerminalServerFrame,
+        TerminalTarget, decode_terminal_client_frame, decode_terminal_hello,
+        decode_terminal_server_frame, decode_terminal_server_frame_with_mode,
+        encode_terminal_client_frame, encode_terminal_hello, encode_terminal_output,
+        encode_terminal_server_frame,
     },
 };
 use prost::Message as _;
@@ -127,6 +129,58 @@ fn bench_client_frame(
     });
 }
 
+fn bench_output_encoding(c: &mut Criterion) {
+    let mut random = 42_u64;
+    let noise = (0..PAYLOAD_64K)
+        .map(|_| {
+            random ^= random << 13;
+            random ^= random >> 7;
+            random ^= random << 17;
+            random.to_le_bytes()[0]
+        })
+        .collect::<Vec<_>>();
+    for (case, bytes, mode, compressed) in [
+        (
+            BenchmarkCase::WireOutputStandard64k,
+            payload(PAYLOAD_64K),
+            TerminalBandwidthMode::Standard,
+            false,
+        ),
+        (
+            BenchmarkCase::WireOutputCompressed8k,
+            payload(PAYLOAD_8K),
+            TerminalBandwidthMode::Low,
+            true,
+        ),
+        (
+            BenchmarkCase::WireOutputCompressed64k,
+            payload(PAYLOAD_64K),
+            TerminalBandwidthMode::Low,
+            true,
+        ),
+        (
+            BenchmarkCase::WireOutputIncompressible64k,
+            noise,
+            TerminalBandwidthMode::Low,
+            false,
+        ),
+    ] {
+        let data = terminal_data(&bytes);
+        let encoded = encode_terminal_output(&data, mode);
+        assert_eq!(encoded.compressed, compressed);
+        assert_eq!(
+            fixture_or_exit(
+                decode_terminal_server_frame_with_mode(encoded.bytes.as_slice(), mode),
+                "round-trip terminal output",
+            ),
+            TerminalServerFrame::Output(data.clone()),
+        );
+        c.bench_function(case.as_str(), |b| {
+            b.iter(|| black_box(encode_terminal_output(black_box(&data), black_box(mode))));
+        });
+    }
+}
+
 fn bench_hello(c: &mut Criterion, hello: &TerminalHello) {
     let encoded = encode_terminal_hello(hello).encode_to_vec();
     c.bench_function(BenchmarkCase::WireClientHelloEncode.as_str(), |b| {
@@ -229,6 +283,8 @@ fn bench_client_controls(
         &TerminalHello {
             target: TerminalTarget::Named(session_name.clone()),
             dimensions,
+            bandwidth_mode: mimux_wire::terminal::TerminalBandwidthMode::Standard,
+            visibility: mimux_wire::terminal::TerminalVisibility::Shown,
         },
     );
     bench_client_frame(
@@ -247,6 +303,7 @@ fn bench_server_controls(c: &mut Criterion, session_name: &SessionName) {
         &TerminalServerFrame::Hello {
             reconnect_policy: TerminalReconnectPolicy::Explicit,
             stream_state: mimux_wire::terminal::TerminalStreamState::Fresh,
+            bandwidth_mode: Some(mimux_wire::terminal::TerminalBandwidthMode::Standard),
         },
     );
     let rejection = TerminalServerFrame::Rejected {
@@ -294,12 +351,13 @@ fn bench_server_controls(c: &mut Criterion, session_name: &SessionName) {
 
 fn terminal_wire(c: &mut Criterion) {
     bench_payload_frames(c);
+    bench_output_encoding(c);
     let dimensions = fixture_or_exit(
         TerminalDimensions::try_new(120, 40),
         "construct benchmark dimensions",
     );
     let session_name = fixture_or_exit(
-        SessionName::try_new("benchmark-terminal"),
+        SessionName::try_new("benchmark-terminal".to_owned()),
         "construct benchmark session name",
     );
     bench_client_controls(c, dimensions, &session_name);

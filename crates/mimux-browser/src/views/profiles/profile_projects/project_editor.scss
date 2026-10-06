@@ -1,0 +1,197 @@
+@use "../../../shared/styles/mixins" as ui;
+
+@mixin editor {
+  .profile-projects-editor {
+    display: flex;
+    min-height: 0;
+    min-width: 0;
+    flex-direction: column;
+    border-style: solid;
+    border-width: 0px;
+    padding: 0;
+
+    &[data-presentation="dialog"] {
+      height: 100%;
+    }
+
+    &[data-presentation="dialog"] .profile-projects-results {
+      flex: 1;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      padding-inline: ui.space(3);
+      padding-bottom: ui.space(4);
+    }
+
+    &[data-presentation="embedded"] .profile-projects-results {
+      padding-bottom: ui.space(4);
+    }
+  }
+
+  .profile-projects-toolbar {
+    position: relative;
+    display: flex;
+    min-height: var(--spacing-touch-target);
+    flex-shrink: 0;
+    align-items: center;
+    gap: ui.space(2);
+    border-bottom: 1px solid var(--line);
+    padding-inline: ui.space(3);
+  }
+
+  .profile-projects-capacity {
+    margin-left: auto;
+    @include ui.type(xs);
+    font-weight: var(--font-weight-semibold);
+    color: var(--dim);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .profile-projects-search {
+    pointer-events: none;
+    position: absolute;
+    inset: 0;
+    z-index: var(--z-popover);
+
+    .ui-search-input-surface {
+      border-radius: var(--radius-xl);
+      border: 1px solid var(--line);
+      background-color: var(--surface2);
+      padding-inline: ui.space(3);
+      --surface-shadow: 0 12px 28px rgb(0 0 0 / 35%);
+      @include ui.shadow-stack;
+    }
+  }
+
+  .profile-projects-results {
+    display: flex;
+    min-height: 0;
+    min-width: 0;
+    flex-direction: column;
+    gap: ui.space(5);
+    padding-top: ui.space(3);
+  }
+
+  .profile-projects-message {
+    display: flex;
+    min-height: ui.space(32);
+    align-items: center;
+    justify-content: center;
+    gap: ui.space(2);
+    padding-inline: ui.space(3);
+  }
+
+  .profile-projects-section {
+    min-width: 0;
+  }
+
+  .profile-projects-section-label {
+    margin-bottom: ui.space(2);
+    @include ui.type(xs);
+    font-weight: var(--font-weight-bold);
+    letter-spacing: var(--tracking-overline);
+    color: var(--faint);
+    text-transform: uppercase;
+  }
+
+  .profile-projects-section-empty {
+    min-height: var(--spacing-touch-target);
+    align-content: center;
+    border-radius: var(--radius-xl);
+    border-width: 1px;
+    border-style: dashed;
+    border-color: var(--line);
+    padding-inline: ui.space(3);
+    @include ui.type(sm);
+    color: var(--dim);
+  }
+
+  .profile-projects-list {
+    min-width: 0;
+    border-radius: var(--radius-xl);
+    border: 1px solid var(--line);
+    background-color: var(--surface);
+
+    &:empty {
+      display: none;
+    }
+
+    > .ui-reorderable-list-item {
+      position: relative;
+
+      &:has([data-menu-open="true"]) {
+        z-index: var(--z-popover);
+      }
+
+      &:has([data-dragging="true"]) {
+        z-index: 10;
+      }
+    }
+  }
+}
+
+@mixin help {
+  .profile-projects-help {
+    position: relative;
+    flex: none;
+  }
+
+  .profile-projects-help-trigger {
+    display: grid;
+    height: var(--spacing-touch-target);
+    width: var(--spacing-touch-target);
+    cursor: pointer;
+    place-items: center;
+    border-radius: ui.$round-radius;
+    border-style: solid;
+    border-width: 0px;
+    background-color: transparent;
+    padding: 0;
+    color: var(--dim);
+
+    @include ui.hover {
+      background-color: var(--surface2);
+      color: var(--text);
+    }
+
+    &:focus {
+      outline-style: none;
+    }
+
+    &:focus-visible {
+      @include ui.focus-ring(var(--accent), 2px);
+    }
+  }
+
+  .profile-projects-help-content {
+    position: absolute;
+    top: 100%;
+    right: 0;
+    z-index: var(--z-popover);
+    width: ui.space(72);
+    max-width: calc(100vw - 1.5rem);
+    border-radius: var(--radius-xl);
+    border: 1px solid var(--line);
+    background-color: var(--surface2);
+    padding-inline: ui.space(3);
+    padding-block: ui.space(2.5);
+    @include ui.type(xs);
+    line-height: var(--leading-relaxed);
+    color: var(--text);
+    --surface-shadow: 0 12px 28px rgb(0 0 0 / 35%);
+    @include ui.shadow-stack;
+  }
+}
+
+@mixin dialog-body {
+  .ui-dialog-body:has(> .profile-projects-editor[data-presentation="dialog"]) {
+    overflow: hidden;
+    padding: 0;
+  }
+}
+
+@mixin message-detail {
+  .profile-projects-message-detail {
+    @include ui.type(xs);
+    margin-top: ui.space(1.5);
+  }
+}

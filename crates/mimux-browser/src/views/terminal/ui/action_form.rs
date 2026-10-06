@@ -169,8 +169,8 @@ fn ActionFormFields(
     let appearance_form = form.clone();
 
     view! {
-        <div class="min-w-0">
-            <p class="text-xs leading-relaxed text-dim">
+        <div class="terminal-action-form-description">
+            <p class="terminal-action-form-hint">
                 {move || t_string!(i18n, command_palette.shared_definition_notice)}
             </p>
 
@@ -204,11 +204,11 @@ fn ActionFormFields(
                 .map(|definition| {
                     let detail = terminal_action_detail(i18n.get_locale(), &definition);
                     view! {
-                        <div class="mt-4 border-t border-line pt-4">
-                            <p class="text-xs font-semibold text-text">
+                        <div class="terminal-action-built-in-help">
+                            <p class="terminal-action-built-in-title">
                                 {move || t_string!(i18n, command_palette.definition_preserved)}
                             </p>
-                            <p class="mt-1 text-xs leading-relaxed text-dim">{detail}</p>
+                            <p class="terminal-action-built-in-detail">{detail}</p>
                         </div>
                     }
                 })}
@@ -263,9 +263,13 @@ fn ActionColorField(form: FormHandle<ActionFormValues>, pending: Signal<bool>) -
     view! {
         <details class="ui-appearance-disclosure" data-tour=COLOR_TOUR_ANCHOR.value()>
             <summary>
-                {move || {
-                    view! { <LucideIcon icon=icondata::LuPalette color=color.get() size=20 /> }
-                }} <span>{t_string!(i18n, command_palette.color_label)}</span>
+                <span
+                    class="terminal-action-appearance-icon"
+                    style:color=move || color.get().map(|color| color.to_string())
+                >
+                    <LucideIcon icon=icondata::LuPalette size=20 />
+                </span>
+                <span>{t_string!(i18n, command_palette.color_label)}</span>
                 <small>
                     {move || {
                         color
@@ -275,9 +279,10 @@ fn ActionColorField(form: FormHandle<ActionFormValues>, pending: Signal<bool>) -
                                 |color| color.to_string(),
                             )
                     }}
-                </small> <LucideIcon icon=icondata::LuChevronDown size=16 />
+                </small>
+                <LucideIcon icon=icondata::LuChevronDown size=16 />
             </summary>
-            <fieldset disabled=move || pending.get() class="min-w-0 disabled:opacity-60">
+            <fieldset disabled=move || pending.get() class="terminal-action-appearance-fields">
                 <ColorPicker
                     value=color
                     on_change=Callback::new(move |color: mimux_models::rgb_color::RgbColor| {
@@ -289,7 +294,7 @@ fn ActionColorField(form: FormHandle<ActionFormValues>, pending: Signal<bool>) -
                     custom_color_label=t_string!(i18n, command_palette.custom_color_input)
                         .to_owned()
                 />
-                <div class="mt-2">
+                <div class="terminal-action-color-picker">
                     <SelectableTile
                         presentation=SelectableTilePresentation::Text
                         aria_label=t_string!(i18n, command_palette.theme_color)
@@ -326,8 +331,8 @@ fn ActionDefinitionFields(
     let field_form = form.clone();
 
     view! {
-        <div class="mt-4" data-tour=INPUT_TOUR_ANCHOR.value()>
-            <div class="flex items-center justify-between gap-3">
+        <div class="terminal-action-form-section" data-tour=INPUT_TOUR_ANCHOR.value()>
+            <div class="terminal-action-input-heading">
                 <p class="ui-field-label">{move || t_string!(i18n, command_palette.input_type)}</p>
                 <ToggleGroup aria_label=t_string!(i18n, command_palette.input_type)>
                     <ToggleOption
@@ -391,7 +396,7 @@ fn ActionTextField(form: FormHandle<ActionFormValues>, pending: Signal<bool>) ->
     let submit_text_form = form.clone();
 
     view! {
-        <div class="mt-4 flex flex-col gap-1.5">
+        <div class="terminal-action-value-field">
             <FieldLabel
                 for_id=text_input_id.clone()
                 label=t_string!(i18n, command_palette.terminal_text)
@@ -412,7 +417,7 @@ fn ActionTextField(form: FormHandle<ActionFormValues>, pending: Signal<bool>) ->
                 required=true
             />
         </div>
-        <div class="mt-3">
+        <div class="terminal-action-input-options">
             <Checkbox
                 attr:data-testid=test_ids::TERMINAL_ACTION_SUBMIT_TEXT.value()
                 checked=submit_text
@@ -439,8 +444,8 @@ fn ActionCombinationField(form: FormHandle<ActionFormValues>) -> impl IntoView {
         Signal::derive(move || combination_values.with(ActionFormValues::combination));
 
     view! {
-        <div class="mt-4">
-            <p class="mb-2 ui-field-label">
+        <div class="terminal-action-form-section">
+            <p class="ui-field-label terminal-action-preview-label">
                 {move || t_string!(i18n, command_palette.key_combination)}
             </p>
             <KeyCombinationPicker
@@ -451,7 +456,7 @@ fn ActionCombinationField(form: FormHandle<ActionFormValues>) -> impl IntoView {
                 labels=action_key_combination_labels(i18n.get_locale())
                 test_id=test_ids::TERMINAL_ACTION_KEY_COMBINATION.value()
             />
-            <p class="mx-1 mt-2 font-mono text-xs text-accent" aria-live="polite">
+            <p class="terminal-action-preview-output" aria-live="polite">
                 {move || selected_combination_label(i18n.get_locale(), combination.get())}
             </p>
         </div>

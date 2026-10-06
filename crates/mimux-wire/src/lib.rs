@@ -1,6 +1,7 @@
-//! Shared HTTP, gRPC, and WebTransport stream contracts.
+//! Shared HTTP, gRPC, WebTransport, and local desktop contracts.
 
 pub mod file_preview;
+pub mod ghostty;
 
 #[cfg(feature = "grpc")]
 mod grpc;
@@ -20,11 +21,16 @@ pub mod pb {
 #[cfg(feature = "grpc")]
 pub const FILE_DESCRIPTOR_SET: &[u8] = tonic::include_file_descriptor_set!("mimux_descriptor");
 
+/// Fingerprint of the protobuf definitions. A client and server with different fingerprints may
+/// misread each other's messages.
+#[cfg(feature = "grpc")]
+pub const WIRE_CONTRACT: &str = include!(concat!(env!("OUT_DIR"), "/wire_contract.rs"));
+
 #[cfg(feature = "grpc")]
 pub use grpc::{
     DecodeModelError, decode_command_palette_graph, decode_file_icon_theme,
     decode_profile_file_filter, decode_project_move_direction, decode_project_terminal_tab_title,
     decode_project_update_warnings, decode_terminal_control_opacity_behavior,
     decode_terminal_keybar_configuration, decode_terminal_shell_lifecycle,
-    encode_project_update_warnings,
+    decode_terminal_tab_title_mode, encode_project_update_warnings,
 };

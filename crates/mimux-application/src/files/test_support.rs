@@ -105,7 +105,7 @@ impl TestDatabase {
             .await
             .unwrap();
         for (position, project) in projects.iter().enumerate() {
-            let project_id = ProjectId::try_new(*project).unwrap();
+            let project_id = ProjectId::try_new((*project).to_owned()).unwrap();
             sqlx::query(
                 "INSERT INTO project (
                     project_id, display_name, directory, mux_session_name
@@ -164,7 +164,7 @@ impl TestDatabase {
 
     pub(super) async fn pause_project(&self, project_id: &str) {
         sqlx::query("UPDATE project SET paused_at = 'paused' WHERE project_id = ?1")
-            .bind(ProjectId::try_new(project_id).unwrap().as_ref())
+            .bind(ProjectId::try_new(project_id.to_owned()).unwrap().as_ref())
             .execute(&self.pool)
             .await
             .unwrap();
@@ -274,10 +274,10 @@ impl OpenedPath for TempOpenedPath {
 
 pub(super) fn project(path: impl Into<PathBuf>, id: &str) -> Project {
     Project::new(
-        ProjectId::try_new(id).unwrap(),
+        ProjectId::try_new(id.to_owned()).unwrap(),
         ProjectName::try_new(id.to_ascii_lowercase()).unwrap(),
         ProjectMuxSessionName::try_new(id.to_ascii_lowercase()).unwrap(),
-        mimux_models::ProjectPath::try_new(path).unwrap(),
+        mimux_models::ProjectPath::try_new(path.into()).unwrap(),
         Some(ProjectColor::default()),
         mimux_models::ProjectStatus::Active,
     )

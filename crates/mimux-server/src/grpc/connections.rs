@@ -143,6 +143,7 @@ impl ConnectionService for ConnectionApi {
             authenticated: access.is_some(),
             device_id: access
                 .and_then(|access| access.device.as_ref().map(|id| id.as_str().to_owned())),
+            wire_contract: mimux_wire::WIRE_CONTRACT.to_owned(),
         }))
     }
 
@@ -159,7 +160,7 @@ impl ConnectionService for ConnectionApi {
         })?;
         if origin != self.security.local_origin && !self.lan.permits_origin(&origin).await {
             let tailscale = self.security.tailscale.status().await;
-            if !matches!(tailscale, mimux_models::connections::TailscaleAccess::Enabled(ref allowed) if allowed == &origin)
+            if !matches!(tailscale, mimux_models::connections::TailscaleAccess::Enabled(ref allowed) if allowed.as_origin() == &origin)
             {
                 return Err(connection_error(
                     Code::FailedPrecondition,
@@ -210,7 +211,7 @@ impl ConnectionService for ConnectionApi {
         let request = request.into_inner();
         let credential = PairingCredential::parse(request.credential)
             .map_err(|_| connection_status(&ConnectionError::InvalidPairing))?;
-        let label = ConnectionLabel::parse(&request.label).map_err(|_| {
+        let label = ConnectionLabel::parse(request.label).map_err(|_| {
             connection_error(
                 Code::InvalidArgument,
                 "Use a device name with 1 to 80 characters.",

@@ -13,8 +13,6 @@ mod profile_file_scope;
 #[cfg(test)]
 mod test_support;
 
-use std::path::{Path, PathBuf};
-
 use crate::ports::FileMetadata;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -42,8 +40,4 @@ impl FileEntryKind {
     const fn is_directory(self) -> bool {
         matches!(self, Self::Directory | Self::SymlinkDirectory)
     }
-}
-
-fn absolute_path(raw: &str) -> Option<PathBuf> {
-    (!raw.is_empty() && Path::new(raw).is_absolute()).then(|| PathBuf::from(raw))
 }

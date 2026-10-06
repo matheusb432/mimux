@@ -96,11 +96,11 @@ pub fn IconButton(
             node_ref=node_ref
             type=button_type.as_html_type()
             form=form_id
-            class="group/icon-button ui-icon-button"
-            class=("focus-visible:ring-accent", accent)
-            class=("focus-visible:ring-danger", danger)
-            class=("text-lg", !compact)
-            class=("text-sm", compact)
+            class="ui-icon-button"
+            class=("ui-icon-button-accent", accent)
+            class=("ui-icon-button-danger", danger)
+            class=("ui-icon-button-standard", !compact)
+            class=("ui-icon-button-compact", compact)
             data-subdued=subdued.then_some("true")
             data-shape=(shape == IconButtonShape::RoundedSquare).then_some("square")
             data-colored=move || color.get().is_some().then_some("true")
@@ -154,17 +154,16 @@ fn IconButtonSurface(
 
     view! {
         <span
-            class:font-bold=variant == IconButtonVariant::Primary
-            class=("[--lucide-stroke-width:2.75]", variant == IconButtonVariant::Primary)
+            class:ui-icon-button-surface-primary=variant == IconButtonVariant::Primary
             class=format!("ui-icon-button-surface {presentation_classes} {interaction_classes}")
         >
             <span
                 aria-hidden="true"
                 class="ui-icon-button-wash"
-                class=("bg-accent/15", tone == IconButtonTone::Accent)
-                class=("bg-danger/15", tone == IconButtonTone::Danger)
+                class=("ui-icon-button-wash-accent", tone == IconButtonTone::Accent)
+                class=("ui-icon-button-wash-danger", tone == IconButtonTone::Danger)
             ></span>
-            <span class="relative grid place-items-center">{children()}</span>
+            <span class="ui-icon-button-content">{children()}</span>
         </span>
     }
 }

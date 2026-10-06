@@ -47,14 +47,10 @@ pub(crate) fn ProjectOverview() -> impl IntoView {
                 title_visually_hidden=true
                 on_back=Callback::new(move |()| app_navigation.terminal.picker())
             >
-                <div class="relative h-11 w-full">
+                <div class="project-overview-toolbar">
                     <div
-                        class="project-overview-search-content gap-1"
-                        class:pointer-events-none=move || search.is_open()
-                        class:opacity-0=move || search.is_open()
-                        class:opacity-100=move || !search.is_open()
-                        class:scale-95=move || search.is_open()
-                        class:scale-100=move || !search.is_open()
+                        class="project-overview-search-content"
+                        data-search-open=move || search.is_open().to_string()
                         attr:aria-hidden=move || search.is_open().then_some("true")
                         inert=move || search.is_open()
                     >

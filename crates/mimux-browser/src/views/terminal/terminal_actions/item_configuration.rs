@@ -1,4 +1,4 @@
-use mimux_models::{TerminalActionIcon, TerminalActionLabel};
+use mimux_models::{TerminalActionIcon, TerminalActionLabel, TerminalActionLabelError};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct CommandPaletteItemConfiguration {
@@ -8,12 +8,18 @@ pub(crate) struct CommandPaletteItemConfiguration {
 
 impl CommandPaletteItemConfiguration {
     pub(crate) fn try_new(
-        label: &str,
-        icon_id: &str,
+        label: String,
+        icon_id: String,
     ) -> Result<Self, CommandPaletteItemConfigurationError> {
         Ok(Self {
-            label: TerminalActionLabel::try_new(label)
-                .map_err(|_| CommandPaletteItemConfigurationError::InvalidLabel)?,
+            label: TerminalActionLabel::try_new(label).map_err(|error| match error {
+                TerminalActionLabelError::TooLong => {
+                    CommandPaletteItemConfigurationError::LabelTooLong
+                }
+                TerminalActionLabelError::Empty | TerminalActionLabelError::ControlCharacter => {
+                    CommandPaletteItemConfigurationError::InvalidLabel
+                }
+            })?,
             icon: TerminalActionIcon::try_new(icon_id)
                 .map_err(|_| CommandPaletteItemConfigurationError::InvalidIcon)?,
         })
@@ -27,5 +33,6 @@ impl CommandPaletteItemConfiguration {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum CommandPaletteItemConfigurationError {
     InvalidLabel,
+    LabelTooLong,
     InvalidIcon,
 }

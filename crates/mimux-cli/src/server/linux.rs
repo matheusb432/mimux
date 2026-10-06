@@ -5,13 +5,15 @@ use std::{
     path::Path,
 };
 
+use mimux_models::connections::ConfiguredServerPort;
+
 use super::{ListenerSnapshot, ProcessSnapshot, ServerSnapshot};
 use crate::error::Error;
 
 const PROC_ROOT: &str = "/proc";
 const SERVER_PROCESS_NAME: &str = "mimux-server";
 
-pub(super) fn inspect(port: u16) -> Result<ServerSnapshot, Error> {
+pub(super) fn inspect(port: ConfiguredServerPort) -> Result<ServerSnapshot, Error> {
     inspect_proc(Path::new(PROC_ROOT), port).map_err(|error| {
         Error::Unavailable(format!(
             "Linux server health inspection is unavailable: {error}"
@@ -19,7 +21,7 @@ pub(super) fn inspect(port: u16) -> Result<ServerSnapshot, Error> {
     })
 }
 
-fn inspect_proc(proc_root: &Path, port: u16) -> io::Result<ServerSnapshot> {
+fn inspect_proc(proc_root: &Path, port: ConfiguredServerPort) -> io::Result<ServerSnapshot> {
     let listeners = read_listeners(proc_root, port)?;
     let listener_ids = listeners
         .iter()
@@ -97,7 +99,10 @@ fn socket_inode(target: &Path) -> Option<u64> {
         .ok()
 }
 
-fn read_listeners(proc_root: &Path, port: u16) -> io::Result<Vec<ListenerSnapshot>> {
+fn read_listeners(
+    proc_root: &Path,
+    port: ConfiguredServerPort,
+) -> io::Result<Vec<ListenerSnapshot>> {
     let mut listeners = Vec::new();
     let mut source_found = false;
     for name in ["tcp", "tcp6"] {
@@ -119,12 +124,17 @@ fn read_listeners(proc_root: &Path, port: u16) -> io::Result<Vec<ListenerSnapsho
     Ok(listeners)
 }
 
-fn listeners_on_port(contents: &str, port: u16) -> impl Iterator<Item = ListenerSnapshot> + '_ {
+fn listeners_on_port(
+    contents: &str,
+    port: ConfiguredServerPort,
+) -> impl Iterator<Item = ListenerSnapshot> + '_ {
     contents
         .lines()
         .skip(1)
         .filter_map(parse_listener)
-        .filter_map(move |(candidate_port, listener)| (candidate_port == port).then_some(listener))
+        .filter_map(move |(candidate_port, listener)| {
+            (candidate_port == port.get()).then_some(listener)
+        })
 }
 
 fn parse_listener(line: &str) -> Option<(u16, ListenerSnapshot)> {
@@ -171,16 +181,22 @@ mod tests {
 
     #[test]
     fn extracts_only_listeners_on_the_requested_port() {
-        let listeners = listeners_on_port(TCP, 7777).collect::<Vec<_>>();
+        let listeners = listeners_on_port(TCP, ConfiguredServerPort::try_new(7777).unwrap())
+            .collect::<Vec<_>>();
         assert_eq!(listeners.len(), 1);
         assert_eq!(listeners[0].address, Ipv4Addr::LOCALHOST);
         assert_eq!(listeners[0].id, 12345);
-        assert!(listeners_on_port(TCP, 80).next().is_none());
+        assert!(
+            listeners_on_port(TCP, ConfiguredServerPort::try_new(80).unwrap())
+                .next()
+                .is_none()
+        );
     }
 
     #[test]
     fn extracts_ipv6_loopback_listener() {
-        let listeners = listeners_on_port(TCP6, 7777).collect::<Vec<_>>();
+        let listeners = listeners_on_port(TCP6, ConfiguredServerPort::try_new(7777).unwrap())
+            .collect::<Vec<_>>();
         assert_eq!(listeners.len(), 1);
         assert_eq!(listeners[0].address, Ipv6Addr::LOCALHOST);
         assert_eq!(listeners[0].id, 22345);

@@ -67,6 +67,10 @@ pub enum BenchmarkCase {
     WireProtobufEncode64k,
     WireRawDecode64k,
     WireProtobufDecode64k,
+    WireOutputStandard64k,
+    WireOutputCompressed8k,
+    WireOutputCompressed64k,
+    WireOutputIncompressible64k,
     WireClientHelloEncode,
     WireClientHelloDecode,
     WireClientResizeEncode,
@@ -88,7 +92,7 @@ pub enum BenchmarkCase {
 }
 
 impl BenchmarkCase {
-    const ALL: [Self; 36] = [
+    const ALL: [Self; 40] = [
         Self::TransportReconnectCycle,
         Self::WireSessionNotFound,
         Self::WireRawEncode1b,
@@ -107,6 +111,10 @@ impl BenchmarkCase {
         Self::WireProtobufEncode64k,
         Self::WireRawDecode64k,
         Self::WireProtobufDecode64k,
+        Self::WireOutputStandard64k,
+        Self::WireOutputCompressed8k,
+        Self::WireOutputCompressed64k,
+        Self::WireOutputIncompressible64k,
         Self::WireClientHelloEncode,
         Self::WireClientHelloDecode,
         Self::WireClientResizeEncode,
@@ -153,6 +161,10 @@ impl BenchmarkCase {
             Self::WireProtobufEncode64k => "protobuf/encode/64k",
             Self::WireRawDecode64k => "raw/decode/64k",
             Self::WireProtobufDecode64k => "protobuf/decode/64k",
+            Self::WireOutputStandard64k => "protobuf/output/standard/64k",
+            Self::WireOutputCompressed8k => "protobuf/output/low/8k",
+            Self::WireOutputCompressed64k => "protobuf/output/low/64k",
+            Self::WireOutputIncompressible64k => "protobuf/output/low/incompressible-64k",
             Self::WireClientHelloEncode => "protobuf/client/encode/hello",
             Self::WireClientHelloDecode => "protobuf/client/decode/hello",
             Self::WireClientResizeEncode => "protobuf/client/encode/resize",
@@ -195,6 +207,10 @@ impl BenchmarkCase {
             | Self::WireProtobufEncode64k
             | Self::WireRawDecode64k
             | Self::WireProtobufDecode64k
+            | Self::WireOutputStandard64k
+            | Self::WireOutputCompressed8k
+            | Self::WireOutputCompressed64k
+            | Self::WireOutputIncompressible64k
             | Self::WireClientHelloEncode
             | Self::WireClientHelloDecode
             | Self::WireClientResizeEncode

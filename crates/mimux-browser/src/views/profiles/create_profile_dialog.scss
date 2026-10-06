@@ -1,0 +1,7 @@
+@use "../../shared/styles/management" as management;
+
+@mixin styles {
+  .profile-create-name {
+    @include management.field(1.5, false);
+  }
+}

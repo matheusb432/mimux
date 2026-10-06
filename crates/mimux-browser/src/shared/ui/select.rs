@@ -67,13 +67,13 @@ pub fn Select(
     let error_description_id = error_id.clone();
 
     view! {
-        <div class:w-full=field class:contents=overlay>
-            <div class:relative=field class:w-full=field class:ui-select-overlay-wrapper=overlay>
+        <div class:ui-select-container-field=field class:ui-select-container-overlay=overlay>
+            <div class:ui-select-field-wrapper=field class:ui-select-overlay-wrapper=overlay>
                 <select
                     id=id
                     name=name
                     data-testid=move || test_id.get()
-                    class="peer ui-select"
+                    class="ui-select"
                     class:ui-select-field=field
                     class:ui-select-overlay=overlay
                     aria-label=move || aria_label.get()

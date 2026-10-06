@@ -1,7 +1,7 @@
 use anyhow::Context as _;
 use mimux_models::{
     Project, ProjectAppearance, ProjectColor, ProjectIcon, ProjectId, ProjectMuxSessionName,
-    ProjectName, ProjectPath, ProjectPushNotifications,
+    ProjectName, ProjectPath, ProjectPushNotifications, ProjectQuickReadMode,
     project::{
         terminal_tab_title::ProjectTerminalTabTitle,
         upload_directory::{ProjectUploadDirectory, ProjectUploadDirectoryKind},
@@ -24,6 +24,7 @@ struct ProjectRow {
     terminal_layout_id: Option<i64>,
     terminal_tab_title: String,
     viewable_extensions: String,
+    quick_read_mode: String,
     file_ignore_mode: String,
     upload_directory_kind: String,
     upload_directory: String,
@@ -48,6 +49,7 @@ pub(super) async fn load_projects(
             terminal_layout_id,
             terminal_tab_title AS "terminal_tab_title!",
             viewable_extensions AS "viewable_extensions!",
+            quick_read_mode AS "quick_read_mode!",
             file_ignore_mode AS "file_ignore_mode!",
             upload_directory_kind AS "upload_directory_kind!",
             upload_directory AS "upload_directory!",
@@ -68,12 +70,12 @@ pub(super) async fn load_projects(
 fn decode_project(row: ProjectRow) -> anyhow::Result<Project> {
     let configured_color = row
         .color
-        .map(ProjectColor::try_new)
+        .map(|value| ProjectColor::try_new(&value))
         .transpose()
         .context("validating stored project color")?;
     let color_override = row
         .appearance_color_override
-        .map(ProjectColor::try_new)
+        .map(|value| ProjectColor::try_new(&value))
         .transpose()
         .context("validating stored project color override")?;
     let icon = ProjectIcon::try_new(row.appearance_icon)
@@ -96,13 +98,18 @@ fn decode_project(row: ProjectRow) -> anyhow::Result<Project> {
         ProjectName::try_new(row.display_name).context("validating stored project display name")?,
         ProjectMuxSessionName::try_new(row.mux_session_name)
             .context("validating stored project mux session name")?,
-        ProjectPath::try_new(row.directory).context("validating stored project directory")?,
+        ProjectPath::try_new(row.directory.into())
+            .context("validating stored project directory")?,
         configured_color,
         appearance,
         decode_project_status(row.paused),
     )
     .with_terminal_layout(decode_terminal_layout(row.terminal_layout_id)?)
     .with_viewable_extensions(viewable_extensions)
+    .with_quick_read_mode(
+        ProjectQuickReadMode::try_from(row.quick_read_mode.as_str())
+            .context("validating stored project quick-read mode")?,
+    )
     .with_file_ignore_mode(file_ignore_mode)
     .with_upload_directory(
         ProjectUploadDirectory::try_new(

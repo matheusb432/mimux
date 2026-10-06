@@ -37,14 +37,14 @@ async fn project_creation_in_a_profile_is_atomic_and_preserves_membership_order(
         .await
         .unwrap_err();
     assert_eq!(missing.code(), Code::NotFound);
-    assert!(
+    assert_eq!(
         projects
             .list_projects(ListProjectsRequest {})
             .await
             .unwrap()
             .into_inner()
-            .projects
-            .is_empty()
+            .projects,
+        Vec::<mimux_wire::pb::Project>::new()
     );
     for index in 0..30 {
         projects

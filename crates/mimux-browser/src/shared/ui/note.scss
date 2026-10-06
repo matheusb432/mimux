@@ -1,0 +1,10 @@
+@use "../styles/mixins" as ui;
+
+@mixin base {
+  .ui-note {
+    margin-inline: var(--spacing);
+    margin-block: ui.space(2.5);
+    @include ui.type(xs);
+    color: var(--faint);
+  }
+}

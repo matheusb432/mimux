@@ -75,32 +75,26 @@ fn DpadPreview(disabled: bool) -> impl IntoView {
 
     view! {
         <ComponentPreview>
-            <section
-                data-dpad-design="faceted-disc"
-                class="flex min-h-112 w-full flex-col bg-bg2 px-5 pb-5 pt-4"
-            >
-                <header class="flex items-start justify-between gap-4">
+            <section data-dpad-design="faceted-disc" class="dpad-story">
+                <header class="dpad-story-header">
                     <div>
-                        <h2 class="text-sm font-semibold tracking-wide text-text">{title}</h2>
-                        <p class="mt-1 text-xs text-faint">{description}</p>
+                        <h2 class="dpad-story-title">{title}</h2>
+                        <p class="dpad-story-description">{description}</p>
                     </div>
-                    <span class="rounded-full border border-line bg-surface px-2 py-1 font-mono text-micro tracking-overline text-dim">
-                        "D-PAD"
-                    </span>
+                    <span class="dpad-story-mode">"D-PAD"</span>
                 </header>
 
-                <div class="relative grid min-h-72 flex-1 place-items-center py-4">
-                    <div
-                        aria-hidden="true"
-                        class="absolute inset-x-8 bottom-8 top-8 overflow-hidden rounded-xl border border-line bg-bg px-4 py-3 font-mono text-caption leading-5 text-dim opacity-60"
-                    >
-                        <div class="text-accent">"mimux / terminal"</div>
+                <div class="dpad-story-stage">
+                    <div aria-hidden="true" class="dpad-story-terminal">
+                        <div class="dpad-story-input">"mimux / terminal"</div>
                         <div>"$ cargo test -p mimux-browser"</div>
-                        <div class="text-faint">"running directional input checks..."</div>
+                        <div class="dpad-story-terminal-status">
+                            "running directional input checks..."
+                        </div>
                         <div>"test result: ok"</div>
                     </div>
 
-                    <div class="relative z-10">
+                    <div class="dpad-story-control">
                         <Dpad
                             labels=DirectionalInputLabels::new(
                                 "Unified disc directional pad",
@@ -121,10 +115,10 @@ fn DpadPreview(disabled: bool) -> impl IntoView {
                     </div>
                 </div>
 
-                <footer class="rounded-xl border border-line bg-bg px-3 py-2.5">
-                    <div class="flex items-center justify-between gap-3 font-mono text-micro uppercase tracking-overline">
-                        <span class="text-faint">"Input"</span>
-                        <span data-dpad-status class="text-accent">
+                <footer class="dpad-story-feedback">
+                    <div class="dpad-story-feedback-heading">
+                        <span class="dpad-story-terminal-status">"Input"</span>
+                        <span data-dpad-status class="dpad-story-input">
                             {move || {
                                 if disabled {
                                     return "Unavailable".to_owned();
@@ -149,11 +143,11 @@ fn DpadPreview(disabled: bool) -> impl IntoView {
                                 }
                             }}
                         </span>
-                        <span data-dpad-emission-count class="tabular-nums text-dim">
+                        <span data-dpad-emission-count class="dpad-story-emission-count">
                             {move || format!("{:03}", signals.telemetry.get().emission_count)}
                         </span>
                     </div>
-                    <p class="mt-1.5 text-caption text-dim">
+                    <p class="dpad-story-help">
                         "Tap sends once. Hold repeats after 150 ms. Every wedge meets at center."
                     </p>
                 </footer>

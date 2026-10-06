@@ -1,0 +1,40 @@
+[package]
+name = "mimux-browser-benchmarks"
+version.workspace = true
+edition.workspace = true
+description = "Browser performance benchmarks for Mimux."
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow = { workspace = true }
+mimux-benchmarks = { workspace = true }
+mimux-client = { workspace = true }
+mimux-infra = { workspace = true }
+mimux-models = { workspace = true }
+mimux-ui-contracts = { workspace = true }
+mimux-wire = { workspace = true, features = ["grpc"] }
+parking_lot = "0.12.5"
+playwright-rs = { version = "=0.18.0", default-features = false, features = ["native-tls", "ring"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = [
+    "macros",
+    "rt-multi-thread",
+    "time",
+] }
+
+[[bin]]
+name = "install-browsers"
+path = "src/bin/install_browsers.rs"
+
+[[bench]]
+name = "terminal_xterm"
+harness = false
+
+[lints]
+workspace = true
+
+[target."cfg(unix)".dependencies]
+libc = { workspace = true }

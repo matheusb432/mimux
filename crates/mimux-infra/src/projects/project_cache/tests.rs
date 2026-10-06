@@ -18,7 +18,105 @@ async fn database() -> (SqliteAppDb, tempfile::TempDir) {
 }
 
 fn project_id() -> ProjectId {
-    ProjectId::try_new("MUX").unwrap()
+    ProjectId::try_new("MUX".to_owned()).unwrap()
+}
+
+#[tokio::test]
+async fn quick_read_settings_follow_the_committed_project_across_profiles_and_cached_reads() {
+    use mimux_application::terminal::quick_read::get_terminal_quick_read_policy::{
+        self, GetTerminalQuickReadPolicy,
+    };
+    use mimux_models::{
+        ProjectChanges, ProjectQuickReadMode, ProjectQuickReadPolicy, SessionName, SetField,
+        ViewableFileExtensions,
+    };
+    let (db, _directory) = database().await;
+    sqlx::query("INSERT INTO profile (name, position, appearance_color) VALUES ('work', 0, '#f47700'), ('personal', 1, '#ef72a8')").execute(&db.state.pool).await.unwrap();
+    sqlx::query("INSERT INTO profile_project (profile_id, project_id, position) VALUES (1, 'MUX', 0), (2, 'MUX', 0)").execute(&db.state.pool).await.unwrap();
+    let extensions =
+        ViewableFileExtensions::try_new([".RS", "d.ts", "rs"].map(str::to_owned).to_vec()).unwrap();
+    for mode in [
+        ProjectQuickReadMode::Include,
+        ProjectQuickReadMode::Exclude,
+        ProjectQuickReadMode::Disabled,
+        ProjectQuickReadMode::All,
+    ] {
+        let mut tx = db.begin_write().await.unwrap();
+        db.projects()
+            .update(
+                &project_id(),
+                &ProjectChanges {
+                    quick_read_mode: SetField::Set(mode),
+                    viewable_extensions: SetField::Set(extensions.clone()),
+                    ..ProjectChanges::default()
+                },
+                &mut tx,
+            )
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        for name in ["mimux", "mimux-1", "mimux-2"] {
+            let policy = get_terminal_quick_read_policy::execute(
+                GetTerminalQuickReadPolicy {
+                    session_name: SessionName::try_new(name.to_owned()).unwrap(),
+                },
+                &db,
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                policy,
+                ProjectQuickReadPolicy::new(mode, extensions.clone())
+            );
+        }
+    }
+    db.state.pool.close().await;
+    for name in ["mimux", "mimux-1", "mimux-2", "mimux-3", "unmanaged"] {
+        let policy = get_terminal_quick_read_policy::execute(
+            GetTerminalQuickReadPolicy {
+                session_name: SessionName::try_new(name.to_owned()).unwrap(),
+            },
+            &db,
+        )
+        .await
+        .unwrap();
+        assert!(policy.allows(std::path::Path::new("any.log")));
+    }
+}
+
+#[tokio::test]
+async fn quick_read_policy_resolves_canonical_projects_before_conflicting_numbered_slots() {
+    use mimux_application::terminal::quick_read::get_terminal_quick_read_policy::{
+        self, GetTerminalQuickReadPolicy,
+    };
+    use mimux_models::SessionName;
+    let (db, _directory) = database().await;
+    sqlx::query("UPDATE project SET quick_read_mode = 'disabled' WHERE project_id = 'MUX'")
+        .execute(&db.state.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO project (project_id, display_name, directory, mux_session_name) VALUES ('ALT', 'Other', '/other', 'mimux-1')").execute(&db.state.pool).await.unwrap();
+    for (name, expected) in [
+        ("mimux", false),
+        ("mimux-1", true),
+        ("mimux-1-2", true),
+        ("mimux-2", false),
+        ("mimux-12", true),
+    ] {
+        let policy = get_terminal_quick_read_policy::execute(
+            GetTerminalQuickReadPolicy {
+                session_name: SessionName::try_new(name.to_owned()).unwrap(),
+            },
+            &db,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            policy.allows(std::path::Path::new("note.md")),
+            expected,
+            "{name}"
+        );
+    }
 }
 
 async fn await_cached(db: &SqliteAppDb) -> Arc<[Project]> {
@@ -91,7 +189,8 @@ async fn writes_complete_while_refetch_is_blocked_and_background_work_warms_the_
     assert!(
         tokio::time::timeout(
             Duration::from_millis(100),
-            db.projects().get(&ProjectId::try_new("ZZZ").unwrap(), &db)
+            db.projects()
+                .get(&ProjectId::try_new("ZZZ".to_owned()).unwrap(), &db)
         )
         .await
         .unwrap()

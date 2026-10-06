@@ -3,8 +3,8 @@ use std::collections::VecDeque;
 use crate::{
     Millis,
     limits::{
-        BACKOFF_BASE_MS, BACKOFF_MAX_MS, CONNECTION_READY_TIMEOUT_MS, RESUME_PROBE_TIMEOUT_MS,
-        ReconnectAttempt,
+        BACKOFF_BASE_MS, BACKOFF_MAX_MS, CONNECTION_READY_TIMEOUT_MS,
+        FOREGROUND_RECOVERY_TIMEOUT_MS, RESUME_PROBE_TIMEOUT_MS, ReconnectAttempt,
     },
 };
 
@@ -49,6 +49,7 @@ pub enum ConnectionDeadline {
 pub enum ConnEffect {
     OpenSocket,
     CloseSocket,
+    RecoverTransport,
     SendResumeProbe(u64),
     ResumeVerified,
     ReconcileRendererAfterResume,
@@ -61,6 +62,7 @@ pub struct ConnCore {
     jitter_seed: u64,
     reconnect_at: Option<Millis>,
     connection_ready_deadline: Option<Millis>,
+    foreground_recovery_deadline: Option<Millis>,
     automatic_reconnect: bool,
     resume_strategy: ResumeStrategy,
     resume_probe_sequence: u64,
@@ -81,6 +83,7 @@ impl ConnCore {
             jitter_seed,
             reconnect_at: None,
             connection_ready_deadline: None,
+            foreground_recovery_deadline: None,
             automatic_reconnect: true,
             resume_strategy,
             resume_probe_sequence: 0,
@@ -109,6 +112,7 @@ impl ConnCore {
             ConnInput::VisibilityResumed(now) => self.resume_visibility(now),
             ConnInput::Retry(now) => {
                 self.reconnect_at = None;
+                self.foreground_recovery_deadline = None;
                 self.automatic_reconnect = true;
                 self.transition(ConnState::Connecting);
                 self.request_socket_open(now);
@@ -117,6 +121,7 @@ impl ConnCore {
                 // Clear an earlier reconnect before it can replace this healthy socket.
                 self.reconnect_at = None;
                 self.connection_ready_deadline = None;
+                self.foreground_recovery_deadline = None;
                 self.transition(ConnState::Connected);
             }
             ConnInput::SocketClosed(now) => {
@@ -134,6 +139,7 @@ impl ConnCore {
                     .is_some_and(|probe| probe.nonce == nonce)
                 {
                     self.resume_probe = None;
+                    self.foreground_recovery_deadline = None;
                     self.pending.push_back(ConnEffect::ResumeVerified);
                 }
             }
@@ -141,6 +147,7 @@ impl ConnCore {
                 self.automatic_reconnect = enabled;
                 if !enabled {
                     self.resume_probe = None;
+                    self.foreground_recovery_deadline = None;
                 }
             }
             ConnInput::Rejected => {
@@ -161,11 +168,13 @@ impl ConnCore {
     fn resume_visibility(&mut self, now: Millis) {
         self.pending
             .push_back(ConnEffect::ReconcileRendererAfterResume);
-        if !self.automatic_reconnect || matches!(self.state, ConnState::New | ConnState::Failed) {
+        if !self.automatic_reconnect || self.state == ConnState::New {
             return;
         }
         if self.resume_strategy == ResumeStrategy::Probe && self.state == ConnState::Connected {
             if self.resume_probe.is_none() {
+                self.foreground_recovery_deadline =
+                    Some(now.saturating_add(FOREGROUND_RECOVERY_TIMEOUT_MS));
                 self.resume_probe_sequence = self.resume_probe_sequence.wrapping_add(1);
                 self.resume_probe = Some(ResumeProbe {
                     nonce: self.resume_probe_sequence,
@@ -176,6 +185,8 @@ impl ConnCore {
             }
             return;
         }
+        self.foreground_recovery_deadline =
+            Some(now.saturating_add(FOREGROUND_RECOVERY_TIMEOUT_MS));
         self.reopen_after_resume(now);
     }
 
@@ -203,6 +214,7 @@ impl ConnCore {
             && now >= deadline
         {
             self.connection_ready_deadline = None;
+            self.pending.push_back(ConnEffect::RecoverTransport);
             self.pending.push_back(ConnEffect::CloseSocket);
             self.schedule_reconnect(now);
         }
@@ -228,7 +240,11 @@ impl ConnCore {
 
     fn request_socket_open(&mut self, now: Millis) {
         self.resume_probe = None;
-        self.connection_ready_deadline = Some(now.saturating_add(CONNECTION_READY_TIMEOUT_MS));
+        self.connection_ready_deadline = Some(
+            self.foreground_recovery_deadline
+                .take()
+                .unwrap_or_else(|| now.saturating_add(CONNECTION_READY_TIMEOUT_MS)),
+        );
         self.pending.push_back(ConnEffect::OpenSocket);
     }
 
@@ -236,6 +252,7 @@ impl ConnCore {
         self.resume_probe = None;
         self.reconnect_at = None;
         self.connection_ready_deadline = None;
+        self.foreground_recovery_deadline = None;
         self.transition(ConnState::Failed);
     }
 

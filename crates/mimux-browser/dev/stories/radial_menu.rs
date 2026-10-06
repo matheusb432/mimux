@@ -54,7 +54,7 @@ fn orbit() -> AnyView {
         Err(error) => {
             return view! {
                 <ComponentPreview>
-                    <span class="text-sm text-danger">{error.to_string()}</span>
+                    <span class="radial-story-error">{error.to_string()}</span>
                 </ComponentPreview>
             }
             .into_any();
@@ -70,7 +70,7 @@ fn orbit() -> AnyView {
         Err(error) => {
             return view! {
                 <ComponentPreview>
-                    <span class="text-sm text-danger">{error.to_string()}</span>
+                    <span class="radial-story-error">{error.to_string()}</span>
                 </ComponentPreview>
             }
             .into_any();
@@ -87,7 +87,7 @@ fn orbit() -> AnyView {
         Err(error) => {
             return view! {
                 <ComponentPreview>
-                    <span class="text-sm text-danger">{error.to_string()}</span>
+                    <span class="radial-story-error">{error.to_string()}</span>
                 </ComponentPreview>
             }
             .into_any();
@@ -98,9 +98,9 @@ fn orbit() -> AnyView {
 
     view! {
         <ComponentPreview>
-            <div class="flex w-full flex-col items-center gap-2">
-                <div class="relative h-80 w-full">
-                    <div class="absolute bottom-0 right-0">
+            <div class="radial-story">
+                <div class="radial-story-stage">
+                    <div class="radial-story-menu">
                         <RadialMenu
                             state
                             actions_id="radial-menu-preview-actions"
@@ -114,7 +114,7 @@ fn orbit() -> AnyView {
                         />
                     </div>
                 </div>
-                <span class="text-xs text-dim" aria-live="polite">
+                <span class="radial-story-status" aria-live="polite">
                     {move || selected_action.get()}
                 </span>
             </div>
@@ -178,7 +178,7 @@ fn grouped_session_tabs() -> AnyView {
         Err(error) => {
             return view! {
                 <ComponentPreview>
-                    <span class="text-sm text-danger">{error.to_string()}</span>
+                    <span class="radial-story-error">{error.to_string()}</span>
                 </ComponentPreview>
             }
             .into_any();
@@ -197,7 +197,7 @@ fn grouped_session_tabs() -> AnyView {
         Err(error) => {
             return view! {
                 <ComponentPreview>
-                    <span class="text-sm text-danger">{error.to_string()}</span>
+                    <span class="radial-story-error">{error.to_string()}</span>
                 </ComponentPreview>
             }
             .into_any();
@@ -207,7 +207,7 @@ fn grouped_session_tabs() -> AnyView {
     let radial_menu_state = use_radial_menu(Signal::derive(move || Some(graph.get_value())));
     view! {
         <ComponentPreview>
-            <div data-component-preview-fill class="relative h-112 overflow-hidden bg-bg2">
+            <div data-component-preview-fill class="radial-terminal-story">
                 <TabRail
                     aria_label="MUX-0152 project tabs"
                     start_el=move || {
@@ -296,8 +296,8 @@ fn grouped_session_tabs() -> AnyView {
                         </TabRailItemTrigger>
                     </TabRailItem>
                 </TabRail>
-                <div class="flex h-full flex-col px-4 pb-20 pt-5 font-mono">
-                    <span class="text-caption text-faint">
+                <div class="radial-terminal-story-content">
+                    <span class="radial-terminal-story-caption">
                         {move || {
                             let selected_index = selected_session_index.get();
                             session_names
@@ -309,16 +309,18 @@ fn grouped_session_tabs() -> AnyView {
                                 })
                         }}
                     </span>
-                    <div class="mt-4 flex flex-1 flex-col gap-2 text-xs text-dim">
-                        <span class="text-text">"mimux@phone:~/projects/mimux$"</span>
+                    <div class="radial-terminal-story-output">
+                        <span class="radial-terminal-story-prompt">
+                            "mimux@phone:~/projects/mimux$"
+                        </span>
                         <span>"Swipe up/down to move within this project."</span>
                         <span>"Horizontal swipes keep moving between project tabs."</span>
                     </div>
-                    <span class="pr-14 text-caption text-accent" aria-live="polite">
+                    <span class="radial-terminal-story-status" aria-live="polite">
                         {move || status.get()}
                     </span>
                 </div>
-                <div class="absolute bottom-3 right-3">
+                <div class="radial-terminal-story-menu">
                     <RadialMenu
                         state=radial_menu_state
                         actions_id="mux-0152-preview-actions"

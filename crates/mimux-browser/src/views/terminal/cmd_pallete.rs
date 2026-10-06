@@ -176,11 +176,11 @@ mod tests {
     }
 
     fn label(value: &str) -> TerminalActionLabel {
-        TerminalActionLabel::try_new(value).unwrap()
+        TerminalActionLabel::try_new(value.to_owned()).unwrap()
     }
 
     fn icon(value: &str) -> TerminalActionIcon {
-        TerminalActionIcon::try_new(value).unwrap()
+        TerminalActionIcon::try_new(value.to_owned()).unwrap()
     }
 
     fn accepting_action_handlers() -> TerminalActionHandlers {
@@ -195,7 +195,7 @@ mod tests {
                 Some(label("Clear")),
                 icon("eraser"),
                 TerminalActionDefinition::Text(TerminalTextAction::new(
-                    TerminalActionText::try_new("clear").unwrap(),
+                    TerminalActionText::try_new("clear".to_owned()).unwrap(),
                     false,
                 )),
             ),
@@ -203,7 +203,7 @@ mod tests {
         let graph = CmdPaletteMenuGraph::try_new(
             menu_id(1),
             vec![
-                CmdPaletteMenu::new(
+                CmdPaletteMenu::try_new(
                     menu_id(1),
                     label("Main"),
                     icon("circle-dot"),
@@ -216,13 +216,15 @@ mod tests {
                             .unwrap(),
                         ),
                     ],
-                ),
-                CmdPaletteMenu::new(
+                )
+                .unwrap(),
+                CmdPaletteMenu::try_new(
                     menu_id(2),
                     label("Tools"),
                     icon("wrench"),
                     vec![CmdPaletteMenuTarget::Action(action_id(7))],
-                ),
+                )
+                .unwrap(),
             ],
         )
         .unwrap();

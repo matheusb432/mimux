@@ -6,6 +6,7 @@ service SystemSettingsService {
   rpc GetSystemSettings(GetSystemSettingsRequest) returns (GetSystemSettingsResponse);
   rpc SetTerminalShellLifecycle(SetTerminalShellLifecycleRequest) returns (SetTerminalShellLifecycleResponse);
   rpc SetFileIconTheme(SetFileIconThemeRequest) returns (SetFileIconThemeResponse);
+  rpc SetTerminalTabTitleMode(SetTerminalTabTitleModeRequest) returns (SetTerminalTabTitleModeResponse);
   rpc EnableAutostart(EnableAutostartRequest) returns (EnableAutostartResponse);
   rpc DisableAutostart(DisableAutostartRequest) returns (DisableAutostartResponse);
 }
@@ -32,6 +33,14 @@ message SetFileIconThemeResponse {
   SystemSettings settings = 1;
 }
 
+message SetTerminalTabTitleModeRequest {
+  TerminalTabTitleMode terminal_tab_title_mode = 1;
+}
+
+message SetTerminalTabTitleModeResponse {
+  SystemSettings settings = 1;
+}
+
 message EnableAutostartRequest {}
 
 message EnableAutostartResponse {}
@@ -45,6 +54,7 @@ message SystemSettings {
   TerminalShellLifecycle active_terminal_shell_lifecycle = 2;
   bool autostart_enabled = 3;
   FileIconTheme file_icon_theme = 4;
+  TerminalTabTitleMode terminal_tab_title_mode = 5;
 }
 
 enum TerminalShellLifecycle {
@@ -59,4 +69,11 @@ enum FileIconTheme {
   FILE_ICON_THEME_CATPPUCCIN_LATTE = 1;
   FILE_ICON_THEME_CATPPUCCIN_MACCHIATO = 2;
   FILE_ICON_THEME_MATERIAL = 3;
+}
+
+enum TerminalTabTitleMode {
+  TERMINAL_TAB_TITLE_MODE_UNSPECIFIED = 0;
+  TERMINAL_TAB_TITLE_MODE_NAME = 1;
+  TERMINAL_TAB_TITLE_MODE_TERMINAL = 2;
+  TERMINAL_TAB_TITLE_MODE_NAME_AND_TERMINAL = 3;
 }

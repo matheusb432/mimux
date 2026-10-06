@@ -114,12 +114,12 @@ pub(super) fn ProfileAppearanceEditor(
     let i18n = use_i18n();
     let profiles = use_list_profiles();
     view! {
-        <div class="flex items-center justify-between gap-3 mb-4">
+        <div class="profile-appearance-heading">
             <div>
                 <crate::shared::ui::eyebrow::Eyebrow>
                     {t_string!(i18n, profile_appearance.title)}
                 </crate::shared::ui::eyebrow::Eyebrow>
-                <p class="mt-1 text-xs text-dim">
+                <p class="profile-appearance-hint">
                     {t_string!(i18n, profile_appearance.description)}
                 </p>
                 <Show when=move || state.dirty()>
@@ -132,7 +132,7 @@ pub(super) fn ProfileAppearanceEditor(
                 state.draft.get().map(|appearance| view! { <ProfileAppearanceMark appearance /> })
             }}
         </div>
-        <fieldset disabled=move || state.save.pending().get() class="min-w-0 disabled:opacity-60">
+        <fieldset disabled=move || state.save.pending().get() class="profile-appearance-fields">
             <ProfileAppearanceFields state />
         </fieldset>
         <ProfileAppearanceFeedback
@@ -221,7 +221,7 @@ fn ProfileAppearanceFeedback(
             <LoadingPing label=t_string!(i18n, profile_detail.loading) />
         </Show>
         <Show when=move || profiles.with(|result| matches!(result, Some(Err(_))))>
-            <p role="alert" class="mt-2 text-sm text-danger">
+            <p role="alert" class="profile-appearance-error">
                 {move || t_string!(i18n, errors.api.list_profiles.unexpected)}
             </p>
             <Button
@@ -234,7 +234,7 @@ fn ProfileAppearanceFeedback(
         </Show>
         <p
             role="status"
-            class="mt-2 text-sm text-danger"
+            class="profile-appearance-error"
             data-testid=test_ids::PROFILE_APPEARANCE_ERROR.value()
         >
             {move || message.get()}
@@ -278,8 +278,8 @@ fn ProfileAppearanceFields(state: ProfileAppearanceEditorState) -> impl IntoView
         })
         .collect();
     view! {
-        <div class="grid gap-4 sm:grid-cols-[minmax(0,1fr)_16rem]">
-            <div class="min-w-0">
+        <div class="profile-appearance-layout">
+            <div class="profile-appearance-column">
                 <IconPicker
                     options
                     selected_id=Signal::derive(move || {
@@ -303,7 +303,7 @@ fn ProfileAppearanceFields(state: ProfileAppearanceEditorState) -> impl IntoView
                     })
                 />
             </div>
-            <div class="min-w-0">
+            <div class="profile-appearance-column">
                 <ColorPicker
                     mode=ColorPickerMode::Presets
                     value=Signal::derive(move || state.draft.get().map(|draft| draft.color().rgb()))

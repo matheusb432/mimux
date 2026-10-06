@@ -1,6 +1,9 @@
-use std::{collections::HashSet, sync::Arc};
+use std::sync::Arc;
 
-use mimux_models::{ProjectId, ProjectMuxSessionName, ProjectPath, SessionName};
+use mimux_models::{
+    ProjectId, ProjectMuxSessionName, ProjectPath, SessionName,
+    project::session_selection::ProjectTerminalSessionSelection,
+};
 use thiserror::Error;
 
 use crate::{
@@ -11,7 +14,7 @@ use crate::{
 #[derive(Debug)]
 pub struct CreateProjectTerminalSessions {
     pub project_id: ProjectId,
-    pub session_names: Vec<SessionName>,
+    pub session_names: ProjectTerminalSessionSelection,
 }
 
 #[derive(Debug, Error)]
@@ -24,10 +27,6 @@ pub enum ProjectTerminalSessionCreationError {
 
 #[derive(Debug, Error)]
 pub enum CreateProjectTerminalSessionsError {
-    #[error("at least one terminal session must be selected")]
-    EmptySelection,
-    #[error("terminal session is selected more than once: {session_name}")]
-    DuplicateSelection { session_name: SessionName },
     #[error("project not found: {project_id}")]
     ProjectNotFound { project_id: ProjectId },
     #[error("terminal session does not belong to project: {project_id}/{session_name}")]
@@ -58,8 +57,6 @@ pub async fn execute(
     db: &impl AppDb,
     terminal: Arc<dyn TerminalClient>,
 ) -> Result<(), CreateProjectTerminalSessionsError> {
-    validate_selection_shape(&command.session_names)?;
-
     let projects = db.projects().list(db).await?;
     let project = projects
         .iter()
@@ -78,27 +75,9 @@ pub async fn execute(
         &command.project_id,
         &mux_session_name,
         &other_session_names,
-        &command.session_names,
+        command.session_names.as_slice(),
     )?;
     create_sessions(terminal, command.project_id, directory, session_names).await
-}
-
-fn validate_selection_shape(
-    session_names: &[SessionName],
-) -> Result<(), CreateProjectTerminalSessionsError> {
-    if session_names.is_empty() {
-        return Err(CreateProjectTerminalSessionsError::EmptySelection);
-    }
-    let mut unique = HashSet::with_capacity(session_names.len());
-    if let Some(session_name) = session_names
-        .iter()
-        .find(|session_name| !unique.insert((*session_name).clone()))
-    {
-        return Err(CreateProjectTerminalSessionsError::DuplicateSelection {
-            session_name: session_name.clone(),
-        });
-    }
-    Ok(())
 }
 
 fn validate_and_order_selection(
@@ -182,6 +161,7 @@ mod tests {
             &self,
             _target: &TerminalTarget,
             _dimensions: TerminalDimensions,
+            _visibility: mimux_models::terminal::TerminalVisibility,
         ) -> Result<Box<dyn TerminalSession>, TerminalClientError> {
             Err(TerminalClientError::Open(anyhow::anyhow!(
                 "creation tests open no terminals"
@@ -202,7 +182,7 @@ mod tests {
     }
 
     fn session_name(value: &str) -> SessionName {
-        SessionName::try_new(value).unwrap()
+        SessionName::try_new(value.to_owned()).unwrap()
     }
 
     #[tokio::test]
@@ -217,8 +197,8 @@ mod tests {
         });
         let error = create_sessions(
             terminal,
-            ProjectId::try_new("MUX").unwrap(),
-            ProjectPath::try_new("/projects/mux").unwrap(),
+            ProjectId::try_new("MUX".to_owned()).unwrap(),
+            ProjectPath::try_new("/projects/mux".into()).unwrap(),
             vec![session_name("mux-1"), session_name("mux-2")],
         )
         .await

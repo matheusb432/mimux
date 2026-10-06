@@ -1,0 +1,78 @@
+@use "../../../shared/styles/mixins" as ui;
+
+@mixin terminal-layout-heading-composition {
+  .terminal-layout-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: ui.space(3);
+  }
+}
+
+@mixin terminal-setup-delete-title-composition {
+  .terminal-setup-delete-title {
+    @include ui.type(sm);
+    font-weight: var(--font-weight-semibold);
+    color: var(--text);
+  }
+
+  .terminal-setup-delete-description {
+    margin-top: var(--spacing);
+    margin-bottom: ui.space(3);
+    @include ui.type(xs);
+    line-height: var(--leading-relaxed);
+    color: var(--dim);
+  }
+}
+
+@mixin terminal-layout-appearance-heading-composition {
+  .terminal-layout-appearance-heading {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: ui.space(3);
+  }
+
+  .terminal-layout-appearance-title {
+    display: flex;
+    align-items: center;
+    gap: ui.space(2);
+  }
+
+  .terminal-layout-appearance-hint {
+    margin-top: var(--spacing);
+    @include ui.type(xs);
+    line-height: var(--leading-relaxed);
+    color: var(--dim);
+  }
+
+  .terminal-layout-appearance-icon {
+    display: contents;
+  }
+
+  .terminal-layout-appearance-name {
+    max-width: ui.space(24);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    @include ui.type(xs);
+    font-weight: var(--font-weight-semibold);
+  }
+}
+
+@mixin terminal-setup-field-composition {
+  .terminal-setup-field, .terminal-layout-field {
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    gap: ui.space(1.5);
+  }
+}
+
+@mixin terminal-layout-tab-panel-composition {
+  .terminal-layout-tab-panel {
+    &[data-hidden="true"] {
+      display: none;
+    }
+  }
+}

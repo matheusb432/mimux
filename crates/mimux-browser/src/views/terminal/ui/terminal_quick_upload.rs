@@ -1,9 +1,12 @@
 use leptos::{prelude::*, task::spawn_local};
+use leptos_i18n::t_string;
 use mimux_i18n::use_i18n;
 use mimux_models::UploadDirectoryPath;
 
 use super::super::{
-    profile_terminal_tabs::ProfileTerminalTabsContext, terminal_state::TerminalSessionsContext,
+    profile_terminal_tabs::ProfileTerminalTabsContext,
+    terminal_model::terminal_pasted_path::shell_escaped_path,
+    terminal_state::TerminalSessionsContext,
 };
 use crate::{
     shared::{clipboard, toast::toast_context::ToastContext},
@@ -55,5 +58,23 @@ pub(in crate::views::terminal) fn TerminalQuickUpload() -> impl IntoView {
             report_path_copy(copy.await, toasts, i18n.get_locale_untracked());
         });
     });
-    view! { <UploadFileAction directory constraints control test_ids=UploadTestIds::QUICK on_copy /> }
+    let on_paste = Callback::new(move |path: String| {
+        let path = shell_escaped_path(&path);
+        let pasted = sessions
+            .try_with_active_capabilities_untracked(|capabilities| (capabilities.paste)(&path));
+        if !pasted {
+            toasts.warning(t_string!(i18n, terminal_clipboard.not_ready_for_paste));
+        }
+        sessions.restore_keyboard_focus();
+    });
+    view! {
+        <UploadFileAction
+            directory
+            constraints
+            control
+            test_ids=UploadTestIds::QUICK
+            on_copy
+            on_paste
+        />
+    }
 }

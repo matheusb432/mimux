@@ -88,7 +88,7 @@ pub(crate) fn use_update_project(
         async move {
             let result = update_project(&grpc_client, request_value).await;
             on_result(result.clone());
-            reconcile_project_queries_after_mutation(query_client, &result).await;
+            reconcile_project_queries_after_mutation(query_client, &grpc_client, &result).await;
         }
     })
 }
@@ -101,7 +101,7 @@ mod tests {
     use super::*;
 
     fn project_id() -> ProjectId {
-        ProjectId::try_new("MUX").unwrap()
+        ProjectId::try_new("MUX".to_owned()).unwrap()
     }
 
     #[test]
@@ -109,7 +109,9 @@ mod tests {
         let update = UpdateProject::new(
             project_id(),
             ProjectChanges {
-                display_name: SetField::Set(ProjectName::try_new("Mimux browser").unwrap()),
+                display_name: SetField::Set(
+                    ProjectName::try_new("Mimux browser".to_owned()).unwrap(),
+                ),
                 ..ProjectChanges::default()
             },
         );
@@ -122,7 +124,7 @@ mod tests {
         assert_eq!(changes.mux_session_name, None);
         assert_eq!(changes.color, None);
         assert_eq!(changes.push_notifications, None);
-        assert!(request.acknowledged_warnings.is_empty());
+        assert_eq!(request.acknowledged_warnings, Vec::<i32>::new());
     }
 
     #[test]
@@ -131,7 +133,7 @@ mod tests {
             project_id(),
             ProjectChanges {
                 mux_session_name: SetField::Set(
-                    ProjectMuxSessionName::try_new("mimux-phone").unwrap(),
+                    ProjectMuxSessionName::try_new("mimux-phone".to_owned()).unwrap(),
                 ),
                 ..ProjectChanges::default()
             },

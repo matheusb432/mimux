@@ -1,0 +1,40 @@
+@use "../styles/mixins" as ui;
+
+@mixin styles {
+  .ui-paginated-grid {
+    position: relative;
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: ui.space(1.5);
+
+    @media (width >= 40rem) {
+      grid-template-columns: repeat(8, minmax(0, 1fr));
+    }
+  }
+
+  .ui-paginated-grid-pagination {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: ui.space(2);
+  }
+
+  .ui-paginated-grid-page-label {
+    min-width: ui.space(16);
+    text-align: center;
+    @include ui.type(caption);
+    font-weight: var(--font-weight-semibold);
+    color: var(--dim);
+  }
+}
+
+@mixin presentation-styles {
+  .ui-paginated-grid { margin-top: ui.space(2); }
+
+  .ui-paginated-grid-pagination { margin-top: ui.space(3); }
+
+  .ui-paginated-grid-pagination-placeholder {
+    margin-top: ui.space(3);
+    height: ui.space(11);
+  }
+}

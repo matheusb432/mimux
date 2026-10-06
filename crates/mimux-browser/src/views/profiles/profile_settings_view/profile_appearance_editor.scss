@@ -1,0 +1,36 @@
+@use "../../../shared/styles/mixins" as ui;
+@use "../../../shared/styles/management" as management;
+
+@mixin editor {
+  .profile-appearance-hint {
+    @include management.hint;
+    margin-top: var(--spacing);
+  }
+
+  .profile-appearance-fields {
+    min-width: 0;
+
+    &:disabled {
+      opacity: 0.6;
+    }
+  }
+
+  .profile-appearance-error {
+    @include ui.type(sm);
+    margin-top: ui.space(2);
+    color: var(--danger);
+  }
+
+  .profile-appearance-layout {
+    display: grid;
+    gap: ui.space(4);
+
+    @media (width >= 40rem) {
+      grid-template-columns: minmax(0, 1fr) 16rem;
+    }
+  }
+
+  .profile-appearance-column {
+    min-width: 0;
+  }
+}

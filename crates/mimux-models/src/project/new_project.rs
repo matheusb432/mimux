@@ -1,7 +1,7 @@
 use super::{
     ProjectColor, ProjectFileIgnoreMode, ProjectId, ProjectMuxSessionName, ProjectName,
     ProjectPath, ProjectPushNotifications, ViewableFileExtensions,
-    upload_directory::ProjectUploadDirectory,
+    quick_read::ProjectQuickReadMode, upload_directory::ProjectUploadDirectory,
 };
 use crate::terminal_layout::ProjectTerminalLayout;
 
@@ -18,6 +18,7 @@ pub struct NewProject {
     pub mux_session_name: ProjectMuxSessionName,
     pub color: Option<ProjectColor>,
     pub viewable_extensions: ViewableFileExtensions,
+    pub quick_read_mode: ProjectQuickReadMode,
     pub file_ignore_mode: ProjectFileIgnoreMode,
     pub upload_directory: ProjectUploadDirectory,
     pub terminal_layout: ProjectTerminalLayout,
@@ -40,6 +41,7 @@ impl NewProject {
             mux_session_name,
             color: None,
             viewable_extensions: ViewableFileExtensions::default(),
+            quick_read_mode: ProjectQuickReadMode::default(),
             file_ignore_mode: ProjectFileIgnoreMode::default(),
             upload_directory: ProjectUploadDirectory::default(),
             terminal_layout: ProjectTerminalLayout::default(),

@@ -40,7 +40,7 @@ pub async fn run() -> anyhow::Result<()> {
                 operational_multiplexer(cli.serve.mux).await?,
                 resolved_home()?,
             );
-            crate::picker::run_pick(multiplexer.as_ref(), arguments.attach.as_deref())
+            crate::picker::run_pick(multiplexer.as_ref(), arguments.attach.as_ref())
         }
         Some(Cmd::Data(command)) => {
             let data_root = application_data_root(
@@ -329,10 +329,7 @@ async fn compose_connections(
             security.clone(),
             crate::connections::protect,
         ))
-        .layer(axum::middleware::from_fn_with_state(
-            crate::connections::cross_origin_layer(),
-            crate::connections::allow_cross_origin,
-        ));
+        .route_layer(crate::connections::cross_origin_layer());
     let application = std::sync::Arc::new(application);
     lan.initialize(&application).await?;
     Ok((application, grpc_health, lan, security))

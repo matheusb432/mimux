@@ -1,0 +1,198 @@
+@use "../../../shared/styles/mixins" as ui;
+
+@mixin styles {
+  .files-markdown-preview {
+    min-height: 0;
+    flex: 1;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding-inline: ui.space(4);
+    padding-top: ui.space(3);
+    padding-bottom: ui.space(6);
+    @include ui.type(base);
+    line-height: var(--leading-relaxed);
+    overflow-wrap: break-word;
+    color: var(--text);
+
+    @include ui.motion {
+      scroll-behavior: smooth;
+    }
+
+    :where(h1, h2, h3, h4, h5, h6) {
+      margin-top: ui.space(6);
+      margin-bottom: ui.space(3);
+      line-height: var(--leading-snug);
+      font-weight: var(--font-weight-semibold);
+    }
+
+    h1 {
+      border-bottom: 1px solid var(--line);
+      padding-bottom: ui.space(2);
+      @include ui.type(2xl);
+      line-height: var(--leading-snug);
+    }
+
+    h2 {
+      border-bottom: 1px solid var(--line);
+      padding-bottom: ui.space(1.5);
+      @include ui.type(xl);
+      line-height: var(--leading-snug);
+    }
+
+    h3 {
+      @include ui.type(lg);
+      line-height: var(--leading-snug);
+    }
+
+    :where(h5, h6) {
+      @include ui.type(sm);
+      line-height: var(--leading-snug);
+    }
+
+    h6 {
+      color: var(--dim);
+    }
+
+    :where(p, ul, ol, blockquote, pre, table) {
+      margin-block: ui.space(3);
+    }
+
+    > :first-child {
+      margin-top: 0;
+    }
+
+    ul {
+      list-style-type: disc;
+      padding-left: ui.space(6);
+    }
+
+    ol {
+      list-style-type: decimal;
+      padding-left: ui.space(6);
+    }
+
+    li + li {
+      margin-top: var(--spacing);
+    }
+
+    li > :where(ul, ol) {
+      margin-block: var(--spacing);
+    }
+
+    li:has(> input[type="checkbox"]) {
+      list-style-type: none;
+    }
+
+    li > input[type="checkbox"] {
+      margin-right: ui.space(1.5);
+      margin-left: ui.space(-5);
+      accent-color: var(--accent);
+    }
+
+    a {
+      color: var(--accent);
+      text-decoration-line: underline;
+      text-underline-offset: 2px;
+    }
+
+    :not(pre) > code {
+      border-radius: 0.25rem;
+      background-color: var(--surface2);
+      padding-inline: var(--spacing);
+      padding-block: ui.space(0.5);
+      font-family: "Maple Mono", ui-monospace, monospace;
+      font-size: 0.875em;
+    }
+
+    pre {
+      border-radius: var(--radius-lg);
+      border: 1px solid var(--line);
+      background-color: var(--surface);
+      padding-inline: ui.space(3);
+      padding-block: ui.space(2.5);
+      font-family: "Maple Mono", ui-monospace, monospace;
+      @include ui.type(xs);
+      line-height: var(--leading-normal);
+      white-space: pre-wrap;
+      tab-size: 4;
+    }
+
+    .markdown-front-matter {
+      color: var(--dim);
+    }
+
+    blockquote {
+      border: 0 solid var(--line);
+      border-left-width: 4px;
+      padding-left: ui.space(3);
+      color: var(--dim);
+    }
+
+    .markdown-alert-note, .markdown-alert-important {
+      border-color: var(--accent);
+    }
+
+    .markdown-alert-tip {
+      border-color: var(--accent2);
+    }
+
+    .markdown-alert-warning {
+      border-color: var(--warning);
+    }
+
+    .markdown-alert-caution {
+      border-color: var(--danger);
+    }
+
+    hr {
+      margin-block: ui.space(6);
+      border-color: var(--line);
+    }
+
+    table {
+      display: block;
+      max-width: 100%;
+      border-collapse: collapse;
+      overflow-x: auto;
+      @include ui.type(sm);
+      line-height: var(--leading-relaxed);
+    }
+
+    :where(th, td) {
+      border: 1px solid var(--line);
+      padding-inline: ui.space(2.5);
+      padding-block: ui.space(1.5);
+    }
+
+    th {
+      background-color: var(--surface);
+      font-weight: var(--font-weight-semibold);
+    }
+
+    img {
+      display: inline-block;
+      height: auto;
+      max-width: 100%;
+    }
+
+    .markdown-footnote-definition {
+      margin-block: ui.space(2);
+      display: flex;
+      align-items: baseline;
+      gap: ui.space(2);
+      @include ui.type(sm);
+      color: var(--dim);
+      line-height: var(--leading-relaxed);
+    }
+
+    .markdown-footnote-definition > p {
+      margin-block: 0;
+    }
+
+    .markdown-footnote-label {
+      position: static;
+      @include ui.type(xs);
+      line-height: var(--leading-relaxed);
+    }
+  }
+}

@@ -14,13 +14,14 @@ clap = { workspace = true }
 anyhow = { workspace = true }
 which = "8"
 ctrlc = { version = "3", features = ["termination"] }
-sha2 = { workspace = true }
 tempfile = { workspace = true }
 cargo_metadata = { workspace = true }
 resvg = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["rt", "time", "process"] }
+grass = { version = "0.13.4", default-features = false }
+lightningcss = { version = "=1.0.0-alpha.71", default-features = false }
 
 [dev-dependencies]
 assert_cmd = "2"

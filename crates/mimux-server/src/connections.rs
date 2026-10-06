@@ -330,24 +330,6 @@ pub(crate) fn cross_origin_layer() -> tower_http::cors::CorsLayer {
         .max_age(std::time::Duration::from_secs(600))
 }
 
-/// Applies `cors` to protected routes only. Static assets keep their headers, because the
-/// service worker matches cached assets by `Vary`.
-pub(crate) async fn allow_cross_origin(
-    State(cors): State<tower_http::cors::CorsLayer>,
-    request: Request,
-    next: Next,
-) -> Response {
-    use tower::{Layer as _, ServiceExt as _};
-
-    if ProtectedRoute::classify(request.method(), request.uri().path()).is_none() {
-        return next.run(request).await;
-    }
-    match cors.layer(next).oneshot(request).await {
-        Ok(response) => response,
-        Err(infallible) => match infallible {},
-    }
-}
-
 pub(crate) async fn protect(
     State(security): State<ConnectionSecurity>,
     mut request: Request,

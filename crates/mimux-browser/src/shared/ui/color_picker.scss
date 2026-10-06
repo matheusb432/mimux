@@ -1,0 +1,80 @@
+@use "../styles/mixins" as ui;
+
+@mixin styles {
+  .ui-color-picker-surface {
+    margin-top: ui.space(2);
+    display: block;
+    border-radius: var(--radius-xl);
+    border-style: solid;
+    border-width: 1px;
+    background-color: var(--surface);
+    padding: ui.space(2);
+  }
+
+  .ui-color-picker-header {
+    margin-bottom: ui.space(2);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: ui.space(3);
+    padding-inline: var(--spacing);
+  }
+}
+
+@mixin presentation-styles {
+  .ui-color-picker-heading { margin: ui.space(4) 0 ui.space(2); }
+
+  .ui-color-picker-description {
+    @include ui.type(xs);
+    line-height: var(--leading-relaxed);
+    color: var(--faint);
+  }
+
+  .ui-color-picker-surface {
+    border-color: var(--line);
+
+    &[data-selected="true"] {
+      border-color: var(--accent);
+      @include ui.alpha(background-color, var(--accent), 10%);
+    }
+  }
+
+  .ui-color-picker-label {
+    @include ui.type(xs);
+    font-weight: var(--font-weight-semibold);
+    color: var(--dim);
+  }
+
+  .ui-color-picker-value {
+    font-family: "Maple Mono", ui-monospace, monospace;
+    @include ui.type(xs);
+    color: var(--faint);
+  }
+
+  .ui-color-picker-presets {
+    display: grid;
+    margin-top: ui.space(2);
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: ui.space(2);
+
+    @media (width >= 40rem) { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  }
+
+  .ui-color-picker-swatch {
+    width: ui.space(5);
+    height: ui.space(5);
+    border-radius: ui.$round-radius;
+    border: 2px solid;
+    @include ui.alpha(border-color, var(--text), 30%);
+  }
+
+  .ui-color-picker-preset-label {
+    max-width: 100%;
+    padding-inline: var(--spacing);
+    text-align: center;
+    @include ui.type(xs);
+    font-weight: var(--font-weight-semibold);
+    line-height: var(--leading-snug);
+    color: var(--dim);
+  }
+}

@@ -1,6 +1,6 @@
 # Mimux
 
-Mimux is a Linux phone terminal and file viewer built as a Rust workspace with a Leptos CSR client.
+Mimux is a phone terminal and file viewer with a Rust server, installed CLI, and Leptos CSR client.
 
 Use Cargo for Rust dependencies and `just` as the repository command interface.
 
@@ -14,19 +14,29 @@ just check
 just test
 ```
 
-Raw Cargo commands are useful for focused feedback, but they do not replace the repository gate. Use `just --list` and the module-specific listings to discover the current command surface.
+Focused Cargo commands do not replace these gates.
+Use `just --list` and `just --list <module>` to discover recipes in the checkout.
 
 ## Rules
 
-- Never edit the [README](./README.md)
+- Never edit the [README](./README.md).
 
 ## Task guides
 
-- [Files feature](docs/agents/files.md): start here for directory browsing, search, previews, uploads, or their ownership across crates.
-- [Terminal feature](docs/agents/terminal.md): start here for sessions, terminal streams, tabs, activity, or quick-read integration.
-- [Project architecture](docs/agents/architecture.md): read before changing crate ownership, dependency direction, or cross-boundary behavior.
-- [CLI work](docs/agents/cli.md): read before changing the installed `mimux` command, local health checks, or Tailscale Serve management.
-- [Backend work](docs/agents/backend.md): read before changing application operations, infrastructure adapters, the server process root, or terminal streams.
-- [Client work](docs/agents/client.md): read before changing the Leptos client or its browser behavior.
-- [Verification](docs/agents/verification.md): read before runtime verification or finishing a change.
-- [Planning](docs/agents/planning.md): read before writing a significant product, architecture, or workflow specification.
+Read the guide for the affected behavior and implementation boundary.
+
+- [Files](docs/agents/files.md): browsing, search, previews, and uploads.
+- [Terminal](docs/agents/terminal.md): sessions, streams, tabs, activity, quick-read, and terminal settings.
+- [Architecture](docs/agents/architecture.md): crate ownership and dependency direction.
+- [CLI](docs/agents/cli.md): installed commands, service lifecycle, health, and private access.
+- [Backend](docs/agents/backend.md): database lifecycle, stores, diagnostics, and adapters.
+- [Client](docs/agents/client.md): workspace navigation and shared UI contracts.
+- [Verification](docs/agents/verification.md): test selection, runtime checks, and benchmarks.
+- [Planning](docs/agents/planning.md): product specifications and implementation plans.
+
+## Maintaining agent docs
+
+Update the owning instruction or guide when a change alters its contract, source path, or verification procedure.
+Keep each rule in one place and link to it elsewhere.
+Link to source for flags, schemas, defaults, limits, and dependency policy instead of copying their values.
+Describe current constraints; keep implementation history in Git.

@@ -10,7 +10,8 @@ use send_wrapper::SendWrapper;
 
 use super::super::{
     terminal_model::terminal_selection::{
-        TerminalGridCell, TerminalSelectionDrag, TerminalSelectionEndpoints,
+        TerminalBufferCell, TerminalSelectionDrag, TerminalSelectionEndpoints,
+        TerminalSelectionMarks, TerminalSelectionRange,
     },
     terminal_state::TerminalSessionsContext,
 };
@@ -24,6 +25,7 @@ struct TerminalSelectionInteractionState {
     pending_write_generation: RwSignal<Option<u64>>,
     next_write_generation: Cell<u64>,
     drag: RefCell<TerminalSelectionDrag>,
+    renderer_selection_shown: Cell<bool>,
     captured_host: RefCell<Option<web_sys::HtmlElement>>,
     alive: Cell<bool>,
     terminal_sessions_ctx: TerminalSessionsContext,
@@ -55,17 +57,37 @@ impl TerminalSelectionInteractionState {
     }
 
     fn select(&self, endpoints: TerminalSelectionEndpoints) {
+        self.renderer_selection_shown.set(true);
         self.terminal_sessions_ctx
             .with_active_capabilities_untracked(|capabilities| {
-                (capabilities.select)(endpoints.anchor, endpoints.focus);
+                (capabilities.select)(endpoints);
             });
     }
 
     fn clear_renderer_selection(&self) {
+        self.renderer_selection_shown.set(false);
         self.terminal_sessions_ctx
             .with_active_capabilities_untracked(|capabilities| {
                 (capabilities.clear_selection)();
             });
+    }
+
+    fn selection_range(&self) -> Option<TerminalSelectionRange> {
+        self.terminal_sessions_ctx
+            .map_active_capabilities_untracked(|capabilities| (capabilities.selection_range)())
+            .flatten()
+    }
+
+    /// xterm drops its selection on input and row-count resizes; leave selection mode with it.
+    fn finish_selection_dropped_by_renderer(&self) {
+        if self.alive.get()
+            && self.selecting.get_untracked()
+            && self.drag.borrow().is_idle()
+            && self.renderer_selection_shown.get()
+            && self.selection_range().is_none()
+        {
+            self.finish_selection();
+        }
     }
 
     fn release_pointer(&self, pointer_id: i32) {
@@ -109,6 +131,7 @@ impl TerminalSelectionInteraction {
             pending_write_generation: RwSignal::new(None),
             next_write_generation: Cell::new(0),
             drag: RefCell::new(TerminalSelectionDrag::default()),
+            renderer_selection_shown: Cell::new(false),
             captured_host: RefCell::new(None),
             alive: Cell::new(true),
             terminal_sessions_ctx,
@@ -118,6 +141,11 @@ impl TerminalSelectionInteraction {
         let interaction = Self {
             state: SendWrapper::new(state),
         };
+        let reconciled = interaction.clone();
+        Effect::new(move |_| {
+            terminal_sessions_ctx.selection_layout_changed.track();
+            reconciled.state.finish_selection_dropped_by_renderer();
+        });
         on_cleanup({
             let interaction = interaction.clone();
             move || interaction.dispose()
@@ -137,6 +165,34 @@ impl TerminalSelectionInteraction {
         self.state.pending_write_generation.with(Option::is_some)
     }
 
+    pub(in crate::views::terminal) fn selection_range_untracked(
+        &self,
+    ) -> Option<TerminalSelectionRange> {
+        self.state.selection_range()
+    }
+
+    /// Locates the selection's handles relative to an origin in client pixels.
+    pub(in crate::views::terminal) fn selection_marks(
+        &self,
+        origin_left_px: f64,
+        origin_top_px: f64,
+    ) -> Option<TerminalSelectionMarks> {
+        if !self.is_selecting() {
+            return None;
+        }
+        self.state
+            .terminal_sessions_ctx
+            .selection_layout_changed
+            .track();
+        let layout = self
+            .state
+            .terminal_sessions_ctx
+            .map_active_capabilities_untracked(|capabilities| (capabilities.grid_layout)())
+            .flatten()?
+            .relative_to(origin_left_px, origin_top_px);
+        self.state.selection_range()?.marks(&layout)
+    }
+
     pub(in crate::views::terminal) fn can_begin_selection(&self) -> bool {
         self.state.terminal_sessions_ctx.has_active_capabilities()
     }
@@ -149,6 +205,7 @@ impl TerminalSelectionInteraction {
                 (capabilities.clear_selection)();
             });
         if ready {
+            self.state.renderer_selection_shown.set(false);
             self.state.selecting.set(true);
         }
         ready
@@ -194,27 +251,48 @@ impl TerminalSelectionInteraction {
         event: &web_sys::PointerEvent,
         cell: F,
     ) where
-        F: FnOnce() -> TerminalGridCell,
+        F: FnOnce() -> Option<TerminalBufferCell>,
     {
-        if self.begin_pointer_drag(host, event.pointer_id(), cell()) {
+        if !self.is_selecting_untracked() || !self.state.drag.borrow().is_idle() {
+            return;
+        }
+        if let Some(cell) = cell()
+            && self.begin_pointer_drag(
+                host,
+                event.pointer_id(),
+                TerminalSelectionEndpoints::collapsed(cell),
+            )
+        {
             event.prevent_default();
         }
     }
 
     pub(in crate::views::terminal) fn pointer_move<F>(&self, event: &web_sys::PointerEvent, cell: F)
     where
-        F: FnOnce() -> TerminalGridCell,
+        F: FnOnce() -> Option<TerminalBufferCell>,
     {
-        if self.update_pointer_drag(event.pointer_id(), cell()) {
+        if !self.state.drag.borrow().owns_pointer(event.pointer_id()) {
+            return;
+        }
+        if let Some(cell) = cell()
+            && self.update_pointer_drag(event.pointer_id(), cell)
+        {
             event.prevent_default();
         }
     }
 
     pub(in crate::views::terminal) fn pointer_up<F>(&self, event: &web_sys::PointerEvent, cell: F)
     where
-        F: FnOnce() -> TerminalGridCell,
+        F: FnOnce() -> Option<TerminalBufferCell>,
     {
-        if self.finish_pointer_drag(event.pointer_id(), cell()) {
+        if !self.state.drag.borrow().owns_pointer(event.pointer_id()) {
+            return;
+        }
+        let finished = match cell() {
+            Some(cell) => self.finish_pointer_drag(event.pointer_id(), cell),
+            None => self.cancel_pointer_drag(event.pointer_id()),
+        };
+        if finished {
             event.prevent_default();
         }
     }
@@ -241,12 +319,12 @@ impl TerminalSelectionInteraction {
         &self,
         host: &web_sys::HtmlElement,
         pointer_id: i32,
-        anchor: TerminalGridCell,
+        endpoints: TerminalSelectionEndpoints,
     ) -> bool {
         if !self.is_selecting_untracked() || !self.state.drag.borrow().is_idle() {
             return false;
         }
-        let Some(endpoints) = self.state.drag.borrow_mut().begin(pointer_id, anchor) else {
+        let Some(endpoints) = self.state.drag.borrow_mut().begin(pointer_id, endpoints) else {
             return false;
         };
         self.state.select(endpoints);
@@ -258,7 +336,7 @@ impl TerminalSelectionInteraction {
     pub(in crate::views::terminal) fn update_pointer_drag(
         &self,
         pointer_id: i32,
-        focus: TerminalGridCell,
+        focus: TerminalBufferCell,
     ) -> bool {
         if !self.is_selecting_untracked() || !self.state.drag.borrow().owns_pointer(pointer_id) {
             return false;
@@ -273,7 +351,7 @@ impl TerminalSelectionInteraction {
     pub(in crate::views::terminal) fn finish_pointer_drag(
         &self,
         pointer_id: i32,
-        focus: TerminalGridCell,
+        focus: TerminalBufferCell,
     ) -> bool {
         if !self.is_selecting_untracked() || !self.state.drag.borrow().owns_pointer(pointer_id) {
             return false;

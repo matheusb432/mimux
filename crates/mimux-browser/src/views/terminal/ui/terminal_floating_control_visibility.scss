@@ -1,0 +1,60 @@
+@use "../../../shared/styles/mixins" as ui;
+
+@mixin terminal-floating-control-surface-components {
+  .terminal-floating-control-surface {
+    width: fit-content;
+
+    @media (prefers-reduced-motion: no-preference) {
+      @include ui.transition(opacity, 300ms, var(--ease-floating-control-exit));
+
+      &:has(*:is(:focus-visible)) {
+
+        transition-timing-function: var(--ease-floating-control-enter);
+      }
+
+      &[data-revealed="true"] {
+
+        transition-timing-function: var(--ease-floating-control-enter);
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      transition-property: none;
+    }
+  }
+}
+
+@mixin floating-control-hover-timing {
+  @media (prefers-reduced-motion: no-preference) {
+    @media (hover: hover) {
+      .terminal-floating-control-surface:hover {
+
+        transition-timing-function: var(--ease-floating-control-enter);
+      }
+    }
+  }
+}
+
+@mixin terminal-floating-control-surface-composition {
+  .terminal-floating-control-surface {
+    opacity: 1;
+
+    &[data-opacity="disabled"] {
+      opacity: .4;
+    }
+
+    &[data-opacity="translucent"] {
+      opacity: .45;
+    }
+
+    &[data-interactive="true"] {
+      @include ui.hover {
+        opacity: 1;
+      }
+
+      &:has(:focus-visible) {
+        opacity: 1;
+      }
+    }
+  }
+}

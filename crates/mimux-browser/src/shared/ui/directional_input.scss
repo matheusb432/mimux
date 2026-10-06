@@ -1,0 +1,40 @@
+@use "../styles/mixins" as ui;
+
+@mixin styles {
+  .ui-dpad-button[data-state="active"], .ui-arrow-key[data-state="active"] {
+    background-color: var(--surface2);
+    color: var(--accent2);
+  }
+
+  .ui-directional-input-icon {
+    display: grid;
+    place-items: center;
+
+    @include ui.motion {
+      @include ui.transition((transform, translate, scale, rotate));
+    }
+    @include ui.reduced-motion {
+      transition-property: none;
+    }
+  }
+
+  [data-state="active"] > .ui-directional-input-icon {
+    scale: 90%;
+  }
+
+  [data-direction="up"][data-state="active"] > .ui-directional-input-icon {
+    translate: 0 ui.space(0.5);
+  }
+
+  [data-direction="right"][data-state="active"] > .ui-directional-input-icon {
+    translate: ui.space(-0.5) 0;
+  }
+
+  [data-direction="down"][data-state="active"] > .ui-directional-input-icon {
+    translate: 0 ui.space(-0.5);
+  }
+
+  [data-direction="left"][data-state="active"] > .ui-directional-input-icon {
+    translate: ui.space(0.5) 0;
+  }
+}

@@ -1,0 +1,29 @@
+@use "../styles/mixins" as ui;
+
+@mixin styles {
+  .ui-icon-dropdown-menu {
+    position: absolute;
+    inset-inline: ui.space(3);
+    top: 100%;
+    z-index: var(--z-popover);
+    margin-top: ui.space(1.5);
+    max-height: ui.space(72);
+    overflow: auto;
+    border-radius: var(--radius-xl);
+    border: 1px solid var(--line);
+    background-color: var(--surface);
+    --surface-shadow: 0 12px 28px rgb(0 0 0 / 35%);
+    @include ui.shadow-stack;
+  }
+}
+
+@mixin presentation-styles {
+  .ui-icon-dropdown { min-width: 0; }
+
+  .ui-icon-dropdown-menu-compact {
+    @media (width >= 40rem) {
+      left: auto;
+      width: ui.space(96);
+    }
+  }
+}

@@ -9,8 +9,8 @@ pub(crate) mod workspace_navigation;
 
 use mimux_models::{
     NewProject, Project, ProjectChanges, ProjectFileIgnoreMode, ProjectId, ProjectMuxSessionName,
-    ProjectName, ProjectPath, ProjectPushNotifications, SetField, ViewableFileExtensions,
-    project::upload_directory::ProjectUploadDirectory,
+    ProjectName, ProjectPath, ProjectPushNotifications, ProjectQuickReadMode, SetField,
+    ViewableFileExtensions, project::upload_directory::ProjectUploadDirectory,
 };
 
 /// Validated metadata a project form submits for creation or previews after an update.
@@ -20,6 +20,7 @@ pub(crate) struct ProjectMetadata {
     pub(crate) directory: ProjectPath,
     pub(crate) mux_session_name: ProjectMuxSessionName,
     pub(crate) viewable_extensions: ViewableFileExtensions,
+    pub(crate) quick_read_mode: ProjectQuickReadMode,
     pub(crate) file_ignore_mode: ProjectFileIgnoreMode,
     pub(crate) upload_directory: ProjectUploadDirectory,
     pub(crate) terminal_layout: mimux_models::terminal_layout::ProjectTerminalLayout,
@@ -30,6 +31,7 @@ impl ProjectMetadata {
     /// Selects every field whose submitted value differs from the stored project.
     pub(crate) fn changes_from(self, project: &Project) -> ProjectChanges {
         ProjectChanges {
+            quick_read_mode: SetField::edit(&project.quick_read_mode(), self.quick_read_mode),
             terminal_layout: SetField::edit(&project.terminal_layout(), self.terminal_layout),
             display_name: SetField::edit(project.display_name(), self.display_name),
             directory: SetField::edit(project.path(), self.directory),
@@ -51,6 +53,7 @@ impl ProjectMetadata {
     /// Completes the metadata into a project to create; the form chooses no project color.
     pub(crate) fn into_new_project(self, id: ProjectId) -> NewProject {
         NewProject {
+            quick_read_mode: self.quick_read_mode,
             id,
             display_name: self.display_name,
             directory: self.directory,
@@ -66,6 +69,7 @@ impl ProjectMetadata {
 
     /// Returns the metadata as it will read once the changes are stored.
     pub(crate) fn with_changes(mut self, changes: ProjectChanges) -> Self {
+        changes.quick_read_mode.apply(&mut self.quick_read_mode);
         changes.terminal_layout.apply(&mut self.terminal_layout);
         changes.display_name.apply(&mut self.display_name);
         changes.directory.apply(&mut self.directory);
@@ -86,6 +90,7 @@ impl From<&Project> for ProjectMetadata {
     fn from(project: &Project) -> Self {
         Self {
             terminal_layout: project.terminal_layout(),
+            quick_read_mode: project.quick_read_mode(),
             display_name: project.display_name().clone(),
             directory: project.path().clone(),
             mux_session_name: project.mux_session_name().clone(),
@@ -110,10 +115,11 @@ mod tests {
 
     fn project(project_id: &str, status: ProjectStatus) -> Project {
         Project::new(
-            ProjectId::try_new(project_id).unwrap(),
+            ProjectId::try_new(project_id.to_owned()).unwrap(),
             ProjectName::try_new(format!("{project_id} name")).unwrap(),
             ProjectMuxSessionName::try_new(project_id.to_ascii_lowercase()).unwrap(),
-            ProjectPath::try_new(format!("/srv/{}", project_id.to_ascii_lowercase())).unwrap(),
+            ProjectPath::try_new(format!("/srv/{}", project_id.to_ascii_lowercase()).into())
+                .unwrap(),
             None,
             status,
         )
@@ -150,7 +156,7 @@ mod tests {
     fn edited_fields_are_selected_and_apply_back_onto_the_metadata() {
         let project = project("MUX", ProjectStatus::Active);
         let edited = ProjectMetadata {
-            mux_session_name: ProjectMuxSessionName::try_new("mux-phone").unwrap(),
+            mux_session_name: ProjectMuxSessionName::try_new("mux-phone".to_owned()).unwrap(),
             push_notifications: ProjectPushNotifications::Disabled,
             ..ProjectMetadata::from(&project)
         };
@@ -159,7 +165,7 @@ mod tests {
 
         assert_eq!(
             changes.mux_session_name,
-            SetField::Set(ProjectMuxSessionName::try_new("mux-phone").unwrap())
+            SetField::Set(ProjectMuxSessionName::try_new("mux-phone".to_owned()).unwrap())
         );
         assert_eq!(
             changes.push_notifications,

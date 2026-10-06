@@ -7,7 +7,7 @@ use mimux_models::connections::PairingState;
 mod support;
 
 #[tokio::test]
-async fn unpaired_clients_cannot_open_terminal_connections() {
+async fn unpaired_clients_see_the_wire_contract_but_cannot_open_terminal_connections() {
     let workspace = tempfile::tempdir().unwrap();
     support::migrate_data_home(&workspace.path().join(".run/dev-state/data"));
     let server = support::spawn_on_free_port(|port| {
@@ -32,6 +32,14 @@ async fn unpaired_clients_cannot_open_terminal_connections() {
         .await
         .unwrap_err();
     assert_eq!(error.code(), tonic::Code::Unauthenticated);
+    let authentication = anonymous_client(server.port())
+        .await
+        .get_connection_authentication(mimux_wire::pb::GetConnectionAuthenticationRequest {})
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(!authentication.authenticated);
+    assert_eq!(authentication.wire_contract, mimux_wire::WIRE_CONTRACT);
 }
 
 #[tokio::test]
@@ -505,14 +513,14 @@ async fn expired_pairing_does_not_authorize_a_browser() {
         client.pair_device(exchange).await.unwrap_err().code(),
         tonic::Code::Unauthenticated
     );
-    assert!(
+    assert_eq!(
         client
             .list_paired_devices(ListPairedDevicesRequest {})
             .await
             .unwrap()
             .into_inner()
-            .devices
-            .is_empty()
+            .devices,
+        Vec::<mimux_wire::pb::PairedDevice>::new()
     );
 }
 
@@ -799,7 +807,8 @@ async fn pairing_watch_reports_completion_and_recovers_after_restart() {
     let paired = client.pair_device(exchange).await.unwrap().into_inner();
     let expected = PairingState::Paired {
         device_id: mimux_models::connections::PairedDeviceId::parse(paired.device_id).unwrap(),
-        label: mimux_models::connections::ConnectionLabel::parse("Stream phone").unwrap(),
+        label: mimux_models::connections::ConnectionLabel::parse("Stream phone".to_owned())
+            .unwrap(),
     };
     let status = client
         .get_pairing_status(status_request())
@@ -1045,9 +1054,11 @@ async fn paired_terminal_stream(
         .open(mimux_wire::pb::stream_open::Request::Terminal(
             mimux_wire::terminal::encode_terminal_hello(&mimux_wire::terminal::TerminalHello {
                 target: mimux_wire::terminal::TerminalTarget::Named(
-                    mimux_models::SessionName::try_new(mimux_server::ECHO_TERM).unwrap(),
+                    mimux_models::SessionName::try_new(mimux_server::ECHO_TERM.to_owned()).unwrap(),
                 ),
                 dimensions: mimux_wire::terminal::TerminalDimensions::default(),
+                bandwidth_mode: mimux_wire::terminal::TerminalBandwidthMode::Standard,
+                visibility: mimux_wire::terminal::TerminalVisibility::Shown,
             }),
         ))
         .await

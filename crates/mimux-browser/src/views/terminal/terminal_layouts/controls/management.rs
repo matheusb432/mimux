@@ -76,7 +76,7 @@ fn CreateArrangement() -> impl IntoView {
     });
     view! {
         <form
-            class="flex flex-col gap-2 mb-4"
+            class="controls-management-fields"
             on:submit=move |event| {
                 event.prevent_default();
                 if create.pending().get_untracked() {
@@ -104,7 +104,7 @@ fn CreateArrangement() -> impl IntoView {
             <Button button_type=ButtonType::Submit disabled=create.pending()>
                 {t_string!(i18n,floating_controls.create_arrangement)}
             </Button>
-            <p class="text-xs text-danger" role="status">
+            <p class="controls-management-error" role="status">
                 {move || error.get()}
             </p>
         </form>
@@ -147,7 +147,7 @@ fn ArrangementRow(controls: TerminalControls) -> impl IntoView {
         }
     });
     view! {
-        <div class="flex items-center justify-between gap-2 border-b border-line py-2">
+        <div class="controls-management-heading">
             <span>{move || title.get()}</span>
             <IconButton
                 aria_label=t_string!(i18n,floating_controls.delete)

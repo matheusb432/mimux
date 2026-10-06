@@ -11,7 +11,7 @@ use std::{
 use mimux_application::ports::{
     TerminalInput, TerminalIo, TerminalWorkingDirectory, TerminalWorkingDirectoryError,
 };
-use mimux_models::terminal::dimensions::TerminalDimensions;
+use mimux_models::{files::AbsolutePath, terminal::dimensions::TerminalDimensions};
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use tokio::sync::mpsc::Receiver;
 
@@ -171,10 +171,10 @@ impl PtyProcess {
         Some(TerminalIo::new(reader, input))
     }
 
-    pub fn resize(&self, cols: u16, rows: u16) -> anyhow::Result<()> {
+    pub fn resize(&self, dimensions: TerminalDimensions) -> anyhow::Result<()> {
         self.master.resize(PtySize {
-            rows,
-            cols,
+            rows: dimensions.rows(),
+            cols: dimensions.columns(),
             pixel_width: 0,
             pixel_height: 0,
         })
@@ -184,6 +184,15 @@ impl PtyProcess {
     /// Dropping the process performs the same cleanup.
     pub fn shutdown(mut self) {
         self.terminate();
+    }
+
+    /// Names the terminal device the child sees, which multiplexers use to identify its client.
+    #[must_use]
+    pub fn tty_name(&self) -> Option<PathBuf> {
+        #[cfg(unix)]
+        return self.master.tty_name();
+        #[cfg(not(unix))]
+        None
     }
 
     #[must_use]
@@ -363,8 +372,8 @@ impl mimux_application::ports::TerminalSession for PtyProcess {
             child_pid: self.child_pid(),
         })
     }
-    fn resize(&self, cols: u16, rows: u16) -> anyhow::Result<()> {
-        PtyProcess::resize(self, cols, rows)
+    fn resize(&self, dimensions: TerminalDimensions) -> anyhow::Result<()> {
+        PtyProcess::resize(self, dimensions)
     }
     fn shutdown(self: Box<Self>) {
         PtyProcess::shutdown(*self);
@@ -376,11 +385,13 @@ struct ProcessWorkingDirectory {
 }
 
 impl TerminalWorkingDirectory for ProcessWorkingDirectory {
-    fn current_directory(&self) -> Result<PathBuf, TerminalWorkingDirectoryError> {
+    fn current_directory(&self) -> Result<AbsolutePath, TerminalWorkingDirectoryError> {
         let child_pid = self
             .child_pid
             .ok_or(TerminalWorkingDirectoryError::Unavailable)?;
-        process_working_directory(child_pid).map_err(TerminalWorkingDirectoryError::Inspection)
+        process_working_directory(child_pid)
+            .and_then(|path| AbsolutePath::try_new(path).map_err(Into::into))
+            .map_err(TerminalWorkingDirectoryError::Inspection)
     }
 }
 
@@ -504,7 +515,7 @@ mod tests {
         let working_directory = pty.working_directory();
 
         assert_eq!(
-            working_directory.current_directory().unwrap(),
+            working_directory.current_directory().unwrap().as_path(),
             directory.path()
         );
 

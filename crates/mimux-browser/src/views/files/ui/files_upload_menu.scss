@@ -1,0 +1,43 @@
+@use "../../../shared/styles/mixins" as ui;
+
+@mixin styles {
+  .files-upload-menu-icon {
+    display: grid;
+    width: ui.space(10);
+    height: ui.space(10);
+    flex: none;
+    place-items: center;
+    color: var(--dim);
+  }
+
+  .files-upload-menu-label {
+    display: block;
+    @include ui.type(sm);
+    line-height: var(--leading-snug);
+    font-weight: var(--font-weight-semibold);
+  }
+
+  .files-upload-menu-detail {
+    margin-top: var(--spacing);
+    display: block;
+    @include ui.type(xs);
+    line-height: var(--leading-relaxed);
+    overflow-wrap: break-word;
+    color: var(--faint);
+  }
+}
+
+@mixin presentation-styles {
+  .files-upload-menu {
+    display: flex;
+    flex-direction: column;
+    gap: var(--spacing);
+    padding: ui.space(2);
+  }
+
+  .files-upload-menu-content {
+    min-width: 0;
+    flex: 1;
+    padding-block: var(--spacing);
+  }
+}

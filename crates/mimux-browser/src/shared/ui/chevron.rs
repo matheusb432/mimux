@@ -6,7 +6,7 @@ use super::lucide_icon::LucideIcon;
 #[component]
 pub fn Chevron() -> impl IntoView {
     view! {
-        <span class="shrink-0 text-faint" aria-hidden="true">
+        <span class="ui-chevron" aria-hidden="true">
             <LucideIcon icon=icondata::LuChevronRight size=18 />
         </span>
     }

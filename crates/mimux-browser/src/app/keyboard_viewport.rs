@@ -9,6 +9,8 @@ use leptos::{
 use send_wrapper::SendWrapper;
 use wasm_bindgen::{JsCast, closure::Closure};
 
+use crate::shared::keyboard_viewport::{SoftwareKeyboardContext, SoftwareKeyboardShowing};
+
 const SOFTWARE_KEYBOARD_INSET_HEIGHT_PX_MIN: f64 = 64.0;
 const KEYBOARD_VIEWPORT_HEIGHT_PROPERTY: &str = "--keyboard-viewport-height";
 const SOFTWARE_KEYBOARD_INSET_HEIGHT_PROPERTY: &str = "--software-keyboard-inset-height";
@@ -77,6 +79,28 @@ impl KeyboardViewportMetrics {
     }
 }
 
+#[derive(Clone, Copy)]
+struct SoftwareKeyboardSignals {
+    inset_height_px: RwSignal<f64>,
+    showing: RwSignal<Option<SoftwareKeyboardShowing>>,
+    showing_last: StoredValue<Option<SoftwareKeyboardShowing>>,
+}
+
+impl SoftwareKeyboardSignals {
+    fn set_inset_height_px(self, inset_height_px: f64) {
+        self.inset_height_px.set(inset_height_px);
+        let shown = inset_height_px > 0.0;
+        if shown == self.showing.get_untracked().is_some() {
+            return;
+        }
+        let showing = shown.then(|| SoftwareKeyboardShowing::after(self.showing_last.get_value()));
+        if showing.is_some() {
+            self.showing_last.set_value(showing);
+        }
+        self.showing.set(showing);
+    }
+}
+
 struct KeyboardViewportListeners {
     window: web_sys::Window,
     document: web_sys::Document,
@@ -109,10 +133,15 @@ impl KeyboardViewportListeners {
 }
 
 pub(super) fn install_keyboard_viewport_metrics() {
-    let inset_height_px = RwSignal::new(0.0);
-    provide_context(crate::shared::keyboard_viewport::SoftwareKeyboardContext {
-        shown: Signal::derive(move || inset_height_px.get() > 0.0),
-        inset_height_px: inset_height_px.into(),
+    let keyboard = SoftwareKeyboardSignals {
+        inset_height_px: RwSignal::new(0.0),
+        showing: RwSignal::new(None),
+        showing_last: StoredValue::new(None),
+    };
+    provide_context(SoftwareKeyboardContext {
+        shown: Signal::derive(move || keyboard.showing.get().is_some()),
+        showing: keyboard.showing.into(),
+        inset_height_px: keyboard.inset_height_px.into(),
     });
     let Some(window) = web_sys::window() else {
         return;
@@ -122,12 +151,7 @@ pub(super) fn install_keyboard_viewport_metrics() {
     };
     let visual_viewport = window.visual_viewport();
     window.scroll_to_with_x_and_y(0.0, 0.0);
-    update_keyboard_viewport_metrics(
-        &window,
-        &document,
-        visual_viewport.as_ref(),
-        inset_height_px,
-    );
+    update_keyboard_viewport_metrics(&window, &document, visual_viewport.as_ref(), keyboard);
 
     let pending_frame = Rc::new(Cell::new(None));
     let update_pending_frame = Rc::clone(&pending_frame);
@@ -145,7 +169,7 @@ pub(super) fn install_keyboard_viewport_metrics() {
             &update_window,
             &update_document,
             update_visual_viewport.as_ref(),
-            inset_height_px,
+            keyboard,
         );
         if update_pending_frame.get().is_none() {
             let frame_pending = Rc::clone(&update_pending_frame);
@@ -159,7 +183,7 @@ pub(super) fn install_keyboard_viewport_metrics() {
                         &frame_window,
                         &frame_document,
                         frame_viewport.as_ref(),
-                        inset_height_px,
+                        keyboard,
                     );
                 })
                 .ok(),
@@ -192,7 +216,7 @@ fn update_keyboard_viewport_metrics(
     window: &web_sys::Window,
     document: &web_sys::Document,
     visual_viewport: Option<&web_sys::VisualViewport>,
-    inset_height_px: RwSignal<f64>,
+    keyboard: SoftwareKeyboardSignals,
 ) {
     let layout_viewport_height_px = window
         .inner_height()
@@ -216,9 +240,9 @@ fn update_keyboard_viewport_metrics(
         visual_viewport_offset_top_px,
         visual_viewport_scale,
         focus: keyboard_focus(document),
-        software_keyboard_shown_before: inset_height_px.get_untracked() > 0.0,
+        software_keyboard_shown_before: keyboard.showing.get_untracked().is_some(),
     });
-    inset_height_px.set(metrics.software_keyboard_inset_height_px);
+    keyboard.set_inset_height_px(metrics.software_keyboard_inset_height_px);
     let Some(root) = document
         .document_element()
         .and_then(|element| element.dyn_into::<web_sys::HtmlElement>().ok())

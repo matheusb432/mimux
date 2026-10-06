@@ -68,8 +68,7 @@ fn uncompressed_p256_point(bytes: &[u8]) -> Result<[u8; PUSH_P256_PUBLIC_KEY_BYT
 pub struct PushSubscriptionEndpoint(String);
 
 impl PushSubscriptionEndpoint {
-    pub fn try_new(raw: impl Into<String>) -> Result<Self, PushSubscriptionEndpointError> {
-        let raw = raw.into();
+    pub fn try_new(raw: String) -> Result<Self, PushSubscriptionEndpointError> {
         if raw.is_empty() || raw.len() > PUSH_SUBSCRIPTION_ENDPOINT_BYTES_MAX {
             return Err(PushSubscriptionEndpointError::Length);
         }
@@ -101,8 +100,7 @@ pub enum PushSubscriptionEndpointError {
 pub struct PushAppOrigin(String);
 
 impl PushAppOrigin {
-    pub fn try_new(raw: impl Into<String>) -> Result<Self, PushAppOriginError> {
-        let raw = raw.into();
+    pub fn try_new(raw: String) -> Result<Self, PushAppOriginError> {
         if raw.is_empty() || raw.len() > PUSH_APP_ORIGIN_BYTES_MAX {
             return Err(PushAppOriginError::Length);
         }
@@ -293,8 +291,8 @@ mod tests {
 
     fn target(display_name: &str, session: &str) -> PushTarget {
         PushTarget::new(
-            ProjectName::try_new(display_name).unwrap(),
-            ProjectMuxSessionName::try_new(session).unwrap(),
+            ProjectName::try_new(display_name.to_owned()).unwrap(),
+            ProjectMuxSessionName::try_new(session.to_owned()).unwrap(),
         )
     }
 
@@ -309,7 +307,7 @@ mod tests {
         assert_eq!(names, ["mimux", "mimux-1", "mimux-2"]);
         assert!(
             targets
-                .project_for_session(&SessionName::try_new("other").unwrap())
+                .project_for_session(&SessionName::try_new("other".to_owned()).unwrap())
                 .is_none()
         );
     }
@@ -319,7 +317,7 @@ mod tests {
         let project = target("Mimux", "mimux");
         let canonical = PushNotification::for_attention(
             &project,
-            &SessionName::try_new("mimux").unwrap(),
+            &SessionName::try_new("mimux".to_owned()).unwrap(),
             &TerminalAttentionReason::Bell,
         );
         assert_eq!(canonical.title(), "Mimux");
@@ -329,7 +327,7 @@ mod tests {
 
         let slot = PushNotification::for_attention(
             &project,
-            &SessionName::try_new("mimux-1").unwrap(),
+            &SessionName::try_new("mimux-1".to_owned()).unwrap(),
             &TerminalAttentionReason::Notification(
                 TerminalNotification::from_text("Claude Code", "Needs your input").unwrap(),
             ),
@@ -353,8 +351,9 @@ mod tests {
             PushVapidKeyPair::try_new(&[1; 32], &[2; 65]),
             Err(PushKeyError::PublicKeyShape)
         );
-        let endpoint = PushSubscriptionEndpoint::try_new("https://push.example/abc").unwrap();
-        let origin = PushAppOrigin::try_new("https://mimux.example").unwrap();
+        let endpoint =
+            PushSubscriptionEndpoint::try_new("https://push.example/abc".to_owned()).unwrap();
+        let origin = PushAppOrigin::try_new("https://mimux.example".to_owned()).unwrap();
         assert!(
             PushSubscription::try_new(endpoint.clone(), origin.clone(), &public, &[3; 16]).is_ok()
         );
@@ -363,11 +362,11 @@ mod tests {
             Err(PushKeyError::AuthSecretLength)
         );
         assert_eq!(
-            PushAppOrigin::try_new("https://mimux.example/"),
+            PushAppOrigin::try_new("https://mimux.example/".to_owned()),
             Err(PushAppOriginError::Shape)
         );
         assert_eq!(
-            PushSubscriptionEndpoint::try_new("ftp://push.example"),
+            PushSubscriptionEndpoint::try_new("ftp://push.example".to_owned()),
             Err(PushSubscriptionEndpointError::Scheme)
         );
         assert_eq!(

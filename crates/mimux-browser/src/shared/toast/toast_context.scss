@@ -1,0 +1,69 @@
+@use "../styles/mixins" as ui;
+
+@mixin base {
+  .ui-toast-layer {
+    pointer-events: none;
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: auto;
+    left: 0;
+    z-index: var(--z-toast);
+    margin: 0;
+    display: flex;
+    width: 100%;
+    flex-direction: column;
+    gap: ui.space(2);
+    border-style: solid;
+    border-width: 0px;
+    background-color: transparent;
+    padding-inline: ui.space(3);
+    padding-top: var(--spacing-toast-safe-area-top);
+    color: var(--text);
+  }
+
+  .ui-toast {
+    pointer-events: auto;
+    width: 100%;
+    cursor: pointer;
+    border-radius: var(--radius-xl);
+    border-style: solid;
+    border-width: 1px;
+    border-left-style: solid;
+    border-left-width: 4px;
+    border-color: var(--line);
+    background-color: var(--surface2);
+    padding-inline: ui.space(3);
+    padding-block: ui.space(2.5);
+    text-align: left;
+    color: var(--text);
+    --surface-shadow: 0 6px 18px rgb(0 0 0 / 35%);
+    @include ui.shadow-stack;
+
+    @include ui.motion {
+      animation: var(--animate-toast-in);
+    }
+
+    &:focus {
+      outline-style: none;
+    }
+
+    &:focus-visible {
+      @include ui.focus-ring(var(--accent), 2px, true);
+    }
+  }
+}
+
+@mixin presentation {
+  .ui-toast-success {
+    border-left-color: var(--accent);
+  }
+
+  .ui-toast-error {
+    border-left-color: var(--danger);
+  }
+
+  .ui-toast-warning {
+    border-left-color: var(--warning);
+  }
+}

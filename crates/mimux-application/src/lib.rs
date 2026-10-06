@@ -5,6 +5,7 @@
 pub mod connections;
 mod database;
 pub mod files;
+pub mod ghostty;
 pub mod ports;
 pub mod profile_terminal_tabs;
 pub mod profiles;

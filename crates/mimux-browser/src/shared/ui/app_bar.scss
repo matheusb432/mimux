@@ -1,0 +1,43 @@
+@use "../styles/mixins" as ui;
+
+@mixin styles {
+  .ui-app-bar {
+    position: relative;
+    display: flex;
+    flex-shrink: 0;
+    touch-action: pan-y;
+    align-items: center;
+    gap: ui.space(3);
+    border-bottom: 1px solid var(--line);
+    padding-inline: ui.space(3);
+    padding-block: var(--spacing);
+    -webkit-user-select: none;
+    user-select: none;
+  }
+}
+
+@mixin presentation-styles {
+  .ui-app-bar-navigation {
+    margin-left: ui.space(-2);
+    flex: none;
+  }
+
+  .ui-app-bar-title {
+    display: flex;
+    min-width: 0;
+    flex: 1;
+    align-items: center;
+    gap: var(--spacing);
+  }
+
+  .ui-app-bar-title-hidden { display: contents; }
+
+  .ui-app-bar-accessible-title { @include ui.visually-hidden; }
+
+  .ui-app-bar-heading {
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    gap: var(--spacing);
+  }
+}

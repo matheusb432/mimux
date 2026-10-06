@@ -189,7 +189,10 @@ async fn update_can_clear_every_project_membership() {
         .await
         .unwrap();
 
-    assert!(profile_project_ids(&get(&database, profile_id).await).is_empty());
+    assert_eq!(
+        profile_project_ids(&get(&database, profile_id).await),
+        Vec::<&str>::new()
+    );
     let membership_count: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM profile_project WHERE profile_id = ?1")
             .bind(profile_id.as_ref())

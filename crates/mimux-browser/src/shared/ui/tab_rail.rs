@@ -97,7 +97,7 @@ pub fn TabRail(
     #[cfg(target_arch = "wasm32")]
     install_tab_rail_wheel_scroll(scrolling, interaction);
     let start_el = (presentation != TabRailPresentation::Centered)
-        .then(|| view! { <div class="flex flex-none items-stretch">{start_el.run()}</div> });
+        .then(|| view! { <div class="ui-tab-rail-start">{start_el.run()}</div> });
     let leading =
         leading.map(|leading| view! { <div class="ui-tab-rail-leading">{leading.run()}</div> });
     let scrolling_content = view! {
@@ -130,7 +130,7 @@ pub fn TabRail(
                 role="group"
                 aria-label=aria_label
                 class=class
-                class:relative=has_drawer
+                data-drawer=has_drawer.to_string()
             >
                 {leading}
                 {scrolling_content}
@@ -145,7 +145,7 @@ pub fn TabRail(
                 data-tour=tour_anchor.map(GuidedTourAnchor::value)
                 aria-label=aria_label
                 class=class
-                class:relative=has_drawer
+                data-drawer=has_drawer.to_string()
             >
                 {leading}
                 {scrolling_content}
@@ -156,7 +156,7 @@ pub fn TabRail(
     };
     if let Some(container) = disclosure_container {
         view! {
-            <div class="contents" node_ref=container>
+            <div class="ui-tab-rail-disclosure" node_ref=container>
                 {view}
             </div>
         }
@@ -305,8 +305,7 @@ pub fn TabRailItem(
             data-testid=test_id
             data-tab-name=data_name
             class="ui-tab-rail-item"
-            class:opacity-60=move || !available.get()
-            class:min-w-fit=move || fit_content.get()
+            data-fit-content=move || fit_content.get().to_string()
             data-active=move || active.get().to_string()
             data-available=move || available.get().to_string()
         >
@@ -318,7 +317,7 @@ pub fn TabRailItem(
             <span
                 aria-hidden="true"
                 class="ui-tab-rail-active-indicator"
-                class:hidden=move || custom_indicator || !active.get()
+                data-hidden=move || (custom_indicator || !active.get()).to_string()
             ></span>
         </div>
     }
@@ -444,10 +443,8 @@ pub fn TabRailItemTrigger(
             aria-label=move || aria_label.get()
             aria-pressed=move || active.get().to_string()
             class=class
-            class:text-accent=move || active.get()
-            class:text-dim=move || available.get() && !active.get()
-            class:text-faint=move || !available.get()
-            class=("hover:text-text", move || available.get() && !active.get())
+            data-active=move || active.get().to_string()
+            data-available=move || available.get().to_string()
             on:click=move |_| on_click.run(())
         >
             {children()}

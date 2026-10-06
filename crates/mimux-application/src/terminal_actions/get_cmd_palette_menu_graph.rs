@@ -29,8 +29,9 @@ struct CmdPaletteMenuBuilder {
 }
 
 impl CmdPaletteMenuBuilder {
-    fn into_menu(self) -> CmdPaletteMenu {
-        CmdPaletteMenu::new(self.id, self.label, self.icon, self.entries)
+    fn into_menu(self) -> anyhow::Result<CmdPaletteMenu> {
+        CmdPaletteMenu::try_new(self.id, self.label, self.icon, self.entries)
+            .context("decoding menu entries")
     }
 }
 
@@ -59,14 +60,10 @@ pub(super) async fn load_cmd_palette_menu_graph(
     transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     root_cmd_palette_menu_id: CmdPaletteMenuId,
 ) -> anyhow::Result<Option<CmdPaletteMenuGraph>> {
-    let exists = sqlx::query_scalar!(
-        "SELECT EXISTS(SELECT 1 FROM cmd_palette_menu WHERE cmd_palette_menu_id = ?1 AND root_cmd_palette_menu_id = ?1) AS `exists!: bool`",
-        root_cmd_palette_menu_id.as_ref(),
-    ).fetch_one(&mut **transaction).await.context("resolving root menu")?;
-    if !exists {
+    let mut menus = load_menu_builders(transaction, root_cmd_palette_menu_id).await?;
+    if menus.is_empty() {
         return Ok(None);
     }
-    let mut menus = load_menu_builders(transaction, root_cmd_palette_menu_id).await?;
     let menu_indices = menus
         .iter()
         .enumerate()
@@ -83,7 +80,7 @@ pub(super) async fn load_cmd_palette_menu_graph(
     let menus = menus
         .into_iter()
         .map(CmdPaletteMenuBuilder::into_menu)
-        .collect();
+        .collect::<anyhow::Result<Vec<_>>>()?;
     let root_menu_id = root_cmd_palette_menu_id;
     CmdPaletteMenuGraph::try_new(root_menu_id, menus)
         .context("validating stored command palette menu graph graph")
@@ -97,12 +94,15 @@ async fn load_menu_builders(
     let rows = sqlx::query!(
         r#"
         SELECT
-            cmd_palette_menu_id AS "cmd_palette_menu_id!",
-            display_name AS "display_name!",
-            icon_id AS "icon_id!"
-        FROM cmd_palette_menu
-        WHERE root_cmd_palette_menu_id = ?1
-        ORDER BY cmd_palette_menu_id
+            menu.cmd_palette_menu_id AS "cmd_palette_menu_id!",
+            menu.display_name AS "display_name!",
+            menu.icon_id AS "icon_id!"
+        FROM cmd_palette_menu AS menu
+        JOIN cmd_palette_menu AS root
+          ON root.cmd_palette_menu_id = menu.root_cmd_palette_menu_id
+         AND root.root_cmd_palette_menu_id = root.cmd_palette_menu_id
+        WHERE menu.root_cmd_palette_menu_id = ?1
+        ORDER BY menu.cmd_palette_menu_id
         "#,
         root_cmd_palette_menu_id.as_ref(),
     )

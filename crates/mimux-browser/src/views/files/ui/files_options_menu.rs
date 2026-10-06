@@ -22,8 +22,11 @@ use crate::{
         },
     },
     views::{
-        files::files_view_state::{
-            ActiveProfileFileFilter, FilesViewState, active_profile_file_filter,
+        files::{
+            files_view_state::{
+                ActiveProfileFileFilter, FilesViewState, active_profile_file_filter,
+            },
+            ui::file_sort_dialog::FileSortDialog,
         },
         profiles::{
             api::{
@@ -67,6 +70,8 @@ pub(in crate::views::files) fn FilesOptionsMenu(
     let i18n = use_i18n();
     let disclosure = use_disclosure_with_initial(false);
     let help_open = RwSignal::new(false);
+    let sort_open = RwSignal::new(false);
+    let close_options = Callback::new(move |()| disclosure.close_and_focus_trigger());
     close_when_disabled(disabled, move || disclosure.close());
     let app_navigation = use_app_navigation();
     let active_profile_query = use_get_active_profile();
@@ -107,7 +112,7 @@ pub(in crate::views::files) fn FilesOptionsMenu(
     view! {
         <div
             node_ref=disclosure.container_ref()
-            class="relative"
+            class="files-options"
             on:keydown=move |event| disclosure.close_on_escape(&event)
         >
             <HeaderIconButton
@@ -136,11 +141,10 @@ pub(in crate::views::files) fn FilesOptionsMenu(
                         active_update_pending=active_update_pending
                         on_select=Callback::new(move |()| disclosure.close())
                     />
-                    <HiddenFilesButton on_select=Callback::new(move |()| {
-                        disclosure.close_and_focus_trigger();
-                    }) />
+                    <HiddenFilesButton on_select=close_options />
+                    <FilesSortMenuItem open=sort_open on_select=close_options />
                     <FilesHelpMenuItem on_select=Callback::new(move |()| {
-                        disclosure.close_and_focus_trigger();
+                        close_options.run(());
                         help_open.set(true);
                     }) />
                     <SettingsRow
@@ -158,6 +162,25 @@ pub(in crate::views::files) fn FilesOptionsMenu(
             </Show>
         </div>
         <FilesHelpDialog open=help_open />
+        <FileSortDialog open=sort_open on_close=Some(close_options) />
+    }
+}
+
+#[component]
+fn FilesSortMenuItem(open: RwSignal<bool>, on_select: Callback<()>) -> impl IntoView {
+    let i18n = use_i18n();
+    view! {
+        <SettingsRow
+            presentation=SettingsRowPresentation::CompactMenu
+            on_click=Callback::new(move |()| {
+                on_select.run(());
+                open.set(true);
+            })
+        >
+            <ListItemText presentation=ListItemTextPresentation::CompactMenu>
+                <span>{move || t_string!(i18n, system_settings.file_sort_label)}</span>
+            </ListItemText>
+        </SettingsRow>
     }
 }
 

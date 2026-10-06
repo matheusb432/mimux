@@ -1,0 +1,78 @@
+@use "../../shared/styles/mixins" as ui;
+
+@mixin terminal-notice-badge-components {
+  .terminal-notice-badge {
+    min-width: ui.space(4);
+    border-radius: #{'calc(infinity * 1px)'};
+    padding-inline: var(--spacing);
+    text-align: center;
+    @include ui.type(micro);
+    line-height: ui.space(4);
+    font-weight: var(--font-weight-bold);
+    color: var(--bg);
+  }
+}
+
+@mixin terminal-picker-heading-composition {
+  .terminal-picker-heading {
+    display: flex;
+    min-width: 0;
+    flex: 1;
+    align-items: center;
+  }
+
+  .terminal-picker-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--spacing);
+  }
+
+  .terminal-picker-sessions {
+    margin-top: ui.space(6);
+
+    &>.list-row {
+      border-bottom-style: solid;
+      border-bottom-width: 0px;
+    }
+  }
+
+  .terminal-picker-description {
+    min-width: 0;
+    flex: 1;
+    text-align: left;
+  }
+
+  .terminal-picker-label {
+    min-width: 0;
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    text-align: left;
+  }
+
+  .terminal-picker-session-label {
+    min-width: 0;
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    text-align: left;
+    font-family: "Maple Mono", ui-monospace, monospace;
+  }
+}
+
+@mixin terminal-notice-badge-composition {
+  .terminal-notice-badge {
+    background-color: var(--text);
+
+    &[data-hidden="true"] {
+      display: none;
+    }
+
+    &[data-failing="true"] {
+      background-color: #cf405d;
+      color: #fff;
+    }
+  }
+}

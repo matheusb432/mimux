@@ -10,8 +10,10 @@ use thiserror::Error;
 use crate::ProjectId;
 
 pub mod appearance;
+mod projects_draft;
 
 use appearance::ProfileAppearance;
+pub use projects_draft::{PROFILE_PROJECTS_MAX, ProfileProjectsDraft, ProfileProjectsDraftError};
 
 use crate::terminal_layout::TerminalLayoutId;
 
@@ -19,7 +21,7 @@ use crate::terminal_layout::TerminalLayoutId;
 #[nutype(
     validate(greater = 0),
     derive(
-        Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, AsRef, Display,
+        FromStr, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, AsRef, Display,
     )
 )]
 pub struct ProfileId(i64);
@@ -65,8 +67,8 @@ impl FromStr for ProfileFileFilter {
 pub struct ProfileName(String);
 
 impl ProfileName {
-    pub fn try_new(value: impl Into<String>) -> Result<Self, ProfileNameError> {
-        let value = value.into().trim().to_string();
+    pub fn try_new(mut value: String) -> Result<Self, ProfileNameError> {
+        crate::text::trim(&mut value);
         if value.is_empty() {
             return Err(ProfileNameError::Blank);
         }
@@ -227,7 +229,7 @@ mod tests {
     use crate::ProjectId;
 
     fn profile_name(value: &str) -> ProfileName {
-        ProfileName::try_new(value).unwrap()
+        ProfileName::try_new(value.to_owned()).unwrap()
     }
 
     fn profile_id(value: i64) -> ProfileId {
@@ -235,14 +237,17 @@ mod tests {
     }
 
     fn project_id(value: &str) -> ProjectId {
-        ProjectId::try_new(value).unwrap()
+        ProjectId::try_new(value.to_owned()).unwrap()
     }
 
     #[test]
     fn profile_name_trims_and_rejects_blank_values() {
-        assert_eq!(ProfileName::try_new(" work ").unwrap().as_str(), "work");
+        assert_eq!(
+            ProfileName::try_new(" work ".to_owned()).unwrap().as_str(),
+            "work"
+        );
         assert!(matches!(
-            ProfileName::try_new(" \t "),
+            ProfileName::try_new(" \t ".to_owned()),
             Err(ProfileNameError::Blank)
         ));
     }

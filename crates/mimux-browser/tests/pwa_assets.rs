@@ -189,10 +189,10 @@ fn maple_mono_assets_are_source_owned_and_available_offline() {
         "the webfont must load only from source-owned client assets"
     );
 
-    let tailwind = read("src/app/styles/tailwind.css");
+    let foundation = read("src/app/styles/foundation.scss");
     assert!(
-        tailwind.contains("--font-mono: 'Maple Mono', ui-monospace, monospace;"),
-        "font-mono utilities must prefer the embedded Maple Mono family"
+        foundation.contains(r#"--font-mono: "Maple Mono", ui-monospace, monospace;"#),
+        "monospace styles must prefer the embedded Maple Mono family"
     );
 }
 
@@ -336,27 +336,6 @@ fn the_launch_shell_uses_the_shared_vector_mark() {
         worker.contains("'/app-icon.svg'"),
         "the vector launch mark must be available offline"
     );
-}
-
-#[test]
-fn tailwind_source_keeps_component_styles_in_markup() {
-    let styles = read("src/app/styles/tailwind.css");
-    let selector_prefixes = ['.', '#'];
-
-    for (line_index, line) in styles.lines().enumerate() {
-        let line = line.trim_start();
-        let is_component_selector = selector_prefixes
-            .iter()
-            .any(|prefix| line.starts_with(*prefix));
-        let is_document_layout_selector = line.starts_with("html") || line.starts_with("body");
-        let is_component_directive = line.starts_with("@utility") || line.contains("@apply");
-
-        assert!(
-            !is_component_selector && !is_document_layout_selector && !is_component_directive,
-            "tailwind.css line {} must use markup utilities instead of `{line}`",
-            line_index + 1,
-        );
-    }
 }
 
 #[test]

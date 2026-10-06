@@ -1,0 +1,438 @@
+@use "../styles/mixins" as ui;
+
+@mixin triggers {
+  .ui-dialog-trigger {
+    cursor: pointer;
+    border-style: solid;
+    border-width: 1px;
+    border-color: var(--line);
+  }
+
+  .ui-dialog-trigger-compact {
+    min-height: var(--spacing-touch-target);
+    flex-shrink: 0;
+    border-radius: var(--radius-lg);
+    border-style: dashed;
+    background-color: transparent;
+    padding-inline: ui.space(3);
+    padding-block: ui.space(1.5);
+    text-align: center;
+    @include ui.type(xs);
+    font-weight: var(--font-weight-semibold);
+    color: var(--accent);
+
+    &:hover {
+      @media (hover: hover) {
+        border-color: var(--accent);
+      }
+    }
+  }
+
+  .ui-dialog-trigger-icon {
+    display: grid;
+    height: var(--spacing-touch-target);
+    width: var(--spacing-touch-target);
+    place-items: center;
+    border-radius: var(--radius-md);
+    background-color: var(--surface);
+    color: var(--text);
+
+    &:hover {
+      @media (hover: hover) {
+        background-color: var(--surface2);
+      }
+    }
+
+    &:focus {
+      outline-style: none;
+    }
+
+    &:focus-visible {
+      @include ui.focus-ring(var(--accent));
+    }
+  }
+
+  .ui-dialog-trigger-full {
+    min-height: var(--spacing-touch-target);
+    width: 100%;
+    border-radius: var(--radius-xl);
+    border-style: dashed;
+    background-color: var(--surface);
+    padding-inline: ui.space(3);
+    padding-block: ui.space(3);
+    text-align: center;
+    @include ui.type(sm);
+    font-weight: var(--font-weight-semibold);
+    color: var(--dim);
+
+    &:hover {
+      @media (hover: hover) {
+        border-color: var(--accent);
+        color: var(--text);
+      }
+    }
+
+    &:focus {
+      outline-style: none;
+    }
+
+    &:focus-visible {
+      @include ui.focus-ring(var(--accent));
+    }
+  }
+
+  .ui-confirmation-trigger {
+    cursor: pointer;
+    background-color: transparent;
+
+    &:focus {
+      outline-style: none;
+    }
+
+    &:focus-visible {
+      --focus-ring-shadow: var(--focus-ring-inset,) 0 0 0 calc(2px + var(--focus-ring-offset)) var(--focus-ring-color, currentcolor);
+      @include ui.shadow-stack;
+    }
+  }
+
+  .ui-confirmation-trigger-danger {
+    min-height: var(--spacing-touch-target);
+    border-radius: var(--radius-lg);
+    border-style: solid;
+    border-width: 1px;
+    border-color: var(--line);
+    padding-inline: ui.space(2.5);
+    padding-block: ui.space(1.5);
+    @include ui.type(xs);
+    font-weight: var(--font-weight-semibold);
+    color: var(--danger);
+
+    &:hover {
+      @media (hover: hover) {
+        border-color: var(--danger);
+      }
+    }
+
+    &:focus-visible {
+      --focus-ring-color: var(--danger);
+    }
+  }
+
+  .ui-confirmation-trigger-tab-close {
+    display: grid;
+    height: var(--spacing-touch-target);
+    width: ui.space(7);
+    flex: none;
+    place-items: center;
+    border-style: solid;
+    border-width: 0px;
+
+    line-height: 1;
+    color: var(--faint);
+
+    &:hover {
+      @media (hover: hover) {
+        color: var(--danger);
+      }
+    }
+
+    &:focus-visible {
+      --focus-ring-color: var(--accent);
+      --focus-ring-inset: inset;
+    }
+  }
+}
+
+@mixin surface {
+  .ui-dialog {
+    position: fixed;
+    inset: 0;
+    margin: 0;
+    height: var(--spacing-app-viewport);
+    max-height: var(--spacing-keyboard-viewport);
+    width: 100%;
+    max-width: none;
+    overflow: clip;
+    border-style: solid;
+    border-width: 0px;
+    background-color: transparent;
+    padding: ui.space(3);
+    color: var(--text);
+
+    @media (width < 40rem) {
+      padding-top: max(0.5rem, env(safe-area-inset-top));
+      padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+    }
+
+    &[open] {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    &::backdrop {
+      background-color: var(--scrim);
+      animation: dialog-scrim-in 160ms ease-out both;
+    }
+
+    &[data-presentation="expanded"] .ui-dialog-surface {
+      height: 100%;
+      max-width: var(--container-3xl);
+
+      @media (width < 40rem) {
+        border-bottom-right-radius: 0;
+        border-bottom-left-radius: 0;
+      }
+    }
+
+    &[data-presentation="expanded"] .ui-dialog-body {
+      flex: 1;
+    }
+
+    &[data-presentation="bottom-shelf"] {
+      max-height: var(--spacing-app-viewport);
+      align-items: flex-end;
+      padding-inline: 0;
+      padding-top: var(--spacing-bottom-shelf-top);
+      padding-bottom: 0;
+
+      @media (width < 40rem) {
+        padding-top: var(--spacing-bottom-shelf-top);
+        padding-bottom: 0;
+      }
+    }
+
+    &[data-presentation="bottom-shelf"] .ui-dialog-surface {
+      height: 100%;
+      max-width: var(--container-5xl);
+      border-bottom-right-radius: 0;
+      border-bottom-left-radius: 0;
+      animation: none;
+    }
+
+    &[data-presentation="sheet"] .ui-dialog-surface {
+      max-width: var(--container-lg);
+    }
+
+    &[data-presentation="keyboard-docked"] {
+      padding-inline: 0;
+      padding-bottom: 0;
+    }
+
+    &[data-presentation="keyboard-docked"] .ui-dialog-surface {
+      max-height: var(--spacing-dialog-sheet-height-max);
+      max-width: var(--container-lg);
+      border-bottom-right-radius: 0;
+      border-bottom-left-radius: 0;
+    }
+
+    &[data-state="closing"] .ui-dialog-surface {
+      animation: dialog-exit 120ms ease-in both;
+    }
+
+    &[data-state="closing"]::backdrop {
+      animation: dialog-scrim-out 120ms ease-in both;
+    }
+
+    &[data-presentation="bottom-shelf"][data-state="closing"] .ui-dialog-surface {
+      animation: none;
+    }
+
+    &[data-presentation="expanded"] {
+      @media (width < 40rem) {
+        padding-inline: 0;
+        padding-bottom: 0;
+      }
+    }
+  }
+
+  .ui-dialog-surface {
+    display: flex;
+    max-height: 100%;
+    min-height: 0;
+    width: 100%;
+    max-width: var(--container-md);
+    flex-direction: column;
+    overflow: hidden;
+    border-radius: var(--radius-2xl);
+    border-style: solid;
+    border-width: 1px;
+    border-color: var(--line);
+    background-color: var(--surface);
+    --surface-shadow: 0 20px 48px rgb(0 0 0 / 40%);
+    @include ui.shadow-stack;
+    animation: dialog-enter 160ms ease-out both;
+  }
+
+  .ui-dialog-header {
+    display: flex;
+    min-height: ui.space(14);
+    flex-shrink: 0;
+    align-items: center;
+    gap: ui.space(2);
+    border-bottom-style: solid;
+    border-bottom-width: 1px;
+    border-color: var(--line);
+    padding-inline: ui.space(4);
+    padding-block: ui.space(1.5);
+
+    & > .ui-icon-button {
+      margin-right: ui.space(-2);
+      flex-shrink: 0;
+    }
+  }
+
+  .ui-dialog-title {
+    margin: 0;
+    min-width: 0;
+    flex: 1;
+    @include ui.type(base);
+
+    line-height: var(--leading-snug);
+    font-weight: var(--font-weight-bold);
+    overflow-wrap: anywhere;
+  }
+
+  .ui-dialog-description {
+    margin-bottom: ui.space(3);
+    @include ui.type(sm);
+
+    line-height: var(--leading-relaxed);
+    color: var(--dim);
+  }
+
+  .ui-dialog-body {
+    display: flex;
+    min-height: 0;
+    flex-direction: column;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: ui.space(4);
+
+    @media (width < 40rem) {
+      padding: ui.space(3);
+    }
+
+    & .ui-form-screen {
+      min-height: 0;
+      flex: none;
+    }
+
+    & .ui-form-body {
+      overflow: visible;
+      padding: 0;
+    }
+
+    & .ui-form-panel {
+      margin: 0;
+      max-width: none;
+      border-style: solid;
+      border-width: 0px;
+      background-color: transparent;
+      padding: 0;
+      --surface-shadow: 0 0 #0000;
+      @include ui.shadow-stack;
+    }
+  }
+
+  .ui-dialog-actions {
+    display: flex;
+    min-height: ui.space(14);
+    min-width: 0;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: flex-end;
+    gap: ui.space(3);
+    border-top-style: solid;
+    border-top-width: 1px;
+    border-color: var(--line);
+    padding-inline: ui.space(4);
+    padding-block: ui.space(1.5);
+
+    &:empty {
+      display: none;
+    }
+  }
+
+  .ui-dialog[data-presentation="sheet"], .ui-dialog[data-presentation="keyboard-docked"] {
+    align-items: flex-end;
+  }
+
+  .ui-dialog[data-presentation="expanded"] .ui-dialog-actions, .ui-dialog[data-presentation="keyboard-docked"] .ui-dialog-actions {
+    @media (width < 40rem) {
+      padding-bottom: max(0.375rem, env(safe-area-inset-bottom));
+    }
+  }
+
+  .ui-bottom-shelf-surface {
+    & > div {
+      @media (width < 40rem) {
+        padding-bottom: env(safe-area-inset-bottom);
+      }
+    }
+  }
+
+  .ui-dialog-header, .ui-dialog-actions {
+    @media (width < 40rem) {
+      padding-inline: ui.space(3);
+    }
+  }
+
+  .ui-dialog-surface, .ui-dialog::backdrop, .ui-dialog[data-state="closing"] .ui-dialog-surface, .ui-dialog[data-state="closing"]::backdrop {
+    @include ui.reduced-motion {
+      animation: none;
+    }
+  }
+}
+
+@mixin presentation {
+  .ui-dialog-root-contents {
+    display: contents;
+  }
+
+  .ui-dialog-root-flexible {
+    flex: 1;
+  }
+}
+
+@mixin motion {
+  @keyframes dialog-enter {
+    from {
+      opacity: 0;
+      transform: translateY(12px) scale(0.98);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+  }
+
+  @keyframes dialog-exit {
+    from {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+    to {
+      opacity: 0;
+      transform: translateY(8px) scale(0.99);
+    }
+  }
+
+  @keyframes dialog-scrim-in {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+
+  @keyframes dialog-scrim-out {
+    from {
+      opacity: 1;
+    }
+    to {
+      opacity: 0;
+    }
+  }
+}

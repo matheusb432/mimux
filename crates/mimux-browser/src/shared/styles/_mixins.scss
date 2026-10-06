@@ -1,0 +1,75 @@
+$round-radius: unquote("calc(infinity * 1px)");
+
+@function space($steps) {
+  @return unquote("calc(var(--spacing) * #{$steps})");
+}
+
+@mixin type($size) {
+  font-size: var(--text-#{$size});
+  line-height: var(--text-#{$size}--line-height);
+}
+
+@mixin alpha($property, $color, $opacity) {
+  #{$property}: $color;
+
+  @supports (color: color-mix(in lab, red, red)) {
+    #{$property}: unquote("color-mix(in oklab, #{$color} #{$opacity}, transparent)");
+  }
+}
+
+@mixin shadow-stack {
+  box-shadow: 0 0 #0000, 0 0 #0000, var(--focus-ring-offset-shadow), var(--focus-ring-shadow), var(--surface-shadow);
+}
+
+@mixin focus-ring($color: var(--accent), $width: 2px, $inset: false) {
+  --focus-ring-color: #{$color};
+  --focus-ring-shadow: #{'var(--focus-ring-inset,) 0 0 0 calc(#{$width} + var(--focus-ring-offset)) var(--focus-ring-color, currentcolor)'};
+  @if $inset {
+    --focus-ring-inset: inset;
+  }
+  @include shadow-stack;
+}
+
+@mixin transition($properties, $duration: null, $easing: null) {
+  transition-property: $properties;
+  transition-timing-function: var(--default-transition-timing-function);
+  transition-duration: var(--default-transition-duration);
+  @if $duration != null {
+    transition-duration: $duration;
+  }
+  @if $easing != null {
+    transition-timing-function: $easing;
+  }
+}
+
+@mixin hover {
+  @media (hover: hover) {
+    &:hover {
+      @content;
+    }
+  }
+}
+
+@mixin motion {
+  @media (prefers-reduced-motion: no-preference) {
+    @content;
+  }
+}
+
+@mixin reduced-motion {
+  @media (prefers-reduced-motion: reduce) {
+    @content;
+  }
+}
+
+@mixin visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border-width: 0;
+}

@@ -54,10 +54,10 @@ pub async fn execute(
         appearance.icon().as_str(),
         color,
     )
-    .fetch_one(&mut *transaction)
+    .fetch_all(&mut *transaction)
     .await;
     let profile_id = match insert {
-        Ok(profile_id) => profile_id,
+        Ok(mut rows) => rows.pop().context("created profile row is missing")?,
         Err(error)
             if error.as_database_error().is_some_and(|database_error| {
                 database_error.kind() == ErrorKind::UniqueViolation
@@ -71,11 +71,11 @@ pub async fn execute(
                 .into());
         }
     };
+    let profile_id =
+        ProfileId::try_new(profile_id).context("validating created profile identity")?;
     transaction
         .commit()
         .await
         .context("committing profile create transaction")?;
-    ProfileId::try_new(profile_id)
-        .context("validating created profile identity")
-        .map_err(Into::into)
+    Ok(profile_id)
 }

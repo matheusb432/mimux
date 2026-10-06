@@ -1,41 +1,19 @@
 use std::{
     cmp::Reverse,
-    path::{Path, PathBuf},
+    path::PathBuf,
     time::{SystemTime, UNIX_EPOCH},
 };
 
+pub use mimux_models::files::{AbsoluteDirectoryPath, AbsoluteDirectoryPathError};
 use mimux_models::{ProjectFileIgnoreMode, ProjectId, ProjectPath};
 
-use super::{FileEntryKind, absolute_path};
+use super::FileEntryKind;
 use crate::{
     ports::{
         FileDirectoryEntry, FileSystem, FileSystemError, FileSystemErrorKind, ProjectFileVisibility,
     },
     projects::get_project,
 };
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct AbsoluteDirectoryPath(PathBuf);
-
-impl AbsoluteDirectoryPath {
-    pub fn try_new(path: impl Into<String>) -> Result<Self, AbsoluteDirectoryPathError> {
-        let raw = path.into();
-        absolute_path(&raw)
-            .map(Self)
-            .ok_or(AbsoluteDirectoryPathError { path: raw })
-    }
-
-    #[must_use]
-    pub fn as_path(&self) -> &Path {
-        &self.0
-    }
-}
-
-#[derive(Clone, Debug, thiserror::Error, Eq, PartialEq)]
-#[error("directory path must be absolute: {path}")]
-pub struct AbsoluteDirectoryPathError {
-    pub path: String,
-}
 
 #[derive(Debug)]
 pub enum DirectoryTarget {
@@ -361,7 +339,7 @@ async fn requested_directory(
                 .ok_or(ListDirectoryError::NoHomeDirectory)?,
             None,
         )),
-        DirectoryTarget::AbsolutePath(path) => Ok((path.0, None)),
+        DirectoryTarget::AbsolutePath(path) => Ok((path.into_inner().into(), None)),
         DirectoryTarget::ProjectUploads { project_id, path } => {
             requested_upload_directory(project_id, path, database).await
         }
@@ -378,14 +356,14 @@ async fn requested_directory(
                     ListDirectoryError::ProjectNotFound { project_id }
                 }
                 get_project::GetProjectError::Unexpected(error) => ListDirectoryError::Unexpected {
-                    path: path.0.to_string_lossy().into_owned(),
+                    path: path.as_path().to_string_lossy().into_owned(),
                     message: error.to_string(),
                 },
             })?;
             let configured_root = project.path().clone();
             let mode = project.file_ignore_mode();
             Ok((
-                path.0,
+                path.into_inner().into(),
                 Some(ProjectDirectorySettings {
                     project_id,
                     configured_root,
@@ -402,7 +380,7 @@ async fn requested_upload_directory(
     path: AbsoluteDirectoryPath,
     database: &impl crate::ports::app_db::AppDb,
 ) -> Result<(PathBuf, Option<ProjectDirectorySettings>), ListDirectoryError> {
-    let raw = path.0.to_string_lossy().into_owned();
+    let raw = path.as_path().to_string_lossy();
     let project = get_project::execute(
         get_project::GetProject {
             project_id: project_id.clone(),
@@ -415,7 +393,7 @@ async fn requested_upload_directory(
             ListDirectoryError::ProjectNotFound { project_id }
         }
         get_project::GetProjectError::Unexpected(error) => ListDirectoryError::Unexpected {
-            path: raw.clone(),
+            path: raw.to_string(),
             message: error.to_string(),
         },
     })?;
@@ -423,16 +401,18 @@ async fn requested_upload_directory(
         return Err(ListDirectoryError::ProjectNotFound { project_id });
     }
     let root = project.upload_directory().resolve(project.path());
-    if !path.0.starts_with(&root) {
-        return Err(ListDirectoryError::OutsideUploadDirectory { path: raw });
+    if !path.as_path().starts_with(&root) {
+        return Err(ListDirectoryError::OutsideUploadDirectory {
+            path: raw.into_owned(),
+        });
     }
     let configured_root =
         ProjectPath::try_new(root).map_err(|error| ListDirectoryError::Unexpected {
-            path: raw,
+            path: raw.into_owned(),
             message: error.to_string(),
         })?;
     Ok((
-        path.0,
+        path.into_inner().into(),
         Some(ProjectDirectorySettings {
             project_id,
             configured_root,
@@ -507,7 +487,7 @@ mod tests {
     fn absolute_directory_path_rejects_relative_and_empty_values() {
         for path in ["alpha", ""] {
             assert_eq!(
-                AbsoluteDirectoryPath::try_new(path),
+                AbsoluteDirectoryPath::try_new(path.to_owned()),
                 Err(AbsoluteDirectoryPathError {
                     path: path.to_string(),
                 })

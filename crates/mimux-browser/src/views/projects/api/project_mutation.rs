@@ -29,10 +29,10 @@ where
         let project_id = project_id.clone();
         let on_result = Rc::clone(&on_result);
         async move {
-            let result = mutation(grpc_client, project_id).await;
+            let result = mutation(grpc_client.clone(), project_id).await;
             on_result(result.clone());
             invalidate_profile_queries_with_client(query_client);
-            reconcile_project_queries_after_mutation(query_client, &result).await;
+            reconcile_project_queries_after_mutation(query_client, &grpc_client, &result).await;
         }
     })
 }

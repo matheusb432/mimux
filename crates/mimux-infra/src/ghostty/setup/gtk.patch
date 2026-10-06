@@ -1,0 +1,183 @@
+diff --git a/pkg/harfbuzz/build.zig b/pkg/harfbuzz/build.zig
+--- a/pkg/harfbuzz/build.zig
++++ b/pkg/harfbuzz/build.zig
+@@ -115,6 +115,7 @@
+     defer flags.deinit(b.allocator);
+     try flags.appendSlice(b.allocator, &.{
+         "-DHAVE_STDBOOL_H",
++        "-fvisibility=hidden",
+     });
+     if (target.result.os.tag != .windows) {
+         try flags.appendSlice(b.allocator, &.{
+diff --git a/src/apprt/gtk/class/application.zig b/src/apprt/gtk/class/application.zig
+index 039e853..7b711ae 100644
+--- a/src/apprt/gtk/class/application.zig
++++ b/src/apprt/gtk/class/application.zig
+@@ -42,6 +42,7 @@ const ConfigErrorsDialog = @import("config_errors_dialog.zig").ConfigErrorsDialo
+ const GlobalShortcuts = @import("global_shortcuts.zig").GlobalShortcuts;
+
+ const log = std.log.scoped(.gtk_ghostty_application);
++const control = @import("../control.zig");
+
+ /// Function used to funnel GLib/GObject/GTK log messages into Zig's logging
+ /// system rather than just getting dumped directly to stderr.
+@@ -631,6 +632,7 @@ pub const Application = extern struct {
+     }
+
+     fn quitNow(self: *Self) void {
++        control.windowClosing();
+         // Get all our windows and destroy them, forcing them to free.
+         const list = gtk.Window.listToplevels();
+         defer list.free();
+@@ -1299,6 +1301,7 @@ pub const Application = extern struct {
+
+         // Setup our action map
+         self.startupActionMap();
++        control.start(self);
+
+         // Setup our global shortcuts
+         self.startupGlobalShortcuts();
+@@ -1453,6 +1456,7 @@ pub const Application = extern struct {
+     }
+
+     fn dispose(self: *Self) callconv(.c) void {
++        control.stop();
+         const priv = self.private();
+         if (priv.config_errors_dialog.get()) |diag| {
+             diag.close();
+@@ -2229,6 +2233,11 @@ const Action = struct {
+             pub const none: @This() = .{};
+         },
+     ) !void {
++        if (control.enabled() and self.as(gtk.Application).getActiveWindow() != null) {
++            _ = control.newTabRequested();
++            return;
++        }
++
+         // Note that we've requested a window at least once. This is used
+         // to trigger quit on no windows. Note I'm not sure if this is REALLY
+         // necessary, but I don't want to risk a bug where on a slow machine
+diff --git a/src/apprt/gtk/class/split_tree.zig b/src/apprt/gtk/class/split_tree.zig
+index 311fbd8..13326af 100644
+--- a/src/apprt/gtk/class/split_tree.zig
++++ b/src/apprt/gtk/class/split_tree.zig
+@@ -212,6 +212,9 @@ pub const SplitTree = extern struct {
+             pub const none: @This() = .{};
+         },
+     ) Allocator.Error!void {
++        if (@import("../control.zig").enabled()) {
++            if (self.private().tree) |tree| if (!tree.isEmpty()) return;
++        }
+         const alloc = Application.default().allocator();
+
+         // Create our new surface.
+diff --git a/src/apprt/gtk/class/window.zig b/src/apprt/gtk/class/window.zig
+--- a/src/apprt/gtk/class/window.zig
++++ b/src/apprt/gtk/class/window.zig
+@@ -30,6 +30,7 @@
+ const CommandPalette = @import("command_palette.zig").CommandPalette;
+ const WeakRef = @import("../weak_ref.zig").WeakRef;
+
++const control = @import("../control.zig");
+ const log = std.log.scoped(.gtk_ghostty_window);
+
+ pub const Window = extern struct {
+@@ -388,7 +389,20 @@
+     /// at the position dictated by the `window-new-tab-position` config.
+     /// The new tab will be selected.
+     pub fn newTab(self: *Self, parent_: ?*CoreSurface) void {
++        if (control.newTabRequested()) return;
+         _ = self.newTabPage(parent_, .tab, .none);
++    }
++
++    pub fn controlTabs(self: *Self) *adw.TabView {
++        return self.private().tab_view;
++    }
++
++    pub fn controlNewTab(self: *Self, arguments: []const [:0]const u8, title: [:0]const u8, select: bool) *adw.TabPage {
++        return self.newTabPage(null, .tab, .{
++            .command = .{ .direct = arguments },
++            .title = title,
++            .select = select,
++        });
+     }
+
+     pub fn newTabForWindow(
+@@ -421,6 +435,7 @@
+             command: ?configpkg.Command = null,
+             working_directory: ?[:0]const u8 = null,
+             title: ?[:0]const u8 = null,
++            select: bool = true,
+
+             pub const none: @This() = .{};
+         },
+@@ -463,9 +478,9 @@
+             .end => tab_view.getNPages(),
+         };
+
+-        // Add the page and select it
++        // Background controller tabs stay unrealized until first selected.
+         const page = tab_view.insert(tab.as(gtk.Widget), position);
+-        tab_view.setSelectedPage(page);
++        if (overrides.select) tab_view.setSelectedPage(page);
+
+         // Create some property bindings
+         _ = tab.as(gobject.Object).bindProperty(
+@@ -1380,6 +1395,7 @@
+             return @intFromBool(true);
+         }
+
++        control.windowClosing();
+         self.as(gtk.Window).destroy();
+         return @intFromBool(false);
+     }
+@@ -1388,6 +1404,7 @@
+         _: *CloseConfirmationDialog,
+         self: *Self,
+     ) callconv(.c) void {
++        control.windowClosing();
+         self.as(gtk.Window).destroy();
+     }
+
+@@ -1488,6 +1505,7 @@
+         _: c_int,
+         self: *Self,
+     ) callconv(.c) void {
++        control.attached(self, page);
+         // Get the attached page which must be a Tab object.
+         const child = page.getChild();
+         const tab = gobject.ext.cast(Tab, child) orelse return;
+@@ -1531,6 +1549,7 @@
+         _: c_int,
+         self: *Self,
+     ) callconv(.c) void {
++        control.detached(page);
+         // We need to get the tab to disconnect the signals.
+         const child = page.getChild();
+         const tab = gobject.ext.cast(Tab, child) orelse return;
+@@ -1553,7 +1572,8 @@
+     fn tabViewCreateWindow(
+         _: *adw.TabView,
+         _: *Self,
+-    ) callconv(.c) *adw.TabView {
++    ) callconv(.c) ?*adw.TabView {
++        if (control.enabled()) return null;
+         // Create a new window without creating a new tab.
+         const win = gobject.ext.newInstance(
+             Self,
+@@ -1575,6 +1595,7 @@
+     ) callconv(.c) void {
+         const priv = self.private();
+         const page = priv.tab_view.getPage(tab.as(gtk.Widget));
++        control.processEnded(page);
+         // TODO: connect close page handler to tab to check for confirmation
+         priv.tab_view.closePage(page);
+     }
+@@ -1586,6 +1607,7 @@
+     ) callconv(.c) void {
+         const priv = self.private();
+         if (priv.tab_view.getNPages() == 0) {
++            if (control.emptyWindow()) return;
+             // If we have no pages left then we want to close window.
+
+             // If the tab overview is open, then we don't close the window

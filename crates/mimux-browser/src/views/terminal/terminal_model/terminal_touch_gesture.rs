@@ -45,6 +45,7 @@ impl TerminalTouchPoint {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::views::terminal) enum TerminalTouchGestureAction {
     FocusKeyboard,
+    DismissSelection,
     Scroll(i32),
     EndScroll,
     Navigate(TerminalTabDirection),
@@ -55,6 +56,11 @@ pub(in crate::views::terminal) enum TerminalTouchGestureAction {
     BeginSelection {
         pointer_id: i32,
         anchor: TerminalTouchPoint,
+        focus: TerminalTouchPoint,
+    },
+    AdjustSelection {
+        pointer_id: i32,
+        start: TerminalTouchPoint,
         focus: TerminalTouchPoint,
     },
     UpdateSelection {
@@ -239,9 +245,9 @@ impl OneTouchGesture {
                 ..
             } => (
                 OneTouchMode::Selecting,
-                Some(TerminalTouchGestureAction::BeginSelection {
+                Some(TerminalTouchGestureAction::AdjustSelection {
                     pointer_id: point.pointer_id,
-                    anchor: self.start,
+                    start: self.start,
                     focus: self.current,
                 }),
             ),
@@ -311,10 +317,14 @@ impl OneTouchGesture {
     fn finish(mut self, point: TerminalTouchPoint) -> Option<TerminalTouchGestureAction> {
         self.current = point;
         match self.mode {
-            OneTouchMode::Pending { .. }
-                if !movement_exceeds_hold_tolerance(self.start, self.current) =>
-            {
-                Some(TerminalTouchGestureAction::FocusKeyboard)
+            OneTouchMode::Pending {
+                selection_active, ..
+            } if !movement_exceeds_hold_tolerance(self.start, self.current) => {
+                Some(if selection_active {
+                    TerminalTouchGestureAction::DismissSelection
+                } else {
+                    TerminalTouchGestureAction::FocusKeyboard
+                })
             }
             OneTouchMode::Pending {
                 selection_active: false,
@@ -565,22 +575,29 @@ mod tests {
     }
 
     #[test]
-    fn selection_mode_tap_focuses_while_dragging_reselects() {
+    fn selection_mode_tap_dismisses_while_dragging_adjusts() {
         let mut gesture = TerminalTouchGesture::default();
         gesture.pointer_down(point(1, 20, 30), true);
         assert_eq!(gesture.hold_pointer_id(), None);
         assert_eq!(
             gesture.pointer_up(point(1, 22, 32)),
-            Some(TerminalTouchGestureAction::FocusKeyboard)
+            Some(TerminalTouchGestureAction::DismissSelection)
         );
 
         gesture.pointer_down(point(2, 20, 30), true);
         assert_eq!(
             gesture.pointer_move(point(2, 50, 60)),
-            Some(TerminalTouchGestureAction::BeginSelection {
+            Some(TerminalTouchGestureAction::AdjustSelection {
                 pointer_id: 2,
-                anchor: point(2, 20, 30),
+                start: point(2, 20, 30),
                 focus: point(2, 50, 60),
+            })
+        );
+        assert_eq!(
+            gesture.pointer_up(point(2, 60, 70)),
+            Some(TerminalTouchGestureAction::FinishSelection {
+                pointer_id: 2,
+                focus: point(2, 60, 70),
             })
         );
     }

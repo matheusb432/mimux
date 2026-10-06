@@ -1,0 +1,140 @@
+@use "../../../shared/styles/mixins" as ui;
+
+@mixin styles {
+  .files-source-preview {
+    position: relative;
+    min-height: 0;
+    flex: 1;
+    overflow: auto;
+    overscroll-behavior: contain;
+    padding-inline: ui.space(3);
+    padding-top: ui.space(2);
+    padding-bottom: ui.space(3.5);
+    font-family: "Maple Mono", ui-monospace, monospace;
+    white-space: pre;
+    color: var(--text);
+  }
+
+  .files-source-controls {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: flex-end;
+    gap: ui.space(2);
+    border-bottom: 1px solid var(--line);
+    padding-inline: ui.space(3);
+    padding-block: var(--spacing);
+  }
+
+  .files-source-reading-notice {
+    flex: none;
+    border-bottom: 1px solid var(--line);
+    padding-inline: ui.space(3);
+    padding-block: ui.space(1.5);
+    @include ui.type(xs);
+    color: var(--dim);
+  }
+
+  .files-source-probe {
+    pointer-events: none;
+    visibility: hidden;
+    position: absolute;
+    top: 0;
+    left: 0;
+  }
+
+  .files-source-canvas {
+    position: relative;
+    min-width: 100%;
+  }
+
+  .files-source-window {
+    position: absolute;
+    inset-inline: 0;
+    top: 0;
+    will-change: transform;
+  }
+
+  .files-source-row {
+    display: flex;
+    height: 1lh;
+    overflow: hidden;
+
+    &::before {
+      flex: none;
+      padding-right: 1ch;
+      text-align: right;
+      color: var(--faint);
+      -webkit-user-select: none;
+      user-select: none;
+      width: var(--files-source-gutter);
+      content: attr(data-line-number);
+    }
+  }
+
+  .files-source-code {
+    min-width: 0;
+    flex: 1;
+  }
+
+  .files-source-truncated {
+    padding-block: ui.space(4);
+    text-align: center;
+    font-family: "Inter", system-ui, -apple-system, sans-serif;
+    @include ui.type(caption);
+    white-space: normal;
+    color: var(--faint);
+  }
+
+  .syntax-keyword {
+    color: var(--syntax-keyword);
+  }
+
+  .syntax-string {
+    color: var(--syntax-string);
+  }
+
+  .syntax-comment {
+    color: var(--syntax-comment);
+    font-style: italic;
+  }
+
+  .syntax-type {
+    color: var(--syntax-type);
+  }
+
+  .syntax-function {
+    color: var(--syntax-function);
+  }
+
+  .syntax-number {
+    color: var(--syntax-number);
+  }
+
+  .syntax-constant {
+    color: var(--syntax-constant);
+  }
+
+  .syntax-operator {
+    color: var(--syntax-operator);
+  }
+
+  .syntax-tag {
+    color: var(--syntax-tag);
+  }
+
+  .syntax-variable {
+    color: var(--syntax-variable);
+  }
+}
+
+@mixin presentation-styles {
+  .files-source-size-label {
+    @include ui.type(xs);
+    color: var(--dim);
+  }
+
+  .files-source-size-select {
+    width: ui.space(24);
+  }
+}

@@ -58,7 +58,7 @@ pub(super) async fn load(
             Ok(StoredProfileProject {
                 project_id: ProjectId::try_new(project_id)
                     .context("validating stored project ID")?,
-                configured_root: ProjectPath::try_new(directory)
+                configured_root: ProjectPath::try_new(directory.into())
                     .context("validating stored project directory")?,
                 file_ignore_mode: ProjectFileIgnoreMode::try_from(file_ignore_mode.as_str())
                     .context("validating stored project file ignore mode")?,

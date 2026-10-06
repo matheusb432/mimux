@@ -22,7 +22,8 @@ message CheckTerminalSessionResponse {
   bool live = 1;
 }
 
-// Terminates the session process. Missing sessions return NOT_FOUND.
+// Terminates the session and removes its saved project tab in every profile before replying.
+// A missing process with a saved tab is still deletable; absence of both returns NOT_FOUND.
 message DeleteTerminalSessionRequest {
   string session_name = 1;
 }

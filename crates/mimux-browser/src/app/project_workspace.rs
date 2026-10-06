@@ -296,8 +296,8 @@ pub(super) fn ProjectWorkspaceContent(name: SessionName) -> impl IntoView {
     view! {
         <Show when=move || files_visited.get()>
             <div
-                class="flex min-h-0 flex-1 flex-col"
-                class:hidden=move || section.get() != ProjectSection::Files
+                class="project-workspace-files"
+                data-inactive=move || (section.get() != ProjectSection::Files).to_string()
             >
                 <ProjectFiles navigation=files />
             </div>
@@ -322,7 +322,7 @@ fn ProjectFiles(navigation: FilesRouteContext) -> impl IntoView {
 fn ProjectSettings(project_id: ProjectId) -> impl IntoView {
     let app_bar = RoutedAppBarController::provide();
     view! {
-        <div class="flex min-h-0 flex-1 flex-col pt-3">
+        <div class="project-workspace-settings">
             <AppBar title=app_bar.title()>{move || app_bar.action()}</AppBar>
             <ProjectDetail project_id />
         </div>

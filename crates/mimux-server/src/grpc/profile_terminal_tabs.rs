@@ -54,7 +54,11 @@ pub(crate) async fn watch(
                         if changed_profile_id == profile_id => {}
                     Ok(CommittedChange::ProjectCatalog)
                     | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-                    Ok(CommittedChange::Profile(_) | CommittedChange::PushSubscriptions) => {
+                    Ok(
+                        CommittedChange::Profile(_)
+                        | CommittedChange::PushSubscriptions
+                        | CommittedChange::SystemSettings,
+                    ) => {
                         continue;
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,

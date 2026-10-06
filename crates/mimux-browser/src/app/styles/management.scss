@@ -1,0 +1,69 @@
+@use "../../views/terminal/ui/shared_action_dialog/usages" as action-usages;
+@use "../../views/files/ui/file_sort_dialog" as file-sort-dialog;
+@use "../../views/terminal/terminal_actions_view/editor" as terminal-editor;
+@use "../../shared/ui/form" as form;
+@use "../../views/projects/project_settings_view/project_form" as project-form;
+@use "../../views/projects/project_settings_view/project_detail_view" as project-detail-view;
+@use "../../views/projects/project_settings_view/project_update_confirmation" as project-update-confirmation;
+@use "../../views/projects/project_settings_view/project_appearance" as project-appearance-editor;
+@use "../../views/projects/project_settings_view/project_overview" as project-overview;
+@use "../../views/profiles/profile_settings_view/profile_detail" as profile-detail;
+@use "../../views/settings/system_settings_view/file_sort_setting" as file-sort-setting;
+@use "../../views/profiles/profile_projects/project_editor" as project-editor;
+@use "../../views/profiles/profile_projects/project_row" as project-row;
+@use "../../shared/ui/appearance_disclosure" as appearance-disclosure;
+@use "../../views/settings/system_settings_view" as system-settings-view;
+@use "../../views/profiles/profile_appearance" as profile-appearance;
+@use "../../shared/styles/management" as management;
+@use "../../views/profiles/profile_settings_view/profile_detail/details" as profile-details;
+@use "../../views/profiles/profile_settings_view/profile_appearance_editor" as profile-appearance-editor;
+@use "../../views/profiles/create_profile_dialog" as create-profile-dialog;
+@use "../../views/projects/project_appearance" as project-appearance;
+@use "../../views/projects/project_settings_view/project_form/upload_directory_field" as upload-directory-field;
+@use "../../views/projects/project_settings_view/project_form/quick_read_field" as quick-read-field;
+
+@layer components {
+  @include form.danger-zones;
+  @include project-form.structure;
+  @include project-detail-view.section-navigation;
+  @include form.screen;
+  @include project-update-confirmation.warnings;
+  @include project-appearance-editor.summary;
+  @include project-overview.search;
+  @include terminal-editor.shared-editor-styles;
+
+  @include profile-detail.sections;
+  @include file-sort-setting.tooltip;
+  @include file-sort-dialog.settings-styles;
+
+  @include project-editor.editor;
+  @include project-row.row;
+  @include project-editor.help;
+  @include appearance-disclosure.styles;
+  @include action-usages.styles;
+
+}
+
+@include project-editor.dialog-body;
+@layer compositions {
+  @include system-settings-view.styles;
+  @include file-sort-setting.setting;
+  @include profile-appearance.glyphs;
+  @include management.profile-headings;
+  @include profile-details.details;
+  @include profile-detail.controls;
+  @include profile-appearance-editor.editor;
+  @include create-profile-dialog.styles;
+  @include project-editor.message-detail;
+  @include project-row.remove-label;
+  @include project-appearance.icon;
+  @include project-overview.toolbar;
+  @include project-update-confirmation.warning-title;
+  @include management.project-fields;
+  @include upload-directory-field.path;
+  @include quick-read-field.extensions;
+  @include project-form.fields;
+  @include project-detail-view.details;
+  @include project-appearance-editor.editor;
+  @include management.hidden-panes;
+}

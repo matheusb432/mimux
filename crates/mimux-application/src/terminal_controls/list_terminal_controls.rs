@@ -6,8 +6,8 @@ use mimux_models::{
     terminal_controls::{
         TerminalControlFrame, TerminalControlPlacement, TerminalControlPoint,
         TerminalControlTarget, TerminalControlVariant, TerminalControlVariants,
-        TerminalControlWidget, TerminalControls, TerminalControlsId, TerminalControlsRevision,
-        TerminalControlsTitle,
+        TerminalControlWidget, TerminalControls, TerminalControlsCatalog, TerminalControlsId,
+        TerminalControlsRevision, TerminalControlsTitle,
     },
 };
 use sqlx::Acquire as _;
@@ -20,15 +20,12 @@ pub struct ListTerminalControls;
 pub async fn execute(
     _: ListTerminalControls,
     connection: &mut sqlx::SqliteConnection,
-) -> Result<Vec<TerminalControls>, TerminalControlsError> {
+) -> Result<TerminalControlsCatalog, TerminalControlsError> {
     let mut transaction = connection
         .begin()
         .await
         .context("starting control arrangements read")?;
     let rows = sqlx::query!("SELECT terminal_controls_id, title, revision FROM terminal_controls ORDER BY title, terminal_controls_id LIMIT 257").fetch_all(&mut *transaction).await.context("reading control arrangements")?;
-    if rows.len() > 256 {
-        return Err(anyhow::anyhow!("control arrangement catalog exceeds its limit").into());
-    }
     let variants = sqlx::query!("SELECT terminal_controls_id, keyboard_shown AS `keyboard_shown!: bool`, viewport_width, viewport_height, screen_width, screen_height FROM terminal_control_variant LIMIT 513").fetch_all(&mut *transaction).await.context("reading control dimensions")?;
     let placements = sqlx::query!("SELECT placement.terminal_controls_id, placement.keyboard_shown AS `keyboard_shown!: bool`, control.widget, control.terminal_action_id, placement.x, placement.y FROM terminal_control_placement placement JOIN terminal_control control USING (terminal_control_id) ORDER BY placement.terminal_controls_id, placement.keyboard_shown, placement.position LIMIT 6145").fetch_all(&mut *transaction).await.context("reading control positions")?;
     let mut groups = HashMap::<_, Vec<TerminalControlPlacement>>::new();
@@ -88,5 +85,7 @@ pub async fn execute(
         .commit()
         .await
         .context("committing control arrangements read")?;
-    Ok(controls)
+    TerminalControlsCatalog::try_new(controls)
+        .context("decoding control arrangement catalog")
+        .map_err(Into::into)
 }

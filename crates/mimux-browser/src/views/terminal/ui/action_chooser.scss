@@ -1,0 +1,49 @@
+@use "../../../shared/styles/mixins" as ui;
+
+@mixin terminal-action-section-title-components {
+  .terminal-action-section-title {
+    @include ui.type(xs);
+    font-weight: var(--font-weight-bold);
+    letter-spacing: var(--tracking-overline);
+    color: var(--faint);
+    text-transform: uppercase;
+  }
+
+  .terminal-action-empty {
+    border-radius: var(--radius-lg);
+    border-style: solid;
+    border-width: 1px;
+    border-color: var(--line);
+    background-color: var(--surface);
+    padding-inline: ui.space(3);
+    padding-block: ui.space(4);
+    text-align: center;
+    @include ui.type(xs);
+    color: var(--faint);
+  }
+}
+
+@mixin terminal-action-library-title-composition {
+  .terminal-action-library-title {
+    margin-top: ui.space(4);
+    margin-bottom: ui.space(2);
+  }
+}
+
+@mixin terminal-action-search-components {
+  .terminal-action-search {
+    margin-bottom: ui.space(3);
+  }
+
+  .terminal-actions-added {
+    margin-top: ui.space(4);
+
+    > summary {
+      min-height: var(--spacing-touch-target);
+      cursor: pointer;
+      align-content: center;
+      @include ui.type(sm);
+      color: var(--dim);
+    }
+  }
+}

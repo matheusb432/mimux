@@ -156,13 +156,67 @@ impl Fixture {
     }
 
     fn project_command(&self, port: u16, arguments: &[&str]) -> TestResult<Output> {
+        self.api_command(port, &[&["project"], arguments].concat())
+    }
+
+    fn api_command(&self, port: u16, arguments: &[&str]) -> TestResult<Output> {
         Ok(self
             .command(Path::new(env!("CARGO_BIN_EXE_mimux")))?
             .env("MIMUX_DATABASE_PATH", self.database_path())
             .env("NO_COLOR", "1")
-            .args(["--port", &port.to_string(), "project"])
+            .args(["--port", &port.to_string()])
             .args(arguments)
             .output()?)
+    }
+
+    fn api_json(&self, port: u16, arguments: &[&str]) -> TestResult<serde_json::Value> {
+        let output = self.api_command(port, arguments)?;
+        assert!(
+            output.status.success(),
+            "{arguments:?}: {}",
+            stderr(&output)
+        );
+        assert_eq!(output.stderr, b"", "{arguments:?}");
+        Ok(serde_json::from_slice(&output.stdout)?)
+    }
+
+    fn api_success(&self, port: u16, arguments: &[&str]) -> TestResult {
+        let output = self.api_command(port, arguments)?;
+        assert!(
+            output.status.success(),
+            "{arguments:?}: {}",
+            stderr(&output)
+        );
+        assert_eq!(output.stderr, b"", "{arguments:?}");
+        Ok(())
+    }
+
+    fn api_failure(&self, port: u16, arguments: &[&str], code: i32) -> TestResult<Output> {
+        let output = self.api_command(port, arguments)?;
+        assert_eq!(
+            output.status.code(),
+            Some(code),
+            "{arguments:?}: {}",
+            stderr(&output)
+        );
+        assert_eq!(output.stdout, b"", "{arguments:?}");
+        assert_ne!(output.stderr, b"", "{arguments:?}");
+        Ok(output)
+    }
+
+    fn count_rows(&self, query: &'static str) -> TestResult<i64> {
+        Ok(tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(async {
+                let mut connection = sqlx::SqliteConnection::connect_with(
+                    &SqliteConnectOptions::new()
+                        .filename(self.database_path())
+                        .create_if_missing(false),
+                )
+                .await?;
+                sqlx::query_scalar(query).fetch_one(&mut connection).await
+            })?)
     }
 
     fn write_executable(&self, name: &str, body: &str) -> std::io::Result<()> {
@@ -174,6 +228,36 @@ impl Fixture {
             std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
         ))
     }
+}
+
+#[test]
+fn ghostty_command_availability_follows_the_install_feature() -> TestResult {
+    let fixture = Fixture::new()?;
+    let mimux = Path::new(env!("CARGO_BIN_EXE_mimux"));
+    let output = fixture.run(mimux, &["--help"])?;
+    assert!(output.status.success(), "{}", stderr(&output));
+    let help = String::from_utf8(output.stdout)?;
+    assert_eq!(
+        help.contains("ghostty"),
+        cfg!(feature = "ghostty"),
+        "{help}"
+    );
+
+    let output = fixture.run(mimux, &["ghostty", "--help"])?;
+    if cfg!(feature = "ghostty") {
+        assert!(output.status.success(), "{}", stderr(&output));
+        assert_eq!(output.stderr, b"");
+    } else {
+        assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+        assert_eq!(output.stdout, b"");
+        assert!(stderr(&output).contains("unrecognized subcommand 'ghostty'"));
+    }
+
+    let output = fixture.run(mimux, &["terminal", "attach", "--help"])?;
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(!fixture.config.exists());
+    assert!(!fixture.systemctl_log.exists());
+    Ok(())
 }
 
 #[test]
@@ -193,17 +277,17 @@ fn project_commands_drive_the_authenticated_catalog_and_state_changes() -> TestR
     let added = fixture.project_command(server.port, &["add", &payload])?;
     assert!(added.status.success(), "{}", stderr(&added));
     assert_eq!(String::from_utf8(added.stdout)?, "Added project: MUX\n");
-    assert!(added.stderr.is_empty());
+    assert_eq!(added.stderr, b"");
     assert!(!fixture.systemctl_log.exists());
 
     let duplicate = fixture.project_command(server.port, &["add", &payload, "--json"])?;
     assert_eq!(duplicate.status.code(), Some(4), "{}", stderr(&duplicate));
-    assert!(duplicate.stdout.is_empty());
-    assert!(!duplicate.stderr.is_empty());
+    assert_eq!(duplicate.stdout, b"");
+    assert_ne!(duplicate.stderr, b"");
 
     let missing = fixture.project_command(server.port, &["get", "ZZZ"])?;
     assert_eq!(missing.status.code(), Some(6), "{}", stderr(&missing));
-    assert!(missing.stdout.is_empty());
+    assert_eq!(missing.stdout, b"");
 
     let listed = fixture.project_command(server.port, &["list"])?;
     assert!(listed.status.success(), "{}", stderr(&listed));
@@ -241,8 +325,8 @@ fn project_commands_drive_the_authenticated_catalog_and_state_changes() -> TestR
 
     let repeated = fixture.project_command(server.port, &["pause", "MUX"])?;
     assert_eq!(repeated.status.code(), Some(4), "{}", stderr(&repeated));
-    assert!(repeated.stdout.is_empty());
-    assert!(!repeated.stderr.is_empty());
+    assert_eq!(repeated.stdout, b"");
+    assert_ne!(repeated.stderr, b"");
 
     let resumed = fixture.project_command(server.port, &["resume", "MUX"])?;
     assert!(resumed.status.success(), "{}", stderr(&resumed));
@@ -264,6 +348,7 @@ fn project_add_sends_optional_settings_and_reports_rpc_failures() -> TestResult 
         "mux_session_name": "custom",
         "color": "#A0DD72",
         "viewable_extensions": ["RS", ".md", "rs"],
+        "quick_read_mode": "exclude",
         "file_ignore_mode": "show_all",
         "upload_directory": {"kind": "absolute", "path": uploads},
         "push_notifications": "disabled",
@@ -273,12 +358,12 @@ fn project_add_sends_optional_settings_and_reports_rpc_failures() -> TestResult 
     missing_profile["profile_id"] = serde_json::json!(999);
     let rejected = fixture.project_command(server.port, &["add", &missing_profile.to_string()])?;
     assert_eq!(rejected.status.code(), Some(6), "{}", stderr(&rejected));
-    assert!(rejected.stdout.is_empty());
-    assert!(!rejected.stderr.is_empty());
+    assert_eq!(rejected.stdout, b"");
+    assert_ne!(rejected.stderr, b"");
 
     let added = fixture.project_command(server.port, &["add", &payload.to_string(), "--json"])?;
     assert!(added.status.success(), "{}", stderr(&added));
-    assert!(added.stderr.is_empty());
+    assert_eq!(added.stderr, b"");
     let state: serde_json::Value = serde_json::from_slice(&added.stdout)?;
     assert_eq!(state, serde_json::json!({"id": "TEST", "status": "active"}));
 
@@ -293,6 +378,7 @@ fn project_add_sends_optional_settings_and_reports_rpc_failures() -> TestResult 
         serde_json::json!(["rs", "md"])
     );
     assert_eq!(project["file_ignore_mode"], "show_all");
+    assert_eq!(project["quick_read_mode"], "exclude");
     assert_eq!(
         project["upload_directory"],
         serde_json::json!({"kind": "absolute", "path": uploads})
@@ -451,9 +537,620 @@ fn matching_binary(name: &str, succeeds: bool) -> String {
     )
 }
 
+fn result_id(record: &serde_json::Value) -> TestResult<String> {
+    Ok(record["id"]
+        .as_i64()
+        .ok_or("mutation response omitted its ID")?
+        .to_string())
+}
+
+#[test]
+fn profile_api_commands_persist_membership_settings_and_tabs() -> TestResult {
+    use serde_json::json;
+
+    let fixture = Fixture::new()?;
+    let server = fixture.start_server()?;
+    let port = server.port;
+    let initial = fixture.api_json(port, &["profile", "ensure-active", "--json"])?;
+    let work =
+        result_id(&fixture.api_json(port, &["profile", "add", r#"{"name":"Work"}"#, "--json"])?)?;
+    for (id, session) in [("MUX", "mimux"), ("APP", "application")] {
+        let directory = fixture.directory.path().join(id);
+        fs::create_dir_all(&directory)?;
+        let payload = json!({"id": id, "display_name": id, "directory": directory, "mux_session_name": session, "quick_read_mode": "include", "viewable_extensions": ["MD"]}).to_string();
+        fixture.api_success(port, &["project", "add", &payload])?;
+    }
+    fixture.api_success(port, &["profile", "projects", "add", &work, "MUX", "APP"])?;
+    fixture.api_success(
+        port,
+        &[
+            "profile",
+            "projects",
+            "move",
+            &work,
+            r#"{"project_id":"APP","position":1,"direction":"up","adjacent_project_id":"MUX"}"#,
+        ],
+    )?;
+    let profile = fixture.api_json(port, &["profile", "get", &work])?;
+    assert_eq!(profile["projects"], json!(["APP", "MUX"]));
+    let edit = r#"{"projects":["MUX"],"projects_observed":["APP","MUX"]}"#;
+    fixture.api_success(port, &["profile", "edit", &work, edit])?;
+    fixture.api_success(port, &["profile", "edit", &work, edit])?;
+    fixture.api_failure(
+        port,
+        &[
+            "profile",
+            "edit",
+            &work,
+            r#"{"projects":["APP"],"projects_observed":["APP","MUX"]}"#,
+        ],
+        4,
+    )?;
+    fixture.api_success(port, &["profile", "projects", "remove", &work, "MUX"])?;
+    fixture.api_success(port, &["profile", "projects", "add", &work, "MUX", "APP"])?;
+    fixture.api_success(port, &["profile", "file-filter", &work, "all_files"])?;
+    fixture.api_success(port, &["profile", "activate", &work])?;
+    assert_eq!(
+        result_id(&fixture.api_json(port, &["profile", "active"])?)?,
+        work
+    );
+    assert_eq!(
+        result_id(&fixture.api_json(port, &["profile", "ensure-active", "--json"])?)?,
+        work
+    );
+    let appearance = json!({"appearance": {"icon": "heart", "color": "#628ee8"}, "appearance_observed": profile["appearance"]}).to_string();
+    fixture.api_success(port, &["profile", "appearance", &work, &appearance])?;
+    fixture.api_success(port, &["profile", "appearance", &work, &appearance])?;
+    let stale = json!({"appearance": {"icon": "terminal", "color": "#ef72a8"}, "appearance_observed": profile["appearance"]}).to_string();
+    fixture.api_failure(port, &["profile", "appearance", &work, &stale], 4)?;
+    fixture.api_success(port, &["profile", "layout", &work, r#"{"terminal_layout":{"terminal_layout_id":1},"terminal_layout_observed":{"terminal_layout_id":null}}"#])?;
+    fixture.api_success(port, &["profile", "layout", &work, r#"{"terminal_layout":{"terminal_layout_id":null},"terminal_layout_observed":{"terminal_layout_id":1}}"#])?;
+    fixture.api_success(port, &["profile", "tabs", "open", &work, "mimux"])?;
+    let tabs = fixture.api_json(port, &["profile", "tabs", "list", &work])?;
+    assert_eq!(
+        tabs["tabs"],
+        json!([{"project_id": "MUX", "session_name": "mimux"}])
+    );
+    fixture.api_success(port, &["profile", "tabs", "close", &work, "mimux"])?;
+    assert_eq!(
+        fixture.api_json(port, &["profile", "tabs", "list", &work])?["tabs"],
+        json!([])
+    );
+    let stored = fixture.api_json(port, &["profile", "get", &work])?;
+    assert_eq!(stored["file_filter"], "all_files");
+    assert_eq!(
+        stored["appearance"],
+        json!({"icon": "heart", "color": "#628ee8"})
+    );
+    assert_eq!(stored["terminal_layout_id"], serde_json::Value::Null);
+    drop(server);
+    let restarted = fixture.start_server()?;
+    assert_eq!(
+        fixture.api_json(restarted.port, &["profile", "get", &work])?,
+        stored
+    );
+    fixture.api_success(restarted.port, &["project", "delete", "MUX"])?;
+    fixture.api_failure(restarted.port, &["project", "get", "MUX"], 6)?;
+    assert_eq!(
+        fixture.api_json(restarted.port, &["profile", "get", &work])?["projects"],
+        json!(["APP"])
+    );
+    fixture.api_success(
+        restarted.port,
+        &["profile", "activate", &result_id(&initial)?],
+    )?;
+    fixture.api_success(restarted.port, &["profile", "delete", &work])?;
+    fixture.api_failure(restarted.port, &["profile", "get", &work], 6)?;
+    assert!(!fixture.systemctl_log.exists());
+    Ok(())
+}
+
+#[test]
+fn project_api_edits_persist_settings_and_require_rename_acknowledgements() -> TestResult {
+    use serde_json::json;
+
+    let fixture = Fixture::new()?;
+    let server = fixture.start_server()?;
+    let port = server.port;
+    let directory = fixture.directory.path().join("project");
+    fs::create_dir_all(&directory)?;
+    let payload = json!({"id": "MUX", "display_name": "Mimux", "directory": directory, "mux_session_name": "mimux"}).to_string();
+    fixture.api_success(port, &["project", "add", &payload])?;
+    fixture.api_success(port, &["project", "edit", "MUX", r##"{"display_name":"Mimux","color":"#f47700","quick_read_mode":"exclude","viewable_extensions":[],"file_ignore_mode":"show_all","push_notifications":"disabled","terminal_layout":{"terminal_layout_id":1},"upload_directory":{"kind":"relative","path":"uploads"}}"##])?;
+    fixture.api_success(port, &["project", "appearance", "MUX", r##"{"icon":"heart","color_override":"#628ee8","terminal_tab_title":"icon_project_name"}"##])?;
+    let project = fixture.api_json(port, &["project", "get", "MUX"])?;
+    assert_eq!(project["quick_read_mode"], "exclude");
+    assert_eq!(project["viewable_extensions"], json!([]));
+    assert_eq!(project["color"], "#f47700");
+    assert_eq!(project["appearance"]["color_override"], "#628ee8");
+    assert_eq!(
+        project["appearance"]["terminal_tab_title"],
+        "icon_project_name"
+    );
+    assert_eq!(project["terminal_layout"]["terminal_layout_id"], 1);
+    fixture.api_success(
+        port,
+        &[
+            "project",
+            "edit",
+            "MUX",
+            r#"{"color":null,"terminal_layout":{"terminal_layout_id":null}}"#,
+        ],
+    )?;
+    fixture.api_success(
+        port,
+        &[
+            "project",
+            "appearance",
+            "MUX",
+            r#"{"icon":"terminal","color_override":null,"terminal_tab_title":"session_name"}"#,
+        ],
+    )?;
+    let rejected = fixture.api_failure(
+        port,
+        &[
+            "project",
+            "edit",
+            "MUX",
+            r#"{"mux_session_name":"mimux-next"}"#,
+        ],
+        4,
+    )?;
+    assert!(stderr(&rejected).contains("--acknowledge: mux_session_renamed"));
+    assert_eq!(
+        fixture.api_json(port, &["project", "get", "MUX"])?["mux_session_name"],
+        "mimux"
+    );
+    fixture.api_success(
+        port,
+        &[
+            "project",
+            "edit",
+            "MUX",
+            r#"{"mux_session_name":"mimux-next"}"#,
+            "--acknowledge",
+            "mux_session_renamed",
+        ],
+    )?;
+    drop(server);
+    let restarted = fixture.start_server()?;
+    let project = fixture.api_json(restarted.port, &["project", "get", "MUX"])?;
+    assert_eq!(project["mux_session_name"], "mimux-next");
+    assert_eq!(project["color"], serde_json::Value::Null);
+    assert_eq!(
+        project["terminal_layout"]["terminal_layout_id"],
+        serde_json::Value::Null
+    );
+    assert_eq!(
+        project["appearance"]["color_override"],
+        serde_json::Value::Null
+    );
+    assert!(!fixture.systemctl_log.exists());
+    Ok(())
+}
+
 fn write_executable(path: &Path, body: &str) -> std::io::Result<()> {
     fs::write(path, body)?;
     fs::set_permissions(path, fs::Permissions::from_mode(0o755))
+}
+
+#[test]
+fn terminal_action_api_edits_use_the_observed_configuration() -> TestResult {
+    use serde_json::json;
+
+    let fixture = Fixture::new()?;
+    let server = fixture.start_server()?;
+    let port = server.port;
+    let action = result_id(&fixture.api_json(port, &["terminal", "action", "add", r#"{"appearance":{"label":"List files","icon":"folder"},"definition":{"kind":"text","text":"ls","submit":true}}"#, "--json"])?)?;
+    let original = fixture.api_json(port, &["terminal", "action", "get", &action])?;
+    let edited = json!({"configuration": {"appearance": {"label": "Print directory", "icon": "terminal"}, "definition": {"kind": "text", "text": "pwd", "submit": true}}, "configuration_observed": original["configuration"]}).to_string();
+    fixture.api_success(port, &["terminal", "action", "edit", &action, &edited])?;
+    fixture.api_success(port, &["terminal", "action", "edit", &action, &edited])?;
+    let mut stale: serde_json::Value = serde_json::from_str(&edited)?;
+    stale["configuration"]["definition"]["text"] = json!("whoami");
+    fixture.api_failure(
+        port,
+        &["terminal", "action", "edit", &action, &stale.to_string()],
+        4,
+    )?;
+    drop(server);
+    let server = fixture.start_server()?;
+    assert_eq!(
+        fixture.api_json(server.port, &["terminal", "action", "get", &action])?["configuration"]["definition"]
+            ["text"],
+        "pwd"
+    );
+    fixture.api_success(server.port, &["terminal", "action", "delete", &action])?;
+    fixture.api_failure(server.port, &["terminal", "action", "get", &action], 6)?;
+    Ok(())
+}
+
+#[test]
+fn terminal_action_and_graph_api_commands_persist_configuration_and_placements() -> TestResult {
+    use serde_json::json;
+
+    let fixture = Fixture::new()?;
+    let server = fixture.start_server()?;
+    let port = server.port;
+    let action = result_id(&fixture.api_json(port, &["terminal", "action", "add", r#"{"appearance":{"label":"List files","icon":"folder"},"definition":{"kind":"text","text":"ls","submit":true}}"#, "--json"])?)?;
+    let action_id: i64 = action.parse()?;
+    let keybar = result_id(&fixture.api_json(
+        port,
+        &[
+            "terminal",
+            "keybar",
+            "add",
+            &json!({"title": "Work keys", "actions": [action_id, 1]}).to_string(),
+            "--json",
+        ],
+    )?)?;
+    fixture.api_success(
+        port,
+        &[
+            "terminal",
+            "keybar",
+            "edit",
+            &keybar,
+            &json!({"title": "Work keys updated", "actions": [1, action_id]}).to_string(),
+        ],
+    )?;
+    assert_eq!(
+        fixture.api_json(port, &["terminal", "keybar", "get", &keybar])?["actions"],
+        json!([1, action_id])
+    );
+    let menu = result_id(&fixture.api_json(port, &["terminal", "menu", "add", &json!({"root_menu_id": 1, "menus": [{"id": 1, "label": "Work menu", "icon": "terminal", "entries": [{"action_id": action_id}, {"action_id": 1}]}]}).to_string(), "--json"])?)?;
+    let mut graph = fixture.api_json(port, &["terminal", "menu", "get", &menu])?;
+    graph
+        .as_object_mut()
+        .ok_or("graph is not an object")?
+        .remove("id");
+    graph["menus"][0]["label"] = json!("Work menu updated");
+    fixture.api_success(
+        port,
+        &["terminal", "menu", "edit", &menu, &graph.to_string()],
+    )?;
+    let keybar_id: i64 = keybar.parse()?;
+    let menu_id: i64 = menu.parse()?;
+    fixture.api_success(
+        port,
+        &[
+            "terminal",
+            "action",
+            "place",
+            &action,
+            &json!({"command_palette_menu_ids": [menu_id], "terminal_keybar_ids": [keybar_id]})
+                .to_string(),
+        ],
+    )?;
+    let placement = fixture.api_json(port, &["terminal", "action", "placements", &action])?;
+    assert_eq!(
+        placement["placement"],
+        json!({"command_palette_menu_ids": [menu_id], "terminal_keybar_ids": [keybar_id]})
+    );
+    fixture.api_failure(port, &["terminal", "action", "delete", &action], 4)?;
+    drop(server);
+    let server = fixture.start_server()?;
+    let port = server.port;
+    assert_eq!(
+        fixture.api_json(port, &["terminal", "action", "get", &action])?["configuration"]["definition"]
+            ["text"],
+        "ls"
+    );
+    let graph = fixture.api_json(port, &["terminal", "menu", "get", &menu])?;
+    assert_eq!(graph["menus"][0]["label"], "Work menu updated");
+    assert_eq!(
+        fixture.api_json(port, &["terminal", "keybar", "get", &keybar])?["actions"],
+        json!([1, action_id])
+    );
+    fixture.api_success(
+        port,
+        &[
+            "terminal",
+            "action",
+            "place",
+            &action,
+            r#"{"command_palette_menu_ids":[],"terminal_keybar_ids":[]}"#,
+        ],
+    )?;
+    assert_eq!(
+        fixture.api_json(port, &["terminal", "action", "placements", &action])?["placement"],
+        json!({"command_palette_menu_ids": [], "terminal_keybar_ids": []})
+    );
+    fixture.api_success(port, &["terminal", "menu", "delete", &menu])?;
+    fixture.api_success(port, &["terminal", "keybar", "delete", &keybar])?;
+    fixture.api_success(port, &["terminal", "action", "delete", &action])?;
+    for (resource, id) in [("menu", &menu), ("keybar", &keybar), ("action", &action)] {
+        fixture.api_failure(port, &["terminal", resource, "get", id], 6)?;
+    }
+    assert!(!fixture.systemctl_log.exists());
+    Ok(())
+}
+
+#[test]
+fn terminal_controls_and_layout_api_commands_persist_revisions_and_defaults() -> TestResult {
+    use serde_json::json;
+
+    let fixture = Fixture::new()?;
+    let server = fixture.start_server()?;
+    let port = server.port;
+    let defaults = fixture.api_json(port, &["terminal", "layout", "get", "1"])?;
+    let variant = json!({"viewport": {"width": 390, "height": 720}, "screen": {"width": 390, "height": 844}, "placements": [{"target": {"widget": "command_menu"}, "x": 20, "y": 20}]});
+    let controls = result_id(&fixture.api_json(port, &["terminal", "controls", "add", &json!({"title": "Work controls", "variants": {"keyboard_hidden": variant, "keyboard_shown": variant}}).to_string(), "--json"])?)?;
+    let snapshot = fixture.api_json(port, &["terminal", "controls", "get", &controls])?;
+    let update = json!({"expected_revision": snapshot["revision"], "changes": {"title": "Work controls updated"}}).to_string();
+    fixture.api_success(port, &["terminal", "controls", "edit", &controls, &update])?;
+    fixture.api_failure(
+        port,
+        &["terminal", "controls", "edit", &controls, &update],
+        4,
+    )?;
+    let appearances = fixture.api_json(port, &["terminal", "controls", "appearances"])?;
+    let appearance = appearances
+        .as_array()
+        .ok_or("appearances is not an array")?
+        .iter()
+        .find(|appearance| appearance["target"]["widget"] == "command_menu")
+        .ok_or("command menu appearance is missing")?;
+    let update = json!({"target": appearance["target"], "expected_revision": appearance["revision"], "opacity_behavior": "translucent"}).to_string();
+    fixture.api_success(port, &["terminal", "controls", "appearance", &update])?;
+    fixture.api_success(port, &["terminal", "controls", "appearance", &update])?;
+    let mut stale: serde_json::Value = serde_json::from_str(&update)?;
+    stale["opacity_behavior"] = json!("opaque");
+    fixture.api_failure(
+        port,
+        &["terminal", "controls", "appearance", &stale.to_string()],
+        4,
+    )?;
+    let controls_id: i64 = controls.parse()?;
+    let layout = result_id(&fixture.api_json(port, &["terminal", "layout", "add", &json!({"title": "Work layout", "icon": "terminal", "color": "#f47700", "cmd_palette_menu_id": defaults["configuration"]["cmd_palette_menu_id"], "terminal_keybar_id": defaults["configuration"]["terminal_keybar_id"], "terminal_controls_id": controls_id}).to_string(), "--json"])?)?;
+    fixture.api_success(
+        port,
+        &[
+            "terminal",
+            "layout",
+            "edit",
+            &layout,
+            r##"{"title":"Work layout updated","color":"#628ee8"}"##,
+        ],
+    )?;
+    fixture.api_success(port, &["terminal", "layout", "default", &layout])?;
+    let stored = fixture.api_json(port, &["terminal", "layout", "get", &layout])?;
+    assert_eq!(stored["default"], true);
+    assert_eq!(stored["configuration"]["title"], "Work layout updated");
+    assert_eq!(stored["configuration"]["terminal_controls_id"], controls_id);
+    fixture.api_failure(port, &["terminal", "layout", "delete", &layout], 4)?;
+    let revision = fixture.api_json(port, &["terminal", "controls", "get", &controls])?["revision"]
+        .to_string();
+    fixture.api_failure(
+        port,
+        &[
+            "terminal",
+            "controls",
+            "delete",
+            &controls,
+            "--expected-revision",
+            &revision,
+        ],
+        4,
+    )?;
+    drop(server);
+    let server = fixture.start_server()?;
+    let port = server.port;
+    assert_eq!(
+        fixture.api_json(port, &["terminal", "layout", "get", &layout])?,
+        stored
+    );
+    assert_eq!(
+        fixture.api_json(port, &["terminal", "controls", "get", &controls])?["title"],
+        "Work controls updated"
+    );
+    fixture.api_success(port, &["terminal", "layout", "default", "1"])?;
+    fixture.api_success(port, &["terminal", "layout", "delete", &layout])?;
+    fixture.api_success(
+        port,
+        &[
+            "terminal",
+            "controls",
+            "delete",
+            &controls,
+            "--expected-revision",
+            &revision,
+        ],
+    )?;
+    for (resource, id) in [("layout", &layout), ("controls", &controls)] {
+        fixture.api_failure(port, &["terminal", resource, "get", id], 6)?;
+    }
+    assert!(!fixture.systemctl_log.exists());
+    Ok(())
+}
+
+#[test]
+fn settings_and_push_api_commands_use_the_persisted_server_state() -> TestResult {
+    use serde_json::json;
+
+    let fixture = Fixture::new()?;
+    let server = fixture.start_server()?;
+    let port = server.port;
+    fixture.api_success(port, &["settings", "file-icon-theme", "material"])?;
+    fixture.api_success(
+        port,
+        &["settings", "terminal-tab-title", "name_and_terminal"],
+    )?;
+    fixture.api_success(port, &["setup"])?;
+    fixture.api_success(port, &["settings", "autostart", "enable"])?;
+    assert_eq!(
+        fixture.api_json(port, &["settings", "get"])?["autostart_enabled"],
+        true
+    );
+    fixture.api_success(port, &["settings", "autostart", "disable"])?;
+    fixture.api_success(port, &["settings", "shell-lifecycle", "shell"])?;
+    let settings = fixture.api_json(port, &["settings", "get"])?;
+    assert_eq!(settings["file_icon_theme"], "material");
+    assert_eq!(settings["terminal_tab_title_mode"], "name_and_terminal");
+    assert_eq!(settings["configured_terminal_shell_lifecycle"], "shell");
+    assert_eq!(settings["active_terminal_shell_lifecycle"], "shell");
+    assert_eq!(
+        fixture.count_rows("SELECT COUNT(*) FROM push_vapid_key")?,
+        0
+    );
+    let key = fixture.api_json(port, &["push", "key"])?;
+    assert_eq!(
+        key["vapid_public_key"]
+            .as_array()
+            .ok_or("missing public key")?
+            .len(),
+        65
+    );
+    assert_eq!(
+        fixture.count_rows("SELECT COUNT(*) FROM push_vapid_key")?,
+        1
+    );
+    assert_eq!(fixture.api_json(port, &["push", "key"])?, key);
+    let subscription = json!({"endpoint": "https://push.example.test/cli", "app_origin": format!("http://127.0.0.1:{port}"), "p256dh": key["vapid_public_key"], "auth": vec![1; 16]}).to_string();
+    fixture.api_success(port, &["push", "register", &subscription])?;
+    assert_eq!(
+        fixture.count_rows("SELECT COUNT(*) FROM push_subscription")?,
+        1
+    );
+    fixture.api_success(
+        port,
+        &["push", "unregister", "https://push.example.test/cli"],
+    )?;
+    assert_eq!(
+        fixture.count_rows("SELECT COUNT(*) FROM push_subscription")?,
+        0
+    );
+    drop(server);
+    let server = fixture.start_server()?;
+    assert_eq!(
+        fixture.api_json(server.port, &["settings", "get"])?,
+        settings
+    );
+    assert_eq!(fixture.api_json(server.port, &["push", "key"])?, key);
+    assert!(fixture.systemctl_log.exists());
+    Ok(())
+}
+
+#[test]
+fn local_pairing_api_commands_issue_exchange_and_revoke_credentials() -> TestResult {
+    use serde_json::json;
+
+    let fixture = Fixture::new()?;
+    let server = fixture.start_server()?;
+    let port = server.port;
+    let grant = fixture.api_json(port, &["pair", "--via", "local", "--json"])?;
+    let credential = grant["url"]
+        .as_str()
+        .and_then(|url| url.split("#pair=").nth(1))
+        .ok_or("pairing credential is absent")?;
+    let pairing = json!({"credential": credential, "label": "CLI test"}).to_string();
+    let device = fixture.api_json(port, &["devices", "pair", &pairing])?;
+    assert!(
+        device["cookie"]
+            .as_str()
+            .ok_or("missing device cookie")?
+            .starts_with("mimux_session=")
+    );
+    assert_eq!(fixture.count_rows("SELECT COUNT(*) FROM paired_device")?, 1);
+    let devices = fixture.api_json(port, &["devices", "list", "--json"])?;
+    assert_eq!(devices["devices"][0]["device_id"], device["id"]);
+    fixture.api_success(
+        port,
+        &[
+            "devices",
+            "revoke",
+            device["id"].as_str().ok_or("missing device ID")?,
+        ],
+    )?;
+    assert_eq!(fixture.count_rows("SELECT COUNT(*) FROM paired_device")?, 0);
+    assert!(!fixture.systemctl_log.exists());
+    Ok(())
+}
+
+#[test]
+fn upload_and_session_api_commands_preserve_filesystem_and_process_semantics() -> TestResult {
+    use serde_json::json;
+
+    let fixture = Fixture::new()?;
+    let server = fixture.start_server()?;
+    let port = server.port;
+    let source = fixture.directory.path().join("note.md");
+    fs::write(&source, "CLI upload\n")?;
+    let destination = fixture.directory.path().join("uploads");
+    fs::create_dir_all(&destination)?;
+    let uploaded = fixture.api_json(
+        port,
+        &[
+            "file",
+            "upload",
+            source.to_str().ok_or("non-UTF8 source")?,
+            "--to",
+            destination.to_str().ok_or("non-UTF8 destination")?,
+            "--json",
+        ],
+    )?;
+    assert_eq!(
+        fs::read_to_string(uploaded["path"].as_str().ok_or("missing upload path")?)?,
+        "CLI upload\n"
+    );
+    fixture.api_failure(
+        port,
+        &[
+            "file",
+            "upload",
+            source.to_str().ok_or("non-UTF8 source")?,
+            "--to",
+            destination.to_str().ok_or("non-UTF8 destination")?,
+        ],
+        4,
+    )?;
+    let directory = fixture.directory.path().join("project");
+    fs::create_dir_all(&directory)?;
+    let payload = json!({"id": "MUX", "display_name": "Mimux", "directory": directory, "mux_session_name": "mimux"}).to_string();
+    fixture.api_success(port, &["project", "add", &payload])?;
+    let destination = directory.join(".mimux/uploaded");
+    let uploaded = fixture.api_json(
+        port,
+        &[
+            "project",
+            "upload",
+            "MUX",
+            source.to_str().ok_or("non-UTF8 source")?,
+            "--to",
+            destination.to_str().ok_or("non-UTF8 destination")?,
+            "--json",
+        ],
+    )?;
+    assert_eq!(
+        fs::read_to_string(
+            uploaded["path"]
+                .as_str()
+                .ok_or("missing project upload path")?
+        )?,
+        "CLI upload\n"
+    );
+    assert_eq!(
+        fs::read_to_string(directory.join(".mimux/.gitignore"))?,
+        "*\n"
+    );
+    fixture.api_failure(
+        port,
+        &[
+            "project",
+            "upload",
+            "MUX",
+            source.to_str().ok_or("non-UTF8 source")?,
+            "--to",
+            directory.to_str().ok_or("non-UTF8 directory")?,
+        ],
+        4,
+    )?;
+    fixture.api_success(port, &["project", "sessions", "MUX", "mimux", "mimux-1"])?;
+    let check = fixture.api_json(port, &["terminal", "check", "mimux"])?;
+    assert!(check["live"].is_boolean());
+    fixture.api_failure(port, &["terminal", "delete", "missing"], 6)?;
+    assert!(!fixture.systemctl_log.exists());
+    Ok(())
 }
 
 fn stderr(output: &Output) -> String {

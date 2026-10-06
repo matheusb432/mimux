@@ -1,0 +1,86 @@
+@use "../../shared/styles/mixins" as ui;
+
+@mixin terminal-palette-preview-components {
+  .terminal-palette-preview {
+    display: flex;
+    width: ui.space(23);
+    flex: none;
+    align-items: center;
+    gap: var(--spacing);
+    overflow: hidden;
+    border-radius: var(--radius-md);
+    padding-inline: ui.space(2);
+    padding-block: var(--spacing);
+    @include ui.focus-ring(var(--text), 1px);
+
+    @supports (color: color-mix(in lab, red, red)) {
+      --focus-ring-color: #{'color-mix(in oklab, var(--text) 20%, transparent)'};
+    }
+  }
+
+  .terminal-palette-swatch {
+    display: inline-block;
+    height: ui.space(3);
+    width: ui.space(1.5);
+    border-radius: var(--radius-xs);
+  }
+}
+
+@mixin terminal-bandwidth-control-composition {
+  .terminal-bandwidth-control {
+    display: flex;
+    width: 100%;
+    min-width: 0;
+    align-items: center;
+    gap: ui.space(3);
+  }
+
+  .terminal-font-size-control {
+    display: flex;
+    width: 100%;
+    align-items: center;
+    justify-content: space-between;
+    gap: ui.space(3);
+  }
+
+  .terminal-font-size-value {
+    flex-shrink: 0;
+    @include ui.type(sm);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .terminal-palette-label {
+    font-family: "Maple Mono", ui-monospace, monospace;
+    @include ui.type(caption);
+    line-height: 1;
+  }
+
+  .terminal-palette-example {
+    margin-block: ui.space(4);
+    min-width: 0;
+  }
+
+  .terminal-palette-example-title {
+    margin-bottom: ui.space(2);
+    @include ui.type(sm);
+    font-weight: var(--font-weight-semibold);
+    color: var(--dim);
+  }
+
+  .terminal-palette-example-output {
+    min-width: 0;
+    overflow-x: auto;
+    border-radius: var(--radius-xl);
+    border-style: solid;
+    border-width: 1px;
+    border-color: var(--line);
+    padding: ui.space(4);
+    font-family: "Maple Mono", ui-monospace, monospace;
+    line-height: 1.2;
+  }
+
+  .terminal-palette-example-line {
+    white-space: pre;
+  }
+}

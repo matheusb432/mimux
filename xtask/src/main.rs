@@ -28,7 +28,7 @@ fn run(cli: cli::Cli) -> Result<()> {
         cli::Command::Ship(args) => verbs::ship::exec(&root, &args),
         cli::Command::Up(args) => verbs::up::exec(&root, &args),
         cli::Command::UpdateFonts => verbs::fonts::exec(&root),
-        cli::Command::Tailwind => verbs::tailwind::exec(&root),
+        cli::Command::Styles => verbs::styles::exec(&root),
         cli::Command::Icons => verbs::icons::exec(&root),
     }
 }

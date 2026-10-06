@@ -168,7 +168,11 @@ pub(in crate::views::terminal) fn WorkspaceContent(
         UseEventListenerOptions::default().capture(true),
     );
     view! {
-        <div node_ref=node class="workspace-swipe-content" class:hidden=move || !visible.get()>
+        <div
+            node_ref=node
+            class="workspace-swipe-content"
+            data-hidden=move || (!visible.get()).to_string()
+        >
             {children()}
         </div>
     }

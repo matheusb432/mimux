@@ -4,12 +4,17 @@ use mimux_client::MimuxClient;
 use mimux_i18n::use_i18n;
 use mimux_models::SessionName;
 
-use super::super::super::{
-    api::delete_terminal_session::delete_terminal_session,
-    available_terminal_sessions::AvailableTerminalSessionsContext,
-    profile_terminal_tabs::{ProfileTerminalTabsContext, persist_closed_terminals},
-    terminal_model::terminal_tabs::{VisibleTerminalTab, replacement_after_deletion, visible_tabs},
-    terminal_state::{TerminalSessions, TerminalSessionsContext},
+use super::{
+    super::super::{
+        api::delete_terminal_session::delete_terminal_session,
+        available_terminal_sessions::AvailableTerminalSessionsContext,
+        profile_terminal_tabs::ProfileTerminalTabsContext,
+        terminal_model::terminal_tabs::{
+            VisibleTerminalTab, replacement_after_deletion, visible_tabs,
+        },
+        terminal_state::{TerminalSessions, TerminalSessionsContext},
+    },
+    session_tab_feedback::SessionTabFeedback,
 };
 use crate::{
     app::application_navigation::{TerminalNavigation, use_app_navigation},
@@ -22,7 +27,7 @@ use crate::{
 
 pub(super) fn use_delete_terminal_session(
     pending: RwSignal<bool>,
-    disclosure: crate::shared::ui::disclosure::Disclosure,
+    feedback: RwSignal<Option<SessionTabFeedback>>,
 ) -> Callback<SessionName> {
     let i18n = use_i18n();
     let available = expect_context::<AvailableTerminalSessionsContext>();
@@ -38,6 +43,7 @@ pub(super) fn use_delete_terminal_session(
             return;
         }
         pending.set(true);
+        feedback.set(Some(SessionTabFeedback::Deleting(name.clone())));
         let grpc_client = grpc_client.clone();
         let profile_id = profile.active_profile_id_untracked();
         let generation = terminal
@@ -71,31 +77,26 @@ pub(super) fn use_delete_terminal_session(
                 log_error("deleting terminal session failed", cause);
                 toasts.error(t_string!(i18n, project_sessions.delete_failed).to_owned());
                 pending.try_set(false);
+                feedback.try_set(None);
+                available.refetch();
                 return;
             }
-            let same_generation = terminal.sessions.with_untracked(|sessions| {
-                sessions.find(&name).map(|session| session.generation) == generation
-            });
-            if profile.active_profile_id_untracked() == profile_id && same_generation {
+            let current_generation = terminal
+                .sessions
+                .with_untracked(|sessions| sessions.find(&name).map(|session| session.generation));
+            let session_replaced = current_generation.is_some() && current_generation != generation;
+            if profile.active_profile_id_untracked() == profile_id && !session_replaced {
                 remove_deleted_terminal(terminal, navigation, &visible, &name);
+                profile.remove_deleted_session(&name);
             }
-            if let Err(cause) =
-                persist_closed_terminals(&grpc_client, profile_id, std::slice::from_ref(&name))
-                    .await
-            {
-                log_error("saving deleted terminal tab failed", cause);
-                toasts.error(t_string!(i18n, project_sessions.close_failed).to_owned());
+            if session_replaced {
+                available.refetch();
+            } else {
+                available.remove_deleted_session(&name);
             }
-            available.refetch();
+            feedback
+                .try_set((!session_replaced).then(|| SessionTabFeedback::Deleted(name.clone())));
             pending.try_set(false);
-            if disclosure
-                .trigger_ref()
-                .try_get_untracked()
-                .flatten()
-                .is_some()
-            {
-                disclosure.close();
-            }
         });
     })
 }
@@ -112,7 +113,6 @@ fn remove_deleted_terminal(
         replacement_after_deletion(visible, name, &open)
     });
     if let Some(replacement) = &replacement {
-        // Select before persisting so the tab stream cannot choose another destination.
         terminal.active_terminal.set(replacement.clone());
     }
     terminal.sessions.update(|sessions| {

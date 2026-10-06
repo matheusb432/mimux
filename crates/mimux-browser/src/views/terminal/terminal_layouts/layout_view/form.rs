@@ -137,7 +137,7 @@ pub(super) fn LayoutMetadataFields(state: LayoutFormState, pending: Signal<bool>
     let (menu_options, keybar_options) = setup_options();
     view! {
         <div class="ui-form-panel">
-            <fieldset class="flex min-w-0 flex-col gap-1.5" disabled=move || pending.get()>
+            <fieldset class="terminal-layout-field" disabled=move || pending.get()>
                 <FieldLabel
                     for_id="terminal-layout-title"
                     label=t_string!(i18n, terminal_layouts.title_field)
@@ -153,7 +153,7 @@ pub(super) fn LayoutMetadataFields(state: LayoutFormState, pending: Signal<bool>
                     max_length=64
                 />
             </fieldset>
-            <fieldset class="flex min-w-0 flex-col gap-1.5" disabled=move || pending.get()>
+            <fieldset class="terminal-layout-field" disabled=move || pending.get()>
                 <FieldLabel
                     for_id="terminal-layout-menu"
                     label=t_string!(i18n, terminal_layouts.menu_field)
@@ -178,7 +178,7 @@ pub(super) fn LayoutMetadataFields(state: LayoutFormState, pending: Signal<bool>
                     })
                 />
             </fieldset>
-            <fieldset class="flex min-w-0 flex-col gap-1.5" disabled=move || pending.get()>
+            <fieldset class="terminal-layout-field" disabled=move || pending.get()>
                 <FieldLabel
                     for_id="terminal-layout-keybar"
                     label=t_string!(i18n, terminal_layouts.keybar_field)
@@ -210,14 +210,15 @@ pub(super) fn LayoutMetadataFields(state: LayoutFormState, pending: Signal<bool>
 #[component]
 pub(super) fn LayoutAppearanceFields(state: LayoutFormState) -> impl IntoView {
     let i18n = use_i18n();
+    let icon = Memo::new(move |_| state.icon.get());
     let options = PROJECT_ICON_OPTIONS
         .iter()
         .map(|option| IconPickerOption::new(option.id, option.label, option.data))
         .collect::<Vec<_>>();
     view! {
-        <div class="flex items-start justify-between gap-3">
-            <div class="min-w-0">
-                <div class="flex items-center gap-2">
+        <div class="terminal-layout-appearance-heading">
+            <div class="terminal-layout-appearance-description">
+                <div class="terminal-layout-appearance-title">
                     <Eyebrow>{t_string!(i18n, terminal_layouts.appearance)}</Eyebrow>
                     <Show when=move || state.appearance_dirty()>
                         <Badge tone=BadgeTone::Accent>
@@ -225,27 +226,29 @@ pub(super) fn LayoutAppearanceFields(state: LayoutFormState) -> impl IntoView {
                         </Badge>
                     </Show>
                 </div>
-                <p class="mt-1 text-xs leading-relaxed text-dim">
+                <p class="terminal-layout-appearance-hint">
                     {t_string!(i18n, terminal_layouts.appearance_hint)}
                 </p>
             </div>
             <div class="project-appearance-summary">
-                {move || {
-                    view! {
-                        <LucideIcon
-                            icon=project_icon_option(state.icon.get().as_ref())
-                                .map_or(icondata::LuLayers, |option| option.data)
-                            color=Some(state.color.get())
-                            size=20
-                        />
-                    }
-                }}
-                <span class="max-w-24 truncate text-xs font-semibold">
-                    {move || state.title.get()}
+                <span
+                    class="terminal-layout-appearance-icon"
+                    style:color=move || state.color.get().to_string()
+                >
+                    {move || {
+                        view! {
+                            <LucideIcon
+                                icon=project_icon_option(icon.get().as_ref())
+                                    .map_or(icondata::LuLayers, |option| option.data)
+                                size=20
+                            />
+                        }
+                    }}
                 </span>
+                <span class="terminal-layout-appearance-name">{move || state.title.get()}</span>
             </div>
         </div>
-        <div class="mt-4">
+        <div class="terminal-layout-appearance-options">
             <IconPicker
                 options
                 selected_id=Signal::derive(move || state.icon.get().to_string())
@@ -342,7 +345,7 @@ fn LayoutControlsField(state: LayoutFormState, pending: Signal<bool>) -> impl In
         }
     });
     view! {
-        <fieldset class="flex min-w-0 flex-col gap-1.5" disabled=move || pending.get()>
+        <fieldset class="terminal-layout-field" disabled=move || pending.get()>
             <FieldLabel
                 for_id="terminal-layout-controls"
                 label=t_string!(i18n,floating_controls.arrangement)

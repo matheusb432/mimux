@@ -12,8 +12,9 @@ use mimux_models::terminal::SessionName;
 use mimux_wire::{
     pb,
     terminal::{
-        TerminalDimensions, TerminalHello, TerminalReconnectPolicy, TerminalRejection,
-        TerminalServerFrame, TerminalStreamState, TerminalTarget, decode_terminal_hello,
+        TerminalBandwidthMode, TerminalDimensions, TerminalHello, TerminalReconnectPolicy,
+        TerminalRejection, TerminalServerFrame, TerminalStreamState, TerminalTarget,
+        TerminalVisibility, decode_terminal_hello,
     },
 };
 
@@ -79,20 +80,26 @@ async fn close_terminal_error(socket: StreamSocket, error: Error) -> anyhow::Res
     }
 }
 
+struct TerminalStreamPolicy {
+    reconnect: TerminalReconnectPolicy,
+    state: TerminalStreamState,
+    bandwidth: TerminalBandwidthMode,
+}
+
 async fn accept_terminal_socket(
     mut socket: StreamSocket,
     session: Box<dyn TerminalSession>,
     capture_label: String,
-    reconnect_policy: TerminalReconnectPolicy,
-    stream_state: TerminalStreamState,
+    policy: TerminalStreamPolicy,
     recent_files: Option<RecentFileBridge>,
     cancellation: crate::connections::ConnectionCancellation,
 ) -> anyhow::Result<()> {
     socket
         .writer
         .send(server_frame(&TerminalServerFrame::Hello {
-            reconnect_policy,
-            stream_state,
+            reconnect_policy: policy.reconnect,
+            stream_state: policy.state,
+            bandwidth_mode: Some(policy.bandwidth),
         }))
         .await
         .context("failed to send terminal server hello")?;
@@ -105,7 +112,16 @@ async fn accept_terminal_socket(
             .await
             .context("failed to send terminal recent files")?;
     }
-    stream::bridge(socket, session, capture_label, recent_files, cancellation).await;
+    tracing::info!(session = %capture_label, mode = ?policy.bandwidth, "terminal bandwidth mode negotiated");
+    stream::bridge(
+        socket,
+        session,
+        capture_label,
+        recent_files,
+        cancellation,
+        policy.bandwidth,
+    )
+    .await;
     Ok(())
 }
 
@@ -114,7 +130,9 @@ async fn handle_named_terminal_socket(
     state: AppState,
     session_name: SessionName,
     dimensions: TerminalDimensions,
+    visibility: TerminalVisibility,
     cancellation: crate::connections::ConnectionCancellation,
+    bandwidth_mode: TerminalBandwidthMode,
 ) -> anyhow::Result<()> {
     let stream_state = state.stream.clone();
     if session_name.as_ref() == ECHO_TERM {
@@ -124,8 +142,11 @@ async fn handle_named_terminal_socket(
                     socket,
                     session,
                     "echo".to_owned(),
-                    TerminalReconnectPolicy::Explicit,
-                    TerminalStreamState::Fresh,
+                    TerminalStreamPolicy {
+                        reconnect: TerminalReconnectPolicy::Explicit,
+                        state: TerminalStreamState::Fresh,
+                        bandwidth: bandwidth_mode,
+                    },
                     None,
                     cancellation,
                 )
@@ -142,6 +163,7 @@ async fn handle_named_terminal_socket(
         OpenTerminal {
             session_name: session_name.clone(),
             dimensions,
+            visibility,
         },
         state.active_terminal_shell_lifecycle,
         &state.database,
@@ -159,19 +181,24 @@ async fn handle_named_terminal_socket(
         }
     };
     let label = session_name.as_ref().to_string();
-    let recent_files = RecentFileBridge::new(
-        session_name,
-        state.file_system,
-        state.recent_file_sessions.clone(),
-    );
+    let recent_files = match RecentFileBridge::new(session_name, &state).await {
+        Ok(recent_files) => recent_files,
+        Err(error) => {
+            close_terminal_error(socket, Error::Preparation(error)).await?;
+            return Ok(());
+        }
+    };
     accept_terminal_socket(
         socket,
         opened.session,
         label,
-        TerminalReconnectPolicy::Automatic,
-        match state.active_terminal_shell_lifecycle {
-            mimux_models::TerminalShellLifecycle::Multiplexer(_) => TerminalStreamState::Fresh,
-            mimux_models::TerminalShellLifecycle::Shell => TerminalStreamState::Continued,
+        TerminalStreamPolicy {
+            reconnect: TerminalReconnectPolicy::Automatic,
+            state: match state.active_terminal_shell_lifecycle {
+                mimux_models::TerminalShellLifecycle::Multiplexer(_) => TerminalStreamState::Fresh,
+                mimux_models::TerminalShellLifecycle::Shell => TerminalStreamState::Continued,
+            },
+            bandwidth: bandwidth_mode,
         },
         Some(recent_files),
         cancellation,
@@ -184,6 +211,7 @@ async fn handle_picker_terminal_socket(
     stream_state: StreamState,
     dimensions: TerminalDimensions,
     cancellation: crate::connections::ConnectionCancellation,
+    bandwidth_mode: TerminalBandwidthMode,
 ) -> anyhow::Result<()> {
     match mimux_infra::pty::PtyProcess::spawn(&stream_state.spec, &stream_state.cwd, dimensions) {
         Ok(session) => {
@@ -191,8 +219,11 @@ async fn handle_picker_terminal_socket(
                 socket,
                 Box::new(session),
                 stream::PICK_CAPTURE_LABEL.to_owned(),
-                TerminalReconnectPolicy::Explicit,
-                TerminalStreamState::Fresh,
+                TerminalStreamPolicy {
+                    reconnect: TerminalReconnectPolicy::Explicit,
+                    state: TerminalStreamState::Fresh,
+                    bandwidth: bandwidth_mode,
+                },
                 None,
                 cancellation,
             )
@@ -215,7 +246,12 @@ pub(super) async fn handle_terminal_socket(
     hello: pb::TerminalClientHello,
     cancellation: crate::connections::ConnectionCancellation,
 ) -> anyhow::Result<()> {
-    let TerminalHello { target, dimensions } = match decode_terminal_hello(hello) {
+    let TerminalHello {
+        target,
+        dimensions,
+        bandwidth_mode,
+        visibility,
+    } = match decode_terminal_hello(hello) {
         Ok(hello) => hello,
         Err(error) => {
             tracing::warn!(%error, "invalid terminal hello");
@@ -226,12 +262,26 @@ pub(super) async fn handle_terminal_socket(
 
     match target {
         TerminalTarget::Named(session_name) => {
-            handle_named_terminal_socket(socket, state, session_name, dimensions, cancellation)
-                .await
+            handle_named_terminal_socket(
+                socket,
+                state,
+                session_name,
+                dimensions,
+                visibility,
+                cancellation,
+                bandwidth_mode,
+            )
+            .await
         }
         TerminalTarget::Picker => {
-            handle_picker_terminal_socket(socket, state.stream.clone(), dimensions, cancellation)
-                .await
+            handle_picker_terminal_socket(
+                socket,
+                state.stream.clone(),
+                dimensions,
+                cancellation,
+                bandwidth_mode,
+            )
+            .await
         }
     }
 }

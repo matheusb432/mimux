@@ -2,7 +2,9 @@ use std::collections::HashMap;
 
 use mimux_models::{
     SessionName,
-    terminal_activity::{TerminalAttentionVersion, TerminalSessionActivities},
+    terminal_activity::{
+        TerminalActivitySessionName, TerminalAttentionVersion, TerminalSessionActivities,
+    },
 };
 
 #[derive(Clone, Copy)]
@@ -13,7 +15,7 @@ struct SessionActivity {
 
 #[derive(Default)]
 pub(in crate::views::terminal) struct TerminalActivityNotices {
-    sessions: HashMap<SessionName, SessionActivity>,
+    sessions: HashMap<TerminalActivitySessionName, SessionActivity>,
 }
 
 impl TerminalActivityNotices {
@@ -24,13 +26,14 @@ impl TerminalActivityNotices {
     ) {
         self.sessions = activities
             .iter()
-            .map(|(name, version)| {
+            .map(|(name, activity)| {
+                let version = activity.attention;
                 let previous = self.sessions.get(name);
                 let previous_version = previous.and_then(|previous| previous.version);
                 let changed = version
                     .zip(previous_version)
                     .is_some_and(|(next, previous)| next.follows(previous));
-                let pending = viewed != Some(name)
+                let pending = viewed != Some(name.as_session_name())
                     && (changed || previous.is_some_and(|previous| previous.pending));
                 (
                     name.clone(),
@@ -43,7 +46,7 @@ impl TerminalActivityNotices {
             .collect();
     }
 
-    pub fn retain_sessions(&mut self, names: &[SessionName]) {
+    pub fn retain_sessions(&mut self, names: &[TerminalActivitySessionName]) {
         self.sessions.retain(|name, _| names.contains(name));
     }
 
@@ -64,16 +67,21 @@ impl TerminalActivityNotices {
 
 #[cfg(test)]
 mod tests {
+    use mimux_models::terminal_activity::TerminalSessionActivity;
+
     use super::*;
 
     fn activities(revisions: [Option<(u64, u64)>; 2]) -> TerminalSessionActivities {
         TerminalSessionActivities::try_new(["work", "work-1"].into_iter().zip(revisions).map(
             |(name, version)| {
                 (
-                    SessionName::try_new(name).unwrap(),
-                    version.map(|(generation, revision)| {
-                        TerminalAttentionVersion::new(generation, revision)
-                    }),
+                    TerminalActivitySessionName::try_new(name.to_owned()).unwrap(),
+                    TerminalSessionActivity {
+                        attention: version.map(|(generation, revision)| {
+                            TerminalAttentionVersion::new(generation, revision)
+                        }),
+                        title: None,
+                    },
                 )
             },
         ))
@@ -82,7 +90,7 @@ mod tests {
 
     #[test]
     fn only_unseen_output_advances_create_notices_and_viewing_clears_only_that_session() {
-        let names = ["work", "work-1"].map(|name| SessionName::try_new(name).unwrap());
+        let names = ["work", "work-1"].map(|name| SessionName::try_new(name.to_owned()).unwrap());
         let baseline = activities([Some((1, 12)), Some((2, 9))]);
         let next = activities([Some((1, 13)), Some((2, 10))]);
         let mut notices = TerminalActivityNotices::default();
@@ -103,7 +111,7 @@ mod tests {
 
     #[test]
     fn missing_observations_and_restarts_do_not_invent_output() {
-        let name = SessionName::try_new("work").unwrap();
+        let name = SessionName::try_new("work".to_owned()).unwrap();
         let names = std::slice::from_ref(&name);
         let mut notices = TerminalActivityNotices::default();
         for revision in [None, Some((1, 8)), None, Some((1, 8)), Some((2, 50))] {

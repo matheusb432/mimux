@@ -10,16 +10,17 @@ fn menu_with_replacement(
     menu: &CmdPaletteMenu,
     menu_id: CmdPaletteMenuId,
     entries: &[CmdPaletteMenuTarget],
-) -> CmdPaletteMenu {
+) -> Result<CmdPaletteMenu, CommandPaletteDraftError> {
     if menu.id() == menu_id {
-        CmdPaletteMenu::new(
+        CmdPaletteMenu::try_new(
             menu.id(),
             menu.label().clone(),
             menu.icon().clone(),
             entries.to_vec(),
         )
+        .map_err(|_| CommandPaletteDraftError::InvalidGraph)
     } else {
-        menu.clone()
+        Ok(menu.clone())
     }
 }
 
@@ -129,7 +130,7 @@ impl CommandPaletteDraft {
         }
         entries.remove(index);
 
-        let menus = self.menus_with_replacement(menu_id, &entries);
+        let menus = self.menus_with_replacement(menu_id, &entries)?;
         let reachable_menu_ids = reachable_menu_ids(self.graph.root_menu_id(), &menus);
         let menus = menus
             .into_iter()
@@ -158,13 +159,11 @@ impl CommandPaletteDraft {
 
         let menu_id = self.next_menu_id()?;
         parent_entries.push(CmdPaletteMenuTarget::Menu(menu_id));
-        let mut menus = self.menus_with_replacement(parent_menu_id, &parent_entries);
-        menus.push(CmdPaletteMenu::new(
-            menu_id,
-            label,
-            icon,
-            vec![first_target],
-        ));
+        let mut menus = self.menus_with_replacement(parent_menu_id, &parent_entries)?;
+        menus.push(
+            CmdPaletteMenu::try_new(menu_id, label, icon, vec![first_target])
+                .map_err(|_| CommandPaletteDraftError::InvalidGraph)?,
+        );
         self.replace_graph(menus)?;
         Ok(menu_id)
     }
@@ -196,7 +195,7 @@ impl CommandPaletteDraft {
         menu_id: CmdPaletteMenuId,
         entries: &[CmdPaletteMenuTarget],
     ) -> Result<(), CommandPaletteDraftError> {
-        let menus = self.menus_with_replacement(menu_id, entries);
+        let menus = self.menus_with_replacement(menu_id, entries)?;
         self.replace_graph(menus)
     }
 
@@ -204,7 +203,7 @@ impl CommandPaletteDraft {
         &self,
         menu_id: CmdPaletteMenuId,
         entries: &[CmdPaletteMenuTarget],
-    ) -> Vec<CmdPaletteMenu> {
+    ) -> Result<Vec<CmdPaletteMenu>, CommandPaletteDraftError> {
         self.graph
             .menus()
             .iter()
@@ -256,12 +255,13 @@ mod tests {
     }
 
     fn menu(id: i64, label: &str, entries: Vec<CmdPaletteMenuTarget>) -> CmdPaletteMenu {
-        CmdPaletteMenu::new(
+        CmdPaletteMenu::try_new(
             menu_id(id),
-            TerminalActionLabel::try_new(label).unwrap(),
-            TerminalActionIcon::try_new("circle-dot").unwrap(),
+            TerminalActionLabel::try_new(label.to_owned()).unwrap(),
+            TerminalActionIcon::try_new("circle-dot".to_owned()).unwrap(),
             entries,
         )
+        .unwrap()
     }
 
     fn built_in(action: TerminalBuiltInAction) -> CmdPaletteMenuTarget {
@@ -380,8 +380,8 @@ mod tests {
         let created_menu_id = draft
             .create_submenu(
                 menu_id(2),
-                TerminalActionLabel::try_new("Git tools").unwrap(),
-                TerminalActionIcon::try_new("folder-tree").unwrap(),
+                TerminalActionLabel::try_new("Git tools".to_owned()).unwrap(),
+                TerminalActionIcon::try_new("folder-tree".to_owned()).unwrap(),
                 first_target,
             )
             .unwrap();
@@ -407,8 +407,8 @@ mod tests {
         assert_eq!(
             draft.create_submenu(
                 menu_id(1),
-                TerminalActionLabel::try_new("Tools").unwrap(),
-                TerminalActionIcon::try_new("folder-tree").unwrap(),
+                TerminalActionLabel::try_new("Tools".to_owned()).unwrap(),
+                TerminalActionIcon::try_new("folder-tree".to_owned()).unwrap(),
                 built_in(TerminalBuiltInAction::PasteClipboard),
             ),
             Err(CommandPaletteDraftError::DuplicateMenuLabel)

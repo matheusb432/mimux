@@ -27,21 +27,14 @@ pub async fn execute(
         .await
         .context("starting profile delete transaction")?;
     let removed_position = sqlx::query_scalar!(
-        "SELECT position FROM profile WHERE profile_id = ?1",
+        "DELETE FROM profile WHERE profile_id = ?1 RETURNING position",
         command.profile_id.as_ref(),
     )
-    .fetch_optional(&mut *transaction)
+    .fetch_all(&mut *transaction)
     .await
-    .context("resolving profile to delete")?
+    .context("deleting profile")?
+    .pop()
     .ok_or(DeleteProfileError::ProfileNotFound(command.profile_id))?;
-
-    sqlx::query!(
-        "DELETE FROM profile WHERE profile_id = ?1",
-        command.profile_id.as_ref(),
-    )
-    .execute(&mut *transaction)
-    .await
-    .context("deleting profile")?;
 
     let row_count = sqlx::query_scalar!("SELECT COUNT(*) FROM profile")
         .fetch_one(&mut *transaction)

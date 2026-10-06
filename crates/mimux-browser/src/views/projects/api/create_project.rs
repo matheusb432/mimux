@@ -43,7 +43,7 @@ pub(crate) fn use_create_project(
         let on_result = Rc::clone(&on_result);
         async move {
             let result = create_project(&grpc_client, &input).await;
-            reconcile_project_queries_after_mutation(query_client, &result).await;
+            reconcile_project_queries_after_mutation(query_client, &grpc_client, &result).await;
             if input.profile_id.is_some() {
                 crate::views::profiles::api::query::reconcile_profile_queries_after_mutation(
                     query_client,

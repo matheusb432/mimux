@@ -10,6 +10,7 @@ mod computer_switcher;
 pub(crate) mod computers;
 mod connections_tour;
 pub(crate) mod connections_view;
+mod pair_device;
 mod pairing_address;
 mod pairing_code;
 mod secure_access_setup;

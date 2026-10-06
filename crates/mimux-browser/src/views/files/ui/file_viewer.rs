@@ -44,6 +44,7 @@ use crate::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PreviewKind {
     Image,
+    Audio,
     /// Offers rendered and source modes.
     Document(DocumentFormat),
     Text,
@@ -60,6 +61,7 @@ impl PreviewKind {
         let extension = path.rsplit('.').next().unwrap_or_default().to_lowercase();
         match extension.as_str() {
             "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "ico" | "bmp" | "avif" => Self::Image,
+            "ogg" | "oga" | "opus" | "mp3" | "wav" | "flac" | "m4a" | "aac" | "weba" => Self::Audio,
             "html" | "htm" => Self::Document(DocumentFormat::Html),
             "md" | "markdown" => Self::Document(DocumentFormat::Markdown),
             _ => Self::Text,
@@ -103,6 +105,7 @@ fn FileViewer(
     let kind = PreviewKind::from_path(&path);
     let body = match kind {
         PreviewKind::Image => view! { <ImagePreview path name /> }.into_any(),
+        PreviewKind::Audio => view! { <AudioPreview path name /> }.into_any(),
         PreviewKind::Document(format) => {
             view! { <DocumentPreview path format title=name mode reload on_open_file /> }.into_any()
         }
@@ -113,7 +116,7 @@ fn FileViewer(
         kind == PreviewKind::Document(DocumentFormat::Html) && mode.get() == PreviewMode::Rendered
     };
     view! {
-        <div class="files-viewer" class:pb-safe-area-bottom=move || !fills_safe_area()>
+        <div class="files-viewer" data-safe-area=move || (!fills_safe_area()).to_string()>
             {body}
         </div>
     }
@@ -162,7 +165,7 @@ pub(crate) fn FileViewerShelf(
                     on:click=move |_| details_open.update(|open| *open = !*open)
                 >
                     {move || view! { <FileNameLabel name=title.get() /> }}
-                    <span class="shrink-0" aria-hidden="true">
+                    <span class="files-preview-title-icon" aria-hidden="true">
                         <LucideIcon icon=icondata::LuChevronDown size=16 />
                     </span>
                 </button>
@@ -180,9 +183,7 @@ pub(crate) fn FileViewerShelf(
                             .map(|path| {
                                 view! {
                                     <div class="files-preview-details">
-                                        <p class="mb-1 break-words text-sm font-semibold [overflow-wrap:anywhere]">
-                                            {file_name(&path)}
-                                        </p>
+                                        <p class="files-preview-name">{file_name(&path)}</p>
                                         <p class="files-preview-path">{path.clone()}</p>
                                         <CopyPathButton path />
                                     </div>
@@ -190,7 +191,7 @@ pub(crate) fn FileViewerShelf(
                             })
                     }}
                 </Show>
-                <div class="min-h-0 flex-1">
+                <div class="files-preview-body">
                     {move || {
                         viewing
                             .get()
@@ -225,7 +226,7 @@ fn PreviewControls(
             })
     };
     view! {
-        <div class="flex items-center gap-1">
+        <div class="files-preview-controls">
             <Show when=document>
                 <PreviewModeSelect mode />
             </Show>
@@ -307,7 +308,7 @@ fn ImageBlob(content: Rc<FileContent>, name: String) -> impl IntoView {
             on_cleanup(move || drop(object_url));
             view! {
                 <div class="files-image-preview">
-                    <img class="mx-auto h-auto max-w-full" src=src alt=name />
+                    <img class="files-preview-image" src=src alt=name />
                 </div>
             }
             .into_any()
@@ -317,6 +318,59 @@ fn ImageBlob(content: Rc<FileContent>, name: String) -> impl IntoView {
             invalid_preview_view(i18n.get_locale())
         }
     }
+}
+
+#[component]
+fn AudioPreview(path: String, name: String) -> impl IntoView {
+    let i18n = use_i18n();
+    let content = read_file::use_read_file(path.clone());
+    view! {
+        {move || match content.get() {
+            None => loading_view(i18n.get_locale()),
+            Some(Ok(content)) => {
+                view! { <AudioPlayer content path=path.clone() name=name.clone() /> }.into_any()
+            }
+            Some(Err(error)) => request_error_view(i18n.get_locale(), &error),
+        }}
+    }
+}
+
+#[component]
+fn AudioPlayer(content: Rc<FileContent>, path: String, name: String) -> impl IntoView {
+    let i18n = use_i18n();
+    let object_url = match ObjectUrl::try_new(content.bytes(), content.content_type()) {
+        Ok(object_url) => object_url,
+        Err(error) => {
+            log_error("creating an audio preview URL failed", error);
+            return invalid_preview_view(i18n.get_locale());
+        }
+    };
+    let src = object_url.as_str().to_owned();
+    on_cleanup(move || drop(object_url));
+    let content = StoredValue::new_local(content);
+    let playback_unsupported = RwSignal::new(false);
+    view! {
+        {move || {
+            if playback_unsupported.get() {
+                view! { <UnsupportedPreview content=content.get_value() path=path.clone() /> }
+                    .into_any()
+            } else {
+                view! {
+                    <div class="files-audio-preview">
+                        <audio
+                            class="files-preview-audio"
+                            controls
+                            src=src.clone()
+                            aria-label=name.clone()
+                            on:error=move |_| playback_unsupported.set(true)
+                        />
+                    </div>
+                }
+                    .into_any()
+            }
+        }}
+    }
+    .into_any()
 }
 
 #[component]
@@ -461,7 +515,7 @@ fn UnsupportedPreview(content: Rc<FileContent>, path: String) -> impl IntoView {
     on_cleanup(move || drop(object_url));
     let name = file_name(&path);
     view! {
-        <div class="p-4">
+        <div class="files-preview-unavailable">
             <StatusState
                 message=t_string!(i18n, files.binary_no_preview).to_owned()
                 detail=Some(t_string!(i18n, files.binary_preview_help).to_owned())
@@ -521,6 +575,9 @@ mod tests {
         for (path, kind) in [
             ("/x/shot.PNG", PreviewKind::Image),
             ("/x/pic.jpeg", PreviewKind::Image),
+            ("/x/chime.OGG", PreviewKind::Audio),
+            ("/x/voice.opus", PreviewKind::Audio),
+            ("/x/song.mp3", PreviewKind::Audio),
             ("/x/report.HTM", PreviewKind::Document(DocumentFormat::Html)),
             (
                 "/x/report.html",

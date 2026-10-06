@@ -6,7 +6,7 @@ use std::{fmt, str::FromStr};
 use mimux_client::MimuxClient;
 use mimux_models::connections::{ConnectionOrigin, PAIRING_URL_FRAGMENT_PARAMETER};
 
-use crate::shared::browser_storage::BrowserStorageKey;
+use crate::shared::{browser_storage::BrowserStorageKey, error::opaque_diagnostic};
 
 const SAVED_COMPUTERS_STORAGE_KEY: BrowserStorageKey<SavedComputers> =
     BrowserStorageKey::new("mimux.computers");
@@ -25,6 +25,10 @@ impl SavedComputers {
 
     fn contains(&self, origin: &ConnectionOrigin) -> bool {
         self.0.contains(origin)
+    }
+
+    fn remove(&mut self, origin: &ConnectionOrigin) {
+        self.0.retain(|saved| saved != origin);
     }
 
     /// Adds `origin` unless it is already saved, dropping the oldest computer at capacity.
@@ -99,7 +103,7 @@ impl ComputerSelection {
         let storage = local_storage();
         let saved = storage
             .as_ref()
-            .and_then(|storage| SAVED_COMPUTERS_STORAGE_KEY.read(storage).ok().flatten())
+            .map(read_saved_computers)
             .unwrap_or_default();
         let stored = storage
             .as_ref()
@@ -146,27 +150,74 @@ fn page_has_pairing_link() -> bool {
         .any(|(key, _)| key == "setup" || key == PAIRING_URL_FRAGMENT_PARAMETER)
 }
 
-/// Saves `origin` as the selected computer and reloads the application against it.
-pub(super) fn switch_to(selection: &ComputerSelection, origin: &ConnectionOrigin) {
-    let Some(storage) = local_storage() else {
-        return;
-    };
-    let saved = if *origin == selection.page {
-        SELECTED_COMPUTER_STORAGE_KEY.remove(&storage)
-    } else {
-        let mut saved = selection.saved.clone();
-        saved.insert(origin.clone());
-        SAVED_COMPUTERS_STORAGE_KEY
-            .write(&storage, &saved)
-            .and_then(|()| {
-                SELECTED_COMPUTER_STORAGE_KEY.write(&storage, &SelectedComputer(origin.clone()))
-            })
-    };
-    if saved.is_ok()
-        && let Some(window) = web_sys::window()
-    {
-        let _ = window.location().set_href("/");
+fn read_saved_computers(storage: &web_sys::Storage) -> SavedComputers {
+    SAVED_COMPUTERS_STORAGE_KEY
+        .read(storage)
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ComputerChange<'a> {
+    SwitchTo(&'a ConnectionOrigin),
+    Forget(&'a ConnectionOrigin),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum ComputerChangeError {
+    #[error("browser storage is unavailable")]
+    StorageUnavailable,
+    #[error("updating saved computers failed")]
+    Storage(#[source] anyhow::Error),
+    #[error("reloading the selected computer failed")]
+    Navigation(#[source] anyhow::Error),
+}
+
+pub(super) fn change(
+    selection: &ComputerSelection,
+    change: ComputerChange<'_>,
+) -> Result<(), ComputerChangeError> {
+    let window = web_sys::window().ok_or(ComputerChangeError::StorageUnavailable)?;
+    let storage = window
+        .local_storage()
+        .map_err(|error| ComputerChangeError::Storage(opaque_diagnostic(&error)))?
+        .ok_or(ComputerChangeError::StorageUnavailable)?;
+    save_change(&storage, selection, change)
+        .map_err(|error| ComputerChangeError::Storage(opaque_diagnostic(&error)))?;
+    match change {
+        ComputerChange::SwitchTo(_) => window.location().set_href("/"),
+        ComputerChange::Forget(_) => window.location().reload(),
     }
+    .map_err(|error| ComputerChangeError::Navigation(opaque_diagnostic(&error)))
+}
+
+fn save_change(
+    storage: &web_sys::Storage,
+    selection: &ComputerSelection,
+    change: ComputerChange<'_>,
+) -> Result<(), wasm_bindgen::JsValue> {
+    let mut saved = SAVED_COMPUTERS_STORAGE_KEY
+        .read(storage)?
+        .unwrap_or_default();
+    match change {
+        ComputerChange::SwitchTo(origin) if *origin == selection.page => {
+            SELECTED_COMPUTER_STORAGE_KEY.remove(storage)?;
+        }
+        ComputerChange::SwitchTo(origin) => {
+            saved.insert(origin.clone());
+            SAVED_COMPUTERS_STORAGE_KEY.write(storage, &saved)?;
+            SELECTED_COMPUTER_STORAGE_KEY.write(storage, &SelectedComputer(origin.clone()))?;
+        }
+        ComputerChange::Forget(origin) => {
+            saved.remove(origin);
+            SAVED_COMPUTERS_STORAGE_KEY.write(storage, &saved)?;
+            if selection.selected == *origin {
+                SELECTED_COMPUTER_STORAGE_KEY.remove(storage)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn local_storage() -> Option<web_sys::Storage> {
@@ -237,6 +288,8 @@ mod tests {
         }
         assert_eq!(saved.iter().count(), SAVED_COMPUTERS_MAX);
         assert_eq!(saved.iter().next(), Some(&origin("https://c0.example")));
+        saved.remove(&origin("https://c0.example"));
+        assert_eq!(saved.iter().next(), Some(&origin("https://c1.example")));
     }
 
     #[test]

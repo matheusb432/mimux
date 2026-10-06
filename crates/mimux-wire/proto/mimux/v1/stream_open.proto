@@ -4,6 +4,7 @@ package mimux.v1;
 
 import "mimux/v1/pairing_stream.proto";
 import "mimux/v1/profile_terminal_tabs_stream.proto";
+import "mimux/v1/system_settings_stream.proto";
 import "mimux/v1/terminal_stream.proto";
 
 // First frame on each stream. Every stream frame is one message preceded by its unsigned 32-bit
@@ -16,5 +17,6 @@ message StreamOpen {
     bool activity = 2;
     WatchProfileTerminalTabsRequest profile_tabs = 3;
     WatchPairingRequest pairing = 4;
+    WatchSystemSettingsRequest system_settings = 6;
   }
 }

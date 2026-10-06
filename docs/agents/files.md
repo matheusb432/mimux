@@ -1,89 +1,95 @@
 # Files feature
 
-Read this overview when changing directory browsing, file search, previews, or uploads.
-Follow the source links for the behavior being changed, then use [Backend work](backend.md) or [Client work](client.md) for implementation guidance.
+Files spans browser routes, application operations, server admission, and filesystem adapters.
+Use this map for browsing, search, previews, and uploads, then follow the relevant [backend](backend.md) or [client](client.md) guide.
 
-## Feature flow
+## Source owners
 
-Files opens either the home directory or the active profile's ordered project roots.
-Directory navigation carries its path and optional project context in the URL; preview selection and search state belong to the view.
-The browser calls the gRPC file service, whose adapter decodes requests and invokes application operations through bounded file-operation admission.
-Application operations own listing, search, read, and upload decisions; infrastructure opens filesystem paths, applies project visibility, and stores uploads.
-
-Profiles select the initial browsing scope, while projects supply configured roots, ignore settings, and upload destinations.
-The authenticated app shell preloads and retains the active profile, project catalog, and active profile's file scope.
-These queries refresh every 30 minutes; profile and project mutations invalidate the affected queries immediately.
-Files derives header actions from the resolved profile, so an unresolved root never offers home-directory uploads.
-Ordinary reads and uploads carry absolute paths. Project uploads carry the project ID and the confirmed destination; the application resolves the current setting and rejects a changed destination.
-For the dependency rules behind this flow, read [Project architecture](architecture.md).
-
-## Choose the owner
-
-| Change | Start here |
+| Change | Source |
 | -- | -- |
-| Directory URLs, refresh, Back/Forward | [App route adapter](../../crates/mimux-browser/src/app/files_route_view.rs) and [Files route values](../../crates/mimux-browser/src/views/files/files_route.rs) |
-| Profile scope, search state, pagination, or cache invalidation | [Files view state](../../crates/mimux-browser/src/views/files/files_view_state.rs), [directory pages](../../crates/mimux-browser/src/views/files/directory_pages.rs), and [view API queries](../../crates/mimux-browser/src/views/files/api.rs) |
-| Rows, search results, breadcrumbs, or preview presentation | [File browser](../../crates/mimux-browser/src/views/files/ui/file_browser.rs) and [file viewer](../../crates/mimux-browser/src/views/files/ui/file_viewer.rs) |
-| Rendered Markdown, its link and image policy, or in-document anchors | [Markdown rendering](../../crates/mimux-browser/src/views/files/markdown_html.rs) and [Markdown pane](../../crates/mimux-browser/src/views/files/ui/markdown_preview.rs) |
-| Text preview wrapping, line numbers, virtualization, or syntax colors | [Source layout](../../crates/mimux-browser/src/views/files/source_layout.rs), [source preview](../../crates/mimux-browser/src/views/files/ui/source_preview.rs), and [token decoding](../../crates/mimux-browser/src/views/files/syntax_tokens.rs) |
-| Listing order, continuation tokens, or entry classification | [Directory listing](../../crates/mimux-application/src/files/list_directory.rs) and [shared Files vocabulary](../../crates/mimux-application/src/files.rs) |
-| Search roots, traversal, ranking, or partial results | [Search operation](../../crates/mimux-application/src/files/search_files.rs) and [search model](../../crates/mimux-models/src/files.rs) |
-| Preview reads or upload constraints | [Read operation](../../crates/mimux-application/src/files/read_file.rs), [upload operation](../../crates/mimux-application/src/files/upload_file.rs), and [validated upload values](../../crates/mimux-models/src/files.rs) |
-| Highlighted languages, file-name detection, or token classes | [Syntax highlighting crate](../../crates/mimux-ast-parser/src/language.rs) and its [capture mapping](../../crates/mimux-ast-parser/src/highlight.rs) |
-| Project upload destinations and collision handling | [Upload directory value](../../crates/mimux-models/src/project/upload_directory.rs), [project upload operation](../../crates/mimux-application/src/files/upload_project_file.rs), and [upload storage](../../crates/mimux-infra/src/fs/project_upload.rs) |
-| Upload selection, confirmation, and terminal entry point | [Shared upload flow](../../crates/mimux-browser/src/views/files/upload_file.rs) and [terminal quick upload](../../crates/mimux-browser/src/views/terminal/ui/terminal_quick_upload.rs) |
-| gRPC contract, admission, or filesystem behavior | [File service adapter](../../crates/mimux-server/src/grpc/files.rs), [admission owner](../../crates/mimux-server/src/file_operations.rs), and [filesystem adapters](../../crates/mimux-infra/src/fs.rs) |
+| Directory URLs and Back/Forward | [Route adapter](../../crates/mimux-browser/src/app/files_route_view.rs) and [route values](../../crates/mimux-browser/src/views/files/files_route.rs) |
+| Profile scope, query identity, pages, and invalidation | [View state](../../crates/mimux-browser/src/views/files/files_view_state.rs), [directory pages](../../crates/mimux-browser/src/views/files/directory_pages.rs), and [queries](../../crates/mimux-browser/src/views/files/api.rs) |
+| Rows, breadcrumbs, and preview presentation | [File browser](../../crates/mimux-browser/src/views/files/ui/file_browser.rs) and [viewer](../../crates/mimux-browser/src/views/files/ui/file_viewer.rs) |
+| Browser sort preference and controls | [Sort policy](../../crates/mimux-browser/src/views/files/sort_order.rs), [preference](../../crates/mimux-browser/src/views/files/sort_order_storage.rs), and [sort dialog](../../crates/mimux-browser/src/views/files/ui/file_sort_dialog.rs) |
+| Listing order, cursors, and entry classification | [List directory](../../crates/mimux-application/src/files/list_directory.rs) and [Files vocabulary](../../crates/mimux-application/src/files.rs) |
+| Search traversal, ranking, and partial results | [Search operation](../../crates/mimux-application/src/files/search_files.rs) and [search model](../../crates/mimux-models/src/files.rs) |
+| Read and ordinary-upload constraints | [Read](../../crates/mimux-application/src/files/read_file.rs), [upload](../../crates/mimux-application/src/files/upload_file.rs), and [validated values](../../crates/mimux-models/src/files.rs) |
+| Project destinations and collision handling | [Upload directory](../../crates/mimux-models/src/project/upload_directory.rs), [project upload](../../crates/mimux-application/src/files/upload_project_file.rs), and [storage](../../crates/mimux-infra/src/fs/project_upload.rs) |
+| Upload selection and confirmation | [Upload flow](../../crates/mimux-browser/src/views/files/upload_file.rs) and [terminal entry point](../../crates/mimux-browser/src/views/terminal/ui/terminal_quick_upload.rs) |
+| Browser upload transport and progress | [Streamed upload](../../crates/mimux-client/src/streamed_upload.rs) and [its tonic-web contract test](../../crates/mimux-client/tests/streamed_upload.rs) |
+| Protocol, admission, and filesystem effects | [gRPC adapter](../../crates/mimux-server/src/grpc/files.rs), [admission](../../crates/mimux-server/src/file_operations.rs), and [filesystem adapters](../../crates/mimux-infra/src/fs.rs) |
 
-## Preserve the contracts
+## Browsing and uploads
 
-- Files hides dot-prefixed entries by default in listings and search, before pagination and recursive traversal.
-  The options menu remembers the choice per browser across profiles and includes it in request and cache identity.
-- Hidden-file visibility composes with project ignore rules.
-  Explicit paths and open previews remain accessible; an explicitly opened hidden directory still filters its own dot-prefixed children.
-- Listing and search share application entry classification, including symlinks and missing metadata.
-- Directory pages use a total order: directories first, then lowercase name, then original name.
-  A continuation token binds its cursor to the canonical directory and project settings; continuation does not require the previous entry to still exist.
-- Search distinguishes folder and recursive traversal, does not descend into symlink directories, and reports incomplete results when bounds or unavailable locations prevent a complete walk.
-  Read the search operation for current limits and ranking precedence.
-- Reads bound both metadata size and bytes actually read.
-  Reads of UTF-8 source in a supported language attach Tree-sitter token ranges when the text fits the highlighting cap; anything else previews as plain text.
-  Uploads use validated directory, filename, and byte values, and the storage port requires atomic creation without replacing an existing file.
-- Project uploads create the destination on first upload and number duplicate filenames. Opening an absent upload destination is read-only.
-  Uploads under the project's `.mimux` directory ensure `.mimux/.gitignore` ends with `*`, preserving existing text.
-  The Files upload menu offers uploads to the project destination or current directory, plus an action to open the project uploads folder. That browsing route bypasses Git filtering within the configured destination.
-- Files reloads listings in place when the active profile changes and never navigates.
-  Workspace Files views stay mounted while hidden, so a redirect would pull the user away from Home or settings.
-- Keep directory query identity, accumulated pages, and invalidation consistent.
-  All mounted Files views share a listing generation.
-  Changes to project roots, Git-ignore mode, upload destinations, or availability advance it and discard retained pages and search results, including in hidden workspace contexts.
-  Source, image, and Markdown reads are shared cached queries owned by [the Files feature](../../crates/mimux-browser/src/views/files/read_file.rs), also used by terminal quick-read.
-- HTML and Markdown previews offer rendered and source modes; source mode is the text preview.
-  The app opens an authenticated [HTTP preview](../../crates/mimux-server/src/http/file_preview.rs) and receives a scoped URL with the file's name and directory structure before mounting the rendered HTML frame.
-  Relative links and assets resolve within the original file's canonical directory, including its subdirectories; canonical paths outside that directory, including symlink targets, are denied.
-  Reads retain the original bytes and MIME type and use the same size limit and bounded file-operation admission as gRPC.
-  Keep its document content and CSP intact. HTTP supports native fragment links and large documents; sandboxed blob links fail, and browsers limit data URL navigation sizes.
-  Rendered HTML runs its scripts in a frame sandboxed without `allow-same-origin`, so the document cannot reach the app's DOM, storage, or session cookie.
-  Raw document responses also enforce that sandbox on direct navigation; every preview response disables caching and outgoing referrers.
-  The app's authorization request sends only its origin as Referer for paired-device authentication; this fallback applies only to the preview's GET and HEAD requests.
-  Every frame request uses a random preview grant bound to that origin's authority and the connection's cancellation state, without requiring a sandboxed document to send cookies or referrers.
-  Grants expire after 30 minutes, are invalidated when the device or listener is revoked, and have bounded per-device and global retention.
-  Missing files and unavailable grants produce readable error pages.
-  The shelf's Restore original file control opens a fresh preview; links opened in a new window retain Return to Mimux and Restore original controls around the sandboxed document.
-  The service worker sends API navigations directly to the network, including errors, without substituting the offline app shell.
-  It preserves preview navigation destinations so new windows retain their controls after a forwarded fetch.
-  Rendered Markdown drops raw HTML. Absolute web links open externally; in-document anchors scroll the pane without changing the app URL.
-  Relative file links open in the same viewer. Relative paths resolve against the displayed file's directory, including `..` and percent-encoded filenames; URL queries and fragments are excluded from file reads.
-  Each rendered Markdown document loads at most 16 distinct relative images through the shared file-read query. Repeated paths share an object URL, revoked when that rendered document is replaced or dismissed. Images beyond the limit stay as alt text; unavailable images retain their alt text.
-  Root-relative URLs, network-path references, and unsupported schemes remain inert.
-- Text previews wrap in Rust rather than CSS, so every visual row has the same height and only rows near the viewport mount.
-  The measuring probe and the rows must share typography. Line numbers are generated content, which keeps row text equal to the source.
-  Text size and wrapping are stored per browser. With wrapping off, each logical line stays intact and the pane scrolls horizontally; changing either preference preserves the first visible logical line.
-  Exceptionally long lines still wrap with a visible notice. Both modes cap visual-row bytes so whitespace and zero-width text cannot bypass virtualization.
+Profiles select home-directory or ordered-project scope; projects supply roots, ignore settings, and upload destinations.
+The app retains the active profile, project catalog, and file-scope queries; their source owns refresh timing.
+Mutations invalidate affected queries immediately.
+Directory paths and optional project context live in the URL; search and preview selection live in the view.
+An unresolved root must not offer home-directory uploads.
+Profile changes reload listings in place without navigation because hidden workspace views remain mounted.
 
-## Verify the affected behavior
+Hidden-file filtering applies before pagination and traversal and composes with project ignore rules.
+The browser preference participates in request and cache identity across profiles.
+Explicit paths remain readable; opening a hidden directory filters its children.
+Listing and search share classification for symlinks and missing metadata.
+Listings order directories first, then lowercase name, then original name.
+Files options and System settings share a browser-local sort preference for loaded directory entries, using names or available modified timestamps.
+Grouping applies before the selected order; unavailable timestamps follow dated entries within each group.
+New pages are sorted with retained entries without changing requests or cursors; search retains relevance order and profile roots retain their configured order.
+Cursors bind the canonical directory and project settings without requiring the previous entry to remain present.
+Search does not descend into symlink directories and reports incomplete results when bounds or unavailable locations interrupt traversal.
 
-Use `just test -p mimux-application files::` for application feedback and `just test -p mimux-infra --test directory_listing` for directory listing with the database adapter.
-Use the [gRPC endpoint tests](../../crates/mimux-server/tests/grpc_endpoints.rs) for the process boundary.
-For route, DOM, or lifecycle changes, follow the browser gate in [Verification](verification.md).
-That guide also owns the required finishing commands.
-For the terminal-output path into file previews, continue with [Terminal feature](terminal.md).
+Reads bound metadata size and bytes read.
+[Absolute paths](../../crates/mimux-models/src/files.rs) enter read requests and working-directory ports as checked values; directory requests retain their owned UTF-8 path buffer.
+Uploads use validated paths, names, and bytes and require atomic creation without overwriting a file.
+Project uploads carry the project ID and confirmed destination; the application resolves the current setting and rejects a changed destination.
+They create the destination on first upload and number duplicate filenames; opening an absent destination is read-only.
+Uploads under `.mimux` preserve existing `.gitignore` text and ensure its final rule is `*`.
+The project uploads route bypasses Git filtering within that destination.
+The browser sends the selected file behind a client-encoded gRPC-Web prefix so its bytes never enter WebAssembly memory, and the confirmation dialog shows send progress.
+The terminal's quick upload confirms with either Upload, which shows the uploaded path to copy, or Upload and paste path, which pastes it shell-escaped into the active terminal and focuses it.
+
+All mounted views share the listing generation.
+Changes to roots, filtering, upload destinations, or project availability discard retained pages and search results, including hidden contexts.
+[File-read queries](../../crates/mimux-browser/src/views/files/read_file.rs) are shared with terminal quick-read.
+Keep query identity, retained pages, and invalidation aligned.
+
+## HTML and Markdown previews
+
+[Opening a preview](../../crates/mimux-browser/src/views/files/open_file_preview.rs), [HTTP delivery](../../crates/mimux-server/src/http/file_preview.rs), and [preview tests](../../crates/mimux-server/tests/file_previews.rs) own HTML authorization and navigation.
+Preserve document bytes and CSP.
+Resolve relative assets within the original canonical directory and its subdirectories; deny canonical paths outside it, including symlink targets.
+Reads use bounded file admission and the file-read size limit.
+
+HTML runs in a frame sandboxed without `allow-same-origin`; direct document navigation enforces the same isolation.
+Preview responses disable caching and outgoing referrers.
+The authorization request sends only the app origin as Referer; that fallback applies only to preview GET and HEAD requests.
+Frame requests use random grants bound to the origin's authority and connection cancellation state, without requiring document cookies or referrers.
+Keep grants expiring, bounded, and invalidated by device or listener revocation; [grant storage](../../crates/mimux-server/src/connections/file_previews.rs) owns their current limits.
+Missing files or grants produce readable errors.
+Restore original file creates a fresh preview; new-window navigation retains Return to Mimux and Restore original controls.
+The [service worker](../../crates/mimux-browser/pwa/sw.js) forwards API navigation, destinations, and errors without substituting the offline shell.
+
+[Markdown rendering](../../crates/mimux-browser/src/views/files/markdown_html.rs) and [the pane](../../crates/mimux-browser/src/views/files/ui/markdown_preview.rs) drop raw HTML and leave unsupported schemes, root-relative URLs, and network-path references inert.
+Web links open externally; document anchors scroll without changing the app URL.
+Relative files and images resolve against the displayed file's directory, including `..` and encoded filenames; queries and fragments do not participate in reads.
+Image loading is bounded; repeated paths share object URLs, revoked when the document changes or closes.
+Unavailable or excess images retain alt text.
+
+## Text previews
+
+[Source layout](../../crates/mimux-browser/src/views/files/source_layout.rs) and [source preview](../../crates/mimux-browser/src/views/files/ui/source_preview.rs) own wrapping and virtualization.
+Wrap in Rust with fixed row heights and mount only nearby rows; measuring probes and rows must share typography.
+Line numbers use generated content so copied row text equals the source.
+Persist text size and wrapping per browser, preserving the first visible logical line when either changes.
+Unwrapped lines scroll horizontally; exceptionally long lines wrap with a notice.
+Cap visual-row bytes in both modes, including whitespace and zero-width text.
+
+[Highlighting](../../crates/mimux-ast-parser/src/language.rs), [capture mapping](../../crates/mimux-ast-parser/src/highlight.rs), and [token decoding](../../crates/mimux-browser/src/views/files/syntax_tokens.rs) own supported languages and ranges.
+Unsupported, oversized, or malformed highlighting falls back to plain text.
+
+## Verification
+
+Use `just test -p mimux-application files::` for application feedback and `just test -p mimux-infra --test directory_listing` for directory behavior.
+[gRPC endpoint tests](../../crates/mimux-server/tests/grpc_endpoints.rs) and preview tests verify process contracts.
+Use [Verification](verification.md) for browser checks and [Terminal](terminal.md#activity-and-quick-read) for terminal-detected files.

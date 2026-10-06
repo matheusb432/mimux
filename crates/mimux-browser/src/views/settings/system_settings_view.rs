@@ -5,7 +5,9 @@ use mimux_i18n::{
     APPLICATION_LANGUAGE_OPTIONS, ApplicationLanguageContext, ApplicationLanguageSelection,
     use_i18n,
 };
-use mimux_models::{FileIconTheme, TerminalMultiplexer, TerminalShellLifecycle};
+use mimux_models::{
+    FileIconTheme, TerminalMultiplexer, TerminalShellLifecycle, TerminalTabTitleMode,
+};
 use mimux_ui_contracts::test_ids;
 
 use super::system_settings_tour;
@@ -34,13 +36,17 @@ use crate::{
             toggle::Toggle,
         },
     },
-    views::settings::{
-        push_device::{self, PushDeviceError, PushDeviceState},
-        system_settings::{
-            SystemSettingsContext, set_autostart, set_file_icon_theme, set_terminal_shell_lifecycle,
+    views::{
+        settings::{
+            push_device::{self, PushDeviceError, PushDeviceState},
+            system_settings::{
+                SystemSettingsContext, set_autostart, set_file_icon_theme,
+                set_terminal_shell_lifecycle, set_terminal_tab_title_mode,
+            },
+            workspace_rail_storage::WorkspaceRailPreference,
+            workspace_resume_preference::WorkspaceResumePreference,
         },
-        workspace_rail_storage::WorkspaceRailPreference,
-        workspace_resume_preference::WorkspaceResumePreference,
+        terminal::terminal_bandwidth_setting::TerminalBandwidthSetting,
     },
 };
 
@@ -65,13 +71,9 @@ fn ApplicationThemeSetting() -> impl IntoView {
                     on_click=Callback::new(move |()| theme.set_name.set(id))
                 >
                     // Resolve the preview against its own theme rather than the active theme.
-                    <span
-                        data-theme=id.as_str()
-                        aria-hidden="true"
-                        class="flex h-11 w-16 shrink-0 items-center justify-center gap-1 rounded-lg border border-line bg-bg p-2"
-                    >
-                        <span class="text-base font-semibold text-text">"Aa"</span>
-                        <span class="size-3 rounded-full bg-accent"></span>
+                    <span data-theme=id.as_str() aria-hidden="true" class="settings-theme-preview">
+                        <span class="settings-theme-preview-text">"Aa"</span>
+                        <span class="settings-theme-preview-accent"></span>
                     </span>
                     <ListItemText>
                         <span>{label}</span>
@@ -131,7 +133,7 @@ fn ApplicationLanguageSetting() -> impl IntoView {
     view! {
         <Card>
             <SettingsRow>
-                <div class="flex w-full min-w-0 flex-col gap-2">
+                <div class="settings-language-field">
                     <FieldLabel
                         for_id="application-language"
                         label=Signal::derive(move || {
@@ -194,11 +196,7 @@ fn ApplicationLanguageSetting() -> impl IntoView {
             </Note>
         </Show>
         <Show when=move || language.persistence_unavailable()>
-            <p
-                class="mx-1 my-2.5 text-xs font-medium text-warning"
-                role="status"
-                aria-live="polite"
-            >
+            <p class="settings-language-warning" role="status" aria-live="polite">
                 {move || {
                     t_string!(i18n, system_settings.language_persistence_failed).to_owned()
                 }}
@@ -215,7 +213,7 @@ fn WorkspaceResumeSetting() -> impl IntoView {
         <Eyebrow>{move || t_string!(i18n, system_settings.startup)}</Eyebrow>
         <Card>
             <SettingsRow>
-                <div class="flex w-full min-w-0 items-center gap-3">
+                <div class="settings-toggle-field">
                     <FieldLabel
                         for_id="resume-last-session-on-startup"
                         label=Signal::derive(move || {
@@ -319,7 +317,7 @@ fn AutostartSetting(state: SystemSettingsContext) -> impl IntoView {
                         t_string!(i18n, system_settings.autostart_hint).to_owned()
                     })
                 />
-                <div class="w-full min-w-0">
+                <div class="settings-choice-field">
                     <Select
                         id="autostart"
                         test_id=test_ids::AUTOSTART.value()
@@ -415,7 +413,7 @@ fn FileIconThemeSetting(state: SystemSettingsContext) -> impl IntoView {
                         t_string!(i18n, system_settings.file_icon_theme_hint).to_owned()
                     })
                 />
-                <div class="w-full min-w-0">
+                <div class="settings-choice-field">
                     <Select
                         id="file-icon-theme"
                         test_id=test_ids::FILE_ICON_THEME.value()
@@ -430,6 +428,93 @@ fn FileIconThemeSetting(state: SystemSettingsContext) -> impl IntoView {
                                 return;
                             };
                             save.dispatch_local(theme);
+                        })
+                    />
+                </div>
+            </SettingsRow>
+        </Card>
+    }
+}
+
+#[component]
+fn TerminalTabTitleModeSetting(state: SystemSettingsContext) -> impl IntoView {
+    let i18n = use_i18n();
+    let grpc_client = expect_context::<MimuxClient>();
+    let toasts = expect_context::<ToastContext>();
+    let save = Action::new_local(move |mode: &TerminalTabTitleMode| {
+        let grpc_client = grpc_client.clone();
+        let mode = *mode;
+        async move { set_terminal_tab_title_mode(&grpc_client, mode).await }
+    });
+    Effect::new(move |_| {
+        let Some(result) = save.value().get() else {
+            return;
+        };
+        match result {
+            Ok(snapshot) => {
+                state.snapshot.set(Some(snapshot));
+                toasts.success(t_string!(i18n, system_settings.terminal_tab_title_saved));
+            }
+            Err(error) => {
+                log_error("saving terminal tab title mode", error);
+                toasts.error(t_string!(
+                    i18n,
+                    system_settings.terminal_tab_title_save_failed
+                ));
+                state.resource.refetch();
+            }
+        }
+    });
+    let options = Memo::new(move |_| {
+        TerminalTabTitleMode::ALL
+            .map(|mode| {
+                let label = match mode {
+                    TerminalTabTitleMode::Name => {
+                        t_string!(i18n, system_settings.terminal_tab_title_name)
+                    }
+                    TerminalTabTitleMode::Terminal => {
+                        t_string!(i18n, system_settings.terminal_tab_title_terminal)
+                    }
+                    TerminalTabTitleMode::NameAndTerminal => {
+                        t_string!(i18n, system_settings.terminal_tab_title_name_and_terminal)
+                    }
+                };
+                SelectOption::new(mode.as_str(), label, false)
+            })
+            .to_vec()
+    });
+    let selected_value =
+        Signal::derive(move || state.terminal_tab_title_mode().get().as_str().to_owned());
+    let disabled = Signal::derive(move || state.snapshot.get().is_none() || save.pending().get());
+
+    view! {
+        <Eyebrow>{move || t_string!(i18n, system_settings.terminal_tabs)}</Eyebrow>
+        <Card>
+            <SettingsRow presentation=SettingsRowPresentation::Field>
+                <FieldLabel
+                    for_id="terminal-tab-title-mode"
+                    label=Signal::derive(move || {
+                        t_string!(i18n, system_settings.terminal_tab_title_label).to_owned()
+                    })
+                    hint=Signal::derive(move || {
+                        t_string!(i18n, system_settings.terminal_tab_title_hint).to_owned()
+                    })
+                />
+                <div class="settings-choice-field">
+                    <Select
+                        id="terminal-tab-title-mode"
+                        test_id=test_ids::TERMINAL_TAB_TITLE_MODE.value()
+                        options=options.into()
+                        selected_value
+                        disabled
+                        aria_label=Signal::derive(move || {
+                            t_string!(i18n, system_settings.terminal_tab_title_select).to_owned()
+                        })
+                        on_change=Callback::new(move |value: String| {
+                            let Ok(mode) = TerminalTabTitleMode::try_from(value.as_str()) else {
+                                return;
+                            };
+                            save.dispatch_local(mode);
                         })
                     />
                 </div>
@@ -507,7 +592,7 @@ fn TerminalShellLifecycleSetting(state: SystemSettingsContext) -> impl IntoView 
                         t_string!(i18n, system_settings.shell_lifecycle_hint).to_owned()
                     })
                 />
-                <div class="w-full min-w-0">
+                <div class="settings-choice-field">
                     <Select
                         id="terminal-shell-lifecycle"
                         test_id=test_ids::TERMINAL_SHELL_LIFECYCLE.value()
@@ -619,7 +704,7 @@ fn PushDeviceSetting() -> impl IntoView {
         <Eyebrow>{move || t_string!(i18n, system_settings.notifications)}</Eyebrow>
         <Card attr:data-tour=system_settings_tour::NOTIFICATIONS_ANCHOR.value()>
             <SettingsRow>
-                <div class="flex w-full min-w-0 items-center gap-3">
+                <div class="settings-toggle-field">
                     <FieldLabel
                         for_id="push-device"
                         label=Signal::derive(move || {
@@ -659,7 +744,7 @@ fn WorkspaceRailSetting() -> impl IntoView {
         <Eyebrow>{move || t_string!(i18n, system_settings.workspace_navigation)}</Eyebrow>
         <Card attr:data-tour=system_settings_tour::WORKSPACE_ANCHOR.value()>
             <SettingsRow>
-                <div class="flex w-full min-w-0 items-center gap-3">
+                <div class="settings-toggle-field">
                     <FieldLabel
                         for_id="workspace-rail-preview"
                         label=Signal::derive(move || {
@@ -702,10 +787,10 @@ pub(crate) fn SystemSettingsView() -> impl IntoView {
                 guide=system_settings_tour::SYSTEM_SETTINGS_TOUR
             />
             <ScreenBody presentation=ScreenBodyPresentation::Settings>
-                <section aria-labelledby="device-settings-heading" class="space-y-3">
+                <section aria-labelledby="device-settings-heading" class="settings-device-section">
                     <h2
                         id="device-settings-heading"
-                        class="mt-2 text-base font-semibold"
+                        class="settings-device-heading"
                         data-tour=system_settings_tour::DEVICE_ANCHOR.value()
                     >
                         {move || t_string!(i18n, system_settings.scope_device)}
@@ -715,17 +800,18 @@ pub(crate) fn SystemSettingsView() -> impl IntoView {
                     <ApplicationLanguageSetting />
                     <WorkspaceRailSetting />
                     <WorkspaceResumeSetting />
+                    <TerminalBandwidthSetting />
                     <PushDeviceSetting />
                     <Eyebrow>{move || t_string!(i18n, system_settings.file_viewer)}</Eyebrow>
                     <file_sort_setting::FileSortSetting />
                 </section>
                 <section
                     aria-labelledby="computer-settings-heading"
-                    class="mt-8 space-y-3 border-t border-line pt-5"
+                    class="settings-server-section"
                 >
                     <h2
                         id="computer-settings-heading"
-                        class="text-base font-semibold"
+                        class="settings-server-heading"
                         data-tour=system_settings_tour::COMPUTER_ANCHOR.value()
                     >
                         {move || t_string!(i18n, system_settings.scope_computer)}
@@ -733,6 +819,7 @@ pub(crate) fn SystemSettingsView() -> impl IntoView {
                     <Note>{move || t_string!(i18n, system_settings.scope_computer_hint)}</Note>
                     <AutostartSetting state />
                     <FileIconThemeSetting state />
+                    <TerminalTabTitleModeSetting state />
                     <TerminalShellLifecycleSetting state />
                     <SystemSettingsNote state />
                 </section>

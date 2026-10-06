@@ -121,7 +121,7 @@ pub(crate) fn TerminalLayoutField(
                 }
             })
         />
-        <div class="mt-2 flex flex-wrap gap-2">
+        <div class="terminal-layout-selector-actions">
             <Button
                 size=ButtonSize::Compact
                 variant=ButtonVariant::Ghost

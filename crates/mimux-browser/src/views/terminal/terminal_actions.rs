@@ -270,10 +270,10 @@ mod tests {
         TerminalAction::new(
             TerminalActionId::try_new(id).unwrap(),
             TerminalActionConfiguration::new(
-                Some(TerminalActionLabel::try_new(label).unwrap()),
-                TerminalActionIcon::try_new("terminal").unwrap(),
+                Some(TerminalActionLabel::try_new(label.to_owned()).unwrap()),
+                TerminalActionIcon::try_new("terminal".to_owned()).unwrap(),
                 TerminalActionDefinition::Text(TerminalTextAction::new(
-                    TerminalActionText::try_new("git status").unwrap(),
+                    TerminalActionText::try_new("git status".to_owned()).unwrap(),
                     false,
                 )),
             ),
@@ -327,9 +327,9 @@ mod tests {
             TerminalActionId::try_new(8).unwrap(),
             TerminalActionConfiguration::new(
                 None,
-                TerminalActionIcon::try_new("terminal").unwrap(),
+                TerminalActionIcon::try_new("terminal".to_owned()).unwrap(),
                 TerminalActionDefinition::Text(TerminalTextAction::new(
-                    TerminalActionText::try_new("hx").unwrap(),
+                    TerminalActionText::try_new("hx".to_owned()).unwrap(),
                     true,
                 )),
             ),
@@ -345,17 +345,17 @@ mod tests {
     fn terminal_action_details_present_shortcuts_and_text_macros() {
         let shortcut = TerminalActionDefinition::KeyCombination(
             TerminalKeyCombination::try_new(
-                TerminalKeyCombinationKey::try_new("g").unwrap(),
+                TerminalKeyCombinationKey::try_new("g".to_owned()).unwrap(),
                 Some(TerminalKeyCombinationModifier::Control),
             )
             .unwrap(),
         );
         let text = TerminalActionDefinition::Text(TerminalTextAction::new(
-            TerminalActionText::try_new("git status").unwrap(),
+            TerminalActionText::try_new("git status".to_owned()).unwrap(),
             false,
         ));
         let command = TerminalActionDefinition::Text(TerminalTextAction::new(
-            TerminalActionText::try_new("git status").unwrap(),
+            TerminalActionText::try_new("git status".to_owned()).unwrap(),
             true,
         ));
 

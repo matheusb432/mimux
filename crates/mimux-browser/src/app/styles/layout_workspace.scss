@@ -1,0 +1,54 @@
+@use "../../views/terminal/terminal_layouts/layout_workspace" as terminal-layouts-layout-workspace;
+@use "../../views/terminal/ui/action_chooser" as ui-action-chooser;
+@use "../../views/terminal/terminal_layouts/terminal_keybar_view" as terminal-layouts-terminal-keybar-view;
+@use "../../views/terminal/terminal_layouts/controls" as terminal-layouts-controls;
+@use "../../views/terminal/terminal_layouts/controls/canvas" as terminal-layouts-controls-canvas;
+@use "../../views/terminal/terminal_layouts/controls/canvas/inspector" as terminal-layouts-controls-canvas-inspector;
+@use "../../views/terminal/terminal_layouts/layout_view" as terminal-layouts-layout-view;
+@use "../../views/terminal/terminal_layouts/command_palette_menu_view" as terminal-layouts-command-palette-menu-view;
+
+@layer components {
+  @include terminal-layouts-layout-workspace.layout-workspace-container-components;
+
+  @include ui-action-chooser.terminal-action-search-components;
+
+  @include terminal-layouts-terminal-keybar-view.keybar-editor-preview-components;
+}
+
+@include terminal-layouts-layout-workspace.workspace-layout-dialog-presentation;
+
+@include terminal-layouts-controls.controls-save-status-presentation;
+
+@include terminal-layouts-controls-canvas.controls-scale-actions-presentation;
+
+@include terminal-layouts-controls-canvas-inspector.controls-placed-picker-presentation;
+
+@include terminal-layouts-controls-canvas.controls-keyboard-settings-presentation;
+
+@include terminal-layouts-controls-canvas-inspector.controls-edit-guidance-presentation;
+
+@include terminal-layouts-controls-canvas.controls-pan-tools-presentation;
+
+@include terminal-layouts-controls-canvas-inspector.controls-selected-options-panel-presentation;
+
+@layer compositions {
+  @include terminal-layouts-layout-view.terminal-layout-heading-composition;
+
+  @include terminal-layouts-layout-workspace.terminal-layout-selector-actions-composition;
+
+  @include terminal-layouts-layout-view.terminal-setup-delete-title-composition;
+
+  @include terminal-layouts-layout-workspace.layout-workspace-choice-icon-composition;
+
+  @include terminal-layouts-layout-view.terminal-layout-appearance-heading-composition;
+
+  @include terminal-layouts-command-palette-menu-view.terminal-menu-name-field-composition;
+
+  @include terminal-layouts-layout-view.terminal-setup-field-composition;
+
+  @include terminal-layouts-layout-workspace.terminal-layout-appearance-description-composition;
+
+  @include terminal-layouts-layout-view.terminal-layout-tab-panel-composition;
+
+  @include terminal-layouts-layout-workspace.layout-workspace-tab-dirty-composition;
+}

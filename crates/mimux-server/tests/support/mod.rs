@@ -232,10 +232,10 @@ pub fn new_project(
     mux_session_name: &str,
 ) -> mimux_models::NewProject {
     mimux_models::NewProject::new(
-        mimux_models::ProjectId::try_new(id).unwrap(),
-        mimux_models::ProjectName::try_new(display_name).unwrap(),
-        mimux_models::ProjectPath::try_new(directory.as_ref()).unwrap(),
-        mimux_models::ProjectMuxSessionName::try_new(mux_session_name).unwrap(),
+        mimux_models::ProjectId::try_new(id.to_owned()).unwrap(),
+        mimux_models::ProjectName::try_new(display_name.to_owned()).unwrap(),
+        mimux_models::ProjectPath::try_new(directory.as_ref().to_path_buf()).unwrap(),
+        mimux_models::ProjectMuxSessionName::try_new(mux_session_name.to_owned()).unwrap(),
     )
 }
 

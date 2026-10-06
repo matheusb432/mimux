@@ -124,7 +124,7 @@ fn OpacityOptions(
 ) -> impl IntoView {
     let i18n = use_i18n();
     view! {
-        <fieldset class="ui-form-panel flex flex-col gap-2" disabled=move || pending.get()>
+        <fieldset class="ui-form-panel controls-appearance-panel" disabled=move || pending.get()>
             {TerminalControlOpacityBehavior::ALL
                 .into_iter()
                 .map(|behavior| {

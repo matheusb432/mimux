@@ -1,0 +1,83 @@
+@use "../styles/mixins" as ui;
+
+@mixin base {
+  .ui-selectable-tile {
+    cursor: pointer;
+    border-radius: var(--radius-xl);
+    border-style: solid;
+    border-width: 1px;
+
+    &:focus {
+      outline-style: none;
+    }
+
+    &:focus-visible {
+      @include ui.focus-ring(var(--accent));
+    }
+
+    &[aria-pressed="true"] {
+      border-color: var(--accent);
+    }
+
+    &[aria-pressed="false"] {
+      border-color: var(--line);
+      background-color: var(--surface);
+      color: var(--dim);
+    }
+  }
+
+  .ui-selectable-tile-color {
+    display: flex;
+    min-height: ui.space(12);
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: var(--spacing);
+    color: var(--dim);
+  }
+
+  .ui-selectable-tile-text {
+    display: flex;
+    min-height: var(--spacing-touch-target);
+    align-items: center;
+    justify-content: center;
+    padding-inline: ui.space(3);
+    @include ui.type(sm);
+    font-weight: var(--font-weight-semibold);
+
+    &[aria-pressed="true"] {
+      color: var(--accent);
+    }
+  }
+
+  .ui-selectable-tile-icon {
+    &[aria-pressed="true"] {
+      @include ui.alpha(background-color, var(--accent), 15%);
+      color: var(--accent);
+    }
+    display: grid;
+    aspect-ratio: 1 / 1;
+    min-height: var(--spacing-touch-target);
+    place-items: center;
+
+    @include ui.motion {
+      @include ui.transition((transform, translate, scale, rotate));
+    }
+
+    &:hover {
+      @media (hover: hover) {
+        background-color: var(--surface2);
+      }
+
+      @include ui.motion {
+        @media (hover: hover) {
+          translate: 0 ui.space(-0.5);
+        }
+      }
+    }
+  }
+
+  .ui-selectable-tile-color[aria-pressed="true"], .ui-selectable-tile-text[aria-pressed="true"] {
+    @include ui.alpha(background-color, var(--accent), 10%);
+  }
+}

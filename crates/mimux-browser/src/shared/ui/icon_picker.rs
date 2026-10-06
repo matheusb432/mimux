@@ -69,6 +69,7 @@ pub fn IconPicker(
     let open = RwSignal::new(false);
     let i18n = use_i18n();
     let options = StoredValue::new(options);
+    let selected_id: Signal<String> = Memo::new(move |_| selected_id.get()).into();
     let trigger_test_id = format!("{search_test_id}-trigger");
     let search_test_id = StoredValue::new(search_test_id);
     let option_test_id = StoredValue::new(option_test_id);
@@ -149,8 +150,11 @@ fn IconPickerSelection(
 ) -> impl IntoView {
     let i18n = use_i18n();
     view! {
-        <div class="flex min-w-0 items-center gap-3">
-            <span class="profile-appearance-mark border-line">
+        <div class="ui-icon-picker-value">
+            <span
+                class="profile-appearance-mark ui-icon-picker-mark"
+                style:color=move || selected_color.get().map(|color| color.to_string())
+            >
                 {move || {
                     options
                         .with_value(|options| {
@@ -158,18 +162,12 @@ fn IconPickerSelection(
                                 .iter()
                                 .find(|option| selected_id.with(|id| id == option.id))
                                 .map(|option| {
-                                    view! {
-                                        <LucideIcon
-                                            icon=option.icon
-                                            color=selected_color.get()
-                                            size=24
-                                        />
-                                    }
+                                    view! { <LucideIcon icon=option.icon size=24 /> }
                                 })
                         })
                 }}
             </span>
-            <span class="min-w-0 flex-1 text-sm font-semibold">
+            <span class="ui-icon-picker-value-label">
                 {move || {
                     options
                         .with_value(|options| {
@@ -197,12 +195,12 @@ fn IconPickerHeader(
     let option_count = options.with_value(Vec::len);
 
     view! {
-        <div class="flex items-center justify-between gap-3">
+        <div class="ui-icon-picker-header">
             <div>
                 <p>
                     <Overline>{move || t_string!(i18n, icon_picker.title)}</Overline>
                 </p>
-                <p class="mt-1 text-xs text-dim">
+                <p class="ui-icon-picker-description">
                     {move || {
                         td_string!(i18n.get_locale(), icon_picker.count, count = option_count)
                     }}
@@ -235,8 +233,8 @@ fn IconPickerFilters(
     let i18n = use_i18n();
 
     view! {
-        <label class="mt-3 block">
-            <span class="sr-only">{move || t_string!(i18n, icon_picker.search)}</span>
+        <label class="ui-icon-picker-search">
+            <span class="ui-accessible-label">{move || t_string!(i18n, icon_picker.search)}</span>
             <TextInput
                 value=query
                 on_input=Callback::new(move |value| query.set(value))
@@ -280,7 +278,7 @@ fn IconPickerFilters(
                 .collect_view()}
         </TabRail>
 
-        <div class="mt-2 flex items-center justify-between text-xs text-faint">
+        <div class="ui-icon-picker-summary">
             <span>{move || t_string!(i18n, icon_picker.choose_one)}</span>
             <span>
                 {move || {
@@ -335,15 +333,19 @@ fn IconPickerChoices(
                                     on_change.run(changed_option_id.clone());
                                 })
                             >
-                                {move || {
-                                    let color = if selected_id.with(|id| id == option.id) {
-                                        selected_color.get()
-                                    } else {
-                                        None
-                                    };
-                                    view! { <LucideIcon icon=option.icon color size=20 /> }
-                                }}
-                                <span class="sr-only">{option.label}</span>
+                                <span
+                                    class="ui-icon-picker-page"
+                                    style:color=move || {
+                                        selected_id
+                                            .with(|id| id == option.id)
+                                            .then(|| selected_color.get())
+                                            .flatten()
+                                            .map(|color| color.to_string())
+                                    }
+                                >
+                                    <LucideIcon icon=option.icon size=20 />
+                                </span>
+                                <span class="ui-accessible-label">{option.label}</span>
                             </SelectableTile>
                         }
                     })
@@ -359,10 +361,10 @@ fn IconPickerChoices(
                         hidden=Signal::derive(move || has_options)
                     >
                         <LucideIcon icon=icondata::LuSearchX size=22 />
-                        <p class="mt-2 text-xs font-semibold text-text">
+                        <p class="ui-icon-picker-section-title">
                             {move || t_string!(i18n, icon_picker.no_icons)}
                         </p>
-                        <p class="mt-1 text-xs text-faint">
+                        <p class="ui-icon-picker-section-description">
                             {move || t_string!(i18n, icon_picker.no_icons_detail)}
                         </p>
                     </NoticePanel>
@@ -370,10 +372,7 @@ fn IconPickerChoices(
                     {(0..placeholder_count)
                         .map(|_| {
                             view! {
-                                <div
-                                    class="invisible aspect-square min-h-11"
-                                    aria-hidden="true"
-                                ></div>
+                                <div class="ui-icon-picker-placeholder" aria-hidden="true"></div>
                             }
                         })
                         .collect_view()}

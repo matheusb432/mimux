@@ -15,29 +15,126 @@ pub const TERMINAL_ACTIONS_MAX: usize = 256;
 #[nutype(
     validate(greater = 0),
     derive(
-        Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, AsRef, Display,
+        FromStr, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, AsRef, Display,
     )
 )]
 pub struct TerminalActionId(i64);
 
-#[nutype(
-    sanitize(trim),
-    validate(predicate = is_terminal_action_label),
-    derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, AsRef, Display),
-)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TerminalActionLabel(String);
+impl TerminalActionLabel {
+    pub fn try_new(mut value: String) -> Result<Self, TerminalActionLabelError> {
+        crate::text::trim(&mut value);
+        if value.is_empty() {
+            return Err(TerminalActionLabelError::Empty);
+        }
+        if value.len() > 64 {
+            return Err(TerminalActionLabelError::TooLong);
+        }
+        if value.chars().any(char::is_control) {
+            return Err(TerminalActionLabelError::ControlCharacter);
+        }
+        Ok(Self(value))
+    }
+    #[must_use]
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+impl AsRef<str> for TerminalActionLabel {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+impl std::fmt::Display for TerminalActionLabel {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum TerminalActionLabelError {
+    #[error("text is empty")]
+    Empty,
+    #[error("text exceeds 64 bytes")]
+    TooLong,
+    #[error("text contains control characters")]
+    ControlCharacter,
+}
 
-#[nutype(
-    validate(predicate = is_terminal_action_icon),
-    derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, AsRef, Display),
-)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TerminalActionIcon(String);
 
-#[nutype(
-    validate(predicate = is_terminal_action_text),
-    derive(Debug, Clone, PartialEq, Eq, Hash, AsRef, Display),
-)]
+impl TerminalActionIcon {
+    pub fn try_new(value: String) -> Result<Self, TerminalActionIconError> {
+        if !is_terminal_action_icon(&value) {
+            return Err(TerminalActionIconError::PredicateViolated);
+        }
+        Ok(Self(value))
+    }
+
+    #[must_use]
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl AsRef<str> for TerminalActionIcon {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for TerminalActionIcon {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum TerminalActionIconError {
+    #[error("invalid TerminalActionIcon")]
+    PredicateViolated,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TerminalActionText(String);
+impl TerminalActionText {
+    pub fn try_new(value: String) -> Result<Self, TerminalActionTextError> {
+        if value.is_empty() {
+            return Err(TerminalActionTextError::Empty);
+        }
+        if value.len() > 512 {
+            return Err(TerminalActionTextError::TooLong);
+        }
+        if value.chars().any(char::is_control) {
+            return Err(TerminalActionTextError::ControlCharacter);
+        }
+        Ok(Self(value))
+    }
+    #[must_use]
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+impl AsRef<str> for TerminalActionText {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+impl std::fmt::Display for TerminalActionText {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum TerminalActionTextError {
+    #[error("text is empty")]
+    Empty,
+    #[error("text exceeds 512 bytes")]
+    TooLong,
+    #[error("text contains control characters")]
+    ControlCharacter,
+}
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct TerminalTextAction {
@@ -62,11 +159,40 @@ impl TerminalTextAction {
     }
 }
 
-#[nutype(
-    validate(predicate = is_terminal_key_combination_key),
-    derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, AsRef, Display),
-)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TerminalKeyCombinationKey(String);
+
+impl TerminalKeyCombinationKey {
+    pub fn try_new(value: String) -> Result<Self, TerminalKeyCombinationKeyError> {
+        if !is_terminal_key_combination_key(&value) {
+            return Err(TerminalKeyCombinationKeyError::PredicateViolated);
+        }
+        Ok(Self(value))
+    }
+
+    #[must_use]
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl AsRef<str> for TerminalKeyCombinationKey {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for TerminalKeyCombinationKey {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum TerminalKeyCombinationKeyError {
+    #[error("invalid TerminalKeyCombinationKey")]
+    PredicateViolated,
+}
 
 impl TerminalKeyCombinationKey {
     #[must_use]
@@ -580,10 +706,6 @@ pub struct TerminalBuiltInActionError {
     value: String,
 }
 
-fn is_terminal_action_label(value: &str) -> bool {
-    (1..=64).contains(&value.len()) && !value.chars().any(char::is_control)
-}
-
 fn is_terminal_action_icon(value: &str) -> bool {
     (1..=64).contains(&value.len())
         && value
@@ -592,10 +714,6 @@ fn is_terminal_action_icon(value: &str) -> bool {
         && !value.starts_with('-')
         && !value.ends_with('-')
         && !value.contains("--")
-}
-
-fn is_terminal_action_text(value: &str) -> bool {
-    (1..=512).contains(&value.len()) && !value.chars().any(char::is_control)
 }
 
 fn is_terminal_key_combination_key(value: &str) -> bool {
@@ -631,15 +749,15 @@ mod tests {
     }
 
     fn label(value: &str) -> TerminalActionLabel {
-        TerminalActionLabel::try_new(value).unwrap()
+        TerminalActionLabel::try_new(value.to_owned()).unwrap()
     }
 
     fn icon() -> TerminalActionIcon {
-        TerminalActionIcon::try_new("terminal").unwrap()
+        TerminalActionIcon::try_new("terminal".to_owned()).unwrap()
     }
 
     fn menu(id: i64, label_value: &str, entries: Vec<CmdPaletteMenuTarget>) -> CmdPaletteMenu {
-        CmdPaletteMenu::new(menu_id(id), label(label_value), icon(), entries)
+        CmdPaletteMenu::try_new(menu_id(id), label(label_value), icon(), entries).unwrap()
     }
 
     #[test]
@@ -654,15 +772,15 @@ mod tests {
 
     #[test]
     fn text_accepts_literal_unicode_and_rejects_controls() {
-        assert!(TerminalActionText::try_new("git status --short").is_ok());
-        assert!(TerminalActionText::try_new("ola mundo").is_ok());
-        assert!(TerminalActionText::try_new("git status\n").is_err());
-        assert!(TerminalActionText::try_new("\u{1b}w").is_err());
+        assert!(TerminalActionText::try_new("git status --short".to_owned()).is_ok());
+        assert!(TerminalActionText::try_new("ola mundo".to_owned()).is_ok());
+        assert!(TerminalActionText::try_new("git status\n".to_owned()).is_err());
+        assert!(TerminalActionText::try_new("\u{1b}w".to_owned()).is_err());
     }
 
     #[test]
     fn text_action_retains_whether_activation_submits_the_text() {
-        let text = TerminalActionText::try_new("git status --short").unwrap();
+        let text = TerminalActionText::try_new("git status --short".to_owned()).unwrap();
         let action = TerminalTextAction::new(text.clone(), true);
 
         assert_eq!(action.text(), &text);
@@ -672,8 +790,11 @@ mod tests {
     #[test]
     fn action_configuration_accepts_an_icon_without_a_label() {
         let definition = TerminalActionDefinition::KeyCombination(
-            TerminalKeyCombination::try_new(TerminalKeyCombinationKey::try_new("x").unwrap(), None)
-                .unwrap(),
+            TerminalKeyCombination::try_new(
+                TerminalKeyCombinationKey::try_new("x".to_owned()).unwrap(),
+                None,
+            )
+            .unwrap(),
         );
         let configuration = TerminalActionConfiguration::new(None, icon(), definition);
 
@@ -684,15 +805,15 @@ mod tests {
     #[test]
     fn keypress_rejects_modified_special_keys_and_unsupported_control_characters() {
         let alt_w = TerminalKeyCombination::try_new(
-            TerminalKeyCombinationKey::try_new("w").unwrap(),
+            TerminalKeyCombinationKey::try_new("w".to_owned()).unwrap(),
             Some(TerminalKeyCombinationModifier::Alt),
         );
         let control_pipe = TerminalKeyCombination::try_new(
-            TerminalKeyCombinationKey::try_new("|").unwrap(),
+            TerminalKeyCombinationKey::try_new("|".to_owned()).unwrap(),
             Some(TerminalKeyCombinationModifier::Control),
         );
         let alt_enter = TerminalKeyCombination::try_new(
-            TerminalKeyCombinationKey::try_new("enter").unwrap(),
+            TerminalKeyCombinationKey::try_new("enter".to_owned()).unwrap(),
             Some(TerminalKeyCombinationModifier::Alt),
         );
 
@@ -804,7 +925,7 @@ mod tests {
     }
 
     #[test]
-    fn menu_graph_rejects_more_entries_than_the_orbit_can_render() {
+    fn menu_rejects_more_entries_than_the_orbit_can_render() {
         let entries = TerminalBuiltInAction::COMMAND_PALETTE_DEFAULTS
             .into_iter()
             .map(|action| {
@@ -822,7 +943,7 @@ mod tests {
             .collect();
 
         assert!(matches!(
-            CmdPaletteMenuGraph::try_new(menu_id(1), vec![menu(1, "Main", entries)]),
+            CmdPaletteMenu::try_new(menu_id(1), label("Main"), icon(), entries),
             Err(CmdPaletteMenuGraphError::TooManyEntries {
                 count: 7,
                 max: CMD_PALETTE_MENU_ENTRIES_MAX,

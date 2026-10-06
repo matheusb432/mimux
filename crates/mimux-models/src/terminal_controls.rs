@@ -14,25 +14,58 @@ const DIMENSION_MAX: f64 = 16_384.0;
 #[nutype(
     validate(greater = 0),
     derive(
-        Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, AsRef, Display
+        FromStr, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, AsRef, Display
     )
 )]
 pub struct TerminalControlsId(i64);
 
 #[nutype(
     validate(greater = 0),
-    derive(Debug, Clone, Copy, PartialEq, Eq, AsRef)
+    derive(FromStr, Debug, Clone, Copy, PartialEq, Eq, AsRef)
 )]
 pub struct TerminalControlsRevision(i64);
 
 #[nutype(
     validate(greater = 0),
-    derive(Debug, Clone, Copy, PartialEq, Eq, AsRef)
+    derive(FromStr, Debug, Clone, Copy, PartialEq, Eq, AsRef)
 )]
 pub struct TerminalControlAppearanceRevision(i64);
 
-#[nutype(sanitize(trim), validate(predicate = |value| !value.is_empty() && value.len() <= 64 && !value.chars().any(char::is_control)), derive(Debug, Clone, PartialEq, Eq, AsRef, Display))]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TerminalControlsTitle(String);
+
+impl TerminalControlsTitle {
+    pub fn try_new(mut value: String) -> Result<Self, TerminalControlsTitleError> {
+        crate::text::trim(&mut value);
+        if !(1..=64).contains(&value.len()) || value.chars().any(char::is_control) {
+            return Err(TerminalControlsTitleError::PredicateViolated);
+        }
+        Ok(Self(value))
+    }
+
+    #[must_use]
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl AsRef<str> for TerminalControlsTitle {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for TerminalControlsTitle {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum TerminalControlsTitleError {
+    #[error("invalid TerminalControlsTitle")]
+    PredicateViolated,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TerminalControlWidget {
@@ -485,3 +518,97 @@ pub enum TerminalControlsError {
 
 #[cfg(test)]
 mod tests;
+
+/// The bounded set of control arrangements returned by a catalog read.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TerminalControlsCatalog(Vec<TerminalControls>);
+
+impl TerminalControlsCatalog {
+    pub fn try_new(values: Vec<TerminalControls>) -> Result<Self, TerminalControlsCatalogError> {
+        if values.len() > 256 {
+            return Err(TerminalControlsCatalogError);
+        }
+        let mut identities = HashSet::with_capacity(values.len());
+        if values.iter().any(|value| !identities.insert(value.id())) {
+            return Err(TerminalControlsCatalogError);
+        }
+        Ok(Self(values))
+    }
+
+    #[must_use]
+    pub fn as_slice(&self) -> &[TerminalControls] {
+        &self.0
+    }
+
+    #[must_use]
+    pub fn into_inner(self) -> Vec<TerminalControls> {
+        self.0
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("control arrangement catalog must contain at most 256 unique arrangements")]
+pub struct TerminalControlsCatalogError;
+
+/// The bounded set of appearance settings, with one value per control target.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TerminalControlAppearanceCatalog(Vec<TerminalControlAppearance>);
+
+impl TerminalControlAppearanceCatalog {
+    pub fn try_new(
+        values: Vec<TerminalControlAppearance>,
+    ) -> Result<Self, TerminalControlAppearanceCatalogError> {
+        if values.len() > TERMINAL_CONTROL_APPEARANCES_MAX {
+            return Err(TerminalControlAppearanceCatalogError);
+        }
+        let mut targets = HashSet::with_capacity(values.len());
+        if values.iter().any(|value| !targets.insert(value.target())) {
+            return Err(TerminalControlAppearanceCatalogError);
+        }
+        Ok(Self(values))
+    }
+
+    #[must_use]
+    pub fn as_slice(&self) -> &[TerminalControlAppearance] {
+        &self.0
+    }
+
+    #[must_use]
+    pub fn into_inner(self) -> Vec<TerminalControlAppearance> {
+        self.0
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("control appearance catalog exceeds its target limit or repeats a target")]
+pub struct TerminalControlAppearanceCatalogError;
+
+impl std::ops::Deref for TerminalControlsCatalog {
+    type Target = [TerminalControls];
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::Deref for TerminalControlAppearanceCatalog {
+    type Target = [TerminalControlAppearance];
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl IntoIterator for TerminalControlsCatalog {
+    type Item = TerminalControls;
+    type IntoIter = std::vec::IntoIter<TerminalControls>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
+    }
+}
+
+impl IntoIterator for TerminalControlAppearanceCatalog {
+    type Item = TerminalControlAppearance;
+    type IntoIter = std::vec::IntoIter<TerminalControlAppearance>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
+    }
+}

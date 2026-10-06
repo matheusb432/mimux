@@ -12,6 +12,32 @@ use super::super::{
 };
 use crate::shared::ui::lucide_icon::LucideIcon;
 
+/// Announces the active terminal's connection status to assistive technology.
+#[component]
+pub(in crate::views::terminal) fn TerminalStatusAnnouncement() -> impl IntoView {
+    let i18n = use_i18n();
+    let terminal_sessions_ctx = expect_context::<TerminalSessionsContext>();
+    let terminal_sessions = terminal_sessions_ctx.sessions;
+
+    view! {
+        <span class="terminal-status-announcement" aria-live="polite" role="status">
+            {move || {
+                terminal_sessions
+                    .with(|sessions| {
+                        terminal_sessions_ctx
+                            .active_terminal
+                            .get()
+                            .as_ref()
+                            .and_then(|name| sessions.find(name))
+                            .map(|session| {
+                                terminal_status_label(i18n.get_locale(), session.status())
+                            })
+                    })
+            }}
+        </span>
+    }
+}
+
 fn use_terminal_session_status(selected: SessionName) -> Memo<Option<TerminalStatus>> {
     let terminal_sessions = expect_context::<TerminalSessionsContext>().sessions;
     Memo::new(move |_| {
@@ -36,7 +62,7 @@ pub(in crate::views::terminal) fn TerminalSessionStatusGlyph(
         if activity.has_pending(&names) {
             let glyph = view! {
                 <span
-                    class="inline-flex shrink-0 text-accent"
+                    class="terminal-status-idle"
                     role="img"
                     aria-label=move || t_string!(i18n, terminal_activity.attention)
                     title=move || t_string!(i18n, terminal_activity.attention)
@@ -52,7 +78,7 @@ pub(in crate::views::terminal) fn TerminalSessionStatusGlyph(
         } else {
             let glyph = view! {
                 <span
-                    class="inline-flex shrink-0 text-faint"
+                    class="terminal-status-ended"
                     role="img"
                     aria-label=move || t_string!(i18n, terminal_status.ready)
                     title=move || t_string!(i18n, terminal_status.ready)
@@ -99,21 +125,21 @@ pub(in crate::views::terminal) fn TerminalStatusGlyph(
     view! {
         <span
             class="terminal-status-glyph"
-            class:text-dim=connecting
-            class:text-accent=connected
-            class:text-warning=warning
-            class:text-danger=failed
+            class:terminal-status-connecting=connecting
+            class:terminal-status-connected=connected
+            class:terminal-status-warning=warning
+            class:terminal-status-failed=failed
             role="img"
             aria-label=move || terminal_status_label(i18n.get_locale(), status)
             title=move || terminal_status_label(i18n.get_locale(), status)
         >
-            <span class="inline-flex" class:motion-safe:animate-spin=spinning>
+            <span class="terminal-status-icon" class:terminal-status-spinning=spinning>
                 <LucideIcon icon size />
             </span>
             {attempt
                 .map(|attempt| {
                     view! {
-                        <span class="text-caption tabular-nums" aria-hidden="true">
+                        <span class="terminal-status-retry-count" aria-hidden="true">
                             {format!(
                                 "{attempt}/{}",
                                 mimux_transport::limits::RECONNECT_ATTEMPTS_MAX,

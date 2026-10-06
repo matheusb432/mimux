@@ -1,0 +1,48 @@
+@use "../styles/mixins" as ui;
+
+@mixin base {
+  .ui-loading-ping {
+    pointer-events: none;
+    position: relative;
+    display: inline-flex;
+    width: ui.space(2.5);
+    height: ui.space(2.5);
+  }
+
+  .ui-loading-ping-pulse {
+    position: absolute;
+    display: inline-flex;
+    width: 100%;
+    height: 100%;
+    border-radius: ui.$round-radius;
+    background-color: currentcolor;
+    opacity: 60%;
+
+    @include ui.motion {
+      animation: var(--animate-ping);
+    }
+
+    @include ui.reduced-motion {
+      animation: none;
+    }
+  }
+
+  .ui-loading-ping-dot {
+    position: relative;
+    display: inline-flex;
+    width: 100%;
+    height: 100%;
+    border-radius: ui.$round-radius;
+    background-color: currentcolor;
+  }
+}
+
+@mixin presentation {
+  .ui-loading-ping-idle-hidden {
+    display: none;
+  }
+
+  .ui-loading-ping-accent {
+    color: var(--accent);
+  }
+}

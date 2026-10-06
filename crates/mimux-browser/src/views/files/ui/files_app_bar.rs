@@ -74,7 +74,7 @@ pub(in crate::views::files) fn FilesAppBar(
 
     view! {
         <AppBar title=t_string!(i18n, files.title) title_visually_hidden=true>
-            <div class="relative h-11 w-full">
+            <div class="files-app-bar-content">
                 <FilesAppBarContent profile_fetch_state search on_back />
 
                 <Show when=profiles_ready>
@@ -200,8 +200,8 @@ fn FilesAppBarContent(
 
     view! {
         <div
-            class="flex h-full w-full items-center gap-1"
-            class:invisible=move || search.is_open()
+            class="files-app-bar-navigation"
+            data-search-open=move || search.is_open().to_string()
             inert=move || search.is_open()
         >
             {on_back
@@ -385,7 +385,7 @@ fn FileSearchModeButton() -> impl IntoView {
 
     view! {
         <span
-            class="contents"
+            class="files-search-mode"
             title=move || {
                 if recursive() {
                     t_string!(i18n, files.search_mode_recursive).to_owned()

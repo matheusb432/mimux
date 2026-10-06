@@ -46,11 +46,11 @@ pub fn ColorPicker(
     });
 
     view! {
-        <p class="mb-2 mt-4">
+        <p class="ui-color-picker-heading">
             <Overline>{move || t_string!(i18n, color_picker.color)}</Overline>
         </p>
         <Show when=move || mode == ColorPickerMode::Custom>
-            <p class="text-xs leading-relaxed text-faint">
+            <p class="ui-color-picker-description">
                 {move || t_string!(i18n, color_picker.color_description)}
             </p>
         </Show>
@@ -59,15 +59,13 @@ pub fn ColorPicker(
                 <label
                     for=label_input_id.clone()
                     class="ui-color-picker-surface"
-                    class:border-accent=move || custom_selected.get()
-                    class:border-line=move || !custom_selected.get()
-                    class=("bg-accent/10", move || custom_selected.get())
+                    data-selected=move || custom_selected.get().to_string()
                 >
                     <span class="ui-color-picker-header">
-                        <span class="text-xs font-semibold text-dim">
+                        <span class="ui-color-picker-label">
                             {move || t_string!(i18n, color_picker.custom_color)}
                         </span>
-                        <span class="font-mono text-xs text-faint">
+                        <span class="ui-color-picker-value">
                             {move || {
                                 effective_color
                                     .get()
@@ -81,8 +79,8 @@ pub fn ColorPicker(
                         value=input_value
                         aria_label=custom_color_label.clone()
                         test_id=input_test_id.clone()
-                        on_input=Callback::new(move |value| {
-                            match RgbColor::try_new(value) {
+                        on_input=Callback::new(move |value: String| {
+                            match RgbColor::try_new(&value) {
                                 Ok(color) => on_change.run(color),
                                 Err(_) => toasts.error(t_string!(i18n, color_picker.invalid_color)),
                             }
@@ -90,7 +88,7 @@ pub fn ColorPicker(
                     />
                 </label>
             </Show>
-            <div class="mt-2 grid grid-cols-4 gap-2 sm:grid-cols-5">
+            <div class="ui-color-picker-presets">
                 {PresetColor::ALL
                     .into_iter()
                     .map(|option| {
@@ -104,13 +102,11 @@ pub fn ColorPicker(
                                 on_click=Callback::new(move |()| on_change.run(color))
                             >
                                 <span
-                                    class="h-5 w-5 rounded-full border-2 border-text/30"
+                                    class="ui-color-picker-swatch"
                                     style=("background-color", color.to_string())
                                     aria-hidden="true"
                                 ></span>
-                                <span class="max-w-full px-1 text-center text-xs font-semibold leading-snug text-dim">
-                                    {label}
-                                </span>
+                                <span class="ui-color-picker-preset-label">{label}</span>
                             </SelectableTile>
                         }
                     })

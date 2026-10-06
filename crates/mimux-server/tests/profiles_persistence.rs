@@ -102,11 +102,11 @@ use mimux_models::{
 };
 
 fn profile_name(value: &str) -> ProfileName {
-    ProfileName::try_new(value).unwrap()
+    ProfileName::try_new(value.to_owned()).unwrap()
 }
 
 fn project_id(value: &str) -> ProjectId {
-    ProjectId::try_new(value).unwrap()
+    ProjectId::try_new(value.to_owned()).unwrap()
 }
 
 fn move_project(
@@ -188,7 +188,8 @@ async fn add_projects(database: &TestDatabase, profile_name: &str, project_ids: 
                 project: mimux_models::NewProject::new(
                     project_id,
                     mimux_models::ProjectName::try_new(normalized.clone()).unwrap(),
-                    mimux_models::ProjectPath::try_new(format!("/tmp/{normalized}")).unwrap(),
+                    mimux_models::ProjectPath::try_new(format!("/tmp/{normalized}").into())
+                        .unwrap(),
                     mimux_models::ProjectMuxSessionName::try_new(normalized).unwrap(),
                 ),
             },

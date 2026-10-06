@@ -1,0 +1,32 @@
+@use "sass:map";
+
+// Focus rings and surface shadows compose independently and must not inherit.
+$-properties: (
+  "surface-shadow": (initial: 0 0 #0000),
+  "focus-ring-color": (),
+  "focus-ring-shadow": (initial: 0 0 #0000),
+  "focus-ring-inset": (),
+  "focus-ring-offset": (syntax: "<length>", initial: 0px),
+  "focus-ring-offset-color": (initial: #fff),
+  "focus-ring-offset-shadow": (initial: 0 0 #0000),
+);
+
+@each $name, $definition in $-properties {
+  @property --#{$name} {
+    syntax: if(map.has-key($definition, syntax), map.get($definition, syntax), "*");
+    inherits: false;
+    @if map.has-key($definition, initial) {
+      initial-value: map.get($definition, initial);
+    }
+  }
+}
+
+@layer properties {
+  @supports ((-webkit-hyphens: none) and (not (margin-trim: inline))) or ((-moz-orient: inline) and (not (color: #{'rgb(from red r g b)'}))) {
+    *, ::before, ::after, ::backdrop {
+      @each $name, $definition in $-properties {
+        --#{$name}: #{if(map.has-key($definition, initial), map.get($definition, initial), initial)};
+      }
+    }
+  }
+}

@@ -150,7 +150,10 @@ mod tests {
     fn paths_survive_chunk_boundaries_and_sgr_color_sequences() {
         let mut detector = TerminalPathDetector::new();
 
-        assert!(detector.advance(b"edited docs/\x1b[31msp").is_empty());
+        assert_eq!(
+            detector.advance(b"edited docs/\x1b[31msp"),
+            Vec::<crate::terminal::quick_read::TerminalQuickReadCandidate>::new()
+        );
         assert_eq!(
             paths(detector.advance(b"ec.md\x1b[0m\r\n")),
             ["docs/spec.md"]

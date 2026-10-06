@@ -65,7 +65,7 @@ pub(super) fn KeyboardCalibration(workspace: Workspace) -> impl IntoView {
                     <textarea
                         id=id.get_value()
                         node_ref=input
-                        class="ui-text-input ui-text-input-standard resize-none"
+                        class="ui-text-input ui-text-input-standard controls-calibration-input"
                         rows="1"
                         placeholder=t_string!(i18n,floating_controls.calibration_input)
                         aria-label=t_string!(i18n,floating_controls.calibration_input)

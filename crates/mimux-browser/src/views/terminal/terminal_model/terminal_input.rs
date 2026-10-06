@@ -486,7 +486,7 @@ mod tests {
             (true, b"git status\r".as_slice()),
         ] {
             let definition = TerminalActionDefinition::Text(TerminalTextAction::new(
-                TerminalActionText::try_new("git status").unwrap(),
+                TerminalActionText::try_new("git status".to_owned()).unwrap(),
                 submit,
             ));
 
@@ -507,7 +507,7 @@ mod tests {
         ] {
             let definition = TerminalActionDefinition::KeyCombination(
                 TerminalKeyCombination::try_new(
-                    TerminalKeyCombinationKey::try_new(key).unwrap(),
+                    TerminalKeyCombinationKey::try_new(key.to_owned()).unwrap(),
                     None,
                 )
                 .unwrap(),
@@ -540,7 +540,7 @@ mod tests {
         ] {
             let definition = TerminalActionDefinition::KeyCombination(
                 TerminalKeyCombination::try_new(
-                    TerminalKeyCombinationKey::try_new(key).unwrap(),
+                    TerminalKeyCombinationKey::try_new(key.to_owned()).unwrap(),
                     Some(modifier),
                 )
                 .unwrap(),

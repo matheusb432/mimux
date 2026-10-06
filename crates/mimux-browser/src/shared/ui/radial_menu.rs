@@ -426,18 +426,11 @@ pub fn RadialMenu(
                     .then(|| {
                         view! {
                             <div class="ui-radial-menu-orbit-container">
-                                <div class="relative aspect-square w-full">
+                                <div class="ui-radial-menu-wheel">
                                     <div
                                         aria-hidden="true"
                                         class="ui-radial-menu-orbit"
-                                        class:opacity-100=move || expanded.get()
-                                        class:scale-100=move || expanded.get()
-                                        class:opacity-0=move || !expanded.get()
-                                        class:scale-50=move || !expanded.get()
-                                        class=(
-                                            "motion-safe:animate-radial-menu-orbit-in",
-                                            move || expanded.get(),
-                                        )
+                                        data-expanded=move || expanded.get().to_string()
                                     ></div>
                                     <RadialMenuActions
                                         state
@@ -556,7 +549,7 @@ fn RadialMenuActions(
             role="group"
             aria-label=actions_label
             aria-hidden=move || (!open.get()).to_string()
-            class="absolute inset-0"
+            class="ui-radial-menu-actions"
         >
             <For
                 each=move || radial_menu_action_items(items_state)
@@ -577,7 +570,10 @@ fn RadialMenuActions(
                         }
                     });
                     view! {
-                        <div class=format!("absolute {}", layout.position.as_class())>
+                        <div class=format!(
+                            "ui-radial-menu-position {}",
+                            layout.position.as_class(),
+                        )>
                             <RadialMenuReveal open expanded delay=layout.delay>
                                 <RadialMenuActionButton
                                     label=item.label
@@ -640,7 +636,7 @@ fn RadialMenuActionButton(
             type="button"
             aria-label=label
             prop:disabled=move || !open.get() || !available.get()
-            class="group ui-radial-menu-action-button"
+            class="ui-radial-menu-action-button"
             on:click=move |_| on_select.run(())
         >
             <span class="ui-radial-menu-action-surface">
@@ -668,12 +664,8 @@ fn RadialMenuReveal(
     view! {
         <div
             class=format!("ui-radial-menu-reveal {}", delay.as_class())
-            class:pointer-events-auto=move || open.get()
-            class:opacity-100=move || expanded.get()
-            class:scale-100=move || expanded.get()
-            class:pointer-events-none=move || !open.get()
-            class:opacity-0=move || !expanded.get()
-            class:scale-50=move || !expanded.get()
+            data-open=move || open.get().to_string()
+            data-expanded=move || expanded.get().to_string()
             class:ui-radial-menu-reveal-open=move || expanded.get()
         >
             {children()}
@@ -741,8 +733,7 @@ fn RadialMenuTrigger(
             </span>
             <span
                 class="ui-radial-menu-trigger-label"
-                class:opacity-100=move || expanded.get()
-                class:opacity-0=move || !expanded.get()
+                data-expanded=move || expanded.get().to_string()
             >
                 {move || {
                     if nested.get() {

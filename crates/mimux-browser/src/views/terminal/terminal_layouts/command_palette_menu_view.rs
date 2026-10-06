@@ -249,18 +249,20 @@ fn use_menu_editor_controls(
             .iter()
             .map(|menu| {
                 if menu.id() == graph.root_menu_id() {
-                    mimux_models::CmdPaletteMenu::new(
+                    mimux_models::CmdPaletteMenu::try_new(
                         menu.id(),
                         label.clone(),
                         menu.icon().clone(),
                         menu.entries().to_vec(),
                     )
                 } else {
-                    menu.clone()
+                    Ok(menu.clone())
                 }
             })
-            .collect();
-        let Ok(graph) = CmdPaletteMenuGraph::try_new(graph.root_menu_id(), menus) else {
+            .collect::<Result<Vec<_>, _>>();
+        let Ok(graph) =
+            menus.and_then(|menus| CmdPaletteMenuGraph::try_new(graph.root_menu_id(), menus))
+        else {
             toasts.warning(t_string!(i18n, command_palette.edit_failed));
             return;
         };

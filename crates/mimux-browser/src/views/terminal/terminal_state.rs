@@ -10,11 +10,18 @@ use mimux_transport::{
     client::ConnState,
     limits::{RECONNECT_ATTEMPTS_MAX, ReconnectAttempt},
 };
-use mimux_wire::terminal::TerminalRejection;
+use mimux_wire::terminal::{TerminalBandwidthMode, TerminalDimensions, TerminalRejection};
 use thiserror::Error;
 
-use super::terminal_model::{
-    terminal_input::TerminalModifier, terminal_selection::TerminalGridCell,
+use super::{
+    terminal_grid::{TERMINAL_GRID_STORAGE_KEY, TerminalGrid},
+    terminal_model::{
+        terminal_input::TerminalModifier,
+        terminal_selection::{
+            TerminalGridLayout, TerminalSelectionEndpoints, TerminalSelectionRange,
+        },
+    },
+    terminal_settings::terminal_settings_model::TerminalFontSize,
 };
 pub(in crate::views::terminal) const MAX_OPEN_TERMINALS: usize = PROFILE_TERMINAL_TABS_MAX;
 
@@ -65,8 +72,9 @@ pub(in crate::views::terminal) struct MountedTerminalCapabilities {
     pub blur: Rc<dyn Fn()>,
     pub paste: Rc<dyn Fn(&str)>,
     pub begin_wheel_gesture: BeginTerminalWheelGesture,
-    pub dimensions: Rc<dyn Fn() -> (u16, u16)>,
-    pub select: Rc<dyn Fn(TerminalGridCell, TerminalGridCell)>,
+    pub grid_layout: Rc<dyn Fn() -> Option<TerminalGridLayout>>,
+    pub select: Rc<dyn Fn(TerminalSelectionEndpoints)>,
+    pub selection_range: Rc<dyn Fn() -> Option<TerminalSelectionRange>>,
     pub selection_text: Rc<dyn Fn() -> String>,
     pub clear_selection: Rc<dyn Fn()>,
     pub resume: Rc<dyn Fn()>,
@@ -149,6 +157,7 @@ pub(in crate::views::terminal) struct TerminalSession {
     pub connection: ConnState,
     pub failure: Option<TerminalFailure>,
     pub recent_files: RecentFiles,
+    pub bandwidth_accepted: Option<TerminalBandwidthMode>,
 }
 
 impl TerminalSession {
@@ -214,9 +223,10 @@ impl TerminalSessions {
             name,
             profile_id,
             generation,
-            connection: ConnState::Connecting,
+            connection: ConnState::New,
             failure: None,
             recent_files: RecentFiles::default(),
+            bandwidth_accepted: None,
         });
         Ok(())
     }
@@ -252,6 +262,20 @@ impl TerminalSessions {
         self.sessions
             .iter_mut()
             .find(|session| &session.name == name)
+    }
+
+    pub fn set_bandwidth_accepted(
+        &mut self,
+        name: &SessionName,
+        generation: SessionGeneration,
+        mode: Option<TerminalBandwidthMode>,
+    ) {
+        if let Some(session) = self
+            .find_mut(name)
+            .filter(|session| session.generation == generation)
+        {
+            session.bandwidth_accepted = mode;
+        }
     }
 
     pub fn reconcile_profile_tabs(
@@ -420,6 +444,9 @@ pub(crate) struct TerminalSessionsContext {
     pub(in crate::views::terminal) armed_modifier: RwSignal<Option<TerminalModifier>>,
     pub(in crate::views::terminal) input_focused: RwSignal<bool>,
     pub(in crate::views::terminal) missing_session_dialog: MissingSessionDialogState,
+    /// Notified when the active renderer's selection, scroll position, or dimensions change.
+    pub(in crate::views::terminal) selection_layout_changed: Trigger,
+    terminal_grid: RwSignal<Option<TerminalGrid>>,
     active_generation: RwSignal<Option<SessionGeneration>>,
     mounted_capabilities:
         RwSignal<HashMap<SessionGeneration, MountedTerminalCapabilities>, LocalStorage>,
@@ -501,6 +528,22 @@ impl TerminalSessionsContext {
             self.active_terminal.set(Some(active_terminal));
         }
         result
+    }
+
+    pub(in crate::views::terminal) fn publish_terminal_grid(self, grid: TerminalGrid) {
+        if self.terminal_grid.get_untracked() != Some(grid) {
+            self.terminal_grid.set(Some(grid));
+        }
+    }
+
+    pub(in crate::views::terminal) fn terminal_grid_dimensions_untracked(
+        self,
+        font_size: TerminalFontSize,
+    ) -> Option<TerminalDimensions> {
+        self.terminal_grid
+            .get_untracked()
+            .filter(|grid| grid.font_size == font_size)
+            .map(|grid| grid.dimensions)
     }
 
     pub(in crate::views::terminal) fn is_generation_active(
@@ -690,7 +733,22 @@ impl TerminalSessionsContext {
 }
 
 pub(crate) fn provide_terminal_state() {
-    provide_context(terminal_sessions_context());
+    let local_storage =
+        || web_sys::window().and_then(|window| window.local_storage().ok().flatten());
+    let context = terminal_sessions_context();
+    if let Some(grid) =
+        local_storage().and_then(|storage| TERMINAL_GRID_STORAGE_KEY.read(&storage).ok().flatten())
+    {
+        context.terminal_grid.set(Some(grid));
+    }
+    Effect::new(move |_| {
+        if let Some(grid) = context.terminal_grid.get()
+            && let Some(storage) = local_storage()
+        {
+            let _ = TERMINAL_GRID_STORAGE_KEY.write(&storage, &grid);
+        }
+    });
+    provide_context(context);
 }
 
 fn terminal_sessions_context() -> TerminalSessionsContext {
@@ -700,6 +758,8 @@ fn terminal_sessions_context() -> TerminalSessionsContext {
         armed_modifier: RwSignal::new(None),
         input_focused: RwSignal::new(false),
         missing_session_dialog: MissingSessionDialogState::new(),
+        selection_layout_changed: Trigger::new(),
+        terminal_grid: RwSignal::new(None),
         active_generation: RwSignal::new(None),
         mounted_capabilities: RwSignal::new_local(HashMap::new()),
     }
@@ -728,7 +788,7 @@ mod tests {
         project_id: &str,
         session_names: &[&str],
     ) -> Vec<mimux_models::ProfileTerminalTab> {
-        let project_id = mimux_models::ProjectId::try_new(project_id).unwrap();
+        let project_id = mimux_models::ProjectId::try_new(project_id.to_owned()).unwrap();
         session_names
             .iter()
             .map(|session_name| {
@@ -772,8 +832,9 @@ mod tests {
             blur: recorded_action(events, blur_event),
             paste: Rc::new(|_: &str| {}),
             begin_wheel_gesture: Rc::new(inert_wheel_gesture),
-            dimensions: Rc::new(|| (80_u16, 24_u16)),
-            select: Rc::new(|_, _| {}),
+            grid_layout: Rc::new(|| None),
+            select: Rc::new(|_| {}),
+            selection_range: Rc::new(|| None),
             selection_text: Rc::new(String::new),
             clear_selection: inert_action(),
             resume: recorded_action(events, "resume"),
@@ -787,6 +848,25 @@ mod tests {
             provide_context(terminal_sessions_context());
             test(expect_context::<TerminalSessionsContext>());
         });
+    }
+
+    #[test]
+    fn bandwidth_acknowledgements_only_update_the_matching_session_generation() {
+        let name = SessionName::try_new("work".to_owned()).unwrap();
+        let mut sessions = TerminalSessions::default();
+        sessions.open(name.clone()).unwrap();
+        let generation = sessions.find(&name).unwrap().generation;
+        sessions.set_bandwidth_accepted(
+            &name,
+            SessionGeneration(999),
+            Some(TerminalBandwidthMode::Low),
+        );
+        assert_eq!(sessions.find(&name).unwrap().bandwidth_accepted, None);
+        sessions.set_bandwidth_accepted(&name, generation, Some(TerminalBandwidthMode::Low));
+        assert_eq!(
+            sessions.find(&name).unwrap().bandwidth_accepted,
+            Some(TerminalBandwidthMode::Low)
+        );
     }
 
     #[test]

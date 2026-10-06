@@ -25,11 +25,11 @@ use super::{
         terminal_command_palette::{
             TerminalCommandPaletteSurface, provide_terminal_command_palette,
         },
-        terminal_floating_actions::TerminalFloatingActions,
         terminal_keybar::TerminalKeybar,
         terminal_quick_read::{TerminalQuickReadSurface, provide_terminal_quick_read},
         terminal_selection_interaction::TerminalSelectionInteraction,
-        terminal_status::TerminalStatusGlyph,
+        terminal_selection_overlay::TerminalSelectionOverlay,
+        terminal_status::{TerminalStatusAnnouncement, TerminalStatusGlyph},
         terminal_tabs::TerminalTabs,
     },
 };
@@ -89,7 +89,10 @@ pub(crate) fn TerminalWorkspace(
 
     view! {
         <>
-            <div class="flex min-h-0 flex-1 flex-col" class:hidden=move || !workspace_route.get()>
+            <div
+                class="terminal-view-body"
+                data-hidden=move || (!workspace_route.get()).to_string()
+            >
                 <TerminalLayout content />
             </div>
             <MissingMuxSessionDialog />
@@ -409,7 +412,7 @@ fn TerminalLayout(content: Callback<SessionName, AnyView>) -> impl IntoView {
                     .is_none()
                     .then(|| {
                         view! {
-                            <div class="order-2 flex-1 min-h-0">
+                            <div class="terminal-view-content">
                                 <StatusState message=t_string!(
                                     i18n, terminal.session_not_specified
                                 ) />
@@ -424,7 +427,9 @@ fn TerminalLayout(content: Callback<SessionName, AnyView>) -> impl IntoView {
                 node_ref=viewport
                 class="terminal-session-viewport"
                 data-tour=super::workspace_tour::TERMINAL_ANCHOR.value()
-                class:hidden=move || { terminal_sessions_ctx.active_terminal.get().is_none() }
+                data-hidden=move || {
+                    terminal_sessions_ctx.active_terminal.get().is_none().to_string()
+                }
             >
                 <For
                     each=persistent_terminal_sessions
@@ -442,6 +447,7 @@ fn TerminalLayout(content: Callback<SessionName, AnyView>) -> impl IntoView {
                 </For>
                 <Show when=move || visible.get()>
                     <super::terminal_controls::TerminalFloatingControls />
+                    <TerminalSelectionOverlay />
                 </Show>
             </div>
             <Show
@@ -648,12 +654,15 @@ fn PersistentTerminalSession(
         <div
             class="terminal-session-panel"
             data-context-name=name.to_string()
-            class:hidden=move || !selected.get()
+            data-hidden=move || (!selected.get()).to_string()
             aria-hidden=move || (!selected.get()).to_string()
             inert=move || !selected.get()
         >
 
-            <div class="flex min-h-0 flex-1 flex-col" class:hidden=move || !terminal_visible.get()>
+            <div
+                class="terminal-view-body"
+                data-hidden=move || (!terminal_visible.get()).to_string()
+            >
                 <TerminalSessionRendererHost
                     session_name=name.clone()
                     generation=bindings.generation
@@ -676,8 +685,8 @@ fn PersistentTerminalSession(
 fn ActiveTerminalChrome() -> impl IntoView {
     view! {
         <>
-            <TerminalFloatingActions />
-            <div class="order-3 flex flex-col flex-none">
+            <TerminalStatusAnnouncement />
+            <div class="terminal-view-actions">
                 <TerminalConnectionControls />
             </div>
             <TerminalCommandPaletteSurface />

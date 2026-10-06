@@ -1,0 +1,47 @@
+@use "../styles/mixins" as ui;
+
+@mixin styles {
+  .ui-key-combination-sheet-content {
+    min-width: 0;
+  }
+
+  .ui-key-combination-grid {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: ui.space(1.5);
+  }
+
+  .ui-key-combination-modifier-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: ui.space(2);
+  }
+}
+
+@mixin presentation-styles {
+  .ui-key-combination-trigger {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: ui.space(2);
+  }
+
+  .ui-key-combination-heading {
+    @include ui.type(xs);
+    font-weight: var(--font-weight-bold);
+    text-transform: uppercase;
+    letter-spacing: var(--tracking-overline);
+    color: var(--faint);
+
+    &.ui-key-combination-heading-modifiers { margin-top: ui.space(4); }
+  }
+
+  .ui-key-combination-grid,
+  .ui-key-combination-modifier-grid { margin-top: ui.space(2); }
+
+  .ui-key-combination-key {
+    font-family: "Maple Mono", ui-monospace, monospace;
+    @include ui.type(sm);
+    font-weight: var(--font-weight-bold);
+  }
+}

@@ -1,7 +1,12 @@
+use std::collections::HashMap;
+
 use leptos::prelude::*;
 use mimux_models::{
     SessionName,
-    terminal_activity::{TerminalActivitySnapshot, TerminalActivitySubscriptions},
+    terminal_activity::{
+        TerminalActivitySessionName, TerminalActivitySnapshot, TerminalActivitySubscriptions,
+        TerminalTitle,
+    },
 };
 use mimux_transport::client::{ConnState, ResumeStrategy};
 use mimux_wire::{
@@ -22,9 +27,15 @@ pub(in crate::views::terminal) struct TerminalActivityContext {
     viewed: Memo<Option<SessionName>>,
     selected: Memo<Option<SessionName>>,
     subscriptions: Memo<Option<TerminalActivitySubscriptions>>,
+    titles: Memo<HashMap<SessionName, TerminalTitle>>,
 }
 
 impl TerminalActivityContext {
+    /// The title the program in a session set, when the multiplexer reports one.
+    pub(in crate::views::terminal) fn title(self, name: &SessionName) -> Option<TerminalTitle> {
+        self.titles.with(|titles| titles.get(name).cloned())
+    }
+
     pub(in crate::views::terminal) fn selected(self) -> Option<SessionName> {
         self.selected.get()
     }
@@ -73,18 +84,30 @@ pub(crate) fn provide_terminal_activity(enabled: Memo<bool>, terminal_route: Mem
         })
     });
     let subscriptions = Memo::new(move |_| {
-        TerminalActivitySubscriptions::try_new(
-            sessions.sessions.with(TerminalSessions::names),
-            viewed.get(),
-        )
-        .ok()
+        let names = sessions
+            .sessions
+            .with(TerminalSessions::names)
+            .into_iter()
+            .map(TerminalActivitySessionName::try_from)
+            .collect::<Result<Vec<_>, _>>()
+            .ok()?;
+        let viewed = viewed
+            .get()
+            .map(TerminalActivitySessionName::try_from)
+            .transpose()
+            .ok()?;
+        TerminalActivitySubscriptions::try_new(names, viewed).ok()
     });
+    let snapshot = RwSignal::new(TerminalActivitySnapshot::Unsupported);
     let context = TerminalActivityContext {
-        snapshot: RwSignal::new(TerminalActivitySnapshot::Unsupported),
+        snapshot,
         notices: RwSignal::new(TerminalActivityNotices::default()),
         viewed,
         selected,
         subscriptions,
+        titles: Memo::new(move |previous| {
+            snapshot.with(|snapshot| session_titles(snapshot, previous))
+        }),
     };
     provide_context(context);
     Effect::new(move |_| {
@@ -135,6 +158,25 @@ pub(crate) fn provide_terminal_activity(enabled: Memo<bool>, terminal_route: Mem
     });
 }
 
+/// Keeps the previous titles while activity is briefly unavailable, so tab labels hold steady
+/// through a reconnect.
+fn session_titles(
+    snapshot: &TerminalActivitySnapshot,
+    previous: Option<&HashMap<SessionName, TerminalTitle>>,
+) -> HashMap<SessionName, TerminalTitle> {
+    match snapshot {
+        TerminalActivitySnapshot::Known(activities) => activities
+            .iter()
+            .filter_map(|(name, activity)| {
+                let title = activity.title.clone()?;
+                Some((name.as_session_name().clone(), title))
+            })
+            .collect(),
+        TerminalActivitySnapshot::Unavailable => previous.cloned().unwrap_or_default(),
+        TerminalActivitySnapshot::Unsupported => HashMap::new(),
+    }
+}
+
 fn open_activity_connection(
     context: TerminalActivityContext,
     subscriptions: Memo<Option<TerminalActivitySubscriptions>>,
@@ -143,6 +185,7 @@ fn open_activity_connection(
         expect_context::<super::available_terminal_sessions::AvailableTerminalSessionsContext>();
     TerminalConnection::start(TerminalConnectionConfig {
         client: expect_context::<mimux_client::MimuxClient>(),
+        foreground: expect_context(),
         open_request: Box::new(|| mimux_wire::pb::stream_open::Request::Activity(true)),
         resume_strategy: ResumeStrategy::Reopen,
         reconnect_policy_initial: TerminalReconnectPolicy::Automatic,
@@ -196,4 +239,38 @@ fn open_activity_connection(
             }
         }),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use mimux_models::terminal_activity::{TerminalSessionActivities, TerminalSessionActivity};
+
+    use super::*;
+
+    #[test]
+    fn titles_follow_known_snapshots_and_survive_brief_unavailability() {
+        let work = TerminalActivitySessionName::try_new("work".to_owned()).unwrap();
+        let idle = TerminalActivitySessionName::try_new("idle".to_owned()).unwrap();
+        let title = TerminalTitle::from_text("\u{2733} Fix bug").unwrap();
+        let known = TerminalActivitySnapshot::Known(
+            TerminalSessionActivities::try_new([
+                (
+                    work.clone(),
+                    TerminalSessionActivity {
+                        attention: None,
+                        title: Some(title.clone()),
+                    },
+                ),
+                (idle, TerminalSessionActivity::default()),
+            ])
+            .unwrap(),
+        );
+        let titles = session_titles(&known, None);
+        assert_eq!(titles, HashMap::from([(work.into_session_name(), title)]));
+        assert_eq!(
+            session_titles(&TerminalActivitySnapshot::Unavailable, Some(&titles)),
+            titles
+        );
+        assert!(session_titles(&TerminalActivitySnapshot::Unsupported, Some(&titles)).is_empty());
+    }
 }

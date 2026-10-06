@@ -1,24 +1,47 @@
-//! The multiplexer session name value object: sanitize once at the edge, then
-//! the rest of the system trusts it.
+//! Exact multiplexer identities and explicit normalization for new session names.
 
-use std::fmt::{self, Display, Formatter};
+use std::{
+    fmt::{self, Display, Formatter},
+    str::FromStr,
+};
 
 use thiserror::Error;
 
-/// A multiplexer session name. The multiplexer forbids whitespace and path
-/// separators, so we map anything outside `[A-Za-z0-9_-]` to `_` and reject an
-/// empty result.
+/// A non-empty multiplexer identity containing only ASCII letters, digits, `_`, and `-`.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct SessionName(String);
 
 impl SessionName {
-    pub fn try_new(raw: impl Into<String>) -> Result<Self, SessionNameError> {
-        let raw = raw.into();
-        let value = sanitize_name(&raw);
-        if value.is_empty() {
+    pub fn try_new(value: String) -> Result<Self, SessionNameError> {
+        if value.is_empty()
+            || !value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+        {
             return Err(SessionNameError);
         }
         Ok(Self(value))
+    }
+
+    /// Normalizes user input only when creating a new session identity.
+    pub fn normalize(mut value: String) -> Result<Self, SessionNameError> {
+        crate::text::trim(&mut value);
+        let mut position = 0;
+        while position < value.len() {
+            let character = value[position..].chars().next().unwrap_or('_');
+            if character.is_ascii_alphanumeric() || matches!(character, '_' | '-') {
+                position += 1;
+            } else {
+                value.replace_range(position..position + character.len_utf8(), "_");
+                position += 1;
+            }
+        }
+        Self::try_new(value)
+    }
+
+    #[must_use]
+    pub fn into_inner(self) -> String {
+        self.0
     }
 
     pub(crate) fn from_project_suffix(
@@ -49,6 +72,13 @@ impl TryFrom<String> for SessionName {
     }
 }
 
+impl FromStr for SessionName {
+    type Err = SessionNameError;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::try_new(value.to_owned())
+    }
+}
+
 impl From<SessionName> for String {
     fn from(value: SessionName) -> Self {
         value.0
@@ -62,21 +92,8 @@ impl From<crate::ProjectMuxSessionName> for SessionName {
 }
 
 #[derive(Debug, Error)]
-#[error("terminal session name cannot be empty")]
+#[error("terminal session name must be non-empty ASCII letters, digits, underscores, or hyphens")]
 pub struct SessionNameError;
-
-fn sanitize_name(raw: &str) -> String {
-    raw.trim()
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect()
-}
 
 #[cfg(test)]
 mod tests {
@@ -84,18 +101,19 @@ mod tests {
 
     #[test]
     fn sanitizes_unsafe_chars() {
-        let n = SessionName::try_new("my session.x:y".to_string()).unwrap();
+        let n = SessionName::normalize("my session.x:y".to_string()).unwrap();
         assert_eq!(n.as_ref(), "my_session_x_y");
     }
 
     #[test]
-    fn rejects_empty_after_sanitize() {
+    fn rejects_empty_identity() {
         assert!(SessionName::try_new(String::new()).is_err());
     }
 
     #[test]
     fn accepts_only_the_typed_project_session_conversion() {
-        let project_session = crate::ProjectMuxSessionName::try_new("loom-tools").unwrap();
+        let project_session =
+            crate::ProjectMuxSessionName::try_new("loom-tools".to_owned()).unwrap();
 
         let session = SessionName::from(project_session);
 

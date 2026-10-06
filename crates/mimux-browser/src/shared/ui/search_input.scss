@@ -1,0 +1,39 @@
+@use "../styles/mixins" as ui;
+
+@mixin base {
+  .ui-search-input-surface {
+    position: absolute;
+    inset: 0;
+    z-index: var(--z-content-overlay);
+    display: flex;
+    min-width: 0;
+    transform-origin: 100%;
+    align-items: center;
+    gap: ui.space(1.5);
+
+    @include ui.motion {
+      @include ui.transition((opacity,scale), 200ms, var(--ease-out));
+    }
+  }
+
+  .ui-search-input-surface-closed {
+    pointer-events: none;
+    visibility: hidden;
+    scale: 95% 95%;
+    opacity: 0%;
+  }
+
+  .ui-search-input-surface-open {
+    pointer-events: auto;
+    visibility: visible;
+    scale: 100% 100%;
+    opacity: 100%;
+  }
+}
+
+@mixin presentation {
+  .ui-search-input-label {
+    min-width: 0;
+    flex: 1;
+  }
+}

@@ -1,0 +1,138 @@
+use std::time::Instant;
+
+use mimux_models::{
+    ProfileId, SessionName,
+    ghostty::{ActivationToken, PreviewOwner},
+};
+use mimux_wire::ghostty::Action;
+
+use super::{
+    Desktop, change_desktop_profile, close_desktop_session,
+    focus_desktop::{self, FocusDesktop},
+    get_desktop_catalog, kill_desktop_session, open_desktop_session,
+    ports::{DesktopClient, DesktopRenderer, DesktopSettings},
+    preview_desktop_appearance::{self, PreviewDesktopAppearance},
+    restore_desktop_appearance::{self, RestoreDesktopAppearance},
+    save_desktop_appearance,
+};
+
+pub struct ExecuteDesktopAction {
+    pub action: Action,
+    pub now: Instant,
+}
+
+#[cqrsy::command]
+pub async fn execute(
+    command: ExecuteDesktopAction,
+    desktop: &mut Desktop,
+    client: &mut impl DesktopClient,
+    renderer: &impl DesktopRenderer,
+    settings: &impl DesktopSettings,
+) -> anyhow::Result<()> {
+    match command.action {
+        Action::State => {}
+        Action::Refresh => {
+            client.reconnect().await?;
+            desktop.state.catalog =
+                get_desktop_catalog::execute(desktop.profile_id, client).await?;
+        }
+        Action::Focus { activation_token } => {
+            let activation_token = activation_token.map(ActivationToken::try_new).transpose()?;
+            focus_desktop::execute(FocusDesktop::Window(activation_token), desktop, renderer)
+                .await?;
+        }
+        Action::Profile { profile } => {
+            return change_desktop_profile::execute(
+                ProfileId::try_new(profile)?,
+                desktop,
+                client,
+                settings,
+            )
+            .await;
+        }
+        Action::Open { session } => {
+            open_desktop_session::execute(decode_session_name(session)?, desktop, client, renderer)
+                .await?;
+        }
+        Action::Close { session } => {
+            close_desktop_session::execute(
+                decode_session_name(session)?,
+                desktop,
+                client,
+                renderer,
+            )
+            .await?;
+        }
+        Action::Kill { session } => {
+            kill_desktop_session::execute(decode_session_name(session)?, desktop, client, renderer)
+                .await?;
+        }
+        Action::Preview { appearance, owner } => {
+            preview_desktop_appearance::execute(
+                PreviewDesktopAppearance {
+                    appearance,
+                    owner: PreviewOwner::try_new(owner)?,
+                    now: command.now,
+                },
+                desktop,
+                renderer,
+                settings,
+            )
+            .await?;
+        }
+        Action::Save { owner } => {
+            save_desktop_appearance::execute(&PreviewOwner::try_new(owner)?, desktop, settings)?;
+        }
+        Action::Revert { owner } => {
+            desktop.require_preview_owner(&PreviewOwner::try_new(owner)?)?;
+            restore_desktop_appearance::execute(
+                RestoreDesktopAppearance::Reload,
+                desktop,
+                renderer,
+                settings,
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
+fn decode_session_name(raw: String) -> anyhow::Result<SessionName> {
+    let session = SessionName::try_new(raw)?;
+    Ok(session)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use mimux_wire::ghostty::Action;
+
+    use super::ExecuteDesktopAction;
+    use crate::ghostty::{execute_desktop_action, test_support::fixture};
+
+    #[tokio::test]
+    async fn focus_raises_the_window_with_the_launcher_token_and_keeps_its_tabs()
+    -> anyhow::Result<()> {
+        let mut fixture = fixture().await?;
+        for activation_token in [Some("launcher-token".to_owned()), None] {
+            execute_desktop_action::execute(
+                ExecuteDesktopAction {
+                    action: Action::Focus { activation_token },
+                    now: Instant::now(),
+                },
+                &mut fixture.desktop,
+                &mut fixture.client,
+                &fixture.renderer,
+                &fixture.settings,
+            )
+            .await?;
+        }
+        assert_eq!(
+            *fixture.renderer.presented_tokens.lock().unwrap(),
+            [Some("launcher-token".to_owned()), None]
+        );
+        assert_eq!(fixture.renderer.keys(), [""]);
+        Ok(())
+    }
+}

@@ -1,0 +1,155 @@
+@mixin controls-placed-picker-presentation {
+  .controls-placed-picker {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: .75rem;
+    min-height: 56px;
+    padding: .375rem .75rem;
+    border-bottom: 1px solid var(--line);
+
+    > span {
+      flex: none;
+      display: flex;
+      flex-direction: column;
+      gap: .125rem;
+      color: var(--dim);
+      font-size: .75rem;
+    }
+
+    small {
+      font: .6875rem var(--font-mono);
+    }
+
+    > div {
+      min-width: 0;
+      flex: 1;
+    }
+
+    .ui-select {
+      min-height: 44px;
+      font-size: .875rem;
+    }
+  }
+}
+
+@mixin controls-edit-guidance-presentation {
+  .controls-edit-guidance {
+    margin: 0;
+    max-width: 40rem;
+    max-height: 46px;
+    overflow-y: auto;
+    color: var(--dim);
+    font-size: .75rem;
+    line-height: 1.5;
+  }
+
+  .controls-selected-row {
+    display: flex;
+    width: 100%;
+    max-width: 40rem;
+    align-items: center;
+    gap: .5rem;
+    margin-inline: auto;
+
+    .controls-position {
+      flex: 1;
+      margin: 0;
+      white-space: pre-line;
+    }
+  }
+
+  .controls-selected-options {
+    position: relative;
+    flex: none;
+  }
+
+  .controls-selected-options-panel {
+    position: absolute;
+    right: 0;
+    bottom: #{'calc(100% + .5rem)'};
+    display: flex;
+    flex-direction: column;
+    gap: .5rem;
+    width: #{'min(18rem, calc(100vw - 1.5rem))'};
+    max-height: #{'min(24rem, 60vh)'};
+    overflow-y: auto;
+    padding: .75rem;
+    border: 1px solid var(--line);
+    border-radius: .75rem;
+    background: var(--surface);
+    box-shadow: var(--shadow-popover);
+
+    strong {
+      font-size: .875rem;
+    }
+
+    .ui-button {
+      justify-content: flex-start;
+      white-space: normal;
+      text-align: left;
+    }
+  }
+}
+
+@mixin controls-selected-options-panel-presentation {
+  .controls-selected-options-panel p, .controls-overflow-hint {
+    margin: 0;
+    color: var(--dim);
+    font-size: .75rem;
+    line-height: 1.5;
+  }
+}
+
+@mixin controls-inspector-presentation {
+  .controls-inspector {
+    position: absolute;
+    z-index: var(--z-content-overlay);
+    inset-block: 0;
+    right: 0;
+    display: flex;
+    flex-direction: column;
+    gap: .5rem;
+    width: 15rem;
+    padding: 1rem;
+    border-left: 1px solid var(--line);
+    background: var(--surface);
+    overflow-y: auto;
+    box-shadow: var(--shadow-popover);
+
+    @media (width < 640px) {
+      inset: auto 0 0;
+      width: 100%;
+      height: 7rem;
+      border-left: 0;
+      border-top: 1px solid var(--line);
+      padding: .5rem .75rem;
+      gap: .25rem;
+      flex-direction: row;
+      flex-wrap: wrap;
+      align-items: center;
+
+      > .ui-arrow-keys {
+        margin-left: auto;
+      }
+    }
+  }
+
+  .controls-position {
+    color: var(--dim);
+    font: .75rem var(--font-mono);
+    margin: 0;
+
+    @media (width < 640px) {
+      margin-left: auto;
+    }
+  }
+}
+
+@mixin controls-overflow-items-presentation {
+  .controls-overflow-items {
+    display: flex;
+    flex-direction: column;
+    gap: .5rem;
+  }
+}

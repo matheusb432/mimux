@@ -1,0 +1,7 @@
+@use "../../shared/styles/mixins" as ui;
+
+@mixin presentation-styles {
+  .files-breadcrumbs {
+    padding-inline: ui.space(3);
+  }
+}

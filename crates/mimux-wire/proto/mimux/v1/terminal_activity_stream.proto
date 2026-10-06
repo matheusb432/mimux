@@ -37,6 +37,8 @@ message TerminalSessionActivity {
   reserved "activity";
   string session_name = 1;
   TerminalAttentionVersion attention = 3;
+  // The title its displayed program set, if any.
+  optional string title = 4;
 }
 
 message TerminalAttentionVersion {

@@ -32,32 +32,21 @@ pub async fn execute(
         .context("starting project delete transaction")?;
     let row = sqlx::query!(
         r#"
-        SELECT
-            profile_project.position AS "position?"
-        FROM profile_project
-        WHERE profile_project.profile_id = ?1
-          AND profile_project.project_id = ?2
+        DELETE FROM profile_project
+        WHERE profile_id = ?1 AND project_id = ?2
+        RETURNING position AS "position?"
         "#,
         command.profile_id.as_ref(),
         command.project_id.as_ref(),
     )
-    .fetch_optional(&mut *transaction)
+    .fetch_all(&mut *transaction)
     .await
-    .context("resolving project to delete")?
+    .context("deleting profile project")?
+    .pop()
     .ok_or_else(|| DeleteProfileProjectError::ProjectNotFound {
         profile_id: command.profile_id,
         project_id: command.project_id.clone(),
     })?;
-
-    sqlx::query!(
-        "DELETE FROM profile_project \
-         WHERE profile_id = ?1 AND project_id = ?2",
-        command.profile_id.as_ref(),
-        command.project_id.as_ref(),
-    )
-    .execute(&mut *transaction)
-    .await
-    .context("deleting profile project")?;
 
     if let Some(position) = row.position {
         compact_project_positions_after(&mut transaction, *command.profile_id.as_ref(), position)

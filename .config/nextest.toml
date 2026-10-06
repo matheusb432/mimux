@@ -3,9 +3,3 @@ status-level = "fail"
 final-status-level = "fail"
 failure-output = "immediate"
 success-output = "never"
-
-[profile.e2e]
-test-threads = 4
-retries = 0
-slow-timeout = { period = "30s", terminate-after = 3 }
-global-timeout = "3m"

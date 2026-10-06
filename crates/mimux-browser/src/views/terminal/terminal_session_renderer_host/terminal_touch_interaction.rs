@@ -1,4 +1,7 @@
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use gloo_timers::callback::Timeout;
 use leptos::{html, prelude::*};
@@ -8,8 +11,10 @@ use send_wrapper::SendWrapper;
 
 use super::super::{
     terminal_model::{
-        terminal_pointer_input::{CellRect, point_to_cell},
-        terminal_selection::TerminalGridCell,
+        terminal_selection::{
+            TerminalBufferCell, TerminalGridLayout, TerminalPointerOffset,
+            TerminalSelectionEndpoints,
+        },
         terminal_tabs::TerminalTabDirection,
         terminal_touch_gesture::{
             TERMINAL_TOUCH_HOLD_DURATION_MS, TerminalTouchGesture, TerminalTouchGestureAction,
@@ -91,6 +96,7 @@ struct TerminalTouchInteraction {
     gesture: RefCell<TerminalTouchGesture>,
     hold_timeout: RefCell<Option<Timeout>>,
     wheel_gesture: RefCell<Option<TerminalWheelGesture>>,
+    selection_focus_offset: Cell<TerminalPointerOffset>,
     terminal_host: NodeRef<html::Div>,
     generation: SessionGeneration,
     terminal_sessions_ctx: TerminalSessionsContext,
@@ -109,6 +115,7 @@ impl TerminalTouchInteraction {
             gesture: RefCell::new(TerminalTouchGesture::default()),
             hold_timeout: RefCell::new(None),
             wheel_gesture: RefCell::new(None),
+            selection_focus_offset: Cell::new(TerminalPointerOffset::default()),
             terminal_host,
             generation,
             terminal_sessions_ctx: expect_context::<TerminalSessionsContext>(),
@@ -143,7 +150,7 @@ impl TerminalTouchInteraction {
     fn pointer_move(self: &Rc<Self>, event: &web_sys::PointerEvent) {
         if !is_touch(event) {
             self.selection_interaction
-                .pointer_move(event, || self.visible_pointer_cell(touch_point(event)));
+                .pointer_move(event, || self.pointer_cell(touch_point(event)));
             return;
         }
         consume_touch_event(event);
@@ -155,7 +162,7 @@ impl TerminalTouchInteraction {
     fn pointer_up(self: &Rc<Self>, event: &web_sys::PointerEvent) {
         if !is_touch(event) {
             self.selection_interaction
-                .pointer_up(event, || self.visible_pointer_cell(touch_point(event)));
+                .pointer_up(event, || self.pointer_cell(touch_point(event)));
             return;
         }
         consume_touch_event(event);
@@ -191,9 +198,8 @@ impl TerminalTouchInteraction {
         let Some(host) = self.terminal_host.get_untracked() else {
             return;
         };
-        self.selection_interaction.pointer_down(&host, event, || {
-            self.visible_pointer_cell(touch_point(event))
-        });
+        self.selection_interaction
+            .pointer_down(&host, event, || self.pointer_cell(touch_point(event)));
     }
 
     fn capture_pointer(&self, pointer_id: i32) {
@@ -257,6 +263,9 @@ impl TerminalTouchInteraction {
                 self.selection_interaction.cancel_selection();
                 self.terminal_sessions_ctx.restore_keyboard_focus();
             }
+            TerminalTouchGestureAction::DismissSelection => {
+                self.selection_interaction.cancel_selection();
+            }
             TerminalTouchGestureAction::Scroll(ticks) => self.scroll(ticks),
             TerminalTouchGestureAction::EndScroll => self.end_scroll(),
             TerminalTouchGestureAction::Navigate(navigation) => {
@@ -284,13 +293,27 @@ impl TerminalTouchInteraction {
                 self.rail_gesture.reset();
                 self.begin_selection(pointer_id, anchor, focus);
             }
+            TerminalTouchGestureAction::AdjustSelection {
+                pointer_id,
+                start,
+                focus,
+            } => self.adjust_selection(pointer_id, start, focus),
             TerminalTouchGestureAction::UpdateSelection { pointer_id, focus } => {
-                self.selection_interaction
-                    .update_pointer_drag(pointer_id, self.visible_pointer_cell(focus));
+                if let Some(focus) = self.selection_focus_cell(focus) {
+                    self.selection_interaction
+                        .update_pointer_drag(pointer_id, focus);
+                }
             }
             TerminalTouchGestureAction::FinishSelection { pointer_id, focus } => {
-                self.selection_interaction
-                    .finish_pointer_drag(pointer_id, self.visible_pointer_cell(focus));
+                match self.selection_focus_cell(focus) {
+                    Some(focus) => {
+                        self.selection_interaction
+                            .finish_pointer_drag(pointer_id, focus);
+                    }
+                    None => {
+                        self.selection_interaction.cancel_pointer_drag(pointer_id);
+                    }
+                }
             }
             TerminalTouchGestureAction::CancelSelectionDrag(pointer_id) => {
                 self.selection_interaction.cancel_pointer_drag(pointer_id);
@@ -329,54 +352,89 @@ impl TerminalTouchInteraction {
         anchor: TerminalTouchPoint,
         focus: TerminalTouchPoint,
     ) {
+        let Some(anchor) = self.pointer_cell(anchor) else {
+            return;
+        };
+        if !self.selection_interaction.begin_selection() {
+            return;
+        }
+        self.drag_selection(
+            pointer_id,
+            TerminalSelectionEndpoints::collapsed(anchor),
+            TerminalPointerOffset::default(),
+            focus,
+        );
+    }
+
+    fn adjust_selection(
+        &self,
+        pointer_id: i32,
+        start: TerminalTouchPoint,
+        focus: TerminalTouchPoint,
+    ) {
+        let Some(layout) = self.grid_layout() else {
+            return;
+        };
+        let (start_left_px, start_top_px) = (f64::from(start.x_px()), f64::from(start.y_px()));
+        let adjustment = self
+            .selection_interaction
+            .selection_range_untracked()
+            .and_then(|range| range.grab_nearest_endpoint(start_left_px, start_top_px, &layout));
+        let (endpoints, focus_offset) = adjustment.map_or_else(
+            || {
+                (
+                    TerminalSelectionEndpoints::collapsed(
+                        layout.cell_at(start_left_px, start_top_px),
+                    ),
+                    TerminalPointerOffset::default(),
+                )
+            },
+            |adjustment| (adjustment.endpoints, adjustment.focus_offset),
+        );
+        self.drag_selection(pointer_id, endpoints, focus_offset, focus);
+    }
+
+    fn drag_selection(
+        &self,
+        pointer_id: i32,
+        endpoints: TerminalSelectionEndpoints,
+        focus_offset: TerminalPointerOffset,
+        focus: TerminalTouchPoint,
+    ) {
         let Some(host) = self.terminal_host.get_untracked() else {
             return;
         };
-        if !self.selection_interaction.begin_selection()
-            || !self.selection_interaction.begin_pointer_drag(
-                &host,
-                pointer_id,
-                self.visible_pointer_cell(anchor),
-            )
+        self.selection_focus_offset.set(focus_offset);
+        if !self
+            .selection_interaction
+            .begin_pointer_drag(&host, pointer_id, endpoints)
         {
             return;
         }
-        self.selection_interaction
-            .update_pointer_drag(pointer_id, self.visible_pointer_cell(focus));
-    }
-
-    fn visible_pointer_cell(&self, point: TerminalTouchPoint) -> TerminalGridCell {
-        let (columns, rows) = self
-            .terminal_sessions_ctx
-            .map_active_capabilities_untracked(|capabilities| (capabilities.dimensions)())
-            .unwrap_or((1, 1));
-        let (column, row) = point_to_cell(
-            f64::from(point.x_px()),
-            f64::from(point.y_px()),
-            self.xterm_screen_rect(),
-            columns,
-            rows,
-        );
-        TerminalGridCell {
-            column: u32::from(column),
-            row: u32::from(row),
+        if let Some(focus) = self.selection_focus_cell(focus) {
+            self.selection_interaction
+                .update_pointer_drag(pointer_id, focus);
         }
     }
 
-    fn xterm_screen_rect(&self) -> CellRect {
-        let Some(host) = self.terminal_host.get_untracked() else {
-            return zero_rect();
-        };
-        let Ok(Some(screen)) = host.query_selector(".xterm-screen") else {
-            return zero_rect();
-        };
-        let rect = screen.get_bounding_client_rect();
-        CellRect {
-            left: rect.left(),
-            top: rect.top(),
-            width: rect.width(),
-            height: rect.height(),
-        }
+    fn grid_layout(&self) -> Option<TerminalGridLayout> {
+        self.terminal_sessions_ctx
+            .map_active_capabilities_untracked(|capabilities| (capabilities.grid_layout)())
+            .flatten()
+    }
+
+    fn pointer_cell(&self, point: TerminalTouchPoint) -> Option<TerminalBufferCell> {
+        let layout = self.grid_layout()?;
+        Some(layout.cell_at(f64::from(point.x_px()), f64::from(point.y_px())))
+    }
+
+    fn selection_focus_cell(&self, point: TerminalTouchPoint) -> Option<TerminalBufferCell> {
+        let layout = self.grid_layout()?;
+        let offset = self.selection_focus_offset.get();
+        Some(layout.cell_at(
+            f64::from(point.x_px()) + offset.x_px,
+            f64::from(point.y_px()) + offset.y_px,
+        ))
     }
 
     fn dispose(&self) {
@@ -398,13 +456,4 @@ fn consume_touch_event(event: &web_sys::PointerEvent) {
 
 fn touch_point(event: &web_sys::PointerEvent) -> TerminalTouchPoint {
     TerminalTouchPoint::new(event.pointer_id(), event.client_x(), event.client_y())
-}
-
-const fn zero_rect() -> CellRect {
-    CellRect {
-        left: 0.0,
-        top: 0.0,
-        width: 0.0,
-        height: 0.0,
-    }
 }

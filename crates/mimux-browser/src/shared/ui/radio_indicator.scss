@@ -1,0 +1,34 @@
+@use "../styles/mixins" as ui;
+
+@mixin base {
+  .ui-radio-indicator {
+    position: relative;
+    height: ui.space(5);
+    width: ui.space(5);
+    flex: none;
+    border-radius: ui.$round-radius;
+    border-style: solid;
+    border-width: 2px;
+  }
+
+  .ui-radio-indicator-dot {
+    position: absolute;
+    inset: ui.space(0.75);
+    border-radius: ui.$round-radius;
+    background-color: var(--accent);
+  }
+}
+
+@mixin presentation {
+  .ui-radio-indicator-active {
+    border-color: var(--accent);
+  }
+
+  .ui-radio-indicator-idle {
+    border-color: var(--faint);
+  }
+
+  .ui-radio-indicator-dot-hidden {
+    visibility: hidden;
+  }
+}

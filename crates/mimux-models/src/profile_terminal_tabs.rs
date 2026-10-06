@@ -92,6 +92,10 @@ impl ProfileTerminalTabs {
         self.tabs.iter().map(ProfileTerminalTab::session_name)
     }
 
+    pub fn remove_session(&mut self, session_name: &SessionName) {
+        self.tabs.retain(|tab| tab.session_name() != session_name);
+    }
+
     pub fn tabs_for_project(
         &self,
         project_id: &ProjectId,
@@ -116,8 +120,8 @@ mod tests {
 
     fn tab(project_id: &str, session_name: &str) -> ProfileTerminalTab {
         ProfileTerminalTab::new(
-            ProjectId::try_new(project_id).unwrap(),
-            SessionName::try_new(session_name).unwrap(),
+            ProjectId::try_new(project_id.to_owned()).unwrap(),
+            SessionName::try_new(session_name.to_owned()).unwrap(),
         )
     }
 
@@ -135,8 +139,8 @@ mod tests {
 
         assert_eq!(tabs.profile_id(), ProfileId::try_new(7).unwrap());
         assert_eq!(
-            tabs.project_id_for_session(&SessionName::try_new("alpha-1").unwrap()),
-            Some(&ProjectId::try_new("AAA").unwrap())
+            tabs.project_id_for_session(&SessionName::try_new("alpha-1".to_owned()).unwrap()),
+            Some(&ProjectId::try_new("AAA".to_owned()).unwrap())
         );
         assert_eq!(
             tabs.session_names()

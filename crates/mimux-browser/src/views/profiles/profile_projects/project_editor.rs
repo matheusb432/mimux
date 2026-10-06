@@ -1,7 +1,7 @@
 use leptos::prelude::*;
 use leptos_i18n::{t_string, td_string};
 use mimux_i18n::{list_projects_error_message, use_i18n};
-use mimux_models::{ProfileName, Project, ProjectAppearance, ProjectId};
+use mimux_models::{PROFILE_PROJECTS_MAX, ProfileName, Project, ProjectAppearance, ProjectId};
 
 use super::{
     ProfileProjectsEditorState, project_gesture::ReorderPreview, project_row::ProfileProjectRow,
@@ -96,7 +96,8 @@ pub(crate) fn ProfileProjectsEditor(
                         td_string!(
                             i18n.get_locale(),
                             profile_projects.capacity,
-                            count = state.project_ids().len()
+                            count = state.project_ids().len(),
+                            max = PROFILE_PROJECTS_MAX
                         )
                     }}
                 </span>
@@ -141,7 +142,7 @@ pub(crate) fn ProfileProjectsEditor(
                                 <div class="profile-projects-message">
                                     <NoticePanel>
                                         <p>{t_string!(i18n, profile_projects.load_failed)}</p>
-                                        <p class="mt-1.5 text-xs">
+                                        <p class="profile-projects-message-detail">
                                             {report_request_error(
                                                 "loading tracked projects failed",
                                                 i18n.get_locale(),
@@ -395,10 +396,10 @@ mod tests {
 
     fn project(project_id: &str, path: &str, status: ProjectStatus) -> Project {
         Project::new(
-            ProjectId::try_new(project_id).unwrap(),
+            ProjectId::try_new(project_id.to_owned()).unwrap(),
             ProjectName::try_new(project_id.to_lowercase()).unwrap(),
             ProjectMuxSessionName::try_new(project_id.to_lowercase()).unwrap(),
-            ProjectPath::try_new(path).unwrap(),
+            ProjectPath::try_new(path.into()).unwrap(),
             Some(ProjectColor::default()),
             status,
         )
@@ -412,8 +413,8 @@ mod tests {
             project("OFF", "/off", ProjectStatus::Paused),
         ];
         let selected = [
-            ProjectId::try_new("TWO").unwrap(),
-            ProjectId::try_new("OFF").unwrap(),
+            ProjectId::try_new("TWO".to_owned()).unwrap(),
+            ProjectId::try_new("OFF".to_owned()).unwrap(),
         ];
 
         let (in_profile, available) = project_entries(&projects, &selected, "");
@@ -437,10 +438,10 @@ mod tests {
     #[test]
     fn filter_matches_names_identifiers_and_paths_without_case_sensitivity() {
         let projects = [Project::new(
-            ProjectId::try_new("MUX").unwrap(),
-            ProjectName::try_new("Mobile workspace").unwrap(),
-            ProjectMuxSessionName::try_new("mimux").unwrap(),
-            ProjectPath::try_new("/home/user/projects/mimux").unwrap(),
+            ProjectId::try_new("MUX".to_owned()).unwrap(),
+            ProjectName::try_new("Mobile workspace".to_owned()).unwrap(),
+            ProjectMuxSessionName::try_new("mimux".to_owned()).unwrap(),
+            ProjectPath::try_new("/home/user/projects/mimux".into()).unwrap(),
             Some(ProjectColor::default()),
             ProjectStatus::Active,
         )];
@@ -448,6 +449,9 @@ mod tests {
         assert_eq!(project_entries(&projects, &[], "MOBILE").1.len(), 1);
         assert_eq!(project_entries(&projects, &[], "mux").1.len(), 1);
         assert_eq!(project_entries(&projects, &[], "SELF").1.len(), 1);
-        assert!(project_entries(&projects, &[], "notes").1.is_empty());
+        assert_eq!(
+            project_entries(&projects, &[], "notes").1,
+            Vec::<ProfileProjectEntry>::new()
+        );
     }
 }

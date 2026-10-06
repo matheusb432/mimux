@@ -72,8 +72,8 @@ impl CommandRunner {
         let stderr = join_reader(stderr_reader, &command_display, "stderr")?;
         Ok(CommandOutput {
             status,
-            stdout: String::from_utf8_lossy(&stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&stderr).into_owned(),
+            stdout: String::from_utf8_lossy_owned(stdout),
+            stderr: String::from_utf8_lossy_owned(stderr),
         })
     }
 }

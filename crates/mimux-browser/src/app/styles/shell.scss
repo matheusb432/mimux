@@ -1,0 +1,7 @@
+@use "../../../index" as index;
+@use "../project_workspace" as project-workspace;
+
+@layer compositions {
+  @include index.presentation-styles;
+  @include project-workspace.presentation-styles;
+}

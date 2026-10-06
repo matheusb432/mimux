@@ -35,7 +35,7 @@ pub(crate) mod profile_terminal_tabs;
 mod profiles;
 mod projects;
 mod push_notifications;
-mod system_settings;
+pub(crate) mod system_settings;
 mod terminal_actions;
 mod terminal_sessions;
 

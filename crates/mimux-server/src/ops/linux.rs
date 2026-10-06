@@ -327,8 +327,11 @@ mod tests {
 
     #[test]
     fn ignores_non_listen_states_and_other_ports() {
-        assert!(listeners_on_port(TCP4, 80).is_empty());
-        assert!(listeners_on_port(TCP4, 9999).is_empty());
+        assert_eq!(listeners_on_port(TCP4, 80), Vec::<std::net::IpAddr>::new());
+        assert_eq!(
+            listeners_on_port(TCP4, 9999),
+            Vec::<std::net::IpAddr>::new()
+        );
     }
 
     #[test]

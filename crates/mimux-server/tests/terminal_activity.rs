@@ -8,12 +8,9 @@ use std::{
 };
 
 use futures_util::{SinkExt as _, StreamExt as _};
-use mimux_models::{
-    SessionName,
-    terminal_activity::{
-        TerminalActivitySnapshot, TerminalActivitySubscriptions, TerminalAttentionVersion,
-        TerminalSessionActivities,
-    },
+use mimux_models::terminal_activity::{
+    TerminalActivitySessionName, TerminalActivitySnapshot, TerminalActivitySubscriptions,
+    TerminalAttentionVersion, TerminalSessionActivities, TerminalSessionActivity, TerminalTitle,
 };
 use mimux_wire::terminal_activity::{self, TerminalActivityClientFrame};
 
@@ -47,7 +44,7 @@ cat "$root/panes"
     .unwrap();
     write_panes(
         directory.path(),
-        "%0\twork\tzsh\n%1\twork\tcargo\n%2\twork-1\tzsh\n",
+        "%0\twork\t0\tzsh\t\n%1\twork\t1\tcargo\t\n%2\twork-1\t1\tzsh\t\n",
     );
     directory
 }
@@ -103,9 +100,9 @@ async fn subscribe(socket: &mut ActivitySocket, names: &[&str]) {
 async fn subscribe_viewing(socket: &mut ActivitySocket, names: &[&str], viewed: Option<&str>) {
     let names = names
         .iter()
-        .map(|name| SessionName::try_new(*name).unwrap())
+        .map(|name| TerminalActivitySessionName::try_new((*name).to_owned()).unwrap())
         .collect();
-    let viewed = viewed.map(|name| SessionName::try_new(name).unwrap());
+    let viewed = viewed.map(|name| TerminalActivitySessionName::try_new(name.to_owned()).unwrap());
     socket
         .send(bytes::Bytes::from(terminal_activity::encode_client(
             TerminalActivityClientFrame::Subscribe(
@@ -119,8 +116,10 @@ async fn subscribe_viewing(socket: &mut ActivitySocket, names: &[&str], viewed: 
 async fn observed(socket: &mut ActivitySocket, name: &str) -> Option<TerminalAttentionVersion> {
     for _ in 0..10 {
         if let TerminalActivitySnapshot::Known(sessions) = snapshot(socket).await
-            && let Some(version) = sessions.iter().find_map(|(session, version)| {
-                (session.as_ref() == name).then_some(version).flatten()
+            && let Some(version) = sessions.iter().find_map(|(session, activity)| {
+                (session.as_ref() == name)
+                    .then_some(activity.attention)
+                    .flatten()
             })
         {
             return Some(version);
@@ -149,8 +148,10 @@ async fn advanced_within(
     tokio::time::timeout(limit, async {
         loop {
             if let TerminalActivitySnapshot::Known(sessions) = snapshot_within(socket, limit).await
-                && let Some(version) = sessions.iter().find_map(|(session, version)| {
-                    (session.as_ref() == name).then_some(version).flatten()
+                && let Some(version) = sessions.iter().find_map(|(session, activity)| {
+                    (session.as_ref() == name)
+                        .then_some(activity.attention)
+                        .flatten()
                 })
                 && version.follows(previous)
             {
@@ -263,14 +264,17 @@ async fn subscribers_share_observers_and_scans_and_reconnect_with_a_new_baseline
         TerminalActivitySnapshot::Unavailable
     );
     std::fs::remove_file(fixture.path().join("fail")).unwrap();
-    write_panes(fixture.path(), "%0\twork\tzsh\n");
+    write_panes(fixture.path(), "%0\twork\t1\tclaude\t\u{2733} Fix bug\n");
     let recovered = snapshot(&mut first).await;
     assert_eq!(
         recovered,
         TerminalActivitySnapshot::Known(
             TerminalSessionActivities::try_new([(
-                SessionName::try_new("work").unwrap(),
-                Some(rang)
+                TerminalActivitySessionName::try_new("work".to_owned()).unwrap(),
+                TerminalSessionActivity {
+                    attention: Some(rang),
+                    title: TerminalTitle::from_text("\u{2733} Fix bug"),
+                }
             )])
             .unwrap()
         )
@@ -309,7 +313,7 @@ async fn notification_requests_advance_attention_but_titles_and_short_commands_d
     emit_output(fixture.path(), "work", "%output %0 \\033]0;title\\007");
     write_panes(
         fixture.path(),
-        "%0\twork\tzsh\n%1\twork\tzsh\n%2\twork-1\tzsh\n",
+        "%0\twork\t1\tzsh\t\n%1\twork\t0\tzsh\t\n%2\twork-1\t1\tzsh\t\n",
     );
     let scanned = scan_count(fixture.path());
     wait_for_scans(fixture.path(), scanned + 1).await;

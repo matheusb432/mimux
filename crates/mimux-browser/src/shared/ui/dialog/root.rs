@@ -87,8 +87,8 @@ pub fn DialogRoot(
         <Provider value=dialog>
             <div
                 node_ref=boundary
-                class:contents=presentation == DialogRootPresentation::Contents
-                class:flex-1=presentation == DialogRootPresentation::Flexible
+                class:ui-dialog-root-contents=presentation == DialogRootPresentation::Contents
+                class:ui-dialog-root-flexible=presentation == DialogRootPresentation::Flexible
             >
                 {children()}
             </div>

@@ -1,0 +1,139 @@
+@use "../styles/mixins" as ui;
+
+@mixin base {
+  .ui-select-overlay-wrapper {
+    position: absolute;
+    inset: 0;
+    height: 100%;
+    width: 100%;
+  }
+
+  .ui-select {
+    display: block;
+    cursor: pointer;
+    appearance: none;
+    color: var(--text);
+    outline-style: none;
+
+    &:focus {
+      outline-style: none;
+    }
+
+    &:disabled {
+      cursor: default;
+    }
+
+    &[aria-invalid="true"] + .ui-select-error-overlay {
+      opacity: 100%;
+    }
+  }
+
+  .ui-select-field {
+    min-height: var(--spacing-touch-target);
+    width: 100%;
+    border-radius: var(--radius-xl);
+    border-style: solid;
+    border-width: 1px;
+    border-color: transparent;
+    background-color: var(--surface2);
+    padding-block: ui.space(2);
+    padding-right: ui.space(10);
+    padding-left: ui.space(3);
+    @include ui.type(input);
+    font-weight: var(--font-weight-medium);
+
+    &:hover {
+      @media (hover: hover) {
+        background-color: var(--surface);
+      }
+    }
+
+    &:focus {
+      border-color: var(--accent);
+    }
+
+    &:focus-visible {
+      @include ui.focus-ring(var(--accent));
+      @include ui.alpha(--focus-ring-color, var(--accent), 25%);
+    }
+
+    &:disabled {
+      opacity: 50%;
+    }
+
+    &:disabled:hover {
+      @media (hover: hover) {
+        background-color: var(--surface2);
+      }
+    }
+  }
+
+  .ui-select-overlay {
+    position: absolute;
+    inset: 0;
+    height: 100%;
+    width: 100%;
+    @include ui.type(input);
+    opacity: 0%;
+  }
+
+  .ui-select-error-overlay {
+    pointer-events: none;
+    position: absolute;
+    inset: 0;
+    border-radius: var(--radius-xl);
+    border-style: solid;
+    border-width: 1px;
+    border-color: var(--danger);
+    opacity: 0%;
+
+    transition-duration: 150ms;
+
+    @include ui.motion {
+      @include ui.transition(opacity, 150ms);
+    }
+
+    @include ui.reduced-motion {
+      transition-property: none;
+    }
+
+    :where(.ui-select):focus-visible ~ & {
+      @include ui.focus-ring(var(--danger));
+      @include ui.alpha(--focus-ring-color, var(--danger), 25%);
+    }
+  }
+
+  .ui-select-chevron {
+    pointer-events: none;
+    position: absolute;
+    top: 50%;
+    right: ui.space(3);
+    display: grid;
+    translate: 0 -50%;
+    place-items: center;
+    color: var(--faint);
+
+    :where(.ui-select):focus ~ & {
+      color: var(--accent);
+    }
+
+    :where(.ui-select):disabled ~ & {
+      opacity: 50%;
+    }
+  }
+}
+
+@mixin presentation {
+  .ui-select-container-field {
+    width: 100%;
+  }
+
+  .ui-select-container-overlay {
+    display: contents;
+  }
+
+  .ui-select-field-wrapper {
+    position: relative;
+    width: 100%;
+  }
+}

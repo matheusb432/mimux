@@ -61,7 +61,7 @@ pub(super) fn UploadDirectoryField(
             .then(|| t_string!(i18n, project_form.upload_directory_invalid).to_owned())
     });
     view! {
-        <fieldset class="flex min-w-0 flex-col gap-2" disabled=move || disabled.get()>
+        <fieldset class="project-upload-directory-field" disabled=move || disabled.get()>
             <FieldLabel
                 for_id="project-upload-kind"
                 label=t_string!(i18n, project_form.upload_directory)
@@ -113,13 +113,13 @@ pub(super) fn UploadDirectoryField(
                     update.run(());
                 })
             />
-            <p class="break-all text-xs text-faint">
+            <p class="project-upload-directory-path">
                 {move || {
                     value
                         .get()
                         .ok()
                         .and_then(|destination| {
-                            ProjectPath::try_new(project_directory.get())
+                            ProjectPath::try_new(project_directory.get().into())
                                 .ok()
                                 .map(|project| {
                                     destination.resolve(&project).to_string_lossy().into_owned()
@@ -168,11 +168,11 @@ fn AbsoluteUploadFolderPicker(absolute: RwSignal<String>, update: Callback<()>) 
             labels=super::folder_picker_labels(i18n.get_locale())
             trigger_test_id="project-upload-folder-picker"
             on_open=Callback::new(move |()| {
-                current_directory.set(ProjectPath::try_new(absolute.get_untracked()).ok());
+                current_directory.set(ProjectPath::try_new(absolute.get_untracked().into()).ok());
                 picker_opened.set(true);
             })
             on_navigate=Callback::new(move |path: String| {
-                current_directory.set(ProjectPath::try_new(path).ok());
+                current_directory.set(ProjectPath::try_new(path.into()).ok());
             })
             on_select=Callback::new(move |path: String| {
                 absolute.set(path);

@@ -3,7 +3,7 @@ use mimux_models::terminal_controls::{
     TerminalControlAppearanceRevision, TerminalControlOpacityBehavior, TerminalControlTarget,
 };
 
-use super::{TerminalControlsError, terminal_control_id};
+use super::{TerminalControlsError, terminal_control_target_columns};
 
 #[derive(Debug)]
 pub struct UpdateTerminalControlAppearance {
@@ -20,16 +20,17 @@ pub async fn execute(
     let mut transaction = crate::database::begin_write(connection)
         .await
         .context("starting terminal control appearance update")?;
-    let id = terminal_control_id(command.target, &mut transaction)
-        .await?
-        .ok_or(TerminalControlsError::ControlNotFound)?;
+    let (widget, action_id) = terminal_control_target_columns(command.target);
     let current = sqlx::query!(
-        "SELECT opacity_behavior, revision FROM terminal_control WHERE terminal_control_id = ?1",
-        id,
+        "SELECT terminal_control_id, opacity_behavior, revision FROM terminal_control \
+         WHERE widget = ?1 OR terminal_action_id = ?2",
+        widget,
+        action_id,
     )
-    .fetch_one(&mut *transaction)
+    .fetch_optional(&mut *transaction)
     .await
-    .context("reading terminal control appearance")?;
+    .context("reading terminal control appearance")?
+    .ok_or(TerminalControlsError::ControlNotFound)?;
     let current_behavior =
         TerminalControlOpacityBehavior::try_from(current.opacity_behavior.as_str())
             .context("decoding terminal control opacity behavior")?;
@@ -44,7 +45,7 @@ pub async fn execute(
     }
     sqlx::query!(
         "UPDATE terminal_control SET opacity_behavior = ?2, revision = revision + 1 WHERE terminal_control_id = ?1",
-        id,
+        current.terminal_control_id,
         command.opacity_behavior.id(),
     )
     .execute(&mut *transaction)

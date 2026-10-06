@@ -100,7 +100,7 @@ impl SecureAccessSetup {
 
 #[cfg(test)]
 mod tests {
-    use mimux_models::connections::{ConnectionOrigin, TailscaleUnavailable};
+    use mimux_models::connections::TailscaleUnavailable;
 
     use super::*;
 
@@ -174,7 +174,10 @@ mod tests {
         assert_eq!(setup(TailscaleAccess::Available), None);
         assert_eq!(
             setup(TailscaleAccess::Enabled(
-                ConnectionOrigin::parse("https://box.example.ts.net").unwrap()
+                mimux_models::connections::HttpsConnectionOrigin::try_new(
+                    "https://box.example.ts.net"
+                )
+                .unwrap()
             )),
             None
         );

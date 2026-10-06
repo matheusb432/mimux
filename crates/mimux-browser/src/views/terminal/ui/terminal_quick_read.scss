@@ -1,0 +1,59 @@
+@use "../../../shared/styles/mixins" as ui;
+
+@mixin terminal-recent-files-trigger-components {
+  .terminal-recent-files-trigger {
+    position: relative;
+    display: grid;
+    height: var(--spacing-touch-target);
+    width: var(--spacing-touch-target);
+    cursor: pointer;
+    place-items: center;
+    border-radius: var(--radius-xl);
+    border-style: solid;
+    border-width: 1px;
+    border-color: var(--line);
+    background-color: var(--surface);
+    color: var(--text);
+    --surface-shadow: #{'0 12px 28px rgb(0 0 0 / 35%)'};
+    @include ui.shadow-stack;
+
+    &:focus {
+      outline-style: none;
+    }
+
+    &:focus-visible {
+      @include ui.focus-ring(var(--accent), 2px);
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      @include ui.transition((transform, translate, scale, rotate), 150ms, var(--default-transition-timing-function));
+
+      &:active {
+        scale: 95% 95%;
+      }
+    }
+  }
+
+  .terminal-recent-files-count {
+    pointer-events: none;
+    position: absolute;
+    top: ui.space(-0.5);
+    right: ui.space(-0.5);
+    display: grid;
+    height: ui.space(5);
+    min-width: ui.space(5);
+    place-items: center;
+    border-radius: #{'calc(infinity * 1px)'};
+    border-style: solid;
+    border-width: 2px;
+    border-color: var(--bg);
+    background-color: var(--accent);
+    padding-inline: var(--spacing);
+    @include ui.type(micro);
+    line-height: 1;
+    font-weight: var(--font-weight-bold);
+    color: var(--bg);
+    -webkit-user-select: none;
+    user-select: none;
+  }
+}

@@ -1,52 +1,80 @@
 # Backend work
 
-Read [Project architecture](architecture.md) before changing backend ownership or dependencies.
+Use [Architecture](architecture.md) for crate ownership and operation boundaries.
+This guide covers adapters and shared runtime contracts.
 
-## Server boundary
+## Server process
 
-The server is the process shell. Keep gRPC and WebTransport translation, status and protocol mapping, `mimux-server` argument parsing, dependency composition, and process lifetime there. Put feature decisions in application operations and concrete external I/O in infrastructure adapters.
+The server owns process composition, argument parsing, gRPC and WebTransport translation, embedded HTTP assets, and connection lifecycles.
+An endpoint decodes the request, calls exactly one application operation, and maps its result.
+Compose feature decisions or multiple operations in the application crate.
+Keep byte and event pumps in the server.
+Give each bridge one cancellation owner, join spawned work, and bound queues, admission, waits, and shutdown.
+Abort-on-drop is a fallback; join work on ordinary shutdown.
+Keep blocking reads, process shutdown, and thread joins off asynchronous workers.
+Install the `tracing` subscriber only in this process root.
 
-Endpoint adapters may validate transport shape and translate application values to wire responses. They call exactly one application operation. Endpoint-local filtering, ordering, access policy, or feature validation belongs in the owning application slice.
+## Infrastructure adapters
 
-Keep application operations local to their feature. Add a shared helper or port only when a second production caller, a genuine external boundary, or substantial named complexity earns it.
+Infrastructure owns concrete SQL, storage decoding, filesystem access, external executables, multiplexer drivers, and PTYs.
+Keep business decisions in application operations.
 
 ## Diagnostics
 
-The server process root installs the only `tracing` subscriber. It writes JSONL records to `mimux-server.jsonl` under the log directory selected by `paths::resolve_log_directory`: `~/.local/state/mimux/logs` for an installed release server, `$XDG_STATE_HOME/mimux/logs` when that variable is set, and `.run/dev-state/logs` for hermetic and debug runs. On Linux, and whenever stderr is a terminal, the same records reach stderr, so the systemd journal keeps a copy; launchd's unrotated stderr file on macOS receives only panics and startup failures. `MIMUX_LOG` accepts a `tracing` env-filter directive such as `debug` or `mimux_infra=debug` and defaults to `info`.
+[Observability](../../crates/mimux-server/src/observability.rs) owns the server subscriber, JSONL output, stderr routing, and `MIMUX_LOG` filter.
+[Path resolution](../../crates/mimux-server/src/paths.rs) owns installed and hermetic log locations.
+For `just up`, inspect `.run/dev-state/logs/mimux-server.jsonl`; set `MIMUX_LOG=debug` before startup to include routine scans.
 
-Emit diagnostics as structured `tracing` events with named fields. Log every external child process at the adapter boundary: the spawned command, its pid, each signal Mimux sends, and its exit status. Routine tmux pane scans and quick-read directory lookups log at debug level and their process failures at warn. Directory lookup diagnostics at info would feed back into quick-read when a terminal follows the server log.
+Emit structured `tracing` events with named fields.
+[Child-process logging](../../crates/mimux-infra/src/child_process_log.rs) records commands, pids, signals, and exit status at adapter boundaries.
+Keep routine tmux pane scans and quick-read directory lookups at debug and their process failures at warn.
+Logging directory lookups at info can feed back into quick-read when a terminal follows the server log.
 
 ## Database lifecycle
 
-The migration catalog lives in `crates/mimux-migrator/migrations` and uses gapless four-digit versions such as `0001_initial_schema.sql`. `mimux-migrator` is a library consumed by infrastructure, not an installed process. Refresh `crates/mimux-infra/schema.sql` with `just infra schema`; `just check` rejects snapshot or migration-version drift.
+[The migration catalog](../../crates/mimux-migrator/migrations) owns the gapless version sequence and schema changes.
+Refresh [the schema snapshot](../../crates/mimux-infra/schema.sql) with `just infra schema` after changing migrations.
+`just check` rejects version or snapshot drift.
 
-SQLx checks queries online against the ignored `.run/dev-state/data/mimux/mimux.db`. `just setup`, `just infra migrate-dev`, and the build automation initialize that disposable database without a query cache.
+SQLx checks queries online against the disposable database prepared by [database setup](../../xtask/src/verbs/database.rs).
+Use `just infra migrate-dev` to refresh it; `just setup` and build automation also prepare it.
+There is no query cache to maintain.
 
-Infrastructure applies the embedded catalog while constructing the server's runtime pool, before any listener is bound or application state is read. A per-database lock serializes concurrent starts, SQLx applies each migration transactionally, and readiness validation rejects dirty, unknown, or changed ledger entries. Starting the server is the only way to migrate the platform database; there is no shipped migrator executable.
+Infrastructure applies the embedded catalog while constructing the runtime pool, before binding listeners or reading application state.
+A database lock serializes startup; each SQLx migration is transactional, and ledger validation rejects dirty, unknown, or changed entries.
+The installed server migrates its database on startup; there is no separate installed migrator.
 
 ## Application database stores
 
-The server shares one `mimux_infra::app_db::SqliteAppDb` per runtime database. `mimux_application::ports::app_db::AppDb` exposes feature capabilities and explicit write transaction creation. Feature store contracts live beside their interactors. Infrastructure feature accessors return unit structs and hold no shared state; the database owns runtime state through one outer `Arc`. Pass the transaction into store methods; keep decisions, sequencing, and commit calls in interactors. Store methods must not begin, commit, or roll back transactions, including through transaction-control SQL.
+The process shares one [SqliteAppDb](../../crates/mimux-infra/src/app_db.rs) per database.
+[AppDb](../../crates/mimux-application/src/ports/app_db.rs) composes feature capabilities and explicit write transactions; [project store contracts](../../crates/mimux-application/src/projects/project_store.rs) define the project projections and persistence operations.
+Application operations own transaction sequencing and business decisions; infrastructure owns SQL, decoding, and cache coordination.
+Feature stores receive an explicit database or transaction context.
+Operations start and complete transactions; store methods must not begin, commit, roll back, or create savepoints, including through transaction-control SQL.
+Slices using SQLx directly keep their database workflow in the operation.
 
-`db.projects().get(&id, db)` and `db.projects().list(db)` automatically share an immutable, sorted committed snapshot without acquiring a connection on cache hits. Mutation workflows read exact preconditions, such as project status, through their supplied write transaction and observe earlier writes in that transaction. All runtime writes affecting projects, including terminal-layout deletion through `ON DELETE SET NULL`, must use the shared store. Direct database edits and multiple server processes are outside the cache contract.
+[ProjectCache](../../crates/mimux-infra/src/projects/project_cache.rs) shares an immutable, sorted committed snapshot for `get` and `list`.
+Mutation preconditions use the supplied write transaction so they see earlier writes in that transaction.
+All runtime project changes, including foreign-key effects from layout deletion, go through the shared stores.
+Direct database edits and multiple server processes are outside the cache contract.
 
-The infrastructure project feature owns `ProjectCache`, including lookup, invalidation, load coalescing, and refresh. Before a project-affecting statement is submitted, its store invalidates that cache, advances the generation, and marks the transaction for project refresh. Starting a transaction or writing unrelated data leaves the project snapshot intact. The adapter owns accepted commit completion even when its caller is cancelled. After database completion it releases waiting readers and, if the catalog has been loaded, signals a coalescing background refetch; mutation completion never awaits that refetch. Refetches do not hold the writer gate while querying, and publication rejects results overtaken by a newer write. A cache miss waits for outstanding writes and shares a bounded load with other readers. Failed loads are not cached. Rollbacks never publish uncommitted data.
+Before submitting a project-affecting statement, [the store](../../crates/mimux-infra/src/projects/project_store.rs) invalidates the cache, advances its generation, and marks the transaction for refresh.
+Unrelated writes leave the snapshot intact.
+The adapter completes an accepted commit even if its caller is cancelled and releases waiting readers after database completion.
+It schedules a coalesced refetch for a loaded catalog without delaying mutation completion.
+Refetches query without holding the writer gate and reject publication if a newer write overtakes them.
+Cache misses wait for outstanding writes and share a bounded load; failed loads and uncommitted data are never cached.
 
-The process root stops and joins the adapter worker after draining requests. Worker abort on drop is a fallback for interrupted startup or owners without an orderly shutdown.
+The process root drains requests before stopping and joining the database worker.
+Abort-on-drop handles interrupted startup or owners without orderly shutdown.
+Read [the catalog cache reference](../project-catalog-cache.md) when changing this coordination.
 
-## Stream and process lifecycles
+## Adapter and process verification
 
-- Give each terminal bridge one cancellation owner and converge every exit path on its teardown.
-- Join spawned work. Abort-on-drop is a safety net, not the normal lifecycle.
-- Bound queues, admission, waits, and shutdown. Treat saturation as a visible stop or refusal instead of buffering without limit.
-- Keep blocking reads, process shutdown, and thread joins off asynchronous workers.
-- Let the WebTransport connection's QUIC keep-alive and idle timeout detect a vanished peer. A lost connection ends every stream on it, so streams carry no application heartbeats.
-- Keep protocol frames, capacities, keep-alive timing, and shutdown timings in source-owned types and tests rather than duplicating their values in agent documentation.
+Use focused tests for pure decisions and the real adapter or executable boundary for external behavior.
+Server integration tests under [mimux-server/tests](../../crates/mimux-server/tests) launch the built server on an ephemeral port.
+Provide temporary application state and external executable fixtures through the child environment, with kill-on-drop cleanup.
+Keep tests independent of the user's application state.
 
-## Backend tests
-
-Test pure decisions beside their application operations. Test adapters and process behavior through their real boundaries.
-
-Server surface tests spawn the built `mimux-server` binary on an ephemeral port. Isolate application state in a temporary directory, provide external executable fixtures through the child process environment, and guard every child with kill-on-drop cleanup. Do not replace endpoint dependencies with in-process mocks when the process boundary is the behavior under test.
-
-Follow [Verification](verification.md) for focused feedback, runtime driving, and the binding gate.
+[Verification](verification.md) owns command selection and runtime driving.
+[Terminal](terminal.md#stream-and-resume-contracts) owns terminal backpressure and recovery behavior.

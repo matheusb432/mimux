@@ -28,22 +28,24 @@ pub async fn execute(
     {
         return Err(SetTerminalShellLifecycleError::UnsupportedHost { multiplexer });
     }
-    let result = sqlx::query!(
+    let row = sqlx::query_as!(
+        super::SystemSettingsRow,
         r#"
         UPDATE system_settings
         SET terminal_shell_lifecycle = ?1
         WHERE system_settings_id = 1
+        RETURNING
+            terminal_shell_lifecycle AS "terminal_shell_lifecycle!",
+            autostart_enabled AS "autostart_enabled!: bool",
+            file_icon_theme AS "file_icon_theme!",
+            terminal_tab_title_mode AS "terminal_tab_title_mode!"
         "#,
         terminal_shell_lifecycle.as_str(),
     )
-    .execute(&mut *connection)
+    .fetch_all(connection)
     .await
-    .context("saving terminal shell lifecycle")?;
-    if result.rows_affected() != 1 {
-        return Err(anyhow::anyhow!("global system settings row is missing").into());
-    }
-    super::load(connection)
-        .await
-        .context("reading system settings after saving terminal shell lifecycle")
-        .map_err(Into::into)
+    .context("saving terminal shell lifecycle")?
+    .pop()
+    .context("global system settings row is missing")?;
+    super::decode(&row).map_err(Into::into)
 }

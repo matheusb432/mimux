@@ -36,7 +36,7 @@ pub(crate) fn CommandPaletteItemFields(
         .map(|option| IconPickerOption::new(option.id, option.label, option.data))
         .collect::<Vec<_>>();
     view! {
-        <div class="mt-4 flex flex-col gap-1.5">
+        <div class="terminal-item-label-field">
             <FieldLabel for_id=label_input_id.clone() label=label_text.clone() />
             <TextInput
                 id=label_input_id.clone()

@@ -258,7 +258,7 @@ fn DefaultLayoutButton(workspace: Workspace) -> impl IntoView {
                 }
             })
         >
-            <span class="grid -translate-y-px place-items-center">
+            <span class="layout-workspace-choice-icon">
                 <StarIndicator selected size=22 />
             </span>
         </IconButton>
@@ -376,7 +376,7 @@ fn WorkspaceTabs(workspace: Workspace) -> impl IntoView {
                             }}
                             <span
                                 class="layout-workspace-tab-dirty"
-                                class:invisible=move || !workspace.dirty(section)
+                                data-clean=move || (!workspace.dirty(section)).to_string()
                             >
                                 {t_string!(i18n,keybar.unsaved)}
                             </span>

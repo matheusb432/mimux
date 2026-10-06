@@ -1,6 +1,8 @@
 use std::{collections::BTreeMap, io};
 
-use mimux_models::connections::{TailscaleUnavailable, TailscaleUnavailableReason};
+use mimux_models::connections::{
+    ConfiguredServerPort, TailscaleUnavailable, TailscaleUnavailableReason,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -15,14 +17,22 @@ const MINIMUM_MAJOR_VERSION: u32 = 1;
 const MINIMUM_MINOR_VERSION: u32 = 52;
 const SCHEMA_VERSION: u8 = 1;
 
-pub fn enable(port: u16, json: bool, runner: &CommandRunner) -> Result<Outcome, Error> {
+pub fn enable(
+    port: ConfiguredServerPort,
+    json: bool,
+    runner: &CommandRunner,
+) -> Result<Outcome, Error> {
     report_action(port, json, enable_mapping(port, runner))
 }
 
-pub fn status(port: u16, json: bool, runner: &CommandRunner) -> Result<Outcome, Error> {
+pub fn status(
+    port: ConfiguredServerPort,
+    json: bool,
+    runner: &CommandRunner,
+) -> Result<Outcome, Error> {
     let state = match inspect_status(port, runner) {
         Ok(state) => state,
-        Err(error) => TailscaleState::from_error(port, error)?,
+        Err(error) => TailscaleState::from_error(port.get(), error)?,
     };
     let code = state.exit_code();
     if json {
@@ -31,7 +41,11 @@ pub fn status(port: u16, json: bool, runner: &CommandRunner) -> Result<Outcome, 
     Ok(Outcome::stdout(code, state.human_message()))
 }
 
-pub fn disable(port: u16, json: bool, runner: &CommandRunner) -> Result<Outcome, Error> {
+pub fn disable(
+    port: ConfiguredServerPort,
+    json: bool,
+    runner: &CommandRunner,
+) -> Result<Outcome, Error> {
     report_action(port, json, disable_mapping(port, runner))
 }
 
@@ -40,7 +54,7 @@ pub fn disable(port: u16, json: bool, runner: &CommandRunner) -> Result<Outcome,
 /// JSON reports carry conflict and unavailable failures as typed states on stdout while keeping
 /// their exit codes. Other failures remain stderr diagnostics.
 fn report_action(
-    port: u16,
+    port: ConfiguredServerPort,
     json: bool,
     result: Result<TailscaleAction, Error>,
 ) -> Result<Outcome, Error> {
@@ -50,14 +64,17 @@ fn report_action(
     let (code, state) = match result {
         Ok(action) => (ExitCode::Success, action.state),
         Err(error) => {
-            let state = TailscaleState::from_error(port, error)?;
+            let state = TailscaleState::from_error(port.get(), error)?;
             (state.exit_code(), state)
         }
     };
     Outcome::json(code, &TailscaleReport::new(state))
 }
 
-fn enable_mapping(port: u16, runner: &CommandRunner) -> Result<TailscaleAction, Error> {
+fn enable_mapping(
+    port: ConfiguredServerPort,
+    runner: &CommandRunner,
+) -> Result<TailscaleAction, Error> {
     let node = inspect_node(runner, true)?;
     let config = inspect_serve(runner)?;
     let target = match classify_mapping(&config, &node.dns_name, port)
@@ -99,7 +116,10 @@ fn enable_mapping(port: u16, runner: &CommandRunner) -> Result<TailscaleAction, 
     }
 }
 
-fn disable_mapping(port: u16, runner: &CommandRunner) -> Result<TailscaleAction, Error> {
+fn disable_mapping(
+    port: ConfiguredServerPort,
+    runner: &CommandRunner,
+) -> Result<TailscaleAction, Error> {
     let node = inspect_node(runner, false)?;
     let config = inspect_serve(runner)?;
     if funnel_enabled_on_port(&config, HTTPS_PORT) {
@@ -148,18 +168,21 @@ fn disable_mapping(port: u16, runner: &CommandRunner) -> Result<TailscaleAction,
     }
 }
 
-fn inspect_status(port: u16, runner: &CommandRunner) -> Result<TailscaleState, Error> {
+fn inspect_status(
+    port: ConfiguredServerPort,
+    runner: &CommandRunner,
+) -> Result<TailscaleState, Error> {
     let node = inspect_node(runner, true)?;
     let config = inspect_serve(runner)?;
     Ok(match classify_mapping(&config, &node.dns_name, port) {
         Ok(MappingState::Enabled { target }) => TailscaleState::Enabled {
-            port,
+            port: port.get(),
             url: node.https_url,
             target,
         },
-        Ok(MappingState::Disabled) => TailscaleState::Disabled { port },
+        Ok(MappingState::Disabled) => TailscaleState::Disabled { port: port.get() },
         Err(conflict) => TailscaleState::Conflict {
-            port,
+            port: port.get(),
             reason: conflict.to_string(),
         },
     })
@@ -315,7 +338,7 @@ fn unavailable(reason: TailscaleUnavailableReason, message: impl Into<String>) -
 fn classify_mapping(
     config: &ServeConfig,
     dns_name: &str,
-    port: u16,
+    port: ConfiguredServerPort,
 ) -> anyhow::Result<MappingState> {
     if funnel_enabled_on_port(config, HTTPS_PORT) {
         anyhow::bail!(
@@ -371,7 +394,11 @@ fn serve_conflict(error: &anyhow::Error) -> Error {
     Error::Conflict(error.to_string())
 }
 
-fn root_ownership(config: &ServeConfig, dns_name: &str, port: u16) -> RootOwnership {
+fn root_ownership(
+    config: &ServeConfig,
+    dns_name: &str,
+    port: ConfiguredServerPort,
+) -> RootOwnership {
     let host_port = format!("{dns_name}:{HTTPS_PORT}");
     let Some(handler) = config
         .web
@@ -390,11 +417,11 @@ fn root_ownership(config: &ServeConfig, dns_name: &str, port: u16) -> RootOwners
     }
 }
 
-fn expected_target(port: u16) -> String {
+fn expected_target(port: ConfiguredServerPort) -> String {
     format!("http://127.0.0.1:{port}")
 }
 
-fn target_is_mimux(target: &str, port: u16) -> bool {
+fn target_is_mimux(target: &str, port: ConfiguredServerPort) -> bool {
     let target = target.strip_suffix('/').unwrap_or(target);
     target == expected_target(port) || target == format!("http://localhost:{port}")
 }
@@ -512,17 +539,21 @@ struct TailscaleAction {
 }
 
 impl TailscaleAction {
-    fn enabled(summary: &str, port: u16, url: String, target: String) -> Self {
+    fn enabled(summary: &str, port: ConfiguredServerPort, url: String, target: String) -> Self {
         Self {
             message: format!("{summary}: {url} -> {target}"),
-            state: TailscaleState::Enabled { port, url, target },
+            state: TailscaleState::Enabled {
+                port: port.get(),
+                url,
+                target,
+            },
         }
     }
 
-    fn disabled(message: &str, port: u16) -> Self {
+    fn disabled(message: &str, port: ConfiguredServerPort) -> Self {
         Self {
             message: message.to_owned(),
-            state: TailscaleState::Disabled { port },
+            state: TailscaleState::Disabled { port: port.get() },
         }
     }
 }
@@ -621,7 +652,11 @@ mod tests {
                 r#"{{"TCP":{{"443":{{"HTTPS":true}}}},"Web":{{"box.ts.net:443":{{"Handlers":{{"/":{{"Proxy":"{target}"}}}}}}}}}}"#
             );
             assert!(matches!(
-                classify_mapping(&config(&body), "box.ts.net", 7681),
+                classify_mapping(
+                    &config(&body),
+                    "box.ts.net",
+                    ConfiguredServerPort::try_new(7681).unwrap()
+                ),
                 Ok(MappingState::Enabled { .. })
             ));
         }
@@ -632,9 +667,20 @@ mod tests {
         let value = config(
             r#"{"TCP":{"443":{"HTTPS":true}},"Web":{"box.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:7681"},"/other":{"Proxy":"http://127.0.0.1:9000"}}}}}"#,
         );
-        assert!(classify_mapping(&value, "box.ts.net", 7681).is_err());
+        assert!(
+            classify_mapping(
+                &value,
+                "box.ts.net",
+                ConfiguredServerPort::try_new(7681).unwrap()
+            )
+            .is_err()
+        );
         assert!(matches!(
-            root_ownership(&value, "box.ts.net", 7681),
+            root_ownership(
+                &value,
+                "box.ts.net",
+                ConfiguredServerPort::try_new(7681).unwrap()
+            ),
             RootOwnership::Owned
         ));
     }
@@ -645,7 +691,11 @@ mod tests {
             r#"{"TCP":{"8443":{"HTTPS":true}},"Web":{"box.ts.net:8443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:9000"}}}},"Services":{"svc:other":{"TCP":{"443":{"HTTPS":true}}}}}"#,
         );
         assert!(matches!(
-            classify_mapping(&value, "box.ts.net", 7681),
+            classify_mapping(
+                &value,
+                "box.ts.net",
+                ConfiguredServerPort::try_new(7681).unwrap()
+            ),
             Ok(MappingState::Disabled)
         ));
     }
@@ -653,10 +703,24 @@ mod tests {
     #[test]
     fn tcp_forward_and_funnel_on_443_are_conflicts() {
         let forward = config(r#"{"TCP":{"443":{"TCPForward":"127.0.0.1:22"}}}"#);
-        assert!(classify_mapping(&forward, "box.ts.net", 7681).is_err());
+        assert!(
+            classify_mapping(
+                &forward,
+                "box.ts.net",
+                ConfiguredServerPort::try_new(7681).unwrap()
+            )
+            .is_err()
+        );
 
         let funnel = config(r#"{"AllowFunnel":{"box.ts.net:443":true}}"#);
-        assert!(classify_mapping(&funnel, "box.ts.net", 7681).is_err());
+        assert!(
+            classify_mapping(
+                &funnel,
+                "box.ts.net",
+                ConfiguredServerPort::try_new(7681).unwrap()
+            )
+            .is_err()
+        );
     }
 
     #[test]

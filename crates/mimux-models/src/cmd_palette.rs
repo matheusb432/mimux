@@ -12,7 +12,7 @@ pub const CMD_PALETTE_MENUS_PER_GRAPH_MAX: usize = 64;
 #[nutype(
     validate(greater = 0),
     derive(
-        Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, AsRef, Display,
+        FromStr, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, AsRef, Display,
     )
 )]
 pub struct CmdPaletteMenuId(i64);
@@ -32,19 +32,35 @@ pub struct CmdPaletteMenu {
 }
 
 impl CmdPaletteMenu {
-    #[must_use]
-    pub fn new(
+    pub fn try_new(
         id: CmdPaletteMenuId,
         label: TerminalActionLabel,
         icon: TerminalActionIcon,
         entries: Vec<CmdPaletteMenuTarget>,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, CmdPaletteMenuGraphError> {
+        if entries.is_empty() {
+            return Err(CmdPaletteMenuGraphError::MenuEmpty { menu_id: id });
+        }
+        if entries.len() > CMD_PALETTE_MENU_ENTRIES_MAX {
+            return Err(CmdPaletteMenuGraphError::TooManyEntries {
+                menu_id: id,
+                count: entries.len(),
+                max: CMD_PALETTE_MENU_ENTRIES_MAX,
+            });
+        }
+        let mut targets = HashSet::with_capacity(entries.len());
+        if let Some(target) = entries.iter().find(|target| !targets.insert(**target)) {
+            return Err(CmdPaletteMenuGraphError::DuplicateTarget {
+                menu_id: id,
+                target: *target,
+            });
+        }
+        Ok(Self {
             id,
             label,
             icon,
             entries,
-        }
+        })
     }
 
     #[must_use]
@@ -138,38 +154,21 @@ impl CmdPaletteMenuGraph {
     }
 }
 
-fn validate_menu(
-    menu: &CmdPaletteMenu,
+fn validate_menu<'a>(
+    menu: &'a CmdPaletteMenu,
     index: usize,
     menu_indices: &mut HashMap<CmdPaletteMenuId, usize>,
-    menu_labels: &mut HashSet<TerminalActionLabel>,
+    menu_labels: &mut HashSet<&'a TerminalActionLabel>,
 ) -> Result<(), CmdPaletteMenuGraphError> {
-    if menu.entries.is_empty() {
-        return Err(CmdPaletteMenuGraphError::MenuEmpty { menu_id: menu.id });
-    }
-    if menu.entries.len() > CMD_PALETTE_MENU_ENTRIES_MAX {
-        return Err(CmdPaletteMenuGraphError::TooManyEntries {
-            menu_id: menu.id,
-            count: menu.entries.len(),
-            max: CMD_PALETTE_MENU_ENTRIES_MAX,
-        });
-    }
     if menu_indices.insert(menu.id, index).is_some() {
         return Err(CmdPaletteMenuGraphError::DuplicateMenu { menu_id: menu.id });
     }
-    if !menu_labels.insert(menu.label.clone()) {
+    if !menu_labels.insert(&menu.label) {
         return Err(CmdPaletteMenuGraphError::DuplicateLabel {
             label: menu.label.clone(),
         });
     }
 
-    let mut targets = HashSet::with_capacity(menu.entries.len());
-    if let Some(target) = menu.entries.iter().find(|target| !targets.insert(**target)) {
-        return Err(CmdPaletteMenuGraphError::DuplicateTarget {
-            menu_id: menu.id,
-            target: *target,
-        });
-    }
     Ok(())
 }
 

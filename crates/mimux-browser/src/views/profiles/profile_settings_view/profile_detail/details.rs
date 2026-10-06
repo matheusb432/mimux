@@ -131,7 +131,7 @@ pub(super) fn ProfileDetailsEditor(
         profile_name = profile_name.as_str()
     );
     view! {
-        <div class="flex items-center justify-between gap-3 mb-4">
+        <div class="profile-details-heading">
             <Eyebrow>{t_string!(i18n, profile_detail.profile_eyebrow)}</Eyebrow>
             <Show when=move || state.dirty()>
                 <Badge tone=BadgeTone::Accent>
@@ -167,10 +167,10 @@ pub(super) fn ProfileDetailsEditor(
             </Checkbox>
         </div>
         <ProfileActivation profile_id profile_name=profile_name.clone() />
-        <div class="mt-6">
+        <div class="profile-details-danger">
             <Eyebrow>{t_string!(i18n, project_detail.danger_zone)}</Eyebrow>
             <div class="ui-danger-zone">
-                <p class="text-xs text-dim mb-3">
+                <p class="profile-details-danger-hint">
                     {t_string!(i18n, profile_detail.delete_description)}
                 </p>
                 <DeleteProfileDialog profile_id profile_name on_deleted />
@@ -209,7 +209,7 @@ fn ProfileActivation(profile_id: ProfileId, profile_name: ProfileName) -> impl I
         profile_name = profile_name.as_str()
     );
     view! {
-        <div class="mt-6 flex flex-wrap items-center justify-between gap-3">
+        <div class="profile-details-footer">
             <ListItemText>
                 <span>{t_string!(i18n, profile_detail.active_profile)}</span>
                 <span>

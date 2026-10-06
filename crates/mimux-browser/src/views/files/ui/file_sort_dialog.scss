@@ -1,0 +1,58 @@
+@use "../../../shared/styles/mixins" as ui;
+
+@mixin presentation-styles {
+  .files-sort-editor {
+    margin-bottom: ui.space(4);
+
+    > :where(:not(:last-child)) {
+      margin-block-start: 0;
+      margin-block-end: ui.space(3);
+    }
+  }
+
+  .files-sort-field > :where(:not(:last-child)) {
+    margin-block-start: 0;
+    margin-block-end: var(--spacing);
+  }
+
+  .files-sort-preview-label {
+    margin-bottom: var(--spacing);
+    @include ui.type(xs);
+    font-weight: var(--font-weight-semibold);
+    color: var(--dim);
+  }
+
+  .files-sort-preview > :where(:not(:last-child)) {
+    border-top: 0 solid var(--line);
+    border-bottom: 1px solid var(--line);
+  }
+
+  .files-sort-preview-row {
+    display: flex;
+    align-items: center;
+    gap: ui.space(3);
+    padding-block: ui.space(1.5);
+    @include ui.type(sm);
+  }
+
+  .files-sort-preview-name {
+    min-width: 0;
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: "Maple Mono", ui-monospace, monospace;
+  }
+
+  .files-sort-preview-date {
+    @include ui.type(xs);
+    color: var(--dim);
+  }
+}
+
+@mixin settings-styles {
+  .settings-sort-editor {
+    max-height: 55dvh;
+    overflow-y: auto;
+  }
+}

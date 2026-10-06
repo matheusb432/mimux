@@ -25,7 +25,7 @@ pub fn StatusState(
     #[prop(optional)] variant: StatusStateVariant,
 ) -> impl IntoView {
     if variant == StatusStateVariant::Loading {
-        return view! { <LoadingPing label=message class="flex justify-center p-6" /> }.into_any();
+        return view! { <LoadingPing label=message class="ui-status-state-loading" /> }.into_any();
     }
     let error = variant == StatusStateVariant::Error;
     let (role, aria_live) = match variant {
@@ -37,11 +37,11 @@ pub fn StatusState(
 
     view! {
         <div class="ui-status-state" role=role aria-live=aria_live>
-            <p class:text-danger=error class:text-faint=!error>
+            <p class:ui-status-state-error=error class:ui-status-state-neutral=!error>
                 {message}
             </p>
-            {detail.map(|detail| view! { <p class="mt-1.5 text-xs text-faint">{detail}</p> })}
-            {action.map(|action| view! { <div class="mx-auto mt-3 w-fit">{action()}</div> })}
+            {detail.map(|detail| view! { <p class="ui-status-state-detail">{detail}</p> })}
+            {action.map(|action| view! { <div class="ui-status-state-action">{action()}</div> })}
         </div>
     }
     .into_any()

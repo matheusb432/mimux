@@ -30,11 +30,11 @@ mod tests {
     use super::*;
 
     fn project_id(value: &str) -> ProjectId {
-        ProjectId::try_new(value).unwrap()
+        ProjectId::try_new(value.to_owned()).unwrap()
     }
 
     fn profile_name(value: &str) -> ProfileName {
-        ProfileName::try_new(value).unwrap()
+        ProfileName::try_new(value.to_owned()).unwrap()
     }
 
     fn profile_id() -> ProfileId {

@@ -1,0 +1,55 @@
+@use "../styles/mixins" as ui;
+
+@mixin danger-zones {
+  .ui-danger-zone {
+    border-radius: var(--radius-lg);
+    border-style: solid;
+    border-width: 1px;
+    @include ui.alpha(border-color, var(--danger), 40%);
+    @include ui.alpha(background-color, var(--danger), 5%);
+    padding: ui.space(3);
+  }
+
+  .ui-delete-section {
+    border-top-style: solid;
+    border-top-width: 1px;
+    @include ui.alpha(border-color, var(--danger), 25%);
+    padding-top: ui.space(4);
+  }
+}
+
+@mixin screen {
+  .ui-form-screen {
+    display: flex;
+    min-height: 0;
+    min-width: 0;
+    flex: 1;
+    flex-direction: column;
+  }
+
+  .ui-form-body {
+    min-height: 0;
+    min-width: 0;
+    flex: 1;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding-inline: ui.space(3);
+    padding-block: ui.space(4);
+
+    @media (width >= 64rem) {
+      padding-inline: ui.space(8);
+      padding-block: ui.space(6);
+    }
+  }
+
+  .ui-form-panel {
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    gap: ui.space(4);
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--line);
+    background-color: var(--surface);
+    padding: ui.space(4);
+  }
+}

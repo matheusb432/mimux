@@ -1,0 +1,320 @@
+@use "../../../shared/styles/mixins" as ui;
+
+@mixin terminal-project-sessions-components {
+  .terminal-project-sessions {
+    position: relative;
+
+    .ui-tab-rail-item-trigger {
+      position: relative;
+      isolation: isolate;
+    }
+
+    .ui-tab-rail-item-trigger::before {
+      position: absolute;
+      inset-inline: ui.space(1.5);
+      inset-block: ui.space(1.5);
+      z-index: #{'calc(10 * -1)'};
+      border-radius: var(--radius-lg);
+      background-color: var(--surface2);
+      opacity: 0%;
+      --surface-shadow: #{'0 12px 28px rgb(0 0 0 / 35%)'};
+      @include ui.shadow-stack;
+      content: "";
+      @include ui.transition(opacity, 150ms, var(--ease-out));
+    }
+
+    .ui-tab-rail-item[data-actions-open="true"] .ui-tab-rail-item-trigger::before {
+      opacity: 100%;
+    }
+
+    .ui-tab-rail-item > :is(.ui-tab-rail-item-trigger, .ui-tab-rail-active-indicator) {
+      @include ui.transition(opacity, 200ms, var(--ease-out));
+    }
+
+    &[data-actions-open="true"] .ui-tab-rail-item:not([data-actions-open="true"]) > :is(.ui-tab-rail-item-trigger, .ui-tab-rail-active-indicator) {
+      opacity: 40%;
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      .ui-tab-rail-item-trigger::before {
+        scale: 0.8;
+        transition: opacity 150ms ease-out, scale 150ms ease-out;
+      }
+
+      .ui-tab-rail-item[data-actions-open="true"] .ui-tab-rail-item-trigger::before {
+        scale: 1;
+        transition: opacity 150ms ease-out, scale 420ms var(--ease-radial-menu-spring);
+      }
+
+      .ui-tab-rail-item-trigger:active > .terminal-session-tab-content {
+        scale: 0.88;
+        transition-duration: 450ms;
+      }
+
+      .ui-tab-rail-item[data-actions-open="true"] .terminal-session-tab-content {
+        scale: 1;
+        transition: scale 420ms var(--ease-radial-menu-spring);
+      }
+    }
+  }
+
+  .ui-tab-rail-drawer-motion {
+    &:has(.terminal-project-sessions) .ui-tab-rail-drawer-trigger {
+      transition: opacity 150ms ease-out 120ms, visibility 0s linear 120ms;
+    }
+
+    &:has(.terminal-project-sessions[data-actions-open="true"]) .ui-tab-rail-drawer-trigger {
+      visibility: hidden;
+      opacity: 0%;
+      transition: none;
+    }
+  }
+
+  .terminal-session-tab-content {
+    display: inline-flex;
+    min-width: 0;
+    align-items: center;
+    gap: ui.space(1.5);
+    @include ui.transition((opacity,color), 200ms, var(--ease-out));
+
+    @media (prefers-reduced-motion: no-preference) {
+      transition: opacity 260ms ease-out, color 200ms ease-out, scale 260ms ease-out, filter 260ms ease-out;
+    }
+  }
+
+  .ui-tab-rail-item {
+    &[data-session-feedback="creating"] .terminal-session-tab-content {
+      color: var(--accent);
+    }
+
+    &[data-session-feedback="deleting"] .terminal-session-tab-content {
+      color: var(--danger);
+      opacity: 45%;
+    }
+
+    &[data-session-feedback="deleting"] > .ui-tab-rail-active-indicator {
+      opacity: 0%;
+    }
+
+    &:is([data-session-feedback="created"], [data-session-feedback="deleted"]) .terminal-session-tab-content {
+      animation: terminal-session-slot-in 200ms ease-out both;
+    }
+
+    &[data-session-feedback="creating"] > .terminal-session-change-progress {
+      color: var(--accent);
+      opacity: 100%;
+    }
+
+    &[data-session-feedback="deleting"] > .terminal-session-change-progress {
+      color: var(--danger);
+      opacity: 100%;
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      &[data-session-feedback="creating"] .terminal-session-tab-content {
+        scale: 1.12;
+        transition: color 200ms ease-out, scale 420ms var(--ease-radial-menu-spring);
+      }
+
+      &[data-session-feedback="deleting"] .terminal-session-tab-content {
+        scale: 0.75;
+        filter: blur(1.5px);
+      }
+
+      &:is([data-session-feedback="created"], [data-session-feedback="deleted"]) .terminal-session-tab-content {
+        animation: terminal-session-slot-pop-in 460ms var(--ease-radial-menu-spring) both;
+      }
+
+      &:is([data-session-feedback="creating"], [data-session-feedback="deleting"]) > .terminal-session-change-progress::after {
+        animation: var(--animate-pending-rail);
+      }
+    }
+  }
+
+  .terminal-session-change-progress {
+    pointer-events: none;
+    position: absolute;
+    inset-inline: var(--spacing);
+    bottom: 0;
+    height: ui.space(0.5);
+    overflow: hidden;
+    border-radius: #{'calc(infinity * 1px)'};
+    opacity: 0%;
+    @include ui.transition(opacity, 150ms);
+
+    &::after {
+      position: absolute;
+      inset: 0;
+      border-radius: #{'calc(infinity * 1px)'};
+      background-color: currentcolor;
+      content: "";
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      &::after {
+        right: auto;
+        width: #{'calc(1 / 5 * 100%)'};
+        opacity: 0%;
+      }
+    }
+  }
+
+  .terminal-session-actions-menu {
+    visibility: hidden;
+    position: absolute;
+    top: 100%;
+    z-index: var(--z-popover);
+    margin-top: ui.space(2);
+    width: ui.space(60);
+    max-width: #{'calc(100% - 0.5rem)'};
+    overflow: hidden;
+    border-radius: var(--radius-2xl);
+    border-style: solid;
+    border-width: 1px;
+    border-color: var(--line);
+    background-color: var(--surface);
+    padding: ui.space(1.5);
+    opacity: 0%;
+    --surface-shadow: #{'0 20px 48px rgb(0 0 0 / 40%)'};
+    @include ui.shadow-stack;
+    outline-style: none;
+    transition: opacity 120ms ease-in, visibility 0s linear 160ms;
+
+    &[data-open="true"] {
+      visibility: visible;
+      opacity: 100%;
+      transition: opacity 160ms ease-out, visibility 0s;
+    }
+
+    .ui-settings-row {
+      border-radius: var(--radius-xl);
+      border-bottom-style: solid;
+      border-bottom-width: 0px;
+      padding-inline: ui.space(2.5);
+      color: var(--danger);
+    }
+
+    @media (hover: hover) {
+      .ui-settings-row:hover {
+        background-color: var(--danger);
+      }
+
+      @supports (color: color-mix(in lab, red, red)) {
+        .ui-settings-row:hover {
+          background-color: #{'color-mix(in oklab, var(--danger) 10%, transparent)'};
+        }
+      }
+
+      .ui-settings-row:disabled:hover {
+        background-color: transparent;
+      }
+    }
+
+    .ui-settings-row:active {
+      background-color: var(--danger);
+    }
+
+    @supports (color: color-mix(in lab, red, red)) {
+      .ui-settings-row:active {
+        background-color: #{'color-mix(in oklab, var(--danger) 15%, transparent)'};
+      }
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      scale: 0.6;
+      translate: 0 -0.5rem;
+      transition: opacity 120ms ease-in, scale 160ms ease-in, translate 160ms ease-in, visibility 0s linear 160ms;
+
+      &[data-open="true"] {
+        scale: 1;
+        translate: 0;
+        transition: opacity 160ms ease-out, scale 420ms var(--ease-radial-menu-spring), translate 420ms var(--ease-floating-control-enter), visibility 0s;
+      }
+    }
+  }
+
+  .terminal-session-actions-header {
+    margin-inline: ui.space(-1.5);
+    margin-bottom: ui.space(1.5);
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    gap: ui.space(2.5);
+    border-bottom-style: solid;
+    border-bottom-width: 1px;
+    border-color: var(--line);
+    padding-inline: ui.space(3.5);
+    padding-top: var(--spacing);
+    padding-bottom: ui.space(2.5);
+  }
+
+  .terminal-session-actions-icon {
+    display: grid;
+    width: ui.space(8);
+    height: ui.space(8);
+    flex: none;
+    place-items: center;
+    border-radius: var(--radius-lg);
+    background-color: var(--bg2);
+    color: var(--accent);
+  }
+
+  .terminal-session-actions-identity {
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+  }
+
+  .terminal-session-actions-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: "Maple Mono", ui-monospace, monospace;
+    @include ui.type(sm);
+    font-weight: var(--font-weight-semibold);
+    color: var(--text);
+  }
+
+  .terminal-session-actions-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    @include ui.type(caption);
+    color: var(--faint);
+  }
+
+  .terminal-session-actions-delete {
+    display: flex;
+    min-width: 0;
+    flex: 1;
+    align-items: center;
+    justify-content: space-between;
+    gap: ui.space(3);
+    @include ui.type(sm);
+    font-weight: var(--font-weight-semibold);
+  }
+}
+
+@mixin terminal-session-feedback-animations {
+  @keyframes terminal-session-slot-in {
+    from {
+      opacity: 0;
+    }
+  }
+
+  @keyframes terminal-session-slot-pop-in {
+    from {
+      opacity: 0;
+      scale: 0.4;
+    }
+  }
+}
+
+@mixin terminal-session-actions-delete-label-composition {
+  .terminal-session-actions-delete-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}

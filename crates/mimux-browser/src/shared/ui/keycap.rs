@@ -18,8 +18,8 @@ impl KeycapVariant {
     #[inline]
     const fn as_class(self) -> &'static str {
         match self {
-            Self::Default | Self::Active => "text-text",
-            Self::Danger => "text-danger",
+            Self::Default | Self::Active => "ui-keycap-default",
+            Self::Danger => "ui-keycap-danger",
         }
     }
 }
@@ -42,7 +42,7 @@ pub fn Keycap(
     view! {
         <button
             type="button"
-            class=move || format!("group ui-keycap {}", variant.get().as_class())
+            class=move || format!("ui-keycap {}", variant.get().as_class())
             data-testid=test_id
             aria-label=aria_label
             title=title
@@ -79,12 +79,7 @@ pub fn Keycap(
         >
             <span
                 class="ui-keycap-surface"
-                class:bg-surface2=move || variant.get() == KeycapVariant::Active
-                class:text-accent=move || variant.get() == KeycapVariant::Active
-                class=(
-                    "motion-safe:animate-keycap-feedback",
-                    move || { variant.get() == KeycapVariant::Active },
-                )
+                data-active=move || (variant.get() == KeycapVariant::Active).to_string()
             >
                 {children()}
             </span>

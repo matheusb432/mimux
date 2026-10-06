@@ -167,8 +167,8 @@ fn ActionAppearance(draft: RwSignal<ActionConfiguration>) -> impl IntoView {
                     id="layout-story-action-color"
                     aria_label="Action color"
                     value=Signal::derive(move || draft.get().color.to_string())
-                    on_input=Callback::new(move |value| {
-                        if let Ok(color) = RgbColor::try_new(value) {
+                    on_input=Callback::new(move |value: String| {
+                        if let Ok(color) = RgbColor::try_new(&value) {
                             draft.update(|draft| draft.color = color);
                         }
                     })

@@ -10,13 +10,22 @@ mod config;
 mod connections;
 mod data;
 mod error;
+mod file;
+#[cfg(feature = "ghostty")]
+mod ghostty;
 mod host_credential;
+mod json;
 mod lifecycle;
 mod output;
 mod process;
+mod profile;
 mod project;
+mod push;
+mod rpc;
 mod server;
+mod settings;
 mod tailscale;
+mod terminal;
 
 /// Parses and runs the installed `mimux` command, then exits with its documented status code.
 pub fn main() {

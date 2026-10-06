@@ -1,6 +1,6 @@
 //! Direct login-shell terminal adapter.
 
-use mimux_models::terminal::dimensions::TerminalDimensions;
+use mimux_models::terminal::{TerminalVisibility, dimensions::TerminalDimensions};
 
 mod session;
 
@@ -122,7 +122,7 @@ impl LocalShellTerminalClient {
             TerminalClientError::Open,
         )?;
         shell
-            .resize(dimensions.columns(), dimensions.rows())
+            .resize(dimensions)
             .map_err(TerminalClientError::Open)?;
         let attachment = shell.attach();
         if attachment.is_none() {
@@ -169,6 +169,7 @@ impl TerminalClient for LocalShellTerminalClient {
         &self,
         target: &TerminalTarget,
         dimensions: TerminalDimensions,
+        _visibility: TerminalVisibility,
     ) -> Result<Box<dyn TerminalSession>, TerminalClientError> {
         let (session_name, directory) = project_shell_target(target)?;
         if let Some(attachment) = self.attach_once(session_name, directory, dimensions)? {
@@ -204,7 +205,7 @@ mod tests {
     use super::*;
 
     fn name() -> SessionName {
-        SessionName::try_new("work").unwrap()
+        SessionName::try_new("work".to_owned()).unwrap()
     }
 
     #[test]
@@ -213,7 +214,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let available = TerminalTarget::ProjectShell {
             session_name: name(),
-            directory: ProjectPath::try_new(directory.path()).unwrap(),
+            directory: ProjectPath::try_new(directory.path().to_path_buf()).unwrap(),
         };
         let missing = TerminalTarget::ProjectShell {
             session_name: name(),
@@ -273,7 +274,13 @@ mod tests {
             directory: ProjectPath::try_new(directory.path()).unwrap(),
         };
         let client = LocalShellTerminalClient::default();
-        let mut session = client.open(&target, TerminalDimensions::default()).unwrap();
+        let mut session = client
+            .open(
+                &target,
+                TerminalDimensions::default(),
+                TerminalVisibility::Shown,
+            )
+            .unwrap();
         let (mut reader, input) = session.take_io().unwrap().into_parts();
         let (output, received) = std::sync::mpsc::channel();
         let pump = std::thread::spawn(move || {
@@ -307,21 +314,27 @@ mod tests {
     #[test]
     fn session_inventory_contains_only_created_shells() {
         let directory = tempfile::tempdir().unwrap();
-        let directory = ProjectPath::try_new(directory.path()).unwrap();
+        let directory = ProjectPath::try_new(directory.path().to_path_buf()).unwrap();
         let client = LocalShellTerminalClient::default();
 
-        assert!(client.session_names().unwrap().is_empty());
+        assert_eq!(
+            client.session_names().unwrap(),
+            Vec::<mimux_models::terminal::SessionName>::new()
+        );
         client
-            .create(&SessionName::try_new("work-1").unwrap(), &directory)
+            .create(
+                &SessionName::try_new("work-1".to_owned()).unwrap(),
+                &directory,
+            )
             .unwrap();
         assert_eq!(
             client.session_names().unwrap(),
-            [SessionName::try_new("work-1").unwrap()]
+            [SessionName::try_new("work-1".to_owned()).unwrap()]
         );
         client.create(&name(), &directory).unwrap();
         assert_eq!(
             client.session_names().unwrap(),
-            [name(), SessionName::try_new("work-1").unwrap()]
+            [name(), SessionName::try_new("work-1".to_owned()).unwrap()]
         );
     }
 }

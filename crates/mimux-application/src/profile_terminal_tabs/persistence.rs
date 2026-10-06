@@ -13,10 +13,6 @@ pub(super) async fn load_tabs(
     connection: &mut sqlx::SqliteConnection,
     profile_id: ProfileId,
 ) -> anyhow::Result<Option<ProfileTerminalTabs>> {
-    if !profile_exists(connection, profile_id).await? {
-        return Ok(None);
-    }
-
     let rows = sqlx::query(
         r"
         SELECT
@@ -31,17 +27,26 @@ pub(super) async fn load_tabs(
         WHERE profile_project.profile_id = ?1
           AND profile_project.position IS NOT NULL
           AND project.paused_at IS NULL
+        UNION ALL
+        SELECT NULL, NULL, NULL, NULL FROM profile
+        WHERE profile.profile_id = ?1
         ",
     )
     .bind(profile_id.as_ref())
     .fetch_all(&mut *connection)
     .await
     .context("reading profile terminal tabs")?;
+    if rows.is_empty() {
+        return Ok(None);
+    }
 
     let mut ordered_tabs = Vec::with_capacity(rows.len());
     for row in rows {
-        let project_id = ProjectId::try_new(row.try_get::<String, _>("project_id")?)
-            .context("validating stored terminal project ID")?;
+        let Some(project_id) = row.try_get::<Option<String>, _>("project_id")? else {
+            continue;
+        };
+        let project_id =
+            ProjectId::try_new(project_id).context("validating stored terminal project ID")?;
         let session_name = SessionName::try_new(row.try_get::<String, _>("session_name")?)
             .context("validating stored terminal session name")?;
         let canonical =

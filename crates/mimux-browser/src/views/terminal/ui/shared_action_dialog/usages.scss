@@ -1,0 +1,34 @@
+@use "../../../../shared/styles/mixins" as ui;
+
+@mixin styles {
+  .terminal-action-usages {
+    margin-top: ui.space(3);
+    min-width: 0;
+    border-top: 1px solid var(--line);
+    @include ui.type(xs);
+    color: var(--dim);
+
+    & summary {
+      min-height: var(--spacing-touch-target);
+      cursor: pointer;
+      align-content: center;
+    }
+
+    & li {
+      display: flex;
+      min-height: ui.space(8);
+      align-items: center;
+      gap: ui.space(2);
+    }
+
+    & li strong {
+      margin-left: auto;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-weight: var(--font-weight-medium);
+      color: var(--text);
+    }
+  }
+}

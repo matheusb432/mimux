@@ -11,7 +11,10 @@ use mimux_application::projects::{
     set_project_appearance::{self, SetProjectAppearanceError},
     update_project::{self, UpdateProjectError},
 };
-use mimux_models::{ProjectChanges, ProjectColor, ProjectIcon, ProjectId, SessionName};
+use mimux_models::{
+    ProjectChanges, ProjectColor, ProjectIcon, ProjectId, SessionName,
+    project::session_selection::ProjectTerminalSessionSelection,
+};
 use mimux_wire::{
     DecodeModelError, decode_project_update_warnings, encode_project_update_warnings,
     pb::{
@@ -159,7 +162,7 @@ impl ProjectService for ProjectApi {
         let icon = ProjectIcon::try_new(request.icon).map_err(|_| invalid_argument("icon"))?;
         let color_override = request
             .color_override
-            .map(ProjectColor::try_new)
+            .map(|value| ProjectColor::try_new(&value))
             .transpose()
             .map_err(|_| invalid_argument("color_override"))?;
         set_project_appearance::execute(
@@ -186,7 +189,15 @@ impl ProjectService for ProjectApi {
         create_project_terminal_sessions::execute(
             create_project_terminal_sessions::CreateProjectTerminalSessions {
                 project_id: decode_project_id(request.project_id)?,
-                session_names,
+                session_names: ProjectTerminalSessionSelection::try_new(session_names).map_err(
+                    |_| {
+                        status(
+                            Code::InvalidArgument,
+                            "terminal session selection is invalid",
+                            error_detail(ErrorReason::InvalidSessionSelection),
+                        )
+                    },
+                )?,
             },
             &self.state.db,
             self.state.terminal.clone(),
@@ -226,11 +237,8 @@ fn decode_session_names(values: Vec<String>) -> Result<Vec<SessionName>, Status>
     values
         .into_iter()
         .map(|value| {
-            let session_name = SessionName::try_new(value.clone())
-                .map_err(|_| invalid_argument("session_names"))?;
-            if session_name.as_ref() != value {
-                return Err(invalid_argument("session_names"));
-            }
+            let session_name =
+                SessionName::try_new(value).map_err(|_| invalid_argument("session_names"))?;
             Ok(session_name)
         })
         .collect()
@@ -399,12 +407,6 @@ fn create_project_terminal_sessions_status(error: CreateProjectTerminalSessionsE
         CreateProjectTerminalSessionsError::ProjectNotFound { project_id } => {
             project_not_found(project_id)
         }
-        CreateProjectTerminalSessionsError::EmptySelection
-        | CreateProjectTerminalSessionsError::DuplicateSelection { .. } => status(
-            Code::InvalidArgument,
-            "terminal session selection is invalid",
-            error_detail(ErrorReason::InvalidSessionSelection),
-        ),
         CreateProjectTerminalSessionsError::InvalidSessionSelection {
             project_id,
             session_name: _,

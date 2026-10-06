@@ -20,22 +20,24 @@ pub async fn execute(
     connection: &mut sqlx::SqliteConnection,
 ) -> Result<SystemSettings, SetFileIconThemeError> {
     let file_icon_theme = command.file_icon_theme;
-    let result = sqlx::query!(
+    let row = sqlx::query_as!(
+        super::SystemSettingsRow,
         r#"
         UPDATE system_settings
         SET file_icon_theme = ?1
         WHERE system_settings_id = 1
+        RETURNING
+            terminal_shell_lifecycle AS "terminal_shell_lifecycle!",
+            autostart_enabled AS "autostart_enabled!: bool",
+            file_icon_theme AS "file_icon_theme!",
+            terminal_tab_title_mode AS "terminal_tab_title_mode!"
         "#,
         file_icon_theme.as_str(),
     )
-    .execute(&mut *connection)
+    .fetch_all(connection)
     .await
-    .context("saving file icon theme")?;
-    if result.rows_affected() != 1 {
-        return Err(anyhow::anyhow!("global system settings row is missing").into());
-    }
-    super::load(connection)
-        .await
-        .context("reading system settings after saving file icon theme")
-        .map_err(Into::into)
+    .context("saving file icon theme")?
+    .pop()
+    .context("global system settings row is missing")?;
+    super::decode(&row).map_err(Into::into)
 }

@@ -1,0 +1,12 @@
+syntax = "proto3";
+
+package mimux.v1;
+
+import "mimux/v1/system_settings_service.proto";
+
+message WatchSystemSettingsRequest {}
+
+// Sent on opening and after each committed settings change.
+message WatchSystemSettingsResponse {
+  SystemSettings settings = 1;
+}

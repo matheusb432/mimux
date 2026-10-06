@@ -90,10 +90,12 @@ mod tests {
 
     fn rename_session(acknowledged_warnings: &[ProjectUpdateWarning]) -> UpdateProject {
         UpdateProject {
-            project_id: ProjectId::try_new("MUX").unwrap(),
+            project_id: ProjectId::try_new("MUX".to_owned()).unwrap(),
             changes: ProjectChanges {
-                display_name: SetField::Set(ProjectName::try_new("Mimux").unwrap()),
-                mux_session_name: SetField::Set(ProjectMuxSessionName::try_new("renamed").unwrap()),
+                display_name: SetField::Set(ProjectName::try_new("Mimux".to_owned()).unwrap()),
+                mux_session_name: SetField::Set(
+                    ProjectMuxSessionName::try_new("renamed".to_owned()).unwrap(),
+                ),
                 ..ProjectChanges::default()
             },
             acknowledged_warnings: acknowledged_warnings.iter().copied().collect(),
@@ -116,7 +118,7 @@ mod tests {
     #[test]
     fn updates_without_selected_fields_are_rejected_before_any_write() {
         let command = UpdateProject {
-            project_id: ProjectId::try_new("MUX").unwrap(),
+            project_id: ProjectId::try_new("MUX".to_owned()).unwrap(),
             changes: ProjectChanges::default(),
             acknowledged_warnings: ProjectUpdateWarnings::default(),
         };

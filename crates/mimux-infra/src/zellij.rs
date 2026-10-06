@@ -1,8 +1,8 @@
 //! Zellij commands for the shared multiplexer adapter.
 
-use std::{path::PathBuf, process::Command};
+use std::process::Command;
 
-use mimux_models::{ProjectPath, SessionName};
+use mimux_models::{ProjectPath, SessionName, files::AbsolutePath, terminal::TerminalVisibility};
 
 use crate::{
     child_process_log::ChildProcessVerbosity,
@@ -115,16 +115,16 @@ impl MultiplexerDriver for Zellij {
         Err(output_failure(Self::LABEL, "list sessions", &output))
     }
 
-    fn session_working_directory(&self, name: &SessionName) -> anyhow::Result<PathBuf> {
+    fn session_working_directory(&self, name: &SessionName) -> anyhow::Result<AbsolutePath> {
         let tabs = self.session_action_output(name, &["list-tabs", "--json"])?;
         let panes = self.session_action_output(name, &["list-panes", "--json", "--all"])?;
         let tabs = serde_json::from_slice::<Vec<panes::ZellijTab>>(&tabs)?;
         let panes = serde_json::from_slice::<Vec<panes::ZellijPane>>(&panes)?;
-        panes::active_pane_working_directory(&tabs, &panes)
+        panes::active_pane_working_directory(&tabs, panes)
             .ok_or_else(|| anyhow::anyhow!("zellij reported no focused terminal pane"))
     }
 
-    fn attach_args(name: &SessionName) -> Vec<String> {
+    fn attach_args(name: &SessionName, _visibility: TerminalVisibility) -> Vec<String> {
         // Without `--create`, zellij refuses names that do not match a session exactly.
         vec!["attach".to_owned(), name.as_ref().to_owned()]
     }
@@ -180,7 +180,10 @@ mod tests {
 
     #[test]
     fn attach_existing_never_creates_a_session() {
-        assert_eq!(Zellij::attach_args(&name("work")), ["attach", "work"]);
+        assert_eq!(
+            Zellij::attach_args(&name("work"), TerminalVisibility::Hidden),
+            ["attach", "work"]
+        );
     }
 
     #[test]
@@ -192,17 +195,15 @@ pwf [Created 11h 10m 9s ago] (current)
 ";
 
         assert_eq!(parse_live_session_names(raw), ["crm", "pwf"]);
-        assert!(parse_live_session_names("").is_empty());
+        assert_eq!(parse_live_session_names(""), Vec::<String>::new());
     }
 
     #[test]
     fn attach_or_create_rejects_names_zellij_cannot_address() {
-        for raw_name in ["", "-work"] {
-            assert!(matches!(
-                adapter("zellij").attach_or_create(raw_name),
-                Err(MultiplexerError::Name(_))
-            ));
-        }
+        assert!(matches!(
+            adapter("zellij").attach_or_create(&name("-work")),
+            Err(MultiplexerError::Name(_))
+        ));
     }
 
     #[cfg(unix)]
@@ -221,7 +222,7 @@ esac
 
         assert_eq!(client.session_names().unwrap(), [name("work")]);
         assert!(matches!(
-            client.create(&name("-dash"), &ProjectPath::try_new("/").unwrap()),
+            client.create(&name("-dash"), &ProjectPath::try_new("/".into()).unwrap()),
             Err(TerminalClientError::Creation(_))
         ));
     }
@@ -233,7 +234,10 @@ esac
             Zellij::LABEL,
             r"printf '%s\n' 'No active zellij sessions found.' >&2; exit 1",
         );
-        assert!(Zellij::at(empty).list_session_names().unwrap().is_empty());
+        assert_eq!(
+            Zellij::at(empty).list_session_names().unwrap(),
+            Vec::<String>::new()
+        );
 
         let (_failing, failing) =
             fixture_executable(Zellij::LABEL, r"printf 'socket error\n' >&2; exit 1");
@@ -295,8 +299,11 @@ esac
 
         let driver = Zellij::at(executable);
         assert_eq!(
-            driver.session_working_directory(&name("work")).unwrap(),
-            PathBuf::from("/projects/mux")
+            driver
+                .session_working_directory(&name("work"))
+                .unwrap()
+                .as_path(),
+            std::path::Path::new("/projects/mux")
         );
         assert!(driver.session_working_directory(&name("other")).is_err());
     }
@@ -305,7 +312,7 @@ esac
     #[test]
     fn project_adapter_lists_exact_names_and_creates_in_the_project_directory() {
         let project = tempfile::tempdir().unwrap();
-        let project_path = ProjectPath::try_new(project.path()).unwrap();
+        let project_path = ProjectPath::try_new(project.path().to_path_buf()).unwrap();
         let (fixture, executable) = fixture_executable(
             Zellij::LABEL,
             r#"
@@ -365,7 +372,7 @@ esac
         );
 
         assert!(matches!(
-            adapter(executable).create(&name("new"), &ProjectPath::try_new("/").unwrap()),
+            adapter(executable).create(&name("new"), &ProjectPath::try_new("/".into()).unwrap()),
             Err(TerminalClientError::Creation(_))
         ));
     }

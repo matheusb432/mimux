@@ -345,7 +345,7 @@ fn WorkspaceTabs(workspace: Workspace) -> impl IntoView {
                             {section.title()}
                             <span
                                 class="layout-workspace-tab-dirty"
-                                class:invisible=move || !workspace.dirty(section)
+                                data-clean=move || (!workspace.dirty(section)).to_string()
                             >
                                 "Unsaved"
                             </span>

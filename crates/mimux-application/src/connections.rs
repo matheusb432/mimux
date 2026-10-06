@@ -30,7 +30,7 @@ pub enum ConnectionError {
 fn decode_device(row: (String, String, String, i64)) -> Result<PairedDevice, ConnectionError> {
     Ok(PairedDevice {
         id: PairedDeviceId::parse(row.0)?,
-        label: ConnectionLabel::parse(&row.1)?,
+        label: ConnectionLabel::parse(row.1)?,
         origin: ConnectionOrigin::parse(&row.2)?,
         created_at: row.3,
     })

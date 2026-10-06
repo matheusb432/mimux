@@ -1,0 +1,47 @@
+@use "../styles/mixins" as ui;
+
+@mixin styles {
+  .ui-appearance-disclosure {
+    margin-top: ui.space(3);
+    min-width: 0;
+    border-top: 1px solid var(--line);
+    @include ui.type(sm);
+
+    > summary {
+      display: flex;
+      min-height: var(--spacing-touch-target);
+      min-width: 0;
+      cursor: pointer;
+      list-style-type: none;
+      align-items: center;
+      gap: ui.space(2);
+      padding-block: ui.space(2);
+    }
+
+    > summary::-webkit-details-marker {
+      display: none;
+    }
+
+    > summary > small {
+      margin-left: auto;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      @include ui.type(xs);
+      color: var(--dim);
+    }
+
+    > summary:focus-visible {
+      border-radius: 0.25rem;
+      outline: 2px solid var(--accent);
+    }
+
+    &[open] > summary > span:last-child {
+      transform: rotate(180deg);
+    }
+
+    > fieldset {
+      padding-bottom: ui.space(3);
+    }
+  }
+}

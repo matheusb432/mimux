@@ -240,8 +240,8 @@ fn CommandPaletteEditorPreview() -> impl IntoView {
 
     view! {
         <ComponentPreview>
-            <div data-component-preview-fill class="flex h-112 flex-col overflow-hidden bg-bg2">
-                <header class="flex min-h-16 items-center gap-2 border-b border-line bg-surface px-3 py-2">
+            <div data-component-preview-fill class="editor-story">
+                <header class="editor-story-header">
                     <Show when=move || {
                         creating_action.get() || current_menu.get() != PreviewMenuId::Main
                     }>
@@ -249,9 +249,9 @@ fn CommandPaletteEditorPreview() -> impl IntoView {
                             <LucideIcon icon=icondata::LuArrowLeft size=18 />
                         </IconButton>
                     </Show>
-                    <div class="min-w-0 flex-1">
-                        <div class="flex min-w-0 items-center gap-2">
-                            <h2 class="truncate text-base font-bold tracking-tight">
+                    <div class="editor-story-heading">
+                        <div class="editor-story-title-row">
+                            <h2 class="editor-story-title">
                                 {move || {
                                     if creating_action.get() {
                                         "New shared action"
@@ -264,7 +264,7 @@ fn CommandPaletteEditorPreview() -> impl IntoView {
                                 <Badge tone=BadgeTone::Accent>"Unsaved"</Badge>
                             </Show>
                         </div>
-                        <p class="truncate text-xs text-faint">
+                        <p class="editor-story-subtitle">
                             {move || {
                                 if creating_action.get() {
                                     "Reusable across profiles".to_owned()
@@ -318,10 +318,7 @@ fn CommandPaletteEditorPreview() -> impl IntoView {
                     }
                 }}
 
-                <p
-                    class="min-h-11 shrink-0 border-t border-line bg-surface px-3 py-2 text-xs leading-relaxed text-dim"
-                    aria-live="polite"
-                >
+                <p class="editor-story-status" aria-live="polite">
                     {move || status.get()}
                 </p>
             </div>
@@ -344,17 +341,15 @@ fn PreviewMenuEditor(
         Signal::derive(move || entries.with(|entries| entries.len() >= MENU_ENTRY_COUNT_MAX));
 
     view! {
-        <div class="min-h-0 flex-1 overflow-y-auto px-3 py-3">
-            <div class="mb-2 flex items-end justify-between gap-3 px-1">
+        <div class="editor-story-body">
+            <div class="editor-story-list-heading">
                 <div>
-                    <p class="text-xs font-bold uppercase tracking-overline text-faint">
-                        "Ordered entries"
-                    </p>
-                    <p class="mt-1 text-xs text-dim">
+                    <p class="editor-story-eyebrow">"Ordered entries"</p>
+                    <p class="editor-story-description">
                         "Open submenus or use the controls to reorder this wheel."
                     </p>
                 </div>
-                <span class="font-mono text-xs text-faint">
+                <span class="editor-story-count">
                     {move || format!("{}/{}", entries.with(Vec::len), MENU_ENTRY_COUNT_MAX)}
                 </span>
             </div>
@@ -377,19 +372,19 @@ fn PreviewMenuEditor(
                 when=move || !menu_full.get()
                 fallback=move || {
                     view! {
-                        <p class="mx-1 mt-3 text-xs text-faint">
+                        <p class="editor-story-empty">
                             "This menu is full. Remove an entry before adding another."
                         </p>
                     }
                 }
             >
-                <div class="mt-3">
+                <div class="editor-story-add">
                     <DialogRoot>
                         <DialogTrigger
                             presentation=DialogTriggerPresentation::FullWidthDashed
                             test_id="command-palette-add-entry"
                         >
-                            <span class="flex items-center justify-center gap-2">
+                            <span class="editor-story-add-label">
                                 <LucideIcon icon=icondata::LuPlus size=18 />
                                 "Add entry"
                             </span>
@@ -548,10 +543,8 @@ fn PreviewEntryChooser(
             description="Choose a reusable action or create a shared action for this menu."
             presentation=DialogSheetPresentation::Floating
         >
-            <div class="min-w-0">
-                <p class="mb-2 text-xs font-bold uppercase tracking-overline text-faint">
-                    "Shared actions"
-                </p>
+            <div class="editor-story-settings">
+                <p class="editor-story-setting-label">"Shared actions"</p>
                 <Card>
                     <For
                         each=move || shared_actions.get()
@@ -588,9 +581,7 @@ fn PreviewEntryChooser(
                     />
                 </Card>
 
-                <p class="mb-2 mt-4 text-xs font-bold uppercase tracking-overline text-faint">
-                    "Built-in actions"
-                </p>
+                <p class="editor-story-setting-label-next">"Built-in actions"</p>
                 <Card>
                     <For
                         each=move || PreviewBuiltInAction::ALL.to_vec()

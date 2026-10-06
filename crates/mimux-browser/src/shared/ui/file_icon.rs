@@ -144,7 +144,7 @@ pub fn FileIcon(#[prop(into)] label: String, kind: FileIconKind, size: u8) -> im
                 draggable="false"
                 loading="lazy"
                 decoding="async"
-                class="block"
+                class="ui-file-icon"
                 data-file-icon=asset_name
                 data-file-icon-theme=theme.as_str()
                 on:error=move |_| failed_asset_path.set(Some(failed_path.clone()))

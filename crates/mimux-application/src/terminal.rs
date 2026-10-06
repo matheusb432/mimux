@@ -39,7 +39,7 @@ async fn project_shell_targets(database: &sqlx::SqlitePool) -> anyhow::Result<Ve
             Ok(ProjectShellConfiguration {
                 canonical_session_name: ProjectMuxSessionName::try_new(row.mux_session_name)
                     .context("validating stored project shell session name")?,
-                directory: ProjectPath::try_new(row.directory)
+                directory: ProjectPath::try_new(row.directory.into())
                     .context("validating stored project shell directory")?,
             })
         })
@@ -150,8 +150,8 @@ mod tests {
                 .find(|target| target.session_name().as_ref() == "work")
                 .unwrap(),
             &TerminalTarget::ProjectShell {
-                session_name: SessionName::try_new("work").unwrap(),
-                directory: ProjectPath::try_new("/projects/work").unwrap(),
+                session_name: SessionName::try_new("work".to_owned()).unwrap(),
+                directory: ProjectPath::try_new("/projects/work".into()).unwrap(),
             }
         );
     }
@@ -163,7 +163,7 @@ mod tests {
         let target = resolve_terminal_target(
             TerminalShellLifecycle::Shell,
             &pool,
-            SessionName::try_new("unmanaged").unwrap(),
+            SessionName::try_new("unmanaged".to_owned()).unwrap(),
         )
         .await
         .unwrap();

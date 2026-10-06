@@ -70,6 +70,7 @@ enum DeviceCommand {
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum PairRoute {
+    Local,
     Lan,
     Tailscale,
 }
@@ -117,7 +118,7 @@ pub(crate) async fn run(arguments: ConnectionArgs) -> anyhow::Result<()> {
                 .context("the server reported an invalid local origin")?;
             let lan = lan_status(status.lan)?;
             let origin = match tailscale_access(&mut client).await? {
-                TailscaleAccess::Enabled(origin) => Some(origin),
+                TailscaleAccess::Enabled(origin) => Some(origin.into_origin()),
                 _ if lan.enabled => lan.ip_origins.into_iter().next(),
                 _ => None,
             };
@@ -272,6 +273,22 @@ async fn run_pair(
         .transpose()
         .context("the selected origin is invalid")?;
     let selected = match via {
+        PairRoute::Local => {
+            let local = client
+                .get_connection_status(pb::GetConnectionStatusRequest {})
+                .await?
+                .into_inner()
+                .local_origin;
+            let local = ConnectionOrigin::parse(&local)
+                .context("the server reported an invalid local origin")?;
+            if let Some(origin) = requested {
+                anyhow::ensure!(
+                    origin == local,
+                    "the selected origin is not this server's loopback address"
+                );
+            }
+            local
+        }
         PairRoute::Lan => {
             let lan = lan_status(
                 client
@@ -304,11 +321,11 @@ async fn run_pair(
             };
             if let Some(origin) = requested {
                 anyhow::ensure!(
-                    origin == https_origin,
+                    &origin == https_origin.as_origin(),
                     "the selected origin is not the configured Tailscale address"
                 );
             }
-            https_origin
+            https_origin.into_origin()
         }
     };
     let grant = issue_pairing(client, &selected).await?;

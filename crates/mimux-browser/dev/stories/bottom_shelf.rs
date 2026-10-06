@@ -28,7 +28,7 @@ fn bottom_shelf_preview(open_initial: bool) -> AnyView {
                     view! {
                         <div data-component-preview-shelf-content>
                             <div>
-                                <h3 class="text-lg font-bold">"Preview document"</h3>
+                                <h3 class="shelf-story-title">"Preview document"</h3>
                                 <p>
                                     "The production shelf owns its portal, focus trap, motion, and drag-to-dismiss behavior."
                                 </p>
@@ -82,25 +82,21 @@ fn html_file_preview() -> AnyView {
                         on_change=Callback::new(move |value| preview_mode.set(value))
                     />
                 </BottomShelfHeaderStart>
-                <div class="flex h-full min-h-0 flex-col">
+                <div class="shelf-story-content">
                     {move || {
                         if preview_mode.get() == "source" {
                             view! {
-                                <pre class="min-h-0 flex-1 overflow-auto whitespace-pre px-4 py-3 font-mono text-xs leading-normal">
+                                <pre class="shelf-story-code">
                                     {"<!doctype html>\n<html>\n  <body>\n    <h1>Release report</h1>\n    <p>14 checks passed.</p>\n  </body>\n</html>"}
                                 </pre>
                             }
                                 .into_any()
                         } else {
                             view! {
-                                <article class="min-h-0 flex-1 overflow-auto bg-document px-6 py-8 text-zinc-900">
-                                    <p class="text-xs font-semibold text-zinc-500">
-                                        "September 3, 2026"
-                                    </p>
-                                    <h3 class="mt-2 text-2xl font-bold tracking-tight">
-                                        "Release report"
-                                    </h3>
-                                    <p class="mt-4 max-w-sm text-sm leading-6 text-zinc-700">
+                                <article class="shelf-story-document">
+                                    <p class="shelf-story-document-caption">"September 3, 2026"</p>
+                                    <h3 class="shelf-story-document-title">"Release report"</h3>
+                                    <p class="shelf-story-document-description">
                                         "All 14 checks passed. The document now occupies the complete viewer surface."
                                     </p>
                                 </article>

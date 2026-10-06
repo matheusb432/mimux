@@ -2,6 +2,7 @@ use leptos::prelude::*;
 use leptos_i18n::t_string;
 use mimux_i18n::use_i18n;
 use mimux_models::SessionName;
+use mimux_transport::client::ConnState;
 use mimux_ui_contracts::test_ids;
 
 use super::super::{
@@ -49,9 +50,13 @@ pub(super) fn session_health(
     activity: TerminalActivityContext,
     name: &SessionName,
 ) -> TabHealth {
-    let status = terminal
-        .sessions
-        .with(|sessions| sessions.find(name).map(TerminalSession::status));
+    // A hidden session waits for the visible terminal's grid before it starts connecting.
+    let status = terminal.sessions.with(|sessions| {
+        sessions
+            .find(name)
+            .filter(|session| session.connection != ConnState::New)
+            .map(TerminalSession::status)
+    });
     TabHealth::from_status(status, activity.has_pending(std::slice::from_ref(name)))
 }
 
@@ -76,7 +81,7 @@ pub(super) fn TerminalTabNotice(health: Signal<TabHealth>) -> impl IntoView {
                     <span
                         role="img"
                         aria-label=move || t_string!(i18n, terminal_status.failed)
-                        class="inline-flex shrink-0 text-terminal-failure"
+                        class="terminal-tab-failure"
                     >
                         <crate::shared::ui::lucide_icon::LucideIcon
                             icon=icondata::LuCircleX

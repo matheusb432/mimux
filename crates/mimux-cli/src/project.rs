@@ -1,34 +1,87 @@
 use std::io::IsTerminal as _;
 
 use anstyle::{AnsiColor, Color, Style};
-use mimux_client::{MimuxClient, RpcError, request};
-use mimux_models::{Project, ProjectId, ProjectStatus};
+use mimux_client::{MimuxClient, request};
+use mimux_models::{Project, ProjectId, ProjectStatus, connections::ConfiguredServerPort};
 use mimux_wire::pb::{
-    ErrorReason, GetProjectRequest, ListProjectsRequest, PauseProjectRequest, ResumeProjectRequest,
+    GetProjectRequest, ListProjectsRequest, PauseProjectRequest, ResumeProjectRequest,
 };
 use serde_json::{Value, json};
-use tonic::{Code, Status, metadata::MetadataValue};
 
 use crate::{
     cli::ProjectCommand,
     error::Error,
     output::{ExitCode, Outcome},
+    rpc,
 };
 
 pub(crate) mod add;
+pub(crate) mod edit;
 
-pub async fn run(port: u16, command: ProjectCommand) -> Result<Outcome, Error> {
-    let credential = crate::host_credential::read()?;
-    let authorization = format!("Bearer {}", credential.expose())
-        .parse::<MetadataValue<_>>()
-        .map_err(|_| Error::Unavailable("the host credential is invalid".to_owned()))?;
-    let client =
-        MimuxClient::connect_authenticated(format!("http://127.0.0.1:{port}"), authorization)
-            .await
-            .map_err(|error| Error::Unavailable(format!("connecting to Mimux failed: {error}")))?;
+pub async fn run(port: ConfiguredServerPort, command: ProjectCommand) -> Result<Outcome, Error> {
+    let client = crate::rpc::connect(port).await?;
 
     match command {
         ProjectCommand::Add(arguments) => add::run(&client, *arguments).await,
+        ProjectCommand::Edit(arguments) => edit::run(&client, *arguments).await,
+        ProjectCommand::Appearance(arguments) => edit::appearance(&client, arguments).await,
+        ProjectCommand::Upload(arguments) => {
+            crate::file::upload(&client, Some(arguments.project_id), arguments.upload).await
+        }
+        ProjectCommand::Delete { project_id, json } => {
+            client
+                .projects()
+                .delete_project(request(mimux_wire::pb::DeleteProjectRequest {
+                    project_id: project_id.to_string(),
+                }))
+                .await
+                .map_err(|status| rpc::error(&status))?;
+            Outcome::mutation("Deleted project", project_id.to_string(), json)
+        }
+        ProjectCommand::Sessions {
+            project_id,
+            session_names,
+            json,
+        } => {
+            client
+                .projects()
+                .create_project_terminal_sessions(request(
+                    mimux_wire::pb::CreateProjectTerminalSessionsRequest {
+                        project_id: project_id.to_string(),
+                        session_names: session_names.iter().map(ToString::to_string).collect(),
+                    },
+                ))
+                .await
+                .map_err(|status| {
+                    let error = mimux_client::RpcError::from_status(&status);
+                    if let Some(detail) = error.detail()
+                        && !detail.created_session_names.is_empty()
+                    {
+                        Error::Unexpected(format!(
+                            "{}; sessions already created: {}",
+                            error.message(),
+                            detail.created_session_names.join(", ")
+                        ))
+                    } else {
+                        rpc::error(&status)
+                    }
+                })?;
+            if json {
+                Outcome::json(
+                    ExitCode::Success,
+                    &json!({"id": project_id.to_string(), "session_names": session_names.iter().map(ToString::to_string).collect::<Vec<_>>()}),
+                )
+            } else {
+                Ok(Outcome::success(format!(
+                    "Created sessions for {project_id}: {}",
+                    session_names
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )))
+            }
+        }
         ProjectCommand::List { json } => list(&client, json).await,
         ProjectCommand::Get { project_id } => get(&client, project_id).await,
         ProjectCommand::Pause { project_id, json } => pause(&client, project_id, json).await,
@@ -41,7 +94,7 @@ async fn list(client: &MimuxClient, json_output: bool) -> Result<Outcome, Error>
         .projects()
         .list_projects(request(ListProjectsRequest {}))
         .await
-        .map_err(|status| rpc_error(&status))?
+        .map_err(|status| rpc::error(&status))?
         .into_inner()
         .projects
         .into_iter()
@@ -74,7 +127,7 @@ async fn get(client: &MimuxClient, project_id: ProjectId) -> Result<Outcome, Err
             project_id: project_id.to_string(),
         }))
         .await
-        .map_err(|status| rpc_error(&status))?
+        .map_err(|status| rpc::error(&status))?
         .into_inner();
     let project = response
         .project
@@ -96,7 +149,7 @@ async fn pause(
             project_id: project_id.to_string(),
         }))
         .await
-        .map_err(|status| rpc_error(&status))?;
+        .map_err(|status| rpc::error(&status))?;
     mutation_output("Paused", ProjectStatus::Paused, &project_id, json_output)
 }
 
@@ -111,7 +164,7 @@ async fn resume(
             project_id: project_id.to_string(),
         }))
         .await
-        .map_err(|status| rpc_error(&status))?;
+        .map_err(|status| rpc::error(&status))?;
     mutation_output("Resumed", ProjectStatus::Active, &project_id, json_output)
 }
 
@@ -140,36 +193,6 @@ fn decode_project(project: mimux_wire::pb::Project) -> Result<Project, Error> {
         .map_err(|error: mimux_wire::DecodeModelError| {
             Error::Unexpected(format!("Mimux returned invalid project data: {error}"))
         })
-}
-
-/// Classifies a failed project RPC by its structured reason, never by its message.
-///
-/// A status without a reason comes from the transport or the authentication layer, so only its
-/// retryable codes mean Mimux is unavailable.
-fn rpc_error(status: &Status) -> Error {
-    let error = RpcError::from_status(status);
-    let message = error.message().to_owned();
-    match error.reason() {
-        Some(
-            ErrorReason::ProjectNotFound | ErrorReason::ProfileNotFound | ErrorReason::NotFound,
-        ) => Error::NotFound(message),
-        Some(
-            ErrorReason::AlreadyExists
-            | ErrorReason::ProjectMetadataConflict
-            | ErrorReason::ProjectAlreadyActive
-            | ErrorReason::ProjectAlreadyPaused
-            | ErrorReason::ProfileProjectLimitReached,
-        ) => Error::Conflict(message),
-        Some(ErrorReason::InvalidArgument) => Error::InvalidInvocation(message),
-        Some(_) => Error::Unexpected(message),
-        None => match error.code() {
-            Code::Unavailable
-            | Code::DeadlineExceeded
-            | Code::ResourceExhausted
-            | Code::Unauthenticated => Error::Unavailable(status.to_string()),
-            _ => Error::Unexpected(status.to_string()),
-        },
-    }
 }
 
 fn render_project_summary(project: &Project) -> String {
@@ -217,6 +240,7 @@ fn project_json(project: &Project) -> Value {
             "terminal_tab_title": project.appearance().terminal_tab_title().as_str(),
         },
         "viewable_extensions": project.viewable_extensions().as_slice().iter().map(ToString::to_string).collect::<Vec<_>>(),
+        "quick_read_mode": project.quick_read_mode().as_str(),
         "file_ignore_mode": project.file_ignore_mode().as_str(),
         "upload_directory": {
             "kind": project.upload_directory().kind().as_str(),
@@ -227,78 +251,4 @@ fn project_json(project: &Project) -> Value {
             "terminal_layout_id": project.terminal_layout().selection().map(|id| *id.as_ref()),
         },
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use mimux_wire::pb::ErrorDetail;
-    use prost::Message as _;
-
-    use super::*;
-
-    fn failed(code: Code, reason: Option<ErrorReason>) -> Status {
-        let details = reason
-            .map(|reason| {
-                ErrorDetail {
-                    reason: reason.into(),
-                    ..ErrorDetail::default()
-                }
-                .encode_to_vec()
-            })
-            .unwrap_or_default();
-        Status::with_details(code, "diagnostic text", details.into())
-    }
-
-    #[test]
-    fn rpc_failures_exit_by_reason_and_reasonless_failures_by_transport_code() {
-        for (status, exit_code) in [
-            (
-                failed(Code::NotFound, Some(ErrorReason::ProjectNotFound)),
-                ExitCode::NotFound,
-            ),
-            (
-                failed(Code::NotFound, Some(ErrorReason::ProfileNotFound)),
-                ExitCode::NotFound,
-            ),
-            (
-                failed(
-                    Code::FailedPrecondition,
-                    Some(ErrorReason::ProjectAlreadyPaused),
-                ),
-                ExitCode::Conflict,
-            ),
-            (
-                failed(
-                    Code::AlreadyExists,
-                    Some(ErrorReason::ProjectMetadataConflict),
-                ),
-                ExitCode::Conflict,
-            ),
-            (
-                failed(
-                    Code::ResourceExhausted,
-                    Some(ErrorReason::ProfileProjectLimitReached),
-                ),
-                ExitCode::Conflict,
-            ),
-            (
-                failed(Code::InvalidArgument, Some(ErrorReason::InvalidArgument)),
-                ExitCode::InvalidInvocation,
-            ),
-            (
-                failed(Code::Internal, Some(ErrorReason::Unexpected)),
-                ExitCode::Unexpected,
-            ),
-            (
-                failed(Code::Unavailable, Some(ErrorReason::TerminalUnavailable)),
-                ExitCode::Unexpected,
-            ),
-            (failed(Code::Unavailable, None), ExitCode::Unavailable),
-            (failed(Code::Unauthenticated, None), ExitCode::Unavailable),
-            (failed(Code::Internal, None), ExitCode::Unexpected),
-            (failed(Code::Unknown, None), ExitCode::Unexpected),
-        ] {
-            assert_eq!(rpc_error(&status).exit_code(), exit_code, "{status:?}");
-        }
-    }
 }

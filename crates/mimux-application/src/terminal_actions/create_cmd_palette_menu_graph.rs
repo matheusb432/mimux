@@ -33,14 +33,14 @@ pub async fn execute(
         .iter()
         .find(|menu| menu.id() == command.graph.root_menu_id())
         .context("resolving graph root")?;
-    let root_id = sqlx::query_scalar!("INSERT INTO cmd_palette_menu (cmd_palette_menu_id, root_cmd_palette_menu_id, display_name, icon_id) SELECT COALESCE(MAX(cmd_palette_menu_id), 0) + 1, COALESCE(MAX(cmd_palette_menu_id), 0) + 1, ?1, ?2 FROM cmd_palette_menu RETURNING cmd_palette_menu_id AS `id!: i64`", root.label().as_ref(),root.icon().as_ref()).fetch_one(&mut *transaction).await.context("creating root menu")?;
+    let root_id = sqlx::query_scalar!("INSERT INTO cmd_palette_menu (cmd_palette_menu_id, root_cmd_palette_menu_id, display_name, icon_id) SELECT COALESCE(MAX(cmd_palette_menu_id), 0) + 1, COALESCE(MAX(cmd_palette_menu_id), 0) + 1, ?1, ?2 FROM cmd_palette_menu RETURNING cmd_palette_menu_id AS `id!: i64`", root.label().as_ref(),root.icon().as_ref()).fetch_all(&mut *transaction).await.context("creating root menu")?
+        .pop().context("created root menu row is missing")?;
     let ids = insert_menus(&mut transaction, root_id, &command.graph).await?;
     insert_entries(&mut transaction, root_id, &command.graph, &ids).await?;
+    let root_id = CmdPaletteMenuId::try_new(root_id).context("decoding created menu identity")?;
     transaction
         .commit()
         .await
         .context("committing menu graph creation")?;
-    CmdPaletteMenuId::try_new(root_id)
-        .context("decoding created menu identity")
-        .map_err(Into::into)
+    Ok(root_id)
 }

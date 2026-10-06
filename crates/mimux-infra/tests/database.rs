@@ -42,6 +42,61 @@ async fn insert_project(pool: &sqlx::SqlitePool, project_id: &str) {
 }
 
 #[tokio::test]
+async fn quick_read_upgrade_preserves_all_files_for_existing_extension_lists() {
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    let migrator = sqlx::migrate!("../mimux-migrator/migrations");
+    let previous = sqlx::migrate::Migrator::with_migrations(
+        migrator
+            .iter()
+            .filter(|migration| migration.version < 8)
+            .cloned()
+            .collect(),
+    );
+    previous.run(&pool).await.unwrap();
+    for (id, extensions) in [
+        ("AAA", "[]"),
+        ("BBB", "[\"md\"]"),
+        ("CCC", "[\"rs\",\"d.ts\"]"),
+    ] {
+        insert_project(&pool, id).await;
+        sqlx::query("UPDATE project SET viewable_extensions = ? WHERE project_id = ?")
+            .bind(extensions)
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    migrator.run(&pool).await.unwrap();
+    let policies: Vec<(String, String)> = sqlx::query_as(
+        "SELECT quick_read_mode, viewable_extensions FROM project ORDER BY project_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        policies,
+        [
+            ("all".to_owned(), "[]".to_owned()),
+            ("all".to_owned(), "[\"md\"]".to_owned()),
+            ("all".to_owned(), "[\"rs\",\"d.ts\"]".to_owned())
+        ]
+    );
+    for invalid in ["", "unspecified", "unknown"] {
+        assert!(
+            sqlx::query("UPDATE project SET quick_read_mode = ?")
+                .bind(invalid)
+                .execute(&pool)
+                .await
+                .is_err()
+        );
+    }
+}
+
+#[tokio::test]
 async fn project_tabs_upgrade_merges_shared_profile_tabs() {
     let pool = sqlx::sqlite::SqlitePoolOptions::new()
         .max_connections(1)
@@ -139,7 +194,7 @@ async fn project_tabs_upgrade_merges_shared_profile_tabs() {
         .fetch_all(&pool)
         .await
         .unwrap();
-    assert!(violations.is_empty());
+    assert_eq!(violations, Vec::<(String, i64, String, i64)>::new());
 }
 
 #[test]

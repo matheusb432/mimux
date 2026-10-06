@@ -1,0 +1,15 @@
+@use "../styles/mixins" as ui;
+
+@mixin styles {
+  .ui-floating-toolbar {
+    display: flex;
+    align-items: center;
+    gap: var(--spacing);
+    border-radius: var(--radius-xl);
+    border: 1px solid var(--line);
+    background-color: var(--bg);
+    padding: ui.space(0.5);
+    --surface-shadow: 0 12px 28px rgb(0 0 0 / 35%);
+    @include ui.shadow-stack;
+  }
+}

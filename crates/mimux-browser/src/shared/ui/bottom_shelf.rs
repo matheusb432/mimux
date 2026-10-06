@@ -219,10 +219,10 @@ pub fn BottomShelfHeaderSelect(
 ) -> impl IntoView {
     view! {
         <div data-bottom-shelf-drag-ignore class="ui-bottom-shelf-header-select">
-            <span class="min-w-0 truncate" aria-hidden="true">
+            <span class="ui-bottom-shelf-header-label" aria-hidden="true">
                 {move || selected_label.get()}
             </span>
-            <span class="grid flex-none place-items-center" aria-hidden="true">
+            <span class="ui-bottom-shelf-header-chevron" aria-hidden="true">
                 <LucideIcon icon=icondata::LuChevronDown size=15 />
             </span>
             <Select
@@ -253,7 +253,7 @@ fn BottomShelfSurface(
                 data-bottom-shelf-drag-area
                 class="ui-bottom-shelf-drag-surface"
             >
-                <div class="min-w-0 max-w-full justify-self-start">
+                <div class="ui-bottom-shelf-header-start">
                     {header_start.map(|header_start| (header_start.children)())}
                 </div>
                 <h2 class="ui-bottom-shelf-title">
@@ -263,13 +263,13 @@ fn BottomShelfSurface(
                             |content| (content.children)().into_any(),
                         )}
                 </h2>
-                <div class="justify-self-end">
+                <div class="ui-bottom-shelf-header-close">
                     <IconButton autofocus=true aria_label_signal=close_label on_click=on_close>
                         <LucideIcon icon=icondata::LuX size=20 />
                     </IconButton>
                 </div>
             </header>
-            <div class="relative min-h-0 flex-1 overflow-hidden">{children()}</div>
+            <div class="ui-bottom-shelf-body">{children()}</div>
         </div>
     }
 }

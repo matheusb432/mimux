@@ -10,6 +10,8 @@ message TerminalClientFrame {
     TerminalInput input = 2;
     TerminalResize resize = 3;
     TerminalResumeProbe resume_probe = 5;
+    TerminalBandwidthMode bandwidth_mode = 6;
+    TerminalVisibilityChange visibility = 7;
   }
 }
 
@@ -20,6 +22,8 @@ message TerminalClientHello {
   }
 
   TerminalDimensions dimensions = 3;
+  TerminalOutputCompression output_compression = 4;
+  TerminalVisibility visibility = 5;
 }
 
 message TerminalPickerTarget {}
@@ -36,6 +40,17 @@ message TerminalResumeProbe {
   uint64 nonce = 1;
 }
 
+// Clients that omit visibility are treated as showing the terminal.
+enum TerminalVisibility {
+  TERMINAL_VISIBILITY_UNSPECIFIED = 0;
+  TERMINAL_VISIBILITY_SHOWN = 1;
+  TERMINAL_VISIBILITY_HIDDEN = 2;
+}
+
+message TerminalVisibilityChange {
+  TerminalVisibility visibility = 1;
+}
+
 message TerminalServerFrame {
   reserved 3;
   reserved "heartbeat";
@@ -47,6 +62,7 @@ message TerminalServerFrame {
     TerminalEnded ended = 5;
     TerminalRecentFiles recent_files = 6;
     TerminalResumeProbe resume_probe_ack = 7;
+    TerminalBandwidthMode bandwidth_mode = 8;
   }
 }
 
@@ -56,6 +72,17 @@ message TerminalServerHello {
 
   TerminalReconnectPolicy reconnect_policy = 1;
   bool fresh_screen = 2;
+  TerminalBandwidthMode bandwidth_mode = 4;
+}
+
+enum TerminalOutputCompression {
+  TERMINAL_OUTPUT_COMPRESSION_UNSPECIFIED = 0;
+  TERMINAL_OUTPUT_COMPRESSION_DEFLATE = 1;
+}
+
+// Presence in the server hello also advertises support for live mode changes.
+message TerminalBandwidthMode {
+  TerminalOutputCompression output_compression = 1;
 }
 
 enum TerminalReconnectPolicy {
@@ -66,6 +93,9 @@ enum TerminalReconnectPolicy {
 
 message TerminalOutput {
   bytes data = 1;
+  TerminalOutputCompression compression = 2;
+  // Required for compressed blocks; zero for ordinary output.
+  uint32 decoded_bytes = 3;
 }
 
 message TerminalRecentFiles {

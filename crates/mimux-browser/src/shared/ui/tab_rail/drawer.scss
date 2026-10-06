@@ -1,0 +1,100 @@
+@use "../../styles/mixins" as ui;
+
+@mixin styles {
+  .ui-tab-rail-drawer {
+    pointer-events: none;
+    position: absolute;
+    inset-inline: 0;
+    top: 100%;
+    z-index: var(--z-popover);
+    clip-path: inset(0 -100vw -100vh);
+  }
+
+  .ui-tab-rail-drawer-motion {
+    position: relative;
+    translate: 0 -100%;
+
+    transition-duration: var(--transition-duration-workspace-drawer-exit);
+
+    transition-timing-function: var(--ease-bottom-shelf-exit);
+
+    @include ui.motion {
+      @include ui.transition((transform, translate, scale, rotate), var(--transition-duration-workspace-drawer-exit), var(--ease-bottom-shelf-exit));
+    }
+    @include ui.reduced-motion {
+      transition-property: none;
+    }
+    &[data-open="true"] {
+      translate: 0 0;
+
+      transition-duration: var(--transition-duration-workspace-drawer-enter);
+
+      transition-timing-function: var(--ease-bottom-shelf-enter);
+    }
+    &[data-open="true"] .ui-tab-rail-drawer-chevron {
+      rotate: 180deg;
+    }
+  }
+
+  .ui-tab-rail-drawer-chevron {
+    display: flex;
+
+    transition-duration: var(--transition-duration-workspace-drawer-enter);
+
+    @include ui.motion {
+      @include ui.transition((transform, translate, scale, rotate), var(--transition-duration-workspace-drawer-enter));
+    }
+    @include ui.reduced-motion {
+      transition-property: none;
+    }
+  }
+
+  .ui-tab-rail-drawer-panel {
+    &[inert] {
+      pointer-events: none;
+    }
+    pointer-events: auto;
+    position: relative;
+    touch-action: pan-x;
+    border-bottom: 1px solid var(--line);
+    background-color: var(--bg2);
+    --surface-shadow: 0 12px 28px rgb(0 0 0 / 35%);
+    @include ui.shadow-stack;
+  }
+
+  .ui-tab-rail-drawer-trigger {
+    pointer-events: auto;
+    position: absolute;
+    inset-inline: 0;
+    top: 100%;
+    margin-inline: auto;
+    margin-top: -1px;
+    display: flex;
+    height: ui.space(8);
+    width: ui.space(16);
+    touch-action: none;
+    align-items: flex-start;
+    justify-content: center;
+    color: var(--dim);
+
+    @include ui.hover {
+      color: var(--text);
+    }
+    &[aria-expanded="true"] {
+      color: var(--accent);
+    }
+  }
+
+  .ui-tab-rail-drawer-grip {
+    display: flex;
+    height: ui.space(6);
+    width: ui.space(12);
+    align-items: center;
+    justify-content: center;
+    border-bottom-right-radius: var(--radius-lg);
+    border-bottom-left-radius: var(--radius-lg);
+    border-inline: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
+    background-color: var(--bg2);
+  }
+}

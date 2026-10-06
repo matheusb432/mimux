@@ -1,0 +1,34 @@
+@use "../../views/files/ui/file_browser" as file-browser;
+@use "../../views/files/ui/file_viewer" as file-viewer;
+@use "../../views/files/ui/source_preview" as source-preview;
+@use "../../views/files/ui/files_app_bar" as files-app-bar;
+@use "../../views/files/ui/files_options_menu" as files-options-menu;
+@use "../../views/files/ui/files_upload_menu" as files-upload-menu;
+@use "../../views/files/upload_file" as upload-file;
+@use "../../views/files/ui/markdown_preview" as markdown-preview;
+@use "../../views/files/files_view" as files-view;
+@use "../../views/files/ui/file_sort_dialog" as file-sort-dialog;
+
+@layer components {
+  @include file-browser.styles;
+  @include file-viewer.styles;
+  @include source-preview.styles;
+  @include files-app-bar.styles;
+  @include files-options-menu.styles;
+  @include files-upload-menu.styles;
+  @include upload-file.styles;
+  @include file-viewer.metadata-styles;
+  @include markdown-preview.styles;
+}
+
+@layer compositions {
+  @include files-view.presentation-styles;
+  @include file-browser.presentation-styles;
+  @include files-options-menu.presentation-styles;
+  @include files-upload-menu.presentation-styles;
+  @include upload-file.presentation-styles;
+  @include file-viewer.presentation-styles;
+  @include files-app-bar.presentation-styles;
+  @include source-preview.presentation-styles;
+  @include file-sort-dialog.presentation-styles;
+}

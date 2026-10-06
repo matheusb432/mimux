@@ -4,13 +4,14 @@ use std::{
 };
 
 use listeners::{Protocol, SocketState};
+use mimux_models::connections::ConfiguredServerPort;
 
 use super::{ListenerSnapshot, ProcessSnapshot, ServerSnapshot};
 use crate::error::Error;
 
 const SERVER_PROCESS_NAME: &str = "mimux-server";
 
-pub(super) fn inspect(port: u16) -> Result<ServerSnapshot, Error> {
+pub(super) fn inspect(port: ConfiguredServerPort) -> Result<ServerSnapshot, Error> {
     let mut system_listeners = listeners::get_all()
         .map_err(|error| Error::Unavailable(format!("server health inspection failed: {error}")))?
         .into_iter()

@@ -1,5 +1,9 @@
 //! Native gRPC and browser gRPC-Web clients for Mimux services.
 
+pub mod streamed_upload;
+#[cfg(all(not(target_arch = "wasm32"), feature = "native-streaming"))]
+pub mod streaming;
+
 use std::time::Duration;
 
 use mimux_wire::pb::{
@@ -31,7 +35,7 @@ const MAX_FILE_MESSAGE_SIZE: usize = 101 * 1024 * 1024;
 pub struct RpcError {
     code: Code,
     message: String,
-    detail: Option<ErrorDetail>,
+    detail: Option<Box<ErrorDetail>>,
     malformed_detail: bool,
 }
 
@@ -42,7 +46,7 @@ impl RpcError {
             (None, false)
         } else {
             match ErrorDetail::decode(status.details()) {
-                Ok(detail) => (Some(detail), false),
+                Ok(detail) => (Some(Box::new(detail)), false),
                 Err(_) => (None, true),
             }
         };
@@ -75,8 +79,8 @@ impl RpcError {
     }
 
     #[must_use]
-    pub const fn detail(&self) -> Option<&ErrorDetail> {
-        self.detail.as_ref()
+    pub fn detail(&self) -> Option<&ErrorDetail> {
+        self.detail.as_deref()
     }
 
     #[must_use]
@@ -162,43 +166,51 @@ pub struct MimuxClient {
     push_notifications: PushNotificationServiceClient<ClientTransport>,
     system_settings: SystemSettingsServiceClient<ClientTransport>,
     terminal_sessions: TerminalSessionServiceClient<ClientTransport>,
+    #[cfg_attr(
+        not(feature = "grpc-web"),
+        expect(
+            dead_code,
+            reason = "only browser uploads address the endpoint directly"
+        )
+    )]
+    endpoint: String,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl MimuxClient {
     /// Connects to a native gRPC endpoint.
     pub async fn connect(endpoint: String) -> Result<Self, tonic::transport::Error> {
-        let channel = Endpoint::from_shared(endpoint)?
+        let channel = Endpoint::from_shared(endpoint.clone())?
             .connect_timeout(CONNECT_TIMEOUT)
             .connect()
             .await?;
-        Ok(Self::new(ClientTransport::new(
-            channel,
-            ClientAuthorization(None),
-        )))
+        Ok(Self::new(
+            ClientTransport::new(channel, ClientAuthorization(None)),
+            endpoint,
+        ))
     }
 
     pub async fn connect_authenticated(
         endpoint: String,
         authorization: tonic::metadata::MetadataValue<tonic::metadata::Ascii>,
     ) -> Result<Self, tonic::transport::Error> {
-        let channel = Endpoint::from_shared(endpoint)?
+        let channel = Endpoint::from_shared(endpoint.clone())?
             .connect_timeout(CONNECT_TIMEOUT)
             .connect()
             .await?;
-        Ok(Self::new(ClientTransport::new(
-            channel,
-            ClientAuthorization(Some(authorization)),
-        )))
+        Ok(Self::new(
+            ClientTransport::new(channel, ClientAuthorization(Some(authorization))),
+            endpoint,
+        ))
     }
 
     /// Creates a native client whose channel connects on the first request.
     pub fn connect_lazy(endpoint: String) -> Result<Self, tonic::transport::Error> {
-        let channel = Endpoint::from_shared(endpoint)?.connect_lazy();
-        Ok(Self::new(ClientTransport::new(
-            channel,
-            ClientAuthorization(None),
-        )))
+        let channel = Endpoint::from_shared(endpoint.clone())?.connect_lazy();
+        Ok(Self::new(
+            ClientTransport::new(channel, ClientAuthorization(None)),
+            endpoint,
+        ))
     }
 }
 
@@ -208,11 +220,14 @@ impl MimuxClient {
     /// endpoint is another origin of the page's site.
     #[must_use]
     pub fn connect_grpc_web(endpoint: String) -> Self {
-        Self::new(tonic_web_wasm_client::Client::new_with_options(
+        Self::new(
+            tonic_web_wasm_client::Client::new_with_options(
+                endpoint.clone(),
+                tonic_web_wasm_client::options::FetchOptions::new()
+                    .credentials(tonic_web_wasm_client::options::Credentials::Include),
+            ),
             endpoint,
-            tonic_web_wasm_client::options::FetchOptions::new()
-                .credentials(tonic_web_wasm_client::options::Credentials::Include),
-        ))
+        )
     }
 }
 
@@ -221,7 +236,7 @@ impl MimuxClient {
     all(target_arch = "wasm32", feature = "grpc-web")
 ))]
 impl MimuxClient {
-    fn new(transport: ClientTransport) -> Self {
+    fn new(transport: ClientTransport, endpoint: String) -> Self {
         Self {
             connections: ConnectionServiceClient::new(transport.clone())
                 .max_encoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
@@ -250,6 +265,7 @@ impl MimuxClient {
             terminal_sessions: TerminalSessionServiceClient::new(transport)
                 .max_encoding_message_size(MAX_REQUEST_MESSAGE_SIZE)
                 .max_decoding_message_size(MAX_RESPONSE_MESSAGE_SIZE),
+            endpoint,
         }
     }
 

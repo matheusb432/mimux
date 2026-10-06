@@ -1,4 +1,8 @@
-use std::{num::NonZeroU32, path::Path, time::Duration};
+use std::{
+    num::NonZeroU32,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use anyhow::{Context as _, Result, bail, ensure};
 use serde::Deserialize;
@@ -8,6 +12,12 @@ use super::{build, database};
 use crate::task::{self, Step};
 
 const REQUIRED_CMDS: &[&str] = &["cargo", "trunk", "tmux"];
+const BUILT_DIRECTORY: &str = "target/release";
+// Release builds replace `target/release`; the service runs these copies so a restart cannot pick
+// up a later build.
+const DEPLOYED_DIRECTORY: &str = ".run/ship";
+const CLI_EXECUTABLE: &str = "mimux";
+const SERVER_EXECUTABLE: &str = "mimux-server";
 const DEPLOYMENT_READY_TIMEOUT: Duration = Duration::from_secs(10);
 const DEPLOYMENT_POLL_INTERVAL: Duration = Duration::from_millis(200);
 
@@ -91,17 +101,57 @@ fn preflight(have_command: &dyn Fn(&str) -> bool) -> Result<()> {
     Ok(())
 }
 
-fn deployment_steps(root: &Path) -> [Step; 3] {
-    let mimux = root.join("target/release/mimux");
-    [
-        Step::new("stop Mimux", &mimux, ["down"]),
-        Step::new("set up Mimux", &mimux, ["setup"]),
-        Step::new("start Mimux", mimux, ["up"]),
-    ]
+fn executable(directory: &Path, name: &str) -> PathBuf {
+    directory.join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
 }
 
-fn deploy(root: &Path, release: &ReleaseExecutable) -> Result<NonZeroU32> {
-    for step in deployment_steps(root) {
+struct Deployment {
+    stop: Step,
+    start: [Step; 2],
+}
+
+fn deployment(root: &Path) -> Deployment {
+    let deployed_cli = executable(&root.join(DEPLOYED_DIRECTORY), CLI_EXECUTABLE);
+    Deployment {
+        stop: Step::new(
+            "stop Mimux",
+            executable(&root.join(BUILT_DIRECTORY), CLI_EXECUTABLE),
+            ["down"],
+        ),
+        start: [
+            Step::new("set up Mimux", &deployed_cli, ["setup"]),
+            Step::new("start Mimux", deployed_cli, ["up"]),
+        ],
+    }
+}
+
+/// Copies the built executables into the deployed directory, replacing each by rename so a
+/// running server keeps its file.
+fn install_release(root: &Path) -> Result<()> {
+    let built = root.join(BUILT_DIRECTORY);
+    let deployed = root.join(DEPLOYED_DIRECTORY);
+    std::fs::create_dir_all(&deployed)
+        .with_context(|| format!("creating {}", deployed.display()))?;
+    for name in [CLI_EXECUTABLE, SERVER_EXECUTABLE] {
+        let target = executable(&deployed, name);
+        let staged = deployed.join(format!("{name}.staged"));
+        std::fs::copy(executable(&built, name), &staged)
+            .with_context(|| format!("staging {}", staged.display()))?;
+        std::fs::rename(&staged, &target)
+            .with_context(|| format!("installing {}", target.display()))?;
+    }
+    Ok(())
+}
+
+fn deploy(root: &Path) -> Result<NonZeroU32> {
+    let Deployment { stop, start } = deployment(root);
+    eprintln!("==> {}", stop.label);
+    task::run(&stop, root)?;
+    eprintln!("==> install release");
+    install_release(root)?;
+    let deployed = root.join(DEPLOYED_DIRECTORY);
+    let release = ReleaseExecutable::open(&executable(&deployed, SERVER_EXECUTABLE))?;
+    for step in start {
         eprintln!("==> {}", step.label);
         task::run(&step, root)?;
     }
@@ -110,7 +160,7 @@ fn deploy(root: &Path, release: &ReleaseExecutable) -> Result<NonZeroU32> {
         .enable_all()
         .build()?
         .block_on(wait_for_deployment(
-            &root.join("target/release/mimux"),
+            &executable(&deployed, CLI_EXECUTABLE),
             DEPLOYMENT_READY_TIMEOUT,
         ))?;
     release.verify_process(pid)?;
@@ -124,22 +174,18 @@ pub fn exec(root: &Path, args: &crate::cli::ShipArgs) -> Result<()> {
     if !args.force {
         eprintln!("==> quality checks before deployment");
         task::run(&Step::new("quality check", "just", ["check"]), root)?;
+        eprintln!("==> tests before deployment");
+        task::run(
+            &Step::new("host tests and doctests", "just", ["test-all"]),
+            root,
+        )
+        .context("deployment was skipped because tests failed")?;
     }
 
     eprintln!("==> build release");
     build::exec(root, true)?;
-    let release = ReleaseExecutable::open(&root.join("target/release/mimux-server"))?;
 
-    if !args.force {
-        eprintln!("==> test built release before deployment");
-        task::run(
-            &Step::new("full test matrix", "just", ["_test-all-prebuilt"]),
-            root,
-        )
-        .context("release built, but deployment was skipped because the test matrix failed")?;
-    }
-
-    let pid = deploy(root, &release)?;
+    let pid = deploy(root)?;
     println!("Mimux is running (PID {pid})");
     Ok(())
 }
@@ -149,30 +195,57 @@ mod tests {
     use super::*;
 
     #[test]
-    fn deployment_stops_then_migrates_then_starts() {
+    fn deployment_stops_with_the_build_then_sets_up_and_starts_the_deployed_copy() {
         let root = Path::new("/workspace/mimux");
-        let steps = deployment_steps(root);
+        let Deployment { stop, start } = deployment(root);
+        let built_cli = executable(&root.join("target/release"), "mimux");
+        let deployed_cli = executable(&root.join(".run/ship"), "mimux");
 
         assert_eq!(
-            steps.map(|step| (step.label, step.program, step.args)),
+            (stop.program, stop.args),
+            (built_cli, vec!["down".to_owned()])
+        );
+        assert_eq!(
+            start.map(|step| (step.program, step.args)),
             [
-                (
-                    "stop Mimux".to_owned(),
-                    root.join("target/release/mimux"),
-                    vec!["down".to_owned()],
-                ),
-                (
-                    "set up Mimux".to_owned(),
-                    root.join("target/release/mimux"),
-                    vec!["setup".to_owned()],
-                ),
-                (
-                    "start Mimux".to_owned(),
-                    root.join("target/release/mimux"),
-                    vec!["up".to_owned()],
-                ),
+                (deployed_cli.clone(), vec!["setup".to_owned()]),
+                (deployed_cli, vec!["up".to_owned()]),
             ]
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn installing_a_release_replaces_deployed_files_instead_of_rewriting_them() -> Result<()> {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let root = tempfile::tempdir()?;
+        let built = root.path().join(BUILT_DIRECTORY);
+        let deployed = root.path().join(DEPLOYED_DIRECTORY);
+        std::fs::create_dir_all(&built)?;
+        std::fs::create_dir_all(&deployed)?;
+        for name in [CLI_EXECUTABLE, SERVER_EXECUTABLE] {
+            std::fs::write(executable(&built, name), format!("new {name}"))?;
+        }
+        let running_server = executable(&deployed, SERVER_EXECUTABLE);
+        std::fs::write(&running_server, "old server")?;
+        let running = std::fs::File::open(&running_server)?;
+
+        install_release(root.path())?;
+
+        assert_eq!(
+            std::fs::read_to_string(&running_server)?,
+            "new mimux-server"
+        );
+        assert_eq!(
+            std::fs::read_to_string(executable(&deployed, CLI_EXECUTABLE))?,
+            "new mimux"
+        );
+        assert_ne!(
+            running.metadata()?.ino(),
+            std::fs::metadata(&running_server)?.ino()
+        );
+        Ok(())
     }
 
     #[test]

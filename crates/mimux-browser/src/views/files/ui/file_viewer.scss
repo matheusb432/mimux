@@ -1,0 +1,125 @@
+@use "../../../shared/styles/mixins" as ui;
+
+@mixin styles {
+  .files-viewer {
+    display: flex;
+    height: 100%;
+    min-height: 0;
+    flex-direction: column;
+  }
+
+  .files-image-preview {
+    min-height: 0;
+    flex: 1;
+    overflow: auto;
+    padding-inline: ui.space(3);
+    padding-block: ui.space(2.5);
+  }
+
+  .files-audio-preview {
+    display: flex;
+    min-height: 0;
+    flex: 1;
+    align-items: flex-start;
+    justify-content: center;
+    padding-inline: ui.space(3);
+    padding-block: ui.space(6);
+  }
+
+  .files-html-preview {
+    display: block;
+    min-height: 0;
+    width: 100%;
+    flex: 1;
+    border: 0 solid;
+    background-color: var(--document);
+  }
+}
+
+@mixin metadata-styles {
+  .files-preview-title {
+    display: flex;
+    min-height: var(--spacing-touch-target);
+    width: 100%;
+    min-width: 0;
+    align-items: center;
+    justify-content: center;
+    gap: var(--spacing);
+    border-radius: var(--radius-lg);
+    @include ui.type(sm);
+
+    &:focus-visible {
+      outline: 2px solid var(--accent);
+    }
+  }
+
+  .files-preview-details {
+    max-height: 40vh;
+    flex: none;
+    overflow-y: auto;
+    border-bottom: 1px solid var(--line);
+    background-color: var(--surface);
+    padding-inline: ui.space(4);
+    padding-block: ui.space(3);
+  }
+
+  .files-preview-path {
+    margin-bottom: ui.space(2);
+    font-family: "Maple Mono", ui-monospace, monospace;
+    @include ui.type(xs);
+    line-height: var(--leading-relaxed);
+    overflow-wrap: break-word;
+    color: var(--dim);
+  }
+
+  .files-preview-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: ui.space(2);
+  }
+}
+
+@mixin presentation-styles {
+  .files-viewer[data-safe-area="true"] {
+    padding-bottom: var(--spacing-safe-area-bottom);
+  }
+
+  .files-preview-title-icon {
+    flex-shrink: 0;
+  }
+
+  .files-preview-name {
+    margin-bottom: var(--spacing);
+    @include ui.type(sm);
+    font-weight: var(--font-weight-semibold);
+    overflow-wrap: break-word;
+  }
+
+  .files-preview-body {
+    min-height: 0;
+    flex: 1;
+  }
+
+  .files-preview-controls {
+    display: flex;
+    align-items: center;
+    gap: var(--spacing);
+  }
+
+  .files-preview-image {
+    margin-inline: auto;
+    height: auto;
+    max-width: 100%;
+  }
+
+  .files-preview-audio {
+    width: 100%;
+    max-width: var(--container-md);
+  }
+
+  .files-preview-unavailable {
+    padding: ui.space(4);
+  }
+}

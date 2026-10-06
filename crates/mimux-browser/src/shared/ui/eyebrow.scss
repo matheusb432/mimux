@@ -1,0 +1,20 @@
+@use "../styles/mixins" as ui;
+
+@mixin base {
+  .ui-overline {
+    @include ui.type(xs);
+    font-weight: var(--font-weight-bold);
+
+    letter-spacing: var(--tracking-overline);
+    color: var(--faint);
+    text-transform: uppercase;
+  }
+}
+
+@mixin presentation {
+  .ui-eyebrow {
+    margin-inline: var(--spacing);
+    margin-top: ui.space(2);
+    margin-bottom: ui.space(2);
+  }
+}

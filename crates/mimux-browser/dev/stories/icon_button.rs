@@ -19,8 +19,8 @@ fn soft_disc() -> AnyView {
 
     view! {
         <ComponentPreview>
-            <div class="flex flex-col items-start gap-4">
-                <div class="flex items-center gap-1">
+            <div class="icon-button-story">
+                <div class="icon-button-story-actions">
                     <IconButton aria_label="Add" on_click=activate>
                         <LucideIcon icon=icondata::LuPlus size=22 />
                     </IconButton>
@@ -31,7 +31,7 @@ fn soft_disc() -> AnyView {
                         <LucideIcon icon=icondata::LuSettings size=22 />
                     </IconButton>
                 </div>
-                <output class="text-sm text-dim" aria-live="polite">
+                <output class="icon-button-story-status" aria-live="polite">
                     {move || format!("Activations: {}", activation_count.get())}
                 </output>
             </div>
@@ -47,7 +47,7 @@ fn states() -> AnyView {
 
     view! {
         <ComponentPreview>
-            <div class="flex flex-wrap items-center gap-2">
+            <div class="icon-button-story-tones">
                 <IconButton
                     aria_label="Selected"
                     aria_pressed=Signal::derive(move || selected.get())
@@ -84,7 +84,7 @@ fn states() -> AnyView {
 fn primary() -> AnyView {
     view! {
         <ComponentPreview>
-            <div class="flex flex-wrap items-center gap-3">
+            <div class="icon-button-story-sizes">
                 <IconButton aria_label="Close">
                     <LucideIcon icon=icondata::LuX size=24 />
                 </IconButton>
@@ -123,7 +123,7 @@ fn input_focus() -> AnyView {
 
     view! {
         <ComponentPreview>
-            <div class="flex items-center gap-1.5">
+            <div class="icon-button-story-states">
                 <TextInput
                     value=query
                     on_input=Callback::new(move |value| query.set(value))

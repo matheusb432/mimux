@@ -1,0 +1,57 @@
+@use "../../../shared/styles/mixins" as ui;
+
+@mixin styles {
+  .files-app-bar-loading {
+    pointer-events: none;
+    position: absolute;
+    bottom: ui.space(-3);
+    left: 50%;
+    z-index: var(--z-content-overlay);
+    display: flex;
+    translate: -50% 0;
+  }
+
+  .files-app-bar-action {
+    height: ui.space(11);
+    width: ui.space(11);
+    flex: none;
+
+    &[aria-hidden="true"] {
+      pointer-events: none;
+      width: 0;
+    }
+  }
+
+  .files-search-path-hint {
+    max-width: ui.space(20);
+    flex: none;
+    text-align: center;
+    @include ui.type(micro);
+    line-height: var(--leading-tight);
+    color: var(--faint);
+  }
+}
+
+@mixin presentation-styles {
+  .files-app-bar-content {
+    position: relative;
+    height: ui.space(11);
+    width: 100%;
+  }
+
+  .files-app-bar-navigation {
+    display: flex;
+    height: 100%;
+    width: 100%;
+    align-items: center;
+    gap: var(--spacing);
+
+    &[data-search-open="true"] {
+      visibility: hidden;
+    }
+  }
+
+  .files-search-mode {
+    display: contents;
+  }
+}

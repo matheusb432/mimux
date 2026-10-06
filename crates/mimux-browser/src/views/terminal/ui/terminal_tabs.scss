@@ -1,0 +1,207 @@
+@use "../../../shared/styles/mixins" as ui;
+
+@mixin terminal-drawer-modes-components {
+  .terminal-drawer-modes {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .terminal-drawer-mode-cell {
+    position: relative;
+    display: flex;
+    min-height: var(--spacing-touch-target);
+    min-width: 0;
+    justify-content: center;
+  }
+
+  .terminal-drawer-mode {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: ui.space(2);
+    @include ui.type(caption);
+    font-weight: var(--font-weight-semibold);
+    color: var(--dim);
+
+    &::after {
+      position: absolute;
+      content: "";
+      inset: 0;
+    }
+
+    @media (hover: hover) {
+      &:hover {
+        color: var(--text);
+      }
+    }
+
+    &:disabled {
+      cursor: default;
+      opacity: 35%;
+    }
+
+    &[data-selected="true"] {
+      color: var(--accent);
+    }
+  }
+
+  .terminal-drawer-guide {
+    position: relative;
+    display: grid;
+    width: ui.space(8);
+    place-items: center;
+    color: var(--dim);
+
+    @media (hover: hover) {
+      &:hover {
+        color: var(--text);
+      }
+    }
+  }
+}
+
+@mixin terminal-tab-status-components {
+  .terminal-tab-status {
+    pointer-events: none;
+    position: absolute;
+    inset-inline: var(--spacing);
+    inset-block: ui.space(1.5);
+    border-radius: var(--radius-md);
+    border-style: solid;
+    border-width: 1px;
+
+    &[data-health="ready"], &[data-health="connected"], &[data-health="attention"], &[data-health="failed"] {
+      display: none;
+    }
+
+    &[data-health="connecting"] {
+      border-style: dashed;
+      border-color: var(--faint);
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      &[data-health="connecting"] {
+        animation: var(--animate-pulse);
+      }
+    }
+
+    &[data-health="reconnecting"] {
+      border-style: dashed;
+      border-color: var(--warning);
+    }
+  }
+
+  .terminal-tab-attention {
+    height: ui.space(1.5);
+    width: ui.space(1.5);
+    flex: none;
+    border-radius: #{'calc(infinity * 1px)'};
+    background-color: var(--accent);
+  }
+
+  .terminal-session-segments {
+    pointer-events: none;
+    position: absolute;
+    inset-inline: var(--spacing);
+    bottom: 0;
+    display: flex;
+    height: ui.space(0.5);
+    align-items: flex-end;
+    gap: ui.space(0.5);
+    opacity: 0%;
+
+    transition-duration: 150ms;
+
+    @media (prefers-reduced-motion: no-preference) {
+      @include ui.transition(opacity, 150ms, linear);
+    }
+  }
+
+  .terminal-session-segment {
+    height: 1px;
+    flex: 1;
+    border-radius: #{'calc(infinity * 1px)'};
+    background-color: var(--line);
+
+    transition-duration: 150ms;
+
+    &[data-pending="true"] {
+      height: ui.space(0.5);
+      background-color: var(--accent);
+      opacity: 55%;
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      @include ui.transition(opacity, 150ms, linear);
+
+      &[data-health="connecting"] {
+        animation: var(--animate-pulse);
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      transition-property: none;
+    }
+
+    &[data-health="attention"] {
+      height: ui.space(0.5);
+      background-color: var(--text);
+    }
+
+    &[data-health="connecting"] {
+      background-color: var(--faint);
+    }
+
+    &[data-health="reconnecting"] {
+      height: ui.space(0.5);
+      background-color: var(--warning);
+    }
+
+    &[data-health="failed"] {
+      height: ui.space(0.5);
+      background-color: #cf405d;
+    }
+
+    &[data-selected="true"] {
+      height: ui.space(0.5);
+      animation: none;
+      background-color: var(--accent);
+    }
+  }
+
+  .ui-tab-rail-scrolling {
+    &[data-scrubbing="true"] > .ui-tab-rail-item:not([data-pending="true"]) > .terminal-session-segments {
+      opacity: 0%;
+    }
+
+    &[data-scrubbing="true"] .terminal-session-segments, &[data-scrubbing="true"] .terminal-session-segment {
+      transition-property: none;
+    }
+
+    &[data-scrubbing="true"] .terminal-session-segment[data-selected="true"]:not([data-pending="true"]) {
+      height: 1px;
+      background-color: var(--line);
+    }
+  }
+}
+
+@mixin terminal-session-segments-components {
+  .terminal-session-segments[data-active="true"], .ui-tab-rail-item[data-pending="true"] > .terminal-session-segments {
+    opacity: 100%;
+  }
+}
+
+@mixin terminal-tabs-toggle-icon-composition {
+  .terminal-tabs-toggle-icon {
+    display: grid;
+    flex-shrink: 0;
+    place-items: center;
+    color: var(--accent);
+  }
+
+  .terminal-tab-failure {
+    display: inline-flex;
+    flex-shrink: 0;
+    color: #cf405d;
+  }
+}

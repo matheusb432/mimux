@@ -16,9 +16,13 @@ pub(crate) async fn ensure_vapid_key_pair(
     connection: &mut sqlx::SqliteConnection,
     gateway: &impl PushGateway,
 ) -> Result<PushVapidKeyPair, EnsureVapidKeyPairError> {
+    if let Some(existing) = read_vapid_key_pair(connection).await? {
+        return Ok(existing);
+    }
     let mut transaction = database::begin_write(connection)
         .await
         .context("starting the push key transaction")?;
+    // Another caller may initialize the key before this transaction starts.
     if let Some(existing) = read_vapid_key_pair(&mut transaction).await? {
         return Ok(existing);
     }

@@ -1,0 +1,20 @@
+@use "../styles/mixins" as ui;
+
+@mixin base {
+  .ui-field-label {
+    display: flex;
+    min-width: 0;
+    flex: 1;
+    flex-direction: column;
+    gap: ui.space(0.5);
+    @include ui.type(sm);
+    font-weight: var(--font-weight-semibold);
+    color: var(--text);
+  }
+
+  .ui-field-hint {
+    @include ui.type(xs);
+    font-weight: var(--font-weight-normal);
+    color: var(--faint);
+  }
+}

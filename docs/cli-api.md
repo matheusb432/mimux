@@ -1,0 +1,249 @@
+# CLI API and browser mutation map
+
+The CLI exposes the 49 RPCs that can mutate database state from the PWA, following the `mimux project` resource-command pattern.
+It also exposes the browser's upload and terminal-session actions.
+The [Protobuf services](../crates/mimux-wire/proto/mimux/v1), [browser adapters](../crates/mimux-browser/src/views), and [server handlers](../crates/mimux-server/src/grpc) own the contracts behind this map.
+
+## Calling the API
+
+Run `mimux up` before API commands.
+Commands connect to the configured loopback server using its private host credential beside the selected database.
+[Configuration](../crates/mimux-cli/src/config.rs) and [port resolution](../crates/mimux-cli/src/app.rs) own path overrides and flag/environment/configuration precedence.
+Resource commands parse IDs, JSON shape, and local domain invariants before loading configuration or connecting.
+The server owns referenced-resource checks, uniqueness, transactions, and committed-change events shared with the PWA.
+
+Structured mutations accept one inline JSON object, as `project add` does.
+Unknown fields and malformed nested objects are rejected.
+`get` commands return JSON; `list --json` returns complete records, while ordinary `list` prints summaries.
+New resource records and mutation acknowledgements identify resources with `id`.
+Settings acknowledgements return the updated setting by name.
+Project add/pause/resume retain their existing `id` and `status` acknowledgements.
+The existing versioned connection reports retain their schemas.
+Diagnostics go to stderr and failed mutations leave stdout empty.
+[Exit codes](../crates/mimux-cli/src/output.rs) and [structured RPC classification](../crates/mimux-cli/src/rpc.rs) own failure categories.
+
+Use `mimux <resource> <action> --help` for arguments and examples.
+Terminal resources live under `mimux terminal`: `action`, `layout`, `keybar`, `menu`, and `controls`.
+All resource API commands support the global `--port` option.
+
+## Projects: six database mutations
+
+[Browser owner](../crates/mimux-browser/src/views/projects/api.rs), [RPC contract](../crates/mimux-wire/proto/mimux/v1/project_service.proto), [CLI owner](../crates/mimux-cli/src/project.rs).
+
+| RPC | CLI action | Persisted effect |
+| -- | -- | -- |
+| `CreateProject` | `project add JSON` | Creates a project and optionally appends it to a profile atomically. |
+| `UpdateProject` | `project edit ID JSON` | Patches selected settings, including quick-read mode, extensions, uploads, push policy, and layout selection. |
+| `DeleteProject` | `project delete ID` | Deletes the project, memberships, and saved tabs. |
+| `PauseProject` | `project pause ID` | Pauses the project and removes it from visible workspaces while retaining membership. |
+| `ResumeProject` | `project resume ID` | Restores the retained memberships to visible workspaces. |
+| `SetProjectAppearance` | `project appearance ID JSON` | Replaces icon, optional color override, and terminal-tab title policy. |
+
+Inspect with `project list --json` and `project get ID`.
+[ProjectAddJson](../crates/mimux-cli/src/project/add.rs) owns accepted creation fields; [NewProject](../crates/mimux-models/src/project/new_project.rs) owns defaults.
+Project creation and retrieval include `quick_read_mode`.
+
+```sh
+mimux project add '{"id":"MUX","display_name":"Mimux","directory":"/srv/mimux","mux_session_name":"mimux"}' --json
+mimux project edit MUX '{"quick_read_mode":"include","viewable_extensions":["md","rs"]}' --json
+mimux project appearance MUX '{"icon":"terminal","color_override":null,"terminal_tab_title":"icon_project_name"}'
+```
+
+An omitted edit field retains its value.
+`color:null` clears the configured color, and `terminal_layout:{"terminal_layout_id":null}` restores inherited layout selection.
+An empty extensions array replaces the selection with an empty selection.
+Null is rejected for settings that cannot be cleared.
+[ChangesJson](../crates/mimux-cli/src/project/edit.rs) owns this translation.
+
+Directory and mux-session renames require the server's explicit warning acknowledgements.
+A rejected edit prints the required values without committing any changes.
+Supply `--acknowledge directory_renamed`, `--acknowledge mux_session_renamed`, or both comma-separated when accepting their consequences.
+The [update operation](../crates/mimux-application/src/projects/update_project.rs) owns which changes close saved tabs and how warning acknowledgements are checked.
+
+## Profiles and saved tabs: thirteen database mutations
+
+[Browser profiles](../crates/mimux-browser/src/views/profiles/api.rs), [browser tabs](../crates/mimux-browser/src/views/terminal/profile_terminal_tabs.rs), [profile RPCs](../crates/mimux-wire/proto/mimux/v1/profile_service.proto), [tab RPCs](../crates/mimux-wire/proto/mimux/v1/profile_terminal_tab_service.proto), [CLI owner](../crates/mimux-cli/src/profile.rs).
+
+| RPC | CLI action | Persisted effect |
+| -- | -- | -- |
+| `EnsureActiveProfile` | `profile ensure-active` | Initializes or selects an active workspace when necessary. |
+| `CreateProfile` | `profile add JSON` | Creates a named profile. |
+| `UpdateProfile` | `profile edit ID JSON` | Replaces ordered project membership using the observed membership as a precondition. |
+| `MoveProfileProject` | `profile projects move ID JSON` | Moves a project using its observed position and neighbor. |
+| `DeleteProfile` | `profile delete ID` | Deletes the profile, memberships, and saved tabs. |
+| `SetProfileFileFilter` | `profile file-filter ID FILTER` | Selects `profile_projects` or `all_files`. |
+| `DeleteProfileProject` | `profile projects remove ID PROJECT` | Removes one membership and its tabs in that profile. |
+| `AddProfileProjects` | `profile projects add ID PROJECT...` | Appends memberships atomically. |
+| `SetActiveProfile` | `profile activate ID` | Selects the shared active profile. |
+| `UpdateProfileAppearance` | `profile appearance ID JSON` | Changes the icon/color pair with an observed-pair precondition. |
+| `UpdateProfileTerminalLayout` | `profile layout ID JSON` | Changes layout selection with an observed-selection precondition. |
+| `OpenProfileTerminalTab` | `profile tabs open ID SESSION` | Saves open-tab intent for a session managed by the profile. |
+| `CloseProfileTerminalTabs` | `profile tabs close ID SESSION...` | Removes saved-tab intent while preserving session processes. |
+
+Inspect with `profile list --json`, `profile get ID`, `profile active`, and `profile tabs list ID`.
+`profile active` is a read; `ensure-active` can write.
+The tabs list command reads the initial authenticated WebTransport snapshot and closes the stream.
+
+```sh
+mimux profile add '{"name":"Work"}' --json
+mimux profile projects add 1 MUX APP
+mimux profile edit 1 '{"projects":["MUX"],"projects_observed":["MUX","APP"]}'
+mimux profile projects move 1 '{"project_id":"APP","position":1,"direction":"up","adjacent_project_id":"MUX"}'
+mimux profile layout 1 '{"terminal_layout":{"terminal_layout_id":2},"terminal_layout_observed":{"terminal_layout_id":null}}'
+mimux profile appearance 1 '{"appearance":{"icon":"terminal","color":"#f47700"},"appearance_observed":{"icon":"folder-git-2","color":"#f47700"}}'
+mimux profile tabs open 1 mimux
+```
+
+Positions start at zero.
+Use the project order, appearance, and nullable layout ID from `profile get` when constructing preconditions.
+The [profile model](../crates/mimux-models/src/profiles.rs) and [appearance model](../crates/mimux-models/src/profiles/appearance.rs) own accepted values.
+
+## Terminal configuration: eighteen database mutations
+
+[Browser actions](../crates/mimux-browser/src/views/terminal/terminal_actions/api.rs), [browser layouts](../crates/mimux-browser/src/views/terminal/terminal_layouts/api.rs), [browser controls](../crates/mimux-browser/src/views/terminal/terminal_layouts/controls/api.rs), [RPC contract](../crates/mimux-wire/proto/mimux/v1/terminal_action_service.proto), [CLI resource modules](../crates/mimux-cli/src/terminal.rs).
+
+| RPC | CLI action |
+| -- | -- |
+| `CreateTerminalAction` | `terminal action add JSON` |
+| `UpdateTerminalAction` | `terminal action edit ID JSON` |
+| `DeleteTerminalAction` | `terminal action delete ID` |
+| `ReplaceTerminalActionPlacements` | `terminal action place ID JSON` |
+| `CreateTerminalLayout` | `terminal layout add JSON` |
+| `UpdateTerminalLayout` | `terminal layout edit ID JSON` |
+| `DeleteTerminalLayout` | `terminal layout delete ID` |
+| `SetDefaultTerminalLayout` | `terminal layout default ID` |
+| `CreateTerminalKeybar` | `terminal keybar add JSON` |
+| `ReplaceTerminalKeybar` | `terminal keybar edit ID JSON` |
+| `DeleteTerminalKeybar` | `terminal keybar delete ID` |
+| `CreateCommandPaletteMenuGraph` | `terminal menu add JSON` |
+| `ReplaceCommandPaletteMenuGraph` | `terminal menu edit ID JSON` |
+| `DeleteCommandPaletteMenuGraph` | `terminal menu delete ID` |
+| `CreateTerminalControls` | `terminal controls add JSON` |
+| `UpdateTerminalControls` | `terminal controls edit ID JSON` |
+| `DeleteTerminalControls` | `terminal controls delete ID --expected-revision REVISION` |
+| `UpdateTerminalControlAppearance` | `terminal controls appearance JSON` |
+
+Each resource supports `list --json` and `get ID`.
+`terminal action placements ID` returns current placements and selectable menus/keybars.
+`terminal controls appearances` returns widget/action opacity settings and their revisions.
+The default layout is marked in layout records.
+Keybar titles come from `keybar list`; `keybar get` returns the ordered action IDs.
+
+```sh
+mimux terminal action add '{"definition":{"kind":"text","text":"ls","submit":true}}' --json
+mimux terminal action add '{"definition":{"kind":"key_combination","key":"c","modifier":"control"}}'
+mimux terminal action place 25 '{"command_palette_menu_ids":[1],"terminal_keybar_ids":[1]}'
+mimux terminal keybar add '{"title":"Work","actions":[1,25]}'
+mimux terminal keybar edit 2 '{"actions":[25,1],"title":"Work updated"}'
+mimux terminal menu add '{"root_menu_id":1,"menus":[{"id":1,"label":"Work","icon":"terminal","entries":[{"action_id":25}]}]}'
+mimux terminal layout add '{"title":"Work","icon":"terminal","color":"#f47700","cmd_palette_menu_id":2,"terminal_keybar_id":2,"terminal_controls_id":1}'
+mimux terminal controls edit 1 '{"expected_revision":1,"changes":{"title":"Work controls"}}'
+mimux terminal controls appearance '{"target":{"widget":"command_menu"},"expected_revision":1,"opacity_behavior":"translucent"}'
+```
+
+Action configurations contain `definition` and optional `appearance` (`icon`, optional `label`, optional `color`).
+Definitions use `kind:text`, `kind:key_combination`, or `kind:built_in` with an `action` string for an existing built-in action.
+Built-in definitions are supplied by the application; creation accepts custom text/key actions.
+Action edits require both `configuration` and `configuration_observed`, using the configuration returned by `action get`.
+
+Menu graphs use `root_menu_id` and `menus`, with each menu carrying `id`, `label`, `icon`, and `entries`.
+An entry contains exactly one of `action_id` or `menu_id`.
+Creation maps graph-local menu identities to stored identities; get the stored graph before editing.
+Edit accepts the graph object after removing the outer resource `id` returned by get.
+[The graph model](../crates/mimux-models/src/cmd_palette.rs) validates references, uniqueness, reachability, and cycles.
+
+Control creation requires `title` and `variants` with both `keyboard_hidden` and `keyboard_shown`.
+Each variant contains `viewport` and `screen` frames (`width`, `height`) and a `placements` array.
+Each placement contains `target` (exactly one of `widget` or `action_id`), `x`, and `y`.
+Control edits require `expected_revision` and `changes`; omitted title/variants retain their values.
+[Control models](../crates/mimux-models/src/terminal_controls.rs) own widgets, geometry, opacity options, and revisions.
+Layouts reject deletion of the default, and referenced menus/keybars/controls or actions can return an in-use conflict.
+Placement changes must leave each menu and keybar valid; removing its only entry is rejected by the [placement operation](../crates/mimux-application/src/terminal_actions/replace_terminal_action_placements.rs).
+
+## System settings: five database mutations
+
+[Browser owner](../crates/mimux-browser/src/views/settings/system_settings.rs), [RPC contract](../crates/mimux-wire/proto/mimux/v1/system_settings_service.proto), [CLI owner](../crates/mimux-cli/src/settings.rs).
+
+| RPC | CLI action | Effect |
+| -- | -- | -- |
+| `SetTerminalShellLifecycle` | `settings shell-lifecycle VALUE` | Persists the lifecycle for the next server start. |
+| `SetFileIconTheme` | `settings file-icon-theme VALUE` | Persists the file-icon catalog selection. |
+| `SetTerminalTabTitleMode` | `settings terminal-tab-title VALUE` | Persists what every client's terminal tabs show. |
+| `EnableAutostart` | `settings autostart enable` | Enables native login startup and persists the preference. |
+| `DisableAutostart` | `settings autostart disable` | Disables native login startup and persists the preference. |
+
+`settings get` reports both configured and active terminal lifecycles, icon theme, terminal tab title mode, and autostart.
+[System-setting models](../crates/mimux-models/src/system_settings.rs) own accepted selections.
+The existing top-level `autostart enable/disable` commands also work when the server is stopped; `settings autostart` calls the PWA's RPCs through the running server.
+
+## Push: three database mutations
+
+[Browser owner](../crates/mimux-browser/src/views/settings/push_device.rs), [RPC contract](../crates/mimux-wire/proto/mimux/v1/push_notification_service.proto), [CLI owner](../crates/mimux-cli/src/push.rs).
+
+| RPC | CLI action | Effect |
+| -- | -- | -- |
+| `GetPushNotificationServerKey` | `push key` | Creates the persisted VAPID key pair on first use and returns the public key. |
+| `RegisterPushSubscription` | `push register JSON` | Saves or updates a subscription. |
+| `UnregisterPushSubscription` | `push unregister ENDPOINT` | Removes a subscription; an absent endpoint succeeds. |
+
+Register payloads contain `endpoint`, `app_origin`, `p256dh`, and `auth`.
+Key material uses JSON byte arrays.
+[Push models](../crates/mimux-models/src/push_notifications.rs) validate endpoints, origins, and key shapes.
+The CLI manages server subscription records; browser permission and service-worker registration belong to the browser.
+
+## Connections: five database mutations
+
+[Browser owner](../crates/mimux-browser/src/views/connections/connections_view.rs), [pairing browser owner](../crates/mimux-browser/src/views/connections/authentication_gate.rs), [RPC contract](../crates/mimux-wire/proto/mimux/v1/connection_service.proto), [CLI owner](../crates/mimux-cli/src/connections.rs).
+
+| RPC | CLI action | Persisted effect |
+| -- | -- | -- |
+| `EnableLanAccess` | `lan enable [--listen-port PORT]` | Starts LAN access and saves its restart preference and port. |
+| `DisableLanAccess` | `lan disable` | Stops LAN access and clears its restart preference. |
+| `IssuePairingCredential` | `pair --via local/lan/tailscale` | Creates an expiring grant and replaces unused grants for the same origin. |
+| `PairDevice` | `devices pair JSON [--origin ORIGIN]` | Consumes the grant and creates a paired-device record. |
+| `RevokePairedDevice` | `devices revoke ID` | Removes the device and closes its active connections. |
+
+Use `lan status --json`, `devices list --json`, and `pair --json` for the existing connection reports.
+For native loopback pairing, issue a local grant, extract its credential from the URL fragment, then exchange it:
+
+```sh
+mimux pair --via local --json
+mimux devices pair '{"credential":"123456","label":"CLI"}'
+```
+
+The exchange returns `id` and the `cookie` response header as JSON.
+The cookie authenticates that device's later API requests.
+The grant must match the contacted loopback server; an explicit device origin must satisfy the server's site checks.
+[Connection security](../crates/mimux-server/src/connections.rs) and [pairing operations](../crates/mimux-application/src/connections) own those checks.
+
+## Other browser actions and reads
+
+| RPC or action | State boundary | CLI access |
+| -- | -- | -- |
+| `CreateProjectTerminalSessions` | Creates session processes or logical sessions through the selected terminal lifecycle; no database write. | `project sessions ID SESSION...` |
+| `DeleteTerminalSession` | Terminates the session process and clears in-memory recent-file state; no database write. | `terminal delete SESSION` |
+| `UploadFile` | Creates a filesystem file without overwriting. | `file upload SOURCE --to DIRECTORY [--name NAME]` |
+| `UploadProjectFile` | Writes to the confirmed project upload destination, creates it if needed, handles collisions, and maintains `.mimux/.gitignore`. | `project upload ID SOURCE --to DIRECTORY [--name NAME]` |
+| `EnableTailscaleAccess`, `DisableTailscaleAccess` | Changes the external Tailscale Serve mapping; no Mimux database write. | `tailscale enable/disable` |
+| `ListTerminalSessions`, `CheckTerminalSession` | Reads the selected terminal lifecycle. | `terminal list --json`, `terminal check SESSION` |
+| `GetUploadFileConstraints` | Reads upload constraints. | `file constraints` |
+| `GetProfileFileScope`, `ListDirectory`, `SearchFiles`, `ReadFile` | Reads file scope or the filesystem. | PWA RPCs; this mutation API does not add file browsing commands. |
+| `GetPairingStatus`, `GetConnectionAuthentication`, `OpenStreamConnection` | Reads pairing/authentication state or creates transient stream connection state. | Existing client/connection flows; tabs list uses stream bootstrap. |
+| Theme, hidden-files visibility, low bandwidth, device push permission, keyboard state, terminal selection, tours, navigation | Browser storage, browser APIs, or transient UI state. | No server database mutation to expose. |
+| Terminal input, resize, activity, quick-read streams | PTY or in-memory stream state; terminal input can have shell-defined effects. | `terminal attach SESSION` on supported native platforms. |
+
+Project uploads require the destination that the caller confirmed; a changed project setting produces a conflict.
+Session creation can partially succeed and reports already-created session names on failure.
+[File commands](../crates/mimux-cli/src/file.rs) bound upload reads, and [terminal commands](../crates/mimux-cli/src/terminal.rs) preserve session-process semantics.
+
+## Concurrency and verification
+
+The CLI forwards observed profile membership, appearance/layout selections, action configurations, and control revisions.
+It does not fetch a newer precondition to overwrite concurrent edits or retry mutations automatically.
+The existing RPCs decide whether a retry that already reached the requested state succeeds.
+Fetch current state after ambiguous transport failure before preparing a different edit.
+
+[Executable parser tests](../crates/mimux-cli/tests/cli.rs) cover malformed payloads, nested unknown fields, required preconditions, IDs, help, and rejection before configuration/network effects.
+[Distribution integration tests](../crates/mimux/tests/installation.rs) drive the actual CLI and server with a migrated disposable database and native-service fixtures.
+They verify mutation readback, stale-write conflicts, selected idempotent retries, restart persistence, saved-tab snapshots, pairing/revocation, VAPID-key persistence, subscriptions, and upload outcomes.
+The repository's finishing gates remain `just fmt`, `just check`, and `just test`.

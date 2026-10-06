@@ -22,19 +22,18 @@ pub async fn execute(
     command: DeleteTerminalAction,
     connection: &mut sqlx::SqliteConnection,
 ) -> Result<(), DeleteTerminalActionError> {
-    let delete = sqlx::query_scalar!(
+    let delete = sqlx::query!(
         r#"
         DELETE FROM terminal_action
         WHERE terminal_action_id = ?1
-        RETURNING terminal_action_id AS "terminal_action_id!: i64"
         "#,
         command.terminal_action_id.as_ref(),
     )
-    .fetch_optional(connection)
+    .execute(connection)
     .await;
     match delete {
-        Ok(Some(_)) => {}
-        Ok(None) => {
+        Ok(result) if result.rows_affected() != 0 => {}
+        Ok(_) => {
             return Err(DeleteTerminalActionError::NotFound(
                 command.terminal_action_id,
             ));

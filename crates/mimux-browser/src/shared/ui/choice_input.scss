@@ -1,0 +1,144 @@
+@use "../styles/mixins" as ui;
+
+@mixin base {
+  .ui-checkbox-row, .ui-radio-row {
+    display: flex;
+    min-height: var(--spacing-touch-target);
+    width: 100%;
+    align-items: center;
+    gap: ui.space(3);
+    border-radius: var(--radius-lg);
+    border-style: solid;
+    border-width: 1px;
+    padding-inline: ui.space(3);
+    padding-block: ui.space(2.5);
+    text-align: left;
+  }
+
+  .ui-checkbox-row-disabled, .ui-radio-row-disabled {
+    cursor: not-allowed;
+    opacity: 50%;
+  }
+
+  .ui-checkbox-row-checked, .ui-radio-row-checked {
+    border-color: var(--accent);
+    @include ui.alpha(background-color, var(--accent), 10%);
+  }
+
+  .ui-checkbox-row-unchecked, .ui-radio-row-unchecked {
+    border-color: var(--line);
+    background-color: var(--surface);
+  }
+
+  .ui-checkbox-control {
+    display: grid;
+    height: ui.space(5);
+    width: ui.space(5);
+    flex: none;
+    place-items: center;
+    border-radius: var(--radius-md);
+    border-style: solid;
+    border-width: 2px;
+
+    :where(.ui-checkbox-input):focus-visible ~ & {
+      @include ui.focus-ring(var(--accent));
+      --focus-ring-offset: 2px;
+      --focus-ring-offset-shadow: var(--focus-ring-inset,) 0 0 0 var(--focus-ring-offset) var(--focus-ring-offset-color);
+      --focus-ring-offset-color: var(--surface);
+    }
+  }
+
+  .ui-checkbox-row-checked {
+    & .ui-checkbox-control {
+      border-color: var(--accent);
+      background-color: var(--accent);
+      color: var(--bg2);
+    }
+  }
+
+  .ui-checkbox-row-unchecked {
+    & .ui-checkbox-control {
+      border-color: var(--faint);
+      background-color: transparent;
+    }
+  }
+
+  .ui-radio-row {
+    &:has(input:enabled):hover {
+      @media (hover: hover) {
+        background-color: var(--surface2);
+      }
+    }
+
+    &:has(input:enabled):active {
+      @include ui.alpha(background-color, var(--accent), 15%);
+    }
+  }
+
+  .ui-radio-control {
+    display: grid;
+    height: ui.space(5);
+    width: ui.space(5);
+    flex: none;
+    place-items: center;
+    border-radius: ui.$round-radius;
+    border-style: solid;
+    border-width: 2px;
+
+    :where(.ui-radio-input):focus-visible ~ & {
+      @include ui.focus-ring(var(--accent));
+      --focus-ring-offset: 2px;
+      --focus-ring-offset-shadow: var(--focus-ring-inset,) 0 0 0 var(--focus-ring-offset) var(--focus-ring-offset-color);
+      --focus-ring-offset-color: var(--surface);
+    }
+  }
+
+  .ui-radio-row-checked {
+    & .ui-radio-control {
+      border-color: var(--accent);
+    }
+  }
+
+  .ui-radio-row-unchecked {
+    & .ui-radio-control {
+      border-color: var(--faint);
+    }
+  }
+
+  .ui-radio-dot {
+    height: ui.space(2.5);
+    width: ui.space(2.5);
+    border-radius: ui.$round-radius;
+    background-color: var(--accent);
+  }
+}
+
+@mixin presentation {
+  .ui-radio-row-enabled {
+    cursor: pointer;
+  }
+
+  .ui-radio-input {
+    @include ui.visually-hidden;
+  }
+
+  .ui-radio-dot-hidden {
+    visibility: hidden;
+  }
+
+  .ui-checkbox-row-enabled {
+    cursor: pointer;
+  }
+
+  .ui-checkbox-input {
+    @include ui.visually-hidden;
+  }
+
+  .ui-checkbox-check-hidden {
+    visibility: hidden;
+  }
+
+  .ui-checkbox-row {
+    position: relative;
+  }
+}

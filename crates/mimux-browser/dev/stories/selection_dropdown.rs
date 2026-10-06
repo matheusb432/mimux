@@ -17,9 +17,9 @@ fn PreviewCheckboxChoice(
 ) -> impl IntoView {
     view! {
         <Checkbox checked=checked.into() on_change=Callback::new(move |next| checked.set(next))>
-            <span class="min-w-0 flex-1">
-                <span class="block truncate text-sm font-semibold">{label}</span>
-                <span class="mt-0.5 block truncate text-xs text-faint">{detail}</span>
+            <span class="preview-choice-text">
+                <span class="preview-choice-title">{label}</span>
+                <span class="preview-choice-detail">{detail}</span>
             </span>
         </Checkbox>
     }
@@ -41,9 +41,9 @@ fn PreviewProfileChoice(
             aria_label=label
             on_change=Callback::new(move |()| selected.set(label))
         >
-            <span class="min-w-0 flex-1">
-                <span class="block truncate text-sm font-semibold">{label}</span>
-                <span class="mt-0.5 block truncate text-xs text-faint">{detail}</span>
+            <span class="preview-choice-text">
+                <span class="preview-choice-title">{label}</span>
+                <span class="preview-choice-detail">{detail}</span>
             </span>
         </Radio>
     }
@@ -56,9 +56,9 @@ fn project_choices() -> AnyView {
     let pwf_checked = RwSignal::new(false);
     view! {
         <ComponentPreview>
-            <div class="flex h-80 w-full max-w-sm flex-col p-4">
+            <div class="selection-story">
                 <SelectionList>
-                    <div class="flex flex-col gap-1.5 p-2.5">
+                    <div class="selection-story-choices">
                         <PreviewCheckboxChoice
                             label="LOM"
                             detail="/home/user/projects/loom"
@@ -90,9 +90,9 @@ fn profile_choices() -> AnyView {
 
     view! {
         <ComponentPreview>
-            <div class="w-full max-w-sm p-4">
-                <div class="relative flex items-center gap-3 border-b border-line pb-2">
-                    <span class="min-w-0 flex-1 truncate text-base font-bold">"Terminal"</span>
+            <div class="form-story">
+                <div class="selection-story-header">
+                    <span class="selection-story-title">"Terminal"</span>
                     <IconDropdown
                         icon=icondata::LuUserRound
                         aria_label=trigger_aria_label
@@ -100,7 +100,7 @@ fn profile_choices() -> AnyView {
                         dismiss_on_change=true
                     >
                         <div
-                            class="flex flex-col gap-1.5 p-2.5"
+                            class="selection-story-choices"
                             role="radiogroup"
                             aria-label="Profiles"
                         >
@@ -109,7 +109,7 @@ fn profile_choices() -> AnyView {
                         </div>
                     </IconDropdown>
                 </div>
-                <div class="h-52"></div>
+                <div class="selection-story-content"></div>
             </div>
         </ComponentPreview>
     }

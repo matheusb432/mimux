@@ -178,25 +178,12 @@ pub(in crate::views::terminal) fn TerminalFloatingControlSurface(
                     && !disabled.get() && interaction.is_revealed())
                     .to_string()
             }
-            class:opacity-40=move || opacity.get() == TerminalFloatingControlOpacity::Disabled
-            class:opacity-45=move || opacity.get() == TerminalFloatingControlOpacity::Translucent
-            class:opacity-100=move || opacity.get() == TerminalFloatingControlOpacity::Opaque
-            class=(
-                "hover:opacity-100",
-                move || {
-                    !disabled.get()
-                        && opacity_behavior.get()
-                            == TerminalControlOpacityBehavior::TranslucentUntilInteraction
-                },
-            )
-            class=(
-                "has-[:focus-visible]:opacity-100",
-                move || {
-                    !disabled.get()
-                        && opacity_behavior.get()
-                            == TerminalControlOpacityBehavior::TranslucentUntilInteraction
-                },
-            )
+            data-interactive=move || {
+                (!disabled.get()
+                    && opacity_behavior.get()
+                        == TerminalControlOpacityBehavior::TranslucentUntilInteraction)
+                    .to_string()
+            }
         >
             {children()}
         </div>

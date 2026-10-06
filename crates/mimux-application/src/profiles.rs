@@ -15,15 +15,14 @@ pub mod update_profile_appearance;
 pub mod update_profile_terminal_layout;
 
 use anyhow::Context as _;
-use mimux_models::PROFILE_TERMINAL_TABS_MAX;
-
-const PROFILE_PROJECTS_MAX: i64 = 30;
+use mimux_models::{PROFILE_PROJECTS_MAX, PROFILE_TERMINAL_TABS_MAX};
 
 pub(crate) fn profile_project_limit_reached_after_addition(
     project_added: bool,
     profile_project_count: i64,
 ) -> bool {
-    project_added && profile_project_count > PROFILE_PROJECTS_MAX
+    project_added
+        && usize::try_from(profile_project_count).unwrap_or(usize::MAX) > PROFILE_PROJECTS_MAX
 }
 
 pub(crate) async fn profile_terminal_tab_limit_reached(

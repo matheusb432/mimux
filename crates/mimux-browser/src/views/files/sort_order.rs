@@ -1,4 +1,9 @@
-use std::{cmp::Ordering, convert::Infallible, fmt, str::FromStr};
+use std::{
+    cmp::{Ordering, Reverse},
+    convert::Infallible,
+    fmt,
+    str::FromStr,
+};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) enum FileGrouping {
@@ -8,63 +13,121 @@ pub(crate) enum FileGrouping {
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) enum FileNameOrder {
+pub(crate) enum FileOrderBy {
     #[default]
     Server,
     Natural,
+    NameAscending,
+    NameDescending,
+    ModifiedNewest,
+    ModifiedOldest,
+}
+
+impl FileOrderBy {
+    pub(crate) const ALL: [Self; 6] = [
+        Self::Server,
+        Self::Natural,
+        Self::NameAscending,
+        Self::NameDescending,
+        Self::ModifiedNewest,
+        Self::ModifiedOldest,
+    ];
+
+    pub(crate) fn from_storage(value: &str) -> Option<Self> {
+        match value {
+            "server" => Some(Self::Server),
+            "natural" => Some(Self::Natural),
+            "name-ascending" => Some(Self::NameAscending),
+            "name-descending" => Some(Self::NameDescending),
+            "modified-newest" => Some(Self::ModifiedNewest),
+            "modified-oldest" => Some(Self::ModifiedOldest),
+            _ => None,
+        }
+    }
+
+    pub(crate) const fn storage_value(self) -> &'static str {
+        match self {
+            Self::Server => "server",
+            Self::Natural => "natural",
+            Self::NameAscending => "name-ascending",
+            Self::NameDescending => "name-descending",
+            Self::ModifiedNewest => "modified-newest",
+            Self::ModifiedOldest => "modified-oldest",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct FileSortOrder {
     pub(crate) grouping: FileGrouping,
-    pub(crate) names: FileNameOrder,
+    pub(crate) by: FileOrderBy,
 }
 
 impl FileSortOrder {
     pub(crate) fn from_storage(value: &str) -> Self {
-        match value {
-            "folders:natural" => Self {
-                grouping: FileGrouping::FoldersFirst,
-                names: FileNameOrder::Natural,
-            },
-            "files:server" => Self {
-                grouping: FileGrouping::FilesFirst,
-                names: FileNameOrder::Server,
-            },
-            "files:natural" => Self {
-                grouping: FileGrouping::FilesFirst,
-                names: FileNameOrder::Natural,
-            },
-            _ => Self::default(),
-        }
+        let Some((grouping, by)) = value.split_once(':') else {
+            return Self::default();
+        };
+        let grouping = match grouping {
+            "folders" => FileGrouping::FoldersFirst,
+            "files" => FileGrouping::FilesFirst,
+            _ => return Self::default(),
+        };
+        let Some(by) = FileOrderBy::from_storage(by) else {
+            return Self::default();
+        };
+        Self { grouping, by }
     }
 
-    pub(crate) const fn storage_value(self) -> &'static str {
-        match (self.grouping, self.names) {
-            (FileGrouping::FoldersFirst, FileNameOrder::Server) => "folders:server",
-            (FileGrouping::FoldersFirst, FileNameOrder::Natural) => "folders:natural",
-            (FileGrouping::FilesFirst, FileNameOrder::Server) => "files:server",
-            (FileGrouping::FilesFirst, FileNameOrder::Natural) => "files:natural",
-        }
-    }
-
-    pub(crate) fn sort<T>(self, entries: &mut [T], describe: impl Fn(&T) -> (&str, bool)) {
+    pub(crate) fn sort<T>(
+        self,
+        entries: &mut [T],
+        describe: impl Fn(&T) -> (&str, bool, Option<u64>),
+    ) {
         entries.sort_by_cached_key(|entry| {
-            let (name, directory) = describe(entry);
+            let (name, directory, modified) = describe(entry);
             let group = match self.grouping {
                 FileGrouping::FoldersFirst => !directory,
                 FileGrouping::FilesFirst => directory,
             };
-            let name =
-                (self.names == FileNameOrder::Natural).then(|| NaturalName(name.to_lowercase()));
-            (group, name)
+            let key = match self.by {
+                FileOrderBy::Server => None,
+                FileOrderBy::Natural => Some(FileEntrySortKey::Natural(
+                    NaturalName(name.to_lowercase()),
+                    name.to_owned(),
+                )),
+                FileOrderBy::NameAscending => Some(FileEntrySortKey::Name((
+                    name.to_lowercase(),
+                    name.to_owned(),
+                ))),
+                FileOrderBy::NameDescending => Some(FileEntrySortKey::NameDescending(Reverse((
+                    name.to_lowercase(),
+                    name.to_owned(),
+                )))),
+                FileOrderBy::ModifiedNewest | FileOrderBy::ModifiedOldest => {
+                    Some(FileEntrySortKey::Modified(
+                        modified.is_none(),
+                        modified.map(|modified| match self.by {
+                            FileOrderBy::ModifiedNewest => u64::MAX - modified,
+                            _ => modified,
+                        }),
+                        name.to_lowercase(),
+                        name.to_owned(),
+                    ))
+                }
+            };
+            (group, key)
         });
     }
 }
 
 impl fmt::Display for FileSortOrder {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.storage_value())
+        let grouping = match self.grouping {
+            FileGrouping::FoldersFirst => "folders",
+            FileGrouping::FilesFirst => "files",
+        };
+        write!(formatter, "{grouping}:{}", self.by.storage_value())
     }
 }
 
@@ -74,6 +137,14 @@ impl FromStr for FileSortOrder {
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         Ok(Self::from_storage(value))
     }
+}
+
+#[derive(Eq, Ord, PartialEq, PartialOrd)]
+enum FileEntrySortKey {
+    Name((String, String)),
+    NameDescending(Reverse<(String, String)>),
+    Natural(NaturalName, String),
+    Modified(bool, Option<u64>, String, String),
 }
 
 #[derive(Eq, PartialEq)]
@@ -141,7 +212,8 @@ mod tests {
             ("files:natural", ["a", "z", "b", "c"]),
         ] {
             let mut entries = received;
-            FileSortOrder::from_storage(stored).sort(&mut entries, |entry| *entry);
+            FileSortOrder::from_storage(stored)
+                .sort(&mut entries, |(name, directory)| (*name, *directory, None));
             assert_eq!(entries.map(|entry| entry.0), expected);
         }
     }
@@ -169,7 +241,8 @@ mod tests {
             "Árvore10",
             "árvore2",
         ];
-        FileSortOrder::from_storage("folders:natural").sort(&mut entries, |name| (*name, false));
+        FileSortOrder::from_storage("folders:natural")
+            .sort(&mut entries, |name| (*name, false, None));
         assert_eq!(
             entries,
             [
@@ -196,7 +269,8 @@ mod tests {
             ("file1.txt", false),
             ("Folder1", true),
         ];
-        FileSortOrder::from_storage("folders:natural").sort(&mut entries, |entry| *entry);
+        FileSortOrder::from_storage("folders:natural")
+            .sort(&mut entries, |(name, directory)| (*name, *directory, None));
         assert_eq!(
             entries.map(|entry| entry.0),
             [
@@ -208,5 +282,92 @@ mod tests {
                 "file10.txt",
             ]
         );
+    }
+
+    #[test]
+    fn name_order_is_case_insensitive_with_deterministic_ties_in_both_directions() {
+        let received = [
+            ("z.txt", false),
+            ("b", true),
+            ("A.txt", false),
+            ("a.txt", false),
+            ("C", true),
+        ];
+        for (stored, expected) in [
+            (
+                "folders:name-ascending",
+                ["b", "C", "A.txt", "a.txt", "z.txt"],
+            ),
+            (
+                "folders:name-descending",
+                ["C", "b", "z.txt", "a.txt", "A.txt"],
+            ),
+            (
+                "files:name-descending",
+                ["z.txt", "a.txt", "A.txt", "C", "b"],
+            ),
+        ] {
+            let mut entries = received;
+            FileSortOrder::from_storage(stored)
+                .sort(&mut entries, |(name, directory)| (*name, *directory, None));
+            assert_eq!(entries.map(|entry| entry.0), expected);
+        }
+    }
+
+    #[test]
+    fn modified_order_keeps_groups_and_places_unknown_dates_last_with_name_ties() {
+        let received = [
+            ("missing", false, None),
+            ("newest", false, Some(u64::MAX)),
+            ("Beta", false, Some(100)),
+            ("oldest", false, Some(0)),
+            ("alpha", false, Some(100)),
+            ("folder missing", true, None),
+            ("folder old", true, Some(30)),
+            ("folder new", true, Some(200)),
+        ];
+        for (stored, expected) in [
+            (
+                "folders:modified-newest",
+                [
+                    "folder new",
+                    "folder old",
+                    "folder missing",
+                    "newest",
+                    "alpha",
+                    "Beta",
+                    "oldest",
+                    "missing",
+                ],
+            ),
+            (
+                "files:modified-oldest",
+                [
+                    "oldest",
+                    "alpha",
+                    "Beta",
+                    "newest",
+                    "missing",
+                    "folder old",
+                    "folder new",
+                    "folder missing",
+                ],
+            ),
+        ] {
+            let mut entries = received;
+            FileSortOrder::from_storage(stored).sort(&mut entries, |entry| *entry);
+            assert_eq!(entries.map(|entry| entry.0), expected);
+        }
+    }
+
+    #[test]
+    fn every_sort_preference_round_trips_without_changing_legacy_values() {
+        for grouping in [FileGrouping::FoldersFirst, FileGrouping::FilesFirst] {
+            for by in FileOrderBy::ALL {
+                let order = FileSortOrder { grouping, by };
+                assert_eq!(FileSortOrder::from_storage(&order.to_string()), order);
+            }
+        }
+        assert_eq!(FileSortOrder::default().to_string(), "folders:server");
     }
 }

@@ -1,0 +1,111 @@
+@use "../styles/mixins" as ui;
+
+@mixin styles {
+  .ui-dpad {
+    position: relative;
+    isolation: isolate;
+    height: ui.space(24);
+    width: ui.space(24);
+    touch-action: none;
+    overflow: hidden;
+    border-radius: ui.$round-radius;
+    border: 1px solid var(--line);
+    background-color: var(--surface);
+    --surface-shadow: 0 12px 28px rgb(0 0 0 / 35%);
+    @include ui.shadow-stack;
+    outline-style: none;
+    -webkit-user-select: none;
+    user-select: none;
+
+    &:focus-within {
+      @include ui.focus-ring();
+      --focus-ring-offset: 2px;
+      --focus-ring-offset-shadow: var(--focus-ring-inset,) 0 0 0 var(--focus-ring-offset) var(--focus-ring-offset-color);
+      --focus-ring-offset-color: var(--bg);
+    }
+  }
+
+  .ui-dpad-divider {
+    pointer-events: none;
+    position: absolute;
+    top: calc(1 / 2 * 100%);
+    left: calc(1 / 2 * 100%);
+    z-index: 10;
+    height: 1px;
+    width: 142%;
+    translate: calc(calc(1 / 2 * 100%) * -1) calc(calc(1 / 2 * 100%) * -1);
+    background-color: var(--line);
+  }
+
+  .ui-dpad-button {
+    position: absolute;
+    z-index: 0;
+    display: grid;
+    cursor: pointer;
+    touch-action: none;
+    place-items: center;
+    border: 0;
+    background-color: var(--surface);
+    padding: 0;
+    color: var(--accent);
+
+    transition-duration: 75ms;
+    outline-style: none;
+    -webkit-user-select: none;
+    user-select: none;
+
+    @include ui.hover {
+      background-color: var(--surface2);
+      color: var(--accent2);
+    }
+    &:focus-visible {
+      background-color: var(--surface2);
+      color: var(--accent2);
+    }
+    &:disabled {
+      pointer-events: none;
+      cursor: default;
+    }
+    @include ui.motion {
+      @include ui.transition((color, background-color, border-color, outline-color, text-decoration-color, fill, stroke), 75ms);
+    }
+    @include ui.reduced-motion {
+      transition-property: none;
+    }
+    &[data-direction="up"] {
+      inset-inline: 0;
+      top: 0;
+      height: calc(1 / 2 * 100%);
+      clip-path: polygon(0 0,100% 0,50% 100%);
+    }
+    &[data-direction="right"] {
+      inset-block: 0;
+      right: 0;
+      width: calc(1 / 2 * 100%);
+      clip-path: polygon(0 50%,100% 0,100% 100%);
+    }
+    &[data-direction="down"] {
+      inset-inline: 0;
+      bottom: 0;
+      height: calc(1 / 2 * 100%);
+      clip-path: polygon(50% 0,100% 100%,0 100%);
+    }
+    &[data-direction="left"] {
+      inset-block: 0;
+      left: 0;
+      width: calc(1 / 2 * 100%);
+      clip-path: polygon(0 0,100% 50%,0 100%);
+    }
+  }
+}
+
+@mixin presentation-styles {
+  .ui-dpad {
+    &[data-state="active"] { border-color: var(--accent); }
+    &[aria-disabled="true"] { opacity: .4; }
+  }
+
+  .ui-dpad-divider-forward { rotate: 45deg; }
+
+  .ui-dpad-divider-backward { rotate: -45deg; }
+}

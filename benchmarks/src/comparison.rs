@@ -501,10 +501,9 @@ mod tests {
         };
         let current = vec![vec![19.0, 20.0, 21.0]];
 
-        assert!(
-            comparison(None, &current, &budgeted)
-                .budget_failures()
-                .is_empty()
+        assert_eq!(
+            comparison(None, &current, &budgeted).budget_failures(),
+            Vec::<crate::budget::BudgetFailure>::new()
         );
     }
 }

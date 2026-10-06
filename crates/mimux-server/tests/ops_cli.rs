@@ -115,7 +115,7 @@ fn status_json_reports_no_listener_in_fresh_dir() {
     assert!(v["pid"].is_null());
     assert_eq!(v["mux_on_path"], true);
     assert_eq!(v["sessions"], serde_json::json!(["work"]));
-    assert!(out.stderr.is_empty());
+    assert_eq!(out.stderr, b"");
 }
 
 #[test]
@@ -131,7 +131,7 @@ fn status_text_reports_absent_listener_and_process() {
         String::from_utf8_lossy(&output.stdout),
         format!("listener: none on port {port}\nprocess: not running\n\ntmux sessions:\n  work\n")
     );
-    assert!(output.stderr.is_empty());
+    assert_eq!(output.stderr, b"");
 }
 
 #[test]
@@ -208,7 +208,7 @@ fn up_status_down_cycle() {
     assert_eq!(v["listeners"], serde_json::json!(["127.0.0.1"]));
     assert_eq!(v["loopback_only"], true, "status: {v}");
     assert!(v["pid"].is_number());
-    assert!(out.stderr.is_empty());
+    assert_eq!(out.stderr, b"");
 
     let pid = std::fs::read_to_string(fixture.directory.path().join(".run/serve.pid")).unwrap();
     let out = fixture.command(port).output().unwrap();
@@ -220,7 +220,7 @@ fn up_status_down_cycle() {
             pid.trim()
         )
     );
-    assert!(out.stderr.is_empty());
+    assert_eq!(out.stderr, b"");
 
     let out = bin_with_data_home(fixture.data_home.path())
         .current_dir(fixture.directory.path())
@@ -325,7 +325,7 @@ fn status_without_mux_lists_the_saved_multiplexer() {
         "stdout: {}",
         String::from_utf8_lossy(&output.stdout)
     );
-    assert!(output.stderr.is_empty());
+    assert_eq!(output.stderr, b"");
 }
 
 #[test]
@@ -345,7 +345,7 @@ fn status_without_mux_or_database_uses_tmux_and_creates_no_database() {
     assert_success(&output);
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["sessions"], serde_json::json!(["work"]));
-    assert!(output.stderr.is_empty());
+    assert_eq!(output.stderr, b"");
     assert!(!mimux_infra::db::database_path_in(fixture.data_home.path()).exists());
 }
 

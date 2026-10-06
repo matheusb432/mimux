@@ -11,6 +11,8 @@ use std::{
 use anyhow::Context as _;
 use sqlx::SqlitePool;
 
+// Include migration additions in compiler-cache inputs as well as Cargo's directory tracking.
+const _: &str = env!("MIMUX_MIGRATION_INPUT_FINGERPRINT");
 static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!();
 
 const MIGRATION_WAIT_MAX: Duration = Duration::from_secs(10);

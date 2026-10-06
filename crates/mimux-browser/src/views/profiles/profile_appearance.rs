@@ -24,7 +24,7 @@ pub(crate) fn ProfileAppearanceMark(
     view! {
         <span
             class:profile-appearance-mark=presentation == ProfileAppearancePresentation::Framed
-            class:contents=presentation == ProfileAppearancePresentation::Glyph
+            class:profile-appearance-glyph=presentation == ProfileAppearancePresentation::Glyph
             style=format!("color:{color};border-color:{color}")
             data-testid=test_ids::profile_appearance_mark(appearance.icon().as_str(), &color)
             aria-hidden="true"

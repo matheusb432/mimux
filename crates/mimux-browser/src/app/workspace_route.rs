@@ -74,7 +74,7 @@ impl WorkspaceRoute {
         if segments.next()? != WORKSPACES_SEGMENT || segments.next()? != PROJECTS_SEGMENT {
             return None;
         }
-        let project = ProjectId::try_new(segments.next()?).ok()?;
+        let project = ProjectId::try_new(segments.next()?.to_owned()).ok()?;
         let slot = WorkspaceSlot::parse(segments.next()?)?;
         let section = ProjectSection::parse(segments.next()?)?;
         if segments.next().is_some() {

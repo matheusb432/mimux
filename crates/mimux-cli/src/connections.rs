@@ -3,16 +3,64 @@ use std::{
     time::{Duration, Instant},
 };
 
+use clap::Args;
+use mimux_models::connections::{
+    ConfiguredServerPort, ConnectionLabel, ConnectionOrigin, PairingCredential,
+};
+
 use crate::{
     cli::{DeviceCommand, LanCommand, PairArgs, PairRoute},
     config::UserConfig,
     error::Error,
+    json::{DecodeJson, Json},
     output::{ExitCode, Outcome},
     process::CommandRunner,
 };
 
+#[derive(Debug, Args)]
+#[command(after_long_help = r#"Example:
+  mimux pair --via local --json
+  mimux devices pair '{"credential":"123456","label":"CLI"}'
+
+The pairing grant must match this loopback server. --origin selects the device origin
+on the same site. The returned cookie authenticates later native API requests."#)]
+pub(crate) struct PairDeviceArguments {
+    #[arg(value_name = "JSON_PAYLOAD")]
+    payload: Json<PairDevicePayload>,
+    #[arg(long, value_parser = parse_origin)]
+    origin: Option<ConnectionOrigin>,
+}
+
+fn parse_origin(value: &str) -> Result<ConnectionOrigin, String> {
+    ConnectionOrigin::parse(value).map_err(|error| error.to_string())
+}
+
+#[derive(Clone, Debug)]
+struct PairDevicePayload {
+    credential: PairingCredential,
+    label: ConnectionLabel,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PairDeviceJson {
+    credential: String,
+    label: String,
+}
+
+impl DecodeJson for PairDevicePayload {
+    type Input = PairDeviceJson;
+    fn decode(input: PairDeviceJson) -> Result<Self, String> {
+        Ok(Self {
+            credential: PairingCredential::parse(input.credential)
+                .map_err(|error| error.to_string())?,
+            label: ConnectionLabel::parse(input.label).map_err(|error| error.to_string())?,
+        })
+    }
+}
+
 pub async fn open(
-    port: u16,
+    port: ConfiguredServerPort,
     configuration: &mut UserConfig,
     no_open: bool,
 ) -> Result<Outcome, Error> {
@@ -46,7 +94,7 @@ pub async fn open(
     delegate(port, arguments)
 }
 
-pub fn lan(port: u16, command: LanCommand) -> Result<Outcome, Error> {
+pub fn lan(port: ConfiguredServerPort, command: LanCommand) -> Result<Outcome, Error> {
     let mut arguments = vec!["lan".to_owned()];
     match command {
         LanCommand::Enable { listen_port } => {
@@ -66,11 +114,12 @@ pub fn lan(port: u16, command: LanCommand) -> Result<Outcome, Error> {
     delegate(port, arguments)
 }
 
-pub fn pair(port: u16, arguments: PairArgs) -> Result<Outcome, Error> {
+pub fn pair(port: ConfiguredServerPort, arguments: PairArgs) -> Result<Outcome, Error> {
     let mut delegated = vec![
         "pair".to_owned(),
         "--via".to_owned(),
         match arguments.via {
+            PairRoute::Local => "local",
             PairRoute::Lan => "lan",
             PairRoute::Tailscale => "tailscale",
         }
@@ -85,9 +134,41 @@ pub fn pair(port: u16, arguments: PairArgs) -> Result<Outcome, Error> {
     delegate(port, delegated)
 }
 
-pub fn devices(port: u16, command: DeviceCommand) -> Result<Outcome, Error> {
+pub async fn devices(port: ConfiguredServerPort, command: DeviceCommand) -> Result<Outcome, Error> {
     let mut arguments = vec!["devices".to_owned()];
     match command {
+        DeviceCommand::Pair(arguments) => {
+            let client = crate::rpc::connect(port).await?;
+            let origin = arguments.origin.map_or_else(
+                || format!("http://127.0.0.1:{port}"),
+                |origin| origin.as_str().to_owned(),
+            );
+            let mut value = mimux_client::request(mimux_wire::pb::PairDeviceRequest {
+                credential: arguments.payload.0.credential.expose().to_owned(),
+                label: arguments.payload.0.label.as_str().to_owned(),
+            });
+            value.metadata_mut().insert(
+                "origin",
+                origin
+                    .parse()
+                    .map_err(|_| Error::InvalidInvocation("invalid device origin".into()))?,
+            );
+            let response = client
+                .connections()
+                .pair_device(value)
+                .await
+                .map_err(|status| crate::rpc::error(&status))?;
+            let cookie = response
+                .metadata()
+                .get("set-cookie")
+                .and_then(|cookie| cookie.to_str().ok())
+                .ok_or_else(|| Error::Unexpected("Mimux omitted the paired device cookie".into()))?
+                .to_owned();
+            return Outcome::json(
+                ExitCode::Success,
+                &serde_json::json!({"id": response.into_inner().device_id, "cookie": cookie}),
+            );
+        }
         DeviceCommand::List(status) => {
             arguments.push("list".to_owned());
             if status.json {
@@ -99,7 +180,7 @@ pub fn devices(port: u16, command: DeviceCommand) -> Result<Outcome, Error> {
     delegate(port, arguments)
 }
 
-fn delegate(port: u16, arguments: Vec<String>) -> Result<Outcome, Error> {
+fn delegate(port: ConfiguredServerPort, arguments: Vec<String>) -> Result<Outcome, Error> {
     let server = crate::lifecycle::installed_server()?;
     let database = crate::config::database_path()?;
     let directory = database.parent().ok_or_else(|| {

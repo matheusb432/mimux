@@ -109,12 +109,12 @@ fn valid_workspace_url(value: &str) -> bool {
     if path != AppRoute::TerminalSession.path() {
         return false;
     }
-    let query = url::form_urlencoded::parse(query.as_bytes())
+    let mut query = url::form_urlencoded::parse(query.as_bytes())
         .into_owned()
         .collect::<std::collections::HashMap<_, _>>();
     query
-        .get(TERMINAL_QUERY)
-        .is_some_and(|name| SessionName::try_new(name.clone()).is_ok())
+        .remove(TERMINAL_QUERY)
+        .is_some_and(|name| SessionName::try_new(name).is_ok())
         && query
             .get(SECTION_QUERY)
             .is_none_or(|section| ProjectSection::parse(section).is_some())

@@ -51,42 +51,13 @@ impl SessionHealth {
         matches!(self, Self::Failed | Self::Attention)
     }
 
-    const fn outline_class(self) -> &'static str {
+    const fn as_str(self) -> &'static str {
         match self {
-            Self::Connected | Self::Attention => "hidden",
-            Self::Connecting => "border-dashed border-faint motion-safe:animate-pulse",
-            Self::Reconnecting => "border-dashed border-warning",
-            Self::Failed => "border-solid border-danger",
-        }
-    }
-
-    const fn segment_class(self) -> &'static str {
-        match self {
-            Self::Connected => "h-px bg-line",
-            Self::Attention => "h-0.5 bg-text",
-            Self::Connecting => "h-px bg-faint motion-safe:animate-pulse",
-            Self::Reconnecting => "h-0.5 bg-warning",
-            Self::Failed => "h-0.5 bg-danger",
-        }
-    }
-
-    const fn chip_class(self) -> &'static str {
-        match self {
-            Self::Connected => "border-line text-dim",
-            Self::Attention => "border-text/70 text-text",
-            Self::Connecting => "border-dashed border-faint text-faint motion-safe:animate-pulse",
-            Self::Reconnecting => "border-dashed border-warning text-warning",
-            Self::Failed => "border-solid border-danger text-danger",
-        }
-    }
-
-    const fn dot_class(self) -> &'static str {
-        match self {
-            Self::Connected => "bg-line",
-            Self::Attention => "bg-text",
-            Self::Connecting => "bg-faint motion-safe:animate-pulse",
-            Self::Reconnecting => "bg-warning",
-            Self::Failed => "bg-danger",
+            Self::Connected => "connected",
+            Self::Attention => "attention",
+            Self::Connecting => "connecting",
+            Self::Reconnecting => "reconnecting",
+            Self::Failed => "failed",
         }
     }
 }
@@ -336,10 +307,9 @@ fn NoticeBadge(demo: RailDemo) -> impl IntoView {
         <span
             role="status"
             aria-label=move || format!("{} sessions need attention", count.get())
-            class="absolute -right-2.5 -top-1.5 min-w-4 rounded-full px-1 text-center text-micro font-bold normal-case tracking-normal leading-4 text-bg"
-            class:hidden=move || count.get() == 0
-            class:bg-danger=move || failing.get()
-            class:bg-text=move || !failing.get()
+            class="rail-story-notice"
+            hidden=move || count.get() == 0
+            data-failing=move || failing.get().to_string()
         >
             {move || count.get()}
         </span>
@@ -349,15 +319,15 @@ fn NoticeBadge(demo: RailDemo) -> impl IntoView {
 #[component]
 fn DemoTabBar(demo: RailDemo) -> impl IntoView {
     view! {
-        <div class="flex border-t border-line bg-surface" aria-label="Preview application tabs">
-            <button type="button" class="ui-tab-bar-button text-accent" aria-pressed="true">
-                <span class="relative grid place-items-center">
+        <div class="rail-story-tabs" aria-label="Preview application tabs">
+            <button type="button" class="ui-tab-bar-button rail-story-tab" aria-pressed="true">
+                <span class="rail-story-tab-icon">
                     <LucideIcon icon=icondata::LuSquareTerminal size=20 />
                     <NoticeBadge demo />
                 </span>
                 <span>"Terminal"</span>
             </button>
-            <button type="button" class="ui-tab-bar-button text-dim" aria-pressed="false">
+            <button type="button" class="ui-tab-bar-button rail-story-tab" aria-pressed="false">
                 <LucideIcon icon=icondata::LuFolder size=20 />
                 <span>"Files"</span>
             </button>
@@ -370,12 +340,8 @@ fn StatusOutline(#[prop(into)] health: Signal<SessionHealth>) -> impl IntoView {
     view! {
         <span
             aria-hidden="true"
-            class=move || {
-                format!(
-                    "pointer-events-none absolute inset-x-1 inset-y-1.5 rounded-md border {}",
-                    health.get().outline_class(),
-                )
-            }
+            class="rail-story-outline"
+            data-health=move || health.get().as_str()
         ></span>
     }
 }
@@ -386,8 +352,8 @@ fn AttentionDot(#[prop(into)] health: Signal<SessionHealth>) -> impl IntoView {
         <span
             role="img"
             aria-label="New activity"
-            class="h-1.5 w-1.5 flex-none rounded-full bg-accent"
-            class:hidden=move || health.get() != SessionHealth::Attention
+            class="rail-story-attention"
+            hidden=move || health.get() != SessionHealth::Attention
         ></span>
     }
 }
@@ -405,22 +371,18 @@ fn CountMark(demo: RailDemo, index: usize) -> impl IntoView {
         }
     };
     let tone = move || match (active.get(), sibling_notice.get()) {
-        (_, Some(SessionHealth::Failed)) => "bg-danger text-bg",
-        (_, Some(_)) => "bg-text text-bg",
-        (true, None) => "text-accent",
-        (false, None) => "bg-surface2 text-faint",
+        (_, Some(SessionHealth::Failed)) => "failed",
+        (_, Some(_)) => "attention",
+        (true, None) => "active",
+        (false, None) => "idle",
     };
 
     view! {
         <span
             aria-hidden="true"
-            class=move || {
-                format!(
-                    "flex-none rounded px-1 text-micro font-bold tabular-nums leading-4 {}",
-                    tone(),
-                )
-            }
-            class:hidden=move || count.get() < 2
+            class="rail-story-count"
+            data-tone=tone
+            hidden=move || count.get() < 2
         >
             {text}
         </span>
@@ -432,22 +394,20 @@ fn SessionSegments(demo: RailDemo, index: usize) -> impl IntoView {
     let active = Memo::new(move |_| demo.is_active(index));
 
     view! {
-        <span
-            aria-hidden="true"
-            class="pointer-events-none absolute inset-x-1 bottom-0 flex h-0.5 items-end gap-0.5"
-            class:hidden=move || !active.get()
-        >
+        <span aria-hidden="true" class="rail-story-segments" hidden=move || !active.get()>
             {move || {
                 demo.sessions_at(index)
                     .into_iter()
                     .enumerate()
                     .map(|(session_index, session)| {
-                        let class = if demo.selected_session.get() == session_index {
-                            "h-0.5 bg-accent"
-                        } else {
-                            session.health.segment_class()
-                        };
-                        view! { <span class=format!("flex-1 rounded-full {class}")></span> }
+                        let selected = demo.selected_session.get() == session_index;
+                        view! {
+                            <span
+                                class="rail-story-segment"
+                                data-health=session.health.as_str()
+                                data-selected=selected.to_string()
+                            ></span>
+                        }
                     })
                     .collect_view()
             }}
@@ -460,24 +420,18 @@ fn SessionChips(demo: RailDemo, index: usize) -> impl IntoView {
     let visible = Memo::new(move |_| demo.is_active(index) && demo.session_count_at(index) > 1);
 
     view! {
-        <span class="flex flex-none items-center gap-1" class:hidden=move || !visible.get()>
+        <span class="rail-story-chips" hidden=move || !visible.get()>
             {move || {
                 demo.sessions_at(index)
                     .into_iter()
                     .enumerate()
                     .map(|(session_index, session)| {
                         let selected = demo.selected_session.get() == session_index;
-                        let class = if selected {
-                            "border-accent bg-accent text-bg"
-                        } else {
-                            session.health.chip_class()
-                        };
                         view! {
                             <button
                                 type="button"
-                                class=format!(
-                                    "{TAB_RAIL_CONTROL_CLASS} grid h-6 min-w-6 place-items-center rounded-md border px-1 text-micro font-bold tabular-nums {class}",
-                                )
+                                class=format!("{TAB_RAIL_CONTROL_CLASS} rail-story-chip")
+                                data-health=session.health.as_str()
                                 aria-label=format!("{} - {}", session.name, session.health.label())
                                 aria-pressed=selected.to_string()
                                 on:click=move |_| demo.select_session(session_index)
@@ -505,7 +459,7 @@ fn SessionSheet(demo: RailDemo, index: usize, open: RwSignal<bool>) -> impl Into
         >
             {move || {
                 view! {
-                    <div class="flex flex-col pb-4">
+                    <div class="rail-story-sheet">
                         {move || {
                             demo.sessions_at(index)
                                 .into_iter()
@@ -532,10 +486,8 @@ fn SessionSheet(demo: RailDemo, index: usize, open: RwSignal<bool>) -> impl Into
                                         >
                                             <span
                                                 aria-hidden="true"
-                                                class=format!(
-                                                    "h-2 w-2 flex-none rounded-full {}",
-                                                    session.health.dot_class(),
-                                                )
+                                                class="rail-story-session-dot"
+                                                data-health=session.health.as_str()
                                             ></span>
                                             <ListItemText presentation=ListItemTextPresentation::Truncated>
                                                 <span>{session.name}</span>
@@ -647,7 +599,7 @@ fn DemoRail(demo: RailDemo, affordance: SessionAffordance) -> impl IntoView {
 #[component]
 fn HealthControls(demo: RailDemo) -> impl IntoView {
     view! {
-        <div class="flex flex-wrap justify-center gap-1.5">
+        <div class="rail-story-health-controls">
             {SessionHealth::ALL
                 .into_iter()
                 .map(|health| {
@@ -674,15 +626,15 @@ fn DemoCaption(
     #[prop(into)] detail: String,
 ) -> impl IntoView {
     view! {
-        <div class="flex min-h-52 flex-col items-center justify-center gap-3 px-4 text-center">
-            <span class="text-sm font-semibold">{title}</span>
-            <span class="text-xs text-dim">{detail}</span>
-            <span class="font-mono text-xs text-accent" aria-live="polite">
+        <div class="rail-story-caption">
+            <span class="rail-story-caption-title">{title}</span>
+            <span class="rail-story-caption-detail">{detail}</span>
+            <span class="rail-story-caption-status" aria-live="polite">
                 {move || {
                     format!("{} - {}", demo.selected_session_name(), demo.selected_health().label())
                 }}
             </span>
-            <span class="text-micro text-faint">"Set the viewed session's state:"</span>
+            <span class="rail-story-caption-label">"Set the viewed session's state:"</span>
             <HealthControls demo />
         </div>
     }

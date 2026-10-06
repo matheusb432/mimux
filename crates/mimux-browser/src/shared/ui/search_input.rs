@@ -175,8 +175,8 @@ pub fn SearchInput(
                 }
             }
         >
-            <label class="min-w-0 flex-1">
-                <span class="sr-only">{aria_label.clone()}</span>
+            <label class="ui-search-input-label">
+                <span class="ui-accessible-label">{aria_label.clone()}</span>
                 <TextInput
                     node_ref=controller.input
                     test_id=input_test_id

@@ -44,13 +44,13 @@ mod tests {
     use super::*;
 
     fn session(name: &str) -> SessionName {
-        SessionName::try_new(name).unwrap()
+        SessionName::try_new(name.to_owned()).unwrap()
     }
 
     fn targets() -> PushTargets {
         PushTargets::new([PushTarget::new(
-            ProjectName::try_new("Work").unwrap(),
-            ProjectMuxSessionName::try_new("work").unwrap(),
+            ProjectName::try_new("Work".to_owned()).unwrap(),
+            ProjectMuxSessionName::try_new("work".to_owned()).unwrap(),
         )])
     }
 

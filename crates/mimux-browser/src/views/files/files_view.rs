@@ -72,7 +72,7 @@ pub(crate) fn FilesView(
     view! {
         <Screen>
             <FilesAppBar profile_fetch_state on_back />
-            <div class="px-3" data-tour=files_tour::BREADCRUMBS_ANCHOR.value()>
+            <div class="files-breadcrumbs" data-tour=files_tour::BREADCRUMBS_ANCHOR.value()>
                 <FilesBreadcrumbs />
             </div>
             {move || match profile_fetch_outcome.get() {

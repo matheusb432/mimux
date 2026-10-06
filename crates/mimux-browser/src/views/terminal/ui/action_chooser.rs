@@ -55,7 +55,7 @@ pub(crate) fn TerminalActionChooserSheet(
             description
             presentation=DialogSheetPresentation::Floating
         >
-            <div class="min-w-0">
+            <div class="terminal-action-chooser">
                 <TerminalActionSearch query />
                 {leading_choices.run()}
                 <TerminalActionChoices
@@ -77,7 +77,7 @@ fn CreateOptions(on_create_action: Callback<()>, create_options: ViewFn) -> impl
     let i18n = use_i18n();
 
     view! {
-        <p class="profile-editor-section-label mb-2">
+        <p class="profile-editor-section-label terminal-action-chooser-title">
             {move || t_string!(i18n, command_palette.create_new)}
         </p>
         <Card>
@@ -137,7 +137,7 @@ pub(crate) fn TerminalActionChoices(
 
     view! {
         {own_search.then(|| view! { <TerminalActionSearch query /> })}
-        <p class="mb-2 mt-4 terminal-action-section-title">
+        <p class="terminal-action-section-title terminal-action-library-title">
             {move || t_string!(i18n, terminal_editor.available_actions)}
         </p>
         {move || match actions_resource.get() {

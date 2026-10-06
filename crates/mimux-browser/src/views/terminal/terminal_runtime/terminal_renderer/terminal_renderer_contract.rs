@@ -1,10 +1,17 @@
 //! Terminal renderer contract and xterm.js adapter selection.
 
+use mimux_wire::terminal::TerminalDimensions;
+
 use super::super::super::terminal_model::{
-    terminal_input::TerminalInput, terminal_pointer_input::MouseTracking,
+    terminal_input::TerminalInput,
+    terminal_pointer_input::MouseTracking,
+    terminal_selection::{TerminalSelectionEndpoints, TerminalSelectionRange},
 };
-use crate::views::terminal::terminal_settings::{
-    terminal_settings_model::TerminalFontSize, terminal_theme_palette::AnsiPalette,
+use crate::{
+    shared::keyboard_viewport::SoftwareKeyboardShowing,
+    views::terminal::terminal_settings::{
+        terminal_settings_model::TerminalFontSize, terminal_theme_palette::AnsiPalette,
+    },
 };
 
 /// Default number of retained scrollback lines.
@@ -41,7 +48,7 @@ impl TerminalRendererTheme {
 #[derive(Clone, Debug, PartialEq)]
 pub struct TerminalRendererConfig {
     pub font_family: String,
-    pub font_size: f32,
+    pub font_size: TerminalFontSize,
     pub font_weight: String,
     pub font_weight_bold: String,
     pub line_height: f32,
@@ -56,7 +63,7 @@ impl TerminalRendererConfig {
     pub fn new(theme: TerminalRendererTheme, font_size: TerminalFontSize) -> Self {
         Self {
             font_family: format!("'{TERMINAL_FONT_FAMILY}',ui-monospace,monospace"),
-            font_size: font_size.as_xterm_f32(),
+            font_size,
             // Regular is too thin at phone terminal sizes; the embedded font includes Medium.
             font_weight: "500".to_string(),
             font_weight_bold: "700".to_string(),
@@ -68,27 +75,48 @@ impl TerminalRendererConfig {
         }
     }
 
-    pub(in crate::views::terminal) fn font_face_load_descriptors(&self) -> [String; 2] {
+    pub(in crate::views::terminal) fn font_face_load_descriptors(&self) -> [String; 3] {
         [
+            // xterm measures cells with the family at its default weight.
+            format!("1em '{TERMINAL_FONT_FAMILY}'"),
             format!("{} 1em '{TERMINAL_FONT_FAMILY}'", self.font_weight),
             format!("{} 1em '{TERMINAL_FONT_FAMILY}'", self.font_weight_bold),
         ]
     }
 }
 
-/// Creates the configured terminal renderer.
+/// Creates the configured terminal renderer at the dimensions it starts with before it can fit.
 pub fn create_terminal_renderer(
     configuration: &TerminalRendererConfig,
+    dimensions_initial: Option<TerminalDimensions>,
 ) -> Box<dyn TerminalRenderer> {
-    Box::new(super::xterm_renderer::XtermRenderer::new(configuration))
+    Box::new(super::xterm_renderer::XtermRenderer::new(
+        configuration,
+        dimensions_initial,
+    ))
+}
+
+/// How a fit chooses the row count; columns always fill the host width.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TerminalFitRows {
+    /// Fills the host height.
+    Fill,
+    /// Keeps the current rows while the cursor block fits the host the keyboard leaves, so the
+    /// program does not redraw, and shifts the grid to keep that block in view.
+    ///
+    /// Once the block outgrows that host, fits fill it until this showing ends, so full-screen
+    /// programs lay out for the visible rows instead.
+    Keep(SoftwareKeyboardShowing),
 }
 
 /// A mounted terminal surface for PTY output and user input.
 pub trait TerminalRenderer {
-    /// Discards the previous stream, preserving the negotiated dimensions and input binding.
+    /// Discards the previous stream's screen and history while holding its last repaint.
     fn start_fresh_stream(&self);
-    /// Attach to a DOM element and start rendering.
-    fn mount(&self, node: &web_sys::Element);
+    /// Keeps the current repaint until the output that follows settles, within a deadline.
+    fn hold_repaint(&self);
+    /// Attaches to a DOM element; rendering starts at the first fit with layout.
+    fn mount(&self, node: &web_sys::Element, rows: TerminalFitRows);
     /// Move browser focus back to the terminal's input surface.
     fn focus(&self);
     /// Release browser focus before the terminal's input surface is hidden.
@@ -101,20 +129,24 @@ pub trait TerminalRenderer {
     ///
     /// Call this at most once per renderer because xterm accumulates listeners.
     fn on_input(&self, input_handler: Box<dyn Fn(TerminalInput) + 'static>);
-    /// Registers the callback for applied dimension changes, once per renderer.
-    fn on_resize(&self, handler: std::rc::Rc<dyn Fn(u16, u16)>);
+    /// Registers the callback for each fit to a laid-out host, once per renderer.
+    fn on_fit(&self, handler: std::rc::Rc<dyn Fn(u16, u16)>);
+    /// Registers the callback for selection, scroll, and dimension changes, once per renderer.
+    fn on_selection_layout_change(&self, handler: std::rc::Rc<dyn Fn()>);
     /// Coalesces layout requests until queued output has been parsed, then fits and repaints.
-    fn fit(&self);
-    /// Keeps the negotiated size stable while a replacement stream is opening.
-    fn cancel_pending_fit(&self);
+    ///
+    /// A renderer without known rows fills the host instead of keeping them.
+    fn fit(&self, rows: TerminalFitRows);
     /// Scrolls local history by signed line count.
     fn scroll_lines(&self, lines: i32);
     /// Whether the foreground program has enabled mouse tracking.
     fn mouse_tracking(&self) -> MouseTracking;
     /// Returns the current `(columns, rows)` without re-fitting.
     fn dims(&self) -> (u16, u16);
-    /// Selects a zero-based xterm buffer range.
-    fn select(&self, column: u32, row: u32, length: u32);
+    /// Replaces the selection with the cells between two buffer endpoints.
+    fn select(&self, endpoints: TerminalSelectionEndpoints);
+    /// Returns the buffer cells of the current selection.
+    fn selection_range(&self) -> Option<TerminalSelectionRange>;
     /// Returns the exact text in xterm's current selection.
     fn selection_text(&self) -> String;
     /// Clears xterm's current selection.
@@ -152,7 +184,11 @@ mod tests {
         assert_eq!(configuration.font_weight_bold, "700");
         assert_eq!(
             configuration.font_face_load_descriptors(),
-            ["500 1em 'Maple Mono'", "700 1em 'Maple Mono'"]
+            [
+                "1em 'Maple Mono'",
+                "500 1em 'Maple Mono'",
+                "700 1em 'Maple Mono'"
+            ]
         );
     }
 

@@ -1,6 +1,41 @@
-use std::{fmt, time::Duration};
+use std::{fmt, num::NonZeroU16, str::FromStr, time::Duration};
 
 use thiserror::Error;
+
+/// A fixed listener port in persisted configuration or an installed command.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ConfiguredServerPort(NonZeroU16);
+
+#[derive(Debug, Error)]
+#[error("port must be an integer from 1 through 65535")]
+pub struct ConfiguredServerPortError;
+
+impl ConfiguredServerPort {
+    pub fn try_new(value: u16) -> Result<Self, ConfiguredServerPortError> {
+        NonZeroU16::new(value)
+            .map(Self)
+            .ok_or(ConfiguredServerPortError)
+    }
+
+    #[must_use]
+    pub const fn get(self) -> u16 {
+        self.0.get()
+    }
+}
+
+impl fmt::Display for ConfiguredServerPort {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(formatter)
+    }
+}
+
+impl FromStr for ConfiguredServerPort {
+    type Err = ConfiguredServerPortError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::try_new(value.parse().map_err(|_| ConfiguredServerPortError)?)
+    }
+}
 
 #[derive(Clone)]
 pub struct ConnectionCredential(String);
@@ -120,6 +155,42 @@ pub struct ConnectionLabel(String);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConnectionOrigin(url::Url);
 
+/// A connection origin whose scheme is HTTPS.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HttpsConnectionOrigin(ConnectionOrigin);
+
+impl HttpsConnectionOrigin {
+    pub fn try_new(value: &str) -> Result<Self, ConnectionValueError> {
+        Self::try_from(ConnectionOrigin::parse(value)?)
+    }
+
+    #[must_use]
+    pub const fn as_origin(&self) -> &ConnectionOrigin {
+        &self.0
+    }
+
+    #[must_use]
+    pub fn into_origin(self) -> ConnectionOrigin {
+        self.0
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+impl TryFrom<ConnectionOrigin> for HttpsConnectionOrigin {
+    type Error = ConnectionValueError;
+
+    fn try_from(value: ConnectionOrigin) -> Result<Self, Self::Error> {
+        if !value.is_secure() {
+            return Err(ConnectionValueError);
+        }
+        Ok(Self(value))
+    }
+}
+
 #[derive(Debug, Error)]
 #[error("the connection value is invalid")]
 pub struct ConnectionValueError;
@@ -148,12 +219,12 @@ impl PairedDeviceId {
 }
 
 impl ConnectionLabel {
-    pub fn parse(value: &str) -> Result<Self, ConnectionValueError> {
-        let value = value.trim();
+    pub fn parse(mut value: String) -> Result<Self, ConnectionValueError> {
+        crate::text::trim(&mut value);
         if value.is_empty() || value.chars().count() > 80 || value.chars().any(char::is_control) {
             return Err(ConnectionValueError);
         }
-        Ok(Self(value.to_owned()))
+        Ok(Self(value))
     }
 
     #[must_use]
@@ -327,7 +398,7 @@ pub const TAILSCALE_CLI_DURATION_MAX: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Debug)]
 pub enum TailscaleAccess {
-    Enabled(ConnectionOrigin),
+    Enabled(HttpsConnectionOrigin),
     Available,
     Conflict(String),
     Unavailable(TailscaleUnavailable),

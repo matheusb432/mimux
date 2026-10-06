@@ -1,0 +1,60 @@
+@use "../../../shared/styles/mixins" as ui;
+@use "../../../shared/styles/management" as management;
+
+@mixin tooltip {
+  .settings-sort-tooltip-trigger {
+    display: grid;
+    height: var(--spacing-touch-target);
+    width: var(--spacing-touch-target);
+    flex-shrink: 0;
+    cursor: pointer;
+    place-items: center;
+    border-radius: ui.$round-radius;
+    color: var(--dim);
+
+    @include ui.hover {
+      background-color: var(--surface2);
+    }
+
+    &:focus-visible {
+      outline: 2px solid var(--accent);
+    }
+
+    &:active {
+      background-color: var(--surface2);
+    }
+  }
+
+  .settings-sort-tooltip {
+    position: absolute;
+    top: 100%;
+    right: 0;
+    z-index: 10;
+    max-width: 100%;
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--line);
+    background-color: var(--surface2);
+    padding-inline: ui.space(3);
+    padding-block: ui.space(2);
+    @include ui.type(xs);
+    color: var(--text);
+    --surface-shadow: 0 20px 48px rgb(0 0 0 / 40%);
+    @include ui.shadow-stack;
+  }
+}
+
+@mixin setting {
+  .settings-sort-setting {
+    position: relative;
+  }
+
+  .settings-sort-actions {
+    display: flex;
+    align-items: center;
+    padding-right: var(--spacing);
+  }
+
+  .settings-sort-caption {
+    @include management.hint;
+  }
+}

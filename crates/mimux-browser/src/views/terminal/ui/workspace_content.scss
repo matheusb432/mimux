@@ -1,0 +1,13 @@
+@mixin workspace-swipe-content-components {
+  .workspace-swipe-content {
+    display: flex;
+    min-height: 0;
+    flex: 1;
+    touch-action: pan-y;
+    flex-direction: column;
+
+    .ui-screen-body {
+      touch-action: pan-y;
+    }
+  }
+}

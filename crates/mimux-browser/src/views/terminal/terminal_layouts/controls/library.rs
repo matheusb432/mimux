@@ -82,7 +82,7 @@ pub(super) fn ControlLibrary(workspace: Workspace) -> impl IntoView {
                 query
                 leading_choices=ViewFn::from(move || {
                     view! {
-                        <p class="terminal-action-section-title mb-2 mt-4">
+                        <p class="terminal-action-section-title terminal-action-library-title">
                             {move || t_string!(i18n, floating_controls.title)}
                         </p>
                         <Card>

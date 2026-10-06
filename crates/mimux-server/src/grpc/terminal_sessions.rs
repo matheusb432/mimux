@@ -13,7 +13,7 @@ use tonic::{Code, Request, Response, Status};
 
 use crate::{
     grpc::{error_detail, invalid_argument, logged_status},
-    state::AppState,
+    state::{AppState, CommittedChange},
 };
 
 #[derive(Clone)]
@@ -40,10 +40,18 @@ impl TerminalSessionService for TerminalSessionApi {
                 session_name: session_name.clone(),
             },
             self.state.terminal.clone(),
+            &self.state.database,
         )
         .await
         .map_err(|error| match error {
             DeleteTerminalSessionError::NotFound => Status::not_found("terminal session not found"),
+            DeleteTerminalSessionError::Persistence(_) => logged_status(
+                "closing deleted terminal tab failed",
+                &error,
+                Code::Internal,
+                "terminal tab deletion failed",
+                error_detail(ErrorReason::Unexpected),
+            ),
             _ => logged_status(
                 "deleting terminal session failed",
                 &error,
@@ -52,6 +60,9 @@ impl TerminalSessionService for TerminalSessionApi {
                 error_detail(ErrorReason::TerminalUnavailable),
             ),
         })?;
+        self.state
+            .committed_changes
+            .publish(CommittedChange::ProjectCatalog);
         self.state.recent_file_sessions.remove(&session_name);
         Ok(Response::new(DeleteTerminalSessionResponse {}))
     }

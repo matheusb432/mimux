@@ -8,10 +8,8 @@ features = ["component-preview"]
 watch = [
     ".",
     "../Cargo.toml",
-    "../src/app/styles",
-    "../src/shared/theme",
-    "../src/shared/theme.rs",
-    "../src/shared/ui",
+    "../src",
+    "../index.scss",
 ]
 ignore = ["dist"]
 
@@ -37,4 +35,4 @@ command_arguments = [
 [[hooks]]
 stage = "pre_build"
 command = "cargo"
-command_arguments = ["run", "--quiet", "--package", "xtask", "--", "tailwind"]
+command_arguments = ["run", "--quiet", "--package", "xtask", "--", "styles"]

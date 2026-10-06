@@ -1,0 +1,165 @@
+@use "../styles/mixins" as ui;
+
+@mixin base {
+  .ui-button {
+    display: inline-flex;
+    min-height: var(--spacing-touch-target);
+    cursor: pointer;
+    align-items: center;
+    justify-content: center;
+    gap: ui.space(2);
+    border-style: solid;
+    border-width: 1px;
+    font-weight: var(--font-weight-semibold);
+
+    @include ui.motion {
+      @include ui.transition((transform, translate, scale, rotate));
+    }
+
+    &:focus {
+      outline-style: none;
+    }
+
+    &:focus-visible {
+      --focus-ring-shadow: var(--focus-ring-inset,) 0 0 0 calc(2px + var(--focus-ring-offset)) var(--focus-ring-color, currentcolor);
+      @include ui.shadow-stack;
+    }
+
+    &:disabled {
+      cursor: default;
+      opacity: 40%;
+    }
+
+    &:active {
+      @include ui.motion {
+        scale: 95% 95%;
+      }
+    }
+
+    &[data-size="standard"] {
+      border-radius: var(--radius-xl);
+      padding-inline: ui.space(4);
+      padding-block: ui.space(2);
+      @include ui.type(sm);
+    }
+
+    &[data-size="compact"] {
+      border-radius: var(--radius-lg);
+      padding-inline: ui.space(3);
+      padding-block: ui.space(1.5);
+      @include ui.type(xs);
+    }
+
+    &[data-variant="primary"] {
+      border-color: var(--accent);
+      background-color: var(--accent);
+      color: var(--bg2);
+    }
+
+    &[data-variant="primary"]:hover {
+      @media (hover: hover) {
+        @include ui.alpha(background-color, var(--accent), 90%);
+      }
+    }
+
+    &[data-variant="primary"]:focus-visible {
+      --focus-ring-color: var(--accent);
+    }
+
+    &[data-variant="primary"]:disabled:hover {
+      @media (hover: hover) {
+        background-color: var(--accent);
+      }
+    }
+
+    &[data-variant="secondary"] {
+      border-color: var(--line);
+      background-color: var(--bg);
+      color: var(--text);
+    }
+
+    &[data-variant="secondary"]:hover {
+      @media (hover: hover) {
+        background-color: var(--surface2);
+      }
+    }
+
+    &[data-variant="secondary"]:focus-visible {
+      --focus-ring-color: var(--accent);
+    }
+
+    &[data-variant="secondary"]:disabled:hover {
+      @media (hover: hover) {
+        background-color: var(--bg);
+      }
+    }
+
+    &[data-variant="danger"] {
+      border-color: var(--danger);
+      background-color: var(--danger);
+      color: var(--bg2);
+    }
+
+    &[data-variant="danger"]:hover {
+      @media (hover: hover) {
+        @include ui.alpha(background-color, var(--danger), 90%);
+      }
+    }
+
+    &[data-variant="danger"]:focus-visible {
+      --focus-ring-color: var(--danger);
+    }
+
+    &[data-variant="danger"]:disabled:hover {
+      @media (hover: hover) {
+        background-color: var(--danger);
+      }
+    }
+
+    &[data-variant="ghost"] {
+      border-color: transparent;
+      background-color: transparent;
+      color: var(--dim);
+    }
+
+    &[data-variant="ghost"]:hover {
+      @media (hover: hover) {
+        background-color: var(--surface);
+        color: var(--text);
+      }
+    }
+
+    &[data-variant="ghost"]:focus-visible {
+      --focus-ring-color: var(--accent);
+    }
+
+    &[data-variant="ghost"]:disabled:hover {
+      @media (hover: hover) {
+        background-color: transparent;
+        color: var(--dim);
+      }
+    }
+
+    &[data-variant="accent-subtle"] {
+      @include ui.alpha(border-color, var(--accent), 30%);
+      @include ui.alpha(background-color, var(--accent), 10%);
+      color: var(--accent);
+    }
+
+    &[data-variant="accent-subtle"]:hover {
+      @media (hover: hover) {
+        @include ui.alpha(background-color, var(--accent), 20%);
+      }
+    }
+
+    &[data-variant="accent-subtle"]:focus-visible {
+      --focus-ring-color: var(--accent);
+    }
+
+    &[data-variant="accent-subtle"]:disabled:hover {
+      @media (hover: hover) {
+        @include ui.alpha(background-color, var(--accent), 10%);
+      }
+    }
+  }
+}

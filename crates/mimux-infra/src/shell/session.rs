@@ -198,12 +198,12 @@ impl ManagedShell {
         lock_recover(&self.output).detach(identity);
     }
 
-    pub(super) fn resize(&self, columns: u16, rows: u16) -> anyhow::Result<()> {
+    pub(super) fn resize(&self, dimensions: TerminalDimensions) -> anyhow::Result<()> {
         let process = lock_recover(&self.process);
         process
             .as_ref()
             .context("shell has ended")?
-            .resize(columns, rows)
+            .resize(dimensions)
     }
 }
 
@@ -338,7 +338,9 @@ struct ShellAttachment {
 struct UnavailableWorkingDirectory;
 
 impl TerminalWorkingDirectory for UnavailableWorkingDirectory {
-    fn current_directory(&self) -> Result<std::path::PathBuf, TerminalWorkingDirectoryError> {
+    fn current_directory(
+        &self,
+    ) -> Result<mimux_models::files::AbsolutePath, TerminalWorkingDirectoryError> {
         Err(TerminalWorkingDirectoryError::Unavailable)
     }
 }
@@ -362,8 +364,8 @@ impl TerminalSession for ShellAttachment {
         )
     }
 
-    fn resize(&self, columns: u16, rows: u16) -> anyhow::Result<()> {
-        self.shell.resize(columns, rows)
+    fn resize(&self, dimensions: TerminalDimensions) -> anyhow::Result<()> {
+        self.shell.resize(dimensions)
     }
 
     fn shutdown(self: Box<Self>) {}

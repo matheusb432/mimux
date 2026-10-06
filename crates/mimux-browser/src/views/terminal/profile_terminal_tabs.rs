@@ -8,6 +8,7 @@ use leptos::{prelude::*, task::spawn_local};
 use leptos_router::NavigateOptions;
 use mimux_client::{MimuxClient, request};
 use mimux_models::{ProfileId, ProfileTerminalTabs, ProjectId, SessionName};
+use mimux_transport::limits::{FOREGROUND_RECOVERY_TIMEOUT_MS, STREAM_CONNECTION_OPEN_TIMEOUT_MS};
 use mimux_wire::pb::{
     CloseProfileTerminalTabsRequest, ErrorReason, OpenProfileTerminalTabRequest,
     WatchProfileTerminalTabsRequest, WatchProfileTerminalTabsResponse,
@@ -17,6 +18,7 @@ use super::terminal_state::TerminalSessionsContext;
 use crate::{
     shared::{
         error::{log_error, log_warning},
+        foreground::{ForegroundContext, ForegroundGeneration},
         grpc::RequestError,
         unsaved_changes::use_guarded_navigate,
     },
@@ -25,6 +27,12 @@ use crate::{
 
 const STREAM_RECONNECT_DELAY_INITIAL_MS: u32 = 250;
 const STREAM_RECONNECT_DELAY_MAX_MS: u32 = 5_000;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct TabsSubscriptionKey {
+    profile_id: Option<ProfileId>,
+    foreground_generation: ForegroundGeneration,
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct ProfileTerminalTabsContext {
@@ -35,6 +43,40 @@ pub(crate) struct ProfileTerminalTabsContext {
 }
 
 impl ProfileTerminalTabsContext {
+    fn track_project_selection(self, terminal_sessions: TerminalSessionsContext) {
+        Effect::new(move |_| {
+            let Some(active) = terminal_sessions.active_terminal.get() else {
+                return;
+            };
+            let Some(key) = self.tabs.with(|tabs| {
+                let tabs = tabs.as_ref()?;
+                let project_id = tabs.project_id_for_session(&active)?.clone();
+                Some((tabs.profile_id(), project_id))
+            }) else {
+                return;
+            };
+            if self
+                .project_selections
+                .with_untracked(|selections| selections.get(&key) == Some(&active))
+            {
+                return;
+            }
+            self.project_selections.update(|selections| {
+                _ = selections.insert(key, active);
+            });
+        });
+    }
+
+    pub(in crate::views::terminal) fn remove_deleted_session(self, name: &SessionName) {
+        self.tabs.update(|tabs| {
+            if let Some(tabs) = tabs {
+                tabs.remove_session(name);
+            }
+        });
+        self.project_selections
+            .update(|selections| selections.retain(|_, selected| selected != name));
+    }
+
     #[must_use]
     pub(crate) fn active_profile_loaded(self) -> bool {
         self.active_profile_loaded.get()
@@ -166,8 +208,9 @@ pub(crate) fn provide_profile_terminal_tabs() {
     let grpc_client = expect_context::<MimuxClient>();
     let terminal_sessions = expect_context::<TerminalSessionsContext>();
     let active_profile = use_get_active_profile();
-    let stream_profile_id = RwSignal::new(None::<ProfileId>);
+    let stream_key = RwSignal::new(None::<TabsSubscriptionKey>);
     let abort_handle = RwSignal::<Option<AbortHandle>, LocalStorage>::new_local(None);
+    let foreground = expect_context::<ForegroundContext>();
     let workspace_routes = expect_context::<crate::app::WorkspaceRoutes>();
     let navigate = use_guarded_navigate();
     let navigate_to_picker = Callback::new(move |()| {
@@ -190,22 +233,15 @@ pub(crate) fn provide_profile_terminal_tabs() {
         );
     });
 
-    Effect::new(move |_| {
-        let Some(active) = terminal_sessions.active_terminal.get() else {
-            return;
-        };
-        let Some(tabs) = context.tabs.get() else {
-            return;
-        };
-        let Some(project_id) = tabs.project_id_for_session(&active).cloned() else {
-            return;
-        };
-        context
-            .project_selections
-            .update(|selections| _ = selections.insert((tabs.profile_id(), project_id), active));
-    });
+    context.track_project_selection(terminal_sessions);
 
     Effect::new(move |_| {
+        let foreground_generation = foreground.generation();
+        if !foreground.is_visible() {
+            abort_current_stream(abort_handle);
+            stream_key.set(None);
+            return;
+        }
         let Some(profile_result) = active_profile.get() else {
             context.active_profile_loaded.set(false);
             return;
@@ -217,12 +253,21 @@ pub(crate) fn provide_profile_terminal_tabs() {
         let profile_id = profile.as_ref().map(mimux_models::Profile::id);
         context.active_profile_loaded.set(true);
         context.active_profile_id.set(profile_id);
-        if stream_profile_id.get_untracked() == profile_id {
+        let key = TabsSubscriptionKey {
+            profile_id,
+            foreground_generation,
+        };
+        let previous_key = stream_key.get_untracked();
+        if previous_key == Some(key) {
             return;
         }
 
+        let foreground_recovery = previous_key
+            .map(|key| key.foreground_generation)
+            .unwrap_or_default()
+            != foreground_generation;
         abort_current_stream(abort_handle);
-        stream_profile_id.set(profile_id);
+        stream_key.set(Some(key));
         let Some(profile_id) = profile_id else {
             apply_no_profile(context, terminal_sessions, navigate_to_picker);
             return;
@@ -239,6 +284,7 @@ pub(crate) fn provide_profile_terminal_tabs() {
                 terminal_sessions,
                 navigate_to_picker,
                 navigate_to_terminal,
+                foreground_recovery,
             );
             let _ = Abortable::new(watch, registration).await;
         });
@@ -262,16 +308,24 @@ async fn watch_tabs(
     terminal_sessions: TerminalSessionsContext,
     navigate_to_picker: Callback<()>,
     navigate_to_terminal: Callback<SessionName>,
+    foreground_recovery: bool,
 ) {
     let mut reconnect_delay_ms = STREAM_RECONNECT_DELAY_INITIAL_MS;
+    let mut open_timeout_ms = if foreground_recovery {
+        FOREGROUND_RECOVERY_TIMEOUT_MS
+    } else {
+        STREAM_CONNECTION_OPEN_TIMEOUT_MS
+    };
     loop {
-        let response = crate::shared::streaming::Updates::open(
+        let response = crate::shared::streaming::Updates::open_with_timeout(
             grpc_client.clone(),
             mimux_wire::pb::stream_open::Request::ProfileTabs(WatchProfileTerminalTabsRequest {
                 profile_id: *profile_id.as_ref(),
             }),
+            open_timeout_ms,
         )
         .await;
+        open_timeout_ms = STREAM_CONNECTION_OPEN_TIMEOUT_MS;
         match response {
             Ok(response) => {
                 reconnect_delay_ms = STREAM_RECONNECT_DELAY_INITIAL_MS;
@@ -551,8 +605,8 @@ mod tests {
 
     fn tab(project_id: &str, session_name: &str) -> ProfileTerminalTab {
         ProfileTerminalTab::new(
-            ProjectId::try_new(project_id).unwrap(),
-            SessionName::try_new(session_name).unwrap(),
+            ProjectId::try_new(project_id.to_owned()).unwrap(),
+            SessionName::try_new(session_name.to_owned()).unwrap(),
         )
     }
 
@@ -574,9 +628,9 @@ mod tests {
         let selections = HashMap::from([(
             (
                 ProfileId::try_new(1).unwrap(),
-                ProjectId::try_new("MUX").unwrap(),
+                ProjectId::try_new("MUX".to_owned()).unwrap(),
             ),
-            SessionName::try_new("mux").unwrap(),
+            SessionName::try_new("mux".to_owned()).unwrap(),
         )]);
 
         assert_eq!(
@@ -584,9 +638,9 @@ mod tests {
                 Some(&previous),
                 &remaining,
                 &selections,
-                &SessionName::try_new("mux-1").unwrap(),
+                &SessionName::try_new("mux-1".to_owned()).unwrap(),
             ),
-            Some(SessionName::try_new("mux").unwrap())
+            Some(SessionName::try_new("mux".to_owned()).unwrap())
         );
 
         let without_project = tabs(&[("LOM", "loom")]);
@@ -595,31 +649,36 @@ mod tests {
                 Some(&previous),
                 &without_project,
                 &selections,
-                &SessionName::try_new("mux-1").unwrap(),
+                &SessionName::try_new("mux-1".to_owned()).unwrap(),
             ),
-            Some(SessionName::try_new("loom").unwrap())
+            Some(SessionName::try_new("loom".to_owned()).unwrap())
         );
     }
 
     #[test]
     fn closed_tabs_clear_only_their_profiles_browser_local_selection() {
         let profile_id = ProfileId::try_new(1).unwrap();
-        let project_id = ProjectId::try_new("MUX").unwrap();
+        let project_id = ProjectId::try_new("MUX".to_owned()).unwrap();
         let other_profile_id = ProfileId::try_new(2).unwrap();
         let mut selections = HashMap::from([
             (
                 (profile_id, project_id.clone()),
-                SessionName::try_new("mux-1").unwrap(),
+                SessionName::try_new("mux-1".to_owned()).unwrap(),
             ),
             (
                 (other_profile_id, project_id),
-                SessionName::try_new("mux-1").unwrap(),
+                SessionName::try_new("mux-1".to_owned()).unwrap(),
             ),
         ]);
 
         prune_closed_selections(&mut selections, &tabs(&[("MUX", "mux")]));
 
-        assert!(!selections.contains_key(&(profile_id, ProjectId::try_new("MUX").unwrap())));
-        assert!(selections.contains_key(&(other_profile_id, ProjectId::try_new("MUX").unwrap())));
+        assert!(
+            !selections.contains_key(&(profile_id, ProjectId::try_new("MUX".to_owned()).unwrap()))
+        );
+        assert!(selections.contains_key(&(
+            other_profile_id,
+            ProjectId::try_new("MUX".to_owned()).unwrap()
+        )));
     }
 }

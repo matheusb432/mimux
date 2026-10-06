@@ -1,0 +1,93 @@
+@use "../../views/terminal/ui/workspace_content" as ui-workspace-content;
+@use "../../views/terminal/ui/terminal_tabs" as ui-terminal-tabs;
+@use "../../views/terminal/ui/project_sessions" as ui-project-sessions;
+@use "../../views/terminal/terminal_picker_view" as terminal-picker-view;
+@use "../../views/terminal/terminal_session_renderer_host" as terminal-session-renderer-host;
+@use "../../views/terminal/terminal" as terminal;
+@use "../../views/terminal/ui/terminal_selection_overlay" as ui-terminal-selection-overlay;
+@use "../../views/terminal/ui/terminal_floating_control_visibility" as ui-terminal-floating-control-visibility;
+@use "../../views/terminal/ui/terminal_quick_read" as ui-terminal-quick-read;
+@use "../../views/terminal/ui/terminal_status" as ui-terminal-status;
+@use "../../views/terminal/ui/profile_switcher" as ui-profile-switcher;
+@use "../../views/terminal/terminal_settings_view" as terminal-settings-view;
+@use "../../views/terminal/ui/action_chooser" as ui-action-chooser;
+@use "../../views/terminal/terminal_actions_view/editor" as terminal-actions-view-editor;
+@use "../../views/terminal/ui/action_form" as ui-action-form;
+
+@layer components;
+
+@layer components {
+  @include ui-workspace-content.workspace-swipe-content-components;
+
+  @include ui-terminal-tabs.terminal-drawer-modes-components;
+
+  @include ui-project-sessions.terminal-project-sessions-components;
+
+  @include ui-terminal-tabs.terminal-tab-status-components;
+
+  @include terminal-picker-view.terminal-notice-badge-components;
+
+  @include terminal-session-renderer-host.terminal-renderer-host-components;
+
+  @include terminal.terminal-session-viewport-components;
+
+  @include ui-terminal-selection-overlay.terminal-selection-overlay-components;
+
+  @include terminal.terminal-connection-recovery-components;
+
+  @include ui-terminal-floating-control-visibility.terminal-floating-control-surface-components;
+
+  @include ui-terminal-quick-read.terminal-recent-files-trigger-components;
+
+  @include ui-terminal-status.terminal-status-glyph-components;
+
+  @include ui-profile-switcher.terminal-profile-trigger-components;
+
+  @include terminal-settings-view.terminal-palette-preview-components;
+
+  @include ui-action-chooser.terminal-action-section-title-components;
+
+  @include terminal-actions-view-editor.terminal-action-placement-panel-components;
+
+  @include ui-terminal-tabs.terminal-session-segments-components;
+
+  @include ui-terminal-floating-control-visibility.floating-control-hover-timing;
+}
+
+@include ui-project-sessions.terminal-session-feedback-animations;
+
+@layer compositions {
+  @include terminal.terminal-view-body-composition;
+
+  @include terminal-settings-view.terminal-bandwidth-control-composition;
+
+  @include terminal-picker-view.terminal-picker-heading-composition;
+
+  @include terminal-actions-view-editor.terminal-action-editor-section-composition;
+
+  @include ui-action-chooser.terminal-action-library-title-composition;
+
+  @include ui-action-form.terminal-action-form-hint-composition;
+
+  @include ui-terminal-tabs.terminal-tabs-toggle-icon-composition;
+
+  @include ui-project-sessions.terminal-session-actions-delete-label-composition;
+
+  @include ui-profile-switcher.terminal-profile-title-composition;
+
+  @include ui-terminal-status.terminal-status-idle-composition;
+
+  @include terminal.terminal-picker-more-composition;
+
+  @include ui-action-form.terminal-item-label-field-composition;
+
+  @include terminal.terminal-action-form-description-composition;
+
+  @include terminal-picker-view.terminal-notice-badge-composition;
+
+  @include ui-terminal-status.terminal-status-glyph-composition;
+
+  @include ui-profile-switcher.terminal-profile-trigger-composition;
+
+  @include ui-terminal-floating-control-visibility.terminal-floating-control-surface-composition;
+}

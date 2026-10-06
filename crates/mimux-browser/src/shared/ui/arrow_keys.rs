@@ -42,7 +42,6 @@ pub fn ArrowKeys(
                 if interaction.active_direction().is_some() { "active" } else { "idle" }
             }
             class="ui-arrow-keys"
-            class:opacity-40=move || disabled.get()
             on:pointerdown=|event| {
                 event.prevent_default();
                 event.stop_propagation();

@@ -213,20 +213,25 @@ fn synchronize_terminal_session_mount(
     let terminal_settings = expect_context::<TerminalSettingsContext>();
     let terminal_sessions_ctx = expect_context::<TerminalSessionsContext>();
     let terminal_session_state = expect_context::<TerminalSessionState>();
+    let bandwidth_preference = expect_context::<
+        crate::views::settings::terminal_bandwidth_preference::TerminalBandwidthPreference,
+    >();
     let toasts = expect_context::<ToastContext>();
     let i18n = use_i18n();
     let mount_error_message =
         td_string!(i18n.get_locale_untracked(), terminal.renderer_failed).to_owned();
+    // Settings are captured for this mount; persistent renderers retain them until remount.
+    let (font_size, terminal_theme) = terminal_settings
+        .settings
+        .with_untracked(|settings| (settings.font_size(), settings.terminal_theme()));
 
     Effect::new(move |_| {
         let Some(host_element) = terminal_host.get() else {
             return;
         };
 
-        // Settings are captured for this mount; persistent renderers retain them until remount.
-        let settings = terminal_settings.settings.get_untracked();
-        let theme = TerminalRendererTheme::from_palette(&colors_for(settings.terminal_theme()));
-        let configuration = TerminalRendererConfig::new(theme, settings.font_size());
+        let theme = TerminalRendererTheme::from_palette(&colors_for(terminal_theme));
+        let configuration = TerminalRendererConfig::new(theme, font_size);
         let session_name = session_name.clone();
         let ended_handler = Rc::new(move || on_ended.run(())) as Rc<dyn Fn()>;
         let missing_handler =
@@ -235,6 +240,7 @@ fn synchronize_terminal_session_mount(
             client.clone(),
             terminal_sessions_ctx,
             terminal_session_state,
+            bandwidth_preference.mode,
             generation,
             ended_handler,
             missing_handler,

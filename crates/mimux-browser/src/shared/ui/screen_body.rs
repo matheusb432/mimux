@@ -16,9 +16,9 @@ pub enum ScreenBodyPresentation {
 
 impl ScreenBodyPresentation {
     #[inline]
-    const fn padding_class(self) -> &'static str {
+    const fn as_class(self) -> &'static str {
         match self {
-            Self::Standard | Self::Settings => "pt-1.5",
+            Self::Standard | Self::Settings => "ui-screen-body-standard",
             Self::Files | Self::Picker => "",
         }
     }
@@ -40,7 +40,7 @@ pub fn ScreenBody(
                     on_scroll.run(event);
                 }
             }
-            class=format!("ui-screen-body [&>*]:shrink-0 {}", presentation.padding_class())
+            class=format!("ui-screen-body {}", presentation.as_class())
         >
             {children()}
         </div>

@@ -2,7 +2,7 @@ use std::{path::PathBuf, process::Stdio, time::Duration};
 
 use anyhow::Context as _;
 use mimux_models::connections::{
-    ConnectionOrigin, TAILSCALE_CLI_DURATION_MAX, TailscaleAccess, TailscaleUnavailable,
+    HttpsConnectionOrigin, TAILSCALE_CLI_DURATION_MAX, TailscaleAccess, TailscaleUnavailable,
     TailscaleUnavailableReason,
 };
 use serde::Deserialize;
@@ -253,8 +253,8 @@ fn decode_report(
     );
     match report.state {
         CliState::Enabled { url } => {
-            let origin = ConnectionOrigin::parse(&url)?;
-            anyhow::ensure!(origin.is_secure(), "Tailscale reported a non-HTTPS origin");
+            let origin = HttpsConnectionOrigin::try_new(&url)
+                .context("Tailscale reported an invalid HTTPS origin")?;
             Ok(TailscaleAccess::Enabled(origin))
         }
         CliState::Disabled => Ok(TailscaleAccess::Available),

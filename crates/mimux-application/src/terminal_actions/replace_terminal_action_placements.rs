@@ -237,12 +237,15 @@ fn plan_command_palette_placement_changes(
         if let Some(change) = change {
             changes.push(change);
         }
-        resulting_menus.push(CmdPaletteMenu::new(
-            menu.id(),
-            menu.label().clone(),
-            menu.icon().clone(),
-            resulting_entries,
-        ));
+        resulting_menus.push(
+            CmdPaletteMenu::try_new(
+                menu.id(),
+                menu.label().clone(),
+                menu.icon().clone(),
+                resulting_entries,
+            )
+            .context("validating resulting menu entries")?,
+        );
     }
     CmdPaletteMenuGraph::try_new(graph.root_menu_id(), resulting_menus)
         .context("validating resulting command palette")?;

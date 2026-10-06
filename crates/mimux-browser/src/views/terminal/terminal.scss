@@ -1,0 +1,126 @@
+@use "../../shared/styles/mixins" as ui;
+
+@mixin terminal-session-viewport-components {
+  .terminal-session-viewport {
+    position: relative;
+    order: 2;
+    min-height: 0;
+    flex: 1;
+    overflow: hidden;
+  }
+
+  .terminal-session-panel {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    min-height: 0;
+    flex-direction: column;
+  }
+}
+
+@mixin terminal-connection-recovery-components {
+  .terminal-connection-recovery {
+    display: flex;
+    min-height: var(--spacing-touch-target);
+    align-items: center;
+    gap: ui.space(2);
+    border-top-style: solid;
+    border-top-width: 1px;
+    border-color: var(--line);
+    background-color: var(--surface);
+    padding-inline: ui.space(3);
+    padding-block: ui.space(2);
+  }
+
+  .terminal-connection-error {
+    min-width: 0;
+    flex: 1;
+    @include ui.type(xs);
+    font-weight: var(--font-weight-semibold);
+    color: var(--danger);
+  }
+
+  .terminal-connection-progress {
+    display: flex;
+    min-height: var(--spacing-touch-target);
+    align-items: center;
+    justify-content: center;
+    gap: ui.space(2);
+    border-top-style: solid;
+    border-top-width: 1px;
+    border-color: var(--line);
+    background-color: var(--surface);
+    padding-inline: ui.space(3);
+    padding-block: ui.space(2);
+    @include ui.type(xs);
+    font-weight: var(--font-weight-semibold);
+    color: var(--dim);
+  }
+}
+
+@mixin terminal-view-body-composition {
+  .terminal-view-body {
+    display: flex;
+    min-height: 0;
+    flex: 1;
+    flex-direction: column;
+  }
+
+  .terminal-view-content {
+    order: 2;
+    min-height: 0;
+    flex: 1;
+  }
+
+  .terminal-view-actions {
+    order: 3;
+    display: flex;
+    flex: none;
+    flex-direction: column;
+  }
+}
+
+@mixin terminal-picker-more-composition {
+  .terminal-picker-more, .terminal-action-form-section {
+    margin-top: ui.space(4);
+  }
+
+  .terminal-picker-entries, .terminal-action-appearance-icon {
+    display: contents;
+  }
+
+  .terminal-action-placement-status, .terminal-action-color-picker {
+    margin-top: ui.space(2);
+  }
+}
+
+@mixin terminal-action-form-description-composition {
+  .terminal-action-form-description, .terminal-action-appearance-fields, .terminal-profile-switcher, .terminal-action-chooser {
+    min-width: 0;
+  }
+
+  .terminal-action-preview-label, .terminal-action-chooser-title {
+    margin-bottom: ui.space(2);
+  }
+
+  .terminal-profile-radio, .terminal-status-announcement {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border-width: 0;
+  }
+
+  .terminal-view-body,
+  .terminal-session-viewport,
+  .terminal-session-panel,
+  .workspace-swipe-content {
+    &[data-hidden="true"] {
+      display: none;
+    }
+  }
+}

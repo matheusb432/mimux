@@ -2,7 +2,7 @@ use leptos::prelude::*;
 use leptos_i18n::t_string;
 use mimux_i18n::use_i18n;
 use mimux_models::{
-    ProjectAppearance, ProjectIcon, ProjectMuxSessionName, ProjectName,
+    ProjectAppearance, ProjectIcon, ProjectMuxSessionName, ProjectName, SessionName,
     project::terminal_tab_title::ProjectTerminalTabTitle, rgb_color::RgbColor,
 };
 use mimux_ui_contracts::test_ids;
@@ -83,7 +83,7 @@ pub(super) fn ProjectAppearanceEditor(
 
         <ProjectTerminalTabTitleEditor state project_name session_name />
 
-        <div class="mt-4">
+        <div class="project-appearance-controls">
             <IconPicker
                 options=icon_options
                 selected_id=selected_icon_id
@@ -123,11 +123,12 @@ fn ProjectAppearanceHeader(
     draft: RwSignal<ProjectAppearance>,
 ) -> impl IntoView {
     let i18n = use_i18n();
+    let icon = Memo::new(move |_| draft.with(|appearance| appearance.icon().clone()));
 
     view! {
-        <div class="flex items-start justify-between gap-3">
-            <div class="min-w-0">
-                <div class="flex items-center gap-2">
+        <div class="project-appearance-heading">
+            <div class="project-appearance-heading-copy">
+                <div class="project-appearance-title">
                     <Eyebrow>{t_string!(i18n, project_appearance.title)}</Eyebrow>
                     <Show when=move || state.is_dirty()>
                         <Badge tone=BadgeTone::Accent>
@@ -135,23 +136,22 @@ fn ProjectAppearanceHeader(
                         </Badge>
                     </Show>
                 </div>
-                <p class="mt-1 text-xs leading-relaxed text-dim">
+                <p class="project-appearance-hint">
                     {t_string!(i18n, project_appearance.description)}
                 </p>
             </div>
             <div class="project-appearance-summary">
-                {move || {
-                    let appearance = draft.get();
-                    let icon_label = project_icon_label(appearance.icon())
-                        .map_or_else(
-                            || t_string!(i18n, icon_picker.custom).to_owned(),
-                            str::to_owned,
-                        );
-                    view! {
-                        <ProjectAppearanceMark appearance=appearance size=20 />
-                        <span class="sr-only">{icon_label}</span>
-                    }
-                }} <span class="max-w-24 truncate text-xs font-semibold">{project_label}</span>
+                <ProjectAppearanceMark appearance=draft size=20 />
+                <span class="project-appearance-summary-label">
+                    {move || {
+                        project_icon_label(&icon.get())
+                            .map_or_else(
+                                || t_string!(i18n, icon_picker.custom).to_owned(),
+                                str::to_owned,
+                            )
+                    }}
+                </span>
+                <span class="project-appearance-summary-name">{project_label}</span>
             </div>
         </div>
     }
@@ -193,8 +193,8 @@ fn ProjectTerminalTabTitleEditor(
         .collect()
     });
     view! {
-        <div class="mt-4 space-y-2">
-            <label for="project-terminal-tab-title" class="text-sm font-semibold">
+        <div class="project-terminal-title-field">
+            <label for="project-terminal-tab-title" class="project-terminal-title-label">
                 {t_string!(i18n, project_appearance.terminal_tab_title)}
             </label>
             <Select
@@ -215,22 +215,20 @@ fn ProjectTerminalTabTitleEditor(
                     }
                 })
             />
-            <p class="text-xs text-dim">{t_string!(i18n, project_appearance.tab_preview)}</p>
+            <p class="project-terminal-title-hint">
+                {t_string!(i18n, project_appearance.tab_preview)}
+            </p>
             <TabRail
                 presentation=TabRailPresentation::Embedded
                 aria_label=t_string!(i18n, project_appearance.tab_preview).to_owned()
             >
                 <TabRailItem active=true available=true>
                     <span class="ui-tab-rail-item-trigger">
-                        {move || {
-                            view! {
-                                <ProjectTerminalTabTitleContent
-                                    appearance=draft.get()
-                                    project_name=project_name.clone()
-                                    session_name=session_name.clone()
-                                />
-                            }
-                        }}
+                        <ProjectTerminalTabTitleContent
+                            appearance=draft
+                            project_name
+                            session_name=SessionName::from(session_name)
+                        />
                     </span>
                 </TabRailItem>
             </TabRail>

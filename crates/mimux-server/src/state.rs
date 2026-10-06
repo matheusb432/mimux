@@ -33,6 +33,7 @@ pub(crate) enum CommittedChange {
     /// Any project mutation or change to its shared terminal tabs.
     ProjectCatalog,
     PushSubscriptions,
+    SystemSettings,
 }
 
 #[derive(Clone)]

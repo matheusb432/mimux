@@ -11,6 +11,7 @@ use futures_util::{
     future::{LocalBoxFuture, Shared},
 };
 use mimux_client::MimuxClient;
+use mimux_transport::limits::STREAM_CONNECTION_OPEN_TIMEOUT_MS;
 use mimux_wire::{
     pb,
     streaming::{FRAME_BYTES_MAX, QUEUE_BYTES_MAX, decode_frame, encode_frame},
@@ -21,13 +22,90 @@ use wasm_bindgen::{JsCast as _, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::ReadableStreamDefaultReader;
 
-use self::bindings::{WebTransport, WebTransportBidirectionalStream};
+use self::{
+    bindings::{WebTransport, WebTransportBidirectionalStream},
+    session_cache::{SessionAttempt, SessionCache, SessionGeneration},
+};
 mod bindings;
+mod session_cache;
 
-type SessionFuture = Shared<LocalBoxFuture<'static, Result<WebTransport, Status>>>;
+type SessionFuture = Shared<LocalBoxFuture<'static, Result<StreamSession, Status>>>;
 thread_local! {
-    static SESSION: RefCell<Option<(u64, SessionFuture)>> = const { RefCell::new(None) };
-    static GENERATION: Cell<u64> = const { Cell::new(0) };
+    static SESSION: RefCell<SessionCache<SessionConnection>> = const { RefCell::new(SessionCache::new()) };
+}
+
+#[derive(Clone)]
+struct StreamSession {
+    generation: SessionGeneration,
+    transport: WebTransport,
+}
+
+struct SessionConnection {
+    future: SessionFuture,
+    abort: futures_util::future::AbortHandle,
+    transport: Rc<RefCell<Option<WebTransport>>>,
+}
+
+impl SessionConnection {
+    fn start(client: MimuxClient, generation: SessionGeneration) -> Self {
+        let transport = Rc::new(RefCell::new(None));
+        let opening_transport = Rc::clone(&transport);
+        let (abort, registration) = futures_util::future::AbortHandle::new_pair();
+        let future = async move {
+            futures_util::future::Abortable::new(
+                bounded(
+                    open_session(client, generation, opening_transport),
+                    STREAM_CONNECTION_OPEN_TIMEOUT_MS,
+                ),
+                registration,
+            )
+            .await
+            .unwrap_or_else(|_| Err(Status::unavailable("The stream connection was replaced.")))
+        }
+        .boxed_local()
+        .shared();
+        let opening = future.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            if opening.await.is_err() {
+                forget_session(generation);
+            }
+        });
+        Self {
+            future,
+            abort,
+            transport,
+        }
+    }
+
+    fn close(self) {
+        self.abort.abort();
+        if let Some(transport) = self.transport.borrow_mut().take() {
+            transport.close();
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct StreamConnectionAttempt {
+    attempt: SessionAttempt,
+    future: SessionFuture,
+}
+
+impl StreamConnectionAttempt {
+    pub(crate) fn recover_if_unresponsive(&self) {
+        let retired = SESSION.with(|slot| slot.borrow_mut().retire_unresponsive(self.attempt));
+        if let Some(retired) = retired {
+            retired.close();
+        }
+    }
+
+    async fn session(&self) -> Result<StreamSession, Status> {
+        let result = self.future.clone().await;
+        if result.is_err() {
+            forget_session(self.attempt.generation);
+        }
+        result
+    }
 }
 
 fn network_error(_: impl std::fmt::Debug) -> Status {
@@ -36,8 +114,10 @@ fn network_error(_: impl std::fmt::Debug) -> Status {
 
 async fn bounded<T>(
     future: impl std::future::Future<Output = Result<T, Status>>,
+    timeout_ms: u64,
 ) -> Result<T, Status> {
-    let timeout = gloo_timers::future::TimeoutFuture::new(5000);
+    let timeout =
+        gloo_timers::future::TimeoutFuture::new(u32::try_from(timeout_ms).unwrap_or(u32::MAX));
     futures_util::pin_mut!(future, timeout);
     match futures_util::future::select(future, timeout).await {
         futures_util::future::Either::Left((result, _)) => result,
@@ -47,80 +127,73 @@ async fn bounded<T>(
     }
 }
 
-fn forget_session(generation: u64) {
-    SESSION.with(|slot| {
-        if slot
-            .borrow()
-            .as_ref()
-            .is_some_and(|(current, _)| *current == generation)
-        {
-            slot.take();
-        }
-    });
+fn forget_session(generation: SessionGeneration) {
+    let retired = SESSION.with(|slot| slot.borrow_mut().retire(generation));
+    if let Some(retired) = retired {
+        retired.close();
+    }
 }
 
-async fn session(client: MimuxClient) -> Result<WebTransport, Status> {
-    let (generation, future) = SESSION.with(|slot| {
-        if let Some(session) = slot.borrow().as_ref() {
-            return session.clone();
-        }
-        let generation = GENERATION.with(|value| {
-            let next = value.get().wrapping_add(1);
-            value.set(next);
-            next
-        });
-        let future = async move {
-            let bootstrap = client
-                .connections()
-                .open_stream_connection(mimux_client::request(pb::OpenStreamConnectionRequest {}))
-                .await?
-                .into_inner();
-            let hashes = js_sys::Array::new();
-            for bytes in bootstrap.certificate_hashes {
-                let hash = js_sys::Object::new();
-                js_sys::Reflect::set(&hash, &"algorithm".into(), &"sha-256".into())
-                    .map_err(network_error)?;
-                js_sys::Reflect::set(
-                    &hash,
-                    &"value".into(),
-                    &js_sys::Uint8Array::from(bytes.as_slice()),
-                )
-                .map_err(network_error)?;
-                hashes.push(&hash);
-            }
-            let options = js_sys::Object::new();
-            js_sys::Reflect::set(&options, &"serverCertificateHashes".into(), &hashes)
-                .map_err(network_error)?;
-            let transport =
-                WebTransport::new_with_options(&bootstrap.url, &options).map_err(network_error)?;
-            let closed = transport.closed();
-            wasm_bindgen_futures::spawn_local(async move {
-                let _ = JsFuture::from(closed).await;
-                forget_session(generation);
-            });
-            if let Err(error) = bounded(async {
-                JsFuture::from(transport.ready())
-                    .await
-                    .map_err(network_error)?;
-                Ok(())
-            })
-            .await
-            {
-                transport.close();
-                return Err(error);
-            }
-            Ok(transport)
-        }
-        .boxed_local()
-        .shared();
-        *slot.borrow_mut() = Some((generation, future.clone()));
-        (generation, future)
-    });
-    let result = future.await;
-    if result.is_err() {
-        forget_session(generation);
+pub(crate) fn shutdown() {
+    let retired = SESSION.with(|slot| slot.borrow_mut().clear());
+    if let Some(retired) = retired {
+        retired.close();
     }
-    result
+}
+
+pub(crate) fn stream_connection(client: MimuxClient) -> StreamConnectionAttempt {
+    SESSION.with(|slot| {
+        let mut cache = slot.borrow_mut();
+        let (attempt, connection) =
+            cache.get_or_insert_with(|generation| SessionConnection::start(client, generation));
+        StreamConnectionAttempt {
+            attempt,
+            future: connection.future.clone(),
+        }
+    })
+}
+
+async fn open_session(
+    client: MimuxClient,
+    generation: SessionGeneration,
+    opening_transport: Rc<RefCell<Option<WebTransport>>>,
+) -> Result<StreamSession, Status> {
+    let bootstrap = client
+        .connections()
+        .open_stream_connection(mimux_client::request(pb::OpenStreamConnectionRequest {}))
+        .await?
+        .into_inner();
+    let hashes = js_sys::Array::new();
+    for bytes in bootstrap.certificate_hashes {
+        let hash = js_sys::Object::new();
+        js_sys::Reflect::set(&hash, &"algorithm".into(), &"sha-256".into())
+            .map_err(network_error)?;
+        js_sys::Reflect::set(
+            &hash,
+            &"value".into(),
+            &js_sys::Uint8Array::from(bytes.as_slice()),
+        )
+        .map_err(network_error)?;
+        hashes.push(&hash);
+    }
+    let options = js_sys::Object::new();
+    js_sys::Reflect::set(&options, &"serverCertificateHashes".into(), &hashes)
+        .map_err(network_error)?;
+    let transport =
+        WebTransport::new_with_options(&bootstrap.url, &options).map_err(network_error)?;
+    *opening_transport.borrow_mut() = Some(transport.clone());
+    let closed = transport.closed();
+    wasm_bindgen_futures::spawn_local(async move {
+        let _ = JsFuture::from(closed).await;
+        forget_session(generation);
+    });
+    JsFuture::from(transport.ready())
+        .await
+        .map_err(network_error)?;
+    Ok(StreamSession {
+        generation,
+        transport,
+    })
 }
 
 #[derive(Clone)]
@@ -156,22 +229,33 @@ pub(crate) struct BrowserStream {
     writer: web_sys::WritableStreamDefaultWriter,
     writer_abort: futures_util::future::AbortHandle,
     buffer: BytesMut,
+    session_generation: SessionGeneration,
 }
 
 impl BrowserStream {
     pub(crate) async fn open(
-        client: MimuxClient,
+        connection: StreamConnectionAttempt,
         request: pb::stream_open::Request,
     ) -> Result<Self, Status> {
-        let transport = session(client).await?;
-        let stream = bounded(async {
-            JsFuture::from(transport.create_bidirectional_stream())
-                .await
-                .map_err(network_error)?
-                .dyn_into::<WebTransportBidirectionalStream>()
-                .map_err(network_error)
-        })
-        .await?;
+        let session = connection.session().await?;
+        let stream = bounded(
+            async {
+                JsFuture::from(session.transport.create_bidirectional_stream())
+                    .await
+                    .map_err(network_error)?
+                    .dyn_into::<WebTransportBidirectionalStream>()
+                    .map_err(network_error)
+            },
+            STREAM_CONNECTION_OPEN_TIMEOUT_MS,
+        )
+        .await;
+        let stream = match stream {
+            Ok(stream) => stream,
+            Err(error) => {
+                connection.recover_if_unresponsive();
+                return Err(error);
+            }
+        };
         let reader = stream
             .readable()
             .get_reader()
@@ -202,6 +286,7 @@ impl BrowserStream {
             writer,
             writer_abort,
             buffer: BytesMut::new(),
+            session_generation: session.generation,
         };
         stream.sender.send(
             &pb::StreamOpen {
@@ -217,6 +302,7 @@ impl BrowserStream {
             if let Some(payload) = decode_frame(&mut self.buffer)
                 .map_err(|_| Status::data_loss("Invalid stream frame."))?
             {
+                SESSION.with(|slot| slot.borrow_mut().received(self.session_generation));
                 return Ok(Some(payload));
             }
             let result = JsFuture::from(self.reader.read())
@@ -260,19 +346,47 @@ impl Drop for BrowserStream {
 
 pub(crate) struct Updates<T> {
     stream: BrowserStream,
-    message: std::marker::PhantomData<T>,
+    first_message: Option<T>,
 }
 impl<T: prost::Message + Default> Updates<T> {
     pub(crate) async fn open(
         client: MimuxClient,
         request: pb::stream_open::Request,
     ) -> Result<Self, Status> {
-        Ok(Self {
-            stream: BrowserStream::open(client, request).await?,
-            message: std::marker::PhantomData,
-        })
+        Self::open_with_timeout(client, request, STREAM_CONNECTION_OPEN_TIMEOUT_MS).await
+    }
+
+    pub(crate) async fn open_with_timeout(
+        client: MimuxClient,
+        request: pb::stream_open::Request,
+        timeout_ms: u64,
+    ) -> Result<Self, Status> {
+        let connection = stream_connection(client);
+        let result = bounded(
+            async {
+                let mut stream = BrowserStream::open(connection.clone(), request).await?;
+                let first = stream.next().await?.ok_or_else(|| {
+                    Status::unavailable("The subscription ended before its initial update.")
+                })?;
+                let first_message =
+                    T::decode(first).map_err(|_| Status::data_loss("Invalid stream update."))?;
+                Ok(Self {
+                    stream,
+                    first_message: Some(first_message),
+                })
+            },
+            timeout_ms,
+        )
+        .await;
+        if result.is_err() {
+            connection.recover_if_unresponsive();
+        }
+        result
     }
     pub(crate) async fn message(&mut self) -> Result<Option<T>, Status> {
+        if let Some(message) = self.first_message.take() {
+            return Ok(Some(message));
+        }
         self.stream
             .next()
             .await?

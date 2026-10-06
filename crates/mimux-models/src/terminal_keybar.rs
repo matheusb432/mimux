@@ -10,13 +10,46 @@ pub const TERMINAL_KEYBAR_ACTIONS_MAX: usize = 32;
 #[nutype(
     validate(greater = 0),
     derive(
-        Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, AsRef, Display
+        FromStr, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, AsRef, Display
     )
 )]
 pub struct TerminalKeybarId(i64);
 
-#[nutype(sanitize(trim), validate(predicate = |value| !value.is_empty() && value.len() <= 64 && !value.chars().any(char::is_control)), derive(Debug, Clone, PartialEq, Eq, AsRef, Display))]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TerminalKeybarTitle(String);
+
+impl TerminalKeybarTitle {
+    pub fn try_new(mut value: String) -> Result<Self, TerminalKeybarTitleError> {
+        crate::text::trim(&mut value);
+        if !(1..=64).contains(&value.len()) || value.chars().any(char::is_control) {
+            return Err(TerminalKeybarTitleError::PredicateViolated);
+        }
+        Ok(Self(value))
+    }
+
+    #[must_use]
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl AsRef<str> for TerminalKeybarTitle {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for TerminalKeybarTitle {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum TerminalKeybarTitleError {
+    #[error("invalid TerminalKeybarTitle")]
+    PredicateViolated,
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TerminalKeybar {

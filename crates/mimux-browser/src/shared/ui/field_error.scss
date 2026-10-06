@@ -1,0 +1,29 @@
+@use "../styles/mixins" as ui;
+
+@mixin base {
+  .ui-field-error {
+    margin-top: var(--spacing);
+    height: ui.space(4);
+    padding-inline: ui.space(3);
+    @include ui.type(caption);
+    font-weight: var(--font-weight-medium);
+    color: var(--danger);
+    opacity: 0%;
+
+    transition-duration: 150ms;
+
+    @include ui.motion {
+      @include ui.transition(opacity, 150ms);
+    }
+
+    @include ui.reduced-motion {
+      transition-property: none;
+    }
+  }
+}
+
+@mixin presentation {
+  .ui-field-error-visible {
+    opacity: 100%;
+  }
+}

@@ -80,9 +80,9 @@ pub(super) fn use_project_gesture(
             return;
         }
         if selected {
-            let _ = state.remove(&project_id.get_value());
+            state.remove(&project_id.get_value());
         } else {
-            let _ = state.add(project_id.get_value());
+            state.add(project_id.get_value());
         }
     });
     let drag_order = StoredValue::new(Vec::<ProjectId>::new());
@@ -220,7 +220,7 @@ pub(super) fn use_project_gesture(
             Release::Reveal(offset) => revealed.set(offset),
             Release::Reorder => {
                 if let Some(destination) = destination {
-                    let _ = state.move_to(&project_id.get_value(), destination);
+                    state.move_to(&project_id.get_value(), destination);
                 }
             }
         }

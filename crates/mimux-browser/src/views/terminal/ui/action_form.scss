@@ -1,0 +1,64 @@
+@use "../../../shared/styles/mixins" as ui;
+
+@mixin terminal-action-form-hint-composition {
+  .terminal-action-form-hint {
+    @include ui.type(xs);
+    line-height: var(--leading-relaxed);
+    color: var(--dim);
+  }
+
+  .terminal-action-built-in-help {
+    margin-top: ui.space(4);
+    border-top-style: solid;
+    border-top-width: 1px;
+    border-color: var(--line);
+    padding-top: ui.space(4);
+  }
+
+  .terminal-action-built-in-title {
+    @include ui.type(xs);
+    font-weight: var(--font-weight-semibold);
+    color: var(--text);
+  }
+
+  .terminal-action-built-in-detail {
+    margin-top: var(--spacing);
+    @include ui.type(xs);
+    line-height: var(--leading-relaxed);
+    color: var(--dim);
+  }
+
+  .terminal-action-appearance-fields {
+    &:disabled {
+      opacity: 60%;
+    }
+  }
+
+  .terminal-action-input-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: ui.space(3);
+  }
+
+  .terminal-action-input-options {
+    margin-top: ui.space(3);
+  }
+
+  .terminal-action-preview-output {
+    margin-inline: var(--spacing);
+    margin-top: ui.space(2);
+    font-family: "Maple Mono", ui-monospace, monospace;
+    @include ui.type(xs);
+    color: var(--accent);
+  }
+}
+
+@mixin terminal-item-label-field-composition {
+  .terminal-item-label-field, .terminal-action-value-field {
+    margin-top: ui.space(4);
+    display: flex;
+    flex-direction: column;
+    gap: ui.space(1.5);
+  }
+}

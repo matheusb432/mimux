@@ -1,17 +1,28 @@
 //! Global settings shared by every profile and browser client.
 
-use leptos::prelude::*;
+use futures_util::future::{AbortHandle, Abortable};
+use gloo_timers::future::TimeoutFuture;
+use leptos::{prelude::*, task::spawn_local};
 use mimux_client::{MimuxClient, request};
-use mimux_models::{FileIconTheme, TerminalShellLifecycle};
+use mimux_models::{FileIconTheme, TerminalShellLifecycle, TerminalTabTitleMode};
 use mimux_wire::{
-    decode_file_icon_theme, decode_terminal_shell_lifecycle,
+    decode_file_icon_theme, decode_terminal_shell_lifecycle, decode_terminal_tab_title_mode,
     pb::{
         DisableAutostartRequest, EnableAutostartRequest, GetSystemSettingsRequest,
-        SetFileIconThemeRequest, SetTerminalShellLifecycleRequest,
+        SetFileIconThemeRequest, SetTerminalShellLifecycleRequest, SetTerminalTabTitleModeRequest,
+        WatchSystemSettingsRequest, WatchSystemSettingsResponse,
     },
 };
 
-use crate::shared::{error::log_error, grpc::RequestError};
+use crate::shared::{
+    error::{log_error, log_warning},
+    foreground::{ForegroundContext, ForegroundGeneration},
+    grpc::RequestError,
+    streaming::Updates,
+};
+
+const STREAM_RECONNECT_DELAY_INITIAL_MS: u32 = 250;
+const STREAM_RECONNECT_DELAY_MAX_MS: u32 = 5_000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct SystemSettingsSnapshot {
@@ -19,6 +30,7 @@ pub(crate) struct SystemSettingsSnapshot {
     pub(crate) active_terminal_shell_lifecycle: TerminalShellLifecycle,
     pub(crate) autostart_enabled: bool,
     pub(crate) file_icon_theme: FileIconTheme,
+    pub(crate) terminal_tab_title_mode: TerminalTabTitleMode,
 }
 
 #[derive(Clone, Copy)]
@@ -26,6 +38,7 @@ pub(crate) struct SystemSettingsContext {
     pub(crate) snapshot: RwSignal<Option<SystemSettingsSnapshot>>,
     pub(crate) load_failed: RwSignal<bool>,
     pub(crate) resource: LocalResource<Result<SystemSettingsSnapshot, RequestError>>,
+    terminal_tab_title_mode: Memo<TerminalTabTitleMode>,
 }
 
 impl SystemSettingsContext {
@@ -37,34 +50,130 @@ impl SystemSettingsContext {
                 .or_else(|| self.load_failed.get().then_some(FileIconTheme::default()))
         })
     }
+
+    /// Tabs show their names until the settings load.
+    pub(crate) fn terminal_tab_title_mode(self) -> Memo<TerminalTabTitleMode> {
+        self.terminal_tab_title_mode
+    }
+
+    fn apply(self, settings: SystemSettingsSnapshot) {
+        self.snapshot.maybe_update(|snapshot| {
+            let changed = snapshot.as_ref() != Some(&settings);
+            *snapshot = Some(settings);
+            changed
+        });
+        self.load_failed.set(false);
+    }
 }
 
 pub(crate) fn provide_system_settings(grpc_client: &MimuxClient) -> SystemSettingsContext {
     let snapshot = RwSignal::new(None);
     let load_failed = RwSignal::new(false);
-    let grpc_client = grpc_client.clone();
+    let resource_client = grpc_client.clone();
     let resource = LocalResource::new(move || {
-        let grpc_client = grpc_client.clone();
+        let grpc_client = resource_client.clone();
         async move { get_system_settings(&grpc_client).await }
     });
+    let context = SystemSettingsContext {
+        snapshot,
+        load_failed,
+        resource,
+        terminal_tab_title_mode: Memo::new(move |_| {
+            snapshot
+                .with(|settings| settings.map(|settings| settings.terminal_tab_title_mode))
+                .unwrap_or_default()
+        }),
+    };
     Effect::new(move |_| match resource.get() {
-        Some(Ok(settings)) => {
-            snapshot.set(Some(settings));
-            load_failed.set(false);
-        }
+        Some(Ok(settings)) => context.apply(settings),
         Some(Err(error)) => {
             log_error("loading global system settings", error);
             load_failed.set(true);
         }
         None => {}
     });
-    let context = SystemSettingsContext {
-        snapshot,
-        load_failed,
-        resource,
-    };
+    follow_settings_changes(grpc_client.clone(), context);
     provide_context(context);
     context
+}
+
+/// Applies changes saved by any client while the page is visible. Returning to the page reopens
+/// the stream, whose first update covers changes made while it was hidden.
+fn follow_settings_changes(grpc_client: MimuxClient, context: SystemSettingsContext) {
+    let foreground = expect_context::<ForegroundContext>();
+    let abort_handle = RwSignal::<Option<AbortHandle>, LocalStorage>::new_local(None);
+    Effect::new(move |previous: Option<Option<ForegroundGeneration>>| {
+        let generation = foreground.is_visible().then(|| foreground.generation());
+        if previous == Some(generation) {
+            return generation;
+        }
+        abort_stream(abort_handle);
+        if generation.is_some() {
+            let (handle, registration) = AbortHandle::new_pair();
+            abort_handle.set(Some(handle));
+            let grpc_client = grpc_client.clone();
+            spawn_local(async move {
+                let _ = Abortable::new(watch_settings(grpc_client, context), registration).await;
+            });
+        }
+        generation
+    });
+    on_cleanup(move || abort_stream(abort_handle));
+}
+
+fn abort_stream(abort_handle: RwSignal<Option<AbortHandle>, LocalStorage>) {
+    abort_handle.update(|handle| {
+        if let Some(handle) = handle.take() {
+            handle.abort();
+        }
+    });
+}
+
+async fn watch_settings(grpc_client: MimuxClient, context: SystemSettingsContext) {
+    let mut reconnect_delay_ms = STREAM_RECONNECT_DELAY_INITIAL_MS;
+    loop {
+        let updates = Updates::<WatchSystemSettingsResponse>::open(
+            grpc_client.clone(),
+            mimux_wire::pb::stream_open::Request::SystemSettings(WatchSystemSettingsRequest {}),
+        )
+        .await;
+        match updates {
+            Ok(updates) => {
+                reconnect_delay_ms = STREAM_RECONNECT_DELAY_INITIAL_MS;
+                consume_settings_updates(updates, context).await;
+            }
+            Err(error) => log_warning(
+                "opening system settings stream failed",
+                RequestError::from(error),
+            ),
+        }
+        TimeoutFuture::new(reconnect_delay_ms).await;
+        reconnect_delay_ms = reconnect_delay_ms
+            .saturating_mul(2)
+            .min(STREAM_RECONNECT_DELAY_MAX_MS);
+    }
+}
+
+async fn consume_settings_updates(
+    mut updates: Updates<WatchSystemSettingsResponse>,
+    context: SystemSettingsContext,
+) {
+    loop {
+        match updates.message().await {
+            Ok(Some(update)) => match decode_settings(update.settings) {
+                Ok(settings) => context.apply(settings),
+                Err(error) => {
+                    log_error("decoding system settings update failed", error);
+                    return;
+                }
+            },
+            Ok(None) => return,
+            Err(error) => {
+                log_warning("system settings stream failed", RequestError::from(error));
+                return;
+            }
+        }
+    }
 }
 
 pub(crate) async fn set_autostart(
@@ -111,6 +220,22 @@ pub(crate) async fn set_terminal_shell_lifecycle(
     decode_settings(response.settings)
 }
 
+pub(crate) async fn set_terminal_tab_title_mode(
+    grpc_client: &MimuxClient,
+    terminal_tab_title_mode: TerminalTabTitleMode,
+) -> Result<SystemSettingsSnapshot, RequestError> {
+    let response = grpc_client
+        .system_settings()
+        .set_terminal_tab_title_mode(request(SetTerminalTabTitleModeRequest {
+            terminal_tab_title_mode: i32::from(mimux_wire::pb::TerminalTabTitleMode::from(
+                terminal_tab_title_mode,
+            )),
+        }))
+        .await?
+        .into_inner();
+    decode_settings(response.settings)
+}
+
 pub(crate) async fn set_file_icon_theme(
     grpc_client: &MimuxClient,
     file_icon_theme: FileIconTheme,
@@ -140,6 +265,8 @@ fn decode_settings(
         .map_err(|_| RequestError::InvalidResponse)?,
         autostart_enabled: settings.autostart_enabled,
         file_icon_theme: decode_file_icon_theme(settings.file_icon_theme)
+            .map_err(|_| RequestError::InvalidResponse)?,
+        terminal_tab_title_mode: decode_terminal_tab_title_mode(settings.terminal_tab_title_mode)
             .map_err(|_| RequestError::InvalidResponse)?,
     })
 }

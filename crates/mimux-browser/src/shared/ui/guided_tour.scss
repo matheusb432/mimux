@@ -1,0 +1,122 @@
+@use "../styles/mixins" as ui;
+
+@mixin base {
+  .ui-guided-tour {
+    position: fixed;
+    inset: 0;
+    margin: 0;
+    height: 100%;
+    max-height: none;
+    width: 100%;
+    max-width: none;
+    overflow: hidden;
+    border-style: solid;
+    border-width: 0px;
+    background-color: transparent;
+    padding: 0;
+    color: var(--text);
+
+    &::backdrop {
+      background-color: transparent;
+    }
+  }
+
+  .ui-guided-tour-spotlight {
+    pointer-events: none;
+    position: absolute;
+    border-radius: var(--radius-xl);
+    box-shadow: 0 0 0 200vmax var(--scrim);
+
+    @include ui.motion {
+      @include ui.transition((left,top,width,height), 200ms, var(--ease-out));
+    }
+  }
+
+  .ui-guided-tour-card {
+    position: absolute;
+    display: flex;
+    flex-direction: column;
+    gap: ui.space(2);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    border-radius: var(--radius-2xl);
+    border-style: solid;
+    border-width: 1px;
+    border-color: var(--line);
+    background-color: var(--surface);
+    padding-inline: ui.space(4);
+    padding-top: ui.space(2);
+    padding-bottom: ui.space(3);
+    --surface-shadow: 0 20px 48px rgb(0 0 0 / 40%);
+    @include ui.shadow-stack;
+    animation: dialog-enter 160ms ease-out both;
+
+    @include ui.reduced-motion {
+      animation: none;
+    }
+  }
+
+  .ui-guided-tour-header {
+    margin-right: ui.space(-2);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: ui.space(2);
+  }
+
+  .ui-guided-tour-progress {
+    @include ui.type(caption);
+    font-weight: var(--font-weight-semibold);
+
+    letter-spacing: var(--tracking-overline);
+    color: var(--dim);
+    text-transform: uppercase;
+  }
+
+  .ui-guided-tour-title {
+    margin: 0;
+    @include ui.type(base);
+
+    line-height: var(--leading-snug);
+    font-weight: var(--font-weight-bold);
+  }
+
+  .ui-guided-tour-body {
+    margin: 0;
+    @include ui.type(sm);
+
+    line-height: var(--leading-relaxed);
+    color: var(--dim);
+  }
+
+  .ui-guided-tour-actions {
+    margin-top: var(--spacing);
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: ui.space(3);
+  }
+
+  .ui-guided-tour-icon {
+    position: relative;
+    display: grid;
+    place-items: center;
+  }
+
+  .ui-guided-tour-unseen {
+    pointer-events: none;
+    position: absolute;
+    top: ui.space(-1);
+    right: ui.space(-1);
+    width: ui.space(2);
+    height: ui.space(2);
+    border-radius: ui.$round-radius;
+    background-color: var(--accent);
+  }
+}
+
+@mixin presentation {
+  .ui-guided-tour-unseen-hidden {
+    display: none;
+  }
+}

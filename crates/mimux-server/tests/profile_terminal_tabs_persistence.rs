@@ -40,7 +40,7 @@ async fn database() -> TestDatabase {
 }
 
 fn session_name(value: &str) -> SessionName {
-    SessionName::try_new(value).unwrap()
+    SessionName::try_new(value.to_owned()).unwrap()
 }
 
 async fn seed_profile(database: &TestDatabase, name: &str, position: i64) -> ProfileId {
@@ -243,7 +243,7 @@ async fn closing_profile_tabs_leaves_other_profiles_exclusive_projects_open() {
     )
     .await
     .unwrap();
-    assert!(closed.tabs().is_empty());
+    assert_eq!(closed.tabs(), []);
     let personal_tabs = get_profile_terminal_tabs::execute(
         get_profile_terminal_tabs::GetProfileTerminalTabs {
             profile_id: personal,
@@ -298,7 +298,7 @@ async fn adding_a_project_rejects_tab_overflow_without_changing_membership() {
     seed_project(&database, work, "MUX", "mimux", 0).await;
     open(&database, work, "mimux").await;
     let project_ids = seed_full_profile(&database, personal, 0).await;
-    let mux_id = ProjectId::try_new("MUX").unwrap();
+    let mux_id = ProjectId::try_new("MUX".to_owned()).unwrap();
 
     let mut connection = database.connection().await;
     let error = add_profile_projects::execute(
@@ -357,10 +357,10 @@ async fn project_session_rename_and_pause_close_affected_tabs() {
     let mut connection = database.connection().await;
     update_project::execute(
         update_project::UpdateProject {
-            project_id: ProjectId::try_new("MUX").unwrap(),
+            project_id: ProjectId::try_new("MUX".to_owned()).unwrap(),
             changes: mimux_models::ProjectChanges {
                 mux_session_name: mimux_models::SetField::Set(
-                    ProjectMuxSessionName::try_new("renamed").unwrap(),
+                    ProjectMuxSessionName::try_new("renamed".to_owned()).unwrap(),
                 ),
                 ..mimux_models::ProjectChanges::default()
             },
@@ -378,14 +378,14 @@ async fn project_session_rename_and_pause_close_affected_tabs() {
     )
     .await
     .unwrap();
-    assert!(tabs.tabs().is_empty());
+    assert_eq!(tabs.tabs(), []);
     drop(connection);
 
     open(&database, profile_id, "renamed").await;
     let mut connection = database.connection().await;
     pause_project::execute(
         pause_project::PauseProject {
-            project_id: ProjectId::try_new("MUX").unwrap(),
+            project_id: ProjectId::try_new("MUX".to_owned()).unwrap(),
         },
         &db,
     )
@@ -397,7 +397,7 @@ async fn project_session_rename_and_pause_close_affected_tabs() {
     )
     .await
     .unwrap();
-    assert!(tabs.tabs().is_empty());
+    assert_eq!(tabs.tabs(), []);
 }
 
 #[tokio::test]

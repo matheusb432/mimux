@@ -19,7 +19,7 @@ fn delayed_feedback() -> AnyView {
     let finish = use_timeout_fn(move |()| pending.set(false), 100.0);
     view! {
         <ComponentPreview>
-            <div class="flex flex-col gap-4">
+            <div class="loading-story">
                 <Button on_click=Callback::new(move |()| {
                     pending.set(true);
                     (finish.start)(());

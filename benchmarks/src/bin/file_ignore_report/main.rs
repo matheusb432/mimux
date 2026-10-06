@@ -175,10 +175,10 @@ async fn collect_launch(
     let project = NewProject {
         viewable_extensions: ViewableFileExtensions::try_new(Vec::<String>::new())?,
         ..NewProject::new(
-            ProjectId::try_new("BNCH")?,
-            ProjectName::try_new("File ignore benchmark")?,
-            ProjectPath::try_new(fixture_root)?,
-            ProjectMuxSessionName::try_new("file-ignore-benchmark")?,
+            ProjectId::try_new("BNCH".to_owned())?,
+            ProjectName::try_new("File ignore benchmark".to_owned())?,
+            ProjectPath::try_new(fixture_root.to_path_buf())?,
+            ProjectMuxSessionName::try_new("file-ignore-benchmark".to_owned())?,
         )
     };
     ProjectServiceClient::new(channel.clone())

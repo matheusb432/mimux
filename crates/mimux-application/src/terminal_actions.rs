@@ -6,6 +6,7 @@ use mimux_models::{
     TerminalActionDefinition, TerminalActionIcon, TerminalActionId, TerminalActionLabel,
     TerminalKeyCombinationModifier, rgb_color::RgbColor,
 };
+use sqlx::{QueryBuilder, Sqlite};
 
 pub mod create_terminal_action;
 pub mod delete_terminal_action;
@@ -23,16 +24,26 @@ async fn find_missing_terminal_action(
     referenced_action_ids: impl IntoIterator<Item = TerminalActionId>,
 ) -> anyhow::Result<Option<TerminalActionId>> {
     let referenced_action_ids = referenced_action_ids.into_iter().collect::<Vec<_>>();
-    let stored_action_ids = sqlx::query_scalar!(
-        "SELECT terminal_action_id AS `terminal_action_id!` FROM terminal_action"
-    )
-    .fetch_all(&mut **transaction)
-    .await
-    .context("reading terminal action identities")?
-    .into_iter()
-    .map(TerminalActionId::try_new)
-    .collect::<Result<HashSet<_>, _>>()
-    .context("validating stored terminal action identities")?;
+    if referenced_action_ids.is_empty() {
+        return Ok(None);
+    }
+    let mut query = QueryBuilder::<Sqlite>::new(
+        "SELECT terminal_action_id FROM terminal_action WHERE terminal_action_id IN (",
+    );
+    let mut separated = query.separated(", ");
+    for action_id in &referenced_action_ids {
+        separated.push_bind(action_id.as_ref());
+    }
+    separated.push_unseparated(")");
+    let stored_action_ids = query
+        .build_query_scalar::<i64>()
+        .fetch_all(&mut **transaction)
+        .await
+        .context("reading terminal action identities")?
+        .into_iter()
+        .map(TerminalActionId::try_new)
+        .collect::<Result<HashSet<_>, _>>()
+        .context("validating stored terminal action identities")?;
     Ok(referenced_action_ids
         .into_iter()
         .find(|action_id| !stored_action_ids.contains(action_id)))
@@ -50,7 +61,7 @@ fn decode_terminal_action(
             Ok(TerminalActionAppearance::new(
                 label.map(TerminalActionLabel::try_new).transpose()?,
                 TerminalActionIcon::try_new(icon)?,
-                color.map(RgbColor::try_new).transpose()?,
+                color.map(|value| RgbColor::try_new(&value)).transpose()?,
             ))
         })
         .transpose()

@@ -5,20 +5,23 @@ use mimux_client::{MimuxClient, request};
 use mimux_models::{
     NewProject, ProfileId, ProjectColor, ProjectFileIgnoreMode, ProjectId, ProjectMuxSessionName,
     ProjectName, ProjectPath, ProjectPushNotifications, ProjectStatus, ViewableFileExtensions,
-    project::upload_directory::{ProjectUploadDirectory, ProjectUploadDirectoryKind},
+    project::{
+        quick_read::ProjectQuickReadMode,
+        upload_directory::{ProjectUploadDirectory, ProjectUploadDirectoryKind},
+    },
     terminal_layout::{ProjectTerminalLayout, TerminalLayoutId},
 };
 use mimux_wire::pb::CreateProjectRequest;
 use serde::Deserialize;
 
-use super::{mutation_output, rpc_error};
-use crate::{error::Error, output::Outcome};
+use super::mutation_output;
+use crate::{error::Error, output::Outcome, rpc};
 
 #[derive(Debug, Args)]
 #[command(after_long_help = r#"Example:
   mimux project add '{"id":"MUX","display_name":"Mimux","directory":"/srv/mimux","mux_session_name":"mimux"}'
 
-Optional fields: color, viewable_extensions, file_ignore_mode, upload_directory,
+Optional fields: color, viewable_extensions, quick_read_mode, file_ignore_mode, upload_directory,
 push_notifications, terminal_layout, profile_id.
 
 Defaults: md extensions, gitignore filtering, .mimux/uploaded uploads,
@@ -61,6 +64,7 @@ struct ProjectAddJson {
     mux_session_name: String,
     color: Option<String>,
     viewable_extensions: Option<Vec<String>>,
+    quick_read_mode: Option<String>,
     file_ignore_mode: Option<String>,
     upload_directory: Option<UploadDirectoryJson>,
     push_notifications: Option<String>,
@@ -70,15 +74,15 @@ struct ProjectAddJson {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct UploadDirectoryJson {
-    kind: String,
-    path: String,
+pub(super) struct UploadDirectoryJson {
+    pub(super) kind: String,
+    pub(super) path: String,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct TerminalLayoutJson {
-    terminal_layout_id: Option<i64>,
+pub(super) struct TerminalLayoutJson {
+    pub(super) terminal_layout_id: Option<i64>,
 }
 
 impl TryFrom<ProjectAddJson> for ProjectAddPayload {
@@ -90,19 +94,23 @@ impl TryFrom<ProjectAddJson> for ProjectAddPayload {
                 .map_err(|_| "id must contain 2–4 ASCII letters".to_owned())?,
             ProjectName::try_new(json.display_name)
                 .map_err(|error| format!("invalid display_name: {error}"))?,
-            ProjectPath::try_new(json.directory)
+            ProjectPath::try_new(json.directory.into())
                 .map_err(|error| format!("invalid directory: {error}"))?,
             ProjectMuxSessionName::try_new(json.mux_session_name)
                 .map_err(|error| format!("invalid mux_session_name: {error}"))?,
         );
         if let Some(color) = json.color {
             project.color = Some(
-                ProjectColor::try_new(color).map_err(|error| format!("invalid color: {error}"))?,
+                ProjectColor::try_new(&color).map_err(|error| format!("invalid color: {error}"))?,
             );
         }
         if let Some(extensions) = json.viewable_extensions {
             project.viewable_extensions = ViewableFileExtensions::try_new(extensions)
                 .map_err(|error| format!("invalid viewable_extensions: {error}"))?;
+        }
+        if let Some(mode) = json.quick_read_mode {
+            project.quick_read_mode = ProjectQuickReadMode::try_from(mode.as_str())
+                .map_err(|error| format!("invalid quick_read_mode: {error}"))?;
         }
         if let Some(mode) = json.file_ignore_mode {
             project.file_ignore_mode = ProjectFileIgnoreMode::try_from(mode.as_str())
@@ -151,6 +159,6 @@ pub(super) async fn run(client: &MimuxClient, arguments: Arguments) -> Result<Ou
             profile_id: profile_id.map(|id| *id.as_ref()),
         }))
         .await
-        .map_err(|status| rpc_error(&status))?;
+        .map_err(|status| rpc::error(&status))?;
     mutation_output("Added", ProjectStatus::Active, &project.id, arguments.json)
 }

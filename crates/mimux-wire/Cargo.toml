@@ -18,9 +18,11 @@ grpc = [
     "dep:tonic-prost",
     "dep:tonic-prost-build",
     "dep:tokio-util",
+    "dep:miniz_oxide",
 ]
 
 [dependencies]
+miniz_oxide = { version = "0.8.9", optional = true }
 bytes = { workspace = true, optional = true }
 mimux-models = { workspace = true }
 serde = { workspace = true }
@@ -39,3 +41,6 @@ workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tokio-util = { workspace = true, features = ["codec"], optional = true }
+
+[dev-dependencies]
+serde_json.workspace = true

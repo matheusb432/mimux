@@ -11,7 +11,7 @@ leaving one project available. Each fresh Chromium phone context warms up four
 gestures, then records 24 gestures: left swipe to remove, left swipe to add, grip
 drag down two rows, and grip drag back up. Three independent launches, or the
 count passed with `--launches`, run each catalog size. Fixtures, navigation, touch pointer paths, and animation settling
-are shared with the focused browser contracts in `mimux-e2e`.
+live in [browser benchmark support](../../benchmarks/browser/src/lib.rs).
 
 Only the rendering window is measured: immediately before pointerdown through the
 completed transitions and two quiet animation frames after pointerup. Settling
@@ -29,10 +29,9 @@ physical display latency, or allocation traffic. Browser version, viewport,
 workload, host, and release toolchain are part of baseline compatibility.
 
 Input uses synthetic touch pointer events through the real component handlers.
-The focused WebKit rendering contract additionally uses real mouse input to verify
-pointer capture, immediate grip activation, visible insertion preview,
-cancellation, and committed order. The profile journey verifies saved membership
-and order through Terminal and Files.
+Inspect pointer capture, immediate grip activation, visible insertion preview,
+cancellation, and committed order in the running client when changing those behaviors.
+Check saved membership and order through Terminal and Files.
 
 Evaluated JavaScript is limited to animation settling, sampling row positions
 between paints, and measuring the clipped action's hit area. Playwright Rust has

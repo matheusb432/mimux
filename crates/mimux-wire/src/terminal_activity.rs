@@ -1,9 +1,6 @@
-use mimux_models::{
-    SessionName,
-    terminal_activity::{
-        TerminalActivitySnapshot, TerminalActivitySubscriptions, TerminalAttentionVersion,
-        TerminalSessionActivities,
-    },
+use mimux_models::terminal_activity::{
+    TerminalActivitySessionName, TerminalActivitySnapshot, TerminalActivitySubscriptions,
+    TerminalAttentionVersion, TerminalSessionActivities, TerminalSessionActivity, TerminalTitle,
 };
 use prost::Message as _;
 use thiserror::Error;
@@ -61,11 +58,10 @@ pub fn decode_client(
             let names = subscriptions
                 .session_names
                 .into_iter()
-                .map(|name| decode_name(&name))
+                .map(decode_name)
                 .collect::<Result<Vec<_>, _>>()?;
             let viewed = subscriptions
                 .viewed_session_name
-                .as_deref()
                 .map(decode_name)
                 .transpose()?;
             Ok(TerminalActivityClientFrame::Subscribe(
@@ -94,10 +90,13 @@ pub fn encode(snapshot: &TerminalActivitySnapshot) -> Vec<u8> {
                 .iter()
                 .map(|(name, activity)| pb::TerminalSessionActivity {
                     session_name: name.to_string(),
-                    attention: activity.map(|attention| pb::TerminalAttentionVersion {
-                        generation: attention.generation(),
-                        revision: attention.revision(),
-                    }),
+                    attention: activity
+                        .attention
+                        .map(|attention| pb::TerminalAttentionVersion {
+                            generation: attention.generation(),
+                            revision: attention.revision(),
+                        }),
+                    title: activity.title.as_ref().map(ToString::to_string),
                 })
                 .collect();
             pb::terminal_activity_server_frame::Payload::Sessions(pb::TerminalSessionActivities {
@@ -129,11 +128,16 @@ pub fn decode(encoded: &[u8]) -> Result<TerminalActivitySnapshot, DecodeTerminal
                 .sessions
                 .into_iter()
                 .map(|session| {
-                    let name = decode_name(&session.session_name)?;
+                    let name = decode_name(session.session_name)?;
                     let attention = session.attention.map(|attention| {
                         TerminalAttentionVersion::new(attention.generation, attention.revision)
                     });
-                    Ok((name, attention))
+                    let title = session
+                        .title
+                        .map(TerminalTitle::try_new)
+                        .transpose()
+                        .map_err(|_| DecodeTerminalActivityError)?;
+                    Ok((name, TerminalSessionActivity { attention, title }))
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             TerminalActivitySnapshot::Known(
@@ -146,12 +150,8 @@ pub fn decode(encoded: &[u8]) -> Result<TerminalActivitySnapshot, DecodeTerminal
     Ok(snapshot)
 }
 
-fn decode_name(raw: &str) -> Result<SessionName, DecodeTerminalActivityError> {
-    let name = SessionName::try_new(raw).map_err(|_| DecodeTerminalActivityError)?;
-    if name.as_ref() != raw {
-        return Err(DecodeTerminalActivityError);
-    }
-    Ok(name)
+fn decode_name(raw: String) -> Result<TerminalActivitySessionName, DecodeTerminalActivityError> {
+    TerminalActivitySessionName::try_new(raw).map_err(|_| DecodeTerminalActivityError)
 }
 
 #[cfg(test)]
@@ -159,13 +159,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn attention_versions_round_trip_without_inventing_activity_for_unobserved_sessions() {
+    fn activities_round_trip_without_inventing_attention_or_titles() {
         let sessions = TerminalSessionActivities::try_new([
             (
-                SessionName::try_new("work").unwrap(),
-                Some(TerminalAttentionVersion::new(19, 2)),
+                TerminalActivitySessionName::try_new("work".to_owned()).unwrap(),
+                TerminalSessionActivity {
+                    attention: Some(TerminalAttentionVersion::new(19, 2)),
+                    title: TerminalTitle::from_text("\u{2733} Fix bug"),
+                },
             ),
-            (SessionName::try_new("work-1").unwrap(), None),
+            (
+                TerminalActivitySessionName::try_new("work-1".to_owned()).unwrap(),
+                TerminalSessionActivity::default(),
+            ),
         ])
         .unwrap();
         let snapshot = TerminalActivitySnapshot::Known(sessions);
@@ -173,8 +179,24 @@ mod tests {
     }
 
     #[test]
+    fn rejects_titles_outside_their_printable_form() {
+        let frame = pb::TerminalActivityServerFrame {
+            payload: Some(pb::terminal_activity_server_frame::Payload::Sessions(
+                pb::TerminalSessionActivities {
+                    sessions: vec![pb::TerminalSessionActivity {
+                        session_name: "work".to_owned(),
+                        attention: None,
+                        title: Some("Fix\u{7}bug".to_owned()),
+                    }],
+                },
+            )),
+        };
+        assert!(decode(&frame.encode_to_vec()).is_err());
+    }
+
+    #[test]
     fn subscriptions_carry_the_viewed_session_only_when_it_is_subscribed() {
-        let work = SessionName::try_new("work").unwrap();
+        let work = TerminalActivitySessionName::try_new("work".to_owned()).unwrap();
         let subscriptions =
             TerminalActivitySubscriptions::try_new(vec![work.clone()], Some(work.clone())).unwrap();
         let encoded = encode_client(TerminalActivityClientFrame::Subscribe(
@@ -220,7 +242,8 @@ mod tests {
                     sessions: vec![
                         pb::TerminalSessionActivity {
                             session_name: "work".to_owned(),
-                            attention: None
+                            attention: None,
+                            title: None,
                         };
                         2
                     ],

@@ -102,7 +102,9 @@ pub(super) fn ProjectUpdateConfirmation(
                             .map(|entry| {
                                 view! {
                                     <li class="project-update-warning">
-                                        <span class="font-semibold">{entry.title}</span>
+                                        <span class="project-update-warning-title">
+                                            {entry.title}
+                                        </span>
                                         " "
                                         {entry.message}
                                     </li>
@@ -137,10 +139,10 @@ mod tests {
 
     fn current() -> ProjectMetadata {
         ProjectMetadata::from(&Project::new(
-            ProjectId::try_new("MUX").unwrap(),
-            ProjectName::try_new("Mimux").unwrap(),
-            ProjectMuxSessionName::try_new("mimux").unwrap(),
-            ProjectPath::try_new("/srv/mimux").unwrap(),
+            ProjectId::try_new("MUX".to_owned()).unwrap(),
+            ProjectName::try_new("Mimux".to_owned()).unwrap(),
+            ProjectMuxSessionName::try_new("mimux".to_owned()).unwrap(),
+            ProjectPath::try_new("/srv/mimux".into()).unwrap(),
             None,
             ProjectStatus::Active,
         ))
@@ -149,7 +151,7 @@ mod tests {
     #[test]
     fn session_rename_copy_names_both_sessions() {
         let updated = ProjectMetadata {
-            mux_session_name: ProjectMuxSessionName::try_new("mimux-phone").unwrap(),
+            mux_session_name: ProjectMuxSessionName::try_new("mimux-phone".to_owned()).unwrap(),
             ..current()
         };
 
@@ -176,7 +178,7 @@ mod tests {
     #[test]
     fn directory_change_copy_names_both_directories_in_portuguese() {
         let updated = ProjectMetadata {
-            directory: ProjectPath::try_new("/srv/mimux-phone").unwrap(),
+            directory: ProjectPath::try_new("/srv/mimux-phone".into()).unwrap(),
             ..current()
         };
 

@@ -143,9 +143,11 @@ pub(super) async fn insert_menus(
             menu.label().as_ref(),
             menu.icon().as_ref(),
         )
-        .fetch_one(&mut **transaction)
+        .fetch_all(&mut **transaction)
         .await
-        .context("inserting command palette menu graph menu")?;
+        .context("inserting command palette menu graph menu")?
+        .pop()
+        .context("created command palette menu row is missing")?;
         let cmd_palette_menu_id = CmdPaletteMenuId::try_new(cmd_palette_menu_id)
             .context("validating created command palette menu identity")?;
         stored_menu_ids.insert(menu.id(), cmd_palette_menu_id);

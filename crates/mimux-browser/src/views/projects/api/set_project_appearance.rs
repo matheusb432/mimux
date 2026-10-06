@@ -51,7 +51,7 @@ pub(crate) fn use_set_project_appearance(
         async move {
             let result = set_project_appearance(&grpc_client, &input).await;
             on_result(result.clone());
-            reconcile_project_queries_after_mutation(query_client, &result).await;
+            reconcile_project_queries_after_mutation(query_client, &grpc_client, &result).await;
         }
     })
 }

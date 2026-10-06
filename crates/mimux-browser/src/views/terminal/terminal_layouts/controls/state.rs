@@ -4,8 +4,9 @@ use mimux_i18n::{Locale, use_i18n};
 use mimux_models::{
     TerminalAction,
     terminal_controls::{
-        TerminalControlAppearance, TerminalControlFrame, TerminalControlOpacityBehavior,
-        TerminalControlTarget, TerminalControlVariant, TerminalControlVariants, TerminalControls,
+        TerminalControlAppearance, TerminalControlAppearanceCatalog, TerminalControlFrame,
+        TerminalControlOpacityBehavior, TerminalControlTarget, TerminalControlVariant,
+        TerminalControlVariants, TerminalControls,
     },
 };
 
@@ -23,7 +24,7 @@ struct WorkspaceCatalogs {
     action_request: RwSignal<Option<ActionDialogRequest>>,
     appearance_request: RwSignal<Option<TerminalControlAppearance>>,
     actions: LocalResource<Result<Vec<TerminalAction>, RequestError>>,
-    appearances: LocalResource<Result<Vec<TerminalControlAppearance>, RequestError>>,
+    appearances: LocalResource<Result<TerminalControlAppearanceCatalog, RequestError>>,
 }
 
 #[derive(Clone, Copy)]
@@ -127,7 +128,7 @@ impl Workspace {
     pub fn actions(self) -> LocalResource<Result<Vec<TerminalAction>, RequestError>> {
         self.catalogs.get_value().actions
     }
-    fn appearances(self) -> LocalResource<Result<Vec<TerminalControlAppearance>, RequestError>> {
+    fn appearances(self) -> LocalResource<Result<TerminalControlAppearanceCatalog, RequestError>> {
         self.catalogs.get_value().appearances
     }
     pub fn mode_label(self, shown: bool) -> String {

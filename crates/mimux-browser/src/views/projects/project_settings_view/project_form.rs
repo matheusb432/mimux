@@ -1,6 +1,7 @@
+mod quick_read_field;
 mod upload_directory_field;
 
-use leptos::prelude::*;
+use leptos::{html, prelude::*};
 use leptos_forms_rs::{
     FieldMetadata, Form, FormHandle, ValidationErrors,
     core::types::{FieldType, FieldValue},
@@ -110,7 +111,7 @@ impl ProjectFormValues {
         Self {
             mux_session_name: project_id.to_ascii_lowercase(),
             project_id,
-            display_name: ProjectName::try_new(name)
+            display_name: ProjectName::try_new(name.to_owned())
                 .map(|name| name.to_string())
                 .unwrap_or_default(),
             directory: directory.to_string(),
@@ -123,10 +124,10 @@ impl ProjectFormValues {
         if !suggest {
             return next;
         }
-        let previous = ProjectPath::try_new(self.directory.clone())
+        let previous = ProjectPath::try_new(self.directory.clone().into())
             .map(|path| Self::suggested_from_directory(&path))
             .unwrap_or_default();
-        let suggested = ProjectPath::try_new(directory)
+        let suggested = ProjectPath::try_new(directory.into())
             .map(|path| Self::suggested_from_directory(&path))
             .unwrap_or_default();
         for (current, old, suggestion) in [
@@ -155,6 +156,7 @@ impl ProjectFormValues {
 
     fn validated(
         &self,
+        quick_read_mode: mimux_models::ProjectQuickReadMode,
         viewable_extensions: ViewableFileExtensions,
         file_ignore_mode: ProjectFileIgnoreMode,
         upload_directory: ProjectUploadDirectory,
@@ -177,7 +179,7 @@ impl ProjectFormValues {
             &mut errors,
             DIRECTORY_FIELD,
             INVALID_DIRECTORY,
-            ProjectPath::try_new(self.directory.clone()),
+            ProjectPath::try_new(self.directory.clone().into()),
         );
         let mux_session_name = validate_field(
             &mut errors,
@@ -194,6 +196,7 @@ impl ProjectFormValues {
                         directory,
                         mux_session_name,
                         viewable_extensions,
+                        quick_read_mode,
                         file_ignore_mode,
                         upload_directory,
                         push_notifications,
@@ -241,6 +244,7 @@ impl Form for ProjectFormValues {
 
     fn validate(&self) -> Result<(), ValidationErrors> {
         self.validated(
+            mimux_models::ProjectQuickReadMode::default(),
             ViewableFileExtensions::default(),
             ProjectFileIgnoreMode::default(),
             ProjectUploadDirectory::default(),
@@ -314,13 +318,19 @@ pub(super) fn ProjectForm(
     };
     let mode = StoredValue::new(mode);
     let current_directory = RwSignal::new(project.as_ref().map(|project| project.path().clone()));
-    let viewable_extensions = StoredValue::new(
+    let viewable_extensions = RwSignal::new(
         project
             .as_ref()
             .map_or_else(ViewableFileExtensions::default, |project| {
                 project.viewable_extensions().clone()
             }),
     );
+    let initial_extensions = StoredValue::new(viewable_extensions.get_untracked());
+    let initial_quick_read_mode = project.as_ref().map_or_else(
+        mimux_models::ProjectQuickReadMode::default,
+        Project::quick_read_mode,
+    );
+    let quick_read_mode = RwSignal::new(initial_quick_read_mode);
     let initial_file_ignore_mode = project
         .as_ref()
         .map_or_else(ProjectFileIgnoreMode::default, Project::file_ignore_mode);
@@ -354,6 +364,8 @@ pub(super) fn ProjectForm(
     let project_id = RwSignal::new(initial_values.project_id);
     let display_name = RwSignal::new(initial_values.display_name);
     let directory = RwSignal::new(initial_values.directory);
+    let directory_input = NodeRef::<html::Input>::new();
+    let directory_picker_open = RwSignal::new(false);
     let mux_session_name = RwSignal::new(initial_values.mux_session_name);
     let submission_attempted = RwSignal::new(false);
     let locale = Signal::derive(move || i18n.get_locale());
@@ -395,7 +407,8 @@ pub(super) fn ProjectForm(
             return;
         };
         let Ok(mut validated) = values.validated(
-            viewable_extensions.get_value(),
+            quick_read_mode.get_untracked(),
+            viewable_extensions.get_untracked(),
             file_ignore_mode.get_untracked(),
             upload_directory,
             initial_push_notifications.with_enabled(push_notifications_enabled.get_untracked()),
@@ -471,6 +484,8 @@ pub(super) fn ProjectForm(
                 || display_name.get() != initial_values.display_name
                 || directory.get() != initial_values.directory
                 || mux_session_name.get() != initial_values.mux_session_name
+                || quick_read_mode.get() != initial_quick_read_mode
+                || viewable_extensions.get() != initial_extensions.get_value()
                 || file_ignore_mode.get() != initial_file_ignore_mode
                 || upload_directory.get() != Ok(initial_upload_directory.get_value())
                 || push_notifications_enabled.get() != initial_push_notifications.is_enabled()
@@ -487,12 +502,12 @@ pub(super) fn ProjectForm(
                 submit.run(());
             }
         >
-            <div class="ui-form-panel" class:hidden=move || !terminal_only.get()>
+            <div class="ui-form-panel" hidden=move || !terminal_only.get()>
                 <crate::views::terminal::terminal_layouts::layout_selector::ProjectTerminalLayoutField value=terminal_layout />
             </div>
-            <div class="ui-form-panel project-form-fields" class:hidden=move || terminal_only.get()>
+            <div class="ui-form-panel project-form-fields" hidden=move || terminal_only.get()>
                 <fieldset
-                    class="flex min-w-0 flex-col gap-1.5"
+                    class="project-name-field"
                     data-tour=DIRECTORY_TOUR_ANCHOR.value()
                     disabled=move || pending.get()
                 >
@@ -501,27 +516,59 @@ pub(super) fn ProjectForm(
                         label=t_string!(i18n, project_form.directory)
                         hint=t_string!(i18n, project_form.directory_hint)
                     />
-                    <TextInput
-                        id=DIRECTORY_INPUT_ID
-                        name=DIRECTORY_FIELD
-                        value=directory
-                        surface=TextInputSurface::Raised
-                        placeholder=t_string!(i18n, project_form.directory_placeholder)
-                        aria_label=t_string!(i18n, project_form.directory)
-                        error=directory_error
-                        required=true
-                        on_input=select_directory
-                    />
+                    <div
+                        on:click=move |_| {
+                            if !pending.get_untracked() {
+                                directory_picker_open.set(true);
+                            }
+                        }
+                        on:beforeinput=move |event| event.prevent_default()
+                        on:paste=move |event: web_sys::ClipboardEvent| {
+                            event.prevent_default();
+                            if !pending.get_untracked()
+                                && let Some(clipboard) = event.clipboard_data()
+                                && let Ok(path) = clipboard.get_data("text/plain")
+                            {
+                                select_directory.run(path.trim().to_owned());
+                            }
+                        }
+                    >
+                        <TextInput
+                            id=DIRECTORY_INPUT_ID
+                            name=DIRECTORY_FIELD
+                            node_ref=directory_input
+                            value=directory
+                            surface=TextInputSurface::Raised
+                            placeholder=t_string!(i18n, project_form.directory_placeholder)
+                            aria_label=t_string!(i18n, project_form.directory)
+                            error=directory_error
+                            required=true
+                            input_mode="none"
+                            autocomplete="off"
+                            test_id=test_ids::PROJECT_FOLDER_PICKER.value()
+                            on_input=Callback::new(move |_| {
+                                if let Some(input) = directory_input.get_untracked() {
+                                    input.set_value(&directory.get_untracked());
+                                }
+                            })
+                            on_keydown=Callback::new(move |event: leptos::ev::KeyboardEvent| {
+                                if event.key() == "Enter" {
+                                    event.prevent_default();
+                                    directory_picker_open.set(true);
+                                }
+                            })
+                        />
+                    </div>
                     <FolderPicker
                         state=picker_state
                         labels=folder_picker_labels(i18n.get_locale())
-                        trigger_test_id=test_ids::PROJECT_FOLDER_PICKER.value()
+                        open=directory_picker_open
                         on_open=Callback::new(move |()| {
                             current_directory
-                                .set(ProjectPath::try_new(directory.get_untracked()).ok());
+                                .set(ProjectPath::try_new(directory.get_untracked().into()).ok());
                         })
                         on_navigate=Callback::new(move |path: String| {
-                            if let Ok(path) = ProjectPath::try_new(path) {
+                            if let Ok(path) = ProjectPath::try_new(path.into()) {
                                 current_directory.set(Some(path));
                             }
                         })
@@ -542,13 +589,18 @@ pub(super) fn ProjectForm(
                         set_form_field(&display_name_form, DISPLAY_NAME_FIELD, value);
                     })
                 />
+                <quick_read_field::QuickReadField
+                    mode=quick_read_mode
+                    extensions=viewable_extensions
+                    disabled=fields_disabled
+                />
                 <details
                     class="project-form-advanced"
                     open=move || !creating || submission_attempted.get()
                 >
                     <summary data-tour=ADVANCED_TOUR_ANCHOR
                         .value()>{t_string!(i18n, project_form.advanced)}</summary>
-                    <div class="project-form-fields flex min-w-0 flex-col gap-4">
+                    <div class="project-form-fields project-advanced-fields">
                         <ProjectTextField
                             id=PROJECT_ID_INPUT_ID
                             name=PROJECT_ID_FIELD
@@ -681,7 +733,7 @@ fn ProjectTextField(
     });
 
     view! {
-        <div class="project-text-field flex flex-col gap-1.5">
+        <div class="project-text-field">
             {hint
                 .map_or_else(
                     || view! { <FieldLabel for_id=id.clone() label=label.clone() /> }.into_any(),
@@ -761,7 +813,7 @@ fn folder_picker_labels(locale: Locale) -> FolderPickerLabels {
         search: td_string!(locale, project_form.folder_picker.search).to_owned(),
         search_placeholder: td_string!(locale, project_form.folder_picker.search_placeholder)
             .to_owned(),
-        close_search: td_string!(locale, project_form.folder_picker.close_search).to_owned(),
+        clear_search: td_string!(locale, project_form.folder_picker.clear_search).to_owned(),
         no_matches: td_string!(locale, project_form.folder_picker.no_matches).to_owned(),
     }
 }
@@ -775,7 +827,7 @@ mod tests {
     #[test]
     fn directory_suggestions_use_the_basename_and_a_deterministic_id() {
         let values = ProjectFormValues::suggested_from_directory(
-            &ProjectPath::try_new("/any/path/my-project").unwrap(),
+            &ProjectPath::try_new("/any/path/my-project".into()).unwrap(),
         );
         assert_eq!(values.display_name, "my-project");
         assert_eq!(values.project_id, "MPRJ");
@@ -800,14 +852,14 @@ mod tests {
         assert_eq!(updated.mux_session_name, suggested.mux_session_name);
         let invalid = customized.with_directory("relative/path".to_owned(), true);
         assert_eq!(invalid.directory, "relative/path");
-        assert!(invalid.project_id.is_empty());
+        assert_eq!(invalid.project_id, "");
         assert_eq!(invalid.display_name, "My workspace");
         assert_eq!(invalid.mux_session_name, "custom-session");
 
         let cleared = suggested.with_directory(String::new(), true);
-        assert!(cleared.project_id.is_empty());
-        assert!(cleared.display_name.is_empty());
-        assert!(cleared.mux_session_name.is_empty());
+        assert_eq!(cleared.project_id, "");
+        assert_eq!(cleared.display_name, "");
+        assert_eq!(cleared.mux_session_name, "");
         let replaced = cleared.with_directory("/srv/terminal".to_owned(), true);
         assert_eq!(replaced.project_id, "TRMN");
         assert_eq!(replaced.display_name, "terminal");
@@ -822,7 +874,7 @@ mod tests {
             ("/src/rust2", "RSTU"),
         ] {
             let values = ProjectFormValues::suggested_from_directory(
-                &ProjectPath::try_new(directory).unwrap(),
+                &ProjectPath::try_new(directory.into()).unwrap(),
             );
             assert_eq!(values.project_id, expected);
             assert_eq!(values.mux_session_name, expected.to_ascii_lowercase());
@@ -833,16 +885,17 @@ mod tests {
     fn directory_suggestions_leave_unparseable_fields_empty() {
         for directory in ["/", "/src/x", "/src/123", "/src/日本語"] {
             let values = ProjectFormValues::suggested_from_directory(
-                &ProjectPath::try_new(directory).unwrap(),
+                &ProjectPath::try_new(directory.into()).unwrap(),
             );
             assert!(
                 values.project_id.is_empty(),
                 "unexpected ID for {directory}"
             );
-            assert!(values.mux_session_name.is_empty());
+            assert_eq!(values.mux_session_name, "");
         }
-        let root = ProjectFormValues::suggested_from_directory(&ProjectPath::try_new("/").unwrap());
-        assert!(root.display_name.is_empty());
+        let root =
+            ProjectFormValues::suggested_from_directory(&ProjectPath::try_new("/".into()).unwrap());
+        assert_eq!(root.display_name, "");
     }
 
     #[test]
@@ -870,10 +923,13 @@ mod tests {
             directory: "/srv/mimux".to_owned(),
             mux_session_name: "mimux-work".to_owned(),
         };
-        let viewable_extensions = ViewableFileExtensions::try_new([".MD", "rs", "md"]).unwrap();
+        let viewable_extensions =
+            ViewableFileExtensions::try_new([".MD", "rs", "md"].map(str::to_owned).to_vec())
+                .unwrap();
 
         let validated = form
             .validated(
+                mimux_models::ProjectQuickReadMode::Include,
                 viewable_extensions,
                 ProjectFileIgnoreMode::ShowAll,
                 ProjectUploadDirectory::default(),
@@ -909,6 +965,7 @@ mod tests {
     fn validation_assigns_each_failure_to_its_field() {
         let errors = ProjectFormValues::default()
             .validated(
+                mimux_models::ProjectQuickReadMode::default(),
                 ViewableFileExtensions::default(),
                 ProjectFileIgnoreMode::default(),
                 ProjectUploadDirectory::default(),

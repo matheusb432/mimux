@@ -31,7 +31,7 @@ pub fn NoticePanel(
         <div
             class="ui-notice-panel"
             data-presentation=presentation.as_str()
-            class:hidden=move || hidden.get()
+            class:ui-notice-panel-hidden=move || hidden.get()
         >
             {children()}
         </div>

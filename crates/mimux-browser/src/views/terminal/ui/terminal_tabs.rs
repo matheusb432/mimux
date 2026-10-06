@@ -19,7 +19,9 @@ use super::{
         available_terminal_sessions::AvailableTerminalSessionsContext,
         profile_terminal_tabs::{ProfileTerminalTabsContext, persist_closed_terminals},
         terminal_activity::TerminalActivityContext,
-        terminal_model::terminal_tabs::{VisibleTerminalTab, cycle_tab_session, visible_tabs},
+        terminal_model::terminal_tabs::{
+            VisibleTerminalTab, cycle_tab_session, terminal_tab_accessible_name, visible_tabs,
+        },
         terminal_state::{
             SessionGeneration, TerminalSessions, TerminalSessionsContext, terminal_status_label,
         },
@@ -48,6 +50,7 @@ use crate::{
             active_projects, api::query::use_list_projects,
             project_terminal_tab_title::ProjectTerminalTabTitleContent,
         },
+        settings::system_settings::SystemSettingsContext,
     },
 };
 
@@ -223,9 +226,14 @@ fn TerminalTab(tab: VisibleTerminalTab) -> impl IntoView {
     }
 }
 
+/// Labels a tab by its selected session, shaped by the shared title mode.
 #[component]
 fn TerminalTabTitle(project_id: Option<ProjectId>, session_name: SessionName) -> impl IntoView {
     let projects_resource = use_list_projects();
+    let title_mode = expect_context::<SystemSettingsContext>().terminal_tab_title_mode();
+    let activity = expect_context::<TerminalActivityContext>();
+    let title_session = session_name.clone();
+    let terminal_title = Memo::new(move |_| activity.title(&title_session));
 
     view! {
         {move || {
@@ -241,15 +249,18 @@ fn TerminalTabTitle(project_id: Option<ProjectId>, session_name: SessionName) ->
                 })
                 .map_or_else(
                     || {
-                        let session_label = session_name.to_string();
+                        let session_name = session_name.clone();
+                        let label = move || {
+                            terminal_title
+                                .with(|title| {
+                                    title_mode.get().label(session_name.as_ref(), title.as_ref())
+                                })
+                        };
                         view! {
-                            <span
-                                class="grid shrink-0 place-items-center text-accent"
-                                aria-hidden="true"
-                            >
+                            <span class="terminal-tabs-toggle-icon" aria-hidden="true">
                                 <LucideIcon icon=icondata::LuSquareTerminal size=16 />
                             </span>
-                            <TabRailLabel>{session_label}</TabRailLabel>
+                            <TabRailLabel>{label}</TabRailLabel>
                         }
                             .into_any()
                     },
@@ -258,7 +269,9 @@ fn TerminalTabTitle(project_id: Option<ProjectId>, session_name: SessionName) ->
                             <ProjectTerminalTabTitleContent
                                 appearance=project.appearance().clone()
                                 project_name=project.display_name().clone()
-                                session_name=project.mux_session_name().clone()
+                                session_name=session_name.clone()
+                                title_mode
+                                terminal_title
                             />
                         }
                             .into_any()
@@ -273,11 +286,12 @@ fn use_terminal_tab_accessible_name(
     accessible_name: SessionName,
 ) -> Signal<String> {
     let projects_resource = use_list_projects();
+    let title_mode = expect_context::<SystemSettingsContext>().terminal_tab_title_mode();
+    let activity = expect_context::<TerminalActivityContext>();
     Signal::derive(move || {
-        projects_resource
-            .get()
-            .and_then(Result::ok)
-            .and_then(|projects| {
+        let identity = projects_resource
+            .with(|result| {
+                let projects = result.as_ref()?.as_ref().ok()?;
                 let project = projects
                     .iter()
                     .find(|project| Some(project.id()) == accessible_project_id.as_ref())?;
@@ -289,7 +303,12 @@ fn use_terminal_tab_accessible_name(
                 )
                 .then(|| format!("{} ({accessible_name})", project.display_name()))
             })
-            .unwrap_or_else(|| accessible_name.to_string())
+            .unwrap_or_else(|| accessible_name.to_string());
+        terminal_tab_accessible_name(
+            title_mode.get(),
+            &identity,
+            activity.title(&accessible_name).as_ref(),
+        )
     })
 }
 
@@ -310,7 +329,7 @@ fn TerminalTabTrigger(
     let activation_tab = tab.clone();
     let status_names = tab.session_names.clone();
     let accessible_name =
-        use_terminal_tab_accessible_name(tab.project_id.clone(), tab.name.clone());
+        use_terminal_tab_accessible_name(tab.project_id.clone(), tab.activation_name.clone());
     let accessible_fallback = tab.activation_name.clone();
     let aria_label = Signal::derive(move || {
         let selected = terminal_sessions_ctx
@@ -379,7 +398,7 @@ fn TerminalTabTrigger(
                 app_navigation.terminal.terminal(target);
             })
         >
-            <TerminalTabTitle project_id=tab.project_id session_name=tab.name />
+            <TerminalTabTitle project_id=tab.project_id session_name=tab.activation_name />
             <TerminalTabNotice health />
         </TabRailItemTrigger>
     }

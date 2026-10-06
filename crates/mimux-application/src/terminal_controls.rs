@@ -68,34 +68,30 @@ async fn write_variants(
         sqlx::query!("INSERT INTO terminal_control_variant (terminal_controls_id, keyboard_shown, viewport_width, viewport_height, screen_width, screen_height) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",id.as_ref(),shown,width,height,screen_width,screen_height).execute(&mut *connection).await.context("saving control variant dimensions")?;
         for (position, placement) in variant.placements().iter().enumerate() {
             let position = i64::try_from(position).context("positioning terminal control")?;
-            let terminal_control_id = terminal_control_id(placement.target(), connection)
-                .await?
-                .ok_or(TerminalControlsError::ControlNotFound)?;
+            let (widget, action_id) = terminal_control_target_columns(placement.target());
             let (x, y) = (placement.point().x(), placement.point().y());
-            sqlx::query!("INSERT INTO terminal_control_placement (terminal_controls_id, keyboard_shown, position, terminal_control_id, x, y) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",id.as_ref(),shown,position,terminal_control_id,x,y).execute(&mut *connection).await.context("saving terminal control position")?;
+            let result = sqlx::query!(
+                "INSERT INTO terminal_control_placement (terminal_controls_id, keyboard_shown, position, terminal_control_id, x, y) \
+                 SELECT ?1, ?2, ?3, terminal_control_id, ?4, ?5 FROM terminal_control \
+                 WHERE widget = ?6 OR terminal_action_id = ?7",
+                id.as_ref(), shown, position, x, y, widget, action_id,
+            )
+            .execute(&mut *connection)
+            .await
+            .context("saving terminal control position")?;
+            if result.rows_affected() == 0 {
+                return Err(TerminalControlsError::ControlNotFound);
+            }
         }
     }
     Ok(())
 }
 
-async fn terminal_control_id(
+fn terminal_control_target_columns(
     target: TerminalControlTarget,
-    connection: &mut sqlx::SqliteConnection,
-) -> anyhow::Result<Option<i64>> {
+) -> (Option<&'static str>, Option<i64>) {
     match target {
-        TerminalControlTarget::Widget(widget) => sqlx::query_scalar!(
-            "SELECT terminal_control_id FROM terminal_control WHERE widget = ?1",
-            widget.id(),
-        )
-        .fetch_optional(connection)
-        .await
-        .context("resolving built-in terminal control"),
-        TerminalControlTarget::Action(id) => sqlx::query_scalar!(
-            "SELECT terminal_control_id FROM terminal_control WHERE terminal_action_id = ?1",
-            id.as_ref(),
-        )
-        .fetch_optional(connection)
-        .await
-        .context("resolving terminal action control"),
+        TerminalControlTarget::Widget(widget) => (Some(widget.id()), None),
+        TerminalControlTarget::Action(id) => (None, Some(*id.as_ref())),
     }
 }

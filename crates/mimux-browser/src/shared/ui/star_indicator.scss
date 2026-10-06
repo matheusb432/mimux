@@ -1,0 +1,27 @@
+@use "../styles/mixins" as ui;
+
+@mixin base {
+  .ui-star-indicator {
+    display: inline-grid;
+    flex-shrink: 0;
+    place-items: center;
+    color: var(--dim);
+
+    & svg {
+      fill: transparent;
+      transition: color 160ms ease, fill 160ms ease;
+
+      @include ui.reduced-motion {
+        transition: none;
+      }
+    }
+
+    &[data-selected="true"] {
+      color: var(--accent);
+    }
+
+    &[data-selected="true"] svg {
+      fill: currentColor;
+    }
+  }
+}

@@ -265,8 +265,8 @@ fn DirectoryPageStatus(
     let i18n = use_i18n();
     move || match pages.with(|pages| pages.as_ref().map(|pages| pages.load_state().clone())) {
         Some(PageLoadState::Failed(_)) => view! {
-            <div class="flex flex-col items-center gap-2 py-4" role="status">
-                <p class="text-caption text-dim">{t_string!(i18n, files.page_failed)}</p>
+            <div class="files-page-error" role="status">
+                <p class="files-page-error-message">{t_string!(i18n, files.page_failed)}</p>
                 <Button variant=ButtonVariant::AccentSubtle size=ButtonSize::Compact on_click=retry>
                     {t_string!(i18n, common.retry)}
                 </Button>
@@ -465,8 +465,11 @@ fn ProfileFilterRows(roots: Vec<ProfileFileRoot>, disabled: bool) -> impl IntoVi
                             view! {
                                 <NoticePanel>
                                     <p>{message}</p>
-                                    {detail.map(|detail| view! { <p class="mt-2">{detail}</p> })}
-                                    <div class="mt-3">
+                                    {detail
+                                        .map(|detail| {
+                                            view! { <p class="files-root-notice-detail">{detail}</p> }
+                                        })}
+                                    <div class="files-root-notice-action">
                                         <Button
                                             variant=ButtonVariant::AccentSubtle
                                             size=ButtonSize::Compact
@@ -756,7 +759,7 @@ fn DirectoryRows(
         if file_search::normalized_query(&query).is_none() || file_search::is_absolute_query(&query)
         {
             sort_order.order.get().sort(&mut displayed, |(entry, _)| {
-                (&entry.name, entry.kind.is_dir_like())
+                (&entry.name, entry.kind.is_dir_like(), entry.modified)
             });
         }
         displayed
@@ -850,12 +853,13 @@ fn EmptyDirectory(path: String) -> impl IntoView {
     };
     let is_uploads = upload_project.is_some();
     let unfiltered_path = path.clone();
-    let destination = UploadDirectoryPath::try_new(path)
-        .ok()
-        .map(|path| match upload_project {
-            Some(project_id) => UploadDestination::Project { project_id, path },
-            None => UploadDestination::Directory(path),
-        });
+    let destination =
+        UploadDirectoryPath::try_new(path.into())
+            .ok()
+            .map(|path| match upload_project {
+                Some(project_id) => UploadDestination::Project { project_id, path },
+                None => UploadDestination::Directory(path),
+            });
     let destination = Signal::derive(move || destination.clone());
     let control = UploadFileControl::new("files-empty-upload");
     let constraints = use_upload_file_constraints();
@@ -1168,7 +1172,7 @@ mod tests {
     #[test]
     fn crumbs_stop_at_the_profile_filter_root() {
         let filter_root = ProfileFileRoot {
-            project_id: ProjectId::try_new("WORK").unwrap(),
+            project_id: ProjectId::try_new("WORK".to_owned()).unwrap(),
             path: "/srv/work".into(),
         };
 
@@ -1193,7 +1197,7 @@ mod tests {
     #[test]
     fn parent_navigation_returns_to_the_filter_or_parent_directory() {
         let filter_root = ProfileFileRoot {
-            project_id: ProjectId::try_new("WORK").unwrap(),
+            project_id: ProjectId::try_new("WORK".to_owned()).unwrap(),
             path: "/srv/work".into(),
         };
 

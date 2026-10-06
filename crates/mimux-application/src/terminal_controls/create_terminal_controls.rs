@@ -25,7 +25,8 @@ pub async fn execute(
     if count >= 256 {
         return Err(TerminalControlsError::LimitReached);
     }
-    let id = sqlx::query_scalar!("INSERT INTO terminal_controls (title) VALUES (?1) RETURNING terminal_controls_id AS `id!: i64`",command.title.as_ref()).fetch_one(&mut *transaction).await.map_err(write_error)?;
+    let id = sqlx::query_scalar!("INSERT INTO terminal_controls (title) VALUES (?1) RETURNING terminal_controls_id AS `id!: i64`",command.title.as_ref()).fetch_all(&mut *transaction).await.map_err(write_error)?
+        .pop().context("created control arrangement row is missing")?;
     let id = TerminalControlsId::try_new(id).context("decoding control arrangement identity")?;
     write_variants(id, &command.variants, &mut transaction).await?;
     transaction

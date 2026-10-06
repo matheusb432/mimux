@@ -1,0 +1,96 @@
+@use "../styles/mixins" as ui;
+
+@mixin styles {
+  .ui-keycap {
+    display: grid;
+    width: var(--spacing-keycap);
+    height: var(--spacing-keycap);
+    flex: none;
+    cursor: pointer;
+    touch-action: pan-x;
+    place-items: center;
+    border: 0;
+    background-color: transparent;
+    padding: 0;
+
+    &:focus {
+      outline-style: none;
+    }
+    &:focus-visible {
+      @include ui.focus-ring(var(--accent), 2px, true);
+    }
+    &:disabled {
+      cursor: not-allowed;
+      opacity: 45%;
+    }
+  }
+
+  .ui-keycap-surface {
+    display: grid;
+    height: 100%;
+    width: 100%;
+    place-items: center;
+    border-right: 1px solid var(--line);
+    background-color: transparent;
+    padding-inline: ui.space(1.5);
+
+    transition-duration: 150ms;
+
+    :where(.ui-keycap):active & {
+      background-color: var(--surface2);
+      color: var(--accent);
+    }
+    @include ui.motion {
+      @include ui.transition((color, background-color, border-color, outline-color, text-decoration-color, fill, stroke), 150ms);
+    }
+    @include ui.motion {
+      :where(.ui-keycap):active & {
+        animation: var(--animate-keycap-feedback);
+      }
+    }
+  }
+
+  .ui-key-tray {
+    display: flex;
+    height: var(--spacing-compact-action-bar);
+    flex: none;
+    align-items: center;
+    overflow: hidden;
+    border-top: 1px solid var(--line);
+    background-color: var(--surface);
+  }
+
+  .ui-key-tray-scroll {
+    display: flex;
+    min-width: 0;
+    flex: 1;
+    touch-action: pan-x;
+    scrollbar-width: none;
+    overflow-x: auto;
+    overscroll-behavior: contain;
+
+    &::-webkit-scrollbar {
+      display: none;
+    }
+  }
+
+  .ui-key-tray-content {
+    display: flex;
+    width: max-content;
+    flex-shrink: 0;
+  }
+}
+
+@mixin presentation-styles {
+  .ui-keycap-default { color: var(--text); }
+
+  .ui-keycap-danger { color: var(--danger); }
+
+  .ui-keycap-surface {
+    &[data-active="true"] {
+      background-color: var(--surface2);
+      color: var(--accent);
+      @include ui.motion { animation: var(--animate-keycap-feedback); }
+    }
+  }
+}

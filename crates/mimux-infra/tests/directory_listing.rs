@@ -39,6 +39,7 @@ impl TestDatabase {
                 create_project::CreateProject {
                     profile_id: None,
                     project: NewProject {
+                        quick_read_mode: project.quick_read_mode(),
                         id: project.id().clone(),
                         display_name: project.display_name().clone(),
                         directory: project.path().clone(),
@@ -204,8 +205,10 @@ async fn continuation_tokens_cannot_be_reused_for_another_directory() {
         ListDirectory {
             show_hidden_files: false,
             target: DirectoryTarget::AbsolutePath(
-                AbsoluteDirectoryPath::try_new(home.path().join("child").to_string_lossy())
-                    .unwrap(),
+                AbsoluteDirectoryPath::try_new(
+                    home.path().join("child").to_string_lossy().into_owned(),
+                )
+                .unwrap(),
             ),
             page: DirectoryPage::try_new(1, first.next_page_token.as_deref()).unwrap(),
         },
@@ -258,7 +261,7 @@ async fn canonicalizes_an_absolute_symlink_path() {
 
     let listing = list(
         DirectoryTarget::AbsolutePath(
-            AbsoluteDirectoryPath::try_new(link.to_string_lossy()).unwrap(),
+            AbsoluteDirectoryPath::try_new(link.to_string_lossy().into_owned()).unwrap(),
         ),
         &file_system,
     )
@@ -305,10 +308,10 @@ async fn project_listing_uses_its_persisted_file_visibility_setting() {
     let file_system = TempFileSystem::new(project_root.path());
     let database = TestDatabase::new().await;
     let project = Project::new(
-        ProjectId::try_new("MUX").unwrap(),
-        ProjectName::try_new("Mimux").unwrap(),
-        ProjectMuxSessionName::try_new("mimux").unwrap(),
-        ProjectPath::try_new(project_root.path()).unwrap(),
+        ProjectId::try_new("MUX".to_owned()).unwrap(),
+        ProjectName::try_new("Mimux".to_owned()).unwrap(),
+        ProjectMuxSessionName::try_new("mimux".to_owned()).unwrap(),
+        ProjectPath::try_new(project_root.path().to_path_buf()).unwrap(),
         None,
         ProjectStatus::Active,
     );
@@ -318,9 +321,11 @@ async fn project_listing_uses_its_persisted_file_visibility_setting() {
         ListDirectory {
             show_hidden_files: false,
             target: DirectoryTarget::Project {
-                project_id: ProjectId::try_new("MUX").unwrap(),
-                path: AbsoluteDirectoryPath::try_new(project_root.path().to_string_lossy())
-                    .unwrap(),
+                project_id: ProjectId::try_new("MUX".to_owned()).unwrap(),
+                path: AbsoluteDirectoryPath::try_new(
+                    project_root.path().to_string_lossy().into_owned(),
+                )
+                .unwrap(),
             },
             page: DirectoryPage::default(),
         },

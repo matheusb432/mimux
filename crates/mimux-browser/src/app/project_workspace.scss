@@ -1,0 +1,19 @@
+@use "../shared/styles/mixins" as ui;
+
+@mixin presentation-styles {
+  .project-workspace-files,
+  .project-workspace-settings {
+    display: flex;
+    min-height: 0;
+    flex: 1;
+    flex-direction: column;
+  }
+
+  .project-workspace-files[data-inactive="true"] {
+    display: none;
+  }
+
+  .project-workspace-settings {
+    padding-top: ui.space(3);
+  }
+}

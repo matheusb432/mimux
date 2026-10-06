@@ -2,7 +2,10 @@
 
 use std::collections::HashMap;
 
-use mimux_models::{ProfileProject, ProfileTerminalTabs, Project, ProjectId, SessionName};
+use mimux_models::{
+    ProfileProject, ProfileTerminalTabs, Project, ProjectId, SessionName, TerminalTabTitleMode,
+    terminal_activity::TerminalTitle,
+};
 
 use super::project_sessions::project_session_names;
 use crate::shared::sequence::{SequenceDirection, nearest_available};
@@ -156,6 +159,21 @@ fn ungrouped_open_tab(name: SessionName) -> VisibleTerminalTab {
     }
 }
 
+/// Names a tab for assistive technology by the session it identifies, followed by the program
+/// title whenever the title mode shows one, so a title never replaces the identity.
+pub(in crate::views::terminal) fn terminal_tab_accessible_name(
+    title_mode: TerminalTabTitleMode,
+    identity: &str,
+    terminal_title: Option<&TerminalTitle>,
+) -> String {
+    match title_mode {
+        TerminalTabTitleMode::Name => identity.to_owned(),
+        TerminalTabTitleMode::Terminal | TerminalTabTitleMode::NameAndTerminal => {
+            TerminalTabTitleMode::NameAndTerminal.label(identity, terminal_title)
+        }
+    }
+}
+
 pub(in crate::views::terminal) fn step_workspace_context(
     tabs: &[VisibleTerminalTab],
     current: &SessionName,
@@ -185,7 +203,29 @@ mod tests {
     use super::*;
 
     fn name(value: &str) -> SessionName {
-        SessionName::try_new(value).unwrap()
+        SessionName::try_new(value.to_owned()).unwrap()
+    }
+
+    #[test]
+    fn accessible_names_keep_the_identity_before_a_shown_title() {
+        let title = TerminalTitle::from_text("\u{2733} Fix bug");
+        let accessible = |title_mode, title: Option<&TerminalTitle>| {
+            terminal_tab_accessible_name(title_mode, "Mimux (work-2)", title)
+        };
+        assert_eq!(
+            accessible(TerminalTabTitleMode::Name, title.as_ref()),
+            "Mimux (work-2)"
+        );
+        for title_mode in [
+            TerminalTabTitleMode::Terminal,
+            TerminalTabTitleMode::NameAndTerminal,
+        ] {
+            assert_eq!(
+                accessible(title_mode, title.as_ref()),
+                "Mimux (work-2) | \u{2733} Fix bug"
+            );
+            assert_eq!(accessible(title_mode, None), "Mimux (work-2)");
+        }
     }
 
     fn names(values: &[&str]) -> Vec<SessionName> {
@@ -194,7 +234,7 @@ mod tests {
 
     fn profile_projects(ids: &[&str]) -> Vec<ProfileProject> {
         ids.iter()
-            .map(|value| ProfileProject::new(ProjectId::try_new(*value).unwrap()))
+            .map(|value| ProfileProject::new(ProjectId::try_new((*value).to_owned()).unwrap()))
             .collect()
     }
 
@@ -206,10 +246,10 @@ mod tests {
 
     fn tracked_project(id: &str, mux_session_name: &str) -> Project {
         Project::new(
-            ProjectId::try_new(id).unwrap(),
-            ProjectName::try_new(id).unwrap(),
-            ProjectMuxSessionName::try_new(mux_session_name).unwrap(),
-            mimux_models::ProjectPath::try_new(format!("/projects/{id}")).unwrap(),
+            ProjectId::try_new(id.to_owned()).unwrap(),
+            ProjectName::try_new(id.to_owned()).unwrap(),
+            ProjectMuxSessionName::try_new(mux_session_name.to_owned()).unwrap(),
+            mimux_models::ProjectPath::try_new(format!("/projects/{id}").into()).unwrap(),
             Some(ProjectColor::default()),
             mimux_models::ProjectStatus::Active,
         )
@@ -338,7 +378,8 @@ mod tests {
         let profile = profile_projects(&["AA", "BB", "CC", "DD", "EE"]);
         let live = names(&["aa", "bb", "cc", "dd", "dd-1", "ee", "scratch"]);
         let open = names(&["aa", "dd", "dd-1", "scratch"]);
-        let selections = HashMap::from([(ProjectId::try_new("DD").unwrap(), name("dd-1"))]);
+        let selections =
+            HashMap::from([(ProjectId::try_new("DD".to_owned()).unwrap(), name("dd-1"))]);
         let tabs = visible_tabs(
             Some(&profile),
             None,
@@ -417,7 +458,7 @@ mod tests {
 
     #[test]
     fn browser_local_project_selection_wins_after_navigation_away() {
-        let project_id = ProjectId::try_new("MUX").unwrap();
+        let project_id = ProjectId::try_new("MUX".to_owned()).unwrap();
         let profile_tabs = ProfileTerminalTabs::try_new(
             ProfileId::try_new(1).unwrap(),
             vec![

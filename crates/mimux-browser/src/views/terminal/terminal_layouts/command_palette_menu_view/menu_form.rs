@@ -71,15 +71,17 @@ impl CommandPaletteMenuFormValues {
 
     fn validated(&self) -> Result<NewCommandPaletteMenu, ValidationErrors> {
         let mut errors = ValidationErrors::new();
-        let item = match CommandPaletteItemConfiguration::try_new(&self.label, &self.icon_id) {
+        let item = match CommandPaletteItemConfiguration::try_new(
+            self.label.clone(),
+            self.icon_id.clone(),
+        ) {
             Ok(item) => Some(item),
             Err(CommandPaletteItemConfigurationError::InvalidLabel) => {
-                let code = if self.label.len() > 64 {
-                    LABEL_TOO_LONG
-                } else {
-                    INVALID_LABEL
-                };
-                errors.add_field_error(LABEL_FIELD, code.to_owned());
+                errors.add_field_error(LABEL_FIELD, INVALID_LABEL.to_owned());
+                None
+            }
+            Err(CommandPaletteItemConfigurationError::LabelTooLong) => {
+                errors.add_field_error(LABEL_FIELD, LABEL_TOO_LONG.to_owned());
                 None
             }
             Err(CommandPaletteItemConfigurationError::InvalidIcon) => {
@@ -293,7 +295,7 @@ pub(super) fn CommandPaletteMenuForm(
         >
             <div class="ui-form-body">
                 <div class="ui-form-panel">
-                    <p class="text-xs leading-relaxed text-dim">
+                    <p class="terminal-menu-form-description">
                         {move || t_string!(i18n, command_palette.submenu_notice)}
                     </p>
 
@@ -319,8 +321,8 @@ pub(super) fn CommandPaletteMenuForm(
                         error=label_error
                     />
 
-                    <div class="mt-4">
-                        <p class="ui-field-label mb-2">
+                    <div class="terminal-menu-form-parent">
+                        <p class="ui-field-label terminal-menu-form-parent-label">
                             {move || t_string!(i18n, command_palette.first_entry)}
                         </p>
                         <FirstEntryPicker
@@ -331,7 +333,7 @@ pub(super) fn CommandPaletteMenuForm(
                                 set_menu_form_first_entry(&first_entry_form, selection);
                             })
                         />
-                        <p class="mx-1 mt-2 text-xs text-dim">
+                        <p class="terminal-menu-form-parent-hint">
                             {move || t_string!(i18n, command_palette.first_entry_hint)}
                         </p>
                     </div>
@@ -414,7 +416,7 @@ fn set_menu_form_first_entry(
 }
 
 fn submenu_label_exists(state: CommandPaletteEditorState, value: &str) -> bool {
-    let Ok(label) = TerminalActionLabel::try_new(value) else {
+    let Ok(label) = TerminalActionLabel::try_new(value.to_owned()) else {
         return false;
     };
     state.draft.with(|draft| {
@@ -439,7 +441,7 @@ fn FirstEntryPicker(
                 presentation=DialogTriggerPresentation::FullWidthDashed
                 test_id=test_ids::COMMAND_PALETTE_SUBMENU_FIRST_ENTRY.value()
             >
-                <span class="flex items-center justify-center gap-2">
+                <span class="terminal-menu-form-delete-label">
                     <LucideIcon icon=icondata::LuListStart size=18 />
                     {move || {
                         first_entry
@@ -480,7 +482,7 @@ fn FirstEntryPickerSheet(
             description=t_string!(i18n, command_palette.choose_first_entry_description)
             presentation=DialogSheetPresentation::Floating
         >
-            <div class="min-w-0">
+            <div class="terminal-menu-form-root">
                 <TerminalActionChoices
                     actions
                     actions_resource
@@ -538,5 +540,11 @@ mod tests {
 
         assert_eq!(menu.label.as_ref(), "Tools");
         assert_eq!(menu.icon.as_ref(), "folder-tree");
+
+        let label = "x".repeat(64);
+        form.label = format!("  {label}  ");
+        assert_eq!(form.validated().unwrap().label.as_ref(), label);
+        form.label = "x".repeat(65);
+        assert!(form.validated().unwrap_err().has_field_error(LABEL_FIELD));
     }
 }

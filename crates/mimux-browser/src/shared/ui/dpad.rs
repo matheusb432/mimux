@@ -43,8 +43,6 @@ pub fn Dpad(
             }
             data-design="faceted-disc"
             class="ui-dpad"
-            class:border-accent=move || interaction.active_direction().is_some()
-            class:opacity-40=move || disabled.get()
             on:pointerdown=|event| {
                 event.prevent_default();
                 event.stop_propagation();
@@ -68,8 +66,8 @@ pub fn Dpad(
                     }
                 })
                 .collect_view()}
-            <span aria-hidden="true" class="ui-dpad-divider rotate-45"></span>
-            <span aria-hidden="true" class="ui-dpad-divider -rotate-45"></span>
+            <span aria-hidden="true" class="ui-dpad-divider ui-dpad-divider-forward"></span>
+            <span aria-hidden="true" class="ui-dpad-divider ui-dpad-divider-backward"></span>
         </div>
     }
 }

@@ -170,9 +170,11 @@ mod tests {
             fs::read_to_string(ignore).unwrap(),
             "# local rules\n!keep.txt\n*\n"
         );
-        let custom =
-            ProjectUploadDirectory::try_new(ProjectUploadDirectoryKind::Relative, "assets/inbox")
-                .unwrap();
+        let custom = ProjectUploadDirectory::try_new(
+            ProjectUploadDirectoryKind::Relative,
+            "assets/inbox".to_owned(),
+        )
+        .unwrap();
         let folder = LocalFileSystem
             .prepare_project_directory(&root, &custom)
             .unwrap();

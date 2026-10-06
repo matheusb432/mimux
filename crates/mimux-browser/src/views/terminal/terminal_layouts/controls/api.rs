@@ -2,78 +2,74 @@ use leptos::prelude::*;
 use leptos_fetch::{QueryClient, QueryScopeLocal};
 use mimux_client::{MimuxClient, request};
 use mimux_models::terminal_controls::{
-    TERMINAL_CONTROL_APPEARANCES_MAX, TerminalControlAppearance, TerminalControlOpacityBehavior,
-    TerminalControlTarget, TerminalControlVariants, TerminalControls, TerminalControlsChanges,
-    TerminalControlsId, TerminalControlsTitle,
+    TerminalControlAppearance, TerminalControlAppearanceCatalog, TerminalControlOpacityBehavior,
+    TerminalControlTarget, TerminalControlVariants, TerminalControls, TerminalControlsCatalog,
+    TerminalControlsChanges, TerminalControlsId, TerminalControlsTitle,
 };
 use mimux_wire::pb;
 
 use crate::shared::grpc::RequestError;
 
-fn controls_query() -> QueryScopeLocal<(), Result<Vec<TerminalControls>, RequestError>> {
+fn controls_query() -> QueryScopeLocal<(), Result<TerminalControlsCatalog, RequestError>> {
     QueryScopeLocal::new(list_controls)
 }
 fn control_appearances_query()
--> QueryScopeLocal<(), Result<Vec<TerminalControlAppearance>, RequestError>> {
+-> QueryScopeLocal<(), Result<TerminalControlAppearanceCatalog, RequestError>> {
     QueryScopeLocal::new(list_control_appearances)
 }
 pub(crate) fn invalidate_control_appearances() {
     expect_context::<QueryClient>().invalidate_query_scope(control_appearances_query());
 }
-pub(crate) fn use_controls() -> LocalResource<Result<Vec<TerminalControls>, RequestError>> {
+pub(crate) fn use_controls() -> LocalResource<Result<TerminalControlsCatalog, RequestError>> {
     expect_context::<QueryClient>().local_resource(controls_query(), || ())
 }
 pub(crate) fn use_control_appearances()
--> LocalResource<Result<Vec<TerminalControlAppearance>, RequestError>> {
+-> LocalResource<Result<TerminalControlAppearanceCatalog, RequestError>> {
     expect_context::<QueryClient>().local_resource(control_appearances_query(), || ())
 }
 pub(crate) fn invalidate_controls() {
     expect_context::<QueryClient>().invalidate_query_scope(controls_query());
 }
-pub(super) async fn reload_controls() -> Result<Vec<TerminalControls>, RequestError> {
+pub(super) async fn reload_controls() -> Result<TerminalControlsCatalog, RequestError> {
     let client = expect_context::<QueryClient>();
     client.invalidate_query_scope(controls_query());
     client.fetch_query_local(controls_query(), ()).await
 }
 pub(crate) async fn reload_control_appearances()
--> Result<Vec<TerminalControlAppearance>, RequestError> {
+-> Result<TerminalControlAppearanceCatalog, RequestError> {
     let client = expect_context::<QueryClient>();
     invalidate_control_appearances();
     client
         .fetch_query_local(control_appearances_query(), ())
         .await
 }
-async fn list_control_appearances() -> Result<Vec<TerminalControlAppearance>, RequestError> {
+async fn list_control_appearances() -> Result<TerminalControlAppearanceCatalog, RequestError> {
     let response = expect_context::<MimuxClient>()
         .terminal_actions()
         .list_terminal_control_appearances(request(pb::ListTerminalControlAppearancesRequest {}))
         .await?
         .into_inner();
-    if response.appearances.len() > TERMINAL_CONTROL_APPEARANCES_MAX {
-        return Err(RequestError::InvalidResponse);
-    }
-    response
+    let values = response
         .appearances
         .into_iter()
         .map(TerminalControlAppearance::try_from)
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| RequestError::InvalidResponse)
+        .map_err(|_| RequestError::InvalidResponse)?;
+    TerminalControlAppearanceCatalog::try_new(values).map_err(|_| RequestError::InvalidResponse)
 }
-async fn list_controls() -> Result<Vec<TerminalControls>, RequestError> {
+async fn list_controls() -> Result<TerminalControlsCatalog, RequestError> {
     let response = expect_context::<MimuxClient>()
         .terminal_actions()
         .list_terminal_controls(request(pb::ListTerminalControlsRequest {}))
         .await?
         .into_inner();
-    if response.controls.len() > 256 {
-        return Err(RequestError::InvalidResponse);
-    }
-    response
+    let values = response
         .controls
         .into_iter()
         .map(TerminalControls::try_from)
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| RequestError::InvalidResponse)
+        .map_err(|_| RequestError::InvalidResponse)?;
+    TerminalControlsCatalog::try_new(values).map_err(|_| RequestError::InvalidResponse)
 }
 pub(super) async fn create_controls(
     client: &MimuxClient,

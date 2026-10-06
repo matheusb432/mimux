@@ -1,0 +1,63 @@
+@use "../../../shared/styles/mixins" as ui;
+
+@mixin keybar-editor-preview-components {
+  .keybar-editor-preview {
+    flex-shrink: 0;
+    border-bottom-style: solid;
+    border-bottom-width: 1px;
+    border-color: var(--line);
+    background-color: var(--bg);
+    padding-inline: ui.space(3);
+    padding-bottom: ui.space(2);
+
+    > p {
+      padding-block: var(--spacing);
+      @include ui.type(xs);
+      color: var(--dim);
+    }
+
+    .ui-key-tray {
+      max-width: 100%;
+    }
+  }
+
+  .keybar-drag-handle {
+    display: flex;
+    min-height: var(--spacing-touch-target);
+    width: ui.space(11);
+    flex-shrink: 0;
+    touch-action: none;
+    align-items: center;
+    justify-content: center;
+    color: var(--dim);
+
+    &[data-dragging="true"] {
+      background-color: var(--accent);
+      color: var(--accent);
+    }
+
+    @supports (color: color-mix(in lab, red, red)) {
+      &[data-dragging="true"] {
+        background-color: #{'color-mix(in oklab, var(--accent) 10%, transparent)'};
+      }
+    }
+  }
+
+  .keybar-row-move-actions {
+    display: flex;
+    width: 100%;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--spacing);
+    border-top-style: solid;
+    border-top-width: 1px;
+    border-color: var(--line);
+    background-color: var(--surface);
+    padding-inline: ui.space(2);
+    padding-block: var(--spacing);
+
+    .ui-reorderable-list-item-actions {
+      margin-left: auto;
+    }
+  }
+}

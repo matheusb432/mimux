@@ -1,0 +1,45 @@
+@use "../../../shared/styles/mixins" as ui;
+
+@mixin terminal-selection-overlay-components {
+  .terminal-selection-overlay {
+    pointer-events: none;
+    position: absolute;
+    inset: 0;
+    z-index: var(--z-floating-control);
+  }
+
+  .terminal-selection-toolbar {
+    pointer-events: auto;
+    position: absolute;
+    right: ui.space(3);
+  }
+
+  .terminal-selection-handle {
+    position: absolute;
+    width: ui.space(0.5);
+    translate: -50% 0;
+    border-radius: #{'calc(infinity * 1px)'};
+    background-color: var(--accent);
+
+    &::after {
+      position: absolute;
+      left: #{'calc(1 / 2 * 100%)'};
+      width: ui.space(2.5);
+      height: ui.space(2.5);
+      translate: -50% 0;
+      border-radius: #{'calc(infinity * 1px)'};
+      content: "";
+      background-color: var(--accent);
+    }
+
+    &[data-edge="start"]::after {
+      content: "";
+      top: ui.space(-2);
+    }
+
+    &[data-edge="end"]::after {
+      content: "";
+      bottom: ui.space(-2);
+    }
+  }
+}

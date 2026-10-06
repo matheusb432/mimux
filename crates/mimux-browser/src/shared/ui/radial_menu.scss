@@ -1,0 +1,358 @@
+@use "../styles/mixins" as ui;
+
+@mixin styles {
+  .ui-radial-menu {
+    --radial-menu-size: min(20rem, calc(100vw - 1rem));
+    pointer-events: none;
+    position: relative;
+    height: var(--spacing-touch-target);
+    width: var(--spacing-touch-target);
+    color: var(--text);
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  .ui-radial-menu-orbit-container {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: ui.space(2);
+    height: var(--radial-menu-size);
+    width: var(--radial-menu-size);
+  }
+
+  .ui-radial-menu-orbit {
+    position: absolute;
+    inset: 16%;
+    transform-origin: center;
+    border-radius: ui.$round-radius;
+    border: 1px solid var(--line);
+    @include ui.alpha(background-color, var(--surface), 20%);
+
+    transition-duration: var(--transition-duration-radial-menu);
+
+    transition-timing-function: var(--ease-radial-menu-spring);
+    @include ui.motion {
+      @include ui.transition((opacity,scale), var(--transition-duration-radial-menu), var(--ease-radial-menu-spring));
+    }
+    @include ui.reduced-motion {
+      transition-property: none;
+    }
+  }
+
+  .ui-radial-menu-trigger-container {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    z-index: var(--z-content-overlay);
+    transform-origin: 100% 100%;
+
+    transition-duration: var(--transition-duration-radial-menu);
+
+    transition-timing-function: var(--ease-radial-menu-spring);
+    will-change: transform;
+
+    @include ui.motion {
+      @include ui.transition((transform, translate, scale, rotate), var(--transition-duration-radial-menu), var(--ease-radial-menu-spring));
+    }
+    @include ui.reduced-motion {
+      transition-property: none;
+    }
+  }
+
+  .ui-radial-menu-action-button {
+    display: inline-flex;
+    height: ui.space(14);
+    width: ui.space(14);
+    cursor: pointer;
+    touch-action: manipulation;
+    align-items: center;
+    justify-content: center;
+    border-radius: ui.$round-radius;
+    border: 0;
+    background-color: transparent;
+    padding: 0;
+
+    &:focus {
+      outline-style: none;
+    }
+    &:focus-visible {
+      @include ui.focus-ring();
+      --focus-ring-offset: 2px;
+      --focus-ring-offset-shadow: var(--focus-ring-inset,) 0 0 0 var(--focus-ring-offset) var(--focus-ring-offset-color);
+      --focus-ring-offset-color: var(--bg);
+    }
+    &:disabled {
+      cursor: default;
+    }
+    @include ui.motion {
+      @include ui.transition((transform, translate, scale, rotate));
+    }
+    @include ui.motion {
+      @include ui.hover {
+        scale: 105%;
+      }
+    }
+    @include ui.motion {
+      &:active {
+        scale: 90%;
+      }
+    }
+  }
+
+  .ui-radial-menu-action-surface {
+    position: relative;
+    display: inline-flex;
+    height: 100%;
+    width: 100%;
+    align-items: center;
+    justify-content: center;
+    border-radius: inherit;
+    border: 1px solid var(--line);
+    background-color: var(--surface);
+    color: var(--dim);
+    --surface-shadow: 0 12px 28px rgb(0 0 0 / 35%);
+    @include ui.shadow-stack;
+
+    @media (hover: hover) {
+      :where(.ui-radial-menu-action-button):hover & {
+        background-color: var(--surface2);
+      }
+    }
+    :where(.ui-radial-menu-action-button):focus-visible & {
+      color: var(--text);
+    }
+    :where(.ui-radial-menu-action-button):disabled & {
+      opacity: 50%;
+    }
+    @media (hover: hover) {
+      :where(.ui-radial-menu-action-button):disabled &:hover {
+        background-color: var(--surface);
+      }
+    }
+  }
+
+  .ui-radial-menu-action-badge {
+    position: absolute;
+    top: ui.space(-0.5);
+    right: ui.space(-0.5);
+    display: inline-flex;
+    height: ui.space(5);
+    width: ui.space(5);
+    align-items: center;
+    justify-content: center;
+    border-radius: ui.$round-radius;
+    border: 1px solid var(--line);
+    background-color: var(--bg);
+    color: var(--accent);
+  }
+
+  .ui-radial-menu-reveal {
+
+    transition-duration: var(--transition-duration-radial-menu);
+
+    transition-timing-function: var(--ease-radial-menu-spring);
+
+    @include ui.motion {
+      @include ui.transition((opacity,scale), var(--transition-duration-radial-menu), var(--ease-radial-menu-spring));
+    }
+    @include ui.reduced-motion {
+      transition-property: none;
+    }
+  }
+
+  .ui-radial-menu-reveal-open {
+    @include ui.motion {
+      animation: var(--animate-radial-menu-orbit-in);
+    }
+  }
+
+  .ui-radial-menu-trigger {
+    pointer-events: auto;
+    position: relative;
+    display: inline-flex;
+    height: ui.space(20);
+    width: ui.space(20);
+    cursor: pointer;
+    touch-action: manipulation;
+    align-items: center;
+    justify-content: center;
+    border-radius: ui.$round-radius;
+    border: 1px solid var(--accent);
+    background-color: var(--bg);
+    padding: 0;
+    color: var(--accent);
+    --surface-shadow: 0 12px 28px rgb(0 0 0 / 35%);
+    @include ui.shadow-stack;
+
+    @include ui.hover {
+      background-color: var(--surface2);
+    }
+    &:focus {
+      outline-style: none;
+    }
+    &:focus-visible {
+      @include ui.focus-ring();
+      --focus-ring-offset: 2px;
+      --focus-ring-offset-shadow: var(--focus-ring-inset,) 0 0 0 var(--focus-ring-offset) var(--focus-ring-offset-color);
+      --focus-ring-offset-color: var(--bg);
+    }
+    &:disabled {
+      cursor: default;
+      opacity: 50%;
+    }
+    @include ui.motion {
+      &:active {
+        scale: 95%;
+      }
+    }
+  }
+
+  .ui-radial-menu-trigger-icon {
+
+    transition-duration: var(--transition-duration-radial-menu);
+
+    transition-timing-function: var(--ease-radial-menu-spring);
+    will-change: transform;
+
+    @include ui.motion {
+      @include ui.transition((transform, translate, scale, rotate), var(--transition-duration-radial-menu), var(--ease-radial-menu-spring));
+    }
+    @include ui.reduced-motion {
+      transition-property: none;
+    }
+  }
+
+  .ui-radial-menu-trigger-label {
+    position: absolute;
+    bottom: ui.space(5);
+    max-width: ui.space(20);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    @include ui.type(xs);
+    line-height: 1;
+    font-weight: var(--font-weight-bold);
+
+    transition-duration: var(--transition-duration-radial-menu);
+
+    transition-timing-function: var(--ease-radial-menu-spring);
+
+    @include ui.motion {
+      @include ui.transition((opacity), var(--transition-duration-radial-menu), var(--ease-radial-menu-spring));
+    }
+    @include ui.reduced-motion {
+      transition-property: none;
+    }
+  }
+
+  .ui-radial-menu-position-top {
+    top: 2%;
+    left: calc(1 / 2 * 100%);
+    translate: calc(calc(1 / 2 * 100%) * -1) 0;
+  }
+
+  .ui-radial-menu-position-top-right {
+    top: 24%;
+    right: 5%;
+  }
+
+  .ui-radial-menu-position-bottom-right {
+    right: 5%;
+    bottom: 20%;
+  }
+
+  .ui-radial-menu-position-bottom {
+    bottom: 1%;
+    left: calc(1 / 2 * 100%);
+    translate: calc(calc(1 / 2 * 100%) * -1) 0;
+  }
+
+  .ui-radial-menu-position-bottom-left {
+    bottom: 20%;
+    left: 5%;
+  }
+
+  .ui-radial-menu-position-top-left {
+    top: 24%;
+    left: 5%;
+  }
+
+  .ui-radial-menu-delay-first {
+    @include ui.motion {
+      animation-delay: 45ms;
+    }
+  }
+
+  .ui-radial-menu-delay-second {
+    @include ui.motion {
+      animation-delay: 90ms;
+    }
+  }
+
+  .ui-radial-menu-delay-third {
+    @include ui.motion {
+      animation-delay: 135ms;
+    }
+  }
+
+  .ui-radial-menu-delay-fourth {
+    @include ui.motion {
+      animation-delay: 180ms;
+    }
+  }
+
+  .ui-radial-menu-delay-fifth {
+    @include ui.motion {
+      animation-delay: 225ms;
+    }
+  }
+}
+
+@mixin presentation-styles {
+  .ui-radial-menu-wheel {
+    position: relative;
+    aspect-ratio: 1;
+    width: 100%;
+  }
+
+  .ui-radial-menu-actions {
+    position: absolute;
+    inset: 0;
+  }
+
+  .ui-radial-menu-position { position: absolute; }
+
+  .ui-radial-menu-orbit {
+    opacity: 0;
+    scale: 50%;
+
+    &[data-expanded="true"] {
+      opacity: 1;
+      scale: 100%;
+      @include ui.motion { animation: var(--animate-radial-menu-orbit-in); }
+    }
+  }
+
+  .ui-radial-menu-reveal {
+    pointer-events: none;
+    opacity: 0;
+    scale: 50%;
+
+    &[data-open="true"] { pointer-events: auto; }
+    &[data-expanded="true"] {
+      opacity: 1;
+      scale: 100%;
+    }
+  }
+
+  .ui-radial-menu-trigger-label {
+    opacity: 0;
+
+    &[data-expanded="true"] { opacity: 1; }
+  }
+}

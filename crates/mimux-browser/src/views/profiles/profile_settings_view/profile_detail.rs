@@ -208,7 +208,7 @@ fn ProfileDetailContent(
                 class="profile-management-layout"
                 data-tour=manage_profile_tour::LAYOUT_ANCHOR.value()
             >
-                <div class="min-w-0 flex-1">
+                <div class="profile-management-layout-field">
                     <terminal_layout::ProfileTerminalLayout state=terminal_state />
                 </div>
                 <terminal_layout::ProfileTerminalLayoutSave profile_id state=terminal_state />
@@ -222,7 +222,7 @@ fn ProfileDetailContent(
             <details class="profile-management-section">
                 <summary data-tour=manage_profile_tour::APPEARANCE_ANCHOR
                     .value()>{t_string!(i18n, project_detail.appearance_tab)}</summary>
-                <div class="flex justify-end mb-3">
+                <div class="profile-management-section-actions">
                     <ProfileAppearanceSave profile_id state=appearance_state />
                 </div>
                 <ProfileAppearanceEditor profile_id state=appearance_state />
@@ -233,7 +233,7 @@ fn ProfileDetailContent(
             >
                 <summary data-tour=manage_profile_tour::DETAILS_ANCHOR
                     .value()>{t_string!(i18n, project_detail.details_tab)}</summary>
-                <div class="flex justify-end mb-3">
+                <div class="profile-management-section-actions">
                     <ProfileDetailsSave state=details_state />
                 </div>
                 <ProfileDetailsEditor

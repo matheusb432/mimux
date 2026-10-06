@@ -32,7 +32,7 @@ pub(super) fn pairing_addresses(
 ) -> Vec<PairingAddress> {
     let tailscale = match tailscale {
         TailscaleAccess::Enabled(origin) => Some(PairingAddress {
-            origin: origin.clone(),
+            origin: origin.as_origin().clone(),
             route: PairingRoute::Tailscale,
         }),
         TailscaleAccess::Available
@@ -81,7 +81,10 @@ mod tests {
 
     #[test]
     fn tailscale_https_precedes_running_lan_addresses() {
-        let tailscale = TailscaleAccess::Enabled(origin("https://box.example.ts.net"));
+        let tailscale = TailscaleAccess::Enabled(
+            mimux_models::connections::HttpsConnectionOrigin::try_new("https://box.example.ts.net")
+                .unwrap(),
+        );
 
         assert_eq!(
             routes(&pairing_addresses(&tailscale, &lan(true))),
@@ -107,7 +110,10 @@ mod tests {
                 message: String::new(),
             }),
         ] {
-            assert!(pairing_addresses(&tailscale, &lan(false)).is_empty());
+            assert_eq!(
+                pairing_addresses(&tailscale, &lan(false)),
+                Vec::<super::PairingAddress>::new()
+            );
             assert_eq!(
                 routes(&pairing_addresses(&tailscale, &lan(true)))
                     .into_iter()

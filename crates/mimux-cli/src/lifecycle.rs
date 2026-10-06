@@ -5,6 +5,7 @@ use std::{
     time::Duration,
 };
 
+use mimux_models::connections::ConfiguredServerPort;
 use mimux_native_service::{MimuxService, ServiceStatus};
 use sqlx::{
     Connection as _, SqliteConnection,
@@ -24,7 +25,10 @@ const SERVER_FILE_NAME: &str = "mimux-server.exe";
 #[cfg(not(windows))]
 const SERVER_FILE_NAME: &str = SERVER_BINARY;
 
-pub async fn setup(port: u16, configuration: &mut UserConfig) -> Result<Outcome, Error> {
+pub async fn setup(
+    port: ConfiguredServerPort,
+    configuration: &mut UserConfig,
+) -> Result<Outcome, Error> {
     let runtime = Runtime::locate()?;
     runtime.validate()?;
     let database_path = database_path()?;
@@ -35,7 +39,7 @@ pub async fn setup(port: u16, configuration: &mut UserConfig) -> Result<Outcome,
         _ => {}
     }
 
-    let service = MimuxService::new(&runtime.server, port);
+    let service = MimuxService::new(&runtime.server, port.get());
     let status = MimuxService::status().map_err(|error| native_service_error(&error))?;
     if status == ServiceStatus::Running {
         MimuxService::stop().map_err(|error| native_service_error(&error))?;
@@ -87,10 +91,10 @@ pub fn down() -> Result<Outcome, Error> {
     }
 }
 
-pub async fn set_autostart(port: u16, enabled: bool) -> Result<Outcome, Error> {
+pub async fn set_autostart(port: ConfiguredServerPort, enabled: bool) -> Result<Outcome, Error> {
     let runtime = Runtime::locate()?;
     require_binary_version(&runtime.server, SERVER_BINARY)?;
-    let service = MimuxService::new(&runtime.server, port);
+    let service = MimuxService::new(&runtime.server, port.get());
     set_autostart_consistently(&database_path()?, &service, enabled).await?;
     let state = if enabled { "enabled" } else { "disabled" };
     Ok(Outcome::success(format!("Mimux autostart {state}")))

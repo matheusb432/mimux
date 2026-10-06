@@ -232,7 +232,7 @@ fn validate_project_ids(project_ids: &[ProjectId]) -> Result<(), ProfileProjects
     let mut unique = HashSet::with_capacity(project_ids.len());
     if let Some(project_id) = project_ids
         .iter()
-        .find(|project_id| !unique.insert((*project_id).clone()))
+        .find(|project_id| !unique.insert(*project_id))
     {
         return Err(ProfileProjectsUpdateError::DuplicateProject(
             (*project_id).clone(),
@@ -292,7 +292,7 @@ mod tests {
     use super::*;
 
     fn project_id(value: &str) -> ProjectId {
-        ProjectId::try_new(value).unwrap()
+        ProjectId::try_new(value.to_owned()).unwrap()
     }
 
     fn project_ids(count: usize) -> Vec<ProjectId> {

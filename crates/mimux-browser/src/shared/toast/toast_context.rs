@@ -70,9 +70,9 @@ pub fn ToastLayer() -> impl IntoView {
                         <button
                             class="ui-toast"
                             data-level=level.as_str()
-                            class=("border-l-accent", level == ToastLevel::Success)
-                            class=("border-l-danger", level == ToastLevel::Error)
-                            class=("border-l-warning", level == ToastLevel::Warning)
+                            class=("ui-toast-success", level == ToastLevel::Success)
+                            class=("ui-toast-error", level == ToastLevel::Error)
+                            class=("ui-toast-warning", level == ToastLevel::Warning)
                             on:click=move |_| toast_context.dismiss(id)
                         >
                             {toast.message.clone()}

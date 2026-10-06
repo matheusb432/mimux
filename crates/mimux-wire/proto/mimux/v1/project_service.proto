@@ -52,20 +52,29 @@ message CreateProjectRequest {
   optional int64 profile_id = 2;
 }
 
-// Specifies every setting; clients resolve defaults before sending, and the server rejects
-// absent messages and unspecified enum values.
+enum ProjectQuickReadMode {
+  PROJECT_QUICK_READ_MODE_UNSPECIFIED = 0;
+  PROJECT_QUICK_READ_MODE_ALL = 1;
+  PROJECT_QUICK_READ_MODE_INCLUDE = 2;
+  PROJECT_QUICK_READ_MODE_EXCLUDE = 3;
+  PROJECT_QUICK_READ_MODE_DISABLED = 4;
+}
+
+// Clients resolve defaults before sending. Absent quick_read_mode retains the legacy all-files
+// behavior; absent messages and unspecified enum values are rejected.
 message NewProject {
   string id = 1;
   string display_name = 2;
   string directory = 3;
   string mux_session_name = 4;
   optional string color = 5;
-  // Empty disables quick-read extensions.
+  // Normalized selections used by include and exclude modes; empty selects no extensions.
   repeated string viewable_extensions = 6;
   ProjectFileIgnoreMode file_ignore_mode = 7;
   ProjectUploadDirectory upload_directory = 8;
   ProjectPushNotifications push_notifications = 9;
   ProjectTerminalLayout terminal_layout = 10;
+  optional ProjectQuickReadMode quick_read_mode = 11;
 }
 
 message CreateProjectResponse {}
@@ -105,6 +114,7 @@ message ProjectChanges {
   ProjectViewableExtensions viewable_extensions = 10;
   optional ProjectPushNotifications push_notifications = 11;
   ProjectTerminalLayout terminal_layout = 12;
+  optional ProjectQuickReadMode quick_read_mode = 13;
 }
 
 message UpdateProjectResponse {}
@@ -151,6 +161,7 @@ message Project {
   reserved "push_notifications_enabled";
   ProjectPushNotifications push_notifications = 12;
   ProjectTerminalLayout terminal_layout = 13;
+  optional ProjectQuickReadMode quick_read_mode = 14;
 }
 
 message ProjectUploadDirectory {

@@ -29,12 +29,10 @@ pub fn TabRailMultiOption(
 
     view! {
         <div class="ui-tab-rail-multi-option">
-            <span class="flex min-w-0 flex-1 items-center gap-0.5" aria-hidden="true">
+            <span class="preview-multi-option-content" aria-hidden="true">
                 {children()}
-                <span class="min-w-0 flex-1 truncate text-left">
-                    {move || selected_label.get()}
-                </span>
-                <span class="grid shrink-0 place-items-center">
+                <span class="preview-multi-option-label">{move || selected_label.get()}</span>
+                <span class="preview-multi-option-icon">
                     <LucideIcon icon=icondata::LuChevronsDown size=11 />
                 </span>
             </span>

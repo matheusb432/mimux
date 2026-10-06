@@ -1,0 +1,79 @@
+@use "../../shared/styles/mixins" as ui;
+@use "../../shared/styles/management" as management;
+
+@mixin styles {
+  .settings-theme-preview {
+    display: flex;
+    height: ui.space(11);
+    width: ui.space(16);
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    gap: var(--spacing);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-lg);
+    background-color: var(--bg);
+    padding: ui.space(2);
+
+    &-text {
+      @include ui.type(base);
+      font-weight: var(--font-weight-semibold);
+      color: var(--text);
+    }
+
+    &-accent {
+      width: ui.space(3);
+      height: ui.space(3);
+      border-radius: ui.$round-radius;
+      background-color: var(--accent);
+    }
+  }
+
+  .settings-language-field {
+    @include management.field;
+    width: 100%;
+  }
+
+  .settings-language-warning {
+    @include ui.type(xs);
+    margin-inline: var(--spacing);
+    margin-block: ui.space(2.5);
+    font-weight: var(--font-weight-medium);
+    color: var(--warning);
+  }
+
+  .settings-toggle-field {
+    display: flex;
+    width: 100%;
+    min-width: 0;
+    align-items: center;
+    gap: ui.space(3);
+  }
+
+  .settings-choice-field {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .settings-device-section {
+    @include management.section-spacing(3);
+  }
+
+  .settings-server-section {
+    @include management.section-spacing(3);
+    margin-top: ui.space(8);
+    border-top: 1px solid var(--line);
+    padding-top: ui.space(5);
+  }
+
+  .settings-device-heading,
+
+  .settings-server-heading {
+    @include ui.type(base);
+    font-weight: var(--font-weight-semibold);
+  }
+
+  .settings-device-heading {
+    margin-top: ui.space(2);
+  }
+}

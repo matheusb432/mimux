@@ -118,7 +118,7 @@ pub fn PaginatedGrid(
 ) -> impl IntoView {
     let i18n = use_i18n();
     view! {
-        <div class="ui-paginated-grid mt-2" role="group" aria-label=aria_label>
+        <div class="ui-paginated-grid" role="group" aria-label=aria_label>
             {children()}
         </div>
 
@@ -127,7 +127,12 @@ pub fn PaginatedGrid(
             fallback=move || {
                 reserve_pagination_space
                     .then(|| {
-                        view! { <div class="mt-3 h-11" aria-hidden="true"></div> }
+                        view! {
+                            <div
+                                class="ui-paginated-grid-pagination-placeholder"
+                                aria-hidden="true"
+                            ></div>
+                        }
                     })
             }
         >
@@ -136,7 +141,7 @@ pub fn PaginatedGrid(
                 aria-label=t_string!(i18n, pagination.label)
                 data-page=move || pagination_data.page().to_string()
                 data-total-pages=move || pagination_data.page_count().to_string()
-                class="ui-paginated-grid-pagination mt-3"
+                class="ui-paginated-grid-pagination"
             >
                 <IconButton
                     aria_label=t_string!(i18n, pagination.first_page)

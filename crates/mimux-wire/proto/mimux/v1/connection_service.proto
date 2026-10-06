@@ -33,6 +33,8 @@ message OpenStreamConnectionResponse {
 message GetConnectionAuthenticationResponse {
   bool authenticated = 1;
   optional string device_id = 2;
+  // The server's WIRE_CONTRACT fingerprint; empty from servers that predate it.
+  string wire_contract = 3;
 }
 message IssuePairingCredentialRequest {
   string origin = 1;

@@ -14,13 +14,6 @@ pub(in crate::views::terminal) async fn list_terminal_sessions(
         .into_inner()
         .session_names
         .into_iter()
-        .map(|value| {
-            let session_name =
-                SessionName::try_new(value.clone()).map_err(|_| RequestError::InvalidResponse)?;
-            if session_name.as_ref() != value {
-                return Err(RequestError::InvalidResponse);
-            }
-            Ok(session_name)
-        })
+        .map(|value| SessionName::try_new(value).map_err(|_| RequestError::InvalidResponse))
         .collect()
 }

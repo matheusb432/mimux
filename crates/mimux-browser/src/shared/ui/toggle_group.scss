@@ -1,0 +1,62 @@
+@use "../styles/mixins" as ui;
+
+@mixin base {
+  .ui-toggle-group {
+    margin-left: auto;
+    display: flex;
+    flex: none;
+    gap: ui.space(0.5);
+    border-radius: var(--radius-lg);
+    border-style: solid;
+    border-width: 1px;
+    border-color: var(--line);
+    background-color: var(--bg);
+    padding: ui.space(0.5);
+  }
+
+  .ui-toggle-option {
+    cursor: pointer;
+    border-radius: var(--radius-md);
+    border-style: solid;
+    border-width: 1px;
+    padding-inline: ui.space(2);
+    padding-block: ui.space(1.5);
+    @include ui.type(caption);
+    font-weight: var(--font-weight-semibold);
+
+    @include ui.motion {
+      @include ui.transition((transform, translate, scale, rotate));
+    }
+
+    &:focus {
+      outline-style: none;
+    }
+
+    &:focus-visible {
+      @include ui.focus-ring(var(--accent));
+    }
+
+    &:disabled {
+      cursor: not-allowed;
+      opacity: 50%;
+    }
+
+    &:active {
+      @include ui.motion {
+        scale: 95% 95%;
+      }
+    }
+
+    &[aria-pressed="true"] {
+      border-color: var(--accent);
+      @include ui.alpha(background-color, var(--accent), 15%);
+      color: var(--accent);
+    }
+
+    &[aria-pressed="false"] {
+      border-color: transparent;
+      background-color: transparent;
+      color: var(--dim);
+    }
+  }
+}

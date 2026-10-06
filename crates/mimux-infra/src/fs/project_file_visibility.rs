@@ -693,7 +693,7 @@ mod tests {
     }
 
     fn project_id() -> ProjectId {
-        ProjectId::try_new("MUX").unwrap()
+        ProjectId::try_new("MUX".to_owned()).unwrap()
     }
 
     fn directory_entries(path: &Path) -> Vec<FileDirectoryEntry> {
@@ -853,7 +853,7 @@ mod tests {
 
         let names = visible_names(&visibility, project.path(), project.path());
 
-        assert!(names.is_empty());
+        assert_eq!(names, Vec::<String>::new());
     }
 
     #[test]
@@ -868,8 +868,14 @@ mod tests {
         let counts = file_system.clone();
         let visibility = GitIgnoreFileVisibility::new(file_system);
 
-        assert!(visible_names(&visibility, project.path(), project.path()).is_empty());
-        assert!(visible_names(&visibility, project.path(), project.path()).is_empty());
+        assert_eq!(
+            visible_names(&visibility, project.path(), project.path()),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            visible_names(&visibility, project.path(), project.path()),
+            Vec::<String>::new()
+        );
 
         assert_eq!(counts.open_count(&cache), 1);
         assert_eq!(counts.open_count(&cache.join(".gitignore")), 1);
@@ -887,10 +893,16 @@ mod tests {
         let counts = file_system.clone();
         let visibility = GitIgnoreFileVisibility::new(file_system);
 
-        assert!(visible_names(&visibility, project.path(), project.path()).is_empty());
+        assert_eq!(
+            visible_names(&visibility, project.path(), project.path()),
+            Vec::<String>::new()
+        );
         let metadata_reads_before = counts.metadata_read_count(&cache);
 
-        assert!(visible_names(&visibility, project.path(), project.path()).is_empty());
+        assert_eq!(
+            visible_names(&visibility, project.path(), project.path()),
+            Vec::<String>::new()
+        );
 
         assert_eq!(counts.metadata_read_count(&cache), metadata_reads_before);
     }
@@ -942,7 +954,10 @@ mod tests {
         );
         std::fs::remove_file(visible).unwrap();
 
-        assert!(visible_names(&visibility, project.path(), project.path()).is_empty());
+        assert_eq!(
+            visible_names(&visibility, project.path(), project.path()),
+            Vec::<String>::new()
+        );
     }
 
     #[test]
@@ -955,7 +970,10 @@ mod tests {
         std::fs::write(cache.join("ignored-entry.bin"), "ignored\n").unwrap();
         let visibility = GitIgnoreFileVisibility::new(LocalFileSystem);
 
-        assert!(visible_names(&visibility, project.path(), project.path()).is_empty());
+        assert_eq!(
+            visible_names(&visibility, project.path(), project.path()),
+            Vec::<String>::new()
+        );
         std::fs::write(cache.join("visible.txt"), "visible\n").unwrap();
 
         assert_eq!(
@@ -975,7 +993,10 @@ mod tests {
         std::fs::write(leaf.join("ignored-entry.bin"), "ignored\n").unwrap();
         let visibility = GitIgnoreFileVisibility::new(LocalFileSystem);
 
-        assert!(visible_names(&visibility, project.path(), project.path()).is_empty());
+        assert_eq!(
+            visible_names(&visibility, project.path(), project.path()),
+            Vec::<String>::new()
+        );
         std::fs::write(leaf.join("visible.txt"), "visible\n").unwrap();
 
         assert_eq!(

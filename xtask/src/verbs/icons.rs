@@ -2,6 +2,8 @@ use std::path::Path;
 
 use anyhow::{Context as _, Result};
 
+/// The managed Ghostty desktop registers this copy; its crate is packaged without the browser's.
+const DESKTOP_ICON: &str = "crates/mimux-infra/src/ghostty/desktop_entry/icon.svg";
 const ICONS: [(&str, u16); 3] = [
     ("apple-touch-icon.png", 180),
     ("icon-192.png", 192),
@@ -35,6 +37,14 @@ pub fn exec(root: &Path) -> Result<()> {
             .with_context(|| format!("writing PNG icon at {}", output_path.display()))?;
     }
 
+    let desktop_icon_path = root.join(DESKTOP_ICON);
+    std::fs::write(&desktop_icon_path, &source).with_context(|| {
+        format!(
+            "writing desktop entry icon at {}",
+            desktop_icon_path.display()
+        )
+    })?;
+
     Ok(())
 }
 
@@ -42,7 +52,7 @@ pub fn exec(root: &Path) -> Result<()> {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::{ICONS, exec};
+    use super::{DESKTOP_ICON, ICONS, exec};
 
     const CANONICAL_SVG: &str =
         include_str!("../../../crates/mimux-browser/src/app/assets/app-icon.svg");
@@ -55,6 +65,7 @@ mod tests {
         std::fs::create_dir_all(&pwa_dir).unwrap();
         std::fs::create_dir_all(&source_dir).unwrap();
         std::fs::write(source_dir.join("app-icon.svg"), CANONICAL_SVG).unwrap();
+        std::fs::create_dir_all(temp.path().join(DESKTOP_ICON).parent().unwrap()).unwrap();
 
         exec(temp.path()).unwrap();
 
@@ -87,6 +98,16 @@ mod tests {
                 "{file_name} differs from a fresh render"
             );
         }
+    }
+
+    #[test]
+    fn desktop_entry_icon_matches_the_canonical_svg() {
+        let committed =
+            include_str!("../../../crates/mimux-infra/src/ghostty/desktop_entry/icon.svg");
+        assert_eq!(
+            committed, CANONICAL_SVG,
+            "run `cargo run -p xtask -- icons`"
+        );
     }
 
     fn icon_paths(root: &Path) -> Vec<PathBuf> {

@@ -1,0 +1,31 @@
+@use "../../src/shared/styles/mixins" as ui;
+
+@mixin styles {
+  .ui-tab-bar-button {
+    display: flex;
+    flex: 1;
+    cursor: pointer;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: ui.space(0.5);
+    border: 0;
+    background-color: transparent;
+    padding-inline: ui.space(2);
+    padding-block: var(--spacing);
+    @include ui.type(micro);
+    font-weight: var(--font-weight-bold);
+    letter-spacing: var(--tracking-widest);
+    text-transform: uppercase;
+
+    @include ui.hover {
+      background-color: var(--surface);
+    }
+    &:focus {
+      outline-style: none;
+    }
+    &:focus-visible {
+      @include ui.focus-ring(var(--accent), 2px, true);
+    }
+  }
+}

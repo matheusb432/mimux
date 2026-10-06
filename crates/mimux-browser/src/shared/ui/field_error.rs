@@ -18,9 +18,9 @@ pub fn FieldError(message: Signal<Option<String>>, id: Option<String>) -> impl I
     });
 
     view! {
-        <p id=id class="ui-field-error" class:opacity-100=move || has_error.get()>
+        <p id=id class="ui-field-error" class:ui-field-error-visible=move || has_error.get()>
             <span aria-hidden="true">{move || message_displayed.get()}</span>
-            <span class="sr-only" role="alert" aria-atomic="true">
+            <span class="ui-accessible-label" role="alert" aria-atomic="true">
                 {move || message.get()}
             </span>
         </p>

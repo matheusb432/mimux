@@ -48,7 +48,7 @@ pub(super) fn TerminalControlsEditor(
     use_unsaved_changes(move || workspace.dirty());
     view! {
         <div class="controls-workspace-body">
-            <fieldset disabled=move || workspace.pending.get() class="flex flex-col gap-2">
+            <fieldset disabled=move || workspace.pending.get() class="controls-name-field">
                 <FieldLabel for_id=title_id.clone() label=t_string!(i18n,floating_controls.name) />
                 <TextInput
                     id=title_id

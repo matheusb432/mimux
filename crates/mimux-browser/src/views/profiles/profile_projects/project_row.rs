@@ -187,11 +187,7 @@ pub(super) fn ProfileProjectRow(
                         } else {
                             ().into_any()
                         }}
-                        <span
-                            class="profile-project-position"
-                            class:hidden=!selected
-                            aria-hidden="true"
-                        >
+                        <span class="profile-project-position" hidden=!selected aria-hidden="true">
                             {move || {
                                 position
                                     .get()
@@ -243,7 +239,7 @@ pub(super) fn ProfileProjectRow(
                                         aria-label=action_label
                                         disabled=move || pending.get() || !state.can_add()
                                         on:click=move |_| {
-                                            let _ = state.add(id.get_value());
+                                            state.add(id.get_value());
                                         }
                                     >
                                         <LucideIcon icon=icondata::LuPlus size=22 />
@@ -295,7 +291,7 @@ fn SelectedProjectMenu(
             disabled=at_end
             on_click=Callback::new(move |()| {
                 disclosure.close_and_focus_trigger();
-                let _ = state.move_to_end(&project_id_for_end);
+                state.move_to_end(&project_id_for_end);
             })
         >
             {move_to_end_label}
@@ -306,7 +302,7 @@ fn SelectedProjectMenu(
             disabled=at_start
             on_click=Callback::new(move |()| {
                 disclosure.close_and_focus_trigger();
-                let _ = state.move_to_start(&project_id_for_start);
+                state.move_to_start(&project_id_for_start);
             })
         >
             {move_to_start_label}
@@ -316,10 +312,10 @@ fn SelectedProjectMenu(
             role="menuitem"
             on_click=Callback::new(move |()| {
                 disclosure.close();
-                let _ = state.remove(&project_id_for_remove);
+                state.remove(&project_id_for_remove);
             })
         >
-            <span class="text-danger">{remove_label}</span>
+            <span class="profile-project-menu-remove">{remove_label}</span>
         </SettingsRow>
     }
 }

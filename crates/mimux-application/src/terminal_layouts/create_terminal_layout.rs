@@ -29,14 +29,14 @@ pub async fn execute(
     let keybar_id = configuration.keybar_id();
     let id = sqlx::query_scalar!("INSERT INTO terminal_layout (title, icon_id, color, cmd_palette_menu_id, terminal_keybar_id) VALUES (?1, ?2, ?3, ?4, ?5) RETURNING terminal_layout_id AS `id!: i64`",
         configuration.title().as_ref(), configuration.icon().as_ref(), color, menu_id.as_ref(), keybar_id.as_ref(),
-    ).fetch_one(&mut *transaction).await.map_err(write_error)?;
+    ).fetch_all(&mut *transaction).await.map_err(write_error)?
+        .pop().context("created terminal layout row is missing")?;
     let controls_id = configuration.controls_id();
     sqlx::query!("INSERT INTO terminal_layout_controls (terminal_layout_id, terminal_controls_id) VALUES (?1, ?2)",id,controls_id.as_ref()).execute(&mut *transaction).await.map_err(write_error)?;
+    let id = TerminalLayoutId::try_new(id).context("decoding created layout identity")?;
     transaction
         .commit()
         .await
         .context("committing layout creation")?;
-    TerminalLayoutId::try_new(id)
-        .context("decoding created layout identity")
-        .map_err(Into::into)
+    Ok(id)
 }

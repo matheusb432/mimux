@@ -1,0 +1,73 @@
+@use "../../app.scss" as app-root;
+@use "../../shared/ui/app_bar" as app-bar;
+@use "../../shared/ui/page_title" as page-title;
+@use "../../shared/ui/bottom_shelf" as bottom-shelf;
+@use "../../shared/ui/floating_control" as floating-control;
+@use "../../shared/ui/screen" as screen;
+@use "../../shared/ui/screen_body" as screen-body;
+@use "../../../dev/stories/tab_rail" as tab-bar-preview;
+@use "../../shared/ui/tab_rail" as tab-rail;
+@use "../../shared/ui/tab_rail/drawer" as tab-rail-drawer;
+@use "../../../dev/tab_rail_multi_option" as tab-rail-multi-option-preview;
+@use "../../shared/ui/radial_menu" as radial-menu;
+@use "../../shared/ui/dpad" as dpad;
+@use "../../shared/ui/directional_input" as directional-input;
+@use "../../shared/ui/arrow_keys" as arrow-keys;
+@use "../../shared/ui/joystick" as joystick;
+@use "../../shared/ui/keycap" as keycap;
+@use "../../shared/ui/reorderable_list_item" as reorderable-list-item;
+@use "../../shared/ui/paginated_grid" as paginated-grid;
+@use "../../shared/ui/icon_dropdown" as icon-dropdown;
+@use "../../shared/ui/folder_picker" as folder-picker;
+@use "../../shared/ui/file_system_browser" as file-system-browser;
+@use "../../shared/ui/key_combination_picker" as key-combination-picker;
+@use "../../shared/ui/color_picker" as color-picker;
+
+@layer components {
+  @include app-root.styles;
+
+  @include app-bar.styles;
+  @include page-title.styles;
+  @include bottom-shelf.styles;
+  @include floating-control.styles;
+  @include screen.styles;
+  @include screen-body.styles;
+  @include screen.header-styles;
+  @include tab-bar-preview.styles;
+  @include tab-rail.styles;
+  @include tab-rail-drawer.styles;
+  @include tab-rail.dismiss-styles;
+  @include tab-rail-multi-option-preview.styles;
+  @include radial-menu.styles;
+  @include dpad.styles;
+  @include directional-input.styles;
+  @include arrow-keys.styles;
+  @include joystick.styles;
+  @include keycap.styles;
+  @include reorderable-list-item.styles;
+  @include paginated-grid.styles;
+  @include icon-dropdown.styles;
+  @include folder-picker.styles;
+  @include file-system-browser.styles;
+  @include key-combination-picker.styles;
+  @include color-picker.styles;
+  @include page-title.icon-styles;
+}
+
+@layer compositions {
+  @include app-bar.presentation-styles;
+  @include bottom-shelf.presentation-styles;
+  @include screen-body.presentation-styles;
+  @include tab-rail.presentation-styles;
+  @include radial-menu.presentation-styles;
+  @include dpad.presentation-styles;
+  @include arrow-keys.presentation-styles;
+  @include joystick.presentation-styles;
+  @include keycap.presentation-styles;
+  @include paginated-grid.presentation-styles;
+  @include icon-dropdown.presentation-styles;
+  @include folder-picker.presentation-styles;
+  @include file-system-browser.presentation-styles;
+  @include key-combination-picker.presentation-styles;
+  @include color-picker.presentation-styles;
+}

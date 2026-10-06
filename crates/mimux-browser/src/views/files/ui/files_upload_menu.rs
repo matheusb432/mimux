@@ -55,7 +55,7 @@ pub(super) fn FilesUploadMenu(current_directory: Signal<Option<String>>) -> impl
         })
     });
     let current_destination = Signal::derive(move || {
-        UploadDirectoryPath::try_new(current_directory.get()?)
+        UploadDirectoryPath::try_new(current_directory.get()?.into())
             .ok()
             .map(UploadDestination::Directory)
     });
@@ -87,7 +87,7 @@ pub(super) fn FilesUploadMenu(current_directory: Signal<Option<String>>) -> impl
             trigger_test_id=test_ids::FILES_UPLOAD_BUTTON.value()
             disclosure
         >
-            <div class="flex flex-col gap-1 p-2" data-testid="files-upload-menu">
+            <div class="files-upload-menu" data-testid="files-upload-menu">
                 <UploadMenuAction
                     label=t_string!(i18n, files.upload_to_uploads)
                     detail=project_path
@@ -149,7 +149,7 @@ fn UploadMenuAction(
             <span class="files-upload-menu-icon" aria-hidden="true">
                 <LucideIcon icon size=22 />
             </span>
-            <span class="min-w-0 flex-1 py-1">
+            <span class="files-upload-menu-content">
                 <span class="files-upload-menu-label">{move || label.get()}</span>
                 <Show when=move || !detail.get().is_empty()>
                     <span class="files-upload-menu-detail">{move || detail.get()}</span>

@@ -1,0 +1,36 @@
+@use "../styles/mixins" as ui;
+
+@mixin base {
+  .ui-notice-panel {
+    border-style: dashed;
+    border-width: 1px;
+    border-color: var(--line);
+    padding-inline: ui.space(3);
+    text-align: center;
+
+    &[data-presentation="inline"] {
+      border-radius: var(--radius-lg);
+      padding-block: ui.space(7);
+      @include ui.type(sm);
+      color: var(--faint);
+    }
+
+    &[data-presentation="overlay"] {
+      position: absolute;
+      inset: 0;
+      z-index: var(--z-content-overlay);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      border-radius: var(--radius-xl);
+      background-color: var(--surface);
+    }
+  }
+}
+
+@mixin presentation {
+  .ui-notice-panel-hidden {
+    display: none;
+  }
+}

@@ -1,0 +1,26 @@
+@use "../styles/mixins" as ui;
+
+@mixin styles {
+  .ui-screen-body {
+    display: flex;
+    min-height: 0;
+    flex: 1;
+    flex-direction: column;
+    overflow: auto;
+    overscroll-behavior: contain;
+    padding-inline: ui.space(3);
+    padding-bottom: ui.space(4);
+
+    @media (width >= 64rem) {
+      padding-inline: ui.space(8);
+      padding-bottom: ui.space(8);
+    }
+  }
+}
+
+@mixin presentation-styles {
+  .ui-screen-body {
+    > * { flex-shrink: 0; }
+    &.ui-screen-body-standard { padding-top: ui.space(1.5); }
+  }
+}

@@ -53,18 +53,15 @@ pub fn XtermSmoothScrollExperiment() -> impl IntoView {
     let reset = reset_callback(terminal);
 
     view! {
-        <div class="w-full min-w-0 p-4">
-            <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <div class="xterm-story">
+            <div class="xterm-story-heading">
                 <div>
-                    <div class="text-sm font-semibold text-text">"xterm smooth scroll"</div>
-                    <div class="mt-0.5 text-xs text-dim">
+                    <div class="xterm-story-title">"xterm smooth scroll"</div>
+                    <div class="xterm-story-description">
                         "Compare the same local scrollback movement at three durations."
                     </div>
                 </div>
-                <div
-                    class="flex rounded-lg border border-line bg-bg p-0.5"
-                    aria-label="Smooth scroll duration"
-                >
+                <div class="xterm-story-durations" aria-label="Smooth scroll duration">
                     <DurationButton
                         duration_milliseconds=0
                         selected=Signal::derive(move || duration_milliseconds.get() == 0)
@@ -83,11 +80,11 @@ pub fn XtermSmoothScrollExperiment() -> impl IntoView {
                 </div>
             </div>
 
-            <div class="overflow-hidden rounded-xl border border-line bg-bg shadow-popover">
-                <div node_ref=host class="h-56 w-full min-w-0 p-2 font-mono"></div>
+            <div class="xterm-story-terminal">
+                <div node_ref=host class="xterm-story-host"></div>
             </div>
 
-            <div class="mt-3 flex items-center justify-center gap-2">
+            <div class="xterm-story-actions">
                 <PreviewAction
                     label="Scroll up 8 lines"
                     on_click=Callback::new(move |()| scroll.run(-8))
@@ -104,7 +101,7 @@ pub fn XtermSmoothScrollExperiment() -> impl IntoView {
                     "Bottom"
                 </PreviewAction>
             </div>
-            <div class="mt-2 text-center font-mono text-micro text-dim" aria-live="polite">
+            <div class="xterm-story-status" aria-live="polite">
                 {move || format!("smoothScrollDuration: {} ms", duration_milliseconds.get())}
             </div>
         </div>
@@ -181,9 +178,7 @@ fn DurationButton(
     view! {
         <button
             type="button"
-            class="min-h-8 rounded-md px-2.5 font-mono text-micro font-semibold text-dim focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-            class:bg-accent=move || selected.get()
-            class:text-bg=move || selected.get()
+            class="xterm-story-duration"
             aria-pressed=move || selected.get().to_string()
             on:click=move |_| on_select.run(duration_milliseconds)
         >
@@ -198,7 +193,7 @@ fn PreviewAction(children: Children, label: &'static str, on_click: Callback<()>
         <button
             type="button"
             aria-label=label
-            class="min-h-9 rounded-lg border border-line bg-surface px-3 text-xs font-semibold text-text hover:bg-surface2 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent active:translate-y-px motion-reduce:transform-none"
+            class="xterm-story-action"
             on:click=move |_| on_click.run(())
         >
             {children()}

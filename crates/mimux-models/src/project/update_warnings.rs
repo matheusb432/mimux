@@ -72,8 +72,10 @@ mod tests {
 
     fn rename() -> ProjectChanges {
         ProjectChanges {
-            directory: SetField::Set(ProjectPath::try_new("/srv/mimux-next").unwrap()),
-            mux_session_name: SetField::Set(ProjectMuxSessionName::try_new("mimux-next").unwrap()),
+            directory: SetField::Set(ProjectPath::try_new("/srv/mimux-next".into()).unwrap()),
+            mux_session_name: SetField::Set(
+                ProjectMuxSessionName::try_new("mimux-next".to_owned()).unwrap(),
+            ),
             ..ProjectChanges::default()
         }
     }
@@ -81,7 +83,7 @@ mod tests {
     #[test]
     fn derives_no_warnings_for_fields_without_session_consequences() {
         let warnings = ProjectUpdateWarnings::derive(&ProjectChanges {
-            display_name: SetField::Set(ProjectName::try_new("Mimux").unwrap()),
+            display_name: SetField::Set(ProjectName::try_new("Mimux".to_owned()).unwrap()),
             color: PatchField::Set(ProjectColor::default()),
             viewable_extensions: SetField::Set(ViewableFileExtensions::default()),
             file_ignore_mode: SetField::Set(ProjectFileIgnoreMode::ShowAll),

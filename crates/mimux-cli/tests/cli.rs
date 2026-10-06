@@ -32,10 +32,249 @@ fn help_exposes_the_installation_and_access_commands() -> TestResult {
         "pair",
         "devices",
         "project",
+        "terminal",
+        "profile",
+        "settings",
+        "push",
+        "file",
     ] {
         assert!(help.contains(command), "missing command {command}: {help}");
     }
     assert!(!help.contains("doctor"));
+    assert_eq!(
+        help.contains("ghostty"),
+        cfg!(feature = "ghostty"),
+        "{help}"
+    );
+    Ok(())
+}
+
+#[test]
+#[cfg(feature = "ghostty")]
+fn ghostty_help_scopes_launch_options_to_open() -> TestResult {
+    let fixture = CliFixture::new()?;
+    let output = fixture.run(&["ghostty", "--help"])?;
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(stdout(&output).contains("open"));
+    assert!(!stdout(&output).contains("companion"));
+    let output = fixture.run(&["ghostty", "open", "--help"])?;
+    assert!(output.status.success(), "{}", stderr(&output));
+    for expected in ["--profile", "--binary", "--port", "MIMUX_GHOSTTY_BINARY"] {
+        assert!(stdout(&output).contains(expected), "{}", stdout(&output));
+    }
+    let output = fixture.run(&["ghostty", "stop", "--help"])?;
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(stdout(&output).contains("--port"));
+    assert!(stdout(&output).contains("preserving saved tabs"));
+    assert_eq!(output.stderr, Vec::<u8>::new());
+    for arguments in [
+        &["ghostty"][..],
+        &["ghostty", "--profile", "work", "open"],
+        &["ghostty", "stop", "--profile", "work"],
+    ] {
+        let output = fixture.run(arguments)?;
+        assert_eq!(output.status.code(), Some(2), "{arguments:?}");
+        assert_eq!(output.stdout, Vec::<u8>::new(), "{arguments:?}");
+    }
+    assert_eq!(fixture.command_log(), "");
+    Ok(())
+}
+
+#[cfg(feature = "ghostty")]
+fn ghostty_command(
+    fixture: &CliFixture,
+    root: &std::path::Path,
+) -> TestResult<std::process::Command> {
+    fs::create_dir_all(root.join("config"))?;
+    let mut command = fixture.command()?;
+    command
+        .current_dir(root)
+        .env("MIMUX_CONFIG", root.join("config/config.toml"))
+        .env("MIMUX_DATABASE_PATH", root.join("state.db"))
+        .env("XDG_CONFIG_HOME", root.join("config"))
+        .env("XDG_DATA_HOME", root.join("data"))
+        .env("XDG_CACHE_HOME", root.join("cache"))
+        .env(
+            "DBUS_SESSION_BUS_ADDRESS",
+            format!("unix:path={}/no-bus", root.display()),
+        )
+        .env_remove("MIMUX_GHOSTTY_BINARY");
+    Ok(command)
+}
+
+#[test]
+#[cfg(feature = "ghostty")]
+fn ghostty_binary_precedence_and_missing_binary_guidance_work_outside_the_repository() -> TestResult
+{
+    let fixture = CliFixture::new()?;
+    let root = tempfile::tempdir()?;
+    for (flag, environment, configured, expected) in [
+        (
+            Some("flag-ghostty"),
+            Some("environment-ghostty"),
+            true,
+            std::path::PathBuf::from("flag-ghostty"),
+        ),
+        (
+            None,
+            Some("environment-ghostty"),
+            true,
+            std::path::PathBuf::from("environment-ghostty"),
+        ),
+        (
+            None,
+            None,
+            true,
+            root.path().join("config/renderer/bin/ghostty"),
+        ),
+        (
+            None,
+            None,
+            false,
+            root.path().join("data/mimux/ghostty/bin/ghostty"),
+        ),
+    ] {
+        let mut command = ghostty_command(&fixture, root.path())?;
+        let config = root.path().join("config/config.toml");
+        fs::write(
+            &config,
+            if configured {
+                "[ghostty]\nbinary = 'renderer/bin/ghostty'\n"
+            } else {
+                ""
+            },
+        )?;
+        command.args(["ghostty", "open"]);
+        if let Some(flag) = flag {
+            command.args(["--binary", flag]);
+        }
+        if let Some(environment) = environment {
+            command.env("MIMUX_GHOSTTY_BINARY", environment);
+        }
+        let output = command.output()?;
+        let diagnostic = stderr(&output);
+        assert_eq!(output.status.code(), Some(5), "{diagnostic}");
+        assert_eq!(output.stdout, b"");
+        assert!(
+            diagnostic.contains(&format!("missing at `{}`", expected.display())),
+            "{diagnostic}"
+        );
+        assert!(diagnostic.contains("mimux ghostty setup"), "{diagnostic}");
+        assert!(diagnostic.contains("ghostty.binary"), "{diagnostic}");
+        assert!(
+            diagnostic.contains(&config.display().to_string()),
+            "{diagnostic}"
+        );
+        assert!(!diagnostic.contains("just "), "{diagnostic}");
+        assert!(!root.path().join("state.db").exists());
+        assert!(!root.path().join("config/ghostty").exists());
+    }
+    Ok(())
+}
+
+#[test]
+#[cfg(feature = "ghostty")]
+fn ghostty_setup_rejects_conflicting_or_missing_imports_before_installing() -> TestResult {
+    let fixture = CliFixture::new()?;
+    let root = tempfile::tempdir()?;
+    for arguments in [
+        &["--no-import", "--reimport"][..],
+        &["--no-import", "--import-from", "ghostty-config"],
+        &["--import-from", "missing"],
+        &["--reimport"],
+    ] {
+        let output = ghostty_command(&fixture, root.path())?
+            .args([
+                "ghostty",
+                "setup",
+                "--directory",
+                "bundle",
+                "--cache-dir",
+                "cache",
+            ])
+            .args(arguments)
+            .output()?;
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{arguments:?}: {}",
+            stderr(&output)
+        );
+        assert_eq!(output.stdout, b"");
+        for created in ["bundle", "cache", "config/ghostty", "config/config.toml"] {
+            assert!(
+                !root.path().join(created).exists(),
+                "{arguments:?}: {created}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[cfg(feature = "ghostty")]
+fn ghostty_rejects_invalid_path_configuration_before_desktop_effects() -> TestResult {
+    let fixture = CliFixture::new()?;
+    let root = tempfile::tempdir()?;
+    for contents in [
+        "ghostty = 'invalid'",
+        "[ghostty]\nbinary = 42",
+        "[ghostty]\nbinary = ''",
+    ] {
+        let mut command = ghostty_command(&fixture, root.path())?;
+        let config = root.path().join("config/config.toml");
+        fs::write(&config, contents)?;
+        let output = command.args(["ghostty", "open"]).output()?;
+        assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+        assert!(stderr(&output).contains("ghostty.binary"));
+        assert_eq!(output.stdout, b"");
+        assert_eq!(fs::read_to_string(config)?, contents);
+        assert!(!root.path().join("state.db").exists());
+    }
+    fs::write(root.path().join("config/config.toml"), "")?;
+    let output = ghostty_command(&fixture, root.path())?
+        .env("MIMUX_GHOSTTY_BINARY", "")
+        .args(["ghostty", "open"])
+        .output()?;
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stderr(&output).contains("MIMUX_GHOSTTY_BINARY must name"));
+    Ok(())
+}
+
+#[test]
+#[cfg(feature = "ghostty")]
+fn ghostty_setup_help_and_failure_preserve_configuration_without_a_running_server() -> TestResult {
+    let fixture = CliFixture::new()?;
+    let root = tempfile::tempdir()?;
+    let output = ghostty_command(&fixture, root.path())?
+        .args(["ghostty", "setup", "--help"])
+        .output()?;
+    assert!(output.status.success(), "{}", stderr(&output));
+    for expected in ["--directory", "--cache-dir", "Docker", "config.toml"] {
+        assert!(stdout(&output).contains(expected), "{}", stdout(&output));
+    }
+    assert_eq!(output.stderr, b"");
+    assert!(!root.path().join("config/config.toml").exists());
+    let config = root.path().join("config/config.toml");
+    let contents =
+        "# Keep these settings\n[server]\nport = 9123\n[ghostty]\nbinary = '/previous/ghostty'\n";
+    fs::write(&config, contents)?;
+    fixture.write_executable(
+        "docker",
+        "#!/bin/sh\nprintf 'Docker unavailable\\n' >&2\nexit 1\n",
+    )?;
+    let output = ghostty_command(&fixture, root.path())?
+        .args(["ghostty", "setup"])
+        .output()?;
+    assert_eq!(output.status.code(), Some(5), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("checking Docker"),
+        "{}",
+        stderr(&output)
+    );
+    assert_eq!(output.stdout, b"");
+    assert_eq!(fs::read_to_string(config)?, contents);
+    assert!(!root.path().join("state.db").exists());
     Ok(())
 }
 
@@ -50,8 +289,191 @@ fn project_add_help_describes_the_json_payload() -> TestResult {
     assert!(help.contains("--json"), "{help}");
     assert!(help.contains(r#""id":"MUX""#), "{help}");
     assert!(help.contains("mux_session_name"), "{help}");
-    assert!(output.stderr.is_empty());
-    assert!(fixture.command_log().is_empty());
+    assert_eq!(output.stderr, Vec::<u8>::new());
+    assert_eq!(fixture.command_log(), "");
+    Ok(())
+}
+
+#[test]
+fn project_and_profile_mutations_reject_invalid_inputs_before_effects() -> TestResult {
+    reject_invalid_mutations(&[
+        &["project", "edit", "MUX", "{}"],
+        &["project", "edit", "MUX", r#"{"directory":null}"#],
+        &["project", "edit", "MUX", r#"{"color":"red"}"#],
+        &[
+            "project",
+            "edit",
+            "MUX",
+            r#"{"terminal_layout":{"terminal_layout_id":0}}"#,
+        ],
+        &[
+            "project",
+            "appearance",
+            "MUX",
+            r#"{"icon":"bad icon","terminal_tab_title":"icon"}"#,
+        ],
+        &["project", "delete", "M1"],
+        &["project", "sessions", "MUX", "bad:name"],
+        &["profile", "add", r#"{"name":""}"#],
+        &["profile", "add", r#"{"name":"Work","unknown":true}"#],
+        &["profile", "get", "0"],
+        &["profile", "edit", "1", r#"{"projects":["MUX"]}"#],
+        &[
+            "profile",
+            "edit",
+            "1",
+            r#"{"projects":["MUX","mux"],"projects_observed":[]}"#,
+        ],
+        &[
+            "profile",
+            "appearance",
+            "1",
+            r##"{"appearance":{"icon":"terminal","color":"#f47700"}}"##,
+        ],
+        &[
+            "profile",
+            "layout",
+            "1",
+            r#"{"terminal_layout":{"terminal_layout_id":0},"terminal_layout_observed":{}}"#,
+        ],
+        &[
+            "profile",
+            "projects",
+            "move",
+            "1",
+            r#"{"project_id":"MUX","position":0,"direction":"left","adjacent_project_id":"APP"}"#,
+        ],
+        &["profile", "tabs", "open", "1", "bad:name"],
+    ])
+}
+
+#[test]
+fn other_resource_mutations_reject_invalid_inputs_before_effects() -> TestResult {
+    reject_invalid_mutations(&[
+        &["settings", "shell-lifecycle", "invalid"],
+        &["settings", "file-icon-theme", "invalid"],
+        &["settings", "terminal-tab-title", "invalid"],
+        &[
+            "terminal",
+            "action",
+            "add",
+            r#"{"definition":{"kind":"text","text":"ls","unknown":true}}"#,
+        ],
+        &[
+            "terminal",
+            "action",
+            "add",
+            r#"{"definition":{"kind":"built_in","action":"escape"}}"#,
+        ],
+        &[
+            "terminal",
+            "action",
+            "edit",
+            "1",
+            r#"{"configuration":{"definition":{"kind":"text","text":"ls"}}}"#,
+        ],
+        &[
+            "terminal",
+            "action",
+            "place",
+            "1",
+            r#"{"command_palette_menu_ids":[0],"terminal_keybar_ids":[]}"#,
+        ],
+        &["terminal", "layout", "edit", "1", r#"{"title":null}"#],
+        &[
+            "terminal",
+            "keybar",
+            "add",
+            r#"{"title":"Work","actions":[1,1]}"#,
+        ],
+        &[
+            "terminal",
+            "menu",
+            "add",
+            r#"{"root_menu_id":1,"menus":[{"id":1,"label":"Work","icon":"terminal","entries":[{"menu_id":1}]}]}"#,
+        ],
+        &[
+            "terminal",
+            "controls",
+            "edit",
+            "1",
+            r#"{"expected_revision":0,"changes":{"title":"Work"}}"#,
+        ],
+        &["terminal", "controls", "delete", "1"],
+        &[
+            "terminal",
+            "controls",
+            "appearance",
+            r#"{"target":{"widget":"command_menu","action_id":1},"expected_revision":1,"opacity_behavior":"opaque"}"#,
+        ],
+        &[
+            "push",
+            "register",
+            r#"{"endpoint":"https://push.example.test/cli","app_origin":"http://localhost","p256dh":[],"auth":[]}"#,
+        ],
+        &["push", "unregister", "bad"],
+        &["devices", "pair", r#"{"credential":"bad","label":"CLI"}"#],
+        &["file", "upload", "note.md", "--to", "relative"],
+    ])
+}
+
+fn reject_invalid_mutations(cases: &[&[&str]]) -> TestResult {
+    let fixture = CliFixture::new()?;
+    let isolation = tempfile::tempdir()?;
+    let config = isolation.path().join("invalid.toml");
+    fs::write(&config, "invalid = [")?;
+    let database = isolation.path().join("missing.db");
+    for arguments in cases {
+        let output = fixture
+            .command()?
+            .env("MIMUX_CONFIG", &config)
+            .env("MIMUX_DATABASE_PATH", &database)
+            .args(*arguments)
+            .output()?;
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{arguments:?}: {}",
+            stderr(&output)
+        );
+        assert_eq!(output.stdout, b"", "{arguments:?}");
+        assert!(
+            !stderr(&output).contains("host credential"),
+            "{arguments:?}"
+        );
+        assert!(
+            !stderr(&output).contains("reading configuration"),
+            "{arguments:?}"
+        );
+    }
+    assert!(!database.exists());
+    assert_eq!(fixture.command_log(), "");
+    Ok(())
+}
+
+#[test]
+fn mutation_help_is_available_at_each_resource_without_effects() -> TestResult {
+    let fixture = CliFixture::new()?;
+    for resource in [
+        vec!["project"],
+        vec!["profile"],
+        vec!["settings"],
+        vec!["push"],
+        vec!["file"],
+        vec!["terminal", "action"],
+        vec!["terminal", "layout"],
+        vec!["terminal", "keybar"],
+        vec!["terminal", "menu"],
+        vec!["terminal", "controls"],
+        vec!["profile", "projects"],
+        vec!["profile", "tabs"],
+    ] {
+        let output = fixture.run(&[resource.as_slice(), &["--help"]].concat())?;
+        assert!(output.status.success(), "{resource:?}: {}", stderr(&output));
+        assert!(stdout(&output).contains("--port"));
+        assert_eq!(output.stderr, b"");
+    }
+    assert_eq!(fixture.command_log(), "");
     Ok(())
 }
 
@@ -81,6 +503,7 @@ fn project_add_rejects_invalid_payloads_before_effects() -> TestResult {
         ("color", serde_json::json!("red")),
         ("viewable_extensions", serde_json::json!(["../md"])),
         ("file_ignore_mode", serde_json::json!("invalid")),
+        ("quick_read_mode", serde_json::json!("invalid")),
         ("push_notifications", serde_json::json!("invalid")),
         ("profile_id", serde_json::json!(0)),
         (
@@ -105,14 +528,14 @@ fn project_add_rejects_invalid_payloads_before_effects() -> TestResult {
             .args(["project", "add", &payload])
             .output()?;
         assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
-        assert!(output.stdout.is_empty());
+        assert_eq!(output.stdout, Vec::<u8>::new());
         assert!(stderr(&output).contains("JSON_PAYLOAD"));
         assert!(!stderr(&output).contains("host credential"));
     }
     let missing = fixture.run(&["project", "add"])?;
     assert_eq!(missing.status.code(), Some(2));
-    assert!(missing.stdout.is_empty());
-    assert!(fixture.command_log().is_empty());
+    assert_eq!(missing.stdout, Vec::<u8>::new());
+    assert_eq!(fixture.command_log(), "");
     assert!(!isolation.path().join("missing.db").exists());
     Ok(())
 }
@@ -157,7 +580,7 @@ fn tailscale_status_reports_disabled_as_structured_nonzero_state() -> TestResult
     let report: serde_json::Value = serde_json::from_slice(&output.stdout)?;
     assert_eq!(report["schema_version"], 1);
     assert_eq!(report["state"], "disabled");
-    assert!(output.stderr.is_empty());
+    assert_eq!(output.stderr, Vec::<u8>::new());
     Ok(())
 }
 
@@ -194,8 +617,8 @@ fn tailscale_status_reports_typed_prerequisites_from_structured_node_state() -> 
         let report: serde_json::Value = serde_json::from_slice(&output.stdout)?;
         assert_eq!(report["state"], "unavailable");
         assert_eq!(report["code"], expected);
-        assert!(!report["reason"].as_str().unwrap().is_empty());
-        assert!(output.stderr.is_empty());
+        assert_ne!(report["reason"].as_str().unwrap(), "");
+        assert_eq!(output.stderr, Vec::<u8>::new());
         assert!(!fixture.command_log().contains("serve --bg"));
     }
     Ok(())
@@ -227,7 +650,7 @@ fn tailscale_status_reports_missing_old_and_failed_executables_without_reading_d
         assert_eq!(output.status.code(), Some(5));
         let report: serde_json::Value = serde_json::from_slice(&output.stdout)?;
         assert_eq!(report["code"], expected);
-        assert!(output.stderr.is_empty());
+        assert_eq!(output.stderr, Vec::<u8>::new());
     }
     Ok(())
 }
@@ -271,7 +694,7 @@ fn tailscale_actions_report_the_resulting_state_as_versioned_json() -> TestResul
     );
     let report: serde_json::Value = serde_json::from_slice(&conflict.stdout)?;
     assert_eq!(report["state"], "conflict");
-    assert!(conflict.stderr.is_empty());
+    assert_eq!(conflict.stderr, Vec::<u8>::new());
     assert!(!conflicting.command_log().contains("serve --bg"));
 
     let empty_path = tempfile::tempdir()?;
@@ -342,7 +765,7 @@ fn server_status_finds_mimux_server_without_a_path_binary() -> TestResult {
     assert_eq!(report["schema_version"], 1);
     assert_eq!(report["state"], "healthy");
     assert_eq!(report["port"], server.port());
-    assert!(fixture.command_log().is_empty());
+    assert_eq!(fixture.command_log(), "");
     Ok(())
 }
 
@@ -359,7 +782,7 @@ fn server_status_reports_stopped_as_structured_nonzero_state() -> TestResult {
     let report: serde_json::Value = serde_json::from_slice(&output.stdout)?;
     assert_eq!(report["schema_version"], 1);
     assert_eq!(report["state"], "stopped");
-    assert!(output.stderr.is_empty());
+    assert_eq!(output.stderr, Vec::<u8>::new());
     Ok(())
 }
 
@@ -407,9 +830,9 @@ fn connection_commands_validate_arguments_before_effects() -> TestResult {
     ] {
         let output = fixture.run(args)?;
         assert_eq!(output.status.code(), Some(2));
-        assert!(output.stdout.is_empty());
+        assert_eq!(output.stdout, Vec::<u8>::new());
     }
-    assert!(fixture.command_log().is_empty());
+    assert_eq!(fixture.command_log(), "");
     for args in [
         &["connect", "--help"][..],
         &["lan", "--help"][..],

@@ -50,6 +50,7 @@ use crate::{
             api::query::{invalidate_project_queries, use_list_projects},
             project_appearance::ProjectAppearanceMark,
         },
+        settings::system_settings::SystemSettingsContext,
     },
 };
 
@@ -119,11 +120,11 @@ pub(crate) fn TerminalPickerView() -> impl IntoView {
     view! {
         <Screen>
             <AppBar title title_visually_hidden=true>
-                <div class="flex min-w-0 flex-1 items-center">
+                <div class="terminal-picker-heading">
                     <ProfileSwitcher />
                     <GuidedTourButton tour=home_tour::HOME_TOUR anchor=home_tour::GUIDE_ANCHOR />
                 </div>
-                <div class="flex items-center gap-1">
+                <div class="terminal-picker-actions">
                     <ManageProjectsAction />
                     <HeaderIconButton
                         aria_label=t_string!(i18n, common.settings)
@@ -182,7 +183,7 @@ pub(crate) fn TerminalPickerView() -> impl IntoView {
                     })
                 />
                 <div
-                    class="mt-6 [&>.list-row]:border-b-0"
+                    class="terminal-picker-sessions"
                     data-tour=home_tour::MORE_PLACES_ANCHOR.value()
                 >
                     <WorkspaceLink
@@ -270,14 +271,14 @@ fn CloseAllTerminalTabs() -> impl IntoView {
 
     view! {
         <Show when=move || profile_tabs.tabs().is_some_and(|tabs| !tabs.tabs().is_empty())>
-            <div class="mt-4">
+            <div class="terminal-picker-more">
                 <ListRow
                     test_id="close-all-terminal-tabs"
                     disabled=Signal::derive(move || pending.get())
                     on_click=Callback::new(move |()| open.set(true))
                 >
                     <LucideIcon icon=icondata::LuX size=18 />
-                    <span class="min-w-0 flex-1 text-left">
+                    <span class="terminal-picker-description">
                         {t_string!(i18n, terminal.close_all_tabs)}
                     </span>
                 </ListRow>
@@ -337,7 +338,7 @@ fn ProfileProjectList(
     });
 
     view! {
-        <div class="contents">
+        <div class="terminal-picker-entries">
             <For each=move || entries.get() key=|entry| entry.name.clone() let:entry>
                 <ProfileProjectRow entry on_select />
             </For>
@@ -381,7 +382,7 @@ fn ProfileProjectRow(
             on_click=Callback::new(move |()| on_select.run(target.clone()))
         >
             <ProjectAppearanceMark appearance=entry.appearance size=20 />
-            <span class="min-w-0 flex-1 truncate text-left">{entry.label}</span>
+            <span class="terminal-picker-label">{entry.label}</span>
             <TerminalSessionStatusGlyph names=entry.session_names selected=entry.activation_name />
             <Chevron />
         </ListRow>
@@ -399,7 +400,7 @@ fn WorkspaceLink(
     view! {
         <ListRow on_click test_id=test_id.unwrap_or_default()>
             <LucideIcon icon size=18 />
-            <span class="min-w-0 flex-1 text-left">{label}</span>
+            <span class="terminal-picker-description">{label}</span>
             {children.map(|children| children())}
             <Chevron />
         </ListRow>
@@ -453,10 +454,8 @@ fn OtherSessionsNoticeBadge(
                 t_string!(i18n, terminal_activity.notice_count, count = notices.get().count)
             }
             class="terminal-notice-badge"
-            class:hidden=move || notices.get().count == 0
-            class:bg-terminal-failure=move || notices.get().failing
-            class:text-on-terminal-failure=move || notices.get().failing
-            class:bg-text=move || !notices.get().failing
+            data-hidden=move || (notices.get().count == 0).to_string()
+            data-failing=move || notices.get().failing.to_string()
         >
             {move || notices.get().count}
         </span>
@@ -531,28 +530,39 @@ pub(crate) fn OtherSessionsView() -> impl IntoView {
                 </Show>
                 <div data-tour=other_sessions_tour::LIST_ANCHOR.value()>
                     <For each=move || names.get() key=Clone::clone let:name>
-                        {
-                            let target = name.clone();
-                            view! {
-                                <ListRow
-                                    attr:data-tour=other_sessions_tour::SESSION_ANCHOR.value()
-                                    test_id=test_ids::SESSION_BUTTON.value()
-                                    data_tab_name=name.to_string()
-                                    on_click=Callback::new(move |()| {
-                                        navigation.terminal.terminal(target.clone());
-                                    })
-                                >
-                                    <LucideIcon icon=icondata::LuSquareTerminal size=20 />
-                                    <span class="min-w-0 flex-1 truncate text-left font-mono">
-                                        {name.to_string()}
-                                    </span>
-                                    <Chevron />
-                                </ListRow>
-                            }
-                        }
+                        <OtherSessionRow name />
                     </For>
                 </div>
             </ScreenBody>
         </Screen>
+    }
+}
+
+/// Lists a session outside every project under the label its tab would show.
+#[component]
+fn OtherSessionRow(name: SessionName) -> impl IntoView {
+    let navigation = use_app_navigation();
+    let title_mode = expect_context::<SystemSettingsContext>().terminal_tab_title_mode();
+    let activity = expect_context::<TerminalActivityContext>();
+    let target = name.clone();
+    let data_tab_name = name.to_string();
+    let label = move || {
+        title_mode
+            .get()
+            .label(name.as_ref(), activity.title(&name).as_ref())
+    };
+    view! {
+        <ListRow
+            attr:data-tour=other_sessions_tour::SESSION_ANCHOR.value()
+            test_id=test_ids::SESSION_BUTTON.value()
+            data_tab_name
+            on_click=Callback::new(move |()| {
+                navigation.terminal.terminal(target.clone());
+            })
+        >
+            <LucideIcon icon=icondata::LuSquareTerminal size=20 />
+            <span class="terminal-picker-label terminal-picker-session-label">{label}</span>
+            <Chevron />
+        </ListRow>
     }
 }

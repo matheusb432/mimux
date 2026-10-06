@@ -1,5 +1,5 @@
 use anyhow::Context as _;
-use mimux_models::ProfileId;
+use mimux_models::{PROFILE_PROJECTS_MAX, ProfileId};
 
 use crate::database;
 
@@ -32,7 +32,10 @@ pub async fn execute(
         id
     } else {
         let id = sqlx::query_scalar!("INSERT INTO profile (name, position, file_filter) VALUES ('Default', 0, 'all_files') RETURNING profile_id AS `profile_id!: i64`")
-            .fetch_one(&mut *transaction).await.context("creating default workspace")?;
+            .fetch_all(&mut *transaction).await.context("creating default workspace")?
+            .pop().context("created default workspace row is missing")?;
+        let capacity =
+            i64::try_from(PROFILE_PROJECTS_MAX).context("converting the profile project limit")?;
         // Before profiles were used, every active project was available from home.
         // Preserve that entry point up to the profile's existing capacity.
         sqlx::query!(
@@ -40,23 +43,26 @@ pub async fn execute(
             SELECT ?1, project_id, ROW_NUMBER() OVER (ORDER BY display_name) - 1
             FROM project WHERE paused_at IS NULL ORDER BY display_name LIMIT ?2",
             id,
-            super::PROFILE_PROJECTS_MAX
+            capacity
         )
         .execute(&mut *transaction)
         .await
         .context("including existing projects in default workspace")?;
         id
     };
-    sqlx::query!(
-        "UPDATE profile_state SET active_profile_id = ?1 WHERE profile_state_id = 1",
-        selected
-    )
-    .execute(&mut *transaction)
-    .await
-    .context("activating initial workspace")?;
+    let profile_id = ProfileId::try_new(selected).context("validating initialized profile")?;
+    if active != Some(selected) {
+        sqlx::query!(
+            "UPDATE profile_state SET active_profile_id = ?1 WHERE profile_state_id = 1",
+            selected
+        )
+        .execute(&mut *transaction)
+        .await
+        .context("activating initial workspace")?;
+    }
     transaction
         .commit()
         .await
         .context("committing workspace initialization")?;
-    ProfileId::try_new(selected).context("validating initialized profile")
+    Ok(profile_id)
 }

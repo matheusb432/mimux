@@ -110,7 +110,7 @@ pub struct UpArgs {
 pub struct PickArgs {
     /// Attaches or creates this session immediately instead of opening the menu.
     #[arg(long)]
-    pub attach: Option<String>,
+    pub attach: Option<mimux_models::SessionName>,
 }
 
 #[cfg(test)]
@@ -169,7 +169,7 @@ mod tests {
 
         assert!(matches!(
             cli.cmd,
-            Some(Cmd::Pick(PickArgs { attach: Some(ref name) })) if name == "work"
+            Some(Cmd::Pick(PickArgs { attach: Some(ref name) })) if name.as_ref() == "work"
         ));
     }
 

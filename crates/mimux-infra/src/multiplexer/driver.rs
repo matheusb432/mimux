@@ -1,11 +1,11 @@
 //! Command vocabulary that differs between supported multiplexer executables.
 
-use std::{path::PathBuf, process::Command};
+use std::{path::Path, process::Command};
 
-use mimux_models::{ProjectPath, SessionName};
+use mimux_models::{ProjectPath, SessionName, files::AbsolutePath, terminal::TerminalVisibility};
 
-use super::server_start::MultiplexerServerStart;
-use crate::pty::NESTED_MULTIPLEXER_ENVIRONMENT;
+use super::{output_failure, run_bounded, server_start::MultiplexerServerStart};
+use crate::{child_process_log::ChildProcessVerbosity, pty::NESTED_MULTIPLEXER_ENVIRONMENT};
 
 /// Builds and interprets one multiplexer's commands for [`super::MultiplexerAdapter`].
 pub(crate) trait MultiplexerDriver: Clone + Send + Sync + 'static {
@@ -32,10 +32,21 @@ pub(crate) trait MultiplexerDriver: Clone + Send + Sync + 'static {
     }
 
     /// Finds the working directory of the session's focused pane.
-    fn session_working_directory(&self, name: &SessionName) -> anyhow::Result<PathBuf>;
+    fn session_working_directory(&self, name: &SessionName) -> anyhow::Result<AbsolutePath>;
 
     /// Attaches a client to an existing session without ever creating one.
-    fn attach_args(name: &SessionName) -> Vec<String>;
+    fn attach_args(name: &SessionName, visibility: TerminalVisibility) -> Vec<String>;
+
+    /// Changes whether the attached client on `client_tty` sizes the windows it shows.
+    ///
+    /// By default every client keeps sizing its windows.
+    fn set_client_visibility(
+        &self,
+        _client_tty: &Path,
+        _visibility: TerminalVisibility,
+    ) -> anyhow::Result<()> {
+        Ok(())
+    }
 
     /// Attaches the calling terminal to a session, creating it when absent.
     fn attach_or_create_command(
@@ -53,6 +64,24 @@ pub(crate) trait MultiplexerDriver: Clone + Send + Sync + 'static {
     ) -> Command;
 
     fn delete_session_command(&self, name: &SessionName) -> Command;
+
+    fn delete_session(&self, name: &SessionName) -> anyhow::Result<bool> {
+        if !self.session_exists(name).map_err(anyhow::Error::msg)? {
+            return Ok(false);
+        }
+        let output = run_bounded(
+            Self::LABEL,
+            &mut self.delete_session_command(name),
+            ChildProcessVerbosity::Info,
+        )
+        .map_err(anyhow::Error::msg)?;
+        anyhow::ensure!(
+            output.status.success(),
+            "{}",
+            output_failure(Self::LABEL, "delete session", &output)
+        );
+        Ok(true)
+    }
 
     /// Starts a command with the caller's nested-session variables removed.
     fn command(&self, server_start: Option<MultiplexerServerStart>) -> Command {

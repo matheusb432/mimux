@@ -15,7 +15,7 @@ impl UploadSelection {
         size_bytes: u64,
         constraints: &UploadFileConstraints,
     ) -> Result<Self, UploadSelectionError> {
-        let file_name = UploadFileName::try_new(file_name)?;
+        let file_name = UploadFileName::try_new(file_name.into())?;
         if size_bytes > constraints.size_bytes_max() {
             return Err(UploadSelectionError::TooLarge {
                 size_bytes,

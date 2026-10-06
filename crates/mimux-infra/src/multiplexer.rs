@@ -77,17 +77,13 @@ pub trait Multiplexer: mimux_application::ports::TerminalClient {
     /// # Errors
     ///
     /// Returns an error for an invalid name, process start failure, or unsuccessful command.
-    fn attach_or_create(&self, raw_name: &str) -> Result<(), MultiplexerError>;
+    fn attach_or_create(&self, name: &SessionName) -> Result<(), MultiplexerError>;
 }
 
 pub(crate) fn validated_session_names(raw_names: Vec<String>) -> Vec<SessionName> {
     raw_names
         .into_iter()
-        .filter_map(|raw| {
-            SessionName::try_new(raw.clone())
-                .ok()
-                .filter(|name| name.as_ref() == raw)
-        })
+        .filter_map(|raw| SessionName::try_new(raw).ok())
         .collect()
 }
 

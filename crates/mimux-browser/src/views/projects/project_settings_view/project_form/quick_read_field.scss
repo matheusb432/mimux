@@ -1,0 +1,48 @@
+@use "../../../../shared/styles/mixins" as ui;
+@use "../../../../shared/styles/management" as management;
+
+@mixin extensions {
+  .project-extension-picker-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: ui.space(2);
+  }
+
+  .project-selected-extensions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--spacing);
+  }
+
+  .project-extension-options {
+    @include management.field;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-xl);
+    background-color: var(--surface);
+    padding: ui.space(3);
+    --surface-shadow: 0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1);
+    @include ui.shadow-stack;
+
+    &-list {
+      display: flex;
+      height: ui.space(64);
+      max-height: 50svh;
+      min-height: 0;
+      flex-direction: column;
+    }
+
+    &-empty {
+      @include ui.type(sm);
+      padding: ui.space(2);
+      color: var(--dim);
+    }
+  }
+
+  .project-extension-option-label {
+    @include ui.type(sm);
+    min-width: 0;
+    word-break: break-all;
+    font-family: "Maple Mono", ui-monospace, monospace;
+  }
+}

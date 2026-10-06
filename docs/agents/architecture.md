@@ -1,82 +1,67 @@
 # Project architecture
 
-The root `Cargo.toml` owns current workspace membership. This document owns the stable semantic boundaries. The architecture gate run by `just check` reads Cargo metadata and enforces dependency direction; file placement and boundary thickness remain review concerns.
+[Cargo.toml](../../Cargo.toml) owns workspace membership.
+The [architecture gate](../../xtask/src/verbs/check_structure.rs) owns crate classification and allowed dependency edges and runs through `just check`.
+Use its `PACKAGE_ROLES` and `allowed` definitions when adding a crate or changing dependencies.
+File placement, operation boundaries, and purity require review.
 
-## System shape
+## Crate owners
 
-| Role | Responsibility |
+| Responsibility | Source owner |
 | -- | -- |
-| Models | Validated domain vocabulary, entities, value objects, and local invariants |
-| Wire | Protobuf gRPC and WebTransport boundary types |
-| Application | Feature operations, business decisions, transaction boundaries, and external capability ports |
-| Backend libraries | Pure backend computation without workspace dependencies, such as Tree-sitter syntax highlighting |
-| Infrastructure | Concrete database, filesystem, project-source, multiplexer, and PTY adapters |
-| Native service | Platform-specific current-user registration and lifecycle shared by installed process roots |
-| Migration library | Embedded migration catalog, serialized application, and ledger validation |
-| Server | gRPC, embedded assets, WebTransport, server-process CLI, process composition, and long-lived stream lifecycles |
-| Installed CLI | TOML configuration, native user-service lifecycle, local health, explicit Tailscale Serve management, and authenticated project RPC commands |
-| Distribution | The single Cargo package that exposes the CLI and server process roots as installed binaries |
-| Frontend transport | Sans-I/O client connection state |
-| Frontend libraries | Reusable client support independent of the client process root |
-| Client | Leptos application composition, views, reusable product state, and shared browser UI |
-| Automation and tests | Repository tasks and process-level verification |
+| Domain vocabulary and local invariants | [Models](../../crates/mimux-models/src/lib.rs) |
+| Serialized contracts and protocol encoding | [Wire](../../crates/mimux-wire/src/lib.rs) |
+| Use cases, business decisions, capability ports, and transactions | [Application](../../crates/mimux-application/src/lib.rs) |
+| Pure syntax highlighting | [AST parser](../../crates/mimux-ast-parser/src/lib.rs) |
+| Database, filesystem, multiplexer, PTY, and native renderer adapters | [Infrastructure](../../crates/mimux-infra/src/lib.rs) |
+| Native current-user service registration and lifecycle | [Native service](../../crates/mimux-native-service/src/lib.rs) |
+| Embedded migration catalog and ledger validation | [Migrator](../../crates/mimux-migrator/src/lib.rs) |
+| Process composition, endpoints, embedded assets, and stream lifecycles | [Server](../../crates/mimux-server/src/main.rs) |
+| Installed command parsing, output, and process composition | [CLI](../../crates/mimux-cli/src/lib.rs) |
+| CLI and server binary packaging | [Distribution manifest](../../crates/mimux/Cargo.toml) |
+| Reusable gRPC client for the CLI and browser | [Client library](../../crates/mimux-client/src/lib.rs) |
+| Sans-I/O connection and reconnect state | [Transport](../../crates/mimux-transport/src/lib.rs) |
+| Leptos composition, views, and browser UI | [Browser](../../crates/mimux-browser/src/main.rs) |
+| Shared UI values and localization | [UI contracts](../../crates/mimux-ui-contracts/src/lib.rs) and [i18n](../../crates/mimux-i18n/src/lib.rs) |
+| Repository automation | [xtask](../../xtask/src/main.rs) |
+| Performance workloads and browser measurement support | [Benchmarks](../../benchmarks/src/lib.rs) and [browser benchmarks](../../benchmarks/browser/src/lib.rs) |
 
-Models and application policy sit inside adapter and presentation concerns. Backend crates do not depend on frontend crates, and frontend crates do not depend on backend crates.
+## Application operations
 
-## Dependency policy
+Keep an operation's request, result, error, decisions, database workflow, external calls, and private support in one request-named module with a public `execute` entrypoint.
+Feature store contracts, errors, and projections belong beside their operations.
+Keep gathering inputs, deciding, and applying effects visible in the operation.
+Extract a pure policy when its complexity or a second production caller warrants it; keep simple decisions inline.
+Ports describe application-facing external capabilities; infrastructure implements them.
+[Backend work](backend.md) owns database, adapter, and server implementation contracts; [CLI work](cli.md) and [Client work](client.md) own their implementation boundaries.
 
-Within the workspace crate graph:
+## Cross-boundary contracts
 
-- Every workspace package has an architecture role; unclassified packages fail the architecture gate.
-- Models do not depend on other workspace crates.
-- Wire depends only on models.
-- Backend libraries do not depend on other workspace crates.
-- Application depends only on models, wire, and backend libraries.
-- Native service does not depend on other workspace crates.
-- The migration library does not depend on other workspace crates.
-- Infrastructure depends only on models, application, backend libraries, the migration library, and native service.
-- The server may depend on models, wire, application, infrastructure, and backend libraries, never frontend crates.
-- The installed CLI may depend on native service, models, wire, and the reusable gRPC client. Project commands use that client with the private host credential; service, health, and access commands keep their existing executable boundaries.
-- The distribution package depends only on the installed CLI and server process roots. It contains no product decisions.
-- Frontend transport depends only on wire.
-- Frontend libraries and the client may depend on models, wire, transport, and frontend libraries, never backend crates.
-- Automation may not depend on product or test crates, because every `just` recipe that runs xtask would recompile them first. Test harnesses may drive the complete product.
+Models own domain invariants; wire types own serialization.
+Value constructors accept concrete primitives and consume retained buffers; normalization keeps the supplied allocation.
+Carry validated values through application APIs and extract primitives at serialization or native library boundaries.
+[Model constructors](../../crates/mimux-models/src/lib.rs) own stable value checks; operations still check current filesystem, database, and process facts.
+Keep server and browser framework types out of model and application APIs.
+Backend implementation crates and frontend implementation crates remain independent;
+the shared client owns gRPC and optional native WebTransport support.
+The CLI composes the Linux Ghostty companion and terminal attachment.
+[Desktop interactors](../../crates/mimux-application/src/ghostty.rs) own profile selection,
+catalogs, tab reconciliation, and appearance preview, save, and expiry.
+The CLI implements [remote capability ports](../../crates/mimux-application/src/ghostty/ports.rs)
+with [RPC forwarders](../../crates/mimux-cli/src/rpc/desktop_client.rs) and owns process,
+signal, and stream lifecycles. [Infrastructure](../../crates/mimux-infra/src/ghostty.rs)
+supplies settings files and native D-Bus adapters; the GTK extension owns renderer control.
+[Desktop appearance models](../../crates/mimux-models/src/ghostty.rs) own value constraints; [JSON decoding](../../crates/mimux-wire/src/ghostty/appearance.rs) constructs them from owned primitives.
+[Shader requirements](../../crates/mimux-application/src/ghostty/require_desktop_shader.rs) check the file's current existence and size through the settings port.
+Automation must not depend on product or test crates, because invoking xtask would rebuild those crates before the task runs.
 
-Keep this policy at crate granularity. Source layout, operation names, handler thickness, and purity inside a crate require semantic review rather than source-scanning gates.
+Application ports describe capabilities, not generic CRUD or entity-tracking frameworks.
+[AppDb](../../crates/mimux-application/src/ports/app_db.rs) composes feature stores; [Backend work](backend.md#application-database-stores) describes their runtime cache and transaction contract.
+The server owns connection lifecycles; application operations own terminal target and file-access decisions.
 
-`mimux-native-service` owns one contract with separate adapters: `service-manager` and systemd user services on Linux, modern `launchctl` LaunchAgents on macOS, and `windows-rs` Task Scheduler integration on Windows 11. Windows runs the ordinary console server with the interactive user's least-privilege token. Lifecycle state is separate from listener/process health; the installed CLI owns the latter.
+Browser `std::path` follows Unix rules even when the server runs on Windows.
+Use [host_path](../../crates/mimux-models/src/host_path.rs) to encode server paths with `to_text` and validate cross-platform absolute paths with `is_absolute`.
 
-## Backend functional architecture
-
-Application feature slices own use cases. Keep an operation's request, result, error, decisions, database workflow, external calls, and private support in one request-named module with one public `execute` entrypoint.
-
-Keep the gather-decide-act flow visible:
-
-1. Gather the exact external values needed by the decision.
-2. Decide from local values without effects when the decision has enough substance to stand alone.
-3. Apply the result through explicit database or external capability calls.
-
-Keep readable decisions inline. Extract a pure policy only when substantial complexity or a second production caller earns it. Keep support private until an owning parent or existing crate-level caller requires wider visibility.
-
-Application ports represent meaningful application-facing capabilities. Infrastructure supplies their concrete adapters. Project operations use `ports::app_db::AppDb`: one shared dependency exposes feature stores, and interactors explicitly pass a database or transaction context to their methods. Store traits, errors, and projections belong in their owning feature slice, such as `projects::project_store`; the `app_db` port composes those contracts. Interactors own transaction starts, commits, and business decisions. Store methods never start transactions, create savepoints, or commit; they execute named persistence operations and may return typed projections spanning tables. Infrastructure owns SQL, storage decoding, and cache coordination. The transaction handle adds lifecycle coordination, not a query language, entity tracking, or generic CRUD framework. Existing unmigrated slices still use SQLx directly; extend the store boundary when migrating them.
-
-The server is the process root and a transport adapter. An endpoint translates boundary values, calls exactly one application operation, and maps the result to the protocol response. If a request needs multiple operations or a feature decision, compose that behavior in a new application operation. Long-lived byte and event pumps remain in the server because they own connection and process lifecycles rather than feature policy.
-
-Wire DTOs own serialization. Do not put domain decisions in wire types or expose server/framework types to application and model crates.
-
-The browser's `std::path` follows Unix rules whatever the server host is. Encode server paths for the wire with `mimux_models::host_path::to_text`, which writes Windows paths with `/` separators, and validate absolute paths from either side with `host_path::is_absolute`.
-
-## Frontend architecture
-
-The client dependency direction is `app -> views -> shared`:
-
-- `app` owns composition, routing, persistent navigation, global styles, and application-lifetime listeners.
-- `views` owns product features, including route screens, components, state, API operations, and browser adapters.
-- `shared` owns domain-free UI and browser infrastructure.
-
-Feature code stays together under `views/<feature>`, including settings screens and reusable operations.
-Features may consume another feature's reusable modules; those modules must not depend on consuming screens or their private state.
-`app` composes provider lifetimes and routing.
-See [Client work](client.md) for module ownership and interaction rules.
-
-Frontend transport keeps connection state independent of the browser framework. The client consumes models and wire contracts without depending on backend implementation crates.
+Native lifecycle adapters register current-user services without an administrator requirement.
+Keep platform mechanics in `mimux-native-service`; listener and process health belong to the CLI.
+Use [Platform installation](../platform-installation.md) for platform setup and [Verification](verification.md#native-platforms) for native checks.

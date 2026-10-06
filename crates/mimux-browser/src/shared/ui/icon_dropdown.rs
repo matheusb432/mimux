@@ -21,7 +21,7 @@ impl IconDropdownPresentation {
     const fn as_class(self) -> &'static str {
         match self {
             Self::FullWidth => "",
-            Self::Menu => "sm:left-auto sm:w-96",
+            Self::Menu => "ui-icon-dropdown-menu-compact",
         }
     }
 }
@@ -59,7 +59,7 @@ pub fn IconDropdown(
     view! {
         <div
             node_ref=disclosure.container_ref()
-            class="min-w-0"
+            class="ui-icon-dropdown"
             on:change=move |_| {
                 if dismiss_on_change {
                     disclosure.close();

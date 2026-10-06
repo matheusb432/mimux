@@ -13,8 +13,13 @@ impl RgbColor {
         Self([red, green, blue])
     }
 
-    pub fn try_new(value: impl Into<String>) -> Result<Self, RgbColorError> {
-        let value = value.into();
+    /// Returns the red, green, and blue channels, in that order.
+    #[must_use]
+    pub const fn components(self) -> [u8; 3] {
+        self.0
+    }
+
+    pub fn try_new(value: &str) -> Result<Self, RgbColorError> {
         let normalized = value.trim();
         let [
             b'#',
@@ -26,16 +31,24 @@ impl RgbColor {
             blue_low,
         ] = normalized.as_bytes()
         else {
-            return Err(RgbColorError { value });
+            return Err(RgbColorError {
+                value: value.to_owned(),
+            });
         };
         let Some(red) = rgb_component(*red_high, *red_low) else {
-            return Err(RgbColorError { value });
+            return Err(RgbColorError {
+                value: value.to_owned(),
+            });
         };
         let Some(green) = rgb_component(*green_high, *green_low) else {
-            return Err(RgbColorError { value });
+            return Err(RgbColorError {
+                value: value.to_owned(),
+            });
         };
         let Some(blue) = rgb_component(*blue_high, *blue_low) else {
-            return Err(RgbColorError { value });
+            return Err(RgbColorError {
+                value: value.to_owned(),
+            });
         };
 
         Ok(Self::from_rgb(red, green, blue))

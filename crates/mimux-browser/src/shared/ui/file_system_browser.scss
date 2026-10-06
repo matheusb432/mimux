@@ -1,0 +1,61 @@
+@use "../styles/mixins" as ui;
+
+@mixin styles {
+  .ui-file-system-breadcrumbs {
+    display: flex;
+    min-height: ui.space(11);
+    align-items: center;
+    gap: ui.space(2);
+    overflow-x: auto;
+    border-bottom: 1px solid var(--line);
+    font-family: "Maple Mono", ui-monospace, monospace;
+    @include ui.type(xs);
+    white-space: nowrap;
+  }
+
+  .ui-file-system-breadcrumb {
+    min-height: ui.space(11);
+    max-width: 44vw;
+    flex-shrink: 0;
+    cursor: pointer;
+    overflow: hidden;
+    border-radius: 0.25rem;
+    border: 0;
+    background-color: transparent;
+    padding-inline: 0;
+    padding-block: ui.space(2);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+
+    &:focus {
+      outline-style: none;
+    }
+    &:focus-visible {
+      @include ui.focus-ring();
+    }
+    &[aria-current="page"] {
+      color: var(--accent);
+    }
+    &:not([aria-current]) {
+      color: var(--dim);
+    }
+    @include ui.hover {
+      color: var(--text);
+    }
+  }
+}
+
+@mixin presentation-styles {
+  .ui-file-name {
+    display: flex;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .ui-file-name-extension { flex-shrink: 0; }
+
+  .ui-file-system-breadcrumb-separator {
+    flex-shrink: 0;
+    color: var(--faint);
+  }
+}

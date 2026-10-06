@@ -1,3 +1,4 @@
+use mimux_models::terminal_controls::TerminalControlAppearanceCatalog;
 pub(crate) mod presentation;
 
 use leptos::{html, prelude::*};
@@ -122,7 +123,7 @@ pub(super) fn TerminalFloatingControls() -> impl IntoView {
                     controls.get().is_some_and(|result| result.is_err())
                         || appearances.get().is_some_and(|result| result.is_err())
                 }>
-                    <div class="terminal-control-node left-2 top-2">
+                    <div class="terminal-control-node terminal-control-overflow-anchor">
                         <Button
                             size=ButtonSize::Compact
                             on_click=Callback::new(move |()| {
@@ -240,7 +241,7 @@ fn RuntimeAction(
 fn OverflowControls(
     projection: Memo<Option<TerminalControlProjection>>,
     actions: LocalResource<Result<Vec<TerminalAction>, RequestError>>,
-    appearances: LocalResource<Result<Vec<TerminalControlAppearance>, RequestError>>,
+    appearances: LocalResource<Result<TerminalControlAppearanceCatalog, RequestError>>,
     overflow_open: RwSignal<bool>,
 ) -> impl IntoView {
     let i18n = use_i18n();
@@ -289,7 +290,7 @@ fn PlacedControl(
     target: TerminalControlTarget,
     projection: Memo<Option<TerminalControlProjection>>,
     actions: LocalResource<Result<Vec<TerminalAction>, RequestError>>,
-    appearances: LocalResource<Result<Vec<TerminalControlAppearance>, RequestError>>,
+    appearances: LocalResource<Result<TerminalControlAppearanceCatalog, RequestError>>,
 ) -> impl IntoView {
     view! {
         <div
@@ -327,7 +328,7 @@ fn PlacedControl(
 
 fn control_opacity_behavior(
     target: TerminalControlTarget,
-    appearances: LocalResource<Result<Vec<TerminalControlAppearance>, RequestError>>,
+    appearances: LocalResource<Result<TerminalControlAppearanceCatalog, RequestError>>,
 ) -> Memo<TerminalControlOpacityBehavior> {
     Memo::new(move |_| {
         appearances

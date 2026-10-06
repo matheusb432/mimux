@@ -15,7 +15,9 @@ use crate::{
 const INSPECTION_TIMEOUT: Duration = Duration::from_secs(1);
 const INSPECTION_OUTPUT_BYTES_MAX: u64 = 1024 * 1024;
 const INSPECTION_PANES_MAX: usize = 8192;
-const INSPECTION_FORMAT: &str = "#{pane_id}\t#{session_name}\t#{pane_current_command}";
+// tmux titles an untitled pane with the host name, which names no program. The title comes last
+// because it may contain tabs.
+const INSPECTION_FORMAT: &str = "#{pane_id}\t#{session_name}\t#{&&:#{window_active},#{pane_active}}\t#{pane_current_command}\t#{?#{==:#{pane_title},#{host}},,#{pane_title}}";
 
 impl TerminalActivityClient for Tmux {
     type Observer = super::output::TmuxOutputObserver;
@@ -119,16 +121,24 @@ fn parse_output(
             .strip_prefix('%')
             .and_then(|digits| super::parse_pane_number(digits.as_bytes()))
             .ok_or(TerminalActivityInspectionError::InvalidOutput)?;
-        let (raw_name, foreground_process_name) = line
-            .split_once('\t')
-            .ok_or(TerminalActivityInspectionError::InvalidOutput)?;
-        let session_name = SessionName::try_new(raw_name)
-            .map_err(|_| TerminalActivityInspectionError::InvalidOutput)?;
-        if session_name.as_ref() == raw_name {
+        let mut fields = line.splitn(4, '\t');
+        let (Some(raw_name), Some(displayed), Some(foreground_process_name), Some(title)) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+        else {
+            return Err(TerminalActivityInspectionError::InvalidOutput);
+        };
+        let displayed = match displayed {
+            "1" => true,
+            "0" => false,
+            _ => return Err(TerminalActivityInspectionError::InvalidOutput),
+        };
+        if let Ok(session_name) = SessionName::try_new(raw_name.to_owned()) {
             panes.push(TerminalPaneInspection {
                 session_name,
                 pane_id,
                 foreground_process_name: foreground_process_name.to_owned(),
+                displayed,
+                title: title.to_owned(),
             });
         }
     }
@@ -158,7 +168,10 @@ mod tests {
         };
 
         let (_fixture, absent_server) = tmux("exit 1");
-        assert!(absent_server.inspect_panes().await.unwrap().is_empty());
+        assert_eq!(
+            absent_server.inspect_panes().await.unwrap(),
+            Vec::<TerminalPaneInspection>::new()
+        );
         let (_fixture, crashed_client) = tmux("exit 2");
         assert!(matches!(
             crashed_client.inspect_panes().await,
@@ -174,30 +187,40 @@ mod tests {
             Err(TerminalActivityInspectionError::CommandFailed)
         ));
         let (_fixture, no_panes) = tmux("exit 0");
-        assert!(no_panes.inspect_panes().await.unwrap().is_empty());
+        assert_eq!(
+            no_panes.inspect_panes().await.unwrap(),
+            Vec::<TerminalPaneInspection>::new()
+        );
     }
 
     #[test]
-    fn discovers_every_pane_with_its_foreground_process() {
-        let pane = |id: u32, session: &str, process: &str| TerminalPaneInspection {
-            session_name: SessionName::try_new(session).unwrap(),
-            pane_id: TerminalPaneId::new(id),
-            foreground_process_name: process.to_owned(),
+    fn discovers_every_pane_with_its_foreground_process_and_title() {
+        let pane = |id: u32, session: &str, displayed: bool, process: &str, title: &str| {
+            TerminalPaneInspection {
+                session_name: SessionName::try_new(session.to_owned()).unwrap(),
+                pane_id: TerminalPaneId::new(id),
+                foreground_process_name: process.to_owned(),
+                displayed,
+                title: title.to_owned(),
+            }
         };
         assert_eq!(
-            parse_output(b"%0\twork\tzsh\n%1\twork\tcargo\n%12\tother\t\n%3\tbad.name\tzsh\n")
-                .unwrap(),
+            parse_output(
+                b"%0\twork\t0\tzsh\t\n%1\twork\t1\tcargo\tbuild\tall\n%12\tother\t1\t\t\n%3\tbad.name\t1\tzsh\t\n"
+            )
+            .unwrap(),
             [
-                pane(0, "work", "zsh"),
-                pane(1, "work", "cargo"),
-                pane(12, "other", "")
+                pane(0, "work", false, "zsh", ""),
+                pane(1, "work", true, "cargo", "build\tall"),
+                pane(12, "other", true, "", "")
             ]
         );
         for invalid in [
-            &b"%0\twork\n"[..],
-            b"work\tzsh\n",
-            b"%x\twork\tzsh\n",
-            b"%+1\twork\tzsh\n",
+            &b"%0\twork\t1\tzsh\n"[..],
+            b"work\t1\tzsh\t\n",
+            b"%x\twork\t1\tzsh\t\n",
+            b"%+1\twork\t1\tzsh\t\n",
+            b"%0\twork\tyes\tzsh\t\n",
             b"\xff",
         ] {
             assert!(parse_output(invalid).is_err());

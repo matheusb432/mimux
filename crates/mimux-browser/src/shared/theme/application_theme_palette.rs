@@ -1,6 +1,6 @@
 //! Application theme identities and persisted identifiers.
 //!
-//! Built-in colors remain in `app/styles/tailwind.css`; Rust stores stable identifiers only.
+//! Built-in colors remain in `app/styles/tokens.scss`; Rust stores stable identifiers only.
 
 use std::{convert::Infallible, fmt, str::FromStr};
 
@@ -58,7 +58,7 @@ pub struct ThemeOption {
     pub label: &'static str,
 }
 
-/// Switcher order matching the `[data-theme]` blocks in `app/styles/tailwind.css`.
+/// Switcher order matching the `[data-theme]` blocks in `app/styles/tokens.scss`.
 pub static BUILTINS: [ThemeOption; 5] = [
     ThemeOption {
         id: ApplicationThemeId::Mimux,

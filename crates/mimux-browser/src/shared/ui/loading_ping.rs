@@ -26,18 +26,27 @@ pub(crate) fn LoadingPing(
     let test_id = StoredValue::new(test_id);
 
     view! {
-        {children.map(|children| view! { <span class:hidden=visible>{children()}</span> })}
+        {children
+            .map(|children| {
+                view! { <span class:ui-loading-ping-idle-hidden=visible>{children()}</span> }
+            })}
         <Show when=visible>
             <span
                 class=class
                 data-testid=test_id.get_value()
                 role=label.with_value(|label| label.is_some().then_some("status"))
             >
-                <span class="ui-loading-ping" class:text-accent=!inherit_color aria-hidden="true">
+                <span
+                    class="ui-loading-ping"
+                    class:ui-loading-ping-accent=!inherit_color
+                    aria-hidden="true"
+                >
                     <span class="ui-loading-ping-pulse"></span>
                     <span class="ui-loading-ping-dot"></span>
                 </span>
-                {label.get_value().map(|label| view! { <span class="sr-only">{label}</span> })}
+                {label
+                    .get_value()
+                    .map(|label| view! { <span class="ui-accessible-label">{label}</span> })}
             </span>
         </Show>
     }

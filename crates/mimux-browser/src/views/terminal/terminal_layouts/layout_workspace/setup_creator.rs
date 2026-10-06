@@ -74,7 +74,7 @@ pub(super) fn SetupCreator(section: Signal<Section>, on_created: Callback<Setup>
         </Button>
         <Show when=move || open.get()>
             <form
-                class="mt-2 flex flex-col gap-2"
+                class="layout-workspace-setup-create-fields"
                 on:submit=move |event| {
                     event.prevent_default();
                     if !create.pending().get_untracked() {
@@ -109,7 +109,7 @@ pub(super) fn SetupCreator(section: Signal<Section>, on_created: Callback<Setup>
                         .get()
                         .map(|message| {
                             view! {
-                                <p role="alert" class="text-sm text-danger">
+                                <p role="alert" class="layout-workspace-setup-create-error">
                                     {message}
                                 </p>
                             }

@@ -300,7 +300,10 @@ fn ActionManagement(action_id: TerminalActionId, built_in: bool) -> impl IntoVie
     });
 
     view! {
-        <div class="mt-5" data-tour=editor_tour::PLACEMENTS_ANCHOR.value()>
+        <div
+            class="terminal-action-editor-section"
+            data-tour=editor_tour::PLACEMENTS_ANCHOR.value()
+        >
             <Eyebrow>{move || t_string!(i18n, shared_actions.placement_eyebrow)}</Eyebrow>
             <Card>
                 <SettingsRow
@@ -334,7 +337,7 @@ fn ActionManagement(action_id: TerminalActionId, built_in: bool) -> impl IntoVie
                         mimux_i18n::get_terminal_action_placements_error_message,
                     );
                     view! {
-                        <div class="mt-2 terminal-action-placement-error">
+                        <div class="terminal-action-placement-error terminal-action-placement-status">
                             <span>{detail}</span>
                             <Button
                                 variant=ButtonVariant::Ghost
@@ -374,7 +377,7 @@ fn DeleteAction(action_id: TerminalActionId, usage_count: Signal<Option<usize>>)
     });
 
     view! {
-        <div class="mt-5" data-tour=editor_tour::DELETE_ANCHOR.value()>
+        <div class="terminal-action-editor-section" data-tour=editor_tour::DELETE_ANCHOR.value()>
             <Eyebrow>{move || t_string!(i18n, shared_actions.danger_eyebrow)}</Eyebrow>
             {move || match usage_count.get() {
                 Some(0) => {

@@ -1,11 +1,15 @@
 //! Tmux commands for the shared multiplexer adapter.
 
 use std::{
-    path::PathBuf,
+    path::Path,
     process::{Command, ExitStatus},
 };
 
-use mimux_models::{ProjectPath, SessionName, terminal_activity::TerminalPaneId};
+use anyhow::Context as _;
+use mimux_models::{
+    ProjectPath, SessionName, files::AbsolutePath, terminal::TerminalVisibility,
+    terminal_activity::TerminalPaneId,
+};
 use server_socket::TmuxServerSocket;
 
 use crate::{
@@ -73,6 +77,14 @@ fn exact_target(name: &SessionName) -> String {
     format!("={}", name.as_ref())
 }
 
+/// A client flagged `ignore-size` stops sizing its windows while unflagged clients remain.
+fn size_flag(visibility: TerminalVisibility) -> &'static str {
+    match visibility {
+        TerminalVisibility::Shown => "!ignore-size",
+        TerminalVisibility::Hidden => "ignore-size",
+    }
+}
+
 /// Parses the decimal number of a tmux pane id such as `%12`, without its `%`.
 fn parse_pane_number(digits: &[u8]) -> Option<TerminalPaneId> {
     if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
@@ -135,7 +147,7 @@ impl MultiplexerDriver for Tmux {
         }
     }
 
-    fn session_working_directory(&self, name: &SessionName) -> anyhow::Result<PathBuf> {
+    fn session_working_directory(&self, name: &SessionName) -> anyhow::Result<AbsolutePath> {
         let target = format!("{}:", exact_target(name));
         let output = run_bounded(
             Self::LABEL,
@@ -155,25 +167,64 @@ impl MultiplexerDriver for Tmux {
             "{}",
             output_failure(Self::LABEL, "inspect pane working directory", &output)
         );
-        let directory = String::from_utf8(output.stdout).map_err(|error| {
+        let mut directory = String::from_utf8(output.stdout).map_err(|error| {
             anyhow::anyhow!("tmux returned a non-UTF-8 working directory: {error}")
         })?;
-        let directory = PathBuf::from(directory.trim());
-        anyhow::ensure!(
-            directory.is_absolute(),
-            "tmux returned a relative working directory"
-        );
-        Ok(directory)
+        directory.truncate(directory.trim_end().len());
+        let start = directory.len() - directory.trim_start().len();
+        directory.drain(..start);
+        AbsolutePath::try_new(directory.into())
+            .context("tmux returned a relative working directory")
     }
 
-    fn attach_args(name: &SessionName) -> Vec<String> {
+    fn attach_args(name: &SessionName, visibility: TerminalVisibility) -> Vec<String> {
         // Tmux may otherwise bootstrap a server before discovering there is no session to attach.
-        vec![
-            "-N".to_owned(),
-            "attach-session".to_owned(),
-            "-t".to_owned(),
-            exact_target(name),
+        // The browser renderer supports synchronized output, which `xterm-256color` does not
+        // advertise. A window target needs the session separator. Smallest keeps phone and
+        // desktop input from repeatedly changing the shared application's geometry.
+        let mut args = [
+            "-N",
+            "-T",
+            "sync",
+            "set-option",
+            "-w",
+            "-t",
+            &format!("{}:", exact_target(name)),
+            "window-size",
+            "smallest",
+            ";",
+            "attach-session",
         ]
+        .map(str::to_owned)
+        .to_vec();
+        if visibility == TerminalVisibility::Hidden {
+            args.extend(["-f".to_owned(), size_flag(visibility).to_owned()]);
+        }
+        args.extend(["-t".to_owned(), exact_target(name)]);
+        args
+    }
+
+    fn set_client_visibility(
+        &self,
+        client_tty: &Path,
+        visibility: TerminalVisibility,
+    ) -> anyhow::Result<()> {
+        let output = run_bounded(
+            Self::LABEL,
+            self.command(None)
+                .arg("refresh-client")
+                .arg("-t")
+                .arg(client_tty)
+                .args(["-f", size_flag(visibility)]),
+            ChildProcessVerbosity::Info,
+        )
+        .map_err(anyhow::Error::msg)?;
+        anyhow::ensure!(
+            output.status.success(),
+            "{}",
+            output_failure(Self::LABEL, "change client visibility", &output)
+        );
+        Ok(())
     }
 
     fn attach_or_create_command(
@@ -209,6 +260,33 @@ impl MultiplexerDriver for Tmux {
         command.args(["kill-session", "-t", &exact_target(name)]);
         command
     }
+
+    fn delete_session(&self, name: &SessionName) -> anyhow::Result<bool> {
+        let output = run_bounded(
+            Self::LABEL,
+            &mut self.delete_session_command(name),
+            ChildProcessVerbosity::Info,
+        )
+        .map_err(anyhow::Error::msg)?;
+        if output.status.success() {
+            return Ok(true);
+        }
+        // Exit 1 also covers server failures; a successful listing proves absence.
+        if output.status.code() == Some(1)
+            && !self
+                .list_session_names()
+                .map_err(anyhow::Error::msg)?
+                .iter()
+                .any(|session| session == name.as_ref())
+        {
+            return Ok(false);
+        }
+        Err(anyhow::Error::msg(output_failure(
+            Self::LABEL,
+            "delete session",
+            &output,
+        )))
+    }
 }
 
 #[cfg(test)]
@@ -231,8 +309,67 @@ mod tests {
     #[test]
     fn attach_existing_never_creates_a_session() {
         assert_eq!(
-            Tmux::attach_args(&name("work")),
-            ["-N", "attach-session", "-t", "=work"]
+            Tmux::attach_args(&name("work"), TerminalVisibility::Shown),
+            [
+                "-N",
+                "-T",
+                "sync",
+                "set-option",
+                "-w",
+                "-t",
+                "=work:",
+                "window-size",
+                "smallest",
+                ";",
+                "attach-session",
+                "-t",
+                "=work"
+            ]
+        );
+    }
+
+    #[test]
+    fn hidden_attachments_start_without_sizing_their_windows() {
+        let args = Tmux::attach_args(&name("work"), TerminalVisibility::Hidden);
+
+        assert_eq!(
+            args[args.len() - 5..],
+            ["attach-session", "-f", "ignore-size", "-t", "=work"]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn visibility_changes_toggle_the_clients_size_flag() {
+        let (_fixture, executable) = fixture_executable(
+            Tmux::LABEL,
+            r#"
+printf '%s\n' "$*" >> "${0}.calls"
+case "$*" in
+  'refresh-client -t /dev/pts/7 -f ignore-size'|'refresh-client -t /dev/pts/7 -f !ignore-size') exit 0 ;;
+  *) exit 1 ;;
+esac
+"#,
+        );
+        let tmux = Tmux::at(executable);
+        let client_tty = std::path::Path::new("/dev/pts/7");
+
+        tmux.set_client_visibility(client_tty, TerminalVisibility::Hidden)
+            .unwrap();
+        tmux.set_client_visibility(client_tty, TerminalVisibility::Shown)
+            .unwrap();
+        assert!(
+            tmux.set_client_visibility(
+                std::path::Path::new("/dev/pts/8"),
+                TerminalVisibility::Hidden
+            )
+            .is_err()
+        );
+        assert_eq!(
+            std::fs::read_to_string(format!("{executable}.calls")).unwrap(),
+            "refresh-client -t /dev/pts/7 -f ignore-size\n\
+             refresh-client -t /dev/pts/7 -f !ignore-size\n\
+             refresh-client -t /dev/pts/8 -f ignore-size\n"
         );
     }
 
@@ -265,7 +402,8 @@ esac
         assert_eq!(
             Tmux::at(executable)
                 .session_working_directory(&name("work"))
-                .unwrap(),
+                .unwrap()
+                .as_path(),
             directory.path()
         );
     }
@@ -300,14 +438,9 @@ esac
     }
 
     #[test]
-    fn attach_or_create_rejects_an_invalid_name() {
-        assert!(adapter("/usr/bin/true").attach_or_create("").is_err());
-    }
-
-    #[test]
     fn attach_or_create_reports_process_start_failure() {
         let error = adapter("/no/such/mimux-test-tmux")
-            .attach_or_create("work")
+            .attach_or_create(&name("work"))
             .unwrap_err();
 
         assert!(
@@ -320,13 +453,60 @@ esac
     #[test]
     fn attach_or_create_reports_unsuccessful_exit() {
         let error = adapter("/usr/bin/false")
-            .attach_or_create("work")
+            .attach_or_create(&name("work"))
             .unwrap_err();
 
         assert!(
             matches!(error, MultiplexerError::Exit { driver: "tmux", status }
             if status.code() == Some(1))
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn deletion_attempts_the_exact_target_before_inspecting_failures() {
+        let (_fixture, executable) = fixture_executable(
+            Tmux::LABEL,
+            r#"
+printf '%s\n' "$*" >> "${0}.calls"
+case "$*" in
+  'kill-session -t =work') exit 0 ;;
+  'kill-session -t =missing'|'kill-session -t =denied') exit 1 ;;
+  'list-sessions -F #{session_name}:#{session_attached}') printf 'work-other:0\ndenied:0\n' ;;
+  *) exit 64 ;;
+esac
+"#,
+        );
+        let client = adapter(executable);
+        assert!(client.delete(&name("work")).unwrap());
+        assert_eq!(
+            std::fs::read_to_string(format!("{executable}.calls")).unwrap(),
+            "kill-session -t =work\n"
+        );
+        assert!(!client.delete(&name("missing")).unwrap());
+        assert!(matches!(
+            client.delete(&name("denied")),
+            Err(TerminalClientError::Deletion(_))
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn deletion_does_not_treat_an_inspection_failure_as_a_missing_session() {
+        let (_fixture, executable) = fixture_executable(
+            Tmux::LABEL,
+            r#"
+case "$1" in
+  kill-session) exit 1 ;;
+  list-sessions) exit 2 ;;
+  *) exit 64 ;;
+esac
+"#,
+        );
+        assert!(matches!(
+            adapter(executable).delete(&name("work")),
+            Err(TerminalClientError::Deletion(_))
+        ));
     }
 
     #[cfg(unix)]
@@ -346,7 +526,7 @@ esac
 "#,
         );
         let client = adapter(executable);
-        let directory = ProjectPath::try_new("/projects/mux").unwrap();
+        let directory = ProjectPath::try_new("/projects/mux".into()).unwrap();
 
         let names = client.session_names().unwrap();
         assert_eq!(
@@ -380,7 +560,7 @@ esac
         let (_fixture, executable) = fixture_executable(Tmux::LABEL, "exit 1");
         let tmux = Tmux::at(executable).with_server_socket(socket);
 
-        assert!(tmux.list_session_names().unwrap().is_empty());
+        assert_eq!(tmux.list_session_names().unwrap(), Vec::<String>::new());
         let _server = std::os::unix::net::UnixListener::bind(socket).unwrap();
         assert!(tmux.list_session_names().is_err());
     }
@@ -406,7 +586,7 @@ esac
         assert!(matches!(
             adapter(executable).create(
                 &name("new"),
-                &ProjectPath::try_new("/projects/mux").unwrap()
+                &ProjectPath::try_new("/projects/mux".into()).unwrap()
             ),
             Err(TerminalClientError::Creation(_))
         ));

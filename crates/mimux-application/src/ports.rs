@@ -19,5 +19,6 @@ pub use project_file_visibility::ProjectFileVisibility;
 pub use push_gateway::{PushGateway, PushGatewayError};
 pub use terminal_client::{
     TerminalClient, TerminalClientError, TerminalInput, TerminalIo, TerminalSession,
-    TerminalTarget, TerminalWorkingDirectory, TerminalWorkingDirectoryError,
+    TerminalTarget, TerminalVisibilityControl, TerminalWorkingDirectory,
+    TerminalWorkingDirectoryError,
 };

@@ -2,8 +2,10 @@
 
 pub mod dimensions;
 mod session_name;
+mod visibility;
 
 pub use session_name::{SessionName, SessionNameError};
+pub use visibility::TerminalVisibility;
 
 /// Returns the terminal control byte represented by a supported Ctrl character.
 #[must_use]

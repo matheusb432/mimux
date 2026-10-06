@@ -39,6 +39,12 @@ pub(in crate::views::terminal) fn provide_terminal_quick_read() {
         context.open.set(false);
         context.selected_file.set(None);
     });
+    Effect::new(move |_| {
+        if context.recent_files.get().is_empty() {
+            context.open.set(false);
+            context.selected_file.set(None);
+        }
+    });
     provide_context(context);
 }
 #[component]

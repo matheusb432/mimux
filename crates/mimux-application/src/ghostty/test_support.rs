@@ -1,0 +1,350 @@
+use std::{
+    future::ready,
+    path::Path,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+};
+
+use mimux_models::{
+    Profile, ProfileFileFilter, ProfileId, ProfileName, Project, ProjectColor, ProjectId,
+    ProjectMuxSessionName, ProjectName, ProjectPath, ProjectStatus, SessionName,
+    TerminalMultiplexer, TerminalShellLifecycle,
+    ghostty::{ActivationToken, Appearance, InheritedAppearance},
+    profiles::appearance::ProfileAppearance,
+};
+use mimux_wire::ghostty::SavedSettings;
+
+use super::{
+    Desktop, apply_desktop_event,
+    initialize_desktop::{self, InitializeDesktop},
+    ports::{DesktopClient, DesktopRenderer, DesktopSettings, NativeTab},
+};
+
+pub(super) struct Client {
+    pub profiles: Vec<Profile>,
+    pub projects: Vec<Project>,
+    pub live: Mutex<Vec<SessionName>>,
+    pub saved_tabs: Mutex<Vec<SessionName>>,
+    pub active: Option<ProfileId>,
+    pub lifecycle: TerminalShellLifecycle,
+    pub reject_close: bool,
+}
+
+impl Client {
+    pub fn new() -> Self {
+        Self {
+            profiles: vec![profile(1, "Work", &["ALP"]), profile(2, "Phone", &["BET"])],
+            projects: vec![project("ALP", "alpha"), project("BET", "beta")],
+            live: Mutex::new(vec![session("alpha")]),
+            saved_tabs: Mutex::new(vec![session("alpha")]),
+            active: Some(id(1)),
+            lifecycle: TerminalShellLifecycle::Multiplexer(TerminalMultiplexer::Tmux),
+            reject_close: false,
+        }
+    }
+}
+
+impl DesktopClient for Client {
+    fn reconnect(&mut self) -> impl Future<Output = anyhow::Result<()>> + Send {
+        ready(Ok(()))
+    }
+    fn profiles(&self) -> impl Future<Output = anyhow::Result<Vec<Profile>>> + Send {
+        ready(Ok(self.profiles.clone()))
+    }
+    fn projects(&self) -> impl Future<Output = anyhow::Result<Vec<Project>>> + Send {
+        ready(Ok(self.projects.clone()))
+    }
+    fn sessions(&self) -> impl Future<Output = anyhow::Result<Vec<SessionName>>> + Send {
+        ready(Ok(self.live.lock().unwrap().clone()))
+    }
+    fn active_profile(&self) -> impl Future<Output = anyhow::Result<Option<ProfileId>>> + Send {
+        ready(Ok(self.active))
+    }
+    fn terminal_lifecycle(
+        &self,
+    ) -> impl Future<Output = anyhow::Result<TerminalShellLifecycle>> + Send {
+        ready(Ok(self.lifecycle))
+    }
+    fn create_session(
+        &self,
+        _: &ProjectId,
+        session: &SessionName,
+    ) -> impl Future<Output = anyhow::Result<()>> + Send {
+        self.live.lock().unwrap().push(session.clone());
+        ready(Ok(()))
+    }
+    fn delete_session(
+        &self,
+        session: &SessionName,
+    ) -> impl Future<Output = anyhow::Result<()>> + Send {
+        self.live.lock().unwrap().retain(|live| live != session);
+        self.saved_tabs.lock().unwrap().retain(|tab| tab != session);
+        ready(Ok(()))
+    }
+    fn open_tab(
+        &self,
+        _: ProfileId,
+        session: &SessionName,
+    ) -> impl Future<Output = anyhow::Result<()>> + Send {
+        let mut tabs = self.saved_tabs.lock().unwrap();
+        if !tabs.contains(session) {
+            tabs.push(session.clone());
+        }
+        ready(Ok(()))
+    }
+    fn close_tab(
+        &self,
+        _: ProfileId,
+        session: &SessionName,
+    ) -> impl Future<Output = anyhow::Result<()>> + Send {
+        ready(if self.reject_close {
+            Err(anyhow::anyhow!("remote close failed"))
+        } else {
+            self.saved_tabs.lock().unwrap().retain(|tab| tab != session);
+            Ok(())
+        })
+    }
+}
+
+pub(super) struct Renderer {
+    pub tabs: Mutex<Vec<NativeTab>>,
+    pub reloads: AtomicU64,
+    pub moves: AtomicU64,
+    pub presented_tokens: Mutex<Vec<Option<String>>>,
+    id_next: AtomicU64,
+}
+
+impl Renderer {
+    pub fn new() -> Self {
+        Self {
+            tabs: Mutex::new(vec![NativeTab {
+                id: 1,
+                key: String::new(),
+                title: "Mimux".to_owned(),
+            }]),
+            reloads: AtomicU64::new(0),
+            moves: AtomicU64::new(0),
+            presented_tokens: Mutex::new(Vec::new()),
+            id_next: AtomicU64::new(2),
+        }
+    }
+    pub fn keys(&self) -> Vec<String> {
+        self.tabs
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|tab| tab.key.clone())
+            .collect()
+    }
+    pub fn titles(&self) -> Vec<String> {
+        self.tabs
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|tab| tab.title.clone())
+            .collect()
+    }
+}
+
+impl DesktopRenderer for Renderer {
+    fn tabs(&self) -> impl Future<Output = anyhow::Result<Vec<NativeTab>>> + Send {
+        ready(Ok(self
+            .tabs
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|tab| NativeTab {
+                id: tab.id,
+                key: tab.key.clone(),
+                title: tab.title.clone(),
+            })
+            .collect()))
+    }
+    fn create_session_tab(
+        &self,
+        key: &str,
+        _: &SessionName,
+        title: &str,
+    ) -> impl Future<Output = anyhow::Result<()>> + Send {
+        self.tabs.lock().unwrap().push(NativeTab {
+            id: self.id_next.fetch_add(1, Ordering::Relaxed),
+            key: key.to_owned(),
+            title: title.to_owned(),
+        });
+        ready(Ok(()))
+    }
+    fn create_picker_tab(&self) -> impl Future<Output = anyhow::Result<()>> + Send {
+        self.tabs.lock().unwrap().push(NativeTab {
+            id: self.id_next.fetch_add(1, Ordering::Relaxed),
+            key: "settings".to_owned(),
+            title: "Mimux".to_owned(),
+        });
+        ready(Ok(()))
+    }
+    fn close_tab(&self, id: u64) -> impl Future<Output = anyhow::Result<()>> + Send {
+        self.tabs.lock().unwrap().retain(|tab| tab.id != id);
+        ready(Ok(()))
+    }
+    fn focus_tab(&self, _: u64) -> impl Future<Output = anyhow::Result<()>> + Send {
+        ready(Ok(()))
+    }
+    fn present(
+        &self,
+        activation_token: Option<&ActivationToken>,
+    ) -> impl Future<Output = anyhow::Result<()>> + Send {
+        self.presented_tokens
+            .lock()
+            .unwrap()
+            .push(activation_token.map(|token| token.as_ref().to_owned()));
+        ready(Ok(()))
+    }
+    fn move_tab(&self, id: u64, position: u32) -> impl Future<Output = anyhow::Result<()>> + Send {
+        self.moves.fetch_add(1, Ordering::Relaxed);
+        let mut tabs = self.tabs.lock().unwrap();
+        if let Some(index) = tabs.iter().position(|tab| tab.id == id) {
+            let tab = tabs.remove(index);
+            let position = usize::try_from(position).unwrap().min(tabs.len());
+            tabs.insert(position, tab);
+        }
+        ready(Ok(()))
+    }
+    fn set_tab_title(
+        &self,
+        id: u64,
+        title: &str,
+    ) -> impl Future<Output = anyhow::Result<()>> + Send {
+        if let Some(tab) = self
+            .tabs
+            .lock()
+            .unwrap()
+            .iter_mut()
+            .find(|tab| tab.id == id)
+        {
+            title.clone_into(&mut tab.title);
+        }
+        ready(Ok(()))
+    }
+    fn reload(&self) -> impl Future<Output = anyhow::Result<()>> + Send {
+        self.reloads.fetch_add(1, Ordering::Relaxed);
+        ready(Ok(()))
+    }
+}
+
+pub(super) struct Settings {
+    pub saved: Mutex<SavedSettings>,
+    pub config: Mutex<Appearance>,
+    pub shader_size: Mutex<Option<u64>>,
+    pub reject_save: AtomicBool,
+}
+
+impl Settings {
+    pub fn new() -> Self {
+        Self {
+            saved: Mutex::new(SavedSettings::default()),
+            config: Mutex::new(Appearance::default()),
+            shader_size: Mutex::new(None),
+            reject_save: AtomicBool::new(false),
+        }
+    }
+}
+
+impl DesktopSettings for Settings {
+    fn load(&self) -> anyhow::Result<SavedSettings> {
+        Ok(self.saved.lock().unwrap().clone())
+    }
+    fn save(&self, settings: &SavedSettings) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            !self.reject_save.load(Ordering::Relaxed),
+            "settings persistence failed"
+        );
+        *self.saved.lock().unwrap() = settings.clone();
+        Ok(())
+    }
+    fn write_config(&self, appearance: &Appearance) -> anyhow::Result<()> {
+        *self.config.lock().unwrap() = appearance.clone();
+        Ok(())
+    }
+    fn shader_file_size(&self, _: &Path) -> anyhow::Result<Option<u64>> {
+        Ok(*self.shader_size.lock().unwrap())
+    }
+}
+
+pub(super) struct Fixture {
+    pub desktop: Desktop,
+    pub client: Client,
+    pub renderer: Renderer,
+    pub settings: Settings,
+}
+
+impl Fixture {
+    pub async fn apply(&mut self, event: super::DesktopEvent) -> anyhow::Result<()> {
+        apply_desktop_event::execute(event, &mut self.desktop, &mut self.client, &self.renderer)
+            .await
+    }
+}
+
+pub(super) async fn fixture() -> anyhow::Result<Fixture> {
+    let client = Client::new();
+    let renderer = Renderer::new();
+    let settings = Settings::new();
+    let desktop = initialize_desktop::execute(
+        InitializeDesktop {
+            requested_profile: None,
+            inherited: inherited(),
+        },
+        &client,
+        &settings,
+    )
+    .await?;
+    Ok(Fixture {
+        desktop,
+        client,
+        renderer,
+        settings,
+    })
+}
+
+pub(super) fn inherited() -> InheritedAppearance {
+    InheritedAppearance {
+        font: None,
+        font_size_points: 12,
+        theme: None,
+        padding_pixels: 2,
+        opacity_percent: 100,
+        shader_names: Vec::new(),
+        animate: true,
+    }
+}
+
+pub(super) fn id(value: i64) -> ProfileId {
+    ProfileId::try_new(value).unwrap()
+}
+pub(super) fn session(name: &str) -> SessionName {
+    SessionName::try_new(name.to_owned()).unwrap()
+}
+
+pub(super) fn profile(value: i64, name: &str, projects: &[&str]) -> Profile {
+    Profile::try_new(
+        id(value),
+        ProfileName::try_new(name.to_owned()).unwrap(),
+        projects
+            .iter()
+            .map(|id| ProjectId::try_new((*id).to_owned()).unwrap()),
+        ProfileFileFilter::ProfileProjects,
+        ProfileAppearance::try_new("code", "#ef72a8").unwrap(),
+    )
+    .unwrap()
+}
+
+fn project(id: &str, name: &str) -> Project {
+    Project::new(
+        ProjectId::try_new(id.to_owned()).unwrap(),
+        ProjectName::try_new(name.to_owned()).unwrap(),
+        ProjectMuxSessionName::try_new(name.to_owned()).unwrap(),
+        ProjectPath::try_new(format!("/{name}").into()).unwrap(),
+        Some(ProjectColor::default()),
+        ProjectStatus::Active,
+    )
+}

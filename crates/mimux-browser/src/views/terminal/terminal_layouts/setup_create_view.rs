@@ -115,10 +115,7 @@ fn SetupCreate(kind: SetupKind) -> impl IntoView {
                 }
             >
                 <div class="ui-form-panel">
-                    <fieldset
-                        class="flex min-w-0 flex-col gap-1.5"
-                        disabled=move || create.pending().get()
-                    >
+                    <fieldset class="terminal-setup-field" disabled=move || create.pending().get()>
                         <FieldLabel
                             for_id="terminal-setup-title"
                             label=t_string!(i18n, terminal_layouts.title_field)
@@ -177,16 +174,17 @@ pub(super) async fn create_setup(
             let title =
                 TerminalActionLabel::try_new(title).map_err(|_| RequestError::InvalidResponse)?;
             let id = CmdPaletteMenuId::try_new(1).map_err(|_| RequestError::InvalidResponse)?;
-            let menu = CmdPaletteMenu::new(
+            let menu = CmdPaletteMenu::try_new(
                 id,
                 title,
-                TerminalActionIcon::try_new("circle-dot")
+                TerminalActionIcon::try_new("circle-dot".to_owned())
                     .map_err(|_| RequestError::InvalidResponse)?,
                 actions
                     .into_iter()
                     .map(CmdPaletteMenuTarget::Action)
                     .collect(),
-            );
+            )
+            .map_err(|_| RequestError::InvalidResponse)?;
             let graph = CmdPaletteMenuGraph::try_new(id, vec![menu])
                 .map_err(|_| RequestError::InvalidResponse)?;
             api::create_menu(client, &graph)

@@ -37,9 +37,10 @@ pub enum Command {
     Up(UpArgs),
     /// Regenerate the embedded Maple Mono font assets.
     UpdateFonts,
-    /// Compile the client stylesheet with the pinned Tailwind CLI.
-    Tailwind,
-    /// Rasterize the hand-authored PWA SVG icon into its committed PNG derivatives.
+    /// Compile the client SCSS stylesheet with the native Rust compiler.
+    Styles,
+    /// Rasterize the hand-authored SVG icon into its committed PWA PNGs and copy it for the desktop
+    /// entry.
     Icons,
 }
 

@@ -1,4 +1,5 @@
 use serde::Serialize;
+use serde_json::{Value, json};
 
 use crate::error::Error;
 
@@ -25,6 +26,21 @@ impl ExitCode {
             Self::NotFound => 6,
         }
     }
+
+    /// Recovers the code another `mimux` process exited with; unknown values are unexpected.
+    pub fn from_value(value: i32) -> Self {
+        [
+            Self::Success,
+            Self::InvalidInvocation,
+            Self::Inactive,
+            Self::Conflict,
+            Self::Unavailable,
+            Self::NotFound,
+        ]
+        .into_iter()
+        .find(|code| code.value() == value)
+        .unwrap_or(Self::Unexpected)
+    }
 }
 
 pub struct Outcome {
@@ -34,6 +50,38 @@ pub struct Outcome {
 }
 
 impl Outcome {
+    pub(crate) fn mutation(
+        action: &str,
+        id: impl Serialize + std::fmt::Display,
+        json_output: bool,
+    ) -> Result<Self, Error> {
+        if json_output {
+            Self::json(ExitCode::Success, &json!({"id": id}))
+        } else {
+            Ok(Self::success(format!("{action}: {id}")))
+        }
+    }
+
+    pub(crate) fn collection(
+        records: &[Value],
+        json_output: bool,
+        summary: impl Fn(&Value) -> String,
+    ) -> Result<Self, Error> {
+        if json_output {
+            Self::json(ExitCode::Success, &records)
+        } else {
+            let stdout = records.iter().map(summary).collect::<Vec<_>>().join("\n");
+            Ok(Self {
+                code: ExitCode::Success,
+                stdout: if stdout.is_empty() {
+                    stdout
+                } else {
+                    with_newline(stdout)
+                },
+                stderr: String::new(),
+            })
+        }
+    }
     pub fn success(message: impl Into<String>) -> Self {
         Self::stdout(ExitCode::Success, message)
     }

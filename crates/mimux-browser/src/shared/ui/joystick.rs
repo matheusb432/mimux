@@ -106,9 +106,7 @@ pub fn Joystick(
             aria-valuenow=move || axes.value_percentage(drive.offset_pixels.get())
             aria-disabled=move || disabled.get().to_string()
             tabindex=move || if disabled.get() { "-1" } else { "0" }
-            class="group ui-joystick"
-            class:border-accent=move || drive.active.get()
-            class:opacity-40=move || disabled.get()
+            class="ui-joystick"
             on:pointerdown=move |event| drive.on_pointer_down.run(event)
             on:pointermove=move |event| drive.on_pointer_move.run(event)
             on:pointerup=move |event| drive.on_pointer_up.run(event)
@@ -120,9 +118,6 @@ pub fn Joystick(
             <div
                 aria-hidden="true"
                 class="ui-joystick-knob"
-                class:border-accent=move || drive.active.get()
-                class=("duration-0", move || drive.active.get())
-                class=("duration-100", move || !drive.active.get())
                 style:transform=move || drive.offset_pixels.get().transform()
             >
                 {children()}
@@ -138,28 +133,28 @@ fn JoystickEndStops(axes: JoystickAxes, active: RwSignal<bool>) -> impl IntoView
         <span
             aria-hidden="true"
             data-direction="left"
-            class="ui-joystick-marker left-0.5"
-            class=("hidden", !horizontal)
-            class:bg-accent=move || active.get()
+            class="ui-joystick-marker"
+            data-hidden=(!horizontal).to_string()
+            data-active=move || active.get().to_string()
         ></span>
         <span
             aria-hidden="true"
             data-direction="right"
-            class="ui-joystick-marker right-0.5"
-            class=("hidden", !horizontal)
-            class:bg-accent=move || active.get()
+            class="ui-joystick-marker"
+            data-hidden=(!horizontal).to_string()
+            data-active=move || active.get().to_string()
         ></span>
         <span
             aria-hidden="true"
             data-direction="up"
-            class="ui-joystick-marker top-0.5"
-            class:bg-accent=move || active.get()
+            class="ui-joystick-marker"
+            data-active=move || active.get().to_string()
         ></span>
         <span
             aria-hidden="true"
             data-direction="down"
-            class="ui-joystick-marker bottom-0.5"
-            class:bg-accent=move || active.get()
+            class="ui-joystick-marker"
+            data-active=move || active.get().to_string()
         ></span>
     }
 }

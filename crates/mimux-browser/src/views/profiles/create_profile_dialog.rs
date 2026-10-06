@@ -138,7 +138,7 @@ fn AddProfileForm(
                     submit();
                 }
             >
-                <div class="flex flex-col gap-1.5">
+                <div class="profile-create-name">
                     <FieldLabel for_id="profile-name" label=t_string!(i18n, profile_create.name) />
                     <TextInput
                         id="profile-name"

@@ -1,0 +1,119 @@
+@use "../styles/mixins" as ui;
+
+@mixin base {
+  .ui-text-input {
+    display: block;
+    width: 100%;
+    cursor: text;
+    appearance: none;
+    border-style: solid;
+    border-width: 1px;
+    border-color: var(--line);
+    color: var(--text);
+    outline-style: none;
+
+    &::placeholder {
+      color: var(--faint);
+    }
+
+    &:focus {
+      border-color: var(--accent);
+      outline-style: none;
+    }
+
+    &:focus-visible {
+      @include ui.focus-ring(var(--accent));
+      @include ui.alpha(--focus-ring-color, var(--accent), 25%);
+    }
+
+    &:disabled {
+      cursor: default;
+      opacity: 60%;
+    }
+
+    &[aria-invalid="true"] + .ui-text-input-error-overlay {
+      opacity: 100%;
+    }
+  }
+
+  .ui-text-input-standard {
+    min-height: var(--spacing-touch-target);
+    padding-inline: ui.space(3);
+    padding-block: ui.space(2);
+    @include ui.type(input);
+  }
+
+  .ui-text-input-compact {
+    height: ui.space(8);
+    padding-inline: ui.space(2);
+    padding-block: var(--spacing);
+    @include ui.type(xs);
+  }
+
+  .ui-text-input-inset {
+    border-radius: var(--radius-lg);
+    background-color: var(--bg);
+  }
+
+  .ui-text-input-raised {
+    border-radius: var(--radius-xl);
+    background-color: var(--surface);
+  }
+
+  .ui-text-input-error-overlay {
+    pointer-events: none;
+    position: absolute;
+    inset: 0;
+    border-style: solid;
+    border-width: 1px;
+    border-color: var(--danger);
+    opacity: 0%;
+
+    transition-duration: 150ms;
+
+    @include ui.motion {
+      @include ui.transition(opacity, 150ms);
+    }
+
+    @include ui.reduced-motion {
+      transition-property: none;
+    }
+
+    :where(.ui-text-input):focus-visible ~ & {
+      @include ui.focus-ring(var(--danger));
+      @include ui.alpha(--focus-ring-color, var(--danger), 25%);
+    }
+  }
+
+  .ui-text-input-leading {
+    pointer-events: none;
+    position: absolute;
+    top: 50%;
+    left: ui.space(3);
+    translate: 0 -50%;
+    color: var(--faint);
+  }
+}
+
+@mixin presentation {
+  .ui-text-field-control {
+    position: relative;
+    width: 100%;
+  }
+
+  .ui-text-input-with-leading {
+    padding-left: ui.space(10);
+  }
+
+  .ui-text-input-error-overlay-inset {
+    border-radius: var(--radius-lg);
+  }
+
+  .ui-text-input-error-overlay-raised {
+    border-radius: var(--radius-xl);
+  }
+
+  .ui-text-field {
+    width: 100%;
+  }
+}

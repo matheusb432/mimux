@@ -1,0 +1,7 @@
+@mixin icon {
+  .project-appearance-icon {
+    display: grid;
+    flex-shrink: 0;
+    place-items: center;
+  }
+}

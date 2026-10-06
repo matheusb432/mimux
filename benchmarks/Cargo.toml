@@ -17,6 +17,10 @@ harness = false
 name = "terminal_wire"
 harness = false
 
+[[bench]]
+name = "application_sqlite"
+harness = false
+
 [dependencies]
 anyhow = { workspace = true }
 bytes = { workspace = true }
@@ -48,6 +52,7 @@ tracing-subscriber = { version = "0.3.23", default-features = false, features = 
 criterion = { workspace = true }
 mimux-application = { workspace = true }
 mimux-transport = { workspace = true }
+sqlx = { workspace = true }
 
 [lints]
 workspace = true

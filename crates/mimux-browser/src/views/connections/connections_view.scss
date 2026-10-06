@@ -1,0 +1,136 @@
+@use "../../shared/styles/mixins" as ui;
+
+@mixin styles {
+  .connection-section {
+    display: flex;
+    flex-direction: column;
+    gap: ui.space(3);
+    padding: ui.space(4);
+  }
+
+  .connection-heading {
+    @include ui.type(base);
+    font-weight: var(--font-weight-semibold);
+    color: var(--text);
+  }
+
+  .connection-title {
+    @include ui.type(xl);
+    line-height: var(--leading-snug);
+    font-weight: var(--font-weight-semibold);
+    color: var(--text);
+  }
+
+  .connection-description {
+    @include ui.type(sm);
+    line-height: var(--leading-relaxed);
+    color: var(--dim);
+  }
+
+  .connection-address {
+    border-radius: var(--radius-lg);
+    background-color: var(--bg2);
+    padding: ui.space(3);
+    font-family: "Maple Mono", ui-monospace, monospace;
+    @include ui.type(xs);
+    word-break: break-all;
+    color: var(--text);
+    -webkit-user-select: text;
+    user-select: text;
+  }
+}
+
+@mixin action-styles {
+  .connection-details-toggle {
+    min-height: ui.space(11);
+    cursor: pointer;
+    align-content: center;
+    border-radius: 0.25rem;
+    @include ui.type(sm);
+    line-height: var(--leading-relaxed);
+    color: var(--dim);
+
+    &:focus-visible {
+      outline: 2px solid var(--accent);
+    }
+  }
+
+  .connection-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: ui.space(2);
+  }
+
+  .connection-error {
+    @include ui.type(sm);
+    color: var(--danger);
+  }
+}
+
+@mixin setup-styles {
+  .connection-setting-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: ui.space(4);
+    border-bottom: 1px solid var(--line);
+    padding: ui.space(4);
+
+    > div {
+      min-width: 0;
+      flex: 1;
+    }
+  }
+
+  .connection-setup {
+    min-width: 0;
+  }
+
+  .connection-setup-toggle {
+    min-height: var(--spacing-touch-target);
+    cursor: pointer;
+    align-content: center;
+    border-radius: var(--radius-lg);
+    background-color: var(--accent);
+    padding-inline: ui.space(4);
+    padding-block: ui.space(3);
+    @include ui.type(sm);
+    font-weight: var(--font-weight-semibold);
+    color: var(--bg2);
+
+    &:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+  }
+
+  .connection-setup-content {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: ui.space(4);
+    padding-top: ui.space(4);
+  }
+
+  .connection-install-steps {
+    list-style-type: decimal;
+    padding-left: ui.space(5);
+    @include ui.type(sm);
+    line-height: var(--leading-relaxed);
+    color: var(--dim);
+
+    > :where(:not(:last-child)) {
+      margin-block-start: 0;
+      margin-block-end: ui.space(3);
+    }
+  }
+}
+
+@mixin presentation-styles {
+  .connection-field {
+    display: flex;
+    flex-direction: column;
+    gap: ui.space(1.5);
+  }
+}

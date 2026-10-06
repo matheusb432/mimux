@@ -19,22 +19,14 @@ pub async fn execute(
     _query: ListPushTargets,
     connection: &mut sqlx::SqliteConnection,
 ) -> Result<PushTargets, ListPushTargetsError> {
-    let device_subscribed = sqlx::query_scalar!(
-        r#"SELECT EXISTS(SELECT 1 FROM push_subscription) AS "subscribed!: bool""#,
-    )
-    .fetch_one(&mut *connection)
-    .await
-    .context("checking for push subscriptions")?;
-    if !device_subscribed {
-        return Ok(PushTargets::default());
-    }
     let rows = sqlx::query!(
         r#"
         SELECT
             display_name AS "display_name!",
             mux_session_name AS "mux_session_name!",
             push_notifications_enabled AS "push_notifications_enabled: bool"
-        FROM project
+        FROM (SELECT 1 FROM push_subscription LIMIT 1) AS subscribed
+        CROSS JOIN project
         WHERE paused_at IS NULL
         ORDER BY project_id
         "#,

@@ -1,0 +1,634 @@
+use std::collections::HashMap;
+
+use mimux_models::{
+    ProfileTerminalTabs, SessionName, TerminalTabTitleMode,
+    terminal_activity::{TerminalActivitySnapshot, TerminalTitle},
+};
+
+use super::{
+    Desktop, DesktopSubscription, close_desktop_session,
+    focus_desktop::{self, FocusDesktop},
+    get_desktop_catalog, is_picker_key,
+    ports::{DesktopClient, DesktopRenderer},
+    reconcile_desktop_tabs, retitle_desktop_tabs,
+};
+
+pub enum DesktopEvent {
+    Snapshot {
+        generation: u64,
+        tabs: ProfileTerminalTabs,
+    },
+    Disconnected {
+        generation: u64,
+        message: String,
+    },
+    Closed {
+        key: String,
+        reason: String,
+    },
+    NewTab,
+    SessionTitles(HashMap<SessionName, TerminalTitle>),
+    TabTitleMode(TerminalTabTitleMode),
+}
+
+impl DesktopEvent {
+    /// Sessions keep no title while activity is unavailable.
+    #[must_use]
+    pub fn session_titles(snapshot: &TerminalActivitySnapshot) -> Self {
+        let titles = match snapshot {
+            TerminalActivitySnapshot::Known(sessions) => sessions
+                .iter()
+                .filter_map(|(name, activity)| {
+                    let title = activity.title.clone()?;
+                    Some((name.as_session_name().clone(), title))
+                })
+                .collect(),
+            TerminalActivitySnapshot::Unavailable | TerminalActivitySnapshot::Unsupported => {
+                HashMap::new()
+            }
+        };
+        Self::SessionTitles(titles)
+    }
+
+    /// Rejects misrouted stream data before it enters the desktop's event queue.
+    pub fn snapshot(
+        subscription: DesktopSubscription,
+        tabs: ProfileTerminalTabs,
+    ) -> anyhow::Result<Self> {
+        anyhow::ensure!(
+            tabs.profile_id() == subscription.profile_id,
+            "subscription returned another profile"
+        );
+        Ok(Self::Snapshot {
+            generation: subscription.generation,
+            tabs,
+        })
+    }
+}
+
+#[cqrsy::command]
+pub async fn execute(
+    event: DesktopEvent,
+    desktop: &mut Desktop,
+    client: &mut impl DesktopClient,
+    renderer: &impl DesktopRenderer,
+) -> anyhow::Result<()> {
+    match event {
+        DesktopEvent::Snapshot { generation, tabs } if generation == desktop.generation => {
+            anyhow::ensure!(
+                tabs.profile_id() == desktop.profile_id,
+                "subscription returned another profile"
+            );
+            desktop.replace_tabs(&tabs);
+            desktop.state.connected = true;
+            "Synced".clone_into(&mut desktop.state.message);
+            client.reconnect().await?;
+            match get_desktop_catalog::execute(desktop.profile_id, client).await {
+                Ok(catalog) => desktop.state.catalog = catalog,
+                Err(error) => desktop.report_error(&error),
+            }
+            reconcile_desktop_tabs::execute((), desktop, renderer).await?;
+            if std::mem::take(&mut desktop.restoring_tabs) {
+                restore_first_tab(desktop, renderer).await?;
+            }
+        }
+        DesktopEvent::Disconnected {
+            generation,
+            message,
+        } if generation == desktop.generation => {
+            desktop.state.connected = false;
+            desktop.state.message = message;
+        }
+        DesktopEvent::Closed { key, reason } => {
+            closed(&key, &reason, desktop, client, renderer).await?;
+        }
+        DesktopEvent::NewTab => {
+            focus_desktop::execute(FocusDesktop::Picker, desktop, renderer).await?;
+        }
+        DesktopEvent::SessionTitles(titles) if titles != desktop.session_titles => {
+            desktop.session_titles = titles;
+            retitle_desktop_tabs::execute((), desktop, renderer).await?;
+        }
+        DesktopEvent::TabTitleMode(mode) if mode != desktop.state.tab_title_mode => {
+            desktop.state.tab_title_mode = mode;
+            retitle_desktop_tabs::execute((), desktop, renderer).await?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Lands on the first restored tab, then removes the startup picker it replaces.
+async fn restore_first_tab(
+    desktop: &Desktop,
+    renderer: &impl DesktopRenderer,
+) -> anyhow::Result<()> {
+    let first = desktop
+        .state
+        .tabs
+        .iter()
+        .find(|session| !desktop.state.stopped.contains(session));
+    if let Some(session) = first {
+        let session = SessionName::try_new(session.to_owned())?;
+        focus_desktop::execute(FocusDesktop::Session(session), desktop, renderer).await?;
+    }
+    reconcile_desktop_tabs::dismiss_picker(renderer).await
+}
+
+async fn closed(
+    key: &str,
+    reason: &str,
+    desktop: &mut Desktop,
+    client: &impl DesktopClient,
+    renderer: &impl DesktopRenderer,
+) -> anyhow::Result<()> {
+    if is_picker_key(key) {
+        return Ok(());
+    }
+    let Some(session) = desktop.session_for_key(key) else {
+        return Ok(());
+    };
+    if !desktop.state.tabs.iter().any(|tab| tab == session.as_ref()) {
+        return Ok(());
+    }
+    if reason == "user" && !desktop.state.connected {
+        "Saved tab retained while offline; reconnect will restore it."
+            .clone_into(&mut desktop.state.message);
+        return Ok(());
+    }
+    if reason == "user" {
+        if let Err(error) = close_desktop_session::execute(session, desktop, client, renderer).await
+        {
+            reconcile_desktop_tabs::execute((), desktop, renderer).await?;
+            return Err(error);
+        }
+    } else if reason != "controller" {
+        if !desktop
+            .state
+            .stopped
+            .iter()
+            .any(|stopped| stopped == session.as_ref())
+        {
+            desktop.state.stopped.push(session.to_string());
+        }
+        "Terminal detached; saved tab retained. Open it in Sessions to attach again."
+            .clone_into(&mut desktop.state.message);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::Ordering;
+
+    use mimux_models::{
+        ProfileId, ProfileTerminalTab, ProfileTerminalTabs, ProjectId, TerminalTabTitleMode,
+        terminal_activity::{
+            TerminalActivitySessionName, TerminalActivitySnapshot, TerminalSessionActivities,
+            TerminalSessionActivity, TerminalTitle,
+        },
+    };
+
+    use super::DesktopEvent;
+    use crate::ghostty::{
+        apply_desktop_event, change_desktop_profile, open_desktop_session,
+        ports::DesktopRenderer as _,
+        test_support::{fixture, id, profile, session},
+    };
+
+    fn snapshot(generation: u64, profile_id: ProfileId) -> DesktopEvent {
+        snapshot_sessions(generation, profile_id, &["alpha"])
+    }
+
+    fn snapshot_sessions(
+        generation: u64,
+        profile_id: ProfileId,
+        sessions: &[&str],
+    ) -> DesktopEvent {
+        DesktopEvent::Snapshot {
+            generation,
+            tabs: ProfileTerminalTabs::try_new(
+                profile_id,
+                sessions
+                    .iter()
+                    .map(|name| {
+                        ProfileTerminalTab::new(
+                            ProjectId::try_new(
+                                if name.starts_with("beta") {
+                                    "BET"
+                                } else {
+                                    "ALP"
+                                }
+                                .to_owned(),
+                            )
+                            .unwrap(),
+                            session(name),
+                        )
+                    })
+                    .collect(),
+            )
+            .unwrap(),
+        }
+    }
+
+    #[tokio::test]
+    async fn profile_switch_ignores_previous_generation_and_foreign_snapshots() -> anyhow::Result<()>
+    {
+        let mut fixture = fixture().await?;
+        apply_desktop_event::execute(
+            snapshot(1, id(1)),
+            &mut fixture.desktop,
+            &mut fixture.client,
+            &fixture.renderer,
+        )
+        .await?;
+        assert_eq!(fixture.renderer.keys(), ["1:alpha"]);
+        change_desktop_profile::execute(
+            id(2),
+            &mut fixture.desktop,
+            &fixture.client,
+            &fixture.settings,
+        )
+        .await?;
+        apply_desktop_event::execute(
+            snapshot(1, id(1)),
+            &mut fixture.desktop,
+            &mut fixture.client,
+            &fixture.renderer,
+        )
+        .await?;
+        apply_desktop_event::execute(
+            DesktopEvent::Closed {
+                key: "1:alpha".to_owned(),
+                reason: "user".to_owned(),
+            },
+            &mut fixture.desktop,
+            &mut fixture.client,
+            &fixture.renderer,
+        )
+        .await?;
+        assert!(
+            apply_desktop_event::execute(
+                snapshot(2, id(1)),
+                &mut fixture.desktop,
+                &mut fixture.client,
+                &fixture.renderer
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(fixture.desktop.state().profile, 2);
+        assert_eq!(fixture.desktop.state().tabs, Vec::<String>::new());
+        assert!(!fixture.desktop.state().connected);
+        assert_eq!(fixture.renderer.keys(), ["1:alpha"]);
+        assert_eq!(
+            *fixture.client.saved_tabs.lock().unwrap(),
+            [session("alpha")]
+        );
+        assert_eq!(fixture.client.active, Some(id(1)));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn profile_switch_retains_shared_native_tabs_and_applies_their_closures()
+    -> anyhow::Result<()> {
+        let mut fixture = fixture().await?;
+        fixture.client.profiles[1] = profile(2, "Phone", &["ALP", "BET"]);
+        fixture
+            .apply(snapshot_sessions(1, id(1), &["alpha", "alpha-1"]))
+            .await?;
+        fixture.renderer.create_picker_tab().await?;
+        let retained_id = fixture.renderer.tabs.lock().unwrap()[0].id;
+        let picker_id = fixture.renderer.tabs.lock().unwrap()[2].id;
+        change_desktop_profile::execute(
+            id(2),
+            &mut fixture.desktop,
+            &fixture.client,
+            &fixture.settings,
+        )
+        .await?;
+        assert_eq!(
+            fixture.renderer.keys(),
+            ["1:alpha", "1:alpha-1", "settings"]
+        );
+        fixture
+            .apply(snapshot_sessions(2, id(2), &["beta", "alpha"]))
+            .await?;
+        assert_eq!(fixture.renderer.keys(), ["2:beta", "1:alpha", "settings"]);
+        assert_eq!(fixture.renderer.tabs.lock().unwrap()[1].id, retained_id);
+        assert_eq!(fixture.renderer.tabs.lock().unwrap()[2].id, picker_id);
+        assert_eq!(fixture.desktop.state().tabs, ["beta", "alpha"]);
+        let moves = fixture.renderer.moves.load(Ordering::Relaxed);
+        fixture
+            .apply(snapshot_sessions(2, id(2), &["beta", "alpha"]))
+            .await?;
+        assert_eq!(fixture.renderer.moves.load(Ordering::Relaxed), moves);
+        fixture
+            .apply(DesktopEvent::TabTitleMode(TerminalTabTitleMode::Terminal))
+            .await?;
+        fixture
+            .apply(DesktopEvent::SessionTitles(
+                [(
+                    session("alpha"),
+                    TerminalTitle::from_text("Retained").unwrap(),
+                )]
+                .into(),
+            ))
+            .await?;
+        assert_eq!(fixture.renderer.titles(), ["beta", "Retained", "Mimux"]);
+        fixture.renderer.close_tab(retained_id).await?;
+        fixture
+            .apply(DesktopEvent::Closed {
+                key: "1:alpha".to_owned(),
+                reason: "user".to_owned(),
+            })
+            .await?;
+        assert_eq!(fixture.desktop.state().tabs, ["beta"]);
+        assert_eq!(*fixture.client.saved_tabs.lock().unwrap(), []);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn switching_away_and_back_rejects_closures_from_replaced_native_tabs()
+    -> anyhow::Result<()> {
+        let mut fixture = fixture().await?;
+        fixture.apply(snapshot(1, id(1))).await?;
+        for (generation, profile, sessions) in [(2, id(2), vec!["beta"]), (3, id(1), vec!["alpha"])]
+        {
+            change_desktop_profile::execute(
+                profile,
+                &mut fixture.desktop,
+                &fixture.client,
+                &fixture.settings,
+            )
+            .await?;
+            fixture
+                .apply(snapshot_sessions(generation, profile, &sessions))
+                .await?;
+        }
+        assert_eq!(fixture.renderer.keys(), ["3:alpha", "settings"]);
+        for reason in ["user", "controller", "process"] {
+            fixture
+                .apply(DesktopEvent::Closed {
+                    key: "1:alpha".to_owned(),
+                    reason: reason.to_owned(),
+                })
+                .await?;
+        }
+        assert_eq!(fixture.desktop.state().tabs, ["alpha"]);
+        assert_eq!(fixture.desktop.state().stopped, Vec::<String>::new());
+        assert_eq!(
+            *fixture.client.saved_tabs.lock().unwrap(),
+            [session("alpha")]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn offline_and_process_closures_preserve_intent_and_explicit_open_reattaches()
+    -> anyhow::Result<()> {
+        let mut fixture = fixture().await?;
+        apply_desktop_event::execute(
+            snapshot(1, id(1)),
+            &mut fixture.desktop,
+            &mut fixture.client,
+            &fixture.renderer,
+        )
+        .await?;
+        apply_desktop_event::execute(
+            DesktopEvent::Disconnected {
+                generation: 1,
+                message: "Offline".to_owned(),
+            },
+            &mut fixture.desktop,
+            &mut fixture.client,
+            &fixture.renderer,
+        )
+        .await?;
+        apply_desktop_event::execute(
+            DesktopEvent::Closed {
+                key: "1:alpha".to_owned(),
+                reason: "user".to_owned(),
+            },
+            &mut fixture.desktop,
+            &mut fixture.client,
+            &fixture.renderer,
+        )
+        .await?;
+        assert_eq!(fixture.desktop.state().tabs, ["alpha"]);
+        assert_eq!(
+            *fixture.client.saved_tabs.lock().unwrap(),
+            [session("alpha")]
+        );
+        assert!(
+            open_desktop_session::execute(
+                session("alpha"),
+                &mut fixture.desktop,
+                &fixture.client,
+                &fixture.renderer
+            )
+            .await
+            .is_err()
+        );
+        apply_desktop_event::execute(
+            snapshot(1, id(1)),
+            &mut fixture.desktop,
+            &mut fixture.client,
+            &fixture.renderer,
+        )
+        .await?;
+        fixture
+            .renderer
+            .tabs
+            .lock()
+            .unwrap()
+            .retain(|tab| tab.key != "1:alpha");
+        apply_desktop_event::execute(
+            DesktopEvent::Closed {
+                key: "1:alpha".to_owned(),
+                reason: "process".to_owned(),
+            },
+            &mut fixture.desktop,
+            &mut fixture.client,
+            &fixture.renderer,
+        )
+        .await?;
+        assert_eq!(fixture.desktop.state().stopped, ["alpha"]);
+        open_desktop_session::execute(
+            session("alpha"),
+            &mut fixture.desktop,
+            &fixture.client,
+            &fixture.renderer,
+        )
+        .await?;
+        assert_eq!(fixture.desktop.state().stopped, Vec::<String>::new());
+        assert_eq!(fixture.renderer.keys(), ["1:alpha"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn failed_native_close_restores_surface_and_sessions_outside_profile_cannot_open()
+    -> anyhow::Result<()> {
+        let mut fixture = fixture().await?;
+        apply_desktop_event::execute(
+            snapshot(1, id(1)),
+            &mut fixture.desktop,
+            &mut fixture.client,
+            &fixture.renderer,
+        )
+        .await?;
+        fixture.client.reject_close = true;
+        fixture
+            .renderer
+            .tabs
+            .lock()
+            .unwrap()
+            .retain(|tab| tab.key != "1:alpha");
+        assert!(
+            apply_desktop_event::execute(
+                DesktopEvent::Closed {
+                    key: "1:alpha".to_owned(),
+                    reason: "user".to_owned()
+                },
+                &mut fixture.desktop,
+                &mut fixture.client,
+                &fixture.renderer
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(fixture.renderer.keys(), ["1:alpha"]);
+        assert!(
+            open_desktop_session::execute(
+                session("beta"),
+                &mut fixture.desktop,
+                &fixture.client,
+                &fixture.renderer
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(
+            *fixture.client.saved_tabs.lock().unwrap(),
+            [session("alpha")]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn restored_tabs_replace_the_startup_picker_and_later_pickers_stay_until_used()
+    -> anyhow::Result<()> {
+        let mut fixture = fixture().await?;
+        apply_desktop_event::execute(
+            snapshot(1, id(1)),
+            &mut fixture.desktop,
+            &mut fixture.client,
+            &fixture.renderer,
+        )
+        .await?;
+        assert_eq!(fixture.renderer.keys(), ["1:alpha"]);
+        apply_desktop_event::execute(
+            DesktopEvent::NewTab,
+            &mut fixture.desktop,
+            &mut fixture.client,
+            &fixture.renderer,
+        )
+        .await?;
+        apply_desktop_event::execute(
+            snapshot(1, id(1)),
+            &mut fixture.desktop,
+            &mut fixture.client,
+            &fixture.renderer,
+        )
+        .await?;
+        assert_eq!(fixture.renderer.keys(), ["1:alpha", "settings"]);
+        open_desktop_session::execute(
+            session("alpha"),
+            &mut fixture.desktop,
+            &fixture.client,
+            &fixture.renderer,
+        )
+        .await?;
+        assert_eq!(fixture.renderer.keys(), ["1:alpha"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn startup_without_saved_tabs_keeps_the_picker() -> anyhow::Result<()> {
+        let mut fixture = fixture().await?;
+        apply_desktop_event::execute(
+            DesktopEvent::Snapshot {
+                generation: 1,
+                tabs: ProfileTerminalTabs::try_new(id(1), vec![])?,
+            },
+            &mut fixture.desktop,
+            &mut fixture.client,
+            &fixture.renderer,
+        )
+        .await?;
+        assert_eq!(fixture.renderer.keys(), [""]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_remote_close_of_the_last_session_leaves_the_picker_in_its_place()
+    -> anyhow::Result<()> {
+        let mut fixture = fixture().await?;
+        apply_desktop_event::execute(
+            snapshot(1, id(1)),
+            &mut fixture.desktop,
+            &mut fixture.client,
+            &fixture.renderer,
+        )
+        .await?;
+        apply_desktop_event::execute(
+            DesktopEvent::Snapshot {
+                generation: 1,
+                tabs: ProfileTerminalTabs::try_new(id(1), vec![])?,
+            },
+            &mut fixture.desktop,
+            &mut fixture.client,
+            &fixture.renderer,
+        )
+        .await?;
+        assert_eq!(fixture.renderer.keys(), ["settings"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn session_tabs_follow_their_program_titles_in_the_selected_mode() -> anyhow::Result<()> {
+        let mut fixture = fixture().await?;
+        let mut apply = async |event| {
+            apply_desktop_event::execute(
+                event,
+                &mut fixture.desktop,
+                &mut fixture.client,
+                &fixture.renderer,
+            )
+            .await
+        };
+        apply(snapshot(1, id(1))).await?;
+        let titled = TerminalActivitySnapshot::Known(TerminalSessionActivities::try_new([(
+            TerminalActivitySessionName::try_new("alpha".to_owned())?,
+            TerminalSessionActivity {
+                attention: None,
+                title: TerminalTitle::from_text("\u{2733} Fix bug"),
+            },
+        )])?);
+        apply(DesktopEvent::session_titles(&titled)).await?;
+        assert_eq!(fixture.renderer.titles(), ["alpha"]);
+        apply(DesktopEvent::TabTitleMode(
+            TerminalTabTitleMode::NameAndTerminal,
+        ))
+        .await?;
+        assert_eq!(fixture.renderer.titles(), ["alpha | \u{2733} Fix bug"]);
+        apply(DesktopEvent::TabTitleMode(TerminalTabTitleMode::Terminal)).await?;
+        assert_eq!(fixture.renderer.titles(), ["\u{2733} Fix bug"]);
+        apply(DesktopEvent::session_titles(
+            &TerminalActivitySnapshot::Unavailable,
+        ))
+        .await?;
+        assert_eq!(fixture.renderer.titles(), ["alpha"]);
+        Ok(())
+    }
+}

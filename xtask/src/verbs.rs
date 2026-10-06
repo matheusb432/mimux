@@ -7,5 +7,5 @@ pub mod icons;
 pub mod schema;
 pub(crate) mod shared_libraries;
 pub mod ship;
-pub mod tailwind;
+pub mod styles;
 pub mod up;

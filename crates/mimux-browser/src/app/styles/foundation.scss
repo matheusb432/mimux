@@ -1,0 +1,307 @@
+/*! Base reset derived from Tailwind CSS v4.3.2 | MIT License | https://tailwindcss.com */
+@layer properties;
+
+@layer theme, base, components, compositions;
+
+@layer theme {
+  :root, :host {
+    --font-sans: "Inter", system-ui, -apple-system, sans-serif;
+    --font-mono: "Maple Mono", ui-monospace, monospace;
+    --color-zinc-500: #{'oklch(55.2% 0.016 285.938)'};
+    --color-zinc-700: #{'oklch(37% 0.013 285.805)'};
+    --color-zinc-900: #{'oklch(21% 0.006 285.885)'};
+    --color-black: #000;
+    --color-white: #fff;
+    --spacing: 0.25rem;
+    --container-xs: 20rem;
+    --container-sm: 24rem;
+    --container-md: 28rem;
+    --container-lg: 32rem;
+    --container-3xl: 48rem;
+    --container-5xl: 64rem;
+    --container-7xl: 80rem;
+    --text-xs: 0.75rem;
+    --text-xs--line-height: #{'calc(1 / 0.75)'};
+    --text-sm: 0.875rem;
+    --text-sm--line-height: #{'calc(1.25 / 0.875)'};
+    --text-base: 1rem;
+    --text-base--line-height: #{'calc(1.5 / 1)'};
+    --text-lg: 1.125rem;
+    --text-lg--line-height: #{'calc(1.75 / 1.125)'};
+    --text-xl: 1.25rem;
+    --text-xl--line-height: #{'calc(1.75 / 1.25)'};
+    --text-2xl: 1.5rem;
+    --text-2xl--line-height: #{'calc(2 / 1.5)'};
+    --text-4xl: 2.25rem;
+    --text-4xl--line-height: #{'calc(2.5 / 2.25)'};
+    --font-weight-normal: 400;
+    --font-weight-medium: 500;
+    --font-weight-semibold: 600;
+    --font-weight-bold: 700;
+    --tracking-tight: -0.025em;
+    --tracking-normal: 0em;
+    --tracking-wide: 0.025em;
+    --tracking-widest: 0.1em;
+    --leading-tight: 1.25;
+    --leading-snug: 1.375;
+    --leading-normal: 1.5;
+    --leading-relaxed: 1.625;
+    --radius-xs: 0.125rem;
+    --radius-sm: 0.25rem;
+    --radius-md: 0.375rem;
+    --radius-lg: 0.5rem;
+    --radius-xl: 0.75rem;
+    --radius-2xl: 1rem;
+    --ease-out: cubic-bezier(0, 0, 0.2, 1);
+    --animate-spin: spin 1s linear infinite;
+    --animate-ping: ping 1s cubic-bezier(0, 0, 0.2, 1) infinite;
+    --animate-pulse: pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+    --default-transition-duration: 150ms;
+    --default-transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+    --default-font-family: "Inter", system-ui, -apple-system, sans-serif;
+    --default-mono-font-family: "Maple Mono", ui-monospace, monospace;
+    --color-faint: var(--faint);
+    --z-content-overlay: 10;
+    --z-bottom-shelf-controls: 2;
+    --z-navigation: 10;
+    --z-floating-control: 12;
+    --z-popover: 20;
+    --z-toast: 1000;
+    --z-launch-splash: 1000;
+    --text-input: 1rem;
+    --text-input--line-height: 1.5;
+    --text-caption: 0.6875rem;
+    --text-caption--line-height: 1rem;
+    --text-micro: 0.625rem;
+    --text-micro--line-height: 0.875rem;
+    --tracking-overline: 0.12em;
+    --spacing-safe-area-top: env(safe-area-inset-top, 0px);
+    --spacing-safe-area-right: env(safe-area-inset-right, 0px);
+    --spacing-safe-area-bottom: env(safe-area-inset-bottom, 0px);
+    --spacing-safe-area-left: env(safe-area-inset-left, 0px);
+    --spacing-bottom-shelf-top: #{'calc(var(--spacing-safe-area-top) + 0.25rem)'};
+    --spacing-visible-safe-area-bottom: #{'max( 0px, calc(var(--spacing-safe-area-bottom) - var(--software-keyboard-inset-height, 0px)) )'};
+    --spacing-touch-target: 2.75rem;
+    --spacing-keycap: 2.25rem;
+    --spacing-compact-action-bar: #{'calc(var(--spacing-keycap) + 1px)'};
+    --spacing-app-viewport: 100dvh;
+    --spacing-keyboard-viewport: var(--keyboard-viewport-height, none);
+    --spacing-toast-safe-area-top: #{'calc(var(--spacing-safe-area-top) + 0.625rem)'};
+    --spacing-dialog-sheet-height-max: 70dvh;
+    --background-image-application: linear-gradient(
+    180deg,
+    var(--surface) 0%,
+    var(--bg) 30%,
+    var(--bg2)
+  );
+    --shadow-popover: #{'0 12px 28px rgb(0 0 0 / 35%)'};
+    --animate-icon-button-release: icon-button-release 240ms ease-out;
+    --animate-icon-button-wash: icon-button-wash 220ms ease-out;
+    --animate-keycap-feedback: keycap-feedback 150ms ease-out both;
+    --animate-pending-rail: pending-rail 800ms ease-in-out 150ms infinite;
+    --animate-radial-menu-orbit-in: radial-menu-orbit-in 540ms
+    var(--ease-radial-menu-spring) backwards;
+    --animate-toast-in: toast-in 160ms ease-out;
+    --ease-floating-control-enter: cubic-bezier(0.16, 1, 0.3, 1);
+    --ease-floating-control-exit: cubic-bezier(0.4, 0, 1, 1);
+    --ease-bottom-shelf-enter: cubic-bezier(0.16, 1, 0.3, 1);
+    --ease-bottom-shelf-exit: cubic-bezier(0.4, 0, 1, 1);
+    --ease-radial-menu-spring: cubic-bezier(0.2, 1.32, 0.32, 1);
+    --ease-icon-button-release: cubic-bezier(0.2, 2, 0.4, 1);
+    --transition-duration-icon-button-press: 80ms;
+    --transition-duration-icon-button-release: 240ms;
+    --transition-duration-icon-button-wash: 220ms;
+    --transition-duration-workspace-drawer-enter: 240ms;
+    --transition-duration-workspace-drawer-exit: 200ms;
+    --transition-duration-bottom-shelf-enter: 160ms;
+    --transition-duration-bottom-shelf-exit: 120ms;
+    --transition-duration-radial-menu: 440ms;
+  }
+}
+
+@layer base {
+  *, ::after, ::before, ::backdrop, ::file-selector-button {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    border: 0 solid;
+  }
+
+  html, :host {
+    line-height: 1.5;
+    -webkit-text-size-adjust: 100%;
+    tab-size: 4;
+    font-family: var(--default-font-family, ui-sans-serif, system-ui, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji");
+    font-feature-settings: var(--default-font-feature-settings, normal);
+    font-variation-settings: var(--default-font-variation-settings, normal);
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  hr {
+    height: 0;
+    color: inherit;
+    border-top-width: 1px;
+  }
+
+  abbr:where([title]) {
+    -webkit-text-decoration: underline dotted;
+    text-decoration: underline dotted;
+  }
+
+  h1, h2, h3, h4, h5, h6 {
+    font-size: inherit;
+    font-weight: inherit;
+  }
+
+  a {
+    color: inherit;
+    -webkit-text-decoration: inherit;
+    text-decoration: inherit;
+  }
+
+  b, strong {
+    font-weight: bolder;
+  }
+
+  code, kbd, samp, pre {
+    font-family: var(--default-mono-font-family, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace);
+    font-feature-settings: var(--default-mono-font-feature-settings, normal);
+    font-variation-settings: var(--default-mono-font-variation-settings, normal);
+    font-size: 1em;
+  }
+
+  small {
+    font-size: 80%;
+  }
+
+  sub, sup {
+    font-size: 75%;
+    line-height: 0;
+    position: relative;
+    vertical-align: baseline;
+  }
+
+  sub {
+    bottom: -0.25em;
+  }
+
+  sup {
+    top: -0.5em;
+  }
+
+  table {
+    text-indent: 0;
+    border-color: inherit;
+    border-collapse: collapse;
+  }
+
+  :-moz-focusring {
+    outline: auto;
+  }
+
+  progress {
+    vertical-align: baseline;
+  }
+
+  summary {
+    display: list-item;
+  }
+
+  ol, ul, menu {
+    list-style: none;
+  }
+
+  img, svg, video, canvas, audio, iframe, embed, object {
+    display: block;
+    vertical-align: middle;
+  }
+
+  img, video {
+    max-width: 100%;
+    height: auto;
+  }
+
+  button, input, select, optgroup, textarea, ::file-selector-button {
+    font: inherit;
+    font-feature-settings: inherit;
+    font-variation-settings: inherit;
+    letter-spacing: inherit;
+    color: inherit;
+    border-radius: 0;
+    background-color: transparent;
+    opacity: 1;
+  }
+
+  :where(select:is([multiple], [size])) optgroup {
+    font-weight: bolder;
+  }
+
+  :where(select:is([multiple], [size])) optgroup option {
+    padding-inline-start: 20px;
+  }
+
+  ::file-selector-button {
+    margin-inline-end: 4px;
+  }
+
+  ::placeholder {
+    opacity: 1;
+  }
+
+  @supports (not (-webkit-appearance: -apple-pay-button))  or (contain-intrinsic-size: 1px) {
+    ::placeholder {
+      color: currentcolor;
+    }
+
+    @supports (color: color-mix(in lab, red, red)) {
+      ::placeholder {
+        color: #{'color-mix(in oklab, currentcolor 50%, transparent)'};
+      }
+    }
+  }
+
+  textarea {
+    resize: vertical;
+  }
+
+  ::-webkit-search-decoration {
+    -webkit-appearance: none;
+  }
+
+  ::-webkit-date-and-time-value {
+    min-height: 1lh;
+    text-align: inherit;
+  }
+
+  ::-webkit-datetime-edit {
+    display: inline-flex;
+  }
+
+  ::-webkit-datetime-edit-fields-wrapper {
+    padding: 0;
+  }
+
+  ::-webkit-datetime-edit, ::-webkit-datetime-edit-year-field, ::-webkit-datetime-edit-month-field, ::-webkit-datetime-edit-day-field, ::-webkit-datetime-edit-hour-field, ::-webkit-datetime-edit-minute-field, ::-webkit-datetime-edit-second-field, ::-webkit-datetime-edit-millisecond-field, ::-webkit-datetime-edit-meridiem-field {
+    padding-block: 0;
+  }
+
+  ::-webkit-calendar-picker-indicator {
+    line-height: 1;
+  }
+
+  :-moz-ui-invalid {
+    box-shadow: none;
+  }
+
+  button, input:where([type="button"], [type="reset"], [type="submit"]), ::file-selector-button {
+    appearance: button;
+  }
+
+  ::-webkit-inner-spin-button, ::-webkit-outer-spin-button {
+    height: auto;
+  }
+
+  [hidden]:where(:not([hidden="until-found"])) {
+    display: none !important;
+  }
+}

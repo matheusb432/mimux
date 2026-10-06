@@ -3,8 +3,8 @@ use mimux_models::{
     TerminalActionId,
     terminal_controls::{
         TERMINAL_CONTROL_APPEARANCES_MAX, TerminalControlAppearance,
-        TerminalControlAppearanceRevision, TerminalControlOpacityBehavior, TerminalControlTarget,
-        TerminalControlWidget,
+        TerminalControlAppearanceCatalog, TerminalControlAppearanceRevision,
+        TerminalControlOpacityBehavior, TerminalControlTarget, TerminalControlWidget,
     },
 };
 
@@ -17,7 +17,7 @@ pub struct ListTerminalControlAppearances;
 pub async fn execute(
     _: ListTerminalControlAppearances,
     connection: &mut sqlx::SqliteConnection,
-) -> Result<Vec<TerminalControlAppearance>, TerminalControlsError> {
+) -> Result<TerminalControlAppearanceCatalog, TerminalControlsError> {
     let limit = i64::try_from(TERMINAL_CONTROL_APPEARANCES_MAX + 1)
         .context("bounding terminal control appearance catalog")?;
     let rows = sqlx::query!(
@@ -27,12 +27,8 @@ pub async fn execute(
     .fetch_all(connection)
     .await
     .context("reading terminal control appearances")?;
-    if rows.len() > TERMINAL_CONTROL_APPEARANCES_MAX {
-        return Err(
-            anyhow::anyhow!("terminal control appearance catalog exceeds its limit").into(),
-        );
-    }
-    rows.into_iter()
+    let appearances = rows
+        .into_iter()
         .map(|row| {
             let target = match (row.widget, row.terminal_action_id) {
                 (Some(widget), None) => TerminalControlTarget::Widget(
@@ -53,6 +49,8 @@ pub async fn execute(
                     .context("decoding terminal control appearance revision")?,
             ))
         })
-        .collect::<anyhow::Result<Vec<_>>>()
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    TerminalControlAppearanceCatalog::try_new(appearances)
+        .context("decoding terminal control appearance catalog")
         .map_err(Into::into)
 }

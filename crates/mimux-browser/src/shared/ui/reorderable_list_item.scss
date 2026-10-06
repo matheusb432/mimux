@@ -1,0 +1,70 @@
+@use "../styles/mixins" as ui;
+
+@mixin styles {
+  .ui-reorderable-list-item {
+    display: flex;
+    min-height: var(--spacing-touch-target);
+    width: 100%;
+    align-items: stretch;
+    border-bottom: 1px solid var(--line);
+    background-color: transparent;
+
+    &:last-child {
+      border-bottom-style: solid;
+      border-bottom-width: 0px;
+    }
+    @include ui.motion {
+      @include ui.transition((transform, translate, scale, rotate), 200ms, var(--ease-out));
+    }
+    @include ui.reduced-motion {
+      transition-property: none;
+    }
+  }
+
+  .ui-reorderable-list-item-button {
+    display: flex;
+    min-height: var(--spacing-touch-target);
+    min-width: 0;
+    flex: 1;
+    cursor: pointer;
+    align-items: center;
+    gap: ui.space(3);
+    border: 0;
+    background-color: transparent;
+    padding-inline: ui.space(3);
+    padding-block: ui.space(2.5);
+    text-align: left;
+    color: var(--text);
+
+    @include ui.hover {
+      background-color: var(--surface2);
+    }
+    &:focus {
+      outline-style: none;
+    }
+    &:focus-visible {
+      @include ui.focus-ring(var(--accent), 2px, true);
+    }
+  }
+
+  .ui-reorderable-list-item-content {
+    display: flex;
+    min-height: var(--spacing-touch-target);
+    min-width: 0;
+    flex: 1;
+    align-items: center;
+    gap: ui.space(3);
+    padding-inline: ui.space(3);
+    padding-block: ui.space(2.5);
+    text-align: left;
+    color: var(--text);
+  }
+
+  .ui-reorderable-list-item-actions {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: var(--spacing);
+    padding-right: var(--spacing);
+  }
+}

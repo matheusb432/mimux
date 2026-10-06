@@ -25,7 +25,8 @@ use mimux_wire::{
     terminal::{
         TerminalClientFrame, TerminalData, TerminalDimensions, TerminalHello,
         TerminalReconnectPolicy, TerminalRejection, TerminalServerFrame, TerminalTarget,
-        decode_terminal_server_frame, encode_terminal_client_frame, encode_terminal_hello,
+        TerminalVisibility, decode_terminal_server_frame, encode_terminal_client_frame,
+        encode_terminal_hello,
     },
 };
 use prost::Message as _;
@@ -81,7 +82,7 @@ mod common {
         let script = dir.path().join("tmux");
         std::fs::write(
             &script,
-            "#!/bin/sh\ncase \"$*\" in\n  'list-sessions -F #{session_name}:#{session_attached}') printf 'itest:0\\n' ;;\n  'has-session -t =itest') exit 0 ;;\n  '-N attach-session -t =itest') printf 'TMUX_ARGS:%s\\n' \"$*\"; exec cat ;;\n  *) printf 'unexpected tmux args: %s\\n' \"$*\" >&2; exit 64 ;;\nesac\n",
+            "#!/bin/sh\ncase \"$*\" in\n  'list-sessions -F #{session_name}:#{session_attached}') printf 'itest:0\\n' ;;\n  'has-session -t =itest') exit 0 ;;\n  '-N -T sync set-option -w -t =itest: window-size smallest ; attach-session -t =itest') printf 'TMUX_ARGS:%s\\n' \"$*\"; exec cat ;;\n  *) printf 'unexpected tmux args: %s\\n' \"$*\" >&2; exit 64 ;;\nesac\n",
         ).unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         dir.keep().join("tmux")
@@ -94,7 +95,7 @@ mod common {
         let script = dir.path().join("tmux");
         std::fs::write(
             &script,
-            "#!/bin/sh\ncase \"$*\" in\n  'list-sessions -F #{session_name}:#{session_attached}') printf 'itest:0\\n' ;;\n  'has-session -t =itest') exit 0 ;;\n  '-N attach-session -t =itest') printf 'TMUX_EXITED\\n' ;;\n  *) exit 64 ;;\nesac\n",
+            "#!/bin/sh\ncase \"$*\" in\n  'list-sessions -F #{session_name}:#{session_attached}') printf 'itest:0\\n' ;;\n  'has-session -t =itest') exit 0 ;;\n  '-N -T sync set-option -w -t =itest: window-size smallest ; attach-session -t =itest') printf 'TMUX_EXITED\\n' ;;\n  *) exit 64 ;;\nesac\n",
         ).unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         dir.keep().join("tmux")
@@ -171,7 +172,7 @@ mod common {
         let script = dir.path().join("tmux");
         std::fs::write(
             &script,
-            "#!/bin/sh\ncase \"$*\" in\n  'list-sessions -F #{session_name}:#{session_attached}') printf 'itest:0\\n' ;;\n  'has-session -t =itest') exit 0 ;;\n  'has-session -t =missing') exit 1 ;;\n  '-N attach-session -t =itest') printf 'TMUX_EXISTING_READY\\n'; exec cat ;;\n  *) printf 'unexpected tmux args: %s\\n' \"$*\" >&2; exit 64 ;;\nesac\n",
+            "#!/bin/sh\ncase \"$*\" in\n  'list-sessions -F #{session_name}:#{session_attached}') printf 'itest:0\\n' ;;\n  'has-session -t =itest') exit 0 ;;\n  'has-session -t =missing') exit 1 ;;\n  '-N -T sync set-option -w -t =itest: window-size smallest ; attach-session -t =itest') printf 'TMUX_EXISTING_READY\\n'; exec cat ;;\n  *) printf 'unexpected tmux args: %s\\n' \"$*\" >&2; exit 64 ;;\nesac\n",
         ).unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         dir
@@ -198,13 +199,15 @@ fn terminal_dimensions() -> TerminalDimensions {
 }
 
 fn session_name(value: &str) -> SessionName {
-    SessionName::try_new(value).unwrap()
+    SessionName::try_new(value.to_owned()).unwrap()
 }
 
 fn terminal_open_request(target: TerminalTarget) -> mimux_wire::pb::stream_open::Request {
     mimux_wire::pb::stream_open::Request::Terminal(encode_terminal_hello(&TerminalHello {
         target,
         dimensions: terminal_dimensions(),
+        bandwidth_mode: mimux_wire::terminal::TerminalBandwidthMode::Standard,
+        visibility: TerminalVisibility::Shown,
     }))
 }
 
@@ -275,6 +278,7 @@ async fn picker_target_completes_the_in_band_handshake() {
         TerminalServerFrame::Hello {
             reconnect_policy: TerminalReconnectPolicy::Explicit,
             stream_state: mimux_wire::terminal::TerminalStreamState::Fresh,
+            bandwidth_mode: Some(mimux_wire::terminal::TerminalBandwidthMode::Standard),
         }
     );
     let _ = ws.close().await;
@@ -323,6 +327,21 @@ async fn foreground_probe_preserves_the_open_terminal_and_echoes_the_nonce() {
     send_terminal_input(&mut ws, b"same terminal after probe\n".to_vec()).await;
     let output = collect_until_terminal_ready(&mut ws, "same terminal after probe").await;
     assert!(String::from_utf8_lossy(&output).contains("same terminal after probe"));
+}
+
+#[tokio::test]
+async fn visibility_changes_keep_the_open_terminal() {
+    let tmp = tempfile::tempdir().unwrap();
+    let server = support::spawn_on_free_port(|port| {
+        common::spawn_server(port, tmp.path(), common::stub_tmux_empty())
+    });
+    let mut ws = connect_named_terminal(server.port(), mimux_server::ECHO_TERM).await;
+    for visibility in [TerminalVisibility::Hidden, TerminalVisibility::Shown] {
+        send_client_frame(&mut ws, &TerminalClientFrame::Visibility(visibility)).await;
+    }
+    send_terminal_input(&mut ws, b"same terminal after hiding\n".to_vec()).await;
+    let output = collect_until_terminal_ready(&mut ws, "same terminal after hiding").await;
+    assert!(String::from_utf8_lossy(&output).contains("same terminal after hiding"));
 }
 
 enum SocketEvent {
@@ -694,6 +713,7 @@ async fn assert_direct_shell_reconnect_preserves_state(
         TerminalServerFrame::Hello {
             reconnect_policy: TerminalReconnectPolicy::Automatic,
             stream_state: mimux_wire::terminal::TerminalStreamState::Continued,
+            bandwidth_mode: Some(mimux_wire::terminal::TerminalBandwidthMode::Standard),
         }
     );
     assert_direct_shell_directory(&mut ws, project_directory).await;
@@ -727,6 +747,7 @@ async fn assert_direct_shell_reconnect_preserves_state(
         TerminalServerFrame::Hello {
             reconnect_policy: TerminalReconnectPolicy::Automatic,
             stream_state: mimux_wire::terminal::TerminalStreamState::Continued,
+            bandwidth_mode: Some(mimux_wire::terminal::TerminalBandwidthMode::Standard),
         }
     );
     send_terminal_input(
@@ -763,7 +784,7 @@ async fn global_shell_lifecycle_preserves_named_sessions_across_websocket_reconn
         .unwrap()
         .into_inner()
         .session_names;
-    assert!(available.is_empty());
+    assert_eq!(available, Vec::<String>::new());
 
     assert_missing_direct_shell_target_is_not_treated_as_mux_session(
         server.channel.clone(),
@@ -932,13 +953,22 @@ async fn deleting_a_direct_shell_ends_its_attachment_and_preserves_other_session
     .await;
     collect_until_terminal_ready(&mut first, "__SESSION_BUSY__").await;
     let mut client = TerminalSessionServiceClient::new(server.channel.clone());
-    let invalid = client
-        .delete_terminal_session(DeleteTerminalSessionRequest {
-            session_name: String::new(),
-        })
+    for name in ["", " work-1", "work-1 ", "work.1", "work:1"] {
+        let invalid = client
+            .delete_terminal_session(DeleteTerminalSessionRequest {
+                session_name: name.to_owned(),
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(invalid.code(), tonic::Code::InvalidArgument);
+    }
+    let available = client
+        .list_terminal_sessions(ListTerminalSessionsRequest {})
         .await
-        .unwrap_err();
-    assert_eq!(invalid.code(), tonic::Code::InvalidArgument);
+        .unwrap()
+        .into_inner()
+        .session_names;
+    assert_eq!(available, ["work-1", "work-2"]);
     client
         .delete_terminal_session(DeleteTerminalSessionRequest {
             session_name: "work-1".to_owned(),
@@ -968,11 +998,9 @@ async fn deleting_a_direct_shell_ends_its_attachment_and_preserves_other_session
     assert!(ended.is_ok(), "deleted shell attachment remained open");
 }
 
-#[tokio::test]
-async fn deleting_a_tmux_session_uses_its_exact_name() {
+fn deletion_tmux_fixture() -> tempfile::TempDir {
     use std::os::unix::fs::PermissionsExt;
 
-    let cwd = tempfile::tempdir().unwrap();
     let tools = tempfile::tempdir().unwrap();
     let executable = tools.path().join("tmux");
     std::fs::write(
@@ -982,19 +1010,67 @@ state="$(dirname "$0")/deleted"
 case "$*" in
   'list-sessions -F #{session_name}:#{session_attached}')
     test -f "$state" || printf 'itest:0\n'
-    printf 'itest-other:0\n' ;;
+    printf 'itest-1:0\n' ;;
   'has-session -t =itest') test ! -f "$state" ;;
-  'kill-session -t =itest') touch "$state" ;;
+  'kill-session -t =itest')
+    test ! -f "$(dirname "$0")/denied" || exit 1
+    test ! -f "$state" && touch "$state" ;;
   *) exit 64 ;;
 esac
 "#,
     )
     .unwrap();
     std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+    tools
+}
+
+#[tokio::test]
+async fn deleting_a_tmux_session_closes_shared_tabs_and_retries_partial_failure() {
+    let cwd = tempfile::tempdir().unwrap();
+    let tools = deletion_tmux_fixture();
     let server = support::spawn_on_free_port(|port| {
         common::spawn_server_with_mux(port, cwd.path(), "tmux", tools.path())
     });
-    let mut client = TerminalSessionServiceClient::new(support::connect(server.port()).await);
+    let channel = support::connect(server.port()).await;
+    let (profile_id, mut tabs) =
+        shared_deletion_tabs(server.port(), channel.clone(), cwd.path()).await;
+    let mut client = TerminalSessionServiceClient::new(channel.clone());
+    let denied = tools.path().join("denied");
+    std::fs::write(&denied, "").unwrap();
+    let error = client
+        .delete_terminal_session(DeleteTerminalSessionRequest {
+            session_name: "itest".to_owned(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), tonic::Code::Unavailable);
+    std::fs::remove_file(denied).unwrap();
+
+    let database = mimux_infra::db::build_runtime_pool(&mimux_infra::db::database_path_in(
+        &cwd.path().join("xdg-data"),
+    ))
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER reject_tab_delete BEFORE DELETE ON project_terminal_tab \
+         BEGIN SELECT RAISE(ABORT, 'injected tab persistence failure'); END",
+    )
+    .execute(&database)
+    .await
+    .unwrap();
+    let error = client
+        .delete_terminal_session(DeleteTerminalSessionRequest {
+            session_name: "itest".to_owned(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), tonic::Code::Internal);
+    sqlx::query("DROP TRIGGER reject_tab_delete")
+        .execute(&database)
+        .await
+        .unwrap();
+    database.close().await;
+
     client
         .delete_terminal_session(DeleteTerminalSessionRequest {
             session_name: "itest".to_owned(),
@@ -1007,7 +1083,10 @@ esac
         .unwrap()
         .into_inner()
         .session_names;
-    assert_eq!(available, ["itest-other"]);
+    assert_eq!(available, ["itest-1"]);
+    for stream in &mut tabs {
+        assert_eq!(next_saved_tab_names(stream).await, ["itest-1"]);
+    }
     let missing = client
         .delete_terminal_session(DeleteTerminalSessionRequest {
             session_name: "itest".to_owned(),
@@ -1015,6 +1094,106 @@ esac
         .await
         .unwrap_err();
     assert_eq!(missing.code(), tonic::Code::NotFound);
+
+    mimux_wire::pb::profile_terminal_tab_service_client::ProfileTerminalTabServiceClient::new(
+        channel,
+    )
+    .open_profile_terminal_tab(mimux_wire::pb::OpenProfileTerminalTabRequest {
+        profile_id,
+        session_name: "itest".to_owned(),
+    })
+    .await
+    .unwrap();
+    for stream in &mut tabs {
+        assert_eq!(next_saved_tab_names(stream).await, ["itest", "itest-1"]);
+    }
+    client
+        .delete_terminal_session(DeleteTerminalSessionRequest {
+            session_name: "itest".to_owned(),
+        })
+        .await
+        .unwrap();
+    for stream in &mut tabs {
+        assert_eq!(next_saved_tab_names(stream).await, ["itest-1"]);
+    }
+}
+
+async fn shared_deletion_tabs(
+    port: u16,
+    channel: Channel,
+    directory: &Path,
+) -> (i64, Vec<TestWebTransport>) {
+    use mimux_wire::pb::{self, profile_service_client::ProfileServiceClient};
+
+    ProjectServiceClient::new(channel.clone())
+        .create_project(support::create_project_request(&support::new_project(
+            "TST", "Test", directory, "itest",
+        )))
+        .await
+        .unwrap();
+    let mut profiles = ProfileServiceClient::new(channel.clone());
+    let mut tabs_client =
+        pb::profile_terminal_tab_service_client::ProfileTerminalTabServiceClient::new(channel);
+    let mut streams = Vec::new();
+    let mut profile_ids = Vec::new();
+    for name in ["work", "personal"] {
+        let profile_id = profiles
+            .create_profile(pb::CreateProfileRequest {
+                profile_name: name.to_owned(),
+            })
+            .await
+            .unwrap()
+            .into_inner()
+            .profile_id;
+        profile_ids.push(profile_id);
+        profiles
+            .add_profile_projects(pb::AddProfileProjectsRequest {
+                profile_id,
+                project_ids: vec!["TST".to_owned()],
+            })
+            .await
+            .unwrap();
+        for session_name in ["itest", "itest-1"] {
+            tabs_client
+                .open_profile_terminal_tab(pb::OpenProfileTerminalTabRequest {
+                    profile_id,
+                    session_name: session_name.to_owned(),
+                })
+                .await
+                .unwrap();
+        }
+    }
+    for &profile_id in &profile_ids {
+        let mut stream = support::open_stream(
+            port,
+            pb::stream_open::Request::ProfileTabs(pb::WatchProfileTerminalTabsRequest {
+                profile_id,
+            }),
+        )
+        .await;
+        assert_eq!(
+            next_saved_tab_names(&mut stream).await,
+            ["itest", "itest-1"]
+        );
+        streams.push(stream);
+    }
+    (profile_ids[0], streams)
+}
+
+async fn next_saved_tab_names(stream: &mut TestWebTransport) -> Vec<String> {
+    let bytes = tokio::time::timeout(Duration::from_secs(3), stream.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    mimux_wire::pb::WatchProfileTerminalTabsResponse::decode(bytes)
+        .unwrap()
+        .tabs
+        .unwrap()
+        .tabs
+        .into_iter()
+        .map(|tab| tab.session_name)
+        .collect()
 }
 
 #[tokio::test]
@@ -1031,6 +1210,7 @@ async fn tmux_named_session_bridges_the_real_server_boundary() {
         TerminalServerFrame::Hello {
             reconnect_policy: TerminalReconnectPolicy::Automatic,
             stream_state: mimux_wire::terminal::TerminalStreamState::Fresh,
+            bandwidth_mode: Some(mimux_wire::terminal::TerminalBandwidthMode::Standard),
         }
     );
 
@@ -1069,6 +1249,7 @@ async fn zellij_named_session_bridges_the_real_server_boundary() {
         TerminalServerFrame::Hello {
             reconnect_policy: TerminalReconnectPolicy::Automatic,
             stream_state: mimux_wire::terminal::TerminalStreamState::Fresh,
+            bandwidth_mode: Some(mimux_wire::terminal::TerminalBandwidthMode::Standard),
         }
     );
     send_terminal_input(&mut ws, b"hello\n".to_vec()).await;
@@ -1114,6 +1295,7 @@ async fn invalid_session_name_closes_with_a_protocol_error() {
             columns: 120,
             rows: 40,
         }),
+        ..Default::default()
     };
     let mut ws = support::open_stream(
         server.port(),
@@ -1181,8 +1363,9 @@ async fn term_attach_bridges_bytes_through_stub_tmux() {
     // A named live session must use a non-starting attach command instead of the picker bridge's
     // attach-or-create command.
     assert!(
-        output.contains("-N attach-session -t =itest")
-            && !output.contains("new-session -A -s itest"),
+        output.contains(
+            "-N -T sync set-option -w -t =itest: window-size smallest ; attach-session -t =itest"
+        ) && !output.contains("new-session -A -s itest"),
         "expected createless tmux args marker in output (proves resolved session_name attach), got: {output:?}"
     );
     assert!(
@@ -1224,6 +1407,130 @@ async fn named_terminal_detects_files_and_replays_session_history_after_reconnec
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one protocol journey verifies shared policy, live pruning and disabled-session responsiveness"
+)]
+async fn project_quick_read_policy_updates_live_streams_shared_by_two_profiles() {
+    use mimux_models::{ProjectQuickReadMode, ViewableFileExtensions};
+    use mimux_wire::pb::{
+        AddProfileProjectsRequest, CreateProfileRequest, UpdateProjectRequest,
+        profile_service_client::ProfileServiceClient,
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let markdown = tmp.path().join("note.MD");
+    let rust = tmp.path().join("code.rs");
+    std::fs::write(&markdown, "note").unwrap();
+    std::fs::write(&rust, "fn main() {}").unwrap();
+    let tmux = common::stub_tmux_echo_args();
+    let server = support::spawn_on_free_port(|port| {
+        common::spawn_server(port, tmp.path(), tmux.to_str().unwrap())
+    });
+    let channel = support::connect(server.port()).await;
+    let mut projects = ProjectServiceClient::new(channel.clone());
+    let project = mimux_models::NewProject {
+        quick_read_mode: ProjectQuickReadMode::Include,
+        viewable_extensions: ViewableFileExtensions::try_new([".MD"].map(str::to_owned).to_vec())
+            .unwrap(),
+        ..support::new_project("MUX", "Mimux", tmp.path(), "itest")
+    };
+    projects
+        .create_project(support::create_project_request(&project))
+        .await
+        .unwrap();
+    let mut profiles = ProfileServiceClient::new(channel);
+    for name in ["work", "personal"] {
+        let profile_id = profiles
+            .create_profile(CreateProfileRequest {
+                profile_name: name.to_owned(),
+            })
+            .await
+            .unwrap()
+            .into_inner()
+            .profile_id;
+        profiles
+            .add_profile_projects(AddProfileProjectsRequest {
+                profile_id,
+                project_ids: vec!["MUX".to_owned()],
+            })
+            .await
+            .unwrap();
+    }
+    let mut first = connect_named_terminal(server.port(), "itest").await;
+    let mut second = connect_named_terminal(server.port(), "itest").await;
+    assert!(next_recent_files(&mut first).await.is_empty());
+    assert!(next_recent_files(&mut second).await.is_empty());
+    let output = format!("{} {}\n", markdown.display(), rust.display()).into_bytes();
+    send_terminal_input(&mut first, output.clone()).await;
+    for stream in [&mut first, &mut second] {
+        assert_eq!(
+            next_recent_files(stream)
+                .await
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+            [markdown.to_string_lossy()]
+        );
+    }
+    for (mode, expected) in [
+        (ProjectQuickReadMode::Exclude, Some(&rust)),
+        (ProjectQuickReadMode::Disabled, None),
+    ] {
+        let changes = mimux_models::ProjectChanges {
+            quick_read_mode: mimux_models::SetField::Set(mode),
+            ..mimux_models::ProjectChanges::default()
+        };
+        projects
+            .update_project(UpdateProjectRequest {
+                project_id: "MUX".to_owned(),
+                changes: Some((&changes).into()),
+                acknowledged_warnings: Vec::new(),
+            })
+            .await
+            .unwrap();
+        assert!(next_recent_files(&mut first).await.is_empty());
+        assert!(next_recent_files(&mut second).await.is_empty());
+        if let Some(expected) = expected {
+            send_terminal_input(&mut first, output.clone()).await;
+            let expected =
+                RecentFiles::try_new(vec![RecentFilePath::try_new(expected.clone()).unwrap()])
+                    .unwrap();
+            assert_eq!(next_recent_files(&mut first).await, expected);
+            assert_eq!(next_recent_files(&mut second).await, expected);
+        }
+    }
+    send_terminal_input(&mut first, b"typing-while-disabled\n".to_vec()).await;
+    let echoed = collect_terminal_output(
+        &mut first,
+        Duration::from_secs(3),
+        Duration::from_millis(100),
+        TimeoutAction::Continue,
+        |bytes| String::from_utf8_lossy(bytes).contains("typing-while-disabled"),
+    )
+    .await;
+    assert!(String::from_utf8_lossy(&echoed).contains("typing-while-disabled"));
+    let mut reconnected = connect_named_terminal(server.port(), "itest").await;
+    assert!(next_recent_files(&mut reconnected).await.is_empty());
+    let changes = mimux_models::ProjectChanges {
+        quick_read_mode: mimux_models::SetField::Set(ProjectQuickReadMode::All),
+        ..mimux_models::ProjectChanges::default()
+    };
+    projects
+        .update_project(UpdateProjectRequest {
+            project_id: "MUX".to_owned(),
+            changes: Some((&changes).into()),
+            acknowledged_warnings: Vec::new(),
+        })
+        .await
+        .unwrap();
+    send_terminal_input(&mut first, output).await;
+    assert_eq!(next_recent_files(&mut first).await.len(), 2);
+    let _ = first.close().await;
+    let _ = second.close().await;
+    let _ = reconnected.close().await;
+}
+
+#[tokio::test]
 async fn quick_read_does_not_feed_back_when_viewing_the_default_server_log() {
     use std::os::unix::fs::PermissionsExt;
 
@@ -1234,7 +1541,7 @@ async fn quick_read_does_not_feed_back_when_viewing_the_default_server_log() {
         r#"#!/bin/sh
 case "$*" in
   'has-session -t =itest') exit 0 ;;
-  '-N attach-session -t =itest')
+  '-N -T sync set-option -w -t =itest: window-size smallest ; attach-session -t =itest')
     stty -echo
     printf 'seed.md\n'
     exec tail -n 0 -f "$XDG_STATE_HOME/mimux/logs/mimux-server.jsonl" ;;
@@ -1291,7 +1598,7 @@ async fn quick_read_coalesces_redraws_and_refreshes_the_working_directory() {
         r#"#!/bin/sh
 case "$*" in
   'has-session -t =itest') exit 0 ;;
-  '-N attach-session -t =itest') stty -echo; exec cat ;;
+  '-N -T sync set-option -w -t =itest: window-size smallest ; attach-session -t =itest') stty -echo; exec cat ;;
   'display-message -p -t =itest: #{pane_current_path}')
     printf 'lookup\n' >> directory-queries
     cat pane-directory ;;
@@ -1595,6 +1902,7 @@ async fn echo_roundtrip(port: u16, bound: Duration) -> Result<(), String> {
         != (TerminalServerFrame::Hello {
             reconnect_policy: TerminalReconnectPolicy::Explicit,
             stream_state: mimux_wire::terminal::TerminalStreamState::Fresh,
+            bandwidth_mode: Some(mimux_wire::terminal::TerminalBandwidthMode::Standard),
         })
     {
         return Err(format!("unexpected handshake response: {handshake:?}"));
@@ -1797,4 +2105,152 @@ fn direct_shell_state(output: &[u8], project: &std::path::Path) -> Option<String
         fields.next()?.parse::<u32>().ok()?;
         (fields.next()? == project.to_str()? && fields.next().is_none()).then(|| value.to_owned())
     })
+}
+
+#[tokio::test]
+#[allow(clippy::panic, reason = "unexpected protocol frames fail the test")]
+async fn low_bandwidth_compresses_output_and_switches_modes_on_the_existing_stream() {
+    use mimux_wire::terminal::TerminalBandwidthMode;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let server = support::spawn_on_free_port(|port| {
+        common::spawn_server(port, tmp.path(), common::stub_tmux_empty())
+    });
+    let hello = TerminalHello {
+        target: TerminalTarget::Named(session_name(mimux_server::ECHO_TERM)),
+        dimensions: terminal_dimensions(),
+        bandwidth_mode: TerminalBandwidthMode::Low,
+        visibility: TerminalVisibility::Shown,
+    };
+    let mut stream = support::open_stream(
+        server.port(),
+        mimux_wire::pb::stream_open::Request::Terminal(encode_terminal_hello(&hello)),
+    )
+    .await;
+    assert!(matches!(
+        next_server_frame(&mut stream).await,
+        TerminalServerFrame::Hello {
+            bandwidth_mode: Some(TerminalBandwidthMode::Low),
+            ..
+        }
+    ));
+    let input = b"\x1b[32mterminal traffic\x1b[0m\r\n".repeat(1024);
+    send_terminal_input(&mut stream, input.clone()).await;
+    let received = tokio::time::timeout(
+        Duration::from_secs(5),
+        collect_compressed_output(&mut stream, input.len()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(received, input);
+
+    send_client_frame(
+        &mut stream,
+        &TerminalClientFrame::BandwidthMode(TerminalBandwidthMode::Standard),
+    )
+    .await;
+    send_terminal_input(&mut stream, b"mode changed\n".to_vec()).await;
+    let output = tokio::time::timeout(
+        Duration::from_secs(5),
+        collect_standard_output_after_mode_change(&mut stream, b"mode changed\n".len()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(output, b"mode changed\n");
+    send_client_frame(&mut stream, &TerminalClientFrame::ResumeProbe(226)).await;
+    assert_eq!(
+        next_server_frame(&mut stream).await,
+        TerminalServerFrame::ResumeProbeAck(226)
+    );
+}
+
+#[tokio::test]
+async fn an_unknown_compression_offer_gets_a_usable_standard_stream() {
+    use mimux_wire::terminal::TerminalBandwidthMode;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let server = support::spawn_on_free_port(|port| {
+        common::spawn_server(port, tmp.path(), common::stub_tmux_empty())
+    });
+    let mut hello = encode_terminal_hello(&TerminalHello {
+        target: TerminalTarget::Named(session_name(mimux_server::ECHO_TERM)),
+        dimensions: terminal_dimensions(),
+        bandwidth_mode: TerminalBandwidthMode::Standard,
+        visibility: TerminalVisibility::Shown,
+    });
+    hello.output_compression = 99;
+    let mut stream = support::open_stream(
+        server.port(),
+        mimux_wire::pb::stream_open::Request::Terminal(hello),
+    )
+    .await;
+    assert!(matches!(
+        next_server_frame(&mut stream).await,
+        TerminalServerFrame::Hello {
+            bandwidth_mode: Some(TerminalBandwidthMode::Standard),
+            ..
+        }
+    ));
+    send_terminal_input(&mut stream, b"fallback\n".to_vec()).await;
+    let output = collect_terminal_output(
+        &mut stream,
+        Duration::from_secs(5),
+        Duration::from_millis(500),
+        TimeoutAction::Continue,
+        |output| output.len() >= 9,
+    )
+    .await;
+    assert_eq!(output, b"fallback\n");
+}
+
+async fn collect_compressed_output(stream: &mut TestWebTransport, length: usize) -> Vec<u8> {
+    use mimux_wire::terminal::{TerminalBandwidthMode, decode_terminal_server_frame_with_mode};
+    let mut received = Vec::new();
+    let mut compressed = false;
+    while received.len() < length {
+        let encoded = stream.next().await.unwrap().unwrap();
+        if let Some(mimux_wire::pb::terminal_server_frame::Payload::Output(output)) =
+            mimux_wire::pb::TerminalServerFrame::decode(encoded.clone())
+                .unwrap()
+                .payload
+        {
+            compressed |=
+                output.compression == i32::from(mimux_wire::pb::TerminalOutputCompression::Deflate);
+        }
+        if let TerminalServerFrame::Output(data) =
+            decode_terminal_server_frame_with_mode(encoded, TerminalBandwidthMode::Low).unwrap()
+        {
+            received.extend_from_slice(data.as_bytes());
+        }
+    }
+    assert!(compressed, "server never compressed the repetitive output");
+    received
+}
+
+#[allow(clippy::panic, reason = "unexpected protocol frames fail the test")]
+async fn collect_standard_output_after_mode_change(
+    stream: &mut TestWebTransport,
+    length: usize,
+) -> Vec<u8> {
+    use mimux_wire::terminal::TerminalBandwidthMode;
+    let mut acknowledged = false;
+    let mut output = Vec::new();
+    while output.len() < length {
+        let encoded = stream.next().await.unwrap().unwrap();
+        let frame = decode_terminal_server_frame(encoded).unwrap();
+        match frame {
+            TerminalServerFrame::BandwidthMode(TerminalBandwidthMode::Standard) => {
+                acknowledged = true;
+            }
+            TerminalServerFrame::Output(data) => {
+                assert!(
+                    acknowledged,
+                    "new-mode output arrived before its acknowledgement"
+                );
+                output.extend_from_slice(data.as_bytes());
+            }
+            other => panic!("unexpected frame after mode change: {other:?}"),
+        }
+    }
+    output
 }

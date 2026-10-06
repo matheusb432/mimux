@@ -1,0 +1,119 @@
+@use "../../../shared/styles/mixins" as ui;
+
+@mixin terminal-profile-trigger-components {
+  .terminal-profile-trigger {
+    display: flex;
+    min-height: var(--spacing-touch-target);
+    max-width: 100%;
+    cursor: pointer;
+    align-items: center;
+    gap: ui.space(2);
+    border-radius: var(--radius-lg);
+    border-style: solid;
+    border-width: 0px;
+    background-color: transparent;
+    padding-inline: var(--spacing);
+    text-align: left;
+    color: var(--text);
+
+    @media (hover: hover) {
+      &:hover {
+        background-color: var(--surface2);
+      }
+    }
+
+    &:focus {
+      outline-style: none;
+    }
+
+    &:focus-visible {
+      @include ui.focus-ring(var(--accent), 2px);
+    }
+
+    &:disabled {
+      opacity: 50%;
+    }
+
+    > svg {
+      flex-shrink: 0;
+    }
+  }
+
+  .terminal-profile-option {
+    display: flex;
+    min-height: var(--spacing-touch-target);
+    cursor: pointer;
+    align-items: center;
+    gap: ui.space(3);
+    border-radius: var(--radius-lg);
+    padding-inline: ui.space(3);
+    padding-block: ui.space(3);
+    color: var(--text);
+
+    &:focus-within {
+      @include ui.focus-ring(var(--accent), 2px);
+    }
+
+    @media (hover: hover) {
+      &:hover {
+        background-color: var(--surface2);
+      }
+    }
+
+    &[data-selected="true"] {
+      background-color: var(--surface2);
+      color: var(--accent);
+    }
+  }
+}
+
+@mixin terminal-profile-title-composition {
+  .terminal-profile-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .terminal-profile-menu {
+    padding: ui.space(1.5);
+  }
+
+  .terminal-profile-manage {
+    width: 100%;
+    border-top-style: solid;
+    border-top-width: 1px;
+    border-color: var(--line);
+  }
+
+  .terminal-profile-description {
+    min-width: 0;
+    flex: 1;
+  }
+
+  .terminal-profile-name {
+    display: block;
+    @include ui.type(sm);
+    font-weight: var(--font-weight-semibold);
+    overflow-wrap: break-word;
+  }
+
+  .terminal-profile-project-count {
+    display: block;
+    @include ui.type(xs);
+    color: var(--dim);
+  }
+}
+
+@mixin terminal-profile-trigger-composition {
+  .terminal-profile-trigger {
+    &[aria-disabled="true"] {
+      opacity: 50%;
+    }
+  }
+
+  .terminal-profile-check {
+    &[data-selected="false"] {
+      visibility: hidden;
+    }
+  }
+}

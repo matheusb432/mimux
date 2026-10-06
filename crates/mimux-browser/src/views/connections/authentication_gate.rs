@@ -4,12 +4,13 @@ use leptos_router::{NavigateOptions, hooks::use_location};
 use mimux_client::{MimuxClient, request};
 use mimux_i18n::use_i18n;
 use mimux_models::connections::{
-    PAIRING_URL_FRAGMENT_PARAMETER, PairedDeviceId, PairingGrant, parse_pairing_url,
+    ConnectionLabel, PAIRING_URL_FRAGMENT_PARAMETER, PairedDeviceId, PairingCredential,
+    PairingGrant, parse_pairing_url,
 };
 use mimux_ui_contracts::test_ids;
 use mimux_wire::pb::{self, ErrorReason};
 
-use super::computers::ComputerSelection;
+use super::{computers::ComputerSelection, pair_device};
 use crate::shared::{
     browser_storage::BrowserStorageKey,
     grpc::RequestError,
@@ -70,6 +71,8 @@ impl AuthenticationState {
 pub(super) struct ConnectionSession {
     pub state: RwSignal<AuthenticationState>,
     pub device_id: RwSignal<Option<PairedDeviceId>>,
+    /// The computer was built from other protobuf definitions than this client.
+    pub different_version: Signal<bool>,
     pub initial_grant: RwSignal<Option<PairingGrant>>,
     pub refresh: RwSignal<u32>,
     checking: Signal<bool>,
@@ -78,7 +81,7 @@ pub(super) struct ConnectionSession {
     label: RwSignal<String>,
     pending: RwSignal<bool>,
     error: RwSignal<Option<String>>,
-    pair: Callback<()>,
+    pair: Callback<(PairingCredential, ConnectionLabel)>,
 }
 
 fn take_connection_entry() -> (Option<PairingEntry>, Option<PairingGrant>) {
@@ -208,7 +211,7 @@ pub(crate) fn AuthenticationGate(children: ChildrenFn) -> impl IntoView {
         checked_generation.set(Some(generation));
         let first = first_check.get_value();
         first_check.set_value(false);
-        match result {
+        match result.map(|check| check.device_id) {
             Ok(Some(device)) => {
                 install_first.set(false);
                 credential.set(String::new());
@@ -242,10 +245,14 @@ pub(crate) fn AuthenticationGate(children: ChildrenFn) -> impl IntoView {
         }
         ready.set(true);
     });
-    let pair = pairing_callback(client, entry, credential, label, pending, error, refresh);
+    let pair = pairing_callback(client, entry, pending, error, refresh);
     provide_context(ConnectionSession {
         state,
         device_id,
+        different_version: Signal::derive(move || {
+            authentication
+                .with(|checked| matches!(checked, Some((_, Ok(check))) if !check.same_contract))
+        }),
         initial_grant,
         refresh,
         checking: Signal::derive(move || checked_generation.get() != Some(refresh.get())),
@@ -257,15 +264,15 @@ pub(crate) fn AuthenticationGate(children: ChildrenFn) -> impl IntoView {
         pair,
     });
     view! {
-        <Show
-            when=move || ready.get()
-            fallback=|| {
-                view! { <main id="app" data-testid="application-root" aria-busy="true"></main> }
-            }
-        >
+        <Show when=move || ready.get() fallback=AuthenticationPending>
             {children()}
         </Show>
     }
+}
+
+#[component]
+fn AuthenticationPending() -> impl IntoView {
+    view! { <main id="app" data-testid="application-root" aria-busy="true"></main> }
 }
 
 /// Forgets a pairing the server rejected and returns the state `failure` proves.
@@ -290,39 +297,26 @@ fn authentication_failed(
 fn pairing_callback(
     client: MimuxClient,
     entry: StoredValue<Option<PairingEntry>>,
-    credential: RwSignal<String>,
-    label: RwSignal<String>,
     pending: RwSignal<bool>,
     error: RwSignal<Option<String>>,
     refresh: RwSignal<u32>,
-) -> Callback<()> {
+) -> Callback<(PairingCredential, ConnectionLabel)> {
     let i18n = use_i18n();
-    Callback::new(move |()| {
+    Callback::new(move |(credential, label)| {
         if pending.get_untracked() {
             return;
         }
-        let mut client = client.connections();
-        let credential = credential.get_untracked().trim().to_owned();
-        let label = label.get_untracked();
+        let client = client.clone();
         pending.set(true);
         error.set(None);
         spawn_local(async move {
-            let operation =
-                client.pair_device(request(pb::PairDeviceRequest { credential, label }));
-            let timeout = gloo_timers::future::TimeoutFuture::new(8_000);
-            futures_util::pin_mut!(operation, timeout);
-            let result = match futures_util::future::select(operation, timeout).await {
-                futures_util::future::Either::Left((result, _)) => {
-                    result.map_err(RequestError::from)
-                }
-                futures_util::future::Either::Right(_) => Err(RequestError::Timeout),
-            };
+            let result = pair_device::execute(&client, credential, label).await;
             if pending.is_disposed() {
                 return;
             }
             pending.set(false);
             match result {
-                Ok(_) => {
+                Ok(()) => {
                     entry.set_value(None);
                     refresh.update(|value| *value = value.wrapping_add(1));
                 }
@@ -336,17 +330,24 @@ fn pairing_callback(
     })
 }
 
+#[derive(Clone)]
+struct AuthenticationCheck {
+    device_id: Option<PairedDeviceId>,
+    same_contract: bool,
+}
+
 async fn authenticate(
     mut client: pb::connection_service_client::ConnectionServiceClient<
         mimux_client::ClientTransport,
     >,
     entry: Option<PairingEntry>,
-) -> Result<Option<PairedDeviceId>, RequestError> {
+) -> Result<AuthenticationCheck, RequestError> {
     let operation = async {
         let authentication = client
             .get_connection_authentication(request(pb::GetConnectionAuthenticationRequest {}))
             .await?
             .into_inner();
+        let same_contract = authentication.wire_contract == mimux_wire::WIRE_CONTRACT;
         let device_id = if authentication.authenticated {
             authentication
                 .device_id
@@ -361,11 +362,17 @@ async fn authenticate(
                 .into_inner()
                 .device_id
         } else {
-            return Ok(None);
+            return Ok(AuthenticationCheck {
+                device_id: None,
+                same_contract,
+            });
         };
-        PairedDeviceId::parse(device_id)
-            .map(Some)
-            .map_err(|_| RequestError::InvalidResponse)
+        let device_id =
+            PairedDeviceId::parse(device_id).map_err(|_| RequestError::InvalidResponse)?;
+        Ok(AuthenticationCheck {
+            device_id: Some(device_id),
+            same_contract,
+        })
     };
     let timeout = gloo_timers::future::TimeoutFuture::new(4_000);
     futures_util::pin_mut!(operation, timeout);
@@ -387,7 +394,17 @@ pub(crate) fn ConnectionNotice() -> impl IntoView {
             leptos_router::NavigateOptions::default(),
         );
     });
+    let different_version = move || {
+        location.pathname.get() != "/settings/connections"
+            && session.state.get() == AuthenticationState::Paired
+            && session.different_version.get()
+    };
     view! {
+        <Show when=different_version>
+            <aside class="connection-notice" role="status" data-connection-version="different">
+                <span>{t_string!(i18n, connections.different_version_notice)}</span>
+            </aside>
+        </Show>
         <Show when=move || {
             location.pathname.get() != "/settings/connections"
                 && matches!(
@@ -409,12 +426,16 @@ pub(crate) fn ConnectionNotice() -> impl IntoView {
                         }
                     }}
                 </span>
-                <button type="button" class="underline" on:click=move |_| open_connections.run(())>
+                <button
+                    type="button"
+                    class="connection-notice-action"
+                    on:click=move |_| open_connections.run(())
+                >
                     {t_string!(i18n, connections.title)}
                 </button>
                 <button
                     type="button"
-                    class="underline"
+                    class="connection-notice-action"
                     disabled=move || session.checking.get()
                     aria-busy=move || session.checking.get().to_string()
                     on:click=move |_| {
@@ -442,7 +463,7 @@ pub(super) fn PairingForm() -> impl IntoView {
             <Show when=move || {
                 install_first.get() && session.state.get() == AuthenticationState::Unpaired
             }>
-                <div data-testid="install-before-pairing" class="flex min-w-0 flex-col gap-4">
+                <div data-testid="install-before-pairing" class="connection-install">
                     <h2 class="connection-title">{t_string!(i18n, connections.install_title)}</h2>
                     <p class="connection-description">
                         {t_string!(i18n, connections.install_hint)}
@@ -518,18 +539,17 @@ pub(super) fn PairingForm() -> impl IntoView {
 fn PairingFields(session: ConnectionSession) -> impl IntoView {
     let i18n = use_i18n();
     let attempted = RwSignal::new(false);
+    let credential = Signal::derive(move || {
+        PairingCredential::parse(session.credential.get().trim().to_owned()).ok()
+    });
+    let label = Signal::derive(move || ConnectionLabel::parse(session.label.get()).ok());
     let credential_error = Signal::derive(move || {
-        (attempted.get()
-            && mimux_models::connections::PairingCredential::parse(
-                session.credential.get().trim().to_owned(),
-            )
-            .is_err())
-        .then(|| t_string!(i18n, connections.code_error).to_owned())
+        (attempted.get() && credential.with(Option::is_none))
+            .then(|| t_string!(i18n, connections.code_error).to_owned())
     });
     let label_error = Signal::derive(move || {
-        (attempted.get()
-            && mimux_models::connections::ConnectionLabel::parse(&session.label.get()).is_err())
-        .then(|| t_string!(i18n, connections.name_error).to_owned())
+        (attempted.get() && label.with(Option::is_none))
+            .then(|| t_string!(i18n, connections.name_error).to_owned())
     });
     view! {
         <form
@@ -540,15 +560,16 @@ fn PairingFields(session: ConnectionSession) -> impl IntoView {
                     return;
                 }
                 attempted.set(true);
-                if credential_error.get_untracked().is_none()
-                    && label_error.get_untracked().is_none()
-                {
-                    session.pair.run(());
+                if let (Some(credential), Some(label)) = (
+                    credential.get_untracked(),
+                    label.get_untracked(),
+                ) {
+                    session.pair.run((credential, label));
                 }
             }
         >
             <fieldset class="ui-form-panel" disabled=move || session.pending.get()>
-                <div class="flex flex-col gap-1.5">
+                <div class="connection-field">
                     <FieldLabel
                         for_id="pairing-code-input"
                         label=t_string!(i18n, connections.code)
@@ -572,7 +593,7 @@ fn PairingFields(session: ConnectionSession) -> impl IntoView {
                         error=credential_error
                     />
                 </div>
-                <div class="flex flex-col gap-1.5">
+                <div class="connection-field">
                     <FieldLabel
                         for_id="pairing-browser-name"
                         label=t_string!(i18n, connections.browser_name)

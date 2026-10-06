@@ -23,20 +23,22 @@ pub fn execute(
     working_directory: &dyn TerminalWorkingDirectory,
     file_system: &impl FileSystemProbe,
 ) -> RecordTerminalQuickReadOk {
-    let needs_working_directory = command.candidates.candidates.iter().any(|candidate| {
+    let mut candidates = command.candidates.candidates;
+    candidates.retain(|candidate| session.policy.allows(Path::new(&candidate.0)));
+    let needs_working_directory = candidates.iter().any(|candidate| {
         !Path::new(&candidate.0).is_absolute() && home_relative(&candidate.0).is_none()
     });
     let working_directory = needs_working_directory
         .then(|| working_directory.current_directory().ok())
         .flatten();
-    let paths = command
-        .candidates
-        .candidates
+    let paths = candidates
         .into_iter()
         .filter_map(|TerminalQuickReadCandidate(candidate)| {
             resolve_recent_file(
                 &candidate,
-                working_directory.as_deref(),
+                working_directory
+                    .as_ref()
+                    .map(mimux_models::files::AbsolutePath::as_path),
                 file_system,
                 &mut session.home_directory,
             )
@@ -128,9 +130,12 @@ mod tests {
     }
 
     impl TerminalWorkingDirectory for FixedWorkingDirectory {
-        fn current_directory(&self) -> Result<PathBuf, TerminalWorkingDirectoryError> {
+        fn current_directory(
+            &self,
+        ) -> Result<mimux_models::files::AbsolutePath, TerminalWorkingDirectoryError> {
             self.calls.fetch_add(1, Ordering::Relaxed);
-            Ok(self.path.clone())
+            mimux_models::files::AbsolutePath::try_new(self.path.clone())
+                .map_err(|error| TerminalWorkingDirectoryError::Inspection(error.into()))
         }
     }
 
@@ -209,6 +214,91 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn rejected_extensions_and_disabled_projects_skip_all_external_capabilities() {
+        use mimux_models::{ProjectQuickReadMode, ProjectQuickReadPolicy, ViewableFileExtensions};
+        let files = file_system(Path::new("/home/test"), &[]);
+        let working_directory = FixedWorkingDirectory {
+            path: PathBuf::from("/project"),
+            calls: AtomicUsize::new(0),
+        };
+        let sessions = TerminalQuickReadSessions::default();
+        let name = SessionName::try_new("work".to_owned()).unwrap();
+        let _updates = sessions.subscribe(&name);
+        let mut session = TerminalQuickReadSessionState::new(name, sessions);
+        for mode in [
+            ProjectQuickReadMode::Include,
+            ProjectQuickReadMode::Exclude,
+            ProjectQuickReadMode::Disabled,
+        ] {
+            let selected = match mode {
+                ProjectQuickReadMode::Include => "rs",
+                _ => "md",
+            };
+            session.configure(ProjectQuickReadPolicy::new(
+                mode,
+                ViewableFileExtensions::try_new(vec![selected.to_owned()]).unwrap(),
+            ));
+            for path in ["relative.MD", "~/home.md", "/outside/note.md"] {
+                assert_eq!(
+                    record(path, &mut session, &working_directory, &files),
+                    RecordTerminalQuickReadOk::Unchanged
+                );
+            }
+        }
+        assert_eq!(working_directory.calls.load(Ordering::Relaxed), 0);
+        assert_eq!(files.home_directory_calls.load(Ordering::Relaxed), 0);
+        assert_eq!(files.metadata_calls.load(Ordering::Relaxed), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn policy_changes_prune_shared_history_and_prevent_stale_recorders_from_restoring_it() {
+        use mimux_models::{ProjectQuickReadMode, ProjectQuickReadPolicy, ViewableFileExtensions};
+        let files = file_system(
+            Path::new("/home/test"),
+            &[Path::new("/project/note.md"), Path::new("/project/code.rs")],
+        );
+        let working_directory = FixedWorkingDirectory {
+            path: PathBuf::from("/project"),
+            calls: AtomicUsize::new(0),
+        };
+        let sessions = TerminalQuickReadSessions::default();
+        let name = SessionName::try_new("work".to_owned()).unwrap();
+        let updates = sessions.subscribe(&name);
+        let mut active = TerminalQuickReadSessionState::new(name.clone(), sessions.clone());
+        let mut stale = TerminalQuickReadSessionState::new(name, sessions);
+        for path in ["/project/note.md", "/project/code.rs"] {
+            record(path, &mut active, &working_directory, &files);
+        }
+        active.configure(ProjectQuickReadPolicy::new(
+            ProjectQuickReadMode::Include,
+            ViewableFileExtensions::try_new(vec!["md".to_owned()]).unwrap(),
+        ));
+        assert_eq!(
+            updates
+                .snapshot()
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+            ["/project/note.md"]
+        );
+        assert_eq!(
+            record("/project/code.rs", &mut stale, &working_directory, &files),
+            RecordTerminalQuickReadOk::Unchanged
+        );
+        active.configure(ProjectQuickReadPolicy::new(
+            ProjectQuickReadMode::Disabled,
+            ViewableFileExtensions::default(),
+        ));
+        assert!(updates.snapshot().is_empty());
+        assert_eq!(
+            record("/project/note.md", &mut stale, &working_directory, &files),
+            RecordTerminalQuickReadOk::Unchanged
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn repeated_relative_candidates_share_one_directory_lookup_and_metadata_check() {
         let first = Path::new("/project/first.md");
         let second = Path::new("/project/second.md");
@@ -218,7 +308,7 @@ mod tests {
             calls: AtomicUsize::new(0),
         };
         let sessions = TerminalQuickReadSessions::default();
-        let session_name = SessionName::try_new("work").unwrap();
+        let session_name = SessionName::try_new("work".to_owned()).unwrap();
         let updates = sessions.subscribe(&session_name);
         let mut session = TerminalQuickReadSessionState::new(session_name, sessions);
         let mut candidates = TerminalQuickReadBatch::default();
@@ -264,7 +354,7 @@ mod tests {
             calls: AtomicUsize::new(0),
         };
         let sessions = TerminalQuickReadSessions::default();
-        let session_name = SessionName::try_new("work").unwrap();
+        let session_name = SessionName::try_new("work".to_owned()).unwrap();
         let updates = sessions.subscribe(&session_name);
         let mut session = TerminalQuickReadSessionState::new(session_name, sessions);
 
@@ -320,7 +410,7 @@ mod tests {
             calls: AtomicUsize::new(0),
         };
         let sessions = TerminalQuickReadSessions::default();
-        let session_name = SessionName::try_new("work").unwrap();
+        let session_name = SessionName::try_new("work".to_owned()).unwrap();
         let updates = sessions.subscribe(&session_name);
         let mut session = TerminalQuickReadSessionState::new(session_name, sessions);
 
@@ -372,7 +462,7 @@ mod tests {
             calls: AtomicUsize::new(0),
         };
         let sessions = TerminalQuickReadSessions::default();
-        let session_name = SessionName::try_new("work").unwrap();
+        let session_name = SessionName::try_new("work".to_owned()).unwrap();
         let updates = sessions.subscribe(&session_name);
         let mut session = TerminalQuickReadSessionState::new(session_name, sessions);
 

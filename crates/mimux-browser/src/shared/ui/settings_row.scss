@@ -1,0 +1,86 @@
+@use "../styles/mixins" as ui;
+
+@mixin base {
+  .ui-settings-row {
+    display: flex;
+    min-height: var(--spacing-touch-target);
+    width: 100%;
+    align-items: center;
+    gap: ui.space(3);
+    border-style: solid;
+    border-width: 0px;
+    border-bottom-style: solid;
+    border-bottom-width: 1px;
+    border-color: var(--line);
+    background-color: transparent;
+    padding-inline: ui.space(3);
+    text-align: left;
+    color: var(--text);
+
+    &:last-child {
+      border-bottom-style: solid;
+      border-bottom-width: 0px;
+    }
+
+    &:focus {
+      outline-style: none;
+    }
+
+    &:focus-visible {
+      @include ui.focus-ring(var(--accent), 2px, true);
+    }
+  }
+
+  .ui-settings-row-standard {
+    padding-block: ui.space(2.5);
+  }
+
+  .ui-settings-row-field {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+
+    @media (width < 40rem) {
+      display: flex;
+      flex-direction: column;
+      align-items: stretch;
+      gap: ui.space(3);
+      padding-block: ui.space(3);
+    }
+
+    & > * {
+      @media (width < 40rem) {
+        width: 100%;
+        max-width: none;
+      }
+    }
+  }
+
+  .ui-settings-row-compact {
+    padding-block: ui.space(2);
+  }
+
+  .ui-settings-row-interactive {
+    cursor: pointer;
+
+    &:hover {
+      @media (hover: hover) {
+        background-color: var(--surface2);
+      }
+    }
+
+    &:disabled {
+      cursor: not-allowed;
+      opacity: 50%;
+    }
+
+    &:disabled:hover {
+      @media (hover: hover) {
+        background-color: transparent;
+      }
+    }
+  }
+
+  .ui-settings-row-selected {
+    @include ui.focus-ring(var(--accent), 2px, true);
+  }
+}

@@ -7,6 +7,92 @@ use std::{
 use fuzzy_matcher::{FuzzyMatcher as _, skim::SkimMatcherV2};
 use thiserror::Error;
 
+/// A UTF-8 absolute host path received from a file request.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AbsoluteFilePath(String);
+
+impl AbsoluteFilePath {
+    pub fn try_new(value: String) -> Result<Self, AbsoluteFilePathError> {
+        if !Path::new(&value).is_absolute() {
+            return Err(AbsoluteFilePathError { path: value });
+        }
+        Ok(Self(value))
+    }
+
+    #[must_use]
+    pub fn as_path(&self) -> &Path {
+        Path::new(&self.0)
+    }
+
+    #[must_use]
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Error)]
+#[error("path must be absolute: {path}")]
+pub struct AbsoluteFilePathError {
+    pub path: String,
+}
+
+/// An absolute directory request path; its current metadata is checked when opened.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AbsoluteDirectoryPath(AbsoluteFilePath);
+
+impl AbsoluteDirectoryPath {
+    pub fn try_new(value: String) -> Result<Self, AbsoluteDirectoryPathError> {
+        AbsoluteFilePath::try_new(value)
+            .map(Self)
+            .map_err(|error| AbsoluteDirectoryPathError { path: error.path })
+    }
+
+    #[must_use]
+    pub fn as_path(&self) -> &Path {
+        self.0.as_path()
+    }
+
+    #[must_use]
+    pub fn into_inner(self) -> String {
+        self.0.into_inner()
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Error)]
+#[error("directory path must be absolute: {path}")]
+pub struct AbsoluteDirectoryPathError {
+    pub path: String,
+}
+
+/// An absolute host path whose storage is transferred by its caller.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AbsolutePath(PathBuf);
+
+impl AbsolutePath {
+    pub fn try_new(value: PathBuf) -> Result<Self, AbsolutePathError> {
+        if !value.is_absolute() {
+            return Err(AbsolutePathError { path: value });
+        }
+        Ok(Self(value))
+    }
+
+    #[must_use]
+    pub fn as_path(&self) -> &Path {
+        &self.0
+    }
+
+    #[must_use]
+    pub fn into_inner(self) -> PathBuf {
+        self.0
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Error)]
+#[error("path must be absolute: {path:?}")]
+pub struct AbsolutePathError {
+    pub path: PathBuf,
+}
+
 /// A decoded file path within a preview directory, without traversal components.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FilePreviewPath(String);
@@ -47,12 +133,15 @@ pub const RECENT_FILES_MAX: usize = 30;
 pub struct FileSearchQuery(String);
 
 impl FileSearchQuery {
-    pub fn try_new(query: impl AsRef<str>) -> Result<Self, FileSearchQueryError> {
-        let query = query
-            .as_ref()
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
+    pub fn try_new(mut query: String) -> Result<Self, FileSearchQueryError> {
+        let mut previous_whitespace = true;
+        query.retain(|character| {
+            let whitespace = character.is_whitespace();
+            let keep = !whitespace || !previous_whitespace;
+            previous_whitespace = whitespace;
+            keep
+        });
+        crate::text::trim(&mut query);
         if query.is_empty() {
             return Err(FileSearchQueryError::Empty);
         }
@@ -62,6 +151,16 @@ impl FileSearchQuery {
             });
         }
 
+        let mut position = 0;
+        while position < query.len() {
+            let character = query[position..].chars().next().unwrap_or(' ');
+            if character.is_whitespace() && character != ' ' {
+                query.replace_range(position..position + character.len_utf8(), " ");
+                position += 1;
+            } else {
+                position += character.len_utf8();
+            }
+        }
         Ok(Self(query))
     }
 
@@ -232,8 +331,7 @@ fn visible_match_indices(candidate: &str, indices: Vec<usize>) -> Vec<usize> {
 pub struct RecentFilePath(PathBuf);
 
 impl RecentFilePath {
-    pub fn try_new(path: impl Into<PathBuf>) -> Result<Self, RecentFilePathError> {
-        let path = path.into();
+    pub fn try_new(path: PathBuf) -> Result<Self, RecentFilePathError> {
         if !crate::host_path::is_absolute(&path) {
             return Err(RecentFilePathError { path });
         }
@@ -276,11 +374,7 @@ impl RecentFiles {
             });
         }
         let mut unique = HashSet::with_capacity(paths.len());
-        if let Some(path) = paths
-            .iter()
-            .find(|path| !unique.insert((*path).clone()))
-            .cloned()
-        {
+        if let Some(path) = paths.iter().find(|path| !unique.insert(*path)).cloned() {
             return Err(RecentFilesError::Duplicate { path });
         }
         Ok(Self(paths.into()))
@@ -297,9 +391,13 @@ impl RecentFiles {
         true
     }
 
-    #[must_use]
     pub fn iter(&self) -> impl ExactSizeIterator<Item = &RecentFilePath> {
         self.0.iter()
+    }
+
+    /// Removes paths that no longer belong in this session's quick-read history.
+    pub fn retain(&mut self, mut allowed: impl FnMut(&RecentFilePath) -> bool) {
+        self.0.retain(|path| allowed(path));
     }
 
     #[must_use]
@@ -325,8 +423,7 @@ pub enum RecentFilesError {
 pub struct UploadDirectoryPath(PathBuf);
 
 impl UploadDirectoryPath {
-    pub fn try_new(path: impl Into<PathBuf>) -> Result<Self, UploadDirectoryPathError> {
-        let path = path.into();
+    pub fn try_new(path: PathBuf) -> Result<Self, UploadDirectoryPathError> {
         if !crate::host_path::is_absolute(&path) {
             return Err(UploadDirectoryPathError { path });
         }
@@ -360,8 +457,7 @@ pub struct UploadFileName {
 }
 
 impl UploadFileName {
-    pub fn try_new(file_name: impl Into<String>) -> Result<Self, UploadFileNameError> {
-        let file_name = file_name.into();
+    pub fn try_new(file_name: String) -> Result<Self, UploadFileNameError> {
         validate_upload_file_name(&file_name)?;
         let extension_start_bytes = file_name
             .rfind('.')
@@ -590,8 +686,8 @@ mod tests {
 
     #[test]
     fn recent_file_paths_and_snapshots_revalidate_transport_input() {
-        assert!(RecentFilePath::try_new("notes.md").is_err());
-        let duplicate = RecentFilePath::try_new("/tmp/notes.md").unwrap();
+        assert!(RecentFilePath::try_new("notes.md".into()).is_err());
+        let duplicate = RecentFilePath::try_new("/tmp/notes.md".into()).unwrap();
         assert!(matches!(
             RecentFiles::try_new(vec![duplicate.clone(), duplicate]),
             Err(RecentFilesError::Duplicate { .. })
@@ -601,13 +697,13 @@ mod tests {
     #[test]
     fn upload_directory_requires_an_absolute_path() {
         assert_eq!(
-            UploadDirectoryPath::try_new("/srv/uploads")
+            UploadDirectoryPath::try_new("/srv/uploads".into())
                 .unwrap()
                 .as_path(),
             Path::new("/srv/uploads"),
         );
         assert_eq!(
-            UploadDirectoryPath::try_new("srv/uploads"),
+            UploadDirectoryPath::try_new("srv/uploads".into()),
             Err(UploadDirectoryPathError {
                 path: PathBuf::from("srv/uploads"),
             }),
@@ -625,17 +721,22 @@ mod tests {
             "archive.tar.gz",
         ] {
             assert_eq!(
-                UploadFileName::try_new(file_name).unwrap().as_str(),
+                UploadFileName::try_new(file_name.to_owned())
+                    .unwrap()
+                    .as_str(),
                 file_name
             );
         }
-        assert_eq!(UploadFileName::try_new("notes.").is_ok(), !cfg!(windows));
+        assert_eq!(
+            UploadFileName::try_new("notes.".to_owned()).is_ok(),
+            !cfg!(windows)
+        );
     }
 
     #[test]
     fn upload_filename_preserves_unicode_and_spaces_but_rejects_unsafe_components() {
-        assert!(UploadFileName::try_new("relatorio final.rs").is_ok());
-        assert!(UploadFileName::try_new("anota\u{e7}\u{f5}es-voc\u{ea}.md").is_ok());
+        assert!(UploadFileName::try_new("relatorio final.rs".to_owned()).is_ok());
+        assert!(UploadFileName::try_new("anota\u{e7}\u{f5}es-voc\u{ea}.md".to_owned()).is_ok());
 
         for file_name in [
             "",
@@ -647,7 +748,7 @@ mod tests {
             "bad\n.rs",
         ] {
             assert_eq!(
-                UploadFileName::try_new(file_name),
+                UploadFileName::try_new(file_name.to_owned()),
                 Err(UploadFileNameError::Invalid {
                     file_name: file_name.to_owned(),
                 })
@@ -668,17 +769,21 @@ mod tests {
         assert!(UploadFileName::try_new(numbered).is_ok());
         assert_eq!(name.numbered(0), name.as_str());
         assert_eq!(
-            UploadFileName::try_new("archive.tar.gz")
+            UploadFileName::try_new("archive.tar.gz".to_owned())
                 .unwrap()
                 .numbered(1),
             "archive.tar (1).gz"
         );
         assert_eq!(
-            UploadFileName::try_new("Makefile").unwrap().numbered(1),
+            UploadFileName::try_new("Makefile".to_owned())
+                .unwrap()
+                .numbered(1),
             "Makefile (1)"
         );
         assert_eq!(
-            UploadFileName::try_new(".env").unwrap().numbered(1),
+            UploadFileName::try_new(".env".to_owned())
+                .unwrap()
+                .numbered(1),
             ".env (1)"
         );
         let long_extension = UploadFileName::try_new(format!("a.{}", "é".repeat(126))).unwrap();
@@ -714,18 +819,18 @@ mod tests {
 
     #[test]
     fn file_search_query_normalizes_whitespace_and_rejects_blank_input() {
-        let query = FileSearchQuery::try_new("  my\t  query\n a  ").unwrap();
+        let query = FileSearchQuery::try_new("  my\t  query\n a  ".to_owned()).unwrap();
 
         assert_eq!(query.as_str(), "my query a");
         assert_eq!(
-            FileSearchQuery::try_new(" \n\t "),
+            FileSearchQuery::try_new(" \n\t ".to_owned()),
             Err(FileSearchQueryError::Empty),
         );
     }
 
     #[test]
     fn file_search_is_case_insensitive_and_prefers_exact_basenames() {
-        let query = FileSearchQuery::try_new("MY FILE").unwrap();
+        let query = FileSearchQuery::try_new("MY FILE".to_owned()).unwrap();
         let engine = FileSearchMatcher::default();
 
         let search_match = engine
@@ -734,12 +839,12 @@ mod tests {
 
         assert_eq!(search_match.kind(), FileSearchMatchKind::ExactName);
         assert_eq!(search_match.name_indices(), &[0, 1, 2, 3, 4, 5, 6]);
-        assert!(search_match.location_indices().is_empty());
+        assert_eq!(search_match.location_indices(), []);
     }
 
     #[test]
     fn file_search_reports_highlights_for_name_and_relative_location() {
-        let query = FileSearchQuery::try_new("src main").unwrap();
+        let query = FileSearchQuery::try_new("src main".to_owned()).unwrap();
         let engine = FileSearchMatcher::default();
 
         let search_match = engine
@@ -753,7 +858,7 @@ mod tests {
 
     #[test]
     fn file_search_indices_are_unicode_character_offsets() {
-        let query = FileSearchQuery::try_new("rv").unwrap();
+        let query = FileSearchQuery::try_new("rv".to_owned()).unwrap();
         let engine = FileSearchMatcher::default();
 
         let search_match = engine

@@ -1,0 +1,53 @@
+@use "../../../shared/styles/mixins" as ui;
+@use "../../../shared/styles/management" as management;
+
+@mixin structure {
+  .project-form-fields {
+    > .project-text-field:not(:last-child) {
+      margin-bottom: ui.space(-3);
+    }
+  }
+
+  .project-form-advanced {
+    min-width: 0;
+    border-top: 1px solid var(--line);
+
+    > summary {
+      @include management.disclosure-summary;
+    }
+
+    &[open] > summary {
+      margin-bottom: ui.space(2);
+    }
+  }
+
+  .project-create-actions {
+    position: sticky;
+    bottom: ui.space(-4);
+    z-index: 1;
+    margin-top: ui.space(4);
+    display: flex;
+    justify-content: flex-end;
+    border-top: 1px solid var(--line);
+    background-color: var(--bg);
+    padding-block: ui.space(3);
+
+    @media (width >= 64rem) {
+      bottom: ui.space(-8);
+    }
+  }
+}
+
+@mixin fields {
+  .project-name-field {
+    @include management.field(1.5);
+  }
+
+  .project-text-field {
+    @include management.field(1.5, false);
+  }
+
+  .project-advanced-fields {
+    @include management.field(4);
+  }
+}

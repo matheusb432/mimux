@@ -101,29 +101,25 @@ mod tests {
         let start = Instant::now();
         let at = |seconds| start + Duration::from_secs(seconds);
         let mut tracker = LongCommandTracker::new(&panes(&[(0, "zsh"), (1, "zsh")]), start);
-        assert!(
-            tracker
-                .observe(&panes(&[(0, "git"), (1, "cargo")]), at(2))
-                .is_empty()
+        assert_eq!(
+            tracker.observe(&panes(&[(0, "git"), (1, "cargo")]), at(2)),
+            Vec::<TerminalAttentionReason>::new()
         );
-        assert!(
-            tracker
-                .observe(&panes(&[(0, "zsh"), (1, "cargo")]), at(10))
-                .is_empty()
+        assert_eq!(
+            tracker.observe(&panes(&[(0, "zsh"), (1, "cargo")]), at(10)),
+            Vec::<TerminalAttentionReason>::new()
         );
-        assert!(
-            tracker
-                .observe(&panes(&[(0, "zsh"), (1, "rustc")]), at(20))
-                .is_empty()
+        assert_eq!(
+            tracker.observe(&panes(&[(0, "zsh"), (1, "rustc")]), at(20)),
+            Vec::<TerminalAttentionReason>::new()
         );
         assert_eq!(
             finished(&tracker.observe(&panes(&[(0, "zsh"), (1, "zsh")]), at(34))),
             ["rustc finished after 32s"]
         );
-        assert!(
-            tracker
-                .observe(&panes(&[(0, "zsh"), (1, "zsh")]), at(80))
-                .is_empty()
+        assert_eq!(
+            tracker.observe(&panes(&[(0, "zsh"), (1, "zsh")]), at(80)),
+            Vec::<TerminalAttentionReason>::new()
         );
     }
 
@@ -132,7 +128,10 @@ mod tests {
         let start = Instant::now();
         let at = |seconds| start + Duration::from_secs(seconds);
         let mut tracker = LongCommandTracker::new(&panes(&[(0, "ssh"), (1, "claude")]), start);
-        assert!(tracker.observe(&panes(&[(0, "ssh")]), at(29)).is_empty());
+        assert_eq!(
+            tracker.observe(&panes(&[(0, "ssh")]), at(29)),
+            Vec::<TerminalAttentionReason>::new()
+        );
         assert_eq!(
             finished(&tracker.observe(&panes(&[]), at(95))),
             ["ssh finished after 1m 35s"]

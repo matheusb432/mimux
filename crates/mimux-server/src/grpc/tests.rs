@@ -5,8 +5,9 @@ use mimux_wire::pb::{
     CreateProjectRequest, DisableAutostartRequest, EnableAutostartRequest, ErrorDetail,
     ErrorReason, FileIconTheme, GetSystemSettingsRequest, GetUploadFileConstraintsRequest,
     GetUploadFileConstraintsResponse, MoveProfileProjectRequest, OpenProfileTerminalTabRequest,
-    ProjectMoveDirection, SetFileIconThemeRequest, WatchProfileTerminalTabsRequest,
-    file_service_client::FileServiceClient, profile_service_client::ProfileServiceClient,
+    ProjectMoveDirection, SetFileIconThemeRequest, SetTerminalTabTitleModeRequest,
+    TerminalTabTitleMode, WatchProfileTerminalTabsRequest, file_service_client::FileServiceClient,
+    profile_service_client::ProfileServiceClient,
     profile_terminal_tab_service_client::ProfileTerminalTabServiceClient,
     project_service_client::ProjectServiceClient,
     system_settings_service_client::SystemSettingsServiceClient,
@@ -231,6 +232,45 @@ async fn file_icon_theme_mutation_is_validated_and_visible_through_system_settin
 }
 
 #[tokio::test]
+async fn saved_terminal_tab_title_modes_reach_settings_watchers() -> TestResult {
+    let server = TestServer::start().await?;
+    let mut settings = SystemSettingsServiceClient::new(server.channel.clone());
+    let mut updates = super::system_settings::watch(&server.state).await?;
+    let mut next_mode = async || -> TestResult<i32> {
+        let update = tokio::time::timeout(Duration::from_secs(5), updates.next())
+            .await?
+            .ok_or("settings stream ended")??;
+        Ok(update
+            .settings
+            .ok_or("settings update was empty")?
+            .terminal_tab_title_mode)
+    };
+    assert_eq!(next_mode().await?, i32::from(TerminalTabTitleMode::Name));
+
+    let saved = settings
+        .set_terminal_tab_title_mode(SetTerminalTabTitleModeRequest {
+            terminal_tab_title_mode: i32::from(TerminalTabTitleMode::NameAndTerminal),
+        })
+        .await?
+        .into_inner()
+        .settings
+        .ok_or("system settings response was empty")?;
+    let name_and_terminal = i32::from(TerminalTabTitleMode::NameAndTerminal);
+    assert_eq!(saved.terminal_tab_title_mode, name_and_terminal);
+    assert_eq!(next_mode().await?, name_and_terminal);
+
+    let error = settings
+        .set_terminal_tab_title_mode(SetTerminalTabTitleModeRequest {
+            terminal_tab_title_mode: i32::from(TerminalTabTitleMode::Unspecified),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), Code::InvalidArgument);
+
+    server.stop().await
+}
+
+#[tokio::test]
 async fn profile_terminal_tabs_stream_initial_and_mutated_snapshots() -> TestResult {
     let server = TestServer::start().await?;
     create_project(&server.channel, "MUX", "mimux").await?;
@@ -275,8 +315,9 @@ async fn profile_terminal_tabs_stream_initial_and_mutated_snapshots() -> TestRes
     )
     .await?;
     let initial = next_tabs(&mut updates).await?;
-    assert!(initial.tabs.is_empty());
-    assert!(next_tabs(&mut another_updates).await?.tabs.is_empty());
+    let no_tabs = Vec::<mimux_wire::pb::ProfileTerminalTab>::new();
+    assert_eq!(initial.tabs, no_tabs);
+    assert_eq!(next_tabs(&mut another_updates).await?.tabs, no_tabs);
 
     client
         .open_profile_terminal_tab(OpenProfileTerminalTabRequest {
@@ -400,10 +441,10 @@ async fn create_project(channel: &Channel, project_id: &str, session_name: &str)
         .create_project(CreateProjectRequest {
             project: Some(
                 (&mimux_models::NewProject::new(
-                    mimux_models::ProjectId::try_new(project_id)?,
-                    mimux_models::ProjectName::try_new(session_name)?,
-                    mimux_models::ProjectPath::try_new(format!("/srv/{session_name}"))?,
-                    mimux_models::ProjectMuxSessionName::try_new(session_name)?,
+                    mimux_models::ProjectId::try_new(project_id.to_owned())?,
+                    mimux_models::ProjectName::try_new(session_name.to_owned())?,
+                    mimux_models::ProjectPath::try_new(format!("/srv/{session_name}").into())?,
+                    mimux_models::ProjectMuxSessionName::try_new(session_name.to_owned())?,
                 ))
                     .into(),
             ),

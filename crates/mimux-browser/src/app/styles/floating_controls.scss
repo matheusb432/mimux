@@ -1,0 +1,36 @@
+@use "../../views/terminal/terminal_layouts/controls" as terminal-layouts-controls;
+@use "../../views/terminal/terminal_layouts/controls/canvas" as terminal-layouts-controls-canvas;
+@use "../../views/terminal/terminal_controls" as terminal-controls;
+@use "../../views/terminal/terminal_layouts/controls/canvas/inspector" as terminal-layouts-controls-canvas-inspector;
+
+@include terminal-layouts-controls.controls-workspace-body-presentation;
+
+@include terminal-layouts-controls-canvas.controls-tools-presentation;
+
+@include terminal-controls.controls-control-presentation;
+
+@include terminal-layouts-controls-canvas.controls-edit-control-presentation;
+
+@include terminal-layouts-controls-canvas-inspector.controls-inspector-presentation;
+
+@include terminal-layouts-controls-canvas.controls-empty-presentation;
+
+@include terminal-layouts-controls-canvas-inspector.controls-overflow-items-presentation;
+
+@include terminal-controls.controls-overflow-preview-presentation;
+
+@include terminal-layouts-controls-canvas.controls-viewport-probe-presentation;
+
+@include terminal-controls.terminal-controls-overlay-presentation;
+
+@include terminal-layouts-controls-canvas.controls-control-position-presentation;
+
+@layer compositions {
+  @include terminal-controls.terminal-control-overflow-anchor-composition;
+
+  @include terminal-layouts-controls.controls-management-fields-composition;
+
+  @include terminal-layouts-controls-canvas.controls-calibration-input-composition;
+
+  @include terminal-layouts-controls.controls-name-field-composition;
+}

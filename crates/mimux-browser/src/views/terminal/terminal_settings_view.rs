@@ -54,7 +54,7 @@ pub(crate) fn TerminalSettingsView() -> impl IntoView {
                             <span>{t_string!(i18n, terminal_settings.terminal_font)}</span>
                             <span>{t_string!(i18n, terminal_settings.live_update_hint)}</span>
                         </ListItemText>
-                        <div class="flex w-full items-center justify-between gap-3">
+                        <div class="terminal-font-size-control">
                             <IconButton
                                 on_click=Callback::new(decrease_font)
                                 aria_label=t_string!(i18n, terminal_settings.decrease_font_size)
@@ -62,7 +62,7 @@ pub(crate) fn TerminalSettingsView() -> impl IntoView {
                                 <LucideIcon icon=icondata::LuMinus size=18 />
                             </IconButton>
                             <span
-                                class="shrink-0 whitespace-nowrap text-sm tabular-nums"
+                                class="terminal-font-size-value"
                                 aria-label=t_string!(i18n, terminal_settings.font_size_value)
                             >
                                 {font_size}
@@ -116,7 +116,7 @@ pub(crate) fn TerminalSettingsView() -> impl IntoView {
                                         style=("background-color", terminal_bg)
                                     >
                                         <span
-                                            class="font-mono text-caption leading-none"
+                                            class="terminal-palette-label"
                                             style=("color", terminal_text)
                                         >
                                             "~$"
@@ -167,13 +167,13 @@ fn TerminalAppearancePreview(settings: TerminalSettingsContext) -> impl IntoView
         <section
             data-tour=terminal_settings_tour::PREVIEW_ANCHOR.value()
             aria-label=move || t_string!(i18n, terminal_settings.preview_label)
-            class="my-4 min-w-0"
+            class="terminal-palette-example"
         >
-            <p class="mb-2 text-sm font-semibold text-dim">
+            <p class="terminal-palette-example-title">
                 {move || t_string!(i18n, terminal_settings.preview_heading)}
             </p>
             <div
-                class="min-w-0 overflow-x-auto rounded-xl border border-line p-4 font-mono leading-[1.2]"
+                class="terminal-palette-example-output"
                 style=("background-color", move || colors_for(theme.get()).background)
                 style=("color", move || colors_for(theme.get()).foreground)
                 style=(
@@ -181,7 +181,7 @@ fn TerminalAppearancePreview(settings: TerminalSettingsContext) -> impl IntoView
                     move || format!("{}px", settings.settings.get().font_size().as_px()),
                 )
             >
-                <div class="whitespace-pre">
+                <div class="terminal-palette-example-line">
                     <span style=(
                         "color",
                         move || colors_for(theme.get()).ansi[2],
@@ -193,7 +193,7 @@ fn TerminalAppearancePreview(settings: TerminalSettingsContext) -> impl IntoView
                     )>"~/projects/mobile"</span>
                     " $ ls"
                 </div>
-                <div class="whitespace-pre">
+                <div class="terminal-palette-example-line">
                     <span style=("color", move || colors_for(theme.get()).ansi[4])>"src/  "</span>
                     <span style=(
                         "color",
@@ -201,14 +201,14 @@ fn TerminalAppearancePreview(settings: TerminalSettingsContext) -> impl IntoView
                     )>"build.sh  "</span>
                     "notes.md"
                 </div>
-                <div class="whitespace-pre">
+                <div class="terminal-palette-example-line">
                     <span style=(
                         "color",
                         move || colors_for(theme.get()).ansi[3],
                     )>"warning: "</span>
                     "a long line scrolls without losing its indentation"
                 </div>
-                <div class="whitespace-pre">
+                <div class="terminal-palette-example-line">
                     <span style=("color", move || colors_for(theme.get()).ansi[1])>"error  "</span>
                     <span style=(
                         "color",
@@ -216,7 +216,7 @@ fn TerminalAppearancePreview(settings: TerminalSettingsContext) -> impl IntoView
                     )>"modified  "</span>
                     <span style=("color", move || colors_for(theme.get()).ansi[6])>"ready"</span>
                 </div>
-                <div class="whitespace-pre">
+                <div class="terminal-palette-example-line">
                     "$ "
                     <span
                         style=("background-color", move || colors_for(theme.get()).cursor)

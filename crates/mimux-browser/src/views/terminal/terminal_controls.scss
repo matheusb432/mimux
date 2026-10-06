@@ -1,0 +1,104 @@
+@use "../../shared/styles/mixins" as ui;
+
+@mixin controls-control-presentation {
+  .controls-control {
+    display: grid;
+    position: relative;
+    place-items: center;
+    width: 48px;
+    height: 48px;
+    padding: 0;
+    border: 1px solid var(--line);
+    border-radius: 50%;
+    background: var(--surface);
+    color: var(--accent);
+    cursor: pointer;
+    user-select: none;
+    touch-action: none;
+    box-shadow: #{'0 2px 8px rgb(0 0 0 / 12%)'};
+
+    &[aria-pressed="true"] {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    &[data-invalid="true"] {
+      color: var(--danger);
+      outline: 2px dashed var(--danger);
+      outline-offset: 2px;
+    }
+
+    &:focus-visible .controls-control-label, &[aria-pressed="true"] .controls-control-label {
+      visibility: visible;
+    }
+
+    &:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    @media (hover: hover) {
+      &:hover {
+        background: var(--surface2);
+      }
+
+      &:hover .controls-control-label {
+        visibility: visible;
+      }
+    }
+  }
+}
+
+@mixin controls-overflow-preview-presentation {
+  .controls-overflow-preview {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+    padding: .5rem;
+    font-size: .875rem;
+
+    > :first-child {
+      flex: none;
+    }
+  }
+}
+
+@mixin terminal-controls-overlay-presentation {
+  .terminal-controls-overlay {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: var(--z-floating-control);
+  }
+
+  .terminal-control-node {
+    position: absolute;
+    pointer-events: auto;
+
+    .terminal-recent-files-trigger {
+      width: 48px;
+      height: 48px;
+    }
+  }
+
+  .terminal-control-menu-surface {
+    position: relative;
+    width: #{'min(20rem, calc(100vw - 1rem))'};
+    height: #{'min(20rem, calc(100vw - 1rem))'};
+    margin-inline: auto;
+
+    .ui-radial-menu {
+      position: absolute;
+      bottom: 0;
+      right: 0;
+      --radial-menu-size: #{'min(20rem, calc(100vw - 1rem))'};
+    }
+  }
+}
+
+@mixin terminal-control-overflow-anchor-composition {
+  .terminal-control-overflow-anchor {
+    top: ui.space(2);
+    left: ui.space(2);
+  }
+}

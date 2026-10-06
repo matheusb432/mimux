@@ -1,0 +1,38 @@
+@use "../styles/mixins" as ui;
+
+@mixin base {
+  .ui-status-state {
+    padding-inline: ui.space(3);
+    padding-block: ui.space(10);
+    text-align: center;
+    @include ui.type(sm);
+  }
+}
+
+@mixin presentation {
+  .ui-status-state-loading {
+    display: flex;
+    justify-content: center;
+    padding: ui.space(6);
+  }
+
+  .ui-status-state-error {
+    color: var(--danger);
+  }
+
+  .ui-status-state-neutral {
+    color: var(--faint);
+  }
+
+  .ui-status-state-detail {
+    margin-top: ui.space(1.5);
+    @include ui.type(xs);
+    color: var(--faint);
+  }
+
+  .ui-status-state-action {
+    margin-inline: auto;
+    margin-top: ui.space(3);
+    width: fit-content;
+  }
+}

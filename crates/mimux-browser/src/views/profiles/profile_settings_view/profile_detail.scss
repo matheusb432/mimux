@@ -1,0 +1,48 @@
+@use "../../../shared/styles/mixins" as ui;
+@use "../../../shared/styles/management" as management;
+
+@mixin sections {
+  .profile-management-layout {
+    margin-bottom: ui.space(5);
+    display: flex;
+    min-width: 0;
+    align-items: flex-start;
+    gap: ui.space(3);
+    border-radius: var(--radius-xl);
+    border: 1px solid var(--line);
+    background-color: var(--surface);
+    padding: ui.space(3);
+
+    > .ui-icon-button {
+      margin-top: ui.space(6);
+    }
+
+    .ui-field-label {
+      margin-bottom: ui.space(2);
+      display: block;
+    }
+  }
+
+  .profile-management-section {
+    min-width: 0;
+    border-top: 1px solid var(--line);
+    padding-bottom: ui.space(3);
+
+    > summary {
+      @include management.disclosure-summary;
+    }
+  }
+}
+
+@mixin controls {
+  .profile-management-layout-field {
+    min-width: 0;
+    flex: 1;
+  }
+
+  .profile-management-section-actions {
+    display: flex;
+    justify-content: flex-end;
+    margin-bottom: ui.space(3);
+  }
+}

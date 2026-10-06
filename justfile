@@ -5,6 +5,7 @@ set positional-arguments
 mod infra 'just/infra.justfile'
 mod cli 'just/cli.justfile'
 mod frontend 'just/frontend.justfile'
+mod ghostty 'just/ghostty.justfile'
 mod server 'just/server.justfile'
 mod tls 'just/tls.justfile'
 
@@ -74,7 +75,6 @@ bootstrap *args:
 setup *args:
     cargo fetch {{ args }}
     cargo run --quiet -p xtask -- database-setup
-    @just install-browsers
 
 # Run the release gate, rebuild, and deploy the loopback server.
 [group('release')]
@@ -96,10 +96,10 @@ up *args:
 [group('development')]
 down *args: (server::down args)
 
-# Install matching Playwright browsers; defaults to Chromium.
+# Install matching browsers for performance benchmarks; defaults to Chromium.
 [group('setup')]
 install-browsers *args:
-    @PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-e2e --bin install-browsers -- "$@"
+    @PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin install-browsers -- "$@"
 
 # Report server and multiplexer status.
 [group('development')]
@@ -112,11 +112,11 @@ pick *args: (server::pick args)
 # Windows cannot link duplicate executable names from the distribution and process-root packages.
 test_exclusions_windows := if os() == "windows" { "--exclude mimux" } else { "" }
 
-# Run the non-E2E workspace with Nextest. Extra arguments select a focused Cargo scope.
+# Run host unit, server, and API tests with Nextest. Extra arguments select a focused Cargo scope.
 [group('quality')]
 test *args:
     @if [ "$#" -eq 0 ]; then \
-      cargo nextest run --workspace --exclude mimux-e2e {{ test_exclusions_windows }}; \
+      cargo nextest run --workspace --exclude mimux-browser-benchmarks {{ test_exclusions_windows }}; \
       CARGO_BUILD_BUILD_DIR='{{ justfile_directory() }}/target/build' cargo nextest run -p mimux-browser --example component-preview --features component-preview -E 'test(stories::)'; \
     else \
       cargo nextest run "$@"; \
@@ -125,68 +125,33 @@ test *args:
 # Run workspace doctests, which Nextest does not execute.
 [group('quality')]
 test-docs:
-    @cargo test --doc --workspace --exclude mimux-e2e
+    @cargo test --doc --workspace --exclude mimux-browser-benchmarks
 
-# Build release artifacts, then run the Chromium phone journeys.
-[group('quality')]
-test-e2e *args:
-    @just build --release
-    @just _test-e2e "$@"
-
-# Run browser journeys and retain screenshots for passing specs.
-[group('quality')]
-test-e2e-evidences *args:
-    @MIMUX_E2E_EVIDENCES=1 just test-e2e "$@"
-
-# Verify xterm renderer and phone layout contracts against the release client.
-[group('quality')]
-test-rendering *args:
-    @just build --release
-    @just _test-rendering "$@"
-
-[private]
-_test-rendering *args:
-    @PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo nextest run --locked -p mimux-e2e --test rendering --profile e2e "$@"
-
-# Run every host test, doctest, and release-built browser journey.
+# Run every host test and doctest.
 [group('quality')]
 test-all *args:
     @just test "$@"
     @just test-docs
-    @just test-e2e
-    @just _test-rendering
-
-[private]
-_test-e2e *args:
-    @PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo nextest run --locked -p mimux-e2e --test browser --profile e2e "$@"
-
-# Run the full test matrix against release artifacts already built by the caller.
-[private]
-_test-all-prebuilt:
-    @just test
-    @just test-docs
-    @just _test-e2e
-    @just _test-rendering
 
 # Collect Nextest and doctest coverage, then remove the isolated coverage target.
 [group('quality')]
 coverage *args:
     @if [ "$#" -eq 0 ]; then \
-      cargo llvm-cov nextest --workspace --exclude mimux-e2e; \
+      cargo llvm-cov nextest --workspace --exclude mimux-browser-benchmarks; \
     else \
       cargo llvm-cov nextest "$@"; \
     fi
-    @cargo +nightly llvm-cov --doc --workspace
+    @cargo +nightly llvm-cov --doc --workspace --exclude mimux-browser-benchmarks
     @cargo clean --target-dir target/llvm-cov-target
 
-# Compare Criterion terminal benchmarks against the local baseline. Use --update to replace it.
-[arg("benchmark", help="Benchmark target or all", pattern="all|terminal-quick-read|terminal-transport|terminal-wire")]
+# Compare Criterion benchmarks against the local baseline. Use --update to replace it.
+[arg("benchmark", help="Benchmark target or all", pattern="all|application-sqlite|terminal-quick-read|terminal-transport|terminal-wire")]
 [arg("case", help="Exact Criterion benchmark case")]
 [arg("update", long="update", value="--save-baseline local", help="Compare and replace the local baseline")]
 [arg("quick", long="quick", value="--quick", help="Stop once Criterion reaches statistical significance")]
 [group('performance')]
 bench benchmark="all" case="" update="--baseline local" quick="":
-    CRITERION_HOME="{{ justfile_directory() }}/.artifacts/benchmarks/criterion" cargo bench --locked -p mimux-benchmarks {{ if benchmark == "all" { "--bench terminal_quick_read --bench terminal_transport --bench terminal_wire" } else { "--bench " + replace(benchmark, "-", "_") } }} -- {{ if case == "" { "" } else { quote(case) + " --exact" } }} {{ update }} {{ quick }}
+    CRITERION_HOME="{{ justfile_directory() }}/.artifacts/benchmarks/criterion" cargo bench --locked -p mimux-benchmarks {{ if benchmark == "all" { "--bench application_sqlite --bench terminal_quick_read --bench terminal_transport --bench terminal_wire" } else { "--bench " + replace(benchmark, "-", "_") } }} -- {{ if case == "" { "" } else { quote(case) + " --exact" } }} {{ update }} {{ quick }}
 
 # Measure project Git-ignore filtering through the release server's gRPC boundary.
 [group('performance')]
@@ -199,7 +164,7 @@ bench-files *args:
 bench-projects *args:
     @just build-client --release
     @cargo build --locked --release -p mimux-benchmarks --bin project_catalog_server
-    @MIMUX_SERVER_EXE="{{ justfile_directory() }}/target/release/project_catalog_server" PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" MIMUX_BROWSER=chromium cargo run --locked --release -p mimux-e2e --bin project_catalog_report -- {{ args }}
+    @MIMUX_SERVER_EXE="{{ justfile_directory() }}/target/release/project_catalog_server" PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" MIMUX_BROWSER=chromium cargo run --locked --release -p mimux-browser-benchmarks --bin project_catalog_report -- {{ args }}
 
 # Measure the vendored xterm renderer in a pinned Playwright browser.
 [arg("case", help="Run one xterm case, such as write/4k")]
@@ -207,35 +172,41 @@ bench-projects *args:
 [group('performance')]
 bench-browser case="" fast="":
     @just build --release
-    @PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-e2e --bin install-browsers
-    @{{ if fast + case == "" { "" } else { "MIMUX_BENCH_CASE=" + quote(if fast == "" { case } else { fast }) } }} PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo bench --locked -p mimux-e2e --bench terminal_xterm
+    @PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked -p mimux-browser-benchmarks --bin install-browsers
+    @{{ if fast + case == "" { "" } else { "MIMUX_BENCH_CASE=" + quote(if fast == "" { case } else { fast }) } }} PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo bench --locked -p mimux-browser-benchmarks --bench terminal_xterm
 
 # Compare release-browser Terminal, Files, and Settings swipes with local baselines.
 [group('performance')]
 bench-swipes *args:
     @just build --release
-    @MIMUX_BROWSER=chromium PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked --release -p mimux-e2e --bin terminal_swipe_report -- {{ args }}
+    @MIMUX_BROWSER=chromium PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked --release -p mimux-browser-benchmarks --bin terminal_swipe_report -- {{ args }}
 
 # Compare browser renderer memory and CPU for 4-10 open terminals.
 [group('performance')]
 bench-terminal-browser *args:
     @just build --release
-    @MIMUX_BROWSER=chromium PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked --release -p mimux-e2e --bin terminal_browser_report -- {{ args }}
+    @MIMUX_BROWSER=chromium PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked --release -p mimux-browser-benchmarks --bin terminal_browser_report -- {{ args }}
 
 # Compare visible TUI catch-up and simulated foreground recovery through isolated tmux.
 [group('performance')]
 bench-terminal-stream *args:
     @just build --release
-    @MIMUX_BROWSER=chromium PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked --release -p mimux-e2e --bin terminal_stream_report -- {{ args }}
+    @MIMUX_BROWSER=chromium PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked --release -p mimux-browser-benchmarks --bin terminal_stream_report -- {{ args }}
+
+# Compare terminal network traffic and input latency through a constrained UDP link.
+[group('performance')]
+bench-terminal-network *args:
+    @just build --release
+    @MIMUX_BROWSER=chromium PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked --release -p mimux-browser-benchmarks --bin terminal_network_report -- {{ args }}
 
 # Compare profile workspace project-list rendering against the local baseline.
 [group('performance')]
 bench-terminal-picker *args:
     @just build --release
-    @MIMUX_BROWSER=chromium PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked --release -p mimux-e2e --bin terminal_picker_report -- {{ args }}
+    @MIMUX_BROWSER=chromium PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked --release -p mimux-browser-benchmarks --bin terminal_picker_report -- {{ args }}
 
 # Compare profile editor rendering with the local baseline, excluding setup and saving.
 [group('performance')]
 bench-profile-projects *args:
     @just build --release
-    @MIMUX_BROWSER=chromium PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked --release -p mimux-e2e --bin profile_projects_report -- {{ args }}
+    @MIMUX_BROWSER=chromium PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked --release -p mimux-browser-benchmarks --bin profile_projects_report -- {{ args }}

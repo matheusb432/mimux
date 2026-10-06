@@ -124,13 +124,13 @@ impl Control {
         match self {
             Self::BuiltIn(action) => Some(TerminalActionDefinition::BuiltIn(action)),
             Self::AltW => TerminalKeyCombination::try_new(
-                TerminalKeyCombinationKey::try_new("w").ok()?,
+                TerminalKeyCombinationKey::try_new("w".to_owned()).ok()?,
                 Some(TerminalKeyCombinationModifier::Alt),
             )
             .ok()
             .map(TerminalActionDefinition::KeyCombination),
             Self::Hello => Some(TerminalActionDefinition::Text(TerminalTextAction::new(
-                TerminalActionText::try_new("hello, world").ok()?,
+                TerminalActionText::try_new("hello, world".to_owned()).ok()?,
                 true,
             ))),
             _ => None,

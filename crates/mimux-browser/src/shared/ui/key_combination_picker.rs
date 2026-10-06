@@ -139,7 +139,7 @@ pub fn KeyCombinationPicker(
                 presentation=DialogTriggerPresentation::FullWidthDashed
                 test_id=test_id.get_value()
             >
-                <span class="flex items-center justify-center gap-2">
+                <span class="ui-key-combination-trigger">
                     <LucideIcon icon=icondata::LuKeyboard size=18 />
                     {move || {
                         let labels = labels.get_value();
@@ -191,11 +191,9 @@ fn KeyCombinationPickerSheet(
             presentation=DialogSheetPresentation::Floating
         >
             <div class="ui-key-combination-sheet-content">
-                <p class="text-xs font-bold uppercase tracking-overline text-faint">
-                    {labels.get_value().keys}
-                </p>
+                <p class="ui-key-combination-heading">{labels.get_value().keys}</p>
                 <div
-                    class="ui-key-combination-grid mt-2"
+                    class="ui-key-combination-grid"
                     role="group"
                     aria-label=labels.get_value().keys
                     data-testid=keys_test_id.get_value()
@@ -217,18 +215,18 @@ fn KeyCombinationPickerSheet(
                                         draft.update(|draft| draft.select_key(key));
                                     })
                                 >
-                                    <span class="font-mono text-sm font-bold">{label}</span>
+                                    <span class="ui-key-combination-key">{label}</span>
                                 </SelectableTile>
                             }
                         })
                         .collect_view()}
                 </div>
 
-                <p class="mt-4 text-xs font-bold uppercase tracking-overline text-faint">
+                <p class="ui-key-combination-heading ui-key-combination-heading-modifiers">
                     {labels.get_value().modifiers}
                 </p>
                 <div
-                    class="ui-key-combination-modifier-grid mt-2"
+                    class="ui-key-combination-modifier-grid"
                     role="group"
                     aria-label=labels.get_value().modifiers
                     data-testid=modifiers_test_id.get_value()

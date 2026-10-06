@@ -1,5 +1,8 @@
 use bytes::{Buf, Bytes};
-pub use mimux_models::terminal::dimensions::{TerminalDimensions, TerminalDimensionsError};
+pub use mimux_models::terminal::{
+    TerminalVisibility,
+    dimensions::{TerminalDimensions, TerminalDimensionsError},
+};
 use mimux_models::{RecentFilePath, RecentFiles, SessionName, host_path};
 use prost::Message as _;
 use thiserror::Error;
@@ -70,6 +73,38 @@ pub enum TerminalDataError {
 pub struct TerminalHello {
     pub target: TerminalTarget,
     pub dimensions: TerminalDimensions,
+    pub bandwidth_mode: TerminalBandwidthMode,
+    pub visibility: TerminalVisibility,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum TerminalBandwidthMode {
+    #[default]
+    Standard,
+    Low,
+}
+
+impl TerminalBandwidthMode {
+    pub(super) fn from_compression(value: i32) -> Self {
+        if value == i32::from(pb::TerminalOutputCompression::Deflate) {
+            Self::Low
+        } else {
+            Self::Standard
+        }
+    }
+
+    pub(super) fn compression(self) -> i32 {
+        match self {
+            Self::Standard => pb::TerminalOutputCompression::Unspecified.into(),
+            Self::Low => pb::TerminalOutputCompression::Deflate.into(),
+        }
+    }
+
+    fn to_proto(self) -> pb::TerminalBandwidthMode {
+        pb::TerminalBandwidthMode {
+            output_compression: self.compression(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -77,6 +112,8 @@ pub enum TerminalClientFrame {
     Input(TerminalData),
     Resize(TerminalDimensions),
     ResumeProbe(u64),
+    BandwidthMode(TerminalBandwidthMode),
+    Visibility(TerminalVisibility),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -103,10 +140,12 @@ pub enum TerminalServerFrame {
     Hello {
         reconnect_policy: TerminalReconnectPolicy,
         stream_state: TerminalStreamState,
+        bandwidth_mode: Option<TerminalBandwidthMode>,
     },
     Output(TerminalData),
     RecentFiles(RecentFiles),
     ResumeProbeAck(u64),
+    BandwidthMode(TerminalBandwidthMode),
     Rejected {
         error: TerminalRejection,
     },
@@ -133,6 +172,10 @@ pub enum DecodeTerminalFrameError {
     InvalidRecentFilePath,
     #[error("terminal recent-files frame is invalid")]
     InvalidRecentFiles,
+    #[error("terminal output compression was not negotiated or is unknown")]
+    OutputCompression,
+    #[error("terminal compressed output is malformed or exceeds its declared bound")]
+    CompressedOutput,
     #[error(transparent)]
     Dimensions(#[from] TerminalDimensionsError),
     #[error(transparent)]
@@ -165,6 +208,14 @@ pub fn decode_terminal_client_frame(
         pb::terminal_client_frame::Payload::ResumeProbe(probe) => {
             Ok(TerminalClientFrame::ResumeProbe(probe.nonce))
         }
+        pb::terminal_client_frame::Payload::BandwidthMode(mode) => {
+            Ok(TerminalClientFrame::BandwidthMode(
+                TerminalBandwidthMode::from_compression(mode.output_compression),
+            ))
+        }
+        pb::terminal_client_frame::Payload::Visibility(change) => Ok(
+            TerminalClientFrame::Visibility(decode_visibility(change.visibility)),
+        ),
     }
 }
 
@@ -175,6 +226,13 @@ pub fn encode_terminal_server_frame(frame: &TerminalServerFrame) -> Vec<u8> {
 
 pub fn decode_terminal_server_frame(
     encoded: impl Buf,
+) -> Result<TerminalServerFrame, DecodeTerminalFrameError> {
+    decode_terminal_server_frame_with_mode(encoded, TerminalBandwidthMode::Standard)
+}
+
+pub fn decode_terminal_server_frame_with_mode(
+    encoded: impl Buf,
+    mode: TerminalBandwidthMode,
 ) -> Result<TerminalServerFrame, DecodeTerminalFrameError> {
     let frame = pb::TerminalServerFrame::decode(encoded)?;
     let payload = frame
@@ -188,16 +246,19 @@ pub fn decode_terminal_server_frame(
             } else {
                 TerminalStreamState::Continued
             },
+            bandwidth_mode: hello
+                .bandwidth_mode
+                .map(|mode| TerminalBandwidthMode::from_compression(mode.output_compression)),
         }),
         pb::terminal_server_frame::Payload::Output(output) => Ok(TerminalServerFrame::Output(
-            TerminalData::try_new(output.data)?,
+            super::compression::decode_output(output, mode)?,
         )),
         pb::terminal_server_frame::Payload::RecentFiles(recent_files) => {
             let paths = recent_files
                 .paths
                 .into_iter()
                 .map(|path| {
-                    RecentFilePath::try_new(path)
+                    RecentFilePath::try_new(path.into())
                         .map_err(|_| DecodeTerminalFrameError::InvalidRecentFilePath)
                 })
                 .collect::<Result<Vec<_>, _>>()?;
@@ -208,6 +269,11 @@ pub fn decode_terminal_server_frame(
         }
         pb::terminal_server_frame::Payload::ResumeProbeAck(probe) => {
             Ok(TerminalServerFrame::ResumeProbeAck(probe.nonce))
+        }
+        pb::terminal_server_frame::Payload::BandwidthMode(mode) => {
+            Ok(TerminalServerFrame::BandwidthMode(
+                TerminalBandwidthMode::from_compression(mode.output_compression),
+            ))
         }
         pb::terminal_server_frame::Payload::Rejected(rejected) => {
             Ok(TerminalServerFrame::Rejected {
@@ -231,25 +297,34 @@ fn client_frame_to_proto(frame: &TerminalClientFrame) -> pb::TerminalClientFrame
         TerminalClientFrame::ResumeProbe(nonce) => {
             Payload::ResumeProbe(pb::TerminalResumeProbe { nonce: *nonce })
         }
+        TerminalClientFrame::BandwidthMode(mode) => Payload::BandwidthMode(mode.to_proto()),
+        TerminalClientFrame::Visibility(visibility) => {
+            Payload::Visibility(pb::TerminalVisibilityChange {
+                visibility: encode_visibility(*visibility).into(),
+            })
+        }
     };
     pb::TerminalClientFrame {
         payload: Some(payload),
     }
 }
 
-fn server_frame_to_proto(frame: &TerminalServerFrame) -> pb::TerminalServerFrame {
+pub(super) fn server_frame_to_proto(frame: &TerminalServerFrame) -> pb::TerminalServerFrame {
     use pb::terminal_server_frame::Payload;
 
     let payload = match frame {
         TerminalServerFrame::Hello {
             reconnect_policy,
             stream_state,
+            bandwidth_mode,
         } => Payload::Hello(pb::TerminalServerHello {
             reconnect_policy: encode_reconnect_policy(*reconnect_policy).into(),
             fresh_screen: *stream_state == TerminalStreamState::Fresh,
+            bandwidth_mode: bandwidth_mode.map(TerminalBandwidthMode::to_proto),
         }),
         TerminalServerFrame::Output(data) => Payload::Output(pb::TerminalOutput {
             data: data.0.clone(),
+            ..Default::default()
         }),
         TerminalServerFrame::RecentFiles(recent_files) => {
             Payload::RecentFiles(pb::TerminalRecentFiles {
@@ -262,6 +337,7 @@ fn server_frame_to_proto(frame: &TerminalServerFrame) -> pb::TerminalServerFrame
         TerminalServerFrame::ResumeProbeAck(nonce) => {
             Payload::ResumeProbeAck(pb::TerminalResumeProbe { nonce: *nonce })
         }
+        TerminalServerFrame::BandwidthMode(mode) => Payload::BandwidthMode(mode.to_proto()),
         TerminalServerFrame::Rejected { error } => Payload::Rejected(rejection_to_proto(error)),
         TerminalServerFrame::Ended => Payload::Ended(pb::TerminalEnded {}),
     };
@@ -291,6 +367,21 @@ fn decode_reconnect_policy(
     }
 }
 
+fn encode_visibility(visibility: TerminalVisibility) -> pb::TerminalVisibility {
+    match visibility {
+        TerminalVisibility::Shown => pb::TerminalVisibility::Shown,
+        TerminalVisibility::Hidden => pb::TerminalVisibility::Hidden,
+    }
+}
+
+fn decode_visibility(value: i32) -> TerminalVisibility {
+    if value == i32::from(pb::TerminalVisibility::Hidden) {
+        TerminalVisibility::Hidden
+    } else {
+        TerminalVisibility::Shown
+    }
+}
+
 fn dimensions_to_proto(dimensions: TerminalDimensions) -> pb::TerminalDimensions {
     pb::TerminalDimensions {
         columns: u32::from(dimensions.columns()),
@@ -316,6 +407,8 @@ pub fn encode_terminal_hello(hello: &TerminalHello) -> pb::TerminalClientHello {
             }
         }),
         dimensions: Some(dimensions_to_proto(hello.dimensions)),
+        output_compression: hello.bandwidth_mode.compression(),
+        visibility: encode_visibility(hello.visibility).into(),
     }
 }
 
@@ -327,11 +420,8 @@ pub fn decode_terminal_hello(
         .ok_or(DecodeTerminalFrameError::MissingTarget)?
     {
         pb::terminal_client_hello::Target::SessionName(raw) => {
-            let session_name = SessionName::try_new(raw.clone())
+            let session_name = SessionName::try_new(raw)
                 .map_err(|_| DecodeTerminalFrameError::InvalidSessionName)?;
-            if session_name.as_ref() != raw {
-                return Err(DecodeTerminalFrameError::InvalidSessionName);
-            }
             TerminalTarget::Named(session_name)
         }
         pb::terminal_client_hello::Target::Picker(_) => TerminalTarget::Picker,
@@ -341,7 +431,12 @@ pub fn decode_terminal_hello(
             .dimensions
             .ok_or(DecodeTerminalFrameError::MissingDimensions)?,
     )?;
-    Ok(TerminalHello { target, dimensions })
+    Ok(TerminalHello {
+        target,
+        dimensions,
+        bandwidth_mode: TerminalBandwidthMode::from_compression(hello.output_compression),
+        visibility: decode_visibility(hello.visibility),
+    })
 }
 
 fn rejection_to_proto(rejection: &TerminalRejection) -> pb::TerminalRejected {
@@ -372,11 +467,8 @@ fn decode_rejection(
     {
         pb::terminal_rejected::Reason::SessionNotFound(not_found) => {
             let raw = not_found.session_name;
-            let session_name = SessionName::try_new(raw.clone())
+            let session_name = SessionName::try_new(raw)
                 .map_err(|_| DecodeTerminalFrameError::InvalidSessionName)?;
-            if session_name.as_ref() != raw {
-                return Err(DecodeTerminalFrameError::InvalidSessionName);
-            }
             Ok(TerminalRejection::SessionNotFound { session_name })
         }
         pb::terminal_rejected::Reason::SessionInspectionFailed(_) => {
@@ -395,18 +487,23 @@ mod tests {
     }
 
     fn session_name() -> SessionName {
-        SessionName::try_new("work").unwrap()
+        SessionName::try_new("work".to_owned()).unwrap()
     }
 
     #[test]
     fn hellos_round_trip() {
-        for target in [
-            TerminalTarget::Named(session_name()),
-            TerminalTarget::Picker,
+        for (target, visibility) in [
+            (
+                TerminalTarget::Named(session_name()),
+                TerminalVisibility::Hidden,
+            ),
+            (TerminalTarget::Picker, TerminalVisibility::Shown),
         ] {
             let hello = TerminalHello {
                 target,
                 dimensions: dimensions(),
+                bandwidth_mode: TerminalBandwidthMode::Standard,
+                visibility,
             };
 
             assert_eq!(
@@ -446,6 +543,8 @@ mod tests {
             TerminalClientFrame::Input(TerminalData::try_new(b"input".as_slice()).unwrap()),
             TerminalClientFrame::Resize(dimensions()),
             TerminalClientFrame::ResumeProbe(u64::MAX),
+            TerminalClientFrame::Visibility(TerminalVisibility::Hidden),
+            TerminalClientFrame::Visibility(TerminalVisibility::Shown),
         ];
         for frame in client_frames {
             assert_eq!(
@@ -459,12 +558,13 @@ mod tests {
             TerminalServerFrame::Hello {
                 reconnect_policy: TerminalReconnectPolicy::Automatic,
                 stream_state: TerminalStreamState::Fresh,
+                bandwidth_mode: Some(TerminalBandwidthMode::Standard),
             },
             TerminalServerFrame::Output(TerminalData::try_new(b"output".as_slice()).unwrap()),
             TerminalServerFrame::RecentFiles(
                 RecentFiles::try_new(vec![
-                    RecentFilePath::try_new("/srv/notes.md").unwrap(),
-                    RecentFilePath::try_new("/tmp/spec.md").unwrap(),
+                    RecentFilePath::try_new("/srv/notes.md".into()).unwrap(),
+                    RecentFilePath::try_new("/tmp/spec.md".into()).unwrap(),
                 ])
                 .unwrap(),
             ),
@@ -501,6 +601,7 @@ mod tests {
                 "bad name".to_owned(),
             )),
             dimensions: Some(dimensions_to_proto(dimensions())),
+            ..Default::default()
         };
         assert!(matches!(
             decode_terminal_hello(noncanonical),
@@ -512,6 +613,7 @@ mod tests {
                 pb::TerminalServerHello {
                     reconnect_policy: pb::TerminalReconnectPolicy::Unspecified.into(),
                     fresh_screen: false,
+                    ..Default::default()
                 },
             )),
         }
@@ -531,5 +633,54 @@ mod tests {
             decode_terminal_server_frame(encoded.as_slice()).unwrap(),
             TerminalServerFrame::Ended
         );
+    }
+
+    #[test]
+    fn old_hellos_and_unknown_compression_fall_back_to_standard() {
+        let mut hello = encode_terminal_hello(&TerminalHello {
+            target: TerminalTarget::Picker,
+            dimensions: dimensions(),
+            bandwidth_mode: TerminalBandwidthMode::Low,
+            visibility: TerminalVisibility::Shown,
+        });
+        for offered in [0, 99] {
+            hello.output_compression = offered;
+            assert_eq!(
+                decode_terminal_hello(hello.clone()).unwrap().bandwidth_mode,
+                TerminalBandwidthMode::Standard
+            );
+        }
+        let old = pb::TerminalServerFrame {
+            payload: Some(pb::terminal_server_frame::Payload::Hello(
+                pb::TerminalServerHello {
+                    reconnect_policy: pb::TerminalReconnectPolicy::Automatic.into(),
+                    ..Default::default()
+                },
+            )),
+        };
+        assert!(matches!(
+            decode_terminal_server_frame(old.encode_to_vec().as_slice()).unwrap(),
+            TerminalServerFrame::Hello {
+                bandwidth_mode: None,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn old_hellos_and_unknown_visibility_show_the_terminal() {
+        let mut hello = encode_terminal_hello(&TerminalHello {
+            target: TerminalTarget::Picker,
+            dimensions: dimensions(),
+            bandwidth_mode: TerminalBandwidthMode::Standard,
+            visibility: TerminalVisibility::Hidden,
+        });
+        for offered in [0, 99] {
+            hello.visibility = offered;
+            assert_eq!(
+                decode_terminal_hello(hello.clone()).unwrap().visibility,
+                TerminalVisibility::Shown
+            );
+        }
     }
 }

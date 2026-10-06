@@ -9,35 +9,58 @@ use mimux_application::{
     ports::TerminalWorkingDirectory,
     terminal::quick_read::{
         TerminalQuickReadBatch, TerminalQuickReadCandidate, TerminalQuickReadSessionState,
-        TerminalQuickReadSessions, TerminalQuickReadUpdates,
+        TerminalQuickReadUpdates,
+        get_terminal_quick_read_policy::{self, GetTerminalQuickReadPolicy},
         record_terminal_quick_read::{self, RecordTerminalQuickRead},
     },
 };
-use mimux_infra::fs::LocalFileSystem;
+use mimux_infra::{app_db::SqliteAppDb, fs::LocalFileSystem};
 use mimux_models::{RecentFiles, SessionName};
-use tokio::sync::mpsc;
+use tokio::{
+    sync::{broadcast, mpsc},
+    time::Instant,
+};
 use tokio_util::sync::CancellationToken;
 
 const DETECTION_BATCH_DELAY: Duration = Duration::from_secs(1);
+
+use crate::state::{AppState, CommittedChange};
+
+struct QuickReadSettings {
+    db: SqliteAppDb,
+    changes: broadcast::Receiver<CommittedChange>,
+}
 
 pub(crate) struct RecentFileBridge {
     file_system: LocalFileSystem,
     session: TerminalQuickReadSessionState,
     pub(crate) updates: TerminalQuickReadUpdates,
+    settings: QuickReadSettings,
 }
 
 impl RecentFileBridge {
-    pub(crate) fn new(
-        session_name: SessionName,
-        file_system: LocalFileSystem,
-        recent_files: TerminalQuickReadSessions,
-    ) -> Self {
+    pub(crate) async fn new(session_name: SessionName, state: &AppState) -> anyhow::Result<Self> {
+        let settings = QuickReadSettings {
+            db: state.db.clone(),
+            changes: state.committed_changes.subscribe(),
+        };
+        let policy = get_terminal_quick_read_policy::execute(
+            GetTerminalQuickReadPolicy {
+                session_name: session_name.clone(),
+            },
+            &settings.db,
+        )
+        .await?;
+        let recent_files = state.recent_file_sessions.clone();
         let updates = recent_files.subscribe(&session_name);
-        Self {
-            file_system,
-            session: TerminalQuickReadSessionState::new(session_name, recent_files),
+        let mut session = TerminalQuickReadSessionState::new(session_name, recent_files);
+        session.configure(policy);
+        Ok(Self {
+            file_system: state.file_system,
+            session,
             updates,
-        }
+            settings,
+        })
     }
 
     pub(crate) fn snapshot(&self) -> RecentFiles {
@@ -54,6 +77,7 @@ impl RecentFileBridge {
             self.file_system,
             self.session,
             cancellation,
+            self.settings,
         );
         (worker, self.updates)
     }
@@ -93,6 +117,7 @@ fn spawn_detection_worker(
     file_system: LocalFileSystem,
     session: TerminalQuickReadSessionState,
     cancellation: CancellationToken,
+    settings: QuickReadSettings,
 ) -> DetectionWorker {
     let pending = Arc::new(Mutex::new(TerminalQuickReadBatch::default()));
     let (ready, candidate_receiver) = mpsc::channel(1);
@@ -107,6 +132,7 @@ fn spawn_detection_worker(
         cancellation,
         candidate_receiver,
         pending,
+        settings,
     ));
     DetectionWorker { candidates, handle }
 }
@@ -118,39 +144,55 @@ async fn run_detection_worker(
     cancellation: CancellationToken,
     mut candidates: mpsc::Receiver<()>,
     pending: Arc<Mutex<TerminalQuickReadBatch>>,
+    mut settings: QuickReadSettings,
 ) {
-    while let Some(batch) = receive_batch(&mut candidates, &pending, &cancellation).await {
-        if batch.is_empty() {
-            continue;
-        }
-        match record_batch(batch, &working_directory, file_system, session).await {
-            Ok(next_session) => session = next_session,
-            Err(error) => {
-                tracing::warn!(%error, "terminal file detection worker failed");
-                return;
+    let mut deadline = None;
+    loop {
+        tokio::select! {
+            biased;
+            () = cancellation.cancelled() => return,
+            change = settings.changes.recv() => {
+                match change {
+                    Ok(CommittedChange::ProjectCatalog) | Err(broadcast::error::RecvError::Lagged(_)) => {
+                        match get_terminal_quick_read_policy::execute(
+                            GetTerminalQuickReadPolicy { session_name: session.session_name().clone() }, &settings.db,
+                        ).await {
+                            Ok(policy) => session.configure(policy),
+                            Err(error) => tracing::warn!(%error, "refreshing terminal quick-read policy failed"),
+                        }
+                    }
+                    Ok(_) => {},
+                    Err(broadcast::error::RecvError::Closed) => return,
+                }
+            }
+            () = wait_for_batch(deadline) => {
+                deadline = None;
+                let batch = {
+                    let mut pending = pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    std::mem::take(&mut *pending)
+                };
+                if batch.is_empty() { continue; }
+                match record_batch(batch, &working_directory, file_system, session).await {
+                    Ok(next_session) => session = next_session,
+                    Err(error) => {
+                        tracing::warn!(%error, "terminal file detection worker failed");
+                        return;
+                    }
+                }
+            }
+            ready = candidates.recv() => {
+                if ready.is_none() { return; }
+                deadline.get_or_insert_with(|| Instant::now() + DETECTION_BATCH_DELAY);
             }
         }
     }
 }
 
-async fn receive_batch(
-    candidates: &mut mpsc::Receiver<()>,
-    pending: &Mutex<TerminalQuickReadBatch>,
-    cancellation: &CancellationToken,
-) -> Option<TerminalQuickReadBatch> {
-    tokio::select! {
-        () = cancellation.cancelled() => return None,
-        ready = candidates.recv() => ready?,
+async fn wait_for_batch(deadline: Option<Instant>) {
+    match deadline {
+        Some(deadline) => tokio::time::sleep_until(deadline).await,
+        None => std::future::pending().await,
     }
-    tokio::select! {
-        () = cancellation.cancelled() => return None,
-        () = tokio::time::sleep(DETECTION_BATCH_DELAY) => {},
-    }
-    let _ = candidates.try_recv();
-    let mut pending = pending
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    Some(std::mem::take(&mut *pending))
 }
 
 async fn record_batch(

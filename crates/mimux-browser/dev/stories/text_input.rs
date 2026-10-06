@@ -188,22 +188,22 @@ fn submission_validation() -> AnyView {
 
     view! {
         <ComponentPreview>
-            <div class="w-full max-w-sm p-4">
+            <div class="form-story">
                 <form
-                    class="rounded-2xl border border-line bg-surface/60 p-4"
+                    class="form-story-card"
                     novalidate
                     on:submit=move |event| {
                         event.prevent_default();
                         submit_from_form.run(());
                     }
                 >
-                    <h2 class="text-base font-bold text-text">"Add a project"</h2>
-                    <p class="mt-1 text-xs leading-relaxed text-dim">
+                    <h2 class="form-story-title">"Add a project"</h2>
+                    <p class="form-story-description">
                         "Every value is bound to leptos-forms-rs. Errors appear beside only the field that needs attention."
                     </p>
 
-                    <div class="mt-4 flex flex-col gap-4">
-                        <div class="flex flex-col gap-1.5">
+                    <div class="form-story-fields">
+                        <div class="form-story-field">
                             <FieldLabel
                                 for_id="text-input-story-project-name"
                                 label="Project name"
@@ -228,7 +228,7 @@ fn submission_validation() -> AnyView {
                             />
                         </div>
 
-                        <div class="flex flex-col gap-1.5">
+                        <div class="form-story-field">
                             <FieldLabel
                                 for_id="text-input-story-working-directory"
                                 label="Working directory"
@@ -253,7 +253,7 @@ fn submission_validation() -> AnyView {
                             />
                         </div>
 
-                        <div class="flex flex-col gap-1.5">
+                        <div class="form-story-field">
                             <FieldLabel
                                 for_id="text-input-story-project-status"
                                 label="Project status"
@@ -278,15 +278,12 @@ fn submission_validation() -> AnyView {
                         </div>
                     </div>
 
-                    <div class="mt-4 flex justify-end">
+                    <div class="form-story-actions">
                         <Button button_type=ButtonType::Submit>"Add project"</Button>
                     </div>
 
                     <Show when=move || submission_succeeded.get()>
-                        <p
-                            class="mt-3 rounded-lg border border-accent/30 bg-accent/10 px-3 py-2 text-xs font-medium text-accent"
-                            role="status"
-                        >
+                        <p class="form-story-success" role="status">
                             "Ready. This project can now be added."
                         </p>
                     </Show>
@@ -303,8 +300,8 @@ fn search() -> AnyView {
 
     view! {
         <ComponentPreview>
-            <div class="w-full max-w-sm p-4">
-                <div class="flex flex-col gap-1.5">
+            <div class="form-story">
+                <div class="form-story-field">
                     <FieldLabel for_id="text-input-story-search" label="Search projects" />
                     <TextInput
                         id="text-input-story-search"
@@ -316,7 +313,7 @@ fn search() -> AnyView {
                         aria_label="Search projects"
                     />
                 </div>
-                <p class="mx-1 mt-2 text-xs text-faint" aria-live="polite">
+                <p class="form-story-search-status" aria-live="polite">
                     {move || {
                         let query = query.get();
                         if query.is_empty() {

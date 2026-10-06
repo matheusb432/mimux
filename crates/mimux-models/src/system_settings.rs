@@ -1,5 +1,7 @@
 use thiserror::Error;
 
+use crate::terminal_activity::TerminalTitle;
+
 /// Selects the file and folder icon catalog rendered by browser clients.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub enum FileIconTheme {
@@ -44,6 +46,59 @@ impl TryFrom<&str> for FileIconTheme {
 #[derive(Clone, Debug, Error, Eq, PartialEq)]
 #[error("unsupported file icon theme: {value}")]
 pub struct FileIconThemeError {
+    value: String,
+}
+
+/// Selects what each terminal tab shows: its name, the title its program set, or both.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum TerminalTabTitleMode {
+    #[default]
+    Name,
+    Terminal,
+    NameAndTerminal,
+}
+
+impl TerminalTabTitleMode {
+    pub const ALL: [Self; 3] = [Self::Name, Self::Terminal, Self::NameAndTerminal];
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Name => "name",
+            Self::Terminal => "terminal",
+            Self::NameAndTerminal => "name_and_terminal",
+        }
+    }
+
+    /// A tab whose program set no title shows its name.
+    #[must_use]
+    pub fn label(self, name: &str, title: Option<&TerminalTitle>) -> String {
+        match (self, title) {
+            (Self::Terminal, Some(title)) => title.to_string(),
+            (Self::NameAndTerminal, Some(title)) => format!("{name} | {title}"),
+            (Self::Name, _) | (_, None) => name.to_owned(),
+        }
+    }
+}
+
+impl TryFrom<&str> for TerminalTabTitleMode {
+    type Error = TerminalTabTitleModeError;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        match value {
+            "name" => Ok(Self::Name),
+            "terminal" => Ok(Self::Terminal),
+            "name_and_terminal" => Ok(Self::NameAndTerminal),
+            value => Err(TerminalTabTitleModeError {
+                value: value.to_owned(),
+            }),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Error, Eq, PartialEq)]
+#[error("unsupported terminal tab title mode: {value}")]
+pub struct TerminalTabTitleModeError {
     value: String,
 }
 
@@ -126,6 +181,7 @@ pub struct SystemSettings {
     terminal_shell_lifecycle: TerminalShellLifecycle,
     autostart_enabled: bool,
     file_icon_theme: FileIconTheme,
+    terminal_tab_title_mode: TerminalTabTitleMode,
 }
 
 impl SystemSettings {
@@ -134,11 +190,13 @@ impl SystemSettings {
         terminal_shell_lifecycle: TerminalShellLifecycle,
         autostart_enabled: bool,
         file_icon_theme: FileIconTheme,
+        terminal_tab_title_mode: TerminalTabTitleMode,
     ) -> Self {
         Self {
             terminal_shell_lifecycle,
             autostart_enabled,
             file_icon_theme,
+            terminal_tab_title_mode,
         }
     }
 
@@ -156,6 +214,11 @@ impl SystemSettings {
     pub const fn file_icon_theme(self) -> FileIconTheme {
         self.file_icon_theme
     }
+
+    #[must_use]
+    pub const fn terminal_tab_title_mode(self) -> TerminalTabTitleMode {
+        self.terminal_tab_title_mode
+    }
 }
 
 impl Default for SystemSettings {
@@ -164,6 +227,7 @@ impl Default for SystemSettings {
             TerminalShellLifecycle::default(),
             false,
             FileIconTheme::default(),
+            TerminalTabTitleMode::default(),
         )
     }
 }
@@ -179,6 +243,32 @@ mod tests {
             assert_eq!(FileIconTheme::try_from(theme.as_str()).unwrap(), theme);
         }
         assert!(FileIconTheme::try_from("catppuccin_mocha").is_err());
+    }
+
+    #[test]
+    fn tab_title_modes_round_trip_their_storage_values() {
+        for mode in TerminalTabTitleMode::ALL {
+            assert_eq!(TerminalTabTitleMode::try_from(mode.as_str()).unwrap(), mode);
+        }
+        assert!(TerminalTabTitleMode::try_from("title").is_err());
+    }
+
+    #[test]
+    fn tab_labels_fall_back_to_the_name_without_a_title() {
+        let title = TerminalTitle::from_text("\u{2733} Fix bug");
+        let label = |mode: TerminalTabTitleMode, title| mode.label("work", title);
+        assert_eq!(label(TerminalTabTitleMode::Name, title.as_ref()), "work");
+        assert_eq!(
+            label(TerminalTabTitleMode::Terminal, title.as_ref()),
+            "\u{2733} Fix bug"
+        );
+        assert_eq!(
+            label(TerminalTabTitleMode::NameAndTerminal, title.as_ref()),
+            "work | \u{2733} Fix bug"
+        );
+        for mode in TerminalTabTitleMode::ALL {
+            assert_eq!(label(mode, None), "work");
+        }
     }
 
     #[test]
@@ -209,6 +299,7 @@ mod tests {
                 TerminalShellLifecycle::Shell,
                 false,
                 FileIconTheme::CatppuccinLatte,
+                TerminalTabTitleMode::Name,
             )
         );
     }

@@ -1,4 +1,4 @@
-const CACHE_VERSION = '2026-09-27-preview-navigation';
+const CACHE_VERSION = '2026-10-07-dom-renderer';
 const SHELL_CACHE = `mimux-shell-${CACHE_VERSION}`;
 const FILE_ICON_CACHE_VERSION = 'catppuccin-1.26.0-material-5.38.1-catalog-1';
 const FILE_ICON_CACHE = `mimux-file-icons-${FILE_ICON_CACHE_VERSION}`;
@@ -20,27 +20,42 @@ const STATIC_SHELL = [
   '/fonts/maple-mono-medium.woff2',
   '/fonts/maple-mono-bold.woff2',
 ];
+const NAVIGATION_TIMEOUT_MS = 3000;
+const SHELL_RECOVERY_INTERVAL_MS = 1000;
+const SHELL_RECOVERY_ATTEMPTS_MAX = 30;
 
-async function shellAssetsFromIndex() {
-  const response = await fetch('/index.html', { cache: 'no-cache' });
-  if (!response.ok) throw new Error('The app shell is unavailable');
-  const html = await response.clone().text();
+function shellAssets(html) {
   const assets = new Set(STATIC_SHELL);
-  assets.add('/');
-
   for (const match of html.matchAll(/\b(?:href|src)=["'](\/[^"']+\.(?:css|js|wasm))["']/g)) {
     assets.add(match[1]);
   }
+  return assets;
+}
 
+// The offline fallback is the newest shell the server returned, and only its build assets stay cached.
+async function rememberShell(response) {
+  const assets = shellAssets(await response.clone().text());
   const cache = await caches.open(SHELL_CACHE);
   await cache.put('/index.html', response.clone());
   await cache.put('/', response);
+  const replacedBuildAssets = (await cache.keys()).filter((request) => {
+    const { pathname } = new URL(request.url);
+    return /^\/[^/]+\.(?:css|js|wasm)$/.test(pathname) && !assets.has(pathname);
+  });
+  await Promise.all(replacedBuildAssets.map((request) => cache.delete(request)));
   return [...assets];
+}
+
+async function fetchShell() {
+  const response = await fetch('/index.html', { cache: 'no-cache' });
+  if (!response.ok) throw new Error('The app shell is unavailable');
+  return response;
 }
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    shellAssetsFromIndex()
+    fetchShell()
+      .then(rememberShell)
       .then((assets) => caches.open(SHELL_CACHE).then((cache) => cache.addAll(assets)))
       .then(() => self.skipWaiting()),
   );
@@ -61,7 +76,10 @@ async function activateShell() {
 
   if (staleShellCaches.length === 0) return;
   const windowClients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-  await Promise.all(windowClients.map((client) => client.navigate(client.url)));
+  // Navigation waits for activation, so activation cannot wait for navigation.
+  for (const client of windowClients) {
+    client.navigate(client.url).catch(() => undefined);
+  }
 }
 
 self.addEventListener('activate', (event) => {
@@ -91,21 +109,52 @@ function respondWithCachedAsset(event, cacheName) {
   event.waitUntil(response.then(() => undefined, () => undefined));
 }
 
+function isShellResponse(response) {
+  return response.ok && response.type === 'basic'
+    && (response.headers.get('content-type') ?? '').startsWith('text/html');
+}
+
+// Reloads windows that started from the fallback once the server returns a different shell.
+async function reloadWhenShellChanges(fallbackHtml) {
+  for (let attempt = 0; attempt < SHELL_RECOVERY_ATTEMPTS_MAX; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, SHELL_RECOVERY_INTERVAL_MS));
+    const response = await fetchShell().catch(() => null);
+    if (!response) continue;
+    const html = await response.clone().text();
+    await rememberShell(response);
+    if (html === fallbackHtml) return;
+    const windowClients = await self.clients.matchAll({ type: 'window' });
+    await Promise.all(windowClients.map((client) => client.navigate(client.url)));
+    return;
+  }
+}
+
+async function shellFallback() {
+  const cached = await caches.match('/index.html');
+  if (!cached) return null;
+  const fallbackHtml = await cached.clone().text();
+  return { response: cached, background: reloadWhenShellChanges(fallbackHtml) };
+}
+
+// Resolves to the navigation response and the cache work that must outlive it.
 async function navigateWithOfflineFallback(request) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 3000);
+  const timer = setTimeout(() => controller.abort(), NAVIGATION_TIMEOUT_MS);
+  let response;
   try {
-    const response = await fetch(request, { signal: controller.signal });
-    if (response.ok) return response;
-    const cached = await caches.match('/index.html');
-    return cached || response;
+    response = await fetch(request, { signal: controller.signal });
   } catch (error) {
-    const cached = await caches.match('/index.html');
-    if (cached) return cached;
+    const fallback = await shellFallback();
+    if (fallback) return fallback;
     throw error;
   } finally {
     clearTimeout(timer);
   }
+  if (isShellResponse(response)) {
+    return { response, background: rememberShell(response.clone()).catch(() => undefined) };
+  }
+  if (response.ok) return { response, background: Promise.resolve() };
+  return (await shellFallback()) || { response, background: Promise.resolve() };
 }
 
 self.addEventListener('fetch', (event) => {
@@ -128,7 +177,9 @@ self.addEventListener('fetch', (event) => {
   }
 
   if (event.request.mode === 'navigate') {
-    event.respondWith(navigateWithOfflineFallback(event.request));
+    const navigation = navigateWithOfflineFallback(event.request);
+    event.respondWith(navigation.then((result) => result.response));
+    event.waitUntil(navigation.then((result) => result.background, () => undefined));
     return;
   }
 

@@ -46,6 +46,7 @@ pub(crate) mod notice_panel;
 pub(crate) mod page_title;
 pub(crate) mod paginated_grid;
 pub(crate) mod radial_menu;
+pub(crate) mod radial_progress;
 pub(crate) mod radio;
 pub(crate) mod radio_indicator;
 pub(crate) mod reduced_motion;

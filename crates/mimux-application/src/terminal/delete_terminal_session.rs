@@ -18,18 +18,28 @@ pub enum DeleteTerminalSessionError {
     Terminal(#[source] TerminalClientError),
     #[error("terminal deletion worker failed")]
     Worker(#[source] tokio::task::JoinError),
+    #[error("closing the deleted terminal's saved tab")]
+    Persistence(#[source] sqlx::Error),
 }
 
 #[cqrsy::command]
 pub async fn execute(
     command: DeleteTerminalSession,
     terminal: Arc<dyn TerminalClient>,
+    database: &sqlx::SqlitePool,
 ) -> Result<(), DeleteTerminalSessionError> {
-    let deleted = tokio::task::spawn_blocking(move || terminal.delete(&command.session_name))
+    let session_name = command.session_name.clone();
+    let deleted = tokio::task::spawn_blocking(move || terminal.delete(&session_name))
         .await
         .map_err(DeleteTerminalSessionError::Worker)?
         .map_err(DeleteTerminalSessionError::Terminal)?;
-    if deleted {
+    let closed = sqlx::query("DELETE FROM project_terminal_tab WHERE session_name = ?1")
+        .bind(command.session_name.as_ref())
+        .execute(database)
+        .await
+        .map_err(DeleteTerminalSessionError::Persistence)?
+        .rows_affected();
+    if deleted || closed > 0 {
         Ok(())
     } else {
         Err(DeleteTerminalSessionError::NotFound)

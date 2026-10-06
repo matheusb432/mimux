@@ -6,7 +6,7 @@ use constraints::UploadFileConstraintsResource;
 use leptos::{prelude::*, task::spawn_local};
 use leptos_fetch::QueryClient;
 use leptos_i18n::{t_string, td_string};
-use mimux_client::MimuxClient;
+use mimux_client::{MimuxClient, streamed_upload::StreamedUploadTooLarge};
 use mimux_i18n::{Locale, upload_file_error_message, use_i18n};
 use mimux_models::{ProjectId, UploadDirectoryPath, UploadFileNameError};
 use mimux_ui_contracts::test_ids;
@@ -17,7 +17,6 @@ use thiserror::Error;
 
 use crate::shared::{
     error::log_error,
-    file::{BrowserFileError, read_file_bytes},
     grpc::{RequestError, report_request_error},
     toast::toast_context::ToastContext,
     ui::{
@@ -28,6 +27,7 @@ use crate::shared::{
         file_size::format_file_size,
         icon_button::{IconButton, IconButtonVariant},
         lucide_icon::LucideIcon,
+        radial_progress::RadialProgress,
     },
 };
 
@@ -36,6 +36,13 @@ struct UploadDraft {
     directory: UploadDestination,
     browser_file: web_sys::File,
     selection: UploadSelection,
+}
+
+/// What a successful upload does with the uploaded path.
+#[derive(Clone, Copy)]
+enum UploadCompletion {
+    Report,
+    Paste(Callback<String>),
 }
 
 #[derive(Clone)]
@@ -64,10 +71,11 @@ pub(crate) fn UploadFileAction(
     control: UploadFileControl,
     #[prop(optional)] test_ids: UploadTestIds,
     #[prop(optional)] on_copy: Option<Callback<String>>,
+    #[prop(optional)] on_paste: Option<Callback<String>>,
 ) -> impl IntoView {
     view! {
         <ConfirmationDialog>
-            <UploadFileActionContent directory constraints control test_ids on_copy />
+            <UploadFileActionContent directory constraints control test_ids on_copy on_paste />
         </ConfirmationDialog>
     }
 }
@@ -79,6 +87,7 @@ fn UploadFileActionContent(
     control: UploadFileControl,
     test_ids: UploadTestIds,
     on_copy: Option<Callback<String>>,
+    on_paste: Option<Callback<String>>,
 ) -> impl IntoView {
     let i18n = use_i18n();
     let dialog = use_dialog_control();
@@ -86,6 +95,7 @@ fn UploadFileActionContent(
     let picker = FilePickerControl::new();
     let destination_snapshot = RwSignal::new(None::<UploadDestination>);
     let flow = RwSignal::new(None::<UploadFlow>);
+    let upload_percent = RwSignal::new(0_u8);
     let toasts = expect_context::<ToastContext>();
     let completed = expect_context::<super::FileUploadCompleted>();
     let grpc_client = expect_context::<MimuxClient>();
@@ -186,7 +196,7 @@ fn UploadFileActionContent(
         dialog.close();
     });
 
-    let submit = Callback::new(move |()| {
+    let submit = Callback::new(move |completion: UploadCompletion| {
         let Some(mut current) = flow.get_untracked() else {
             return;
         };
@@ -196,32 +206,36 @@ fn UploadFileActionContent(
         let draft = current.draft.clone();
         current.stage = UploadStage::Uploading;
         flow.set(Some(current));
+        upload_percent.set(0);
         let locale = i18n.get_locale_untracked();
         let grpc_client = grpc_client.clone();
 
         spawn_local(async move {
-            let result = match read_file_bytes(draft.browser_file.clone()).await {
-                Ok(bytes) => api::upload_file(
-                    &grpc_client,
-                    &draft.directory,
-                    draft.selection.file_name(),
-                    bytes,
-                )
-                .await
-                .map_err(UploadAttemptError::Request),
-                Err(error) => Err(UploadAttemptError::Read(error)),
-            };
+            let result = api::upload_file(
+                &grpc_client,
+                &draft.directory,
+                draft.selection.file_name(),
+                &draft.browser_file,
+                draft.selection.size_bytes(),
+                move |progress| {
+                    upload_percent.try_set(progress.percent());
+                },
+            )
+            .await;
 
             if flow.is_disposed() {
                 return;
             }
             match result {
-                Ok(uploaded) => {
-                    crate::views::files::read_file::invalidate_file(query_client, &uploaded.path);
+                Ok(path) => {
+                    crate::views::files::read_file::invalidate_file(query_client, &path);
                     flow.set(None);
                     completed.0.run(());
-                    if on_copy.is_some() {
-                        uploaded_path.set(Some(uploaded.path.clone()));
+                    if let UploadCompletion::Paste(paste) = completion {
+                        dialog.close();
+                        paste.run(path);
+                    } else if on_copy.is_some() {
+                        uploaded_path.set(Some(path));
                     } else {
                         dialog.close();
                         toasts.success(td_string!(
@@ -280,7 +294,7 @@ fn UploadFileActionContent(
                             title=t_string!(i18n, files.upload_complete)
                             description=t_string!(i18n, files.uploaded_path)
                         >
-                            <p class="files-upload-complete-name mb-2">
+                            <p class="files-upload-complete-name">
                                 {copied_path
                                     .with_value(|path| {
                                         path.rsplit('/').next().unwrap_or(path).to_owned()
@@ -347,23 +361,25 @@ fn UploadFileActionContent(
                             title=t_string!(i18n, files.upload_title)
                             description=t_string!(i18n, files.upload_description)
                         >
-                            <dl class="grid gap-5 text-sm">
-                                <div class="grid gap-0.5">
-                                    <dt class="text-xs font-semibold text-faint">
+                            <dl class="files-upload-details">
+                                <div class="files-upload-detail">
+                                    <dt class="files-upload-detail-label">
                                         {t_string!(i18n, files.upload_file_name)}
                                     </dt>
                                     <dd class="files-upload-detail-name">
                                         {file_name.get_value()}
                                     </dd>
                                 </div>
-                                <div class="grid gap-0.5">
-                                    <dt class="text-xs font-semibold text-faint">
+                                <div class="files-upload-detail">
+                                    <dt class="files-upload-detail-label">
                                         {t_string!(i18n, files.upload_size)}
                                     </dt>
-                                    <dd class="text-text">{file_size.get_value()}</dd>
+                                    <dd class="files-upload-detail-size">
+                                        {file_size.get_value()}
+                                    </dd>
                                 </div>
-                                <div class="grid gap-0.5">
-                                    <dt class="text-xs font-semibold text-faint">
+                                <div class="files-upload-detail">
+                                    <dt class="files-upload-detail-label">
                                         {t_string!(i18n, files.upload_destination)}
                                     </dt>
                                     <dd
@@ -374,6 +390,17 @@ fn UploadFileActionContent(
                                     </dd>
                                 </div>
                             </dl>
+                            {uploading
+                                .then(|| {
+                                    view! {
+                                        <div class="files-upload-progress">
+                                            <RadialProgress
+                                                percent=upload_percent
+                                                label=t_string!(i18n, files.uploading)
+                                            />
+                                        </div>
+                                    }
+                                })}
                             {failed_message
                                 .get_value()
                                 .map(|message| {
@@ -388,12 +415,28 @@ fn UploadFileActionContent(
                                     }
                                 })}
                             <DialogActions slot:actions>
+                                {on_paste
+                                    .map(|paste| {
+                                        view! {
+                                            <IconButton
+                                                aria_label=t_string!(i18n, files.upload_and_paste_path)
+                                                disabled=uploading
+                                                on_click=Callback::new(move |()| {
+                                                    submit.run(UploadCompletion::Paste(paste));
+                                                })
+                                            >
+                                                <LucideIcon icon=icondata::LuClipboardPaste size=24 />
+                                            </IconButton>
+                                        }
+                                    })}
                                 <IconButton
                                     variant=IconButtonVariant::Primary
                                     test_id=test_ids.confirm
                                     aria_label=primary_label.get_value()
-                                    aria_busy=uploading
-                                    on_click=submit
+                                    disabled=uploading
+                                    on_click=Callback::new(move |()| {
+                                        submit.run(UploadCompletion::Report);
+                                    })
                                 >
                                     <LucideIcon icon=icondata::LuUpload size=24 />
                                 </IconButton>
@@ -407,8 +450,8 @@ fn UploadFileActionContent(
 
 #[derive(Debug, Error)]
 enum UploadAttemptError {
-    #[error("the selected browser file could not be read")]
-    Read(#[source] BrowserFileError),
+    #[error(transparent)]
+    TooLarge(#[from] StreamedUploadTooLarge),
     #[error(transparent)]
     Request(#[from] RequestError),
 }
@@ -427,9 +470,10 @@ impl UploadAttemptError {
 
     fn message(self, locale: Locale) -> String {
         match self {
-            Self::Read(error) => {
-                log_error("reading the selected browser file failed", error);
-                td_string!(locale, files.upload_read_failed).to_owned()
+            Self::TooLarge(error) => {
+                log_error("encoding a browser file upload failed", error);
+                let size = format_file_size(u64::from(u32::MAX));
+                td_string!(locale, files.upload_too_large, size = size.as_str())
             }
             Self::Request(error) => report_request_error(
                 "uploading a browser file failed",

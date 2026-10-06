@@ -137,11 +137,11 @@ mod tests {
             ProfileFileScope::ProjectDirectories {
                 roots: vec![
                     ProfileFileRoot {
-                        project_id: ProjectId::try_new("PERS").unwrap(),
+                        project_id: ProjectId::try_new("PERS".to_owned()).unwrap(),
                         path: personal.canonicalize().unwrap(),
                     },
                     ProfileFileRoot {
-                        project_id: ProjectId::try_new("WORK").unwrap(),
+                        project_id: ProjectId::try_new("WORK".to_owned()).unwrap(),
                         path: work.canonicalize().unwrap(),
                     },
                 ],

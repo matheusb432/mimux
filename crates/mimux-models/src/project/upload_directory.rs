@@ -37,9 +37,8 @@ pub struct ProjectUploadDirectory(String);
 impl ProjectUploadDirectory {
     pub fn try_new(
         kind: ProjectUploadDirectoryKind,
-        path: impl Into<String>,
+        path: String,
     ) -> Result<Self, ProjectUploadDirectoryError> {
-        let path = path.into();
         let is_valid_for_kind = match kind {
             ProjectUploadDirectoryKind::Absolute => host_path::is_absolute(&path),
             ProjectUploadDirectoryKind::Relative => !host_path::is_anchored(&path),
@@ -118,16 +117,22 @@ mod tests {
             "bad\0path",
         ] {
             assert!(
-                ProjectUploadDirectory::try_new(ProjectUploadDirectoryKind::Relative, path)
-                    .is_err()
+                ProjectUploadDirectory::try_new(
+                    ProjectUploadDirectoryKind::Relative,
+                    path.to_owned()
+                )
+                .is_err()
             );
         }
         assert!(
-            ProjectUploadDirectory::try_new(ProjectUploadDirectoryKind::Absolute, "uploads")
-                .is_err()
+            ProjectUploadDirectory::try_new(
+                ProjectUploadDirectoryKind::Absolute,
+                "uploads".to_owned()
+            )
+            .is_err()
         );
-        let first = ProjectPath::try_new("/srv/first").unwrap();
-        let second = ProjectPath::try_new("/srv/second").unwrap();
+        let first = ProjectPath::try_new("/srv/first".into()).unwrap();
+        let second = ProjectPath::try_new("/srv/second".into()).unwrap();
         let relative = ProjectUploadDirectory::default();
         assert_eq!(
             relative.resolve(&first),
@@ -137,9 +142,11 @@ mod tests {
             relative.resolve(&second),
             Path::new("/srv/second/.mimux/uploaded")
         );
-        let absolute =
-            ProjectUploadDirectory::try_new(ProjectUploadDirectoryKind::Absolute, "/srv/inbox")
-                .unwrap();
+        let absolute = ProjectUploadDirectory::try_new(
+            ProjectUploadDirectoryKind::Absolute,
+            "/srv/inbox".to_owned(),
+        )
+        .unwrap();
         assert_eq!(absolute.resolve(&first), absolute.resolve(&second));
         assert!(!absolute.uses_mimux_directory(&first));
     }

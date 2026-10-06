@@ -318,7 +318,7 @@ fn decode_project_settings(
     directory: &str,
     mode: &str,
 ) -> Result<ProjectSearchSettings, SearchFilesError> {
-    let configured_root = ProjectPath::try_new(directory)
+    let configured_root = ProjectPath::try_new(directory.into())
         .map_err(|error| unexpected_database_error(error, Path::new(directory)))?;
     let mode = ProjectFileIgnoreMode::try_from(mode)
         .map_err(|error| unexpected_database_error(error, Path::new(directory)))?;
@@ -643,7 +643,7 @@ mod tests {
                 show_hidden_files: false,
                 depth: SearchFilesDepth::Recursive,
                 scope: SearchFilesScope::Home,
-                query: FileSearchQuery::try_new(query).unwrap(),
+                query: FileSearchQuery::try_new(query.to_owned()).unwrap(),
             },
             &TempFileSystem::new(home),
             &PassThroughVisibility,
@@ -668,7 +668,7 @@ mod tests {
             SearchFiles {
                 show_hidden_files: false,
                 scope: SearchFilesScope::Home,
-                query: FileSearchQuery::try_new("needle").unwrap(),
+                query: FileSearchQuery::try_new("needle".to_owned()).unwrap(),
                 depth: SearchFilesDepth::Folder,
             },
             &TempFileSystem::new(home.path()),
@@ -769,7 +769,7 @@ mod tests {
         )
         .await;
 
-        assert!(result.entries.is_empty());
+        assert_eq!(result.entries, Vec::<SearchFileEntry>::new());
         assert_eq!(
             result.incomplete_reasons,
             [SearchFilesIncompleteReason::DepthLimit].into(),
@@ -806,7 +806,7 @@ mod tests {
                 show_hidden_files: false,
                 depth: SearchFilesDepth::Recursive,
                 scope: SearchFilesScope::Profile(profile_id),
-                query: FileSearchQuery::try_new("needle").unwrap(),
+                query: FileSearchQuery::try_new("needle".to_owned()).unwrap(),
             },
             &TempFileSystem::new(home.path()),
             &PassThroughVisibility,

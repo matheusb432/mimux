@@ -1,5 +1,5 @@
 use holt_book::{story, variant};
-use leptos::prelude::*;
+use leptos::{html, prelude::*};
 
 use crate::{
     preview::ComponentPreview,
@@ -68,8 +68,8 @@ fn labels() -> FolderPickerLabels {
         empty: "This folder has no child directories.".to_owned(),
         loading: "Loading folders...".to_owned(),
         search: "Search folders".to_owned(),
-        search_placeholder: "Filter folders or enter an absolute path".to_owned(),
-        close_search: "Close folder search".to_owned(),
+        search_placeholder: "Filter folders".to_owned(),
+        clear_search: "Clear folder search".to_owned(),
         no_matches: "No folders match your search.".to_owned(),
     }
 }
@@ -77,47 +77,73 @@ fn labels() -> FolderPickerLabels {
 #[variant]
 fn fills_text_input() -> AnyView {
     let selected_directory = RwSignal::new(String::new());
+    let directory_input = NodeRef::<html::Input>::new();
+    let picker_open = RwSignal::new(false);
     let current_directory = RwSignal::new("/home/developer".to_owned());
     let picker_state = Signal::derive(move || preview_directory(&current_directory.get()));
 
     view! {
         <ComponentPreview>
-            <div class="w-full max-w-sm p-4">
-                <section class="rounded-2xl border border-line bg-surface/60 p-4">
-                    <h2 class="text-base font-bold text-text">"Project location"</h2>
-                    <p class="mt-1 text-xs leading-relaxed text-dim">
+            <div class="form-story">
+                <section class="form-story-card">
+                    <h2 class="form-story-title">"Project location"</h2>
+                    <p class="form-story-description">
                         "The picker reuses the Files browser's breadcrumbs and directory-row layout."
                     </p>
 
-                    <div class="mt-4">
-                        <label
-                            for="folder-picker-story-path"
-                            class="mb-1.5 block text-sm font-semibold text-text"
-                        >
+                    <div class="folder-story-field">
+                        <label for="folder-picker-story-path" class="folder-story-label">
                             "Working directory"
                         </label>
-                        <TextInput
-                            id="folder-picker-story-path"
-                            name="working_directory"
-                            value=selected_directory
-                            on_input=Callback::new(move |value| selected_directory.set(value))
-                            surface=TextInputSurface::Raised
-                            placeholder="Choose or enter a folder"
-                            aria_label="Working directory"
-                        />
+                        <div
+                            on:click=move |_| picker_open.set(true)
+                            on:beforeinput=move |event| event.prevent_default()
+                            on:paste=move |event: web_sys::ClipboardEvent| {
+                                event.prevent_default();
+                                if let Some(clipboard) = event.clipboard_data()
+                                    && let Ok(path) = clipboard.get_data("text/plain")
+                                {
+                                    selected_directory.set(path.trim().to_owned());
+                                }
+                            }
+                        >
+                            <TextInput
+                                id="folder-picker-story-path"
+                                name="working_directory"
+                                node_ref=directory_input
+                                value=selected_directory
+                                on_input=Callback::new(move |_| {
+                                    if let Some(input) = directory_input.get_untracked() {
+                                        input.set_value(&selected_directory.get_untracked());
+                                    }
+                                })
+                                surface=TextInputSurface::Raised
+                                input_mode="none"
+                                autocomplete="off"
+                                test_id="folder-picker-story-trigger"
+                                placeholder="Tap to choose a folder or paste a path"
+                                aria_label="Working directory"
+                                on_keydown=Callback::new(move |event: leptos::ev::KeyboardEvent| {
+                                    if event.key() == "Enter" {
+                                        event.prevent_default();
+                                        picker_open.set(true);
+                                    }
+                                })
+                            />
+                        </div>
                     </div>
 
-                    <div class="mt-3">
+                    <div class="folder-story-picker">
                         <FolderPicker
                             state=picker_state
                             labels=labels()
-                            trigger_test_id="folder-picker-story-trigger"
+                            open=picker_open
                             on_navigate=Callback::new(move |path| current_directory.set(path))
                             on_select=Callback::new(move |path| selected_directory.set(path))
                         />
                     </div>
 
-                    <p class="mx-1 mt-3 text-xs text-faint" aria-live="polite">
+                    <p class="folder-story-status" aria-live="polite">
                         {move || {
                             let directory = selected_directory.get();
                             if directory.is_empty() {

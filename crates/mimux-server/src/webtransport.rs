@@ -274,6 +274,9 @@ async fn dispatch(
             )
             .await;
         }
+        Some(pb::stream_open::Request::SystemSettings(_)) => {
+            forward_updates(socket, crate::grpc::system_settings::watch(&state).await).await;
+        }
         Some(pb::stream_open::Request::Pairing(request)) => {
             forward_updates(
                 socket,

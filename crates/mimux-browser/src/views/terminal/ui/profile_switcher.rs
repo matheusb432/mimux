@@ -150,7 +150,7 @@ fn ProfileSwitcherDropdown(
     });
     view! {
         <div
-            class="min-w-0"
+            class="terminal-profile-switcher"
             node_ref=disclosure.container_ref()
             on:keydown=move |event| disclosure.close_on_escape(&event)
         >
@@ -158,7 +158,7 @@ fn ProfileSwitcherDropdown(
                 <button
                     node_ref=disclosure.trigger_ref()
                     type="button"
-                    class="terminal-profile-trigger aria-disabled:opacity-50"
+                    class="terminal-profile-trigger"
                     data-tour=super::super::home_tour::PROFILE_ANCHOR.value()
                     data-testid=test_ids::TERMINAL_PROFILE_SWITCHER.value()
                     aria-label=move || trigger_aria_label.get()
@@ -171,12 +171,12 @@ fn ProfileSwitcherDropdown(
                         }
                     }
                 >
-                    <span class="truncate">{move || title.get()}</span>
+                    <span class="terminal-profile-title">{move || title.get()}</span>
                     <LucideIcon icon=icondata::LuChevronDown size=18 />
                 </button>
             </h1>
             <Show when=move || disclosure.is_open()>
-                <div class="ui-icon-dropdown-menu p-1.5">
+                <div class="ui-icon-dropdown-menu terminal-profile-menu">
                     <div role="radiogroup" aria-label=move || t_string!(i18n, profile_picker.title)>
                         <For
                             each=move || {
@@ -195,7 +195,7 @@ fn ProfileSwitcherDropdown(
                     </div>
                     <button
                         type="button"
-                        class="terminal-profile-option w-full border-t border-line"
+                        class="terminal-profile-option terminal-profile-manage"
                         data-testid=test_ids::PROFILE_CREATE_TRIGGER.value()
                         on:click=move |_| {
                             disclosure.close();
@@ -242,7 +242,7 @@ fn ProfileSwitcherOption(
                 type="radio"
                 name=PROFILE_RADIO_GROUP_NAME
                 value=profile_id.to_string()
-                class="sr-only"
+                class="terminal-profile-radio"
                 aria-label=profile_name_label
                 prop:checked=move || checked.get()
                 prop:disabled=move || pending.get()
@@ -253,11 +253,15 @@ fn ProfileSwitcherOption(
                 }
             />
             <ProfileAppearanceMark appearance presentation=ProfileAppearancePresentation::Glyph />
-            <span class="min-w-0 flex-1">
-                <span class="block break-words text-sm font-semibold">{profile_name}</span>
-                <span class="block text-xs text-dim">{project_count}</span>
+            <span class="terminal-profile-description">
+                <span class="terminal-profile-name">{profile_name}</span>
+                <span class="terminal-profile-project-count">{project_count}</span>
             </span>
-            <span class:invisible=move || !checked.get() aria-hidden="true">
+            <span
+                class="terminal-profile-check"
+                data-selected=move || checked.get().to_string()
+                aria-hidden="true"
+            >
                 <LucideIcon icon=icondata::LuCheck size=18 />
             </span>
         </label>

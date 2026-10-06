@@ -1,0 +1,296 @@
+//! JSON contracts for the local Ghostty desktop and its saved settings.
+
+use mimux_models::{
+    TerminalTabTitleMode,
+    ghostty::{Appearance, InheritedAppearance},
+};
+use serde::{Deserialize, Serialize};
+
+mod appearance;
+mod inherited;
+mod tab_title_mode;
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SavedSettings {
+    pub profile: Option<i64>,
+    #[serde(with = "appearance")]
+    pub appearance: Appearance,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Catalog {
+    pub profiles: Vec<ProfileEntry>,
+    pub sessions: Vec<SessionEntry>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ProfileEntry {
+    pub id: i64,
+    pub name: String,
+    /// `#rrggbb`; empty from companions that predate it.
+    #[serde(default)]
+    pub color: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SessionEntry {
+    pub project: String,
+    pub project_name: String,
+    pub session: String,
+    pub live: bool,
+    /// The project's `#rrggbb` color; empty from companions that predate it.
+    #[serde(default)]
+    pub color: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct State {
+    pub schema_version: u32,
+    pub profile: i64,
+    pub catalog: Catalog,
+    pub tabs: Vec<String>,
+    pub stopped: Vec<String>,
+    pub connected: bool,
+    pub message: String,
+    #[serde(with = "appearance")]
+    pub appearance: Appearance,
+    #[serde(with = "inherited")]
+    pub inherited: InheritedAppearance,
+    pub previewing: bool,
+    pub preview_owner: Option<u32>,
+    /// Absent from companions that predate it.
+    #[serde(default, with = "tab_title_mode::TabTitleModeJson")]
+    pub tab_title_mode: TerminalTabTitleMode,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Action {
+    State,
+    Refresh,
+    Focus {
+        #[serde(default)]
+        activation_token: Option<String>,
+    },
+    Profile {
+        profile: i64,
+    },
+    Open {
+        session: String,
+    },
+    Close {
+        session: String,
+    },
+    Kill {
+        session: String,
+    },
+    Preview {
+        #[serde(with = "appearance")]
+        appearance: Appearance,
+        owner: u32,
+    },
+    Save {
+        owner: u32,
+    },
+    Revert {
+        owner: u32,
+    },
+}
+
+#[cfg(test)]
+mod tests {
+    use mimux_models::ghostty::{
+        FontFamily, FontSize, Opacity, Padding, ShaderPath, ShaderStack, Theme,
+    };
+    use serde_json::json;
+
+    use super::*;
+
+    fn shader() -> &'static str {
+        if cfg!(windows) {
+            r"C:\shader.glsl"
+        } else {
+            "/shader.glsl"
+        }
+    }
+
+    #[test]
+    fn appearance_json_omits_inherited_values_and_round_trips_choices() {
+        let saved = SavedSettings::default();
+        assert_eq!(
+            serde_json::to_value(&saved).unwrap(),
+            json!({"profile": null, "appearance": {}})
+        );
+        for value in [
+            json!({}),
+            json!({"appearance": {}}),
+            json!({"appearance": {"theme": "", "shaders": null}}),
+        ] {
+            let decoded: SavedSettings = serde_json::from_value(value).unwrap();
+            assert_eq!(decoded.appearance, Appearance::default());
+            assert_eq!(decoded.profile, None);
+        }
+
+        let appearance = Appearance {
+            font: Some(FontFamily::try_new("Fira Code".to_owned()).unwrap()),
+            font_size: Some(FontSize::try_new(18).unwrap()),
+            theme: Some(Theme::try_new("Dracula".to_owned()).unwrap()),
+            padding: Some(Padding::try_new(16).unwrap()),
+            opacity: Some(Opacity::try_new(80).unwrap()),
+            shaders: Some(
+                ShaderStack::try_new(vec![ShaderPath::try_new(shader().into()).unwrap()]).unwrap(),
+            ),
+            animate: Some(false),
+        };
+        let action = Action::Preview {
+            appearance: appearance.clone(),
+            owner: 7,
+        };
+        let json = serde_json::to_value(action).unwrap();
+        assert_eq!(
+            json,
+            json!({
+                "action": "preview",
+                "appearance": {
+                    "font": "Fira Code",
+                    "font_size": 18,
+                    "theme": "Dracula",
+                    "padding": 16,
+                    "opacity": 80,
+                    "shaders": [shader()],
+                    "animate": false,
+                },
+                "owner": 7,
+            })
+        );
+        let decoded: Action = serde_json::from_value(json).unwrap();
+        assert!(matches!(
+            decoded,
+            Action::Preview { appearance: actual, owner: 7 } if actual == appearance
+        ));
+
+        let off = Appearance {
+            shaders: Some(ShaderStack::default()),
+            ..Appearance::default()
+        };
+        let json = serde_json::to_value(SavedSettings {
+            profile: Some(3),
+            appearance: off.clone(),
+        })
+        .unwrap();
+        assert_eq!(json, json!({"profile": 3, "appearance": {"shaders": []}}));
+        let decoded: SavedSettings = serde_json::from_value(json).unwrap();
+        assert_eq!(decoded.appearance, off);
+        let legacy: SavedSettings =
+            serde_json::from_value(json!({"appearance": {"shader": "off"}})).unwrap();
+        assert_eq!(legacy.appearance, off);
+        let legacy: SavedSettings =
+            serde_json::from_value(json!({"appearance": {"shader": {"file": shader()}}})).unwrap();
+        assert_eq!(legacy.appearance.shaders, appearance.shaders);
+    }
+
+    #[test]
+    fn appearance_decoding_rejects_invalid_values_in_settings_actions_and_state() {
+        let state = State {
+            schema_version: 1,
+            profile: 7,
+            catalog: Catalog::default(),
+            tabs: Vec::new(),
+            stopped: Vec::new(),
+            connected: false,
+            message: String::new(),
+            appearance: Appearance::default(),
+            inherited: InheritedAppearance {
+                font: Some(FontFamily::try_new("Iosevka".to_owned()).unwrap()),
+                font_size_points: 72,
+                theme: None,
+                padding_pixels: 2,
+                opacity_percent: 10,
+                shader_names: vec!["glow.glsl".to_owned()],
+                animate: true,
+            },
+            previewing: false,
+            preview_owner: None,
+            tab_title_mode: TerminalTabTitleMode::NameAndTerminal,
+        };
+        let state_json = serde_json::to_value(&state).unwrap();
+        let state_decoded: State = serde_json::from_value(state_json.clone()).unwrap();
+        assert_eq!(state_decoded.appearance, state.appearance);
+        assert_eq!(state_decoded.inherited, state.inherited);
+
+        for appearance in [
+            json!({"font_size": 5}),
+            json!({"font_size": 49}),
+            json!({"padding": 65}),
+            json!({"opacity": 19}),
+            json!({"opacity": 101}),
+            json!({"font": "   "}),
+            json!({"font": "font\ncommand = unsafe"}),
+            json!({"theme": "   "}),
+            json!({"theme": "theme\ncommand = unsafe"}),
+            json!({"theme": "é".repeat(2049)}),
+            json!({"shader": {"file": "relative.glsl"}}),
+            json!({"shader": {"file": "/shader\ncommand = unsafe"}}),
+            json!({"shader": "/shader.glsl"}),
+            json!({"shaders": ["relative.glsl"]}),
+            json!({"shaders": [shader(), shader()]}),
+            json!({"unknown": true}),
+        ] {
+            assert!(
+                serde_json::from_value::<SavedSettings>(json!({
+                    "appearance": appearance,
+                }))
+                .is_err()
+            );
+            assert!(
+                serde_json::from_value::<Action>(json!({
+                    "action": "preview",
+                    "appearance": appearance,
+                    "owner": 7,
+                }))
+                .is_err()
+            );
+            let mut state_json = state_json.clone();
+            state_json["appearance"] = appearance;
+            assert!(serde_json::from_value::<State>(state_json).is_err());
+        }
+        let mut state_json = state_json;
+        state_json["inherited"]["theme"] = json!("theme\ncommand = unsafe");
+        assert!(serde_json::from_value::<State>(state_json).is_err());
+    }
+
+    #[test]
+    fn tab_title_modes_travel_by_name_and_default_for_older_companions() {
+        let state = State {
+            schema_version: 1,
+            profile: 7,
+            catalog: Catalog::default(),
+            tabs: Vec::new(),
+            stopped: Vec::new(),
+            connected: false,
+            message: String::new(),
+            appearance: Appearance::default(),
+            inherited: InheritedAppearance {
+                font: None,
+                font_size_points: 12,
+                theme: None,
+                padding_pixels: 2,
+                opacity_percent: 100,
+                shader_names: Vec::new(),
+                animate: true,
+            },
+            previewing: false,
+            preview_owner: None,
+            tab_title_mode: TerminalTabTitleMode::Terminal,
+        };
+        let mut state_json = serde_json::to_value(&state).unwrap();
+        assert_eq!(state_json["tab_title_mode"], "terminal");
+        let mut unknown = state_json.clone();
+        unknown["tab_title_mode"] = json!("title");
+        assert!(serde_json::from_value::<State>(unknown).is_err());
+        state_json.as_object_mut().unwrap().remove("tab_title_mode");
+        let older: State = serde_json::from_value(state_json).unwrap();
+        assert_eq!(older.tab_title_mode, TerminalTabTitleMode::Name);
+    }
+}

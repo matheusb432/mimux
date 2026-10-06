@@ -1,0 +1,62 @@
+@use "../../shared/styles/mixins" as ui;
+
+@mixin styles {
+  .connection-pairing {
+    display: flex;
+    flex-direction: column;
+    gap: ui.space(3);
+    border-top: 1px solid var(--line);
+    padding-top: ui.space(4);
+  }
+
+  .connection-pairing-layout {
+    display: grid;
+    align-items: center;
+    gap: ui.space(4);
+
+    @media (width >= 40rem) {
+      grid-template-columns: minmax(0, 1fr) 12rem;
+    }
+  }
+
+  .connection-pairing-instructions {
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    gap: ui.space(3);
+  }
+
+  .connection-pairing-digits {
+    font-family: "Maple Mono", ui-monospace, monospace;
+    @include ui.type(4xl);
+    letter-spacing: var(--tracking-widest);
+    color: var(--text);
+    -webkit-user-select: text;
+    user-select: text;
+  }
+
+  .connection-success {
+    border-radius: var(--radius-lg);
+    @include ui.alpha(background-color, var(--accent), 10%);
+    padding: ui.space(3);
+    @include ui.type(sm);
+    font-weight: var(--font-weight-semibold);
+    color: var(--text);
+  }
+}
+
+@mixin qr-styles {
+  .connection-qr {
+    margin-inline: auto;
+    width: 100%;
+    max-width: ui.space(48);
+    border-radius: var(--radius-xl);
+    background-color: var(--color-white);
+    padding: ui.space(3);
+
+    svg {
+      height: auto;
+      width: 100%;
+    }
+  }
+}

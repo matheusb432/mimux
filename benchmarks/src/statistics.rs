@@ -254,7 +254,7 @@ mod tests {
         // 0.04 exceeds the first-rank threshold 0.025, but both pass at rank two (0.05).
         assert_eq!(adjusted_significance(&[0.04, 0.04], 0.05), [true, true]);
         assert_eq!(adjusted_significance(&[0.04, 0.5], 0.05), [false, false]);
-        assert!(adjusted_significance(&[], 0.05).is_empty());
+        assert_eq!(adjusted_significance(&[], 0.05), Vec::<bool>::new());
     }
 
     #[test]

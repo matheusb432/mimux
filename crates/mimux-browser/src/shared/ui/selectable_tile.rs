@@ -35,7 +35,6 @@ pub fn SelectableTile(
             title
             test_id
             {..}
-            class:group=icon
             class:ui-selectable-tile-icon=icon
             class:ui-selectable-tile-color=color
             class:ui-selectable-tile-text=text

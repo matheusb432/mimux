@@ -61,11 +61,14 @@ pub async fn execute(
         command.configuration.icon().map(AsRef::as_ref),
         color_override,
     )
-    .fetch_one(&mut *transaction)
+    .fetch_all(&mut *transaction)
     .await;
     let terminal_action_id = match insert {
-        Ok(terminal_action_id) => TerminalActionId::try_new(terminal_action_id)
-            .context("validating created terminal action identity")?,
+        Ok(mut rows) => TerminalActionId::try_new(
+            rows.pop()
+                .context("created terminal action row is missing")?,
+        )
+        .context("validating created terminal action identity")?,
         Err(error)
             if error.as_database_error().is_some_and(|database_error| {
                 database_error.kind() == ErrorKind::UniqueViolation

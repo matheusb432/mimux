@@ -39,13 +39,13 @@ pub(super) fn PreviewSharedActionForm(
     let key_combination_id = StoredValue::new(format!("{test_id_prefix}-key-combination"));
 
     view! {
-        <div class="flex min-h-0 flex-1 flex-col">
-            <div class="min-h-0 flex-1 overflow-y-auto px-3 py-3">
-                <p class="rounded-xl border border-line bg-surface px-3 py-2 text-xs leading-relaxed text-dim">
+        <div class="action-form-story">
+            <div class="action-form-story-body">
+                <p class="action-form-story-notice">
                     "This definition is shared. Editing it later changes every profile that uses it."
                 </p>
 
-                <div class="mt-4 flex flex-col gap-1.5">
+                <div class="action-form-story-label-field">
                     <FieldLabel for_id=label_id.get_value() label="Action label" />
                     <TextInput
                         id=label_id.get_value()
@@ -59,7 +59,7 @@ pub(super) fn PreviewSharedActionForm(
                     />
                 </div>
 
-                <div class="mt-4">
+                <div class="action-form-story-field">
                     <IconPicker
                         options=icon_options
                         selected_id=action_icon_id
@@ -71,10 +71,8 @@ pub(super) fn PreviewSharedActionForm(
                     />
                 </div>
 
-                <div class="mt-4">
-                    <p class="mb-2 text-xs font-bold uppercase tracking-overline text-faint">
-                        "Key combination"
-                    </p>
+                <div class="action-form-story-field">
+                    <p class="action-form-story-key-label">"Key combination"</p>
                     <KeyCombinationPicker
                         selected=action_combination.into()
                         on_change=Callback::new(move |combination| {
@@ -94,7 +92,7 @@ pub(super) fn PreviewSharedActionForm(
                         }
                         test_id=key_combination_id.get_value()
                     />
-                    <p class="mx-1 mt-2 font-mono text-xs text-accent" aria-live="polite">
+                    <p class="action-form-story-key-status" aria-live="polite">
                         {move || {
                             action_combination
                                 .get()
@@ -109,7 +107,7 @@ pub(super) fn PreviewSharedActionForm(
                 </div>
             </div>
 
-            <div class="grid shrink-0 grid-cols-2 gap-2 border-t border-line bg-surface px-3 py-3">
+            <div class="action-form-story-actions">
                 <Button variant=ButtonVariant::Secondary on_click=on_cancel>
                     "Cancel"
                 </Button>

@@ -446,7 +446,7 @@ fn RootMenuTitle(
     let i18n = use_i18n();
     view! {
         <Show when=move || state.current_menu_id() == Some(root_menu_id)>
-            <div class="mb-4 flex min-w-0 flex-col gap-1.5">
+            <div class="terminal-menu-name-field">
                 <crate::shared::ui::field_label::FieldLabel
                     for_id="terminal-menu-title"
                     label=t_string!(i18n, terminal_layouts.title_field)

@@ -295,7 +295,7 @@ mod tests {
     fn filter(profile_name: &str, file_filter: ProfileFileFilter) -> ActiveProfileFileFilter {
         ActiveProfileFileFilter {
             profile_id: ProfileId::try_new(1).unwrap(),
-            profile_name: ProfileName::try_new(profile_name).unwrap(),
+            profile_name: ProfileName::try_new(profile_name.to_owned()).unwrap(),
             file_filter,
         }
     }

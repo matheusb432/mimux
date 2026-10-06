@@ -4,7 +4,10 @@ use mimux_application::ports::{
     AutostartManager, AutostartManagerError, TerminalClient, TerminalClientError, TerminalSession,
     TerminalTarget,
 };
-use mimux_models::{ProjectPath, SessionName, terminal::dimensions::TerminalDimensions};
+use mimux_models::{
+    ProjectPath, SessionName,
+    terminal::{TerminalVisibility, dimensions::TerminalDimensions},
+};
 
 #[derive(Clone, Copy, Debug)]
 pub struct NullAutostartManager;
@@ -41,6 +44,7 @@ impl TerminalClient for NullTerminalClient {
         &self,
         target: &TerminalTarget,
         _dimensions: TerminalDimensions,
+        _visibility: TerminalVisibility,
     ) -> Result<Box<dyn TerminalSession>, TerminalClientError> {
         Err(TerminalClientError::Open(anyhow::anyhow!(
             "hermetic mode cannot open terminal target '{}'",
@@ -66,7 +70,10 @@ mod tests {
 
     #[test]
     fn null_adapters_list_nothing() {
-        assert!(NullTerminalClient.session_names().unwrap().is_empty());
+        assert_eq!(
+            NullTerminalClient.session_names().unwrap(),
+            Vec::<mimux_models::terminal::SessionName>::new()
+        );
         let name = mimux_models::terminal::SessionName::try_new("work".to_string()).unwrap();
         let target = TerminalTarget::MultiplexerSession { session_name: name };
         assert!(NullTerminalClient.target_exists(&target).is_err());
@@ -77,7 +84,11 @@ mod tests {
         let name = mimux_models::terminal::SessionName::try_new("work".to_string()).unwrap();
         let target = TerminalTarget::MultiplexerSession { session_name: name };
         let error = NullTerminalClient
-            .open(&target, TerminalDimensions::default())
+            .open(
+                &target,
+                TerminalDimensions::default(),
+                TerminalVisibility::Shown,
+            )
             .err()
             .unwrap();
         assert!(matches!(error, TerminalClientError::Open(_)));

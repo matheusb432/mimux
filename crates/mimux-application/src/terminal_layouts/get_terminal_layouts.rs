@@ -35,7 +35,7 @@ pub async fn execute(
                 TerminalLayoutConfiguration::new(
                     TerminalLayoutTitle::try_new(row.title).context("decoding layout title")?,
                     TerminalLayoutIcon::try_new(row.icon_id).context("decoding layout icon")?,
-                    RgbColor::try_new(row.color).context("decoding layout color")?,
+                    RgbColor::try_new(&row.color).context("decoding layout color")?,
                     CmdPaletteMenuId::try_new(row.cmd_palette_menu_id)
                         .context("decoding layout menu")?,
                     TerminalKeybarId::try_new(row.terminal_keybar_id)

@@ -1,0 +1,70 @@
+@use "../styles/mixins" as ui;
+
+@mixin styles {
+  .ui-dialog-body {
+    &:has(> .ui-folder-picker) {
+      overflow: hidden;
+      padding: 0;
+    }
+  }
+
+  .ui-folder-picker {
+    display: flex;
+    min-height: 0;
+    flex: 1;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .ui-folder-picker-tools {
+    flex-shrink: 0;
+    padding-inline: ui.space(3);
+    padding-top: ui.space(3);
+  }
+
+  .ui-folder-picker-tools input::-webkit-search-cancel-button {
+    display: none;
+  }
+
+  .ui-folder-picker-results {
+    min-height: 0;
+    flex: 1;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding-inline: ui.space(3);
+  }
+
+  .ui-folder-picker-footer {
+    display: contents;
+  }
+
+  .ui-folder-picker-directory {
+    min-width: 0;
+    flex: 1;
+    overflow-x: auto;
+    font-family: "Maple Mono", ui-monospace, monospace;
+    @include ui.type(xs);
+    white-space: nowrap;
+    color: var(--dim);
+    user-select: all;
+  }
+}
+
+@mixin presentation-styles {
+  .ui-folder-picker-description { @include ui.visually-hidden; }
+
+  .ui-folder-picker-search {
+    display: flex;
+    align-items: center;
+    gap: ui.space(2);
+  }
+
+  .ui-folder-picker-hidden-toggle {
+    display: flex;
+    min-height: ui.space(11);
+    align-items: center;
+    gap: ui.space(2);
+    @include ui.type(sm);
+    color: var(--dim);
+  }
+}

@@ -132,18 +132,18 @@ mod tests {
         let device_secret = SecretKey::random(&mut OsRng);
         let device_public = device_secret.public_key().to_encoded_point(false);
         let subscription = PushSubscription::try_new(
-            PushSubscriptionEndpoint::try_new("https://push.example/device").unwrap(),
-            PushAppOrigin::try_new("https://mimux.example").unwrap(),
+            PushSubscriptionEndpoint::try_new("https://push.example/device".to_owned()).unwrap(),
+            PushAppOrigin::try_new("https://mimux.example".to_owned()).unwrap(),
             device_public.as_bytes(),
             &[9; 16],
         )
         .unwrap();
         let notification = PushNotification::for_attention(
             &PushTarget::new(
-                ProjectName::try_new("Mimux").unwrap(),
-                ProjectMuxSessionName::try_new("mimux").unwrap(),
+                ProjectName::try_new("Mimux".to_owned()).unwrap(),
+                ProjectMuxSessionName::try_new("mimux".to_owned()).unwrap(),
             ),
-            &SessionName::try_new("mimux").unwrap(),
+            &SessionName::try_new("mimux".to_owned()).unwrap(),
             &TerminalAttentionReason::Bell,
         );
 

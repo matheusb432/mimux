@@ -1,0 +1,14 @@
+@mixin terminal-renderer-host-components {
+  .terminal-renderer-host {
+    order: 2;
+    min-height: 0;
+    flex: 1;
+    touch-action: none;
+    overflow: hidden;
+    container-type: size;
+
+    > .xterm {
+      translate: #{'0 calc(-1 * clamp(0px, var(--terminal-cursor-block-end-row, 0) / var(--terminal-rows, 1) * 100% - 100cqh, var(--terminal-cursor-row, 0) / var(--terminal-rows, 1) * 100%))'};
+    }
+  }
+}

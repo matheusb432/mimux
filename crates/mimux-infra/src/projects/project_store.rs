@@ -62,6 +62,7 @@ impl ProjectWriteStore<SqliteAppDbTransaction> for SqliteProjectStore {
         let viewable_extensions = encode_viewable_extensions(&project.viewable_extensions)
             .context("preparing project viewable file extensions")?;
         let file_ignore_mode = project.file_ignore_mode.as_str();
+        let quick_read_mode = project.quick_read_mode.as_str();
         let upload_directory_kind = project.upload_directory.kind().as_str();
         let upload_directory = project.upload_directory.as_str();
         let terminal_layout_id = project.terminal_layout.selection().map(|id| *id.as_ref());
@@ -79,9 +80,10 @@ impl ProjectWriteStore<SqliteAppDbTransaction> for SqliteProjectStore {
             upload_directory_kind,
             upload_directory,
             push_notifications_enabled,
-            terminal_layout_id
+            terminal_layout_id,
+            quick_read_mode
         )
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
         "#,
             project.id.as_ref(),
             project.display_name.as_ref(),
@@ -94,6 +96,7 @@ impl ProjectWriteStore<SqliteAppDbTransaction> for SqliteProjectStore {
             upload_directory,
             push_notifications_enabled,
             terminal_layout_id,
+            quick_read_mode,
         )
         .execute(connection)
         .await;
@@ -123,7 +126,8 @@ impl ProjectWriteStore<SqliteAppDbTransaction> for SqliteProjectStore {
             upload_directory_kind = CASE WHEN ?14 THEN ?15 ELSE upload_directory_kind END,
             upload_directory = CASE WHEN ?14 THEN ?16 ELSE upload_directory END,
             push_notifications_enabled = CASE WHEN ?17 THEN ?18 ELSE push_notifications_enabled END,
-            terminal_layout_id = CASE WHEN ?19 THEN ?20 ELSE terminal_layout_id END
+            terminal_layout_id = CASE WHEN ?19 THEN ?20 ELSE terminal_layout_id END,
+            quick_read_mode = CASE WHEN ?21 THEN ?22 ELSE quick_read_mode END
         WHERE project_id = ?1
         "#,
             id.as_ref(),
@@ -146,6 +150,8 @@ impl ProjectWriteStore<SqliteAppDbTransaction> for SqliteProjectStore {
             columns.push_notifications_enabled,
             columns.update_terminal_layout,
             columns.terminal_layout_id,
+            columns.quick_read_mode.is_some(),
+            columns.quick_read_mode,
         )
         .execute(connection)
         .await;
@@ -224,6 +230,7 @@ struct ColumnUpdates<'a> {
     update_color: bool,
     color: Option<String>,
     viewable_extensions: Option<String>,
+    quick_read_mode: Option<&'static str>,
     file_ignore_mode: Option<&'static str>,
     upload_directory_kind: Option<&'static str>,
     upload_directory: Option<&'a str>,
@@ -273,6 +280,10 @@ impl<'a> ColumnUpdates<'a> {
             file_ignore_mode: changes
                 .file_ignore_mode
                 .map(ProjectFileIgnoreMode::as_str)
+                .into_option(),
+            quick_read_mode: changes
+                .quick_read_mode
+                .map(mimux_models::ProjectQuickReadMode::as_str)
                 .into_option(),
             upload_directory_kind: upload_directory.map(|directory| directory.kind().as_str()),
             upload_directory: upload_directory.map(ProjectUploadDirectory::as_str),

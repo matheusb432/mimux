@@ -22,7 +22,7 @@ pub(in crate::views::files) fn ranked_entries(
     query: &str,
     entries: &[FileEntry],
 ) -> Vec<RankedFileEntry> {
-    let Ok(query) = FileSearchQuery::try_new(query) else {
+    let Ok(query) = FileSearchQuery::try_new(query.to_owned()) else {
         return (0..entries.len())
             .map(|index| RankedFileEntry {
                 index,
@@ -61,12 +61,12 @@ pub(in crate::views::files) fn match_path(
     name: &str,
     relative_path: &str,
 ) -> Option<FileSearchMatch> {
-    let query = FileSearchQuery::try_new(query).ok()?;
+    let query = FileSearchQuery::try_new(query.to_owned()).ok()?;
     FileSearchMatcher::default().match_path(&query, name, relative_path)
 }
 
 pub(in crate::views::files) fn normalized_query(query: &str) -> Option<String> {
-    FileSearchQuery::try_new(query)
+    FileSearchQuery::try_new(query.to_owned())
         .ok()
         .map(FileSearchQuery::into_inner)
 }

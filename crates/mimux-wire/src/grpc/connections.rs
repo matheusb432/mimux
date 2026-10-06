@@ -1,7 +1,7 @@
 use mimux_models::connections::{
-    ConnectionLabel, ConnectionOrigin, LanAccessIssue, LanStatus, PairedDeviceId,
-    PairingCredential, PairingGrant, PairingState, TailscaleAccess, TailscaleUnavailable,
-    TailscaleUnavailableReason,
+    ConnectionLabel, ConnectionOrigin, HttpsConnectionOrigin, LanAccessIssue, LanStatus,
+    PairedDeviceId, PairingCredential, PairingGrant, PairingState, TailscaleAccess,
+    TailscaleUnavailable, TailscaleUnavailableReason,
 };
 
 use super::DecodeModelError;
@@ -124,7 +124,7 @@ impl TryFrom<pb::PairingStatus> for PairingState {
             State::Paired(completion) => Ok(Self::Paired {
                 device_id: PairedDeviceId::parse(completion.device_id)
                     .map_err(|_| DecodeModelError::InvalidField("pairing.paired.device_id"))?,
-                label: ConnectionLabel::parse(&completion.label)
+                label: ConnectionLabel::parse(completion.label)
                     .map_err(|_| DecodeModelError::InvalidField("pairing.paired.label"))?,
             }),
             State::Expired(true) => Ok(Self::Expired),
@@ -203,11 +203,8 @@ impl TryFrom<pb::TailscaleAccess> for TailscaleAccess {
             .ok_or(DecodeModelError::MissingField("tailscale.state"))?
         {
             State::HttpsOrigin(raw) => {
-                let origin = ConnectionOrigin::parse(&raw)
+                let origin = HttpsConnectionOrigin::try_new(&raw)
                     .map_err(|_| DecodeModelError::InvalidField("tailscale.https_origin"))?;
-                if !origin.is_secure() {
-                    return Err(DecodeModelError::InvalidField("tailscale.https_origin"));
-                }
                 Ok(Self::Enabled(origin))
             }
             State::Available(true) => Ok(Self::Available),

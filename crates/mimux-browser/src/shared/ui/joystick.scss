@@ -1,0 +1,84 @@
+@use "../styles/mixins" as ui;
+
+@mixin styles {
+  .ui-joystick {
+    position: relative;
+    display: grid;
+    height: ui.space(16);
+    width: ui.space(16);
+    cursor: grab;
+    touch-action: none;
+    place-items: center;
+    overflow: visible;
+    border-radius: ui.$round-radius;
+    border: 1px solid var(--line);
+    background-color: var(--surface);
+    -webkit-user-select: none;
+    user-select: none;
+
+    &:focus {
+      outline-style: none;
+    }
+    &:focus-visible {
+      @include ui.focus-ring();
+    }
+    &:active {
+      cursor: grabbing;
+    }
+  }
+
+  .ui-joystick-knob {
+    position: relative;
+    z-index: 10;
+    display: grid;
+    height: var(--spacing-touch-target);
+    width: var(--spacing-touch-target);
+    place-items: center;
+    border-radius: ui.$round-radius;
+    border: 1px solid var(--line);
+    background-color: var(--bg);
+    color: var(--accent);
+
+    @include ui.motion {
+      @include ui.transition((transform, translate, scale, rotate));
+    }
+    @include ui.reduced-motion {
+      transition-property: none;
+    }
+  }
+
+  .ui-joystick-marker {
+    position: absolute;
+    height: ui.space(1.5);
+    width: ui.space(1.5);
+    border-radius: ui.$round-radius;
+    background-color: var(--faint);
+  }
+}
+
+@mixin presentation-styles {
+  .ui-joystick {
+    &[data-state="active"] { border-color: var(--accent); }
+    &[aria-disabled="true"] { opacity: .4; }
+  }
+
+  .ui-joystick-knob {
+
+    transition-duration: 100ms;
+
+    :where(.ui-joystick[data-state="active"]) & {
+      border-color: var(--accent);
+
+      transition-duration: 0ms;
+    }
+  }
+
+  .ui-joystick-marker {
+    &[data-direction="left"] { left: ui.space(.5); }
+    &[data-direction="right"] { right: ui.space(.5); }
+    &[data-direction="up"] { top: ui.space(.5); }
+    &[data-direction="down"] { bottom: ui.space(.5); }
+    &[data-hidden="true"] { display: none; }
+    &[data-active="true"] { background-color: var(--accent); }
+  }
+}

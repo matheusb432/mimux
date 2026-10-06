@@ -1,0 +1,6 @@
+@mixin presentation {
+  .ui-chevron {
+    flex-shrink: 0;
+    color: var(--faint);
+  }
+}

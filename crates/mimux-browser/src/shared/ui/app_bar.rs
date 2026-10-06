@@ -137,7 +137,7 @@ pub fn AppBar(
             {on_back
                 .map(|cb| {
                     view! {
-                        <span class="-ml-2 flex-none">
+                        <span class="ui-app-bar-navigation">
                             <HeaderIconButton
                                 test_id=test_ids::APP_BAR_NAVIGATION.value()
                                 aria_label=back_label
@@ -150,20 +150,23 @@ pub fn AppBar(
                     }
                 })}
             <div class=if title_visually_hidden {
-                "contents"
+                "ui-app-bar-title-hidden"
             } else {
-                "flex min-w-0 flex-1 items-center gap-1"
+                "ui-app-bar-title"
             }>
                 {if title_visually_hidden {
                     view! {
-                        <span class="sr-only" data-testid=test_ids::APP_BAR_TITLE.value()>
+                        <span
+                            class="ui-app-bar-accessible-title"
+                            data-testid=test_ids::APP_BAR_TITLE.value()
+                        >
                             {move || title.get()}
                         </span>
                     }
                         .into_any()
                 } else {
                     view! {
-                        <div class="flex min-w-0 items-center gap-1">
+                        <div class="ui-app-bar-heading">
                             <PageTitle
                                 title
                                 icon=title_icon

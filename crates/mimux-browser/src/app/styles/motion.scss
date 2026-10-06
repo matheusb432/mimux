@@ -1,0 +1,93 @@
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes ping {
+  75%, 100% {
+    transform: scale(2);
+    opacity: 0;
+  }
+}
+
+@keyframes pulse {
+  50% {
+    opacity: 0.5;
+  }
+}
+
+@keyframes icon-button-release {
+  from {
+    scale: 0.9;
+  }
+  55% {
+    scale: 1.03;
+  }
+  to {
+    scale: 1;
+  }
+}
+
+@keyframes icon-button-wash {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes keycap-feedback {
+  from {
+    color: inherit;
+    background-color: transparent;
+  }
+  to {
+    color: var(--accent);
+    background-color: var(--surface2);
+  }
+}
+
+@keyframes pending-rail {
+  0% {
+    opacity: 0;
+    transform: translateX(-100%);
+  }
+  5%, 85% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(500%);
+  }
+}
+
+@keyframes radial-menu-orbit-in {
+  from {
+    opacity: 0;
+    scale: 0.48;
+  }
+  68% {
+    opacity: 1;
+    scale: 1.06;
+  }
+  84% {
+    scale: 0.985;
+  }
+  to {
+    opacity: 1;
+    scale: 1;
+  }
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}

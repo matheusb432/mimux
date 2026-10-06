@@ -1,8 +1,8 @@
 use std::path::Path;
 
 use mimux_ast_parser::{SyntaxLanguage, SyntaxToken};
+use mimux_models::files::AbsoluteFilePath;
 
-use super::absolute_path;
 use crate::ports::{FileSystem, FileSystemError, FileSystemErrorKind, OpenedPath};
 
 pub(super) const MAX_READ_BYTES: u64 = 100 * 1024 * 1024;
@@ -11,7 +11,7 @@ const SYNTAX_HIGHLIGHT_BYTES_MAX: usize = 512 * 1024;
 
 #[derive(Debug)]
 pub struct ReadFile {
-    pub path: Option<String>,
+    pub path: Option<AbsoluteFilePath>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,6 +38,12 @@ pub enum Error {
     NotFile { path: String },
     #[error("file too large ({size} bytes; viewer cap is {MAX_READ_BYTES})")]
     TooLarge { path: String, size: u64 },
+}
+
+impl From<mimux_models::files::AbsoluteFilePathError> for Error {
+    fn from(error: mimux_models::files::AbsoluteFilePathError) -> Self {
+        Self::PathMustBeAbsolute { path: error.path }
+    }
 }
 
 impl Error {
@@ -81,13 +87,12 @@ pub(super) fn open(
     query: ReadFile,
     file_system: &dyn FileSystem,
 ) -> Result<(String, Box<dyn OpenedPath>), Error> {
-    let raw = query.path.ok_or(Error::MissingPath)?;
-    let requested =
-        absolute_path(&raw).ok_or_else(|| Error::PathMustBeAbsolute { path: raw.clone() })?;
-    let opened = file_system
-        .open(&requested)
-        .map_err(|error| Error::from_file_system(raw.clone(), error))?;
-    Ok((raw, opened))
+    let requested = query.path.ok_or(Error::MissingPath)?;
+    let opened = match file_system.open(requested.as_path()) {
+        Ok(opened) => opened,
+        Err(error) => return Err(Error::from_file_system(requested.into_inner(), error)),
+    };
+    Ok((requested.into_inner(), opened))
 }
 
 pub(super) fn read_opened(
@@ -302,7 +307,12 @@ mod tests {
 
         let contents = read_file::execute(
             ReadFile {
-                path: Some(file.to_string_lossy().into_owned()),
+                path: Some(
+                    mimux_models::files::AbsoluteFilePath::try_new(
+                        file.to_string_lossy().into_owned(),
+                    )
+                    .unwrap(),
+                ),
             },
             &file_system,
         )
@@ -323,7 +333,12 @@ mod tests {
 
         let contents = read_file::execute(
             ReadFile {
-                path: Some(link.to_string_lossy().into_owned()),
+                path: Some(
+                    mimux_models::files::AbsoluteFilePath::try_new(
+                        link.to_string_lossy().into_owned(),
+                    )
+                    .unwrap(),
+                ),
             },
             &file_system,
         )
@@ -354,7 +369,10 @@ mod tests {
 
         let contents = read_file::execute(
             ReadFile {
-                path: Some(FIXTURE_PATH.to_string()),
+                path: Some(
+                    mimux_models::files::AbsoluteFilePath::try_new(FIXTURE_PATH.to_string())
+                        .unwrap(),
+                ),
             },
             &file_system,
         )
@@ -371,7 +389,10 @@ mod tests {
 
         let error = read_file::execute(
             ReadFile {
-                path: Some(FIXTURE_PATH.to_string()),
+                path: Some(
+                    mimux_models::files::AbsoluteFilePath::try_new(FIXTURE_PATH.to_string())
+                        .unwrap(),
+                ),
             },
             &file_system,
         )
@@ -401,7 +422,12 @@ mod tests {
 
         let contents = read_file::execute(
             ReadFile {
-                path: Some(path.to_string_lossy().into_owned()),
+                path: Some(
+                    mimux_models::files::AbsoluteFilePath::try_new(
+                        path.to_string_lossy().into_owned(),
+                    )
+                    .unwrap(),
+                ),
             },
             &file_system,
         )
@@ -420,7 +446,12 @@ mod tests {
 
         let contents = read_file::execute(
             ReadFile {
-                path: Some(path.to_string_lossy().into_owned()),
+                path: Some(
+                    mimux_models::files::AbsoluteFilePath::try_new(
+                        path.to_string_lossy().into_owned(),
+                    )
+                    .unwrap(),
+                ),
             },
             &file_system,
         )
@@ -439,7 +470,12 @@ mod tests {
 
         let contents = read_file::execute(
             ReadFile {
-                path: Some(path.to_string_lossy().into_owned()),
+                path: Some(
+                    mimux_models::files::AbsoluteFilePath::try_new(
+                        path.to_string_lossy().into_owned(),
+                    )
+                    .unwrap(),
+                ),
             },
             &file_system,
         )
@@ -451,7 +487,12 @@ mod tests {
     fn read_path(file_system: &TempFileSystem, path: &Path) -> FileContents {
         read_file::execute(
             ReadFile {
-                path: Some(path.to_string_lossy().into_owned()),
+                path: Some(
+                    mimux_models::files::AbsoluteFilePath::try_new(
+                        path.to_string_lossy().into_owned(),
+                    )
+                    .unwrap(),
+                ),
             },
             file_system,
         )
@@ -502,23 +543,12 @@ mod tests {
     }
 
     #[test]
-    fn rejects_empty_paths() {
-        let home = tempfile::tempdir().unwrap();
-        let file_system = TempFileSystem::new(home.path());
-
-        let error = read_file::execute(
-            ReadFile {
-                path: Some(String::new()),
-            },
-            &file_system,
-        )
-        .unwrap_err();
-
+    fn rejects_empty_paths_during_construction() {
         assert_eq!(
-            error,
-            Error::PathMustBeAbsolute {
+            AbsoluteFilePath::try_new(String::new()).map_err(Error::from),
+            Err(Error::PathMustBeAbsolute {
                 path: String::new()
-            }
+            })
         );
     }
 }

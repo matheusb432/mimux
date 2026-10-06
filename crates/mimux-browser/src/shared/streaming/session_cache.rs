@@ -1,0 +1,120 @@
+//! Generation and response tracking for the one shared browser connection.
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct SessionGeneration(u64);
+
+#[derive(Clone, Copy)]
+pub(super) struct SessionAttempt {
+    pub(super) generation: SessionGeneration,
+    responses: u64,
+}
+
+struct SessionEntry<T> {
+    generation: SessionGeneration,
+    responses: u64,
+    value: T,
+}
+
+pub(super) struct SessionCache<T> {
+    generation: u64,
+    entry: Option<SessionEntry<T>>,
+}
+
+impl<T> SessionCache<T> {
+    pub(super) const fn new() -> Self {
+        Self {
+            generation: 0,
+            entry: None,
+        }
+    }
+
+    pub(super) fn get_or_insert_with(
+        &mut self,
+        create: impl FnOnce(SessionGeneration) -> T,
+    ) -> (SessionAttempt, &T) {
+        let entry = self.entry.get_or_insert_with(|| {
+            self.generation = self.generation.wrapping_add(1);
+            let generation = SessionGeneration(self.generation);
+            SessionEntry {
+                generation,
+                responses: 0,
+                value: create(generation),
+            }
+        });
+        (
+            SessionAttempt {
+                generation: entry.generation,
+                responses: entry.responses,
+            },
+            &entry.value,
+        )
+    }
+
+    pub(super) fn received(&mut self, generation: SessionGeneration) {
+        if let Some(entry) = self
+            .entry
+            .as_mut()
+            .filter(|entry| entry.generation == generation)
+        {
+            entry.responses = entry.responses.wrapping_add(1);
+        }
+    }
+
+    pub(super) fn retire(&mut self, generation: SessionGeneration) -> Option<T> {
+        if self
+            .entry
+            .as_ref()
+            .is_some_and(|entry| entry.generation == generation)
+        {
+            self.clear()
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn retire_unresponsive(&mut self, attempt: SessionAttempt) -> Option<T> {
+        if self.entry.as_ref().is_some_and(|entry| {
+            entry.generation == attempt.generation && entry.responses == attempt.responses
+        }) {
+            self.clear()
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn clear(&mut self) -> Option<T> {
+        self.entry.take().map(|entry| entry.value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SessionCache;
+
+    #[test]
+    fn concurrent_recovery_retires_once_and_old_events_preserve_the_replacement() {
+        let mut cache = SessionCache::new();
+        let (first, _) = cache.get_or_insert_with(|_| "first");
+        let (joined, _) = cache.get_or_insert_with(|_| "unexpected");
+        assert_eq!(first.generation, joined.generation);
+        assert_eq!(cache.retire_unresponsive(first), Some("first"));
+        let (replacement, value) = cache.get_or_insert_with(|_| "replacement");
+        assert_eq!(*value, "replacement");
+        assert_ne!(first.generation, replacement.generation);
+
+        cache.received(first.generation);
+        assert_eq!(cache.retire_unresponsive(joined), None);
+        assert_eq!(cache.retire(first.generation), None);
+        assert_eq!(cache.retire_unresponsive(replacement), Some("replacement"));
+    }
+
+    #[test]
+    fn a_response_on_another_stream_preserves_the_transport() {
+        let mut cache = SessionCache::new();
+        let (attempt, _) = cache.get_or_insert_with(|_| "connected");
+        cache.received(attempt.generation);
+        assert_eq!(cache.retire_unresponsive(attempt), None);
+        let (next_attempt, _) = cache.get_or_insert_with(|_| "unexpected");
+        assert_eq!(cache.retire_unresponsive(next_attempt), Some("connected"));
+    }
+}

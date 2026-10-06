@@ -1,6 +1,5 @@
 //! Shared profile-project draft, catalog editor, and persisted dialog.
 
-mod project_draft;
 mod project_editor;
 mod project_gesture;
 mod project_row;
@@ -9,9 +8,8 @@ mod use_project_gesture;
 use leptos::prelude::*;
 use leptos_i18n::{t_string, td_string};
 use mimux_i18n::{update_profile_error_message, use_i18n};
-use mimux_models::{Profile, ProfileId, ProjectId};
+use mimux_models::{Profile, ProfileId, ProfileProjectsDraft, ProjectId};
 
-use self::project_draft::{PROFILE_PROJECTS_MAX, ProfileProjectsDraft, ProfileProjectsDraftError};
 pub(crate) use self::project_editor::{ProfileProjectsEditor, ProfileProjectsEditorPresentation};
 use crate::{
     shared::{
@@ -81,51 +79,33 @@ impl ProfileProjectsEditorState {
     }
 
     pub(super) fn project_position(self, project_id: &ProjectId) -> Option<usize> {
-        self.draft.with(|draft| {
-            draft
-                .as_ref()?
-                .project_ids()
-                .iter()
-                .position(|candidate| candidate == project_id)
-        })
+        self.draft
+            .with(|draft| draft.as_ref()?.position(project_id))
     }
 
     pub(super) fn can_add(self) -> bool {
-        self.draft.with(|draft| {
-            draft
-                .as_ref()
-                .is_some_and(|draft| draft.project_ids().len() < PROFILE_PROJECTS_MAX)
-        })
+        self.draft
+            .with(|draft| draft.as_ref().is_some_and(ProfileProjectsDraft::can_add))
     }
 
-    pub(super) fn add(self, project_id: ProjectId) -> Result<(), ProfileProjectsDraftError> {
-        self.mutate(|draft| draft.add(project_id))
+    pub(super) fn add(self, project_id: ProjectId) {
+        self.mutate(|draft| draft.add(project_id));
     }
 
-    pub(super) fn remove(self, project_id: &ProjectId) -> Result<(), ProfileProjectsDraftError> {
-        self.mutate(|draft| draft.remove(project_id))
+    pub(super) fn remove(self, project_id: &ProjectId) {
+        self.mutate(|draft| draft.remove(project_id));
     }
 
-    pub(super) fn move_to_start(
-        self,
-        project_id: &ProjectId,
-    ) -> Result<(), ProfileProjectsDraftError> {
-        self.mutate(|draft| draft.move_to_start(project_id))
+    pub(super) fn move_to_start(self, project_id: &ProjectId) {
+        self.mutate(|draft| draft.move_to_start(project_id));
     }
 
-    pub(super) fn move_to_end(
-        self,
-        project_id: &ProjectId,
-    ) -> Result<(), ProfileProjectsDraftError> {
-        self.mutate(|draft| draft.move_to_end(project_id))
+    pub(super) fn move_to_end(self, project_id: &ProjectId) {
+        self.mutate(|draft| draft.move_to_end(project_id));
     }
 
-    pub(super) fn move_to(
-        self,
-        project_id: &ProjectId,
-        destination: usize,
-    ) -> Result<(), ProfileProjectsDraftError> {
-        self.mutate(|draft| draft.move_to(project_id, destination))
+    pub(super) fn move_to(self, project_id: &ProjectId, destination: usize) {
+        self.mutate(|draft| draft.move_to(project_id, destination));
     }
 
     pub(crate) fn update(self, profile_id: ProfileId) -> Option<UpdateProfile> {
@@ -169,17 +149,13 @@ impl ProfileProjectsEditorState {
             .update(|revision| *revision = revision.wrapping_add(1));
     }
 
-    fn mutate(
-        self,
-        change: impl FnOnce(&mut ProfileProjectsDraft) -> Result<(), ProfileProjectsDraftError>,
-    ) -> Result<(), ProfileProjectsDraftError> {
-        let mut result = Err(ProfileProjectsDraftError::NotLoaded);
+    /// Rejected changes leave the draft as it was; controls already disable them.
+    fn mutate<E>(self, change: impl FnOnce(&mut ProfileProjectsDraft) -> Result<(), E>) {
         self.draft.update(|draft| {
-            result = draft
-                .as_mut()
-                .map_or(Err(ProfileProjectsDraftError::NotLoaded), change);
+            if let Some(draft) = draft.as_mut() {
+                let _ = change(draft);
+            }
         });
-        result
     }
 }
 

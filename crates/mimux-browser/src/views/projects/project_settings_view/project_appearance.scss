@@ -1,0 +1,67 @@
+@use "../../../shared/styles/mixins" as ui;
+@use "../../../shared/styles/management" as management;
+
+@mixin summary {
+  .project-appearance-summary {
+    display: flex;
+    min-width: 0;
+    flex: none;
+    align-items: center;
+    gap: ui.space(2);
+    border-radius: var(--radius-xl);
+    border: 1px solid var(--line);
+    background-color: var(--surface);
+    padding-inline: ui.space(2.5);
+    padding-block: ui.space(2);
+  }
+}
+
+@mixin editor {
+  .project-appearance-controls {
+    margin-top: ui.space(4);
+  }
+
+  .project-appearance-heading {
+    @include management.heading;
+    align-items: flex-start;
+
+    &-copy {
+      min-width: 0;
+    }
+  }
+
+  .project-appearance-title {
+    display: flex;
+    align-items: center;
+    gap: ui.space(2);
+  }
+
+  .project-appearance-hint {
+    @include management.hint;
+    margin-top: var(--spacing);
+    line-height: var(--leading-relaxed);
+  }
+
+  .project-appearance-summary {
+    &-label {
+      @include ui.visually-hidden;
+    }
+
+    &-name {
+      @include ui.type(xs);
+      @include management.truncated-name;
+      max-width: ui.space(24);
+      font-weight: var(--font-weight-semibold);
+    }
+  }
+
+  .project-terminal-title-field {
+    @include management.section-spacing(2);
+    margin-top: ui.space(4);
+  }
+
+  .project-terminal-title-label {
+    @include ui.type(sm);
+    font-weight: var(--font-weight-semibold);
+  }
+}

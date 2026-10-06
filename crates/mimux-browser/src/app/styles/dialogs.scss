@@ -1,0 +1,14 @@
+@use "../../shared/ui/dialog" as dialog;
+@use "../../shared/ui/guided_tour" as guided-tour;
+
+@layer components {
+  @include dialog.surface;
+  @include guided-tour.base;
+}
+
+@layer compositions {
+  @include guided-tour.presentation;
+  @include dialog.presentation;
+}
+
+@include dialog.motion;

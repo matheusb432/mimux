@@ -1,0 +1,35 @@
+@use "../../../shared/styles/mixins" as ui;
+
+@mixin search {
+  .project-overview-search-content {
+    display: flex;
+    height: 100%;
+    min-width: 0;
+    transform-origin: 0;
+    align-items: center;
+
+    @include ui.motion {
+      @include ui.transition((opacity, scale), 200ms, var(--ease-out));
+    }
+  }
+}
+
+@mixin toolbar {
+  .project-overview-toolbar {
+    position: relative;
+    height: ui.space(11);
+    width: 100%;
+  }
+
+  .project-overview-search-content {
+    gap: var(--spacing);
+    opacity: 1;
+    scale: 1;
+
+    &[data-search-open="true"] {
+      pointer-events: none;
+      opacity: 0;
+      scale: 0.95;
+    }
+  }
+}

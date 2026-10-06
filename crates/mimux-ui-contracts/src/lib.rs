@@ -99,6 +99,7 @@ pub mod test_ids {
     define_test_id!(APPLICATION_LANGUAGE, "application-language");
     define_test_id!(TERMINAL_SHELL_LIFECYCLE, "terminal-shell-lifecycle");
     define_test_id!(FILE_ICON_THEME, "file-icon-theme");
+    define_test_id!(TERMINAL_TAB_TITLE_MODE, "terminal-tab-title-mode");
     define_test_id!(
         WORKSPACE_RAIL_PREVIEW_TOGGLE,
         "workspace-rail-preview-toggle"

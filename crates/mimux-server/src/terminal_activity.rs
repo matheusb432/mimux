@@ -27,7 +27,7 @@ use mimux_models::{
     terminal_activity::{
         TerminalActivitySnapshot, TerminalActivitySubscriptions, TerminalAttentionReason,
         TerminalAttentionVersion, TerminalPaneForegrounds, TerminalSessionActivities,
-        TerminalSessionForegrounds,
+        TerminalSessionActivity, TerminalSessionScan,
     },
 };
 use push_gate::AttentionPushGate;
@@ -169,7 +169,7 @@ impl TerminalActivityMonitor {
         let client = Arc::new(client);
         let mut interests = self.interests.subscribe();
         let mut workers = HashMap::<SessionName, AttentionWorker>::new();
-        let mut available: Option<TerminalSessionForegrounds> = None;
+        let mut available: Option<TerminalSessionScan> = None;
         let mut inspection_failed = false;
         let mut targets = load_push_targets(&push.database).await;
         let mut gate = AttentionPushGate::default();
@@ -189,7 +189,7 @@ impl TerminalActivityMonitor {
                     let viewed: Vec<_> = interests
                         .borrow_and_update()
                         .values()
-                        .filter_map(|sessions| sessions.viewed().cloned())
+                        .filter_map(|sessions| sessions.viewed().map(|name| name.as_session_name().clone()))
                         .collect();
                     gate.viewed(&viewed);
                     !interests.borrow().is_empty() && available.is_none()
@@ -197,7 +197,7 @@ impl TerminalActivityMonitor {
                 change = push.committed_changes.recv() => {
                     match change {
                         Err(broadcast::error::RecvError::Closed) => break,
-                        Ok(CommittedChange::Profile(_)) => continue,
+                        Ok(CommittedChange::Profile(_) | CommittedChange::SystemSettings) => continue,
                         Ok(CommittedChange::ProjectCatalog | CommittedChange::PushSubscriptions)
                         | Err(broadcast::error::RecvError::Lagged(_)) => {}
                     }
@@ -211,7 +211,7 @@ impl TerminalActivityMonitor {
                     let viewed: Vec<_> = interests
                         .borrow()
                         .values()
-                        .filter_map(|sessions| sessions.viewed().cloned())
+                        .filter_map(|sessions| sessions.viewed().map(|name| name.as_session_name().clone()))
                         .collect();
                     if let Some(project) = gate.admit(&event.session, &targets, &viewed) {
                         sends.spawn(deliver_attention_push(
@@ -259,12 +259,20 @@ impl TerminalActivityMonitor {
             let desired: HashSet<SessionName> = interests
                 .borrow()
                 .values()
-                .flat_map(|sessions| sessions.names().iter().cloned())
+                .flat_map(|sessions| {
+                    sessions
+                        .names()
+                        .iter()
+                        .map(|name| name.as_session_name().clone())
+                })
                 .chain(targets.session_names().cloned())
                 .collect();
-            let live: Option<HashSet<_>> = available
-                .as_ref()
-                .map(|sessions| sessions.session_names().cloned().collect());
+            let live: Option<HashSet<_>> = available.as_ref().map(|sessions| {
+                sessions
+                    .session_names()
+                    .map(|name| name.as_session_name().clone())
+                    .collect()
+            });
             let removed: Vec<_> = workers
                 .keys()
                 .filter(|name| {
@@ -293,18 +301,20 @@ impl TerminalActivityMonitor {
 
     fn publish(
         &self,
-        available: Option<&TerminalSessionForegrounds>,
+        available: Option<&TerminalSessionScan>,
         workers: &HashMap<SessionName, AttentionWorker>,
     ) {
         let snapshot = available
             .and_then(|available| {
                 TerminalSessionActivities::try_new(available.session_names().map(|name| {
-                    (
-                        name.clone(),
-                        workers
-                            .get(name)
+                    let session = name.as_session_name();
+                    let activity = TerminalSessionActivity {
+                        attention: workers
+                            .get(session)
                             .and_then(|worker| *worker.version.borrow()),
-                    )
+                        title: available.title(session).cloned(),
+                    };
+                    (name.clone(), activity)
                 }))
                 .ok()
             })
@@ -325,13 +335,13 @@ impl TerminalActivityMonitor {
 fn sync_workers(
     workers: &mut HashMap<SessionName, AttentionWorker>,
     desired: &HashSet<SessionName>,
-    available: Option<&TerminalSessionForegrounds>,
+    available: Option<&TerminalSessionScan>,
     client: &Arc<impl TerminalActivityClient>,
     attention_events: &mpsc::Sender<AttentionEvent>,
 ) {
     for (name, foregrounds) in desired.iter().filter_map(|name| {
         available
-            .and_then(|available| available.panes(name))
+            .and_then(|available| available.foregrounds(name))
             .map(|foregrounds| (name, foregrounds))
     }) {
         workers
@@ -380,7 +390,7 @@ async fn deliver_attention_push(
 async fn scan_sessions(
     client: &impl TerminalActivityClient,
     inspection_failed: &mut bool,
-) -> Option<TerminalSessionForegrounds> {
+) -> Option<TerminalSessionScan> {
     let result = inspect_terminal_activity::execute(InspectTerminalActivity, client).await;
     if let Err(error) = &result
         && !*inspection_failed

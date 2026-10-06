@@ -1,0 +1,104 @@
+@use "../../../shared/styles/mixins" as ui;
+
+@mixin terminal-action-placement-panel-components {
+  .terminal-action-placement-panel {
+    border-top-style: solid;
+    border-top-width: 1px;
+    border-color: var(--line);
+    background-color: var(--surface2);
+    padding-inline: ui.space(3);
+    padding-block: ui.space(3);
+  }
+
+  .terminal-action-placement-error {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: ui.space(3);
+    border-radius: var(--radius-xl);
+    border-style: solid;
+    border-width: 1px;
+    border-color: var(--danger);
+    background-color: var(--danger);
+    padding-inline: ui.space(3);
+    padding-block: ui.space(2);
+    @include ui.type(xs);
+    color: var(--danger);
+
+    @supports (color: color-mix(in lab, red, red)) {
+      border-color: #{'color-mix(in oklab, var(--danger) 30%, transparent)'};
+      background-color: #{'color-mix(in oklab, var(--danger) 10%, transparent)'};
+    }
+  }
+}
+
+@mixin terminal-action-editor-section-composition {
+  .terminal-action-editor-section {
+    margin-top: ui.space(5);
+  }
+}
+
+@mixin shared-editor-styles {
+  .profile-editor-state {
+    display: flex;
+    min-height: 0;
+    flex: 1;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .profile-editor-status {
+    min-height: ui.space(11);
+    flex-shrink: 0;
+    border-top: 1px solid var(--line);
+    background-color: var(--surface);
+    padding-inline: ui.space(3);
+    padding-block: ui.space(2);
+    @include ui.type(xs);
+    line-height: var(--leading-relaxed);
+    color: var(--dim);
+
+    &:empty {
+      min-height: 0;
+      border-top-style: solid;
+      border-top-width: 0px;
+      padding-block: 0;
+    }
+  }
+
+  .profile-editor-scroll {
+    min-height: 0;
+    flex: 1;
+    overflow-y: auto;
+  }
+
+  .profile-editor-preview-section {
+    flex-shrink: 0;
+    border-bottom: 1px solid var(--line);
+    background-color: var(--bg);
+  }
+
+  .profile-editor-section-label {
+    @include ui.type(xs);
+    font-weight: var(--font-weight-bold);
+    letter-spacing: var(--tracking-overline);
+    color: var(--faint);
+    text-transform: uppercase;
+  }
+
+  .profile-editor-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    @include ui.type(base);
+    font-weight: var(--font-weight-bold);
+    letter-spacing: var(--tracking-tight);
+  }
+
+  .profile-editor-column {
+    display: flex;
+    min-height: 0;
+    flex: 1;
+    flex-direction: column;
+  }
+}

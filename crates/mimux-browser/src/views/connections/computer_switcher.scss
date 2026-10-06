@@ -1,0 +1,27 @@
+@use "../../shared/styles/mixins" as ui;
+
+@mixin styles {
+  .connection-device {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: ui.space(3);
+    border-top: 1px solid var(--line);
+    padding-block: ui.space(3);
+  }
+
+  .connection-device-details {
+    min-width: 0;
+    flex: 1;
+    overflow-wrap: anywhere;
+  }
+}
+
+@mixin presentation-styles {
+  .connection-device-actions {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: ui.space(2);
+  }
+}

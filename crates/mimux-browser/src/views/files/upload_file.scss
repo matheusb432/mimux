@@ -1,0 +1,80 @@
+@use "../../shared/styles/mixins" as ui;
+
+@mixin styles {
+  .files-upload-complete-name {
+    @include ui.type(base);
+    font-weight: var(--font-weight-semibold);
+    overflow-wrap: break-word;
+    color: var(--text);
+  }
+
+  .files-upload-complete-path {
+    font-family: "Maple Mono", ui-monospace, monospace;
+    @include ui.type(xs);
+    line-height: var(--leading-relaxed);
+    overflow-wrap: break-word;
+    color: var(--dim);
+  }
+
+  .files-upload-detail-name {
+    min-width: 0;
+    @include ui.type(base);
+    font-weight: var(--font-weight-semibold);
+    overflow-wrap: break-word;
+    color: var(--text);
+  }
+
+  .files-upload-detail-path {
+    min-width: 0;
+    font-family: "Maple Mono", ui-monospace, monospace;
+    @include ui.type(xs);
+    line-height: var(--leading-relaxed);
+    overflow-wrap: break-word;
+    color: var(--dim);
+  }
+
+  .files-upload-progress {
+    display: flex;
+    justify-content: center;
+    padding-top: ui.space(5);
+  }
+
+  .files-upload-error {
+    border-radius: var(--radius-lg);
+    border-style: solid;
+    border-width: 1px;
+    @include ui.alpha(border-color, var(--danger), 40%);
+    @include ui.alpha(background-color, var(--danger), 10%);
+    padding-inline: ui.space(3);
+    padding-block: ui.space(2);
+    @include ui.type(sm);
+    color: var(--danger);
+  }
+}
+
+@mixin presentation-styles {
+  .files-upload-complete-name {
+    margin-bottom: ui.space(2);
+  }
+
+  .files-upload-details {
+    display: grid;
+    gap: ui.space(5);
+    @include ui.type(sm);
+  }
+
+  .files-upload-detail {
+    display: grid;
+    gap: ui.space(0.5);
+  }
+
+  .files-upload-detail-label {
+    @include ui.type(xs);
+    font-weight: var(--font-weight-semibold);
+    color: var(--faint);
+  }
+
+  .files-upload-detail-size {
+    color: var(--text);
+  }
+}

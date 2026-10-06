@@ -43,42 +43,38 @@ pub(super) async fn load_terminal_keybar(
     transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     terminal_keybar_id: TerminalKeybarId,
 ) -> anyhow::Result<Option<TerminalKeybarConfiguration>> {
-    let keybar_exists = sqlx::query_scalar!(
-        "SELECT EXISTS(SELECT 1 FROM terminal_keybar WHERE terminal_keybar_id = ?1) AS `exists!: bool`",
-        terminal_keybar_id.as_ref(),
-    )
-    .fetch_one(&mut **transaction)
-    .await
-    .context("resolving terminal keybar")?;
-    if !keybar_exists {
-        return Ok(None);
-    }
     let rows = sqlx::query!(
         r#"
         SELECT
-            position AS "position!",
-            terminal_action_id AS "terminal_action_id!"
-        FROM terminal_keybar_action
-        WHERE terminal_keybar_id = ?1
-        ORDER BY position
+            action.position AS "position?",
+            action.terminal_action_id AS "terminal_action_id?"
+        FROM terminal_keybar AS keybar
+        LEFT JOIN terminal_keybar_action AS action
+          ON action.terminal_keybar_id = keybar.terminal_keybar_id
+        WHERE keybar.terminal_keybar_id = ?1
+        ORDER BY action.position
         "#,
         terminal_keybar_id.as_ref(),
     )
     .fetch_all(&mut **transaction)
     .await
     .context("reading terminal keybar actions")?;
+    if rows.is_empty() {
+        return Ok(None);
+    }
     let mut placements = Vec::with_capacity(rows.len());
     for row in rows {
+        let Some(action_id) = row.terminal_action_id else {
+            continue;
+        };
         let expected_position =
             i64::try_from(placements.len()).context("counting terminal keybar actions")?;
         anyhow::ensure!(
-            row.position == expected_position,
+            row.position == Some(expected_position),
             "stored terminal keybar has noncontiguous positions"
         );
-        placements.push(
-            TerminalActionId::try_new(row.terminal_action_id)
-                .context("decoding keybar action identity")?,
-        );
+        placements
+            .push(TerminalActionId::try_new(action_id).context("decoding keybar action identity")?);
     }
     TerminalKeybarConfiguration::try_new(placements)
         .context("validating stored terminal keybar configuration")

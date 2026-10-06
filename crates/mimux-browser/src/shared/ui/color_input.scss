@@ -1,0 +1,161 @@
+@use "../styles/mixins" as ui;
+
+@mixin base {
+  .ui-color-input {
+    display: block;
+    min-height: var(--spacing-touch-target);
+    width: 100%;
+    min-width: ui.space(16);
+    cursor: pointer;
+    border-radius: var(--radius-lg);
+    border-style: solid;
+    border-width: 1px;
+    border-color: var(--line);
+    background-color: var(--surface);
+    padding: var(--spacing);
+    outline-style: none;
+
+    &:focus {
+      border-color: var(--accent);
+    }
+
+    &:focus-visible {
+      @include ui.focus-ring(var(--accent));
+      @include ui.alpha(--focus-ring-color, var(--accent), 25%);
+    }
+
+    &:disabled {
+      cursor: default;
+      opacity: 60%;
+    }
+  }
+
+  .ui-color-input-swatch {
+    display: block;
+    height: ui.space(8);
+    width: 100%;
+    border-radius: var(--radius-sm);
+  }
+
+  .ui-color-spectrum {
+    position: relative;
+    aspect-ratio: 4/3;
+    width: 100%;
+    flex-shrink: 0;
+    cursor: crosshair;
+    touch-action: none;
+    border-radius: var(--radius-xl);
+    background-image: linear-gradient(to top, #000, transparent), linear-gradient(to right, #fff, transparent);
+  }
+
+  .ui-color-spectrum-marker {
+    pointer-events: none;
+    position: absolute;
+    width: ui.space(5);
+    height: ui.space(5);
+    translate: -50% -50%;
+    border-radius: ui.$round-radius;
+    border-style: solid;
+    border-width: 2px;
+    border-color: var(--color-white);
+    @include ui.focus-ring(color-mix(in oklab, var(--color-black) 60%, transparent), 1px);
+  }
+
+  .ui-color-slider-label {
+    display: grid;
+    min-height: var(--spacing-touch-target);
+    grid-template-columns: 6rem 1fr;
+    align-items: center;
+    gap: ui.space(3);
+    @include ui.type(xs);
+    font-weight: var(--font-weight-semibold);
+    color: var(--dim);
+  }
+
+  .ui-color-slider {
+    min-height: var(--spacing-touch-target);
+    width: 100%;
+    min-width: 0;
+    cursor: pointer;
+    appearance: none;
+    background-color: transparent;
+
+    &:focus-visible {
+      outline-style: solid;
+      outline-width: 2px;
+      outline-color: var(--accent);
+    }
+
+    &::-webkit-slider-runnable-track {
+      height: ui.space(2);
+      border-radius: ui.$round-radius;
+      background-color: var(--surface2);
+    }
+
+    &::-moz-range-track {
+      height: ui.space(2);
+      border-radius: ui.$round-radius;
+      background-color: var(--surface2);
+    }
+
+    &::-webkit-slider-thumb {
+      margin-top: ui.space(-1.5);
+      width: ui.space(5);
+      height: ui.space(5);
+      appearance: none;
+      border-radius: ui.$round-radius;
+      border-style: solid;
+      border-width: 2px;
+      border-color: var(--text);
+      background-color: var(--accent);
+    }
+
+    &::-moz-range-thumb {
+      width: ui.space(5);
+      height: ui.space(5);
+      border-radius: ui.$round-radius;
+      border-style: solid;
+      border-width: 2px;
+      border-color: var(--text);
+      background-color: var(--accent);
+    }
+  }
+
+  .ui-color-slider-hue {
+    &::-webkit-slider-runnable-track {
+      background: linear-gradient(to right, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00);
+    }
+
+    &::-moz-range-track {
+      background: linear-gradient(to right, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00);
+    }
+  }
+
+  .ui-color-preview {
+    width: ui.space(11);
+    height: ui.space(11);
+    flex-shrink: 0;
+    border-radius: var(--radius-lg);
+    border-style: solid;
+    border-width: 1px;
+    border-color: var(--line);
+  }
+}
+
+@mixin presentation {
+  .ui-color-input-sliders {
+    margin-top: ui.space(3);
+
+    & > :not(:last-child) {
+      margin-block-start: 0;
+      margin-block-end: ui.space(2);
+    }
+  }
+
+  .ui-color-input-footer {
+    margin-top: ui.space(3);
+    display: flex;
+    align-items: flex-start;
+    gap: ui.space(3);
+  }
+}

@@ -11,7 +11,7 @@ pub fn Overline(children: Children) -> impl IntoView {
 #[component]
 pub fn Eyebrow(children: Children) -> impl IntoView {
     view! {
-        <div data-testid=test_ids::EYEBROW.value() class="mx-1 mb-2 mt-2">
+        <div data-testid=test_ids::EYEBROW.value() class="ui-eyebrow">
             <Overline>{children()}</Overline>
         </div>
     }

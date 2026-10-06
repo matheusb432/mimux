@@ -23,20 +23,20 @@ fn joystick_pair() -> AnyView {
 
     view! {
         <ComponentPreview>
-            <div class="relative h-112 w-full overflow-hidden bg-bg2">
-                <div class="absolute inset-x-5 top-5 z-10 text-center">
-                    <div class="text-sm font-semibold text-text">"Axis Gate"</div>
+            <div class="joystick-story">
+                <div class="joystick-story-heading">
+                    <div class="joystick-story-title">"Axis Gate"</div>
                 </div>
 
-                <div class="absolute inset-x-9 top-28 bottom-22 overflow-hidden rounded-xl border border-line bg-bg px-5 py-4 font-mono text-caption leading-5 text-dim opacity-75">
-                    <div class="text-accent">"mimux / terminal"</div>
+                <div class="joystick-story-terminal">
+                    <div class="joystick-story-prompt">"mimux / terminal"</div>
                     <div>"$ git status --short"</div>
                     <div>"$ cargo test -p mimux-browser"</div>
-                    <div class="text-faint">"running terminal interaction tests..."</div>
+                    <div class="joystick-story-output">"running terminal interaction tests..."</div>
                     <div>"test result: ok"</div>
                 </div>
 
-                <div class="absolute inset-x-9 top-1/2 z-20 flex -translate-y-1/2 items-center justify-between">
+                <div class="joystick-story-controls">
                     <Joystick
                         axes=JoystickAxes::HorizontalAndVertical
                         aria_label="Keyboard joystick".to_owned()
@@ -68,8 +68,8 @@ fn joystick_pair() -> AnyView {
                     </Joystick>
                 </div>
 
-                <div class="absolute inset-x-4 bottom-4 flex items-center justify-center gap-2 font-mono text-micro text-dim">
-                    <span class="rounded-md border border-line bg-surface px-2 py-1">
+                <div class="joystick-story-status">
+                    <span class="joystick-story-status-item">
                         {move || {
                             keyboard_direction
                                 .get()
@@ -79,7 +79,7 @@ fn joystick_pair() -> AnyView {
                                 )
                         }}
                     </span>
-                    <span class="rounded-md border border-line bg-surface px-2 py-1">
+                    <span class="joystick-story-status-item">
                         {move || format!("scroll {:+}", scroll_ticks.get())}
                     </span>
                 </div>

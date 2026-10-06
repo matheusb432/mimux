@@ -1,31 +1,44 @@
 use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
-use mimux_models::ProjectId;
+use mimux_models::{ProjectId, connections::ConfiguredServerPort};
 
-/// Manages the local Mimux service, access, and projects.
+/// Manages the local Mimux service and its workspace resources.
 #[derive(Debug, Parser)]
 #[command(name = "mimux", version, about = "Install and manage Mimux", styles = clap_cargo::style::CLAP_STYLING)]
 pub struct Cli {
     /// Loopback port used by mimux-server. Defaults to `MIMUX_PORT`, config, then 7681.
     #[arg(long, global = true, value_parser = parse_port)]
-    pub port: Option<u16>,
+    pub port: Option<ConfiguredServerPort>,
     #[command(subcommand)]
     pub command: Command,
 }
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Open, stop, or configure the managed Ghostty desktop.
+    #[cfg(feature = "ghostty")]
+    Ghostty(crate::ghostty::GhosttyArgs),
+    /// Manage terminal sessions, actions, layouts, and controls.
+    Terminal(crate::terminal::TerminalArgs),
     /// Prepare Mimux, start it when needed, and open Connections.
     Connect(ConnectArgs),
     /// Manage local network access without restarting terminals.
     Lan(LanArgs),
     /// Print a 15-minute pairing code, link, and QR for another device.
     Pair(PairArgs),
-    /// List or revoke paired browsers.
+    /// Pair, list, or revoke device credentials.
     Devices(DeviceArgs),
-    /// Add, list, inspect, pause, or resume managed projects.
+    /// Manage projects and their terminal sessions.
     Project(ProjectArgs),
+    /// Manage profiles, project membership, and saved terminal tabs.
+    Profile(crate::profile::Arguments),
+    /// Read and change persisted system settings.
+    Settings(crate::settings::Arguments),
+    /// Manage the server push key and push subscriptions.
+    Push(crate::push::Arguments),
+    /// Upload files through the server's ordinary upload API.
+    File(crate::file::Arguments),
     #[command(about = "Export or import portable Mimux data for cross-machine handoff.")]
     Data(DataArgs),
     /// Validate prerequisites and register the stopped user service.
@@ -105,7 +118,7 @@ pub enum LanCommand {
     Enable {
         /// LAN listener port. Reuses the saved port or selects one on first use.
         #[arg(long, value_parser = parse_port)]
-        listen_port: Option<u16>,
+        listen_port: Option<ConfiguredServerPort>,
     },
     /// Report LAN listener and IP addresses.
     Status(StatusArgs),
@@ -128,6 +141,7 @@ pub struct PairArgs {
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
 pub enum PairRoute {
+    Local,
     Lan,
     Tailscale,
 }
@@ -140,6 +154,8 @@ pub struct DeviceArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum DeviceCommand {
+    /// Exchange a pairing code and return the device ID and session cookie as JSON.
+    Pair(crate::connections::PairDeviceArguments),
     /// List browsers authorized to use this computer.
     List(StatusArgs),
     /// Revoke one browser and close its active connections.
@@ -156,6 +172,28 @@ pub struct ProjectArgs {
 pub enum ProjectCommand {
     /// Add one managed project from a JSON object.
     Add(Box<crate::project::add::Arguments>),
+    /// Change selected project settings from a JSON object.
+    Edit(Box<crate::project::edit::Arguments>),
+    /// Delete a project and its profile memberships and saved tabs.
+    Delete {
+        #[arg(value_parser = parse_project_id)]
+        project_id: ProjectId,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Replace the project's icon, color override, and tab title policy.
+    Appearance(crate::project::edit::AppearanceArguments),
+    /// Create named terminal sessions for a managed project.
+    Sessions {
+        #[arg(value_parser = parse_project_id)]
+        project_id: ProjectId,
+        #[arg(required = true, num_args = 1.., value_parser = crate::terminal::parse_session_name)]
+        session_names: Vec<mimux_models::SessionName>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Upload a file to the project's confirmed upload destination.
+    Upload(crate::file::ProjectUploadArguments),
     /// List all projects, including paused projects, in project-ID order.
     List {
         /// Emit complete project records as JSON.
@@ -220,18 +258,15 @@ pub enum DataCommand {
     },
 }
 
-fn parse_project_id(value: &str) -> Result<ProjectId, String> {
-    ProjectId::try_new(value).map_err(|_| "project ID must contain 2–4 ASCII letters".to_owned())
+pub(crate) fn parse_project_id(value: &str) -> Result<ProjectId, String> {
+    ProjectId::try_new(value.to_owned())
+        .map_err(|_| "project ID must contain 2–4 ASCII letters".to_owned())
 }
 
-fn parse_port(value: &str) -> Result<u16, String> {
-    let port = value
-        .parse::<u16>()
-        .map_err(|_| "port must be an integer from 1 through 65535".to_owned())?;
-    if port == 0 {
-        return Err("port must be an integer from 1 through 65535".to_owned());
-    }
-    Ok(port)
+fn parse_port(value: &str) -> Result<ConfiguredServerPort, String> {
+    value
+        .parse()
+        .map_err(|error: mimux_models::connections::ConfiguredServerPortError| error.to_string())
 }
 
 #[cfg(test)]
@@ -260,13 +295,51 @@ mod tests {
         let before = Cli::try_parse_from(["mimux", "--port", "9000", "status"]).unwrap();
         let after =
             Cli::try_parse_from(["mimux", "tailscale", "status", "--port", "9000"]).unwrap();
-        assert_eq!(before.port, Some(9000));
-        assert_eq!(after.port, Some(9000));
+        assert_eq!(
+            before.port,
+            Some(ConfiguredServerPort::try_new(9000).unwrap())
+        );
+        assert_eq!(
+            after.port,
+            Some(ConfiguredServerPort::try_new(9000).unwrap())
+        );
     }
 
     #[test]
     fn rejects_port_zero() {
         assert!(Cli::try_parse_from(["mimux", "--port", "0", "status"]).is_err());
+    }
+
+    #[test]
+    fn domain_ids_and_revisions_reject_zero_and_integer_overflow() {
+        for prefix in [
+            ["mimux", "profile", "get"].as_slice(),
+            &["mimux", "terminal", "action", "get"],
+            &["mimux", "terminal", "menu", "get"],
+            &["mimux", "terminal", "keybar", "get"],
+            &["mimux", "terminal", "layout", "get"],
+            &["mimux", "terminal", "controls", "get"],
+        ] {
+            assert!(Cli::try_parse_from(prefix.iter().copied().chain(["1"])).is_ok());
+            for value in ["0", "9223372036854775808"] {
+                assert!(Cli::try_parse_from(prefix.iter().copied().chain([value])).is_err());
+            }
+        }
+        for (revision, valid) in [("1", true), ("0", false), ("9223372036854775808", false)] {
+            assert_eq!(
+                Cli::try_parse_from([
+                    "mimux",
+                    "terminal",
+                    "controls",
+                    "delete",
+                    "1",
+                    "--expected-revision",
+                    revision,
+                ])
+                .is_ok(),
+                valid,
+            );
+        }
     }
 
     #[test]

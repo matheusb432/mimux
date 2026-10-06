@@ -13,22 +13,22 @@ pub fn Checkbox(
 ) -> impl IntoView {
     view! {
         <label
-            class="relative ui-checkbox-row"
+            class="ui-checkbox-row"
             class:ui-checkbox-row-checked=move || checked.get()
             class:ui-checkbox-row-unchecked=move || !checked.get()
-            class:cursor-pointer=move || !disabled.get()
+            class:ui-checkbox-row-enabled=move || !disabled.get()
             class:ui-checkbox-row-disabled=move || disabled.get()
         >
             <input
                 type="checkbox"
-                class="peer sr-only"
+                class="ui-checkbox-input"
                 aria-label=aria_label
                 prop:checked=move || checked.get()
                 prop:disabled=move || disabled.get()
                 on:change=move |event| on_change.run(event_target_checked(&event))
             />
             <span class="ui-checkbox-control" aria-hidden="true">
-                <span class:invisible=move || !checked.get()>
+                <span class:ui-checkbox-check-hidden=move || !checked.get()>
                     <LucideIcon icon=icondata::LuCheck size=14 />
                 </span>
             </span>

@@ -6,9 +6,9 @@ use leptos_forms_rs::{
 };
 use mimux_models::{
     TerminalActionAppearance, TerminalActionConfiguration, TerminalActionDefinition,
-    TerminalActionIcon, TerminalActionLabel, TerminalActionText, TerminalKeyCombination,
-    TerminalKeyCombinationKey, TerminalKeyCombinationModifier, TerminalTextAction,
-    rgb_color::RgbColor,
+    TerminalActionIcon, TerminalActionLabel, TerminalActionLabelError, TerminalActionText,
+    TerminalActionTextError, TerminalKeyCombination, TerminalKeyCombinationKey,
+    TerminalKeyCombinationModifier, TerminalTextAction, rgb_color::RgbColor,
 };
 use serde::{Deserialize, Serialize};
 
@@ -220,15 +220,14 @@ impl ActionFormValues {
     }
 
     fn validated_label(&self) -> Result<Option<TerminalActionLabel>, ActionConfigurationError> {
-        if self.label.trim().is_empty() {
-            return Ok(None);
+        match TerminalActionLabel::try_new(self.label.clone()) {
+            Ok(label) => Ok(Some(label)),
+            Err(TerminalActionLabelError::Empty) => Ok(None),
+            Err(TerminalActionLabelError::TooLong) => Err(ActionConfigurationError::LabelTooLong),
+            Err(TerminalActionLabelError::ControlCharacter) => {
+                Err(ActionConfigurationError::InvalidLabel)
+            }
         }
-        if self.label.len() > 64 {
-            return Err(ActionConfigurationError::LabelTooLong);
-        }
-        TerminalActionLabel::try_new(&self.label)
-            .map(Some)
-            .map_err(|_| ActionConfigurationError::InvalidLabel)
     }
 
     pub(super) fn validated_color(&self) -> Result<Option<RgbColor>, ActionConfigurationError> {
@@ -241,7 +240,7 @@ impl ActionFormValues {
     }
 
     fn validated_icon(&self) -> Result<TerminalActionIcon, ActionConfigurationError> {
-        TerminalActionIcon::try_new(&self.icon_id)
+        TerminalActionIcon::try_new(self.icon_id.clone())
             .map_err(|_| ActionConfigurationError::InvalidIcon)
     }
 
@@ -449,14 +448,11 @@ fn build_text_definition(
     text: &str,
     submit: bool,
 ) -> Result<TerminalActionDefinition, ActionConfigurationError> {
-    if text.is_empty() {
-        return Err(ActionConfigurationError::MissingText);
-    }
-    if text.len() > 512 {
-        return Err(ActionConfigurationError::TextTooLong);
-    }
-    let text =
-        TerminalActionText::try_new(text).map_err(|_| ActionConfigurationError::InvalidText)?;
+    let text = TerminalActionText::try_new(text.to_owned()).map_err(|error| match error {
+        TerminalActionTextError::Empty => ActionConfigurationError::MissingText,
+        TerminalActionTextError::TooLong => ActionConfigurationError::TextTooLong,
+        TerminalActionTextError::ControlCharacter => ActionConfigurationError::InvalidText,
+    })?;
     Ok(TerminalActionDefinition::Text(TerminalTextAction::new(
         text, submit,
     )))
@@ -531,7 +527,7 @@ mod tests {
             values.submit_text = submit;
             let configuration = values.configuration(None).unwrap();
             let expected = TerminalActionDefinition::Text(TerminalTextAction::new(
-                TerminalActionText::try_new("git status --short").unwrap(),
+                TerminalActionText::try_new("git status --short".to_owned()).unwrap(),
                 submit,
             ));
 
@@ -560,6 +556,28 @@ mod tests {
     }
 
     #[test]
+    fn form_labels_use_the_trimmed_length_and_the_constructor_error() {
+        let mut values = valid_action_form_values(ActionDefinitionKind::Text);
+        let label = "x".repeat(64);
+        values.label = format!("  {label}  ");
+        let configuration = values.configuration(None).unwrap();
+        assert_eq!(
+            configuration.label().map(AsRef::as_ref),
+            Some(label.as_str())
+        );
+        for (label, expected) in [
+            ("x".repeat(65), ActionConfigurationError::LabelTooLong),
+            (
+                format!("\0{}", " ".repeat(64)),
+                ActionConfigurationError::InvalidLabel,
+            ),
+        ] {
+            values.label = label;
+            assert_eq!(values.configuration(None), Err(expected));
+        }
+    }
+
+    #[test]
     fn existing_strict_shortcuts_are_editable() {
         let definition = build_keypress_definition(Some(
             KeyCombination::try_new('G', KeyCombinationModifier::Control).unwrap(),
@@ -575,13 +593,16 @@ mod tests {
     #[test]
     fn unsupported_definitions_are_preserved_while_editing_metadata() {
         let definition = TerminalActionDefinition::KeyCombination(
-            TerminalKeyCombination::try_new(TerminalKeyCombinationKey::try_new("|").unwrap(), None)
-                .unwrap(),
+            TerminalKeyCombination::try_new(
+                TerminalKeyCombinationKey::try_new("|".to_owned()).unwrap(),
+                None,
+            )
+            .unwrap(),
         );
 
         let initial = TerminalActionConfiguration::new(
-            Some(TerminalActionLabel::try_new("Pipe input").unwrap()),
-            TerminalActionIcon::try_new("split").unwrap(),
+            Some(TerminalActionLabel::try_new("Pipe input".to_owned()).unwrap()),
+            TerminalActionIcon::try_new("split".to_owned()).unwrap(),
             definition.clone(),
         );
         let setup = ActionFormSetup::new(Some(initial), mimux_i18n::Locale::en);
@@ -597,10 +618,10 @@ mod tests {
     #[test]
     fn existing_text_actions_are_editable_with_their_submit_choice() {
         let configuration = TerminalActionConfiguration::new(
-            Some(TerminalActionLabel::try_new("Git status").unwrap()),
-            TerminalActionIcon::try_new("terminal").unwrap(),
+            Some(TerminalActionLabel::try_new("Git status".to_owned()).unwrap()),
+            TerminalActionIcon::try_new("terminal".to_owned()).unwrap(),
             TerminalActionDefinition::Text(TerminalTextAction::new(
-                TerminalActionText::try_new("git status").unwrap(),
+                TerminalActionText::try_new("git status".to_owned()).unwrap(),
                 true,
             )),
         );

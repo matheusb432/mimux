@@ -93,15 +93,15 @@ pub(crate) fn FileNameLabel(
     let base = base.to_owned();
     let extension = extension.to_owned();
     view! {
-        <span class="flex min-w-0 max-w-full" title=name>
-            <span class="min-w-0 truncate">
+        <span class="ui-file-name" title=name>
+            <span class="ui-file-name-stem">
                 <HighlightedText
                     text=base
                     indices=base_indices
                     match_test_id=match_test_id.clone()
                 />
             </span>
-            <span class="shrink-0">
+            <span class="ui-file-name-extension">
                 <HighlightedText text=extension indices=extension_indices match_test_id />
             </span>
         </span>
@@ -142,7 +142,10 @@ pub fn DirectoryBreadcrumbs(
                         {(index > 0)
                             .then(|| {
                                 view! {
-                                    <span class="shrink-0 text-faint" aria-hidden="true">
+                                    <span
+                                        class="ui-file-system-breadcrumb-separator"
+                                        aria-hidden="true"
+                                    >
                                         "/"
                                     </span>
                                 }

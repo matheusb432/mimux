@@ -1,0 +1,52 @@
+@use "../../app.scss" as app-root;
+@use "../../views/profiles/profile_appearance" as profile-appearance;
+@use "../../shared/ui/badge" as badge;
+@use "../../shared/ui/notice_panel" as notice-panel;
+@use "../../shared/ui/button" as button;
+@use "../../shared/ui/icon_button" as icon-button;
+@use "../../shared/ui/card" as card;
+@use "../../shared/ui/highlighted_text" as highlighted-text;
+@use "../../shared/ui/loading_ping" as loading-ping;
+@use "../../shared/ui/radial_progress" as radial-progress;
+@use "../../shared/ui/field_error" as field-error;
+@use "../../shared/ui/field_label" as field-label;
+@use "../../shared/ui/note" as note;
+@use "../../shared/ui/eyebrow" as eyebrow;
+@use "../../shared/ui/status_state" as status-state;
+@use "../../shared/toast/toast_context" as toast-context;
+@use "../../shared/ui/chevron" as chevron;
+@use "../../shared/ui/file_icon" as file-icon;
+@use "../../shared/ui/accessibility" as accessibility;
+
+@layer components {
+  @include badge.base;
+  @include notice-panel.base;
+  @include button.base;
+  @include icon-button.base;
+  @include profile-appearance.mark-styles;
+  @include card.base;
+  @include highlighted-text.base;
+  @include loading-ping.base;
+  @include radial-progress.base;
+  @include field-error.base;
+  @include field-label.base;
+  @include note.base;
+  @include eyebrow.base;
+  @include status-state.base;
+  @include app-root.tab-bar-styles;
+  @include toast-context.base;
+}
+
+@layer compositions {
+  @include chevron.presentation;
+  @include file-icon.presentation;
+  @include eyebrow.presentation;
+  @include field-error.presentation;
+  @include card.presentation;
+  @include notice-panel.presentation;
+  @include loading-ping.presentation;
+  @include status-state.presentation;
+  @include icon-button.presentation;
+  @include toast-context.presentation;
+  @include accessibility.presentation;
+}

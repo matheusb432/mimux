@@ -1,6 +1,9 @@
 use std::sync::Arc;
 
-use mimux_models::{SessionName, TerminalShellLifecycle, terminal::dimensions::TerminalDimensions};
+use mimux_models::{
+    SessionName, TerminalShellLifecycle,
+    terminal::{TerminalVisibility, dimensions::TerminalDimensions},
+};
 use thiserror::Error;
 
 use super::resolve_terminal_target;
@@ -9,6 +12,7 @@ use crate::ports::{TerminalClient, TerminalClientError, TerminalSession};
 pub struct OpenTerminal {
     pub session_name: SessionName,
     pub dimensions: TerminalDimensions,
+    pub visibility: TerminalVisibility,
 }
 
 pub struct OpenedTerminal {
@@ -46,7 +50,9 @@ pub async fn execute(
         if !terminal.target_exists(&target)? {
             return Ok(None);
         }
-        terminal.open(&target, command.dimensions).map(Some)
+        terminal
+            .open(&target, command.dimensions, command.visibility)
+            .map(Some)
     })
     .await
     .map_err(Error::Worker)??;

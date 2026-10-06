@@ -8,10 +8,12 @@ use std::{
 
 use mimux_application::ports::{
     TerminalClient, TerminalClientError, TerminalIo, TerminalSession, TerminalTarget,
-    TerminalWorkingDirectory, TerminalWorkingDirectoryError,
+    TerminalVisibilityControl, TerminalWorkingDirectory, TerminalWorkingDirectoryError,
 };
 use mimux_models::{
-    ProjectPath, SessionName, SessionNameError, terminal::dimensions::TerminalDimensions,
+    ProjectPath, SessionName, SessionNameError,
+    files::AbsolutePath,
+    terminal::{TerminalVisibility, dimensions::TerminalDimensions},
 };
 
 use super::{
@@ -78,24 +80,6 @@ fn has_session<D: MultiplexerDriver>(driver: &D, name: &SessionName) -> Result<b
     driver.session_exists(name)
 }
 
-fn delete_session<D: MultiplexerDriver>(driver: &D, name: &SessionName) -> anyhow::Result<bool> {
-    if !has_session(driver, name).map_err(anyhow::Error::msg)? {
-        return Ok(false);
-    }
-    let output = run_bounded(
-        D::LABEL,
-        &mut driver.delete_session_command(name),
-        ChildProcessVerbosity::Info,
-    )
-    .map_err(anyhow::Error::msg)?;
-    anyhow::ensure!(
-        output.status.success(),
-        "{}",
-        output_failure(D::LABEL, "delete session", &output)
-    );
-    Ok(true)
-}
-
 fn create_detached_session<D: MultiplexerDriver>(
     driver: &D,
     server_start: MultiplexerServerStart,
@@ -151,7 +135,12 @@ fn session_target<D: MultiplexerDriver>(
 
 impl<D: MultiplexerDriver> TerminalClient for MultiplexerAdapter<D> {
     fn delete(&self, session_name: &SessionName) -> Result<bool, TerminalClientError> {
-        delete_session(&self.driver, session_name).map_err(TerminalClientError::Deletion)
+        if !D::addresses(session_name) {
+            return Ok(false);
+        }
+        self.driver
+            .delete_session(session_name)
+            .map_err(TerminalClientError::Deletion)
     }
 
     fn session_names(&self) -> Result<Vec<SessionName>, TerminalClientError> {
@@ -170,20 +159,26 @@ impl<D: MultiplexerDriver> TerminalClient for MultiplexerAdapter<D> {
         &self,
         target: &TerminalTarget,
         dimensions: TerminalDimensions,
+        visibility: TerminalVisibility,
     ) -> Result<Box<dyn TerminalSession>, TerminalClientError> {
         let session_name = session_target::<D>(target)?;
         let spec = ChildSpec {
             program: self.driver.executable().to_owned(),
-            args: D::attach_args(session_name),
+            args: D::attach_args(session_name, visibility),
         };
         let process =
             PtyProcess::spawn(&spec, &self.home, dimensions).map_err(TerminalClientError::Open)?;
+        let visibility_control = Arc::new(ClientVisibility {
+            driver: self.driver.clone(),
+            client_tty: process.tty_name(),
+        });
         Ok(Box::new(MultiplexerTerminalSession {
             process,
             working_directory: Arc::new(SessionWorkingDirectory {
                 driver: self.driver.clone(),
                 session_name: session_name.clone(),
             }),
+            visibility_control,
         }))
     }
 
@@ -220,16 +215,15 @@ impl<D: MultiplexerDriver> Multiplexer for MultiplexerAdapter<D> {
         .is_ok_and(|status| status.success())
     }
 
-    fn attach_or_create(&self, raw_name: &str) -> Result<(), MultiplexerError> {
-        let name = SessionName::try_new(raw_name.to_owned())?;
-        if !D::addresses(&name) {
+    fn attach_or_create(&self, name: &SessionName) -> Result<(), MultiplexerError> {
+        if !D::addresses(name) {
             return Err(MultiplexerError::Name(SessionNameError));
         }
         run_interactive(
             D::LABEL,
             &mut self
                 .driver
-                .attach_or_create_command(self.server_start, &name),
+                .attach_or_create_command(self.server_start, name),
         )
     }
 }
@@ -240,16 +234,32 @@ struct SessionWorkingDirectory<D> {
 }
 
 impl<D: MultiplexerDriver> TerminalWorkingDirectory for SessionWorkingDirectory<D> {
-    fn current_directory(&self) -> Result<PathBuf, TerminalWorkingDirectoryError> {
+    fn current_directory(&self) -> Result<AbsolutePath, TerminalWorkingDirectoryError> {
         self.driver
             .session_working_directory(&self.session_name)
             .map_err(TerminalWorkingDirectoryError::Inspection)
     }
 }
 
+struct ClientVisibility<D> {
+    driver: D,
+    client_tty: Option<PathBuf>,
+}
+
+impl<D: MultiplexerDriver> TerminalVisibilityControl for ClientVisibility<D> {
+    fn set_visibility(&self, visibility: TerminalVisibility) -> anyhow::Result<()> {
+        let client_tty = self
+            .client_tty
+            .as_deref()
+            .ok_or_else(|| anyhow::anyhow!("the attachment's terminal has no device name"))?;
+        self.driver.set_client_visibility(client_tty, visibility)
+    }
+}
+
 struct MultiplexerTerminalSession {
     process: PtyProcess,
     working_directory: Arc<dyn TerminalWorkingDirectory>,
+    visibility_control: Arc<dyn TerminalVisibilityControl>,
 }
 
 impl TerminalSession for MultiplexerTerminalSession {
@@ -261,8 +271,12 @@ impl TerminalSession for MultiplexerTerminalSession {
         self.working_directory.clone()
     }
 
-    fn resize(&self, cols: u16, rows: u16) -> anyhow::Result<()> {
-        self.process.resize(cols, rows)
+    fn visibility_control(&self) -> Arc<dyn TerminalVisibilityControl> {
+        self.visibility_control.clone()
+    }
+
+    fn resize(&self, dimensions: TerminalDimensions) -> anyhow::Result<()> {
+        self.process.resize(dimensions)
     }
 
     fn shutdown(self: Box<Self>) {

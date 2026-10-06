@@ -1,6 +1,7 @@
 use super::{
     ProjectColor, ProjectFileIgnoreMode, ProjectMuxSessionName, ProjectName, ProjectPath,
-    ProjectPushNotifications, ViewableFileExtensions, upload_directory::ProjectUploadDirectory,
+    ProjectPushNotifications, ViewableFileExtensions, quick_read::ProjectQuickReadMode,
+    upload_directory::ProjectUploadDirectory,
 };
 use crate::{PatchField, SetField, terminal_layout::ProjectTerminalLayout};
 
@@ -12,6 +13,7 @@ pub struct ProjectChanges {
     pub mux_session_name: SetField<ProjectMuxSessionName>,
     pub color: PatchField<ProjectColor>,
     pub viewable_extensions: SetField<ViewableFileExtensions>,
+    pub quick_read_mode: SetField<ProjectQuickReadMode>,
     pub file_ignore_mode: SetField<ProjectFileIgnoreMode>,
     pub upload_directory: SetField<ProjectUploadDirectory>,
     pub terminal_layout: SetField<ProjectTerminalLayout>,
@@ -26,6 +28,7 @@ impl ProjectChanges {
             && self.mux_session_name.is_unchanged()
             && self.color.is_unchanged()
             && self.viewable_extensions.is_unchanged()
+            && self.quick_read_mode.is_unchanged()
             && self.file_ignore_mode.is_unchanged()
             && self.upload_directory.is_unchanged()
             && self.push_notifications.is_unchanged()

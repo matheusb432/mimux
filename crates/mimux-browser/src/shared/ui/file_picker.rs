@@ -42,7 +42,7 @@ pub fn FilePicker(
         <input
             node_ref=control.input
             type="file"
-            class="hidden"
+            class="ui-file-picker-input"
             data-testid=test_id
             prop:disabled=move || disabled.get()
             on:change=move |event| {

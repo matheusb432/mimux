@@ -87,8 +87,8 @@ pub fn TextInput(
     let error_description_id = error_id.clone();
 
     view! {
-        <div class="ui-text-field w-full" data-feedback=error.is_some().then_some("true")>
-            <div class="relative w-full">
+        <div class="ui-text-field" data-feedback=error.is_some().then_some("true")>
+            <div class="ui-text-field-control">
                 <input
                     id=id
                     name=name
@@ -97,12 +97,12 @@ pub fn TextInput(
                     type=input_type.as_html_type()
                     inputmode=input_mode
                     autocomplete=autocomplete
-                    class="peer ui-text-input"
+                    class="ui-text-input"
                     class:ui-text-input-standard=size == TextInputSize::Standard
                     class:ui-text-input-compact=size == TextInputSize::Compact
                     class:ui-text-input-inset=inset
                     class:ui-text-input-raised=raised
-                    class:pl-10=has_leading
+                    class:ui-text-input-with-leading=has_leading
                     aria-label=aria_label
                     aria-invalid=move || has_error.get().then_some("true")
                     aria-describedby=move || {
@@ -126,8 +126,8 @@ pub fn TextInput(
                 />
                 <span
                     class="ui-text-input-error-overlay"
-                    class:rounded-lg=inset
-                    class:rounded-xl=raised
+                    class:ui-text-input-error-overlay-inset=inset
+                    class:ui-text-input-error-overlay-raised=raised
                     aria-hidden="true"
                 ></span>
                 {leading

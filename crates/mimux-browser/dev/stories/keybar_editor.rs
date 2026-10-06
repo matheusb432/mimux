@@ -326,7 +326,7 @@ fn KeybarEditorPreview(initial_targets: Vec<PreviewTerminalActionTarget>) -> imp
 
     view! {
         <ComponentPreview>
-            <div data-component-preview-fill class="flex h-112 flex-col overflow-hidden bg-bg2">
+            <div data-component-preview-fill class="editor-story">
                 <PreviewKeybarEditorHeader state />
                 {move || {
                     if state.creating_action.get() {
@@ -345,10 +345,7 @@ fn KeybarEditorPreview(initial_targets: Vec<PreviewTerminalActionTarget>) -> imp
                         view! { <PreviewKeybarEditorBody state /> }.into_any()
                     }
                 }}
-                <p
-                    class="min-h-11 shrink-0 border-t border-line bg-surface px-3 py-2 text-xs leading-relaxed text-dim"
-                    aria-live="polite"
-                >
+                <p class="editor-story-status" aria-live="polite">
                     {move || state.status.get()}
                 </p>
             </div>
@@ -362,7 +359,7 @@ fn PreviewKeybarEditorHeader(state: PreviewKeybarEditorState) -> impl IntoView {
     let save_disabled = Signal::derive(move || !dirty.get());
 
     view! {
-        <header class="flex min-h-16 items-center gap-2 border-b border-line bg-surface px-3 py-2">
+        <header class="editor-story-header">
             <Show when=move || state.creating_action.get()>
                 <IconButton
                     aria_label="Back"
@@ -371,9 +368,9 @@ fn PreviewKeybarEditorHeader(state: PreviewKeybarEditorState) -> impl IntoView {
                     <LucideIcon icon=icondata::LuArrowLeft size=18 />
                 </IconButton>
             </Show>
-            <div class="min-w-0 flex-1">
-                <div class="flex min-w-0 items-center gap-2">
-                    <h2 class="truncate text-base font-bold tracking-tight">
+            <div class="editor-story-heading">
+                <div class="editor-story-title-row">
+                    <h2 class="editor-story-title">
                         {move || {
                             if state.creating_action.get() { "New shared action" } else { "Keybar" }
                         }}
@@ -382,7 +379,7 @@ fn PreviewKeybarEditorHeader(state: PreviewKeybarEditorState) -> impl IntoView {
                         <Badge tone=BadgeTone::Accent>"Unsaved"</Badge>
                     </Show>
                 </div>
-                <p class="truncate text-xs text-faint">
+                <p class="editor-story-subtitle">
                     {move || {
                         if state.creating_action.get() {
                             "Reusable across profiles".to_owned()
@@ -413,14 +410,12 @@ fn PreviewKeybarEditorBody(state: PreviewKeybarEditorState) -> impl IntoView {
     let full = Signal::derive(move || state.draft.with(PreviewKeybarDraft::is_full));
 
     view! {
-        <div class="flex min-h-0 flex-1 flex-col">
-            <section class="shrink-0 border-b border-line bg-bg">
-                <div class="flex items-center justify-between gap-3 px-3 py-2">
+        <div class="editor-story-workspace">
+            <section class="editor-story-keybar-preview">
+                <div class="editor-story-preview-heading">
                     <div>
-                        <p class="text-xs font-bold uppercase tracking-overline text-faint">
-                            "Live keybar"
-                        </p>
-                        <p class="mt-0.5 text-xs text-dim">
+                        <p class="editor-story-eyebrow">"Live keybar"</p>
+                        <p class="editor-story-preview-description">
                             "Unavailable actions stay visible without shifting the layout."
                         </p>
                     </div>
@@ -429,17 +424,15 @@ fn PreviewKeybarEditorBody(state: PreviewKeybarEditorState) -> impl IntoView {
                 <PreviewKeybarTray state />
             </section>
 
-            <div class="min-h-0 flex-1 overflow-y-auto px-3 py-3">
-                <div class="mb-2 flex items-end justify-between gap-3 px-1">
+            <div class="editor-story-body">
+                <div class="editor-story-list-heading">
                     <div>
-                        <p class="text-xs font-bold uppercase tracking-overline text-faint">
-                            "Ordered actions"
-                        </p>
-                        <p class="mt-1 text-xs text-dim">
+                        <p class="editor-story-eyebrow">"Ordered actions"</p>
+                        <p class="editor-story-description">
                             "Remove or reorder placements in this profile draft."
                         </p>
                     </div>
-                    <span class="font-mono text-xs text-faint">
+                    <span class="editor-story-count">
                         {move || {
                             format!(
                                 "{}/{}",
@@ -468,19 +461,19 @@ fn PreviewKeybarEditorBody(state: PreviewKeybarEditorState) -> impl IntoView {
                     when=move || !full.get()
                     fallback=move || {
                         view! {
-                            <p class="mx-1 mt-3 text-xs text-faint">
+                            <p class="editor-story-empty">
                                 "This keybar is full. Remove an action before adding another."
                             </p>
                         }
                     }
                 >
-                    <div class="mt-3">
+                    <div class="editor-story-add">
                         <DialogRoot>
                             <DialogTrigger
                                 presentation=DialogTriggerPresentation::FullWidthDashed
                                 test_id="keybar-add-action"
                             >
-                                <span class="flex items-center justify-center gap-2">
+                                <span class="editor-story-add-label">
                                     <LucideIcon icon=icondata::LuPlus size=18 />
                                     "Add action"
                                 </span>
@@ -615,10 +608,8 @@ fn PreviewActionChooser(state: PreviewKeybarEditorState) -> impl IntoView {
             description="Choose any shared or built-in terminal action for this profile keybar."
             presentation=DialogSheetPresentation::Floating
         >
-            <div class="min-w-0">
-                <p class="mb-2 text-xs font-bold uppercase tracking-overline text-faint">
-                    "Shared actions"
-                </p>
+            <div class="editor-story-settings">
+                <p class="editor-story-setting-label">"Shared actions"</p>
                 <Card>
                     <For
                         each=move || {
@@ -636,9 +627,7 @@ fn PreviewActionChooser(state: PreviewKeybarEditorState) -> impl IntoView {
                     />
                 </Card>
 
-                <p class="mb-2 mt-4 text-xs font-bold uppercase tracking-overline text-faint">
-                    "App actions"
-                </p>
+                <p class="editor-story-setting-label-next">"App actions"</p>
                 <Card>
                     <For
                         each=move || {
@@ -655,9 +644,7 @@ fn PreviewActionChooser(state: PreviewKeybarEditorState) -> impl IntoView {
                     />
                 </Card>
 
-                <p class="mb-2 mt-4 text-xs font-bold uppercase tracking-overline text-faint">
-                    "Terminal keys"
-                </p>
+                <p class="editor-story-setting-label-next">"Terminal keys"</p>
                 <Card>
                     <For
                         each=move || {

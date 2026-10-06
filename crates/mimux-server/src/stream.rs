@@ -4,12 +4,12 @@ use std::{
     io::{Read, Write as _},
     path::{Path, PathBuf},
     sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
-use futures_util::{SinkExt, StreamExt};
+use futures_util::StreamExt;
 use mimux_application::{
-    ports::{TerminalInput, TerminalSession, TerminalWorkingDirectory},
+    ports::{TerminalInput, TerminalSession, TerminalVisibilityControl, TerminalWorkingDirectory},
     terminal::quick_read::{TerminalQuickReadIngestor, TerminalQuickReadUpdates},
 };
 use mimux_infra::pty::{ChildSpec, PtyProcess};
@@ -18,7 +18,7 @@ use mimux_wire::terminal::{
     DecodeTerminalFrameError, TerminalClientFrame, TerminalData, TerminalServerFrame,
     decode_terminal_client_frame, encode_terminal_server_frame,
 };
-use tokio::sync::mpsc::{Receiver, Sender};
+use tokio::sync::mpsc::Sender;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -28,6 +28,9 @@ use crate::{
 };
 
 pub(crate) mod limits;
+mod output;
+
+use output::forward_output;
 
 pub const ECHO_TERM: &str = "__mimux_echo__";
 
@@ -161,49 +164,6 @@ pub(crate) fn server_frame(frame: &TerminalServerFrame) -> bytes::Bytes {
     encode_terminal_server_frame(frame).into()
 }
 
-/// Writes control frames ahead of PTY output until the PTY ends, the peer stops reading, or the
-/// bridge stops.
-///
-/// Announces `Ended` only at PTY EOF, so a failed read leaves the peer free to reconnect.
-/// Returns the writer when the bridge stops first, so teardown decides how the stream ends.
-async fn forward_output(
-    mut pty_output: Receiver<PtyOutput>,
-    mut control: Receiver<TerminalServerFrame>,
-    mut writer: StreamWriter,
-    stop: CancellationToken,
-) -> Option<StreamWriter> {
-    loop {
-        let frame = tokio::select! {
-            biased;
-            () = stop.cancelled() => return Some(writer),
-            // Wakes teardown even while input backpressure keeps the bridge from reading the peer.
-            _ = writer.get_mut().stopped() => return None,
-            Some(frame) = control.recv() => frame,
-            output = pty_output.recv() => match output {
-                Some(PtyOutput::Data(data)) => TerminalServerFrame::Output(data),
-                Some(PtyOutput::Failed) => return None,
-                None => break,
-            },
-        };
-        tokio::select! {
-            () = stop.cancelled() => return Some(writer),
-            sent = writer.send(server_frame(&frame)) => {
-                if sent.is_err() {
-                    return None;
-                }
-            }
-        }
-    }
-    let _ = tokio::time::timeout(Duration::from_millis(limits::CLOSE_GRACE_MS), async {
-        writer
-            .send(server_frame(&TerminalServerFrame::Ended))
-            .await?;
-        writer.close().await
-    })
-    .await;
-    None
-}
-
 #[derive(Debug)]
 enum BridgeStop {
     PeerClosed,
@@ -258,8 +218,10 @@ pub(crate) async fn bridge(
     capture_label: String,
     recent_files: Option<RecentFileBridge>,
     access_cancellation: crate::connections::ConnectionCancellation,
+    bandwidth_mode: mimux_wire::terminal::TerminalBandwidthMode,
 ) {
     let working_directory = recent_files.as_ref().map(|_| session.working_directory());
+    let visibility_control = session.visibility_control();
     let Some(io) = session.take_io() else {
         tracing::error!("terminal byte streams were already transferred");
         let _ = tokio::task::spawn_blocking(move || session.shutdown()).await;
@@ -279,7 +241,7 @@ pub(crate) async fn bridge(
     let reader_handle = spawn_output_reader(
         reader,
         pty_sender,
-        capture_label,
+        capture_label.clone(),
         quick_read_ingestor,
         candidate_sender,
     );
@@ -290,6 +252,8 @@ pub(crate) async fn bridge(
         control_receiver,
         writer,
         stop.clone(),
+        bandwidth_mode,
+        capture_label,
     ));
 
     let reason = loop {
@@ -303,6 +267,7 @@ pub(crate) async fn bridge(
                 let frame = decode_terminal_client_frame(encoded);
                 let mut peer_state = PeerState {
                     session: session.as_mut(),
+                    visibility_control: &visibility_control,
                     input: &input,
                     control: &control_sender,
                     access_cancellation: &access_cancellation,
@@ -345,6 +310,7 @@ pub(crate) async fn bridge(
 /// The session is borrowed mutably because `TerminalSession` is `Send` but not `Sync`.
 struct PeerState<'bridge> {
     session: &'bridge mut dyn TerminalSession,
+    visibility_control: &'bridge Arc<dyn TerminalVisibilityControl>,
     input: &'bridge TerminalInput,
     control: &'bridge Sender<TerminalServerFrame>,
     access_cancellation: &'bridge crate::connections::ConnectionCancellation,
@@ -370,7 +336,7 @@ impl PeerState<'_> {
             }
             Ok(TerminalClientFrame::Resize(dimensions)) => {
                 let (cols, rows) = (dimensions.columns(), dimensions.rows());
-                let error = self.session.resize(cols, rows).err()?;
+                let error = self.session.resize(dimensions).err()?;
                 tracing::warn!(
                     cols,
                     rows,
@@ -385,6 +351,26 @@ impl PeerState<'_> {
                     .try_send(ack)
                     .is_err()
                     .then_some(BridgeStop::ControlSaturated)
+            }
+            Ok(TerminalClientFrame::BandwidthMode(mode)) => self
+                .control
+                .try_send(TerminalServerFrame::BandwidthMode(mode))
+                .is_err()
+                .then_some(BridgeStop::ControlSaturated),
+            Ok(TerminalClientFrame::Visibility(visibility)) => {
+                // Awaiting keeps successive changes in order; a failure leaves the stream open.
+                let control = Arc::clone(self.visibility_control);
+                match tokio::task::spawn_blocking(move || control.set_visibility(visibility)).await
+                {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => tracing::warn!(
+                        ?visibility,
+                        error = format!("{error:#}"),
+                        "terminal visibility change failed"
+                    ),
+                    Err(error) => tracing::warn!(%error, "terminal visibility worker failed"),
+                }
+                None
             }
             Err(error) => {
                 tracing::warn!(%error, "terminal peer protocol error");

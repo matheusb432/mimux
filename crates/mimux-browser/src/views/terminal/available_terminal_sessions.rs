@@ -32,6 +32,26 @@ impl AvailableTerminalSessionsContext {
     pub(in crate::views::terminal) fn refetch(self) {
         self.resource.refetch();
     }
+
+    pub(in crate::views::terminal) fn insert_created_session(self, name: &SessionName) {
+        self.resource.update(|result| {
+            if let Some(Ok(names)) = result
+                && !names.contains(name)
+            {
+                names.push(name.clone());
+            }
+        });
+        self.refetch();
+    }
+
+    pub(in crate::views::terminal) fn remove_deleted_session(self, name: &SessionName) {
+        self.resource.update(|result| {
+            if let Some(Ok(names)) = result {
+                names.retain(|available| available != name);
+            }
+        });
+        self.refetch();
+    }
 }
 
 pub(crate) fn provide_available_terminal_sessions() {

@@ -1,0 +1,35 @@
+@use "../../../shared/styles/mixins" as ui;
+
+@mixin terminal-menu-name-field-composition {
+  .terminal-menu-name-field {
+    margin-bottom: ui.space(4);
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    gap: ui.space(1.5);
+  }
+
+  .terminal-menu-form-description {
+    @include ui.type(xs);
+    line-height: var(--leading-relaxed);
+    color: var(--dim);
+  }
+
+  .terminal-menu-form-parent-label {
+    margin-bottom: ui.space(2);
+  }
+
+  .terminal-menu-form-parent-hint {
+    margin-inline: var(--spacing);
+    margin-top: ui.space(2);
+    @include ui.type(xs);
+    color: var(--dim);
+  }
+
+  .terminal-menu-form-delete-label {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: ui.space(2);
+  }
+}

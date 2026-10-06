@@ -6,10 +6,11 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 
-use mimux_models::{RecentFilePath, RecentFiles, SessionName};
+use mimux_models::{ProjectQuickReadPolicy, RecentFilePath, RecentFiles, SessionName};
 use tokio::sync::watch;
 
 mod detector;
+pub mod get_terminal_quick_read_policy;
 pub mod record_terminal_quick_read;
 
 const TERMINAL_QUICK_READ_SESSION_CAPACITY: usize = 128;
@@ -80,6 +81,7 @@ struct TerminalQuickReadRegistryState {
 }
 
 struct TerminalQuickReadSession {
+    policy: ProjectQuickReadPolicy,
     files: RecentFiles,
     updates: watch::Sender<RecentFiles>,
     touched_at: u64,
@@ -87,6 +89,7 @@ struct TerminalQuickReadSession {
 
 /// Mutable quick-read recording state for one logical terminal session.
 pub struct TerminalQuickReadSessionState {
+    policy: ProjectQuickReadPolicy,
     session_name: SessionName,
     sessions: TerminalQuickReadSessions,
     home_directory: Option<PathBuf>,
@@ -96,10 +99,30 @@ impl TerminalQuickReadSessionState {
     #[must_use]
     pub fn new(session_name: SessionName, sessions: TerminalQuickReadSessions) -> Self {
         Self {
+            policy: ProjectQuickReadPolicy::default(),
             session_name,
             sessions,
             home_directory: None,
         }
+    }
+
+    /// Updates recording and immediately removes history disallowed by the project setting.
+    pub fn configure(&mut self, policy: ProjectQuickReadPolicy) {
+        let mut state = lock_recover(&self.sessions.state);
+        if let Some(session) = state.sessions.get_mut(&self.session_name) {
+            session.policy.clone_from(&policy);
+            let before = session.files.len();
+            session.files.retain(|path| policy.allows(path.as_path()));
+            if before != session.files.len() {
+                session.updates.send_replace(session.files.clone());
+            }
+        }
+        self.policy = policy;
+    }
+
+    #[must_use]
+    pub fn session_name(&self) -> &SessionName {
+        &self.session_name
     }
 }
 
@@ -142,6 +165,7 @@ impl TerminalQuickReadSessions {
             state.sessions.insert(
                 session_name.clone(),
                 TerminalQuickReadSession {
+                    policy: ProjectQuickReadPolicy::default(),
                     files,
                     updates,
                     touched_at,
@@ -188,7 +212,10 @@ impl TerminalQuickReadSessions {
         session.touched_at = touched_at;
         let mut files = session.files.clone();
         for path in paths {
-            files.record(path);
+            // A committed policy change may have pruned the registry while resolution was running.
+            if session.policy.allows(path.as_path()) {
+                files.record(path);
+            }
         }
         if files == session.files {
             return false;
@@ -220,11 +247,11 @@ mod tests {
     use super::*;
 
     fn session_name(value: &str) -> SessionName {
-        SessionName::try_new(value).unwrap()
+        SessionName::try_new(value.to_owned()).unwrap()
     }
 
     fn recent_file(index: usize) -> RecentFilePath {
-        RecentFilePath::try_new(format!("/tmp/{index}.md")).unwrap()
+        RecentFilePath::try_new(format!("/tmp/{index}.md").into()).unwrap()
     }
 
     #[test]

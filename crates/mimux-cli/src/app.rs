@@ -1,4 +1,4 @@
-use mimux_models::connections::TAILSCALE_CLI_DURATION_MAX;
+use mimux_models::connections::{ConfiguredServerPort, TAILSCALE_CLI_DURATION_MAX};
 
 use crate::{
     cli::{AutostartCommand, Cli, Command, TailscaleCommand},
@@ -24,6 +24,16 @@ pub fn run(cli: Cli) -> Outcome {
 
 async fn run_inner(cli: Cli) -> Result<Outcome, Error> {
     match cli.command {
+        #[cfg(feature = "ghostty")]
+        Command::Ghostty(arguments) => {
+            let mut configuration = UserConfig::load()?;
+            let port = configured_port(cli.port, &configuration)?;
+            crate::ghostty::run(port, arguments, &mut configuration).await
+        }
+        Command::Terminal(arguments) => {
+            let configuration = UserConfig::load()?;
+            crate::terminal::run(configured_port(cli.port, &configuration)?, arguments).await
+        }
         Command::Connect(arguments) => {
             let mut configuration = UserConfig::load()?;
             let port = configured_port(cli.port, &configuration)?;
@@ -46,6 +56,7 @@ async fn run_inner(cli: Cli) -> Result<Outcome, Error> {
                 configured_port(cli.port, &configuration)?,
                 arguments.command,
             )
+            .await
         }
         Command::Project(arguments) => {
             let configuration = UserConfig::load()?;
@@ -54,6 +65,22 @@ async fn run_inner(cli: Cli) -> Result<Outcome, Error> {
                 arguments.command,
             )
             .await
+        }
+        Command::Profile(arguments) => {
+            let configuration = UserConfig::load()?;
+            crate::profile::run(configured_port(cli.port, &configuration)?, arguments).await
+        }
+        Command::Settings(arguments) => {
+            let configuration = UserConfig::load()?;
+            crate::settings::run(configured_port(cli.port, &configuration)?, arguments).await
+        }
+        Command::Push(arguments) => {
+            let configuration = UserConfig::load()?;
+            crate::push::run(configured_port(cli.port, &configuration)?, arguments).await
+        }
+        Command::File(arguments) => {
+            let configuration = UserConfig::load()?;
+            crate::file::run(configured_port(cli.port, &configuration)?, arguments).await
         }
         Command::Data(arguments) => crate::data::dispatch(arguments.command),
         Command::Setup => {
@@ -94,7 +121,10 @@ async fn run_inner(cli: Cli) -> Result<Outcome, Error> {
     }
 }
 
-fn configured_port(flag: Option<u16>, configuration: &UserConfig) -> Result<u16, Error> {
+fn configured_port(
+    flag: Option<ConfiguredServerPort>,
+    configuration: &UserConfig,
+) -> Result<ConfiguredServerPort, Error> {
     resolve_port(
         flag,
         std::env::var("MIMUX_PORT").ok().as_deref(),
@@ -103,24 +133,22 @@ fn configured_port(flag: Option<u16>, configuration: &UserConfig) -> Result<u16,
 }
 
 fn resolve_port(
-    flag: Option<u16>,
+    flag: Option<ConfiguredServerPort>,
     environment: Option<&str>,
-    configuration: Option<u16>,
-) -> Result<u16, Error> {
+    configuration: Option<ConfiguredServerPort>,
+) -> Result<ConfiguredServerPort, Error> {
     if let Some(port) = flag {
         return Ok(port);
     }
     let Some(value) = environment else {
-        return Ok(configuration.unwrap_or(DEFAULT_PORT));
+        return Ok(configuration.unwrap_or(
+            ConfiguredServerPort::try_new(DEFAULT_PORT)
+                .map_err(|error| Error::Unexpected(error.to_string()))?,
+        ));
     };
-    let port = value.trim().parse::<u16>().map_err(|_| {
+    let port = value.trim().parse::<ConfiguredServerPort>().map_err(|_| {
         Error::InvalidInvocation("MIMUX_PORT must be an integer from 1 through 65535".to_owned())
     })?;
-    if port == 0 {
-        return Err(Error::InvalidInvocation(
-            "MIMUX_PORT must be an integer from 1 through 65535".to_owned(),
-        ));
-    }
     Ok(port)
 }
 
@@ -130,18 +158,26 @@ mod tests {
 
     #[test]
     fn port_precedence_is_flag_then_environment_then_configuration_then_default() {
-        assert_eq!(
-            resolve_port(Some(9000), Some("8000"), Some(7000)).unwrap(),
-            9000
-        );
-        assert_eq!(resolve_port(None, Some("8000"), Some(7000)).unwrap(), 8000);
-        assert_eq!(resolve_port(None, None, Some(7000)).unwrap(), 7000);
-        assert_eq!(resolve_port(None, None, None).unwrap(), 7681);
+        for (flag, environment, saved, expected) in [
+            (Some(9000), Some("8000"), Some(7000), 9000),
+            (None, Some("8000"), Some(7000), 8000),
+            (None, None, Some(7000), 7000),
+            (None, None, None, 7681),
+        ] {
+            let flag = flag.map(|v| ConfiguredServerPort::try_new(v).unwrap());
+            let saved = saved.map(|v| ConfiguredServerPort::try_new(v).unwrap());
+            assert_eq!(
+                resolve_port(flag, environment, saved).unwrap().get(),
+                expected
+            );
+        }
     }
 
     #[test]
     fn invalid_environment_port_is_an_invocation_error() {
-        let error = resolve_port(None, Some("nope"), Some(7000)).unwrap_err();
-        assert!(matches!(error, Error::InvalidInvocation(_)));
+        for value in ["nope", "0", "65536"] {
+            let error = resolve_port(None, Some(value), None).unwrap_err();
+            assert!(matches!(error, Error::InvalidInvocation(_)));
+        }
     }
 }

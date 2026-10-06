@@ -1,0 +1,102 @@
+@use "mixins" as ui;
+
+@mixin field($gap: 2, $contain-width: true) {
+  display: flex;
+  @if $contain-width {
+    min-width: 0;
+  }
+  flex-direction: column;
+  gap: ui.space($gap);
+}
+
+@mixin heading($margin-bottom: null) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: ui.space(3);
+  @if $margin-bottom != null {
+    margin-bottom: ui.space($margin-bottom);
+  }
+}
+
+@mixin hint($color: var(--dim)) {
+  @include ui.type(xs);
+  color: $color;
+}
+
+@mixin truncated-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@mixin section-spacing($gap) {
+  :where(& > :not(:last-child)) {
+    margin-block-start: 0;
+    margin-block-end: ui.space($gap);
+  }
+}
+
+@mixin disclosure-summary {
+  min-height: var(--spacing-touch-target);
+  cursor: pointer;
+  align-content: center;
+  @include ui.type(sm);
+  font-weight: var(--font-weight-semibold);
+  color: var(--text);
+
+  &:focus-visible {
+    border-radius: 0.25rem;
+    outline: 2px solid var(--accent);
+  }
+}
+
+@mixin appearance-glyphs {
+  .settings-sort-disclosure,
+
+  .profile-appearance-glyph,
+
+  .project-appearance-glyph {
+    display: contents;
+  }
+}
+
+@mixin profile-headings {
+  .profile-details-heading,
+
+  .profile-appearance-heading {
+    @include heading(4);
+  }
+}
+
+@mixin project-fields {
+  .project-quick-read-field,
+
+  .project-upload-directory-field {
+    @include field;
+  }
+
+  .project-quick-read-hint,
+
+  .project-terminal-title-hint {
+    @include hint;
+  }
+
+  .project-quick-read-note,
+
+  .project-upload-directory-path {
+    @include hint(var(--faint));
+  }
+}
+
+@mixin hidden-panes {
+  .ui-form-panel,
+
+  .project-details-pane,
+
+  .profile-project-position {
+    &[hidden] {
+      display: none;
+    }
+  }
+}

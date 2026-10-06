@@ -177,8 +177,8 @@ fn projection_reserves_overflow_without_rewriting_saved_positions() {
             }
         }
     }
-    assert!(!variant.project(frame(160.0, 128.0)).overflow().is_empty());
-    assert!(variant.project(frame(844.0, 600.0)).overflow().is_empty());
+    assert_ne!(variant.project(frame(160.0, 128.0)).overflow(), []);
+    assert_eq!(variant.project(frame(844.0, 600.0)).overflow(), []);
     assert_eq!(variant, saved);
 }
 

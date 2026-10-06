@@ -42,7 +42,7 @@ async fn database() -> TestDatabase {
 }
 
 fn project_id(value: &str) -> ProjectId {
-    ProjectId::try_new(value).unwrap()
+    ProjectId::try_new(value.to_owned()).unwrap()
 }
 
 async fn create_project(db: &mimux_infra::app_db::SqliteAppDb, id: &str, color: Option<&str>) {
@@ -56,7 +56,7 @@ async fn create_project(db: &mimux_infra::app_db::SqliteAppDb, id: &str, color: 
                 ..NewProject::new(
                     id,
                     ProjectName::try_new(normalized.clone()).unwrap(),
-                    ProjectPath::try_new(format!("/projects/{normalized}")).unwrap(),
+                    ProjectPath::try_new(format!("/projects/{normalized}").into()).unwrap(),
                     ProjectMuxSessionName::try_new(normalized).unwrap(),
                 )
             },
@@ -237,7 +237,7 @@ async fn crud_preserves_optional_color_status_and_sorted_identity() {
             terminal_tab_title:
                 mimux_models::project::terminal_tab_title::ProjectTerminalTabTitle::Icon,
             project_id: project_id("ZED"),
-            icon: ProjectIcon::try_new("gamepad-2").unwrap(),
+            icon: ProjectIcon::try_new("gamepad-2".to_owned()).unwrap(),
             color_override: Some(ProjectColor::try_new("#abcdef").unwrap()),
         },
         &database.db,
@@ -261,10 +261,11 @@ async fn crud_preserves_optional_color_status_and_sorted_identity() {
         update_project::UpdateProject {
             project_id: project_id("LOM"),
             changes: ProjectChanges {
-                display_name: SetField::Set(ProjectName::try_new("loom tools").unwrap()),
+                display_name: SetField::Set(ProjectName::try_new("loom tools".to_owned()).unwrap()),
                 color: PatchField::Set(ProjectColor::try_new("#abcdef").unwrap()),
                 viewable_extensions: SetField::Set(
-                    ViewableFileExtensions::try_new(["md", "rs"]).unwrap(),
+                    ViewableFileExtensions::try_new(["md", "rs"].map(str::to_owned).to_vec())
+                        .unwrap(),
                 ),
                 file_ignore_mode: SetField::Set(ProjectFileIgnoreMode::ShowAll),
                 push_notifications: SetField::Set(ProjectPushNotifications::Enabled),
@@ -303,7 +304,7 @@ async fn crud_preserves_optional_color_status_and_sorted_identity() {
         update_project::UpdateProject {
             project_id: project_id("LOM"),
             changes: ProjectChanges {
-                display_name: SetField::Set(ProjectName::try_new("zed").unwrap()),
+                display_name: SetField::Set(ProjectName::try_new("zed".to_owned()).unwrap()),
                 ..ProjectChanges::default()
             },
             acknowledged_warnings: ProjectUpdateWarnings::default(),
@@ -378,7 +379,7 @@ async fn pause_retains_membership_without_order_resume_appends_and_delete_compac
     let mut connection = database.pool.acquire().await.unwrap();
     let profile_id = create_profile::execute(
         create_profile::CreateProfile {
-            profile_name: ProfileName::try_new("work").unwrap(),
+            profile_name: ProfileName::try_new("work".to_owned()).unwrap(),
         },
         &mut connection,
     )

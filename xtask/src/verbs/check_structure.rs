@@ -165,10 +165,10 @@ const PACKAGE_ROLES: &[(&str, Role)] = &[
     ("mimux-application", Role::Application),
     ("mimux-ast-parser", Role::BackendLibrary),
     ("mimux-benchmarks", Role::TestHarness),
+    ("mimux-browser-benchmarks", Role::TestHarness),
     ("mimux-browser", Role::Client),
     ("mimux-cli", Role::Cli),
     ("mimux-client", Role::RpcClient),
-    ("mimux-e2e", Role::TestHarness),
     ("mimux-i18n", Role::Frontend),
     ("mimux-infra", Role::Infra),
     ("mimux-native-service", Role::NativeService),
@@ -211,14 +211,14 @@ fn forbidden_rule(source: Role, target: Role) -> Option<&'static str> {
             "application may depend only on models, wire, or backend libraries"
         }
         (Role::Infra, _) => {
-            "infra may depend only on application, models, backend libraries, migration, or native-service adapters"
+            "infra may depend only on application, models, wire, backend libraries, migration, or native-service adapters"
         }
         (Role::Migrator, _) => "migration library may not depend on workspace crates",
         (Role::Server, _) => {
             "server may depend only on models, wire, application, infra, or backend libraries"
         }
         (Role::Cli, _) => {
-            "installed CLI may depend only on native service, models, wire, and the reusable gRPC client"
+            "installed CLI may compose application and infrastructure with native service, models, wire, and the reusable gRPC client"
         }
         (Role::Distribution, _) => "distribution may depend only on installed process-root crates",
         (Role::Transport, _) => "transport may depend only on wire",
@@ -247,6 +247,7 @@ fn allowed(source: Role, target: Role) -> bool {
         Role::Infra => matches!(
             target,
             Role::Models
+                | Role::Wire
                 | Role::Application
                 | Role::BackendLibrary
                 | Role::NativeService
@@ -268,7 +269,12 @@ fn allowed(source: Role, target: Role) -> bool {
         ),
         Role::Cli => matches!(
             target,
-            Role::NativeService | Role::RpcClient | Role::Models | Role::Wire
+            Role::Application
+                | Role::Infra
+                | Role::NativeService
+                | Role::RpcClient
+                | Role::Models
+                | Role::Wire
         ),
         Role::Automation => target == Role::Automation,
         Role::TestHarness => true,
@@ -377,11 +383,21 @@ mod tests {
     }
 
     #[test]
-    fn installed_cli_may_use_grpc_client_but_not_ui_libraries() {
+    fn installed_cli_composes_application_and_adapters_but_not_ui_libraries() {
         let rpc_client = classify("mimux-client").unwrap();
         let ui_library = classify("mimux-ui-contracts").unwrap();
         assert!(forbidden_rule(Role::Cli, rpc_client).is_none());
+        assert!(forbidden_rule(Role::Cli, Role::Application).is_none());
+        assert!(forbidden_rule(Role::Cli, Role::Infra).is_none());
         assert!(forbidden_rule(Role::Cli, ui_library).is_some());
+    }
+
+    #[test]
+    fn infrastructure_uses_wire_contracts_without_process_roots_or_rpc_clients() {
+        assert!(forbidden_rule(Role::Infra, Role::Wire).is_none());
+        for target in [Role::Cli, Role::Server, Role::RpcClient] {
+            assert!(forbidden_rule(Role::Infra, target).is_some());
+        }
     }
 
     #[test]

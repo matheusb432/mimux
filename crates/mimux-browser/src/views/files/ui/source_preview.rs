@@ -178,8 +178,8 @@ fn SourceReadingControls(
     let i18n = use_i18n();
     view! {
         <div class="files-source-controls">
-            <span class="text-xs text-dim">{move || t_string!(i18n, files.text_size)}</span>
-            <div class="w-24">
+            <span class="files-source-size-label">{move || t_string!(i18n, files.text_size)}</span>
+            <div class="files-source-size-select">
                 <Select
                     aria_label=Signal::derive(move || t_string!(i18n, files.text_size).to_owned())
                     options=Signal::derive(|| {

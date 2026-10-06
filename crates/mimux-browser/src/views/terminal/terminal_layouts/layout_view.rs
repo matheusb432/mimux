@@ -263,8 +263,11 @@ pub(super) fn LayoutEditor(
                     submit.run(());
                 }
             >
-                <div class:hidden=move || tab.get() != EditorTab::Details>
-                    <div class="flex items-center justify-between gap-3">
+                <div
+                    class="terminal-layout-tab-panel"
+                    data-hidden=move || (tab.get() != EditorTab::Details).to_string()
+                >
+                    <div class="terminal-layout-heading">
                         <Eyebrow>{t_string!(i18n, terminal_layouts.details)}</Eyebrow>
                         <Show when=move || state.metadata_dirty()>
                             <Badge tone=BadgeTone::Accent>
@@ -280,7 +283,10 @@ pub(super) fn LayoutEditor(
                         })
                     />
                 </div>
-                <div class:hidden=move || tab.get() != EditorTab::Appearance>
+                <div
+                    class="terminal-layout-tab-panel"
+                    data-hidden=move || (tab.get() != EditorTab::Appearance).to_string()
+                >
                     <LayoutAppearanceFields state />
                 </div>
             </form>
@@ -288,7 +294,8 @@ pub(super) fn LayoutEditor(
                 .map(|id| {
                     view! {
                         <div
-                            class:hidden=move || tab.get() != EditorTab::Details
+                            class="terminal-layout-tab-panel"
+                            data-hidden=move || (tab.get() != EditorTab::Details).to_string()
                             data-tour=layout_editor_tour::DELETE_ANCHOR.value()
                         >
                             <SetupDelete target=super::setup_delete::SetupDeleteTarget::Layout(

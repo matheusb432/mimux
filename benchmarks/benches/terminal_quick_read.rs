@@ -1,7 +1,8 @@
-use std::hint::black_box;
+use std::{hint::black_box, path::Path};
 
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use mimux_application::terminal::quick_read::TerminalQuickReadIngestor;
+use mimux_models::ViewableFileExtensions;
 
 const PATH_FREE_CASE: &str = "path-free/4k";
 const ANSI_PATH_CASE: &str = "ansi-path/single-chunk";
@@ -37,6 +38,10 @@ fn bench_single_chunk(c: &mut Criterion, name: &str, bytes: &[u8]) {
     });
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "an invalid benchmark fixture must abort the measurement"
+)]
 fn terminal_quick_read(c: &mut Criterion) {
     let path_free = repeated_bytes(PATH_FREE_PATTERN, PATH_FREE_BYTES);
 
@@ -45,6 +50,31 @@ fn terminal_quick_read(c: &mut Criterion) {
 
     bench_single_chunk(c, PATH_FREE_CASE, &path_free);
     bench_single_chunk(c, ANSI_PATH_CASE, ANSI_PATH_OUTPUT);
+
+    let extensions = ViewableFileExtensions::try_new(
+        (0..31)
+            .map(|index| format!("ext{index}"))
+            .chain(["d.ts".to_owned()])
+            .collect(),
+    )
+    .expect("the extension-matching fixture is valid");
+    for (name, path, expected) in [
+        (
+            "extensions/32-match",
+            Path::new("/workspace/types/COMPONENT.D.TS"),
+            true,
+        ),
+        (
+            "extensions/32-miss",
+            Path::new("/workspace/notes/agent-note.md"),
+            false,
+        ),
+    ] {
+        assert_eq!(extensions.matches_path(path), expected);
+        c.bench_function(name, |b| {
+            b.iter(|| extensions.matches_path(black_box(path)));
+        });
+    }
 }
 
 criterion_group!(benches, terminal_quick_read);

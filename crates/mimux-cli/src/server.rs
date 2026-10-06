@@ -1,5 +1,6 @@
 use std::{collections::HashSet, net::IpAddr};
 
+use mimux_models::connections::ConfiguredServerPort;
 use serde::Serialize;
 
 use crate::{
@@ -20,10 +21,13 @@ mod platform;
 
 const SCHEMA_VERSION: u8 = 1;
 
-pub fn status(port: u16, json: bool) -> Result<Outcome, Error> {
+pub fn status(port: ConfiguredServerPort, json: bool) -> Result<Outcome, Error> {
     let state = match platform::inspect(port) {
         Ok(snapshot) => evaluate(port, &snapshot),
-        Err(Error::Unavailable(reason)) => ServerState::Unavailable { port, reason },
+        Err(Error::Unavailable(reason)) => ServerState::Unavailable {
+            port: port.get(),
+            reason,
+        },
         Err(error) => return Err(error),
     };
     let code = state.exit_code();
@@ -39,9 +43,9 @@ pub fn status(port: u16, json: bool) -> Result<Outcome, Error> {
     Ok(Outcome::stdout(code, state.human_message()))
 }
 
-fn evaluate(port: u16, snapshot: &ServerSnapshot) -> ServerState {
+fn evaluate(port: ConfiguredServerPort, snapshot: &ServerSnapshot) -> ServerState {
     if snapshot.listeners.is_empty() {
-        return ServerState::Stopped { port };
+        return ServerState::Stopped { port: port.get() };
     }
 
     let listeners = snapshot
@@ -66,7 +70,7 @@ fn evaluate(port: u16, snapshot: &ServerSnapshot) -> ServerState {
         .any(|listener| !listener.address.is_loopback())
     {
         return ServerState::Unhealthy {
-            port,
+            port: port.get(),
             pid: mimux_pid,
             listeners,
             reason: "the configured port is not loopback-only".to_owned(),
@@ -75,12 +79,12 @@ fn evaluate(port: u16, snapshot: &ServerSnapshot) -> ServerState {
 
     match (snapshot.owners.as_slice(), mimux_owner) {
         ([owner], Some(_)) => ServerState::Healthy {
-            port,
+            port: port.get(),
             pid: owner.pid,
             listeners,
         },
         _ => ServerState::Unhealthy {
-            port,
+            port: port.get(),
             pid: mimux_pid,
             listeners,
             reason: "the configured listener is not owned by mimux-server".to_owned(),
@@ -201,7 +205,7 @@ mod tests {
             }],
         };
         assert!(matches!(
-            evaluate(7681, &incomplete),
+            evaluate(ConfiguredServerPort::try_new(7681).unwrap(), &incomplete),
             ServerState::Unhealthy { .. }
         ));
 
@@ -214,7 +218,7 @@ mod tests {
             }],
         };
         assert!(matches!(
-            evaluate(7681, &complete),
+            evaluate(ConfiguredServerPort::try_new(7681).unwrap(), &complete),
             ServerState::Healthy { pid: 42, .. }
         ));
     }
@@ -233,7 +237,7 @@ mod tests {
             }],
         };
         assert!(matches!(
-            evaluate(7681, &foreign),
+            evaluate(ConfiguredServerPort::try_new(7681).unwrap(), &foreign),
             ServerState::Unhealthy { .. }
         ));
 
@@ -249,7 +253,7 @@ mod tests {
             }],
         };
         assert!(matches!(
-            evaluate(7681, &exposed),
+            evaluate(ConfiguredServerPort::try_new(7681).unwrap(), &exposed),
             ServerState::Unhealthy { .. }
         ));
     }

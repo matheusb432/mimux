@@ -41,7 +41,10 @@ pub(super) async fn mount(
         .run(move || async move {
             open_file_preview::execute(
                 ReadFile {
-                    path: Some(query.path),
+                    path: Some(
+                        mimux_models::files::AbsoluteFilePath::try_new(query.path)
+                            .map_err(read_file::Error::from)?,
+                    ),
                 },
                 &state.file_system,
             )
@@ -135,7 +138,10 @@ pub(super) async fn read(
         .run(move || async move {
             read_file::execute(
                 ReadFile {
-                    path: Some(query.path),
+                    path: Some(
+                        mimux_models::files::AbsoluteFilePath::try_new(query.path)
+                            .map_err(read_file::Error::from)?,
+                    ),
                 },
                 &state.file_system,
             )

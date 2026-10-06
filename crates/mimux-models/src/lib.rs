@@ -4,6 +4,7 @@ mod appearance_icons;
 pub mod cmd_palette;
 pub mod connections;
 pub mod files;
+pub mod ghostty;
 pub mod host_path;
 pub mod patch_field;
 pub mod profile_terminal_tabs;
@@ -19,6 +20,7 @@ pub mod terminal_activity;
 pub mod terminal_controls;
 pub mod terminal_keybar;
 pub mod terminal_layout;
+mod text;
 
 pub use cmd_palette::{
     CMD_PALETTE_MENU_ENTRIES_MAX, CMD_PALETTE_MENUS_PER_GRAPH_MAX, CmdPaletteMenu,
@@ -36,8 +38,9 @@ pub use profile_terminal_tabs::{
     PROFILE_TERMINAL_TABS_MAX, ProfileTerminalTab, ProfileTerminalTabs, ProfileTerminalTabsError,
 };
 pub use profiles::{
-    Profile, ProfileError, ProfileFileFilter, ProfileFileFilterError, ProfileId, ProfileIdError,
-    ProfileName, ProfileNameError, ProfileProject, ProjectMoveDirection,
+    PROFILE_PROJECTS_MAX, Profile, ProfileError, ProfileFileFilter, ProfileFileFilterError,
+    ProfileId, ProfileIdError, ProfileName, ProfileNameError, ProfileProject, ProfileProjectsDraft,
+    ProfileProjectsDraftError, ProjectMoveDirection,
 };
 pub use project::{
     PROJECT_TMUX_SESSIONS_MAX, Project, ProjectAppearance, ProjectColor, ProjectFileIgnoreMode,
@@ -48,6 +51,7 @@ pub use project::{
     ViewableFileExtensions, ViewableFileExtensionsError,
     changes::ProjectChanges,
     new_project::NewProject,
+    quick_read::{ProjectQuickReadMode, ProjectQuickReadModeError, ProjectQuickReadPolicy},
     update_warnings::{ProjectUpdateWarning, ProjectUpdateWarnings},
 };
 pub use push_notifications::{
@@ -58,7 +62,7 @@ pub use push_notifications::{
 pub use set_field::SetField;
 pub use system_settings::{
     FileIconTheme, FileIconThemeError, SystemSettings, TerminalMultiplexer, TerminalShellLifecycle,
-    TerminalShellLifecycleError,
+    TerminalShellLifecycleError, TerminalTabTitleMode, TerminalTabTitleModeError,
 };
 pub use terminal::{SessionName, SessionNameError, terminal_control_byte};
 pub use terminal_action::{

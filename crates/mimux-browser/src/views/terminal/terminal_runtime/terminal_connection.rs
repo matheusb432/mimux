@@ -1,6 +1,6 @@
 //! Browser adapter for the pure terminal connection state machine.
 //!
-//! It owns the current WebTransport stream, one reconnect timer, and browser lifecycle listeners.
+//! It owns the current WebTransport stream, one reconnect timer, and a foreground subscription.
 //! Browser closures hold weak references so [`TerminalConnection::shutdown`] can release the entire
 //! driver.
 
@@ -11,9 +11,8 @@ use std::{
 
 use bytes::Bytes;
 use mimux_client::MimuxClient;
-use mimux_transport::{
-    Millis,
-    client::{ConnCore, ConnEffect, ConnInput, ConnState, ConnectionDeadline, ResumeStrategy},
+use mimux_transport::client::{
+    ConnCore, ConnEffect, ConnInput, ConnState, ConnectionDeadline, ResumeStrategy,
 };
 use mimux_wire::{
     pb,
@@ -22,14 +21,13 @@ use mimux_wire::{
         encode_terminal_client_frame,
     },
 };
-use num_traits::ToPrimitive as _;
 use wasm_bindgen::{JsCast, prelude::Closure};
-use web_sys::{Event, PageTransitionEvent};
 
-use crate::shared::streaming::{BrowserStream, StreamSender};
+use crate::shared::{
+    foreground::{ForegroundContext, ForegroundEvent, ForegroundSubscription, now_ms},
+    streaming::{BrowserStream, StreamConnectionAttempt, StreamSender, stream_connection},
+};
 
-type EventClosure = Closure<dyn FnMut(Event)>;
-type PageTransitionClosure = Closure<dyn FnMut(PageTransitionEvent)>;
 type TickClosure = Closure<dyn FnMut()>;
 const RENDERER_RESUME_LAYOUT_SETTLE_MS: i32 = 120;
 
@@ -64,6 +62,7 @@ struct TerminalConnectionInner {
     core: RefCell<ConnCore>,
     stream: RefCell<Option<StreamSender>>,
     stream_abort: RefCell<Option<futures_util::future::AbortHandle>>,
+    stream_connection: RefCell<Option<StreamConnectionAttempt>>,
     generation: Cell<u64>,
     timer: Cell<Option<i32>>,
     renderer_resume_timer: Cell<Option<i32>>,
@@ -74,8 +73,8 @@ struct TerminalConnectionInner {
     handlers: TerminalConnectionHandlers,
     timeout_callback: RefCell<Option<TickClosure>>,
     renderer_resume_callback: RefCell<Option<TickClosure>>,
-    on_visibility_change: RefCell<Option<EventClosure>>,
-    on_page_show: RefCell<Option<PageTransitionClosure>>,
+    foreground: ForegroundContext,
+    foreground_subscription: RefCell<Option<ForegroundSubscription>>,
 }
 
 /// Input remains unsent until the foreground probe or replacement handshake succeeds.
@@ -162,6 +161,7 @@ pub struct TerminalConnection {
 /// Configuration for [`TerminalConnection::start`].
 pub struct TerminalConnectionConfig {
     pub client: MimuxClient,
+    pub foreground: ForegroundContext,
     pub open_request: TerminalOpenRequest,
     pub resume_strategy: ResumeStrategy,
     pub reconnect_policy_initial: TerminalReconnectPolicy,
@@ -187,11 +187,12 @@ fn start_connection_attempt(
 }
 
 impl TerminalConnection {
-    /// Installs browser listeners and opens the first stream.
+    /// Subscribes to foreground events and opens the first stream.
     #[must_use]
     pub fn start(config: TerminalConnectionConfig) -> Self {
         let TerminalConnectionConfig {
             client,
+            foreground,
             open_request,
             resume_strategy,
             reconnect_policy_initial,
@@ -212,10 +213,11 @@ impl TerminalConnection {
             core: RefCell::new(core),
             stream: RefCell::new(None),
             stream_abort: RefCell::new(None),
+            stream_connection: RefCell::new(None),
             generation: Cell::new(0),
             timer: Cell::new(None),
             renderer_resume_timer: Cell::new(None),
-            browser_resume_pending: Cell::new(false),
+            browser_resume_pending: Cell::new(!foreground.is_visible_untracked()),
             resume_input: RefCell::new(None),
             suspended: Cell::new(false),
             handlers: TerminalConnectionHandlers {
@@ -230,12 +232,12 @@ impl TerminalConnection {
             },
             timeout_callback: RefCell::new(None),
             renderer_resume_callback: RefCell::new(None),
-            on_visibility_change: RefCell::new(None),
-            on_page_show: RefCell::new(None),
+            foreground,
+            foreground_subscription: RefCell::new(None),
         });
 
         install_callbacks(&connection);
-        install_visibility_listeners(&connection);
+        subscribe_foreground(&connection);
 
         // The core produced the initial OpenSocket effect before browser callbacks were installed.
         apply_pending_effects(&connection);
@@ -282,19 +284,15 @@ impl TerminalConnection {
     }
 
     /// Removes listeners and timers, closes the stream, and releases callbacks.
-    ///
-    /// Listener removal precedes callback drops because browsers retain raw callback references.
     pub fn shutdown(&self) {
         self.connection.suspended.set(true);
         clear_timer(&self.connection);
         clear_renderer_resume_timer(&self.connection);
-        remove_visibility_listeners(&self.connection);
+        self.connection.foreground_subscription.borrow_mut().take();
         detach_and_close(&self.connection);
         // All browser references are detached before callback storage is dropped.
         self.connection.timeout_callback.borrow_mut().take();
         self.connection.renderer_resume_callback.borrow_mut().take();
-        self.connection.on_visibility_change.borrow_mut().take();
-        self.connection.on_page_show.borrow_mut().take();
     }
 }
 
@@ -306,6 +304,11 @@ fn apply_pending_effects(connection: &Rc<TerminalConnectionInner>) {
             ConnEffect::OpenSocket => open_stream(connection),
             ConnEffect::CloseSocket => {
                 detach_and_close(connection);
+            }
+            ConnEffect::RecoverTransport => {
+                if let Some(attempt) = connection.stream_connection.borrow().as_ref() {
+                    attempt.recover_if_unresponsive();
+                }
             }
             ConnEffect::SendResumeProbe(nonce) => {
                 *connection.resume_input.borrow_mut() = Some(ResumeInput::default());
@@ -334,13 +337,14 @@ fn open_stream(connection: &Rc<TerminalConnectionInner>) {
     detach_and_close(connection);
     let generation = connection.generation.get();
     let weak = Rc::downgrade(connection);
-    let client = connection.handlers.client.clone();
+    let attempt = stream_connection(connection.handlers.client.clone());
+    *connection.stream_connection.borrow_mut() = Some(attempt.clone());
     let request = (connection.handlers.open_request)();
     let (abort, registration) = futures_util::future::AbortHandle::new_pair();
     *connection.stream_abort.borrow_mut() = Some(abort);
     wasm_bindgen_futures::spawn_local(async move {
         let _ = futures_util::future::Abortable::new(
-            run_stream(weak, generation, client, request),
+            run_stream(weak, generation, attempt, request),
             registration,
         )
         .await;
@@ -350,10 +354,10 @@ fn open_stream(connection: &Rc<TerminalConnectionInner>) {
 async fn run_stream(
     weak: Weak<TerminalConnectionInner>,
     generation: u64,
-    client: MimuxClient,
+    attempt: StreamConnectionAttempt,
     request: pb::stream_open::Request,
 ) {
-    if let Ok(mut stream) = BrowserStream::open(client, request).await {
+    if let Ok(mut stream) = BrowserStream::open(attempt, request).await {
         consume_stream(&weak, generation, &mut stream).await;
     }
     if let Some(connection) = current_connection(&weak, generation) {
@@ -404,6 +408,11 @@ fn current_connection(
 
 fn set_connection_timer(connection: &Rc<TerminalConnectionInner>, deadline: ConnectionDeadline) {
     clear_timer(connection);
+    if !connection.foreground.is_visible_untracked()
+        || (connection.browser_resume_pending.get() && !(connection.handlers.resume_eligibility)())
+    {
+        return;
+    }
     let ConnectionDeadline::At(deadline) = deadline else {
         return;
     };
@@ -472,6 +481,7 @@ fn detach_and_close(connection: &TerminalConnectionInner) {
         .generation
         .set(connection.generation.get().wrapping_add(1));
     connection.stream.borrow_mut().take();
+    connection.stream_connection.borrow_mut().take();
     if let Some(abort) = connection.stream_abort.borrow_mut().take() {
         abort.abort();
     }
@@ -538,7 +548,7 @@ fn handle_timeout(weak_connection: &Weak<TerminalConnectionInner>) {
         return;
     };
     connection.timer.set(None);
-    if connection.suspended.get() {
+    if connection.suspended.get() || !connection.foreground.is_visible_untracked() {
         return;
     }
     connection
@@ -576,49 +586,30 @@ fn install_callbacks(connection: &Rc<TerminalConnectionInner>) {
     *connection.renderer_resume_callback.borrow_mut() = Some(renderer_resume_callback);
 }
 
-/// Feeds browser-resume events to the core for renderer repair and unresponsive stream recovery.
-fn install_visibility_listeners(connection: &Rc<TerminalConnectionInner>) {
-    let weak_connection: Weak<TerminalConnectionInner> = Rc::downgrade(connection);
-    let on_visibility_change = EventClosure::new(move |_event: Event| {
+fn subscribe_foreground(connection: &Rc<TerminalConnectionInner>) {
+    let weak_connection = Rc::downgrade(connection);
+    let subscription = connection.foreground.subscribe(move |event| {
         let Some(connection) = weak_connection.upgrade() else {
             return;
         };
-        let visible = web_sys::window()
-            .and_then(|window| window.document())
-            .is_some_and(|document| !document.hidden());
-        if !visible {
-            connection.browser_resume_pending.set(true);
+        if connection.suspended.get() {
             return;
         }
-        resume_browser_connection_if_eligible(&connection);
-    });
-    let weak_connection: Weak<TerminalConnectionInner> = Rc::downgrade(connection);
-    let on_page_show = PageTransitionClosure::new(move |event: PageTransitionEvent| {
-        if !event.persisted() {
-            return;
-        }
-        let Some(connection) = weak_connection.upgrade() else {
-            return;
-        };
         connection.browser_resume_pending.set(true);
-        resume_browser_connection_if_eligible(&connection);
+        match event {
+            ForegroundEvent::Hidden => {
+                clear_timer(&connection);
+                clear_renderer_resume_timer(&connection);
+            }
+            ForegroundEvent::Resumed => resume_browser_connection_if_eligible(&connection),
+        }
     });
-    if let Some(document) = web_sys::window().and_then(|window| window.document()) {
-        let _ = document.add_event_listener_with_callback(
-            "visibilitychange",
-            on_visibility_change.as_ref().unchecked_ref(),
-        );
-    }
-    if let Some(window) = web_sys::window() {
-        let _ = window
-            .add_event_listener_with_callback("pageshow", on_page_show.as_ref().unchecked_ref());
-    }
-    *connection.on_visibility_change.borrow_mut() = Some(on_visibility_change);
-    *connection.on_page_show.borrow_mut() = Some(on_page_show);
+    *connection.foreground_subscription.borrow_mut() = Some(subscription);
 }
 
 fn resume_browser_connection_if_eligible(connection: &Rc<TerminalConnectionInner>) {
     if connection.suspended.get()
+        || !connection.foreground.is_visible_untracked()
         || !connection.browser_resume_pending.get()
         || !(connection.handlers.resume_eligibility)()
     {
@@ -640,31 +631,6 @@ fn resume_browser_connection_if_eligible(connection: &Rc<TerminalConnectionInner
         core.handle_input(ConnInput::VisibilityResumed(now));
     }
     apply_pending_effects(connection);
-}
-
-fn remove_visibility_listeners(connection: &TerminalConnectionInner) {
-    if let Some(callback) = connection.on_visibility_change.borrow().as_ref()
-        && let Some(document) = web_sys::window().and_then(|window| window.document())
-    {
-        let _ = document.remove_event_listener_with_callback(
-            "visibilitychange",
-            callback.as_ref().unchecked_ref(),
-        );
-    }
-    if let Some(callback) = connection.on_page_show.borrow().as_ref()
-        && let Some(window) = web_sys::window()
-    {
-        let _ = window
-            .remove_event_listener_with_callback("pageshow", callback.as_ref().unchecked_ref());
-    }
-}
-
-/// Returns the browser's monotonic clock in whole milliseconds.
-fn now_ms() -> Millis {
-    web_sys::window()
-        .and_then(|window| window.performance())
-        .and_then(|performance| performance.now().to_u64())
-        .unwrap_or(0)
 }
 
 /// Seeds backoff jitter from the platform random source, whose mantissa

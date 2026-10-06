@@ -9,16 +9,14 @@ fn interactive() -> AnyView {
 
     view! {
         <ComponentPreview>
-            <div class="w-full max-w-sm p-4">
+            <div class="form-story">
                 <Checkbox
                     checked=checked.into()
                     on_change=Callback::new(move |next| checked.set(next))
                 >
-                    <span class="min-w-0 flex-1">
-                        <span class="block truncate text-sm font-semibold">"MUX"</span>
-                        <span class="mt-0.5 block truncate text-xs text-faint">
-                            "/home/user/projects/mimux"
-                        </span>
+                    <span class="preview-choice-text">
+                        <span class="preview-choice-title">"MUX"</span>
+                        <span class="preview-choice-detail">"/home/user/projects/mimux"</span>
                     </span>
                 </Checkbox>
             </div>
@@ -31,17 +29,15 @@ fn interactive() -> AnyView {
 fn checked_disabled() -> AnyView {
     view! {
         <ComponentPreview>
-            <div class="w-full max-w-sm p-4">
+            <div class="form-story">
                 <Checkbox
                     checked=Signal::derive(|| true)
                     disabled=Signal::derive(|| true)
                     on_change=Callback::new(|_| {})
                 >
-                    <span class="min-w-0 flex-1">
-                        <span class="block truncate text-sm font-semibold">"LOM"</span>
-                        <span class="mt-0.5 block truncate text-xs text-faint">
-                            "Already added"
-                        </span>
+                    <span class="preview-choice-text">
+                        <span class="preview-choice-title">"LOM"</span>
+                        <span class="preview-choice-detail">"Already added"</span>
                     </span>
                 </Checkbox>
             </div>

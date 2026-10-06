@@ -427,8 +427,11 @@ fn ProjectDetailContent(project: Project, active_tab: RwSignal<ProjectEditorTab>
             </TabRail>
         </div>
         <ScreenBody presentation=ScreenBodyPresentation::Settings node_ref=editor_scroll>
-            <div class:hidden=move || active_tab.get() == ProjectEditorTab::Appearance>
-                <div class="flex items-center justify-between gap-3">
+            <div
+                class="project-details-pane"
+                hidden=move || active_tab.get() == ProjectEditorTab::Appearance
+            >
+                <div class="project-details-heading">
                     <Show when=move || active_tab.get() == ProjectEditorTab::Details>
                         <Eyebrow>{t_string!(i18n, project_detail.metadata)}</Eyebrow>
                     </Show>
@@ -473,15 +476,21 @@ fn ProjectDetailContent(project: Project, active_tab: RwSignal<ProjectEditorTab>
                     on_confirm=confirm_update
                 />
 
-                <div class:hidden=move || active_tab.get() != ProjectEditorTab::Details>
-                    <div class="mt-6" data-tour=project_detail_tour::AVAILABILITY_ANCHOR.value()>
+                <div
+                    class="project-details-pane"
+                    hidden=move || active_tab.get() != ProjectEditorTab::Details
+                >
+                    <div
+                        class="project-details-section"
+                        data-tour=project_detail_tour::AVAILABILITY_ANCHOR.value()
+                    >
                         <Eyebrow>{t_string!(i18n, project_detail.availability)}</Eyebrow>
                         <div class="ui-form-panel">
                             <ConfirmationDialog
                                 open=pause_confirmation_open
                                 trigger_test_id=test_ids::PROJECT_ACTIVE.value()
                             >
-                                <div class="flex min-h-touch-target items-center gap-3">
+                                <div class="project-availability-field">
                                     <ListItemText>
                                         <span>{t_string!(i18n, project_detail.active)}</span>
                                         <span>{active_hint.get_value()}</span>
@@ -530,16 +539,16 @@ fn ProjectDetailContent(project: Project, active_tab: RwSignal<ProjectEditorTab>
                             </ConfirmationDialog>
                         </div>
                     </div>
-                    <div class="mt-6">
+                    <div class="project-details-section">
                         <Eyebrow>{t_string!(i18n, project_detail.danger_zone)}</Eyebrow>
                         <div
                             class="ui-danger-zone"
                             data-tour=project_detail_tour::DELETE_ANCHOR.value()
                         >
-                            <p class="text-sm font-semibold text-text">
+                            <p class="project-danger-title">
                                 {t_string!(i18n, project_detail.delete)}
                             </p>
-                            <p class="mt-1 mb-3 text-xs leading-relaxed text-dim">
+                            <p class="project-danger-hint">
                                 {t_string!(i18n, project_detail.delete_hint)}
                             </p>
                             <ConfirmationDialog>
@@ -576,7 +585,10 @@ fn ProjectDetailContent(project: Project, active_tab: RwSignal<ProjectEditorTab>
                     </div>
                 </div>
             </div>
-            <div class:hidden=move || active_tab.get() != ProjectEditorTab::Appearance>
+            <div
+                class="project-details-pane"
+                hidden=move || active_tab.get() != ProjectEditorTab::Appearance
+            >
                 <ProjectAppearanceEditor
                     project_label=appearance_editor_project_id.to_string()
                     project_name=appearance_project_name

@@ -1,0 +1,64 @@
+@use "../../../shared/styles/mixins" as ui;
+@use "../../../shared/styles/management" as management;
+
+@mixin section-navigation {
+  .settings-editor-section-selector {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: ui.space(3);
+    border-bottom: 1px solid var(--line);
+    padding-inline: ui.space(3);
+    padding-block: ui.space(2);
+
+    @media (width >= 40rem) {
+      display: none;
+    }
+
+    > label {
+      flex-shrink: 0;
+      @include ui.type(sm);
+      font-weight: var(--font-weight-medium);
+      color: var(--dim);
+    }
+  }
+
+  .settings-editor-section-tabs {
+    display: none;
+    flex-shrink: 0;
+
+    @media (width >= 40rem) {
+      display: block;
+    }
+  }
+}
+
+@mixin details {
+  .project-details-heading {
+    @include management.heading;
+  }
+
+  .project-details-section {
+    margin-top: ui.space(6);
+  }
+
+  .project-availability-field {
+    display: flex;
+    min-height: var(--spacing-touch-target);
+    align-items: center;
+    gap: ui.space(3);
+  }
+
+  .project-danger-title {
+    @include ui.type(sm);
+    font-weight: var(--font-weight-semibold);
+    color: var(--text);
+  }
+
+  .project-danger-hint {
+    @include management.hint;
+    margin-top: var(--spacing);
+    margin-bottom: ui.space(3);
+    line-height: var(--leading-relaxed);
+  }
+}

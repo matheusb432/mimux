@@ -21,7 +21,7 @@ pub async fn execute(
     match row {
         Some((_, Some(device_id), Some(label))) => Ok(PairingState::Paired {
             device_id: PairedDeviceId::parse(device_id)?,
-            label: ConnectionLabel::parse(&label)?,
+            label: ConnectionLabel::parse(label)?,
         }),
         Some((expires_at, _, _)) if expires_at <= request.now_seconds => Ok(PairingState::Expired),
         Some((expires_at, _, _)) => Ok(PairingState::Pending {

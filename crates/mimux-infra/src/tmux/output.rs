@@ -359,7 +359,7 @@ mod tests {
         );
         let client = Tmux::at(executable);
         let mut observer = client
-            .observe_output(&SessionName::try_new("work").unwrap())
+            .observe_output(&SessionName::try_new("work".to_owned()).unwrap())
             .unwrap();
         assert_eq!(
             event_within_two_seconds(&mut observer).await,
@@ -391,9 +391,9 @@ mod tests {
             TerminalOutputEvent::Bell
         );
         observer.shutdown().await;
-        assert!(private.command(&["list-clients", "-t", "=work"]).is_empty());
+        assert_eq!(private.command(&["list-clients", "-t", "=work"]), "");
         let mut observer = client
-            .observe_output(&SessionName::try_new("work").unwrap())
+            .observe_output(&SessionName::try_new("work".to_owned()).unwrap())
             .unwrap();
         assert_eq!(
             event_within_two_seconds(&mut observer).await,
@@ -429,7 +429,7 @@ exec cat
         );
         let mut observer = TmuxOutputObserver::open(
             Command::new(executable),
-            &SessionName::try_new("work").unwrap(),
+            &SessionName::try_new("work".to_owned()).unwrap(),
         )
         .unwrap();
         for expected in [
@@ -460,7 +460,7 @@ exec cat
         );
         let mut observer = TmuxOutputObserver::open(
             Command::new(executable),
-            &SessionName::try_new("work").unwrap(),
+            &SessionName::try_new("work".to_owned()).unwrap(),
         )
         .unwrap();
         assert_eq!(

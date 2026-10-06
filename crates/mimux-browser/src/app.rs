@@ -89,6 +89,8 @@ fn AppShell() -> impl IntoView {
     QueryClient::new().provide();
     provide_context(computer);
     provide_context(grpc_client.clone());
+    crate::shared::foreground::provide_foreground();
+    on_cleanup(crate::shared::streaming::shutdown);
     provide_theme();
     view! {
         <crate::shared::unsaved_changes::UnsavedChangesDialog />
@@ -113,6 +115,7 @@ fn AuthenticatedAppShell() -> impl IntoView {
     crate::views::files::sort_order_storage::provide_file_sort_order();
     crate::views::settings::workspace_rail_storage::provide_workspace_rail_preference();
     crate::views::settings::workspace_resume_preference::provide_workspace_resume_preference();
+    crate::views::settings::terminal_bandwidth_preference::provide_terminal_bandwidth_preference();
     provide_files_state();
     files_route_view::provide_files_route_history();
     provide_terminal_state();

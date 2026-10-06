@@ -26,7 +26,7 @@ pub fn Card(
         <div
             data-testid=test_id
             class="ui-card"
-            class=("mb-1.5", settings)
+            class=("ui-card-settings", settings)
             role=role
             aria-label=move || aria_label.map(|label| label.get())
         >

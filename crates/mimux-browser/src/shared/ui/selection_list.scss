@@ -1,0 +1,20 @@
+@mixin presentation {
+  .ui-selection-list {
+    display: flex;
+    min-height: 0;
+    flex: 1;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .ui-selection-list-filter {
+    flex-shrink: 0;
+  }
+
+  .ui-selection-list-body {
+    min-height: 0;
+    flex: 1;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+}

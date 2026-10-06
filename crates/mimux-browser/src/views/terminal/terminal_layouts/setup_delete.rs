@@ -71,10 +71,10 @@ pub(super) fn SetupDelete(target: SetupDeleteTarget) -> impl IntoView {
         <Eyebrow>{t_string!(i18n, project_detail.danger_zone)}</Eyebrow>
         <div class="ui-danger-zone">
             <div class="ui-delete-section">
-                <p class="text-sm font-semibold text-text">
+                <p class="terminal-setup-delete-title">
                     {t_string!(i18n, terminal_layouts.delete)}
                 </p>
-                <p class="mt-1 mb-3 text-xs leading-relaxed text-dim">{description}</p>
+                <p class="terminal-setup-delete-description">{description}</p>
                 <ConfirmationDialog open>
                     <ConfirmationDialogTrigger presentation=ConfirmationDialogTriggerPresentation::DangerAction>
                         {t_string!(i18n, terminal_layouts.delete)}

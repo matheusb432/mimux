@@ -6,11 +6,12 @@ _default:
     @just --list cli
 
 # Build the embedded client and update all installed Mimux executables.
+# A path install otherwise builds in `target/release`, replacing the server that `just ship` deployed.
 [group('cli')]
 update *args:
     @just infra migrate-dev
     @just frontend build --release
-    @cargo install --path crates/mimux --locked --force {{ args }}
+    @cargo install --path crates/mimux --locked --force --target-dir target/install {{ args }}
 
 # Smoke-test installed binaries and the service lifecycle on a disposable host.
 [group('cli')]

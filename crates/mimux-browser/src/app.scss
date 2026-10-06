@@ -1,0 +1,46 @@
+@mixin styles {
+  #app {
+    position: fixed;
+    inset: 0;
+    display: flex;
+    height: var(--spacing-app-viewport);
+    max-height: var(--spacing-keyboard-viewport);
+    min-height: 0;
+    flex-direction: column;
+    overflow: hidden;
+    padding-top: var(--spacing-safe-area-top);
+    padding-right: var(--spacing-safe-area-right);
+    padding-left: var(--spacing-safe-area-left);
+
+    &[data-project-workspace="true"]::before {
+      content: "";
+      pointer-events: none;
+      position: absolute;
+      inset-inline: 0;
+      top: 0;
+      height: var(--spacing-safe-area-top);
+      background-color: var(--bg2);
+    }
+  }
+}
+
+@mixin tab-bar-styles {
+  .application-tab-bar {
+    z-index: var(--z-navigation);
+    margin-inline: auto;
+    display: flex;
+    width: 100%;
+    max-width: var(--container-5xl);
+    flex-shrink: 0;
+    border-top-style: solid;
+    border-top-width: 1px;
+    border-color: var(--line);
+    background-color: var(--surface);
+    padding-bottom: var(--spacing-visible-safe-area-bottom);
+
+    @media (width >= 64rem) {
+      border-inline-style: solid;
+      border-inline-width: 1px;
+    }
+  }
+}

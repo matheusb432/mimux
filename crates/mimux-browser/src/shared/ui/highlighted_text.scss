@@ -1,0 +1,10 @@
+@use "../styles/mixins" as ui;
+
+@mixin base {
+  .ui-highlight {
+    border-radius: var(--radius-sm);
+    @include ui.alpha(background-color, var(--accent), 20%);
+    font-weight: var(--font-weight-semibold);
+    color: inherit;
+  }
+}

@@ -1,0 +1,71 @@
+@use "../styles/mixins" as ui;
+
+@mixin presentation {
+  .ui-icon-picker-value {
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    gap: ui.space(3);
+  }
+
+  .ui-icon-picker-value-label {
+    min-width: 0;
+    flex: 1;
+    @include ui.type(sm);
+    font-weight: var(--font-weight-semibold);
+  }
+
+  .ui-icon-picker-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: ui.space(3);
+  }
+
+  .ui-icon-picker-description {
+    margin-top: var(--spacing);
+    @include ui.type(xs);
+    color: var(--dim);
+  }
+
+  .ui-icon-picker-search {
+    margin-top: ui.space(3);
+    display: block;
+  }
+
+  .ui-icon-picker-summary {
+    margin-top: ui.space(2);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    @include ui.type(xs);
+    color: var(--faint);
+  }
+
+  .ui-icon-picker-page {
+    display: contents;
+  }
+
+  .ui-icon-picker-section-title {
+    margin-top: ui.space(2);
+    @include ui.type(xs);
+    font-weight: var(--font-weight-semibold);
+    color: var(--text);
+  }
+
+  .ui-icon-picker-section-description {
+    margin-top: var(--spacing);
+    @include ui.type(xs);
+    color: var(--faint);
+  }
+
+  .ui-icon-picker-placeholder {
+    visibility: hidden;
+    aspect-ratio: 1 / 1;
+    min-height: ui.space(11);
+  }
+
+  .ui-icon-picker-mark {
+    border-color: var(--line);
+  }
+}

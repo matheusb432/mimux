@@ -1,6 +1,8 @@
 use crate::terminal_layout::ProjectTerminalLayout;
 pub mod changes;
 pub mod new_project;
+pub mod quick_read;
+pub mod session_selection;
 pub mod terminal_tab_title;
 pub mod update_warnings;
 pub mod upload_directory;
@@ -11,7 +13,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use nutype::nutype;
+use quick_read::ProjectQuickReadMode;
 use thiserror::Error;
 use upload_directory::ProjectUploadDirectory;
 
@@ -27,25 +29,26 @@ const VIEWABLE_FILE_EXTENSION_BYTES_MAX: usize = 32;
 pub struct ViewableFileExtension(String);
 
 impl ViewableFileExtension {
-    pub fn try_new(value: impl Into<String>) -> Result<Self, ViewableFileExtensionError> {
-        let value = value.into();
-        let trimmed = value.trim();
-        let extension = trimmed.strip_prefix('.').unwrap_or(trimmed);
-        let normalized = extension.to_ascii_lowercase();
+    pub fn try_new(mut value: String) -> Result<Self, ViewableFileExtensionError> {
+        let normalized = value.trim();
+        let normalized = normalized.strip_prefix('.').unwrap_or(normalized);
         let valid = !normalized.is_empty()
             && normalized.len() <= VIEWABLE_FILE_EXTENSION_BYTES_MAX
             && !normalized.starts_with('.')
             && !normalized.ends_with('.')
             && !normalized.contains("..")
             && normalized.bytes().all(|byte| {
-                byte.is_ascii_lowercase()
-                    || byte.is_ascii_digit()
-                    || matches!(byte, b'.' | b'+' | b'-' | b'_')
+                byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'+' | b'-' | b'_')
             });
         if !valid {
             return Err(ViewableFileExtensionError { value });
         }
-        Ok(Self(normalized))
+        crate::text::trim(&mut value);
+        if value.starts_with('.') {
+            value.remove(0);
+        }
+        value.make_ascii_lowercase();
+        Ok(Self(value))
     }
 
     #[must_use]
@@ -65,22 +68,36 @@ impl Display for ViewableFileExtension {
 pub struct ViewableFileExtensions(Vec<ViewableFileExtension>);
 
 impl ViewableFileExtensions {
-    pub fn try_new<I, S>(values: I) -> Result<Self, ViewableFileExtensionsError>
-    where
-        I: IntoIterator<Item = S>,
-        S: Into<String>,
-    {
+    pub fn try_new(values: Vec<String>) -> Result<Self, ViewableFileExtensionsError> {
         let mut extensions = values
             .into_iter()
             .map(ViewableFileExtension::try_new)
             .collect::<Result<Vec<_>, _>>()?;
-        let mut unique = HashSet::with_capacity(extensions.len());
-        extensions.retain(|extension| unique.insert(extension.clone()));
-        if extensions.len() > VIEWABLE_FILE_EXTENSIONS_MAX {
-            return Err(ViewableFileExtensionsError::TooMany {
-                maximum: VIEWABLE_FILE_EXTENSIONS_MAX,
-            });
+        let mut indices = [0; VIEWABLE_FILE_EXTENSIONS_MAX];
+        let mut unique = HashSet::with_capacity(extensions.len().min(VIEWABLE_FILE_EXTENSIONS_MAX));
+        for (index, extension) in extensions.iter().enumerate() {
+            if !unique.insert(extension) {
+                continue;
+            }
+            if unique.len() > VIEWABLE_FILE_EXTENSIONS_MAX {
+                return Err(ViewableFileExtensionsError::TooMany {
+                    maximum: VIEWABLE_FILE_EXTENSIONS_MAX,
+                });
+            }
+            indices[unique.len() - 1] = index;
         }
+        let count = unique.len();
+        drop(unique);
+        let mut retained = indices[..count].iter().copied().peekable();
+        let mut index = 0;
+        extensions.retain(|_| {
+            let keep = retained.peek() == Some(&index);
+            if keep {
+                retained.next();
+            }
+            index += 1;
+            keep
+        });
         Ok(Self(extensions))
     }
 
@@ -94,11 +111,15 @@ impl ViewableFileExtensions {
         let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
             return false;
         };
-        let file_name = file_name.to_ascii_lowercase();
+        let file_name = file_name.as_bytes();
         self.0.iter().any(|extension| {
-            file_name
-                .strip_suffix(extension.as_str())
-                .is_some_and(|stem| stem.ends_with('.'))
+            let suffix = extension.as_str().as_bytes();
+            let Some(start) = file_name.len().checked_sub(suffix.len()) else {
+                return false;
+            };
+            start > 0
+                && file_name[start - 1] == b'.'
+                && file_name[start..].eq_ignore_ascii_case(suffix)
         })
     }
 }
@@ -124,20 +145,97 @@ pub enum ViewableFileExtensionsError {
 }
 
 /// Names a managed project.
-#[nutype(
-    sanitize(trim),
-    validate(predicate = is_project_name),
-    derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, AsRef, Display),
-)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ProjectName(String);
 
+impl ProjectName {
+    pub fn try_new(mut value: String) -> Result<Self, ProjectNameError> {
+        crate::text::trim(&mut value);
+        if !is_project_name(&value) {
+            return Err(ProjectNameError::PredicateViolated);
+        }
+        Ok(Self(value))
+    }
+
+    #[must_use]
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl AsRef<str> for ProjectName {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for ProjectName {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum ProjectNameError {
+    #[error("invalid ProjectName")]
+    PredicateViolated,
+}
+
 /// Identifies a managed project.
-#[nutype(
-    sanitize(trim, uppercase),
-    validate(predicate = is_project_id),
-    derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, AsRef, Display, FromStr),
-)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ProjectId(String);
+
+impl ProjectId {
+    pub fn try_new(mut value: String) -> Result<Self, ProjectIdError> {
+        crate::text::trim(&mut value);
+        // Unicode case mappings that form a valid ID fit in this stack buffer.
+        let mut uppercase = ['\0'; 4];
+        let mut count = 0;
+        for character in value.chars().flat_map(char::to_uppercase) {
+            if !character.is_ascii_uppercase() || count == uppercase.len() {
+                return Err(ProjectIdError::PredicateViolated);
+            }
+            uppercase[count] = character;
+            count += 1;
+        }
+        if count < 2 {
+            return Err(ProjectIdError::PredicateViolated);
+        }
+        value.clear();
+        value.extend(uppercase[..count].iter().copied());
+        Ok(Self(value))
+    }
+
+    #[must_use]
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl AsRef<str> for ProjectId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for ProjectId {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum ProjectIdError {
+    #[error("invalid ProjectId")]
+    PredicateViolated,
+}
+
+impl std::str::FromStr for ProjectId {
+    type Err = ProjectIdError;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::try_new(value.to_owned())
+    }
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProjectIcon(String);
@@ -154,8 +252,7 @@ impl ProjectIcon {
         &self.0
     }
 
-    pub fn try_new(value: impl Into<String>) -> Result<Self, ProjectIconError> {
-        let value = value.into();
+    pub fn try_new(value: String) -> Result<Self, ProjectIconError> {
         if is_lucide_icon_id(&value) {
             Ok(Self(value))
         } else {
@@ -284,11 +381,40 @@ impl ProjectAppearance {
 }
 
 /// Identifies a managed project's canonical multiplexer session.
-#[nutype(
-    validate(predicate = is_project_mux_session_name),
-    derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, AsRef, Display),
-)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ProjectMuxSessionName(String);
+
+impl ProjectMuxSessionName {
+    pub fn try_new(value: String) -> Result<Self, ProjectMuxSessionNameError> {
+        if !is_project_mux_session_name(&value) {
+            return Err(ProjectMuxSessionNameError::PredicateViolated);
+        }
+        Ok(Self(value))
+    }
+
+    #[must_use]
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl AsRef<str> for ProjectMuxSessionName {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for ProjectMuxSessionName {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum ProjectMuxSessionNameError {
+    #[error("invalid ProjectMuxSessionName")]
+    PredicateViolated,
+}
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum ProjectStatus {
@@ -431,6 +557,13 @@ impl ProjectStatus {
 pub const PROJECT_TMUX_SESSIONS_MAX: usize = 3;
 
 impl ProjectMuxSessionName {
+    /// Matches the canonical name or either project-local slot without allocating.
+    #[must_use]
+    pub fn owns_session(&self, session: &crate::SessionName) -> bool {
+        let name = session.as_ref();
+        name == self.as_ref() || matches!(name.strip_prefix(self.as_ref()), Some("-1" | "-2"))
+    }
+
     /// Returns the canonical session followed by its two project-local slots.
     #[must_use]
     pub fn allowed_session_names(&self) -> [crate::SessionName; PROJECT_TMUX_SESSIONS_MAX] {
@@ -453,8 +586,7 @@ impl ProjectMuxSessionName {
 pub struct ProjectPath(PathBuf);
 
 impl ProjectPath {
-    pub fn try_new(path: impl Into<PathBuf>) -> Result<Self, ProjectPathError> {
-        let path = path.into();
+    pub fn try_new(path: PathBuf) -> Result<Self, ProjectPathError> {
         if !crate::host_path::is_absolute(&path) {
             return Err(ProjectPathError { path });
         }
@@ -503,7 +635,7 @@ impl ProjectColor {
         Self(RgbColor::from_rgb(red, green, blue))
     }
 
-    pub fn try_new(value: impl Into<String>) -> Result<Self, RgbColorError> {
+    pub fn try_new(value: &str) -> Result<Self, RgbColorError> {
         RgbColor::try_new(value).map(Self)
     }
 
@@ -529,7 +661,7 @@ impl TryFrom<String> for ProjectColor {
     type Error = RgbColorError;
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
-        Self::try_new(value)
+        Self::try_new(&value)
     }
 }
 
@@ -560,6 +692,7 @@ pub struct Project {
     configured_color: Option<ProjectColor>,
     appearance: ProjectAppearance,
     viewable_extensions: ViewableFileExtensions,
+    quick_read_mode: ProjectQuickReadMode,
     file_ignore_mode: ProjectFileIgnoreMode,
     upload_directory: ProjectUploadDirectory,
     push_notifications: ProjectPushNotifications,
@@ -616,6 +749,7 @@ impl Project {
             configured_color,
             appearance,
             viewable_extensions: ViewableFileExtensions::default(),
+            quick_read_mode: ProjectQuickReadMode::default(),
             file_ignore_mode: ProjectFileIgnoreMode::default(),
             upload_directory: ProjectUploadDirectory::default(),
             push_notifications: ProjectPushNotifications::default(),
@@ -628,6 +762,17 @@ impl Project {
     pub fn with_viewable_extensions(mut self, viewable_extensions: ViewableFileExtensions) -> Self {
         self.viewable_extensions = viewable_extensions;
         self
+    }
+
+    #[must_use]
+    pub const fn with_quick_read_mode(mut self, mode: ProjectQuickReadMode) -> Self {
+        self.quick_read_mode = mode;
+        self
+    }
+
+    #[must_use]
+    pub const fn quick_read_mode(&self) -> ProjectQuickReadMode {
+        self.quick_read_mode
     }
 
     #[must_use]
@@ -743,10 +888,6 @@ fn is_project_name(raw: &str) -> bool {
     !raw.is_empty() && !raw.eq_ignore_ascii_case("project")
 }
 
-fn is_project_id(raw: &str) -> bool {
-    (2..=4).contains(&raw.len()) && raw.chars().all(|character| character.is_ascii_uppercase())
-}
-
 fn is_project_mux_session_name(value: &str) -> bool {
     (1..=64).contains(&value.len())
         && !value.starts_with("scratch-")
@@ -761,7 +902,7 @@ fn is_project_mux_session_name(value: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     use super::{
         Project, ProjectAppearance, ProjectColor, ProjectFileIgnoreMode, ProjectIcon,
@@ -771,16 +912,16 @@ mod tests {
     };
 
     fn session_name(value: &str) -> crate::SessionName {
-        crate::SessionName::try_new(value).unwrap()
+        crate::SessionName::try_new(value.to_owned()).unwrap()
     }
 
     #[test]
     fn constructs_a_project_from_validated_identity_and_metadata() {
         let project = Project::new(
-            ProjectId::try_new(" mux ").unwrap(),
-            ProjectName::try_new(" mimux ").unwrap(),
-            ProjectMuxSessionName::try_new("mimux-work").unwrap(),
-            ProjectPath::try_new("/home/user/projects/mimux").unwrap(),
+            ProjectId::try_new(" mux ".to_owned()).unwrap(),
+            ProjectName::try_new(" mimux ".to_owned()).unwrap(),
+            ProjectMuxSessionName::try_new("mimux-work".to_owned()).unwrap(),
+            ProjectPath::try_new("/home/user/projects/mimux".into()).unwrap(),
             Some(ProjectColor::try_new("#EF5E54").unwrap()),
             ProjectStatus::Active,
         );
@@ -868,7 +1009,10 @@ mod tests {
 
     #[test]
     fn viewable_extensions_normalize_deduplicate_and_match_suffixes() {
-        let extensions = ViewableFileExtensions::try_new([" .MD ", "rs", "md", "d.ts"]).unwrap();
+        let extensions = ViewableFileExtensions::try_new(
+            [" .MD ", "rs", "md", "d.ts"].map(str::to_owned).to_vec(),
+        )
+        .unwrap();
 
         assert_eq!(
             extensions
@@ -882,12 +1026,32 @@ mod tests {
         assert!(extensions.matches_path(PathBuf::from("/tmp/index.d.ts").as_path()));
         assert!(!extensions.matches_path(PathBuf::from("/tmp/md").as_path()));
         assert!(!extensions.matches_path(PathBuf::from("/tmp/readme.mdx").as_path()));
+        assert!(extensions.matches_path(Path::new("/tmp/écrits.MD")));
+        assert!(!extensions.matches_path(Path::new("/tmp/مد")));
+    }
+
+    #[test]
+    fn session_ownership_matches_only_the_canonical_name_and_its_two_slots() {
+        let project = ProjectMuxSessionName::try_new("work".to_owned()).unwrap();
+        for (name, owned) in [
+            ("work", true),
+            ("work-1", true),
+            ("work-2", true),
+            ("work-3", false),
+            ("work-12", false),
+            ("workbench-1", false),
+        ] {
+            assert_eq!(
+                project.owns_session(&crate::SessionName::try_new(name.to_owned()).unwrap()),
+                owned
+            );
+        }
     }
 
     #[test]
     fn viewable_extensions_reject_invalid_values_and_bound_the_collection() {
         for invalid in ["", ".", "two words", "/md", "md.", "d..ts"] {
-            assert!(ViewableFileExtensions::try_new([invalid]).is_err());
+            assert!(ViewableFileExtensions::try_new(vec![invalid.to_owned()]).is_err());
         }
         let too_many = (0..=VIEWABLE_FILE_EXTENSIONS_MAX)
             .map(|index| format!("x{index}"))
@@ -902,27 +1066,30 @@ mod tests {
 
     #[test]
     fn rejects_relative_path() {
-        assert!(ProjectPath::try_new("projects/mimux").is_err());
+        assert!(ProjectPath::try_new("projects/mimux".into()).is_err());
     }
 
     #[test]
     fn project_mux_session_name_enforces_the_loom_contract() {
         assert_eq!(
-            ProjectMuxSessionName::try_new("mimux-work_2")
+            ProjectMuxSessionName::try_new("mimux-work_2".to_owned())
                 .unwrap()
                 .as_ref(),
             "mimux-work_2"
         );
         for invalid in ["", "Mimux", "-mimux", "mimux.work", "scratch-mimux"] {
-            assert!(ProjectMuxSessionName::try_new(invalid).is_err());
+            assert!(ProjectMuxSessionName::try_new(invalid.to_owned()).is_err());
         }
         assert!(ProjectMuxSessionName::try_new("m".repeat(65)).is_err());
     }
 
     #[test]
     fn project_name_preserves_the_shared_managed_project_contract() {
-        assert_eq!(ProjectName::try_new(" loom ").unwrap().as_ref(), "loom");
-        assert!(ProjectName::try_new("project").is_err());
+        assert_eq!(
+            ProjectName::try_new(" loom ".to_owned()).unwrap().as_ref(),
+            "loom"
+        );
+        assert!(ProjectName::try_new("project".to_owned()).is_err());
     }
 
     #[test]
@@ -957,10 +1124,15 @@ mod tests {
     fn project_icon_accepts_lucide_ids() {
         assert_eq!(ProjectIcon::default().as_str(), "folder-git-2");
         assert_eq!(
-            ProjectIcon::try_new("folder-git-2").unwrap().as_str(),
+            ProjectIcon::try_new("folder-git-2".to_owned())
+                .unwrap()
+                .as_str(),
             "folder-git-2"
         );
-        assert_eq!(ProjectIcon::try_new("heart").unwrap().as_str(), "heart");
+        assert_eq!(
+            ProjectIcon::try_new("heart".to_owned()).unwrap().as_str(),
+            "heart"
+        );
     }
 
     #[test]
@@ -975,20 +1147,20 @@ mod tests {
             "not a lucide icon",
         ] {
             assert!(matches!(
-                ProjectIcon::try_new(invalid_icon),
+                ProjectIcon::try_new(invalid_icon.to_owned()),
                 Err(ProjectIconError::InvalidId { value }) if value == invalid_icon
             ));
         }
         let too_long_icon = "a".repeat(65);
         assert!(matches!(
-            ProjectIcon::try_new(&too_long_icon),
+            ProjectIcon::try_new(too_long_icon.clone()),
             Err(ProjectIconError::InvalidId { value }) if value == too_long_icon
         ));
     }
 
     #[test]
     fn project_appearance_distinguishes_inherited_colors_from_overrides() {
-        let icon = ProjectIcon::try_new("database").unwrap();
+        let icon = ProjectIcon::try_new("database".to_owned()).unwrap();
         let inherited_color = ProjectColor::try_new("#112233").unwrap();
         let override_color = ProjectColor::try_new("#445566").unwrap();
 
@@ -1003,7 +1175,7 @@ mod tests {
 
     #[test]
     fn project_mux_session_name_derives_its_allowed_slots() {
-        let canonical = ProjectMuxSessionName::try_new("mux").unwrap();
+        let canonical = ProjectMuxSessionName::try_new("mux".to_owned()).unwrap();
         assert_eq!(
             canonical.allowed_session_names(),
             [

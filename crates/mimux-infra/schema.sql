@@ -170,7 +170,8 @@ CREATE TABLE "project" (
             )
         ),
     terminal_layout_id        INTEGER REFERENCES terminal_layout ON DELETE SET NULL
-) STRICT;
+, quick_read_mode TEXT NOT NULL DEFAULT 'all'
+CHECK (quick_read_mode IN ('all', 'include', 'exclude', 'disabled'))) STRICT;
 
 CREATE TABLE project_terminal_tab (
     project_id   TEXT NOT NULL REFERENCES project (project_id) ON DELETE CASCADE,
@@ -199,7 +200,8 @@ CREATE TABLE "system_settings" (
     file_icon_theme TEXT NOT NULL DEFAULT 'catppuccin_latte'
         CHECK (file_icon_theme IN ('catppuccin_latte', 'catppuccin_macchiato', 'material')),
     default_terminal_layout_id INTEGER NOT NULL REFERENCES terminal_layout ON DELETE RESTRICT
-) STRICT;
+, terminal_tab_title_mode TEXT NOT NULL DEFAULT 'name'
+    CHECK (terminal_tab_title_mode IN ('name', 'terminal', 'name_and_terminal'))) STRICT;
 
 CREATE TABLE terminal_action (
     terminal_action_id INTEGER PRIMARY KEY,

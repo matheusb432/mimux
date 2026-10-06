@@ -103,34 +103,22 @@ impl ProfileProjectStore<SqliteAppDbTransaction> for SqliteProfileStore {
         id: &ProjectId,
         tx: &mut SqliteAppDbTransaction,
     ) -> anyhow::Result<()> {
-        let connection = tx.connection();
-        let profile_ids = sqlx::query_scalar!(
-            "SELECT profile_id FROM profile_project WHERE project_id = ?1 ORDER BY profile_id",
-            id.as_ref(),
-        )
-        .fetch_all(&mut *connection)
-        .await
-        .context("reading retained project memberships")?;
-        for profile_id in profile_ids {
-            sqlx::query!(
-                r#"
+        sqlx::query!(
+            r#"
             UPDATE profile_project
             SET position = (
                 SELECT COALESCE(MAX(position), -1) + 1
                 FROM profile_project AS ordered_project
-                WHERE ordered_project.profile_id = ?1
+                WHERE ordered_project.profile_id = profile_project.profile_id
             )
-            WHERE profile_id = ?1
-              AND project_id = ?2
+            WHERE project_id = ?1
               AND position IS NULL
             "#,
-                profile_id,
-                id.as_ref(),
-            )
-            .execute(&mut *connection)
-            .await
-            .context("appending active project membership")?;
-        }
+            id.as_ref(),
+        )
+        .execute(tx.connection())
+        .await
+        .context("appending active project memberships")?;
 
         Ok(())
     }

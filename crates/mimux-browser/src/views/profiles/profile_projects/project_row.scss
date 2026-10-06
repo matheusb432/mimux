@@ -1,0 +1,274 @@
+@use "../../../shared/styles/mixins" as ui;
+
+@mixin row {
+  .profile-project-row {
+    position: relative;
+    z-index: 0;
+    min-width: 0;
+    flex: 1;
+    background-color: var(--surface);
+
+    &[data-reordering="true"] {
+      @include ui.motion {
+        @include ui.transition((transform, translate, scale, rotate), 150ms);
+      }
+      @include ui.reduced-motion {
+        transition-property: none;
+      }
+    }
+
+    &[data-dragging="true"] {
+      z-index: 10;
+      --surface-shadow: 0 12px 28px rgb(0 0 0 / 35%);
+      @include ui.shadow-stack;
+      transition-property: none;
+    }
+
+    &[data-membership="available"] .profile-project-row-surface {
+      padding-left: ui.space(3);
+    }
+
+    .list-item-text > span:first-child {
+      overflow: hidden;
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+      white-space: normal;
+    }
+  }
+
+  .profile-project-swipe-viewport {
+    position: relative;
+    overflow: hidden;
+    contain: layout paint;
+  }
+
+  .profile-project-row-action {
+    pointer-events: none;
+    visibility: hidden;
+    position: absolute;
+    top: 50%;
+    height: ui.space(11);
+    translate: 0 -50%;
+    cursor: pointer;
+    border-radius: ui.$round-radius;
+    border-style: solid;
+    border-width: 0px;
+    padding: 0;
+    opacity: 0%;
+    --profile-project-action-width: 44px;
+    width: var(--profile-project-action-width);
+    clip-path: inset(0 0 0 max(0px, calc(100% - var(--profile-project-action-width))) round 999px);
+
+    &:focus-visible {
+      outline: 2px solid var(--accent);
+    }
+
+    &:disabled {
+      opacity: 35%;
+    }
+
+    &[data-swiping="true"] {
+      width: calc(100% - 8px);
+    }
+
+    &[data-armed="true"] {
+      width: calc(100% - 8px);
+
+      @include ui.motion {
+        @include ui.transition(clip-path, 200ms, var(--ease-out));
+      }
+    }
+
+    &[data-visible="true"] {
+      pointer-events: auto;
+      visibility: visible;
+      opacity: 100%;
+    }
+
+    &[data-action="add"] {
+      right: var(--spacing);
+      background-color: var(--accent);
+      color: var(--bg2);
+    }
+
+    &[data-action="remove"] {
+      right: var(--spacing);
+      background-color: var(--danger);
+      color: var(--bg2);
+    }
+
+    &[data-armed="true"] .profile-project-action-icon {
+      transform: translate3d(calc(44px - var(--profile-project-action-width)), -50%, 0);
+    }
+
+    &[data-swiping="true"]:not([data-armed="true"]) {
+      @include ui.motion {
+        transition-property: none;
+      }
+    }
+
+    &[data-swiping="true"]:not([data-armed="true"]) .profile-project-action-icon {
+      @include ui.motion {
+        transition-property: none;
+      }
+    }
+  }
+
+  .profile-project-add {
+    background-color: var(--accent);
+    color: var(--bg2);
+    display: grid;
+    width: ui.space(11);
+    height: ui.space(11);
+    flex: none;
+    cursor: pointer;
+    place-items: center;
+    border-radius: ui.$round-radius;
+    border-style: solid;
+    border-width: 0px;
+    padding: 0;
+
+    @include ui.hover {
+      background-color: var(--accent2);
+    }
+
+    &:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    &:disabled {
+      cursor: default;
+      opacity: 35%;
+    }
+
+    &:disabled:hover {
+      @media (hover: hover) {
+        background-color: var(--accent);
+      }
+    }
+  }
+
+  .profile-project-action-icon {
+    position: absolute;
+    top: 50%;
+    right: 0;
+    display: grid;
+    width: ui.space(11);
+    height: ui.space(11);
+    place-items: center;
+    transform: translate3d(calc((44px - var(--profile-project-action-width)) / 2), -50%, 0);
+
+    @include ui.motion {
+      @include ui.transition((transform, translate, scale, rotate), 200ms, var(--ease-out));
+    }
+  }
+
+  .profile-project-row-surface {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    min-height: ui.space(16);
+    min-width: 0;
+    touch-action: pan-y;
+    align-items: center;
+    gap: ui.space(2);
+    background-color: var(--surface);
+    padding-inline: var(--spacing);
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+
+    @include ui.motion {
+      @include ui.transition((transform, translate, scale, rotate), 200ms, var(--ease-out));
+    }
+    @include ui.reduced-motion {
+      transition-property: none;
+    }
+
+    &[data-swiping="true"]:not([data-armed="true"]) {
+      @include ui.motion {
+        transition-property: none;
+      }
+    }
+  }
+
+  .profile-project-drag-handle {
+    display: grid;
+    height: var(--spacing-touch-target);
+    width: var(--spacing-touch-target);
+    flex: none;
+    cursor: grab;
+    touch-action: none;
+    place-items: center;
+    border-radius: var(--radius-lg);
+    border-style: solid;
+    border-width: 0px;
+    background-color: transparent;
+    padding: 0;
+    color: var(--faint);
+
+    &:focus {
+      outline-style: none;
+    }
+
+    &:focus-visible {
+      @include ui.focus-ring(var(--accent), 2px, true);
+    }
+
+    &:active {
+      cursor: grabbing;
+    }
+
+    &:disabled {
+      cursor: default;
+      opacity: 35%;
+    }
+  }
+
+  .profile-project-position {
+    width: ui.space(5);
+    flex: none;
+    text-align: center;
+    @include ui.type(sm);
+    font-weight: var(--font-weight-semibold);
+    color: var(--faint);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .profile-project-menu-trigger {
+    margin-left: auto;
+    flex: none;
+  }
+
+  .profile-project-menu {
+    position: absolute;
+    top: calc(100% - 0.25rem);
+    right: var(--spacing);
+    z-index: var(--z-popover);
+    display: flex;
+    width: ui.space(64);
+    max-width: calc(100% - 0.5rem);
+    flex-direction: column;
+    overflow: hidden;
+    border-radius: var(--radius-xl);
+    border: 1px solid var(--line);
+    background-color: var(--surface2);
+    padding: var(--spacing);
+    --surface-shadow: 0 12px 28px rgb(0 0 0 / 35%);
+    @include ui.shadow-stack;
+
+    .ui-settings-row {
+      border-radius: var(--radius-lg);
+      border-bottom-style: solid;
+      border-bottom-width: 0px;
+    }
+  }
+}
+
+@mixin remove-label {
+  .profile-project-menu-remove {
+    color: var(--danger);
+  }
+}

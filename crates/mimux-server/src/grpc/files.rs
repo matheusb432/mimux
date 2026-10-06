@@ -158,7 +158,8 @@ impl FileService for FileApi {
     ) -> Result<Response<ReadFileResponse>, Status> {
         let file_system = self.state.file_system;
         let admission = self.state.file_operations.clone();
-        let path = request.into_inner().path;
+        let path = mimux_models::files::AbsoluteFilePath::try_new(request.into_inner().path)
+            .map_err(|error| read_file_status(error.into()))?;
         let file =
             admission
                 .run(move || async move {
@@ -263,7 +264,7 @@ impl FileService for FileApi {
         let command = UploadProjectFile {
             project_id: ProjectId::try_new(request.project_id)
                 .map_err(|_| invalid_argument("project_id"))?,
-            directory: UploadDirectoryPath::try_new(request.directory_path)
+            directory: UploadDirectoryPath::try_new(request.directory_path.into())
                 .map_err(|_| invalid_argument("directory_path"))?,
             file_name: UploadFileName::try_new(request.file_name).map_err(file_name_status)?,
             file_bytes: UploadFileBytes::try_new(request.data).map_err(upload_bytes_status)?,
@@ -288,17 +289,18 @@ impl FileService for FileApi {
         let admission = self.state.file_operations.clone();
         let permit = admission.try_acquire().ok_or_else(busy_status)?;
         let request = request.into_inner();
-        let directory = UploadDirectoryPath::try_new(request.directory_path).map_err(|error| {
-            let path = host_path::to_text(&error.into_path());
-            status(
-                Code::InvalidArgument,
-                "upload destination path must be absolute",
-                ErrorDetail {
-                    path: Some(path),
-                    ..error_detail(ErrorReason::PathMustBeAbsolute)
-                },
-            )
-        })?;
+        let directory =
+            UploadDirectoryPath::try_new(request.directory_path.into()).map_err(|error| {
+                let path = host_path::to_text(&error.into_path());
+                status(
+                    Code::InvalidArgument,
+                    "upload destination path must be absolute",
+                    ErrorDetail {
+                        path: Some(path),
+                        ..error_detail(ErrorReason::PathMustBeAbsolute)
+                    },
+                )
+            })?;
         let file_name = UploadFileName::try_new(request.file_name).map_err(file_name_status)?;
         let file_bytes = UploadFileBytes::try_new(request.data).map_err(|error| {
             status(

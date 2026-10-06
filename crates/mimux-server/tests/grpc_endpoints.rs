@@ -557,7 +557,7 @@ async fn directory_pages_and_folder_search_cover_entries_beyond_the_first_page()
         .into_inner();
     assert_eq!(search.entries.len(), 1);
     assert_eq!(search.entries[0].relative_path, "entry-404.txt");
-    assert!(search.incomplete_reasons.is_empty());
+    assert_eq!(search.incomplete_reasons, Vec::<i32>::new());
     let partial = client
         .search_files(SearchFilesRequest {
             show_hidden_files: false,
@@ -778,8 +778,10 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
     ] {
         let project = mimux_models::NewProject {
             color: color.map(|color| mimux_models::ProjectColor::try_new(color).unwrap()),
-            viewable_extensions: mimux_models::ViewableFileExtensions::try_new(viewable_extensions)
-                .unwrap(),
+            viewable_extensions: mimux_models::ViewableFileExtensions::try_new(
+                viewable_extensions.into_iter().map(str::to_owned).collect(),
+            )
+            .unwrap(),
             ..support::new_project(project_id, display_name, directory, mux_session_name)
         };
         projects
@@ -787,7 +789,7 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
             .await
             .unwrap();
     }
-    let project_without_quick_reads = projects
+    let project_with_no_selected_extensions = projects
         .get_project(GetProjectRequest {
             project_id: "TWO".to_owned(),
         })
@@ -796,7 +798,10 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
         .into_inner()
         .project
         .unwrap();
-    assert!(project_without_quick_reads.viewable_extensions.is_empty());
+    assert_eq!(
+        project_with_no_selected_extensions.viewable_extensions,
+        Vec::<String>::new()
+    );
     let filtered_listing = files
         .list_directory(ListDirectoryRequest {
             show_hidden_files: true,
@@ -839,7 +844,7 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
     assert_eq!(recursive.entries.len(), 1);
     assert_eq!(recursive.entries[0].name, "visible.rs");
     assert_eq!(recursive.entries[0].project_id.as_deref(), Some("ONE"));
-    assert!(recursive.incomplete_reasons.is_empty());
+    assert_eq!(recursive.incomplete_reasons, Vec::<i32>::new());
     for ignored_query in ["target", "hidden", "ignored.env"] {
         let ignored = files
             .search_files(SearchFilesRequest {
@@ -854,8 +859,11 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
             .await
             .unwrap()
             .into_inner();
-        assert!(ignored.entries.is_empty());
-        assert!(ignored.incomplete_reasons.is_empty());
+        assert_eq!(
+            ignored.entries,
+            Vec::<mimux_wire::pb::SearchFileEntry>::new()
+        );
+        assert_eq!(ignored.incomplete_reasons, Vec::<i32>::new());
     }
     let blank_search = files
         .search_files(SearchFilesRequest {
@@ -1313,13 +1321,13 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
             .terminal_keybar_ids,
         [keybar_id]
     );
-    assert!(
+    assert_eq!(
         placement_context
             .placement
             .as_ref()
             .unwrap()
-            .command_palette_menu_ids
-            .is_empty()
+            .command_palette_menu_ids,
+        Vec::<i64>::new()
     );
     command_palette
         .replace_terminal_action_placements(ReplaceTerminalActionPlacementsRequest {
@@ -1379,7 +1387,7 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
         .unwrap()
         .into_inner()
         .session_names;
-    assert!(live_sessions.is_empty());
+    assert_eq!(live_sessions, Vec::<String>::new());
     let missing_project = projects
         .create_project_terminal_sessions(CreateProjectTerminalSessionsRequest {
             project_id: "MISS".to_owned(),
@@ -1658,7 +1666,10 @@ async fn project_catalog_stays_fresh_after_each_mutation() {
         spawn_hermetic_server(port, home.path(), workspace.path())
     });
     let mut projects = ProjectServiceClient::new(connect(server.port()).await);
-    assert!(catalog(&mut projects).await.is_empty());
+    assert_eq!(
+        catalog(&mut projects).await,
+        Vec::<mimux_wire::pb::Project>::new()
+    );
     for id in ["ZED", "LOM"] {
         projects
             .create_project(support::create_project_request(&support::new_project(
@@ -1778,7 +1789,7 @@ async fn project_uploads_create_ignored_directories_and_number_collisions() {
         .into_inner()
         .directory
         .unwrap();
-    assert!(empty.entries.is_empty());
+    assert_eq!(empty.entries, Vec::<mimux_wire::pb::FileEntry>::new());
     assert!(!root.join(".mimux").exists());
     let upload = UploadProjectFileRequest {
         project_id: "UP".into(),

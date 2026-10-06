@@ -1,0 +1,141 @@
+@use "../styles/mixins" as ui;
+
+@mixin styles {
+  .ui-bottom-shelf {
+    outline-style: none;
+  }
+
+  .ui-bottom-shelf-no-transition {
+    transition-property: none;
+  }
+
+  .ui-bottom-shelf-closing {
+
+    transition-duration: var(--transition-duration-bottom-shelf-exit);
+
+    transition-timing-function: var(--ease-bottom-shelf-exit);
+
+    @include ui.motion {
+      @include ui.transition((transform, translate, scale, rotate), var(--transition-duration-bottom-shelf-exit), var(--ease-bottom-shelf-exit));
+    }
+    @include ui.reduced-motion {
+      transition-property: none;
+    }
+  }
+
+  .ui-bottom-shelf-opening {
+
+    transition-duration: var(--transition-duration-bottom-shelf-enter);
+
+    transition-timing-function: var(--ease-bottom-shelf-enter);
+
+    @include ui.motion {
+      @include ui.transition((transform, translate, scale, rotate), var(--transition-duration-bottom-shelf-enter), var(--ease-bottom-shelf-enter));
+    }
+    @include ui.reduced-motion {
+      transition-property: none;
+    }
+  }
+
+  .ui-bottom-shelf-header-select {
+    position: relative;
+    display: flex;
+    height: ui.space(10);
+    max-width: 100%;
+    cursor: pointer;
+    align-items: center;
+    border-radius: var(--radius-xl);
+    border: 1px solid transparent;
+    background-color: transparent;
+    padding-inline: ui.space(2);
+    @include ui.type(caption);
+    font-weight: var(--font-weight-semibold);
+    color: var(--dim);
+
+    &:focus-within {
+      border-color: var(--line);
+      background-color: var(--surface2);
+      color: var(--text);
+      @include ui.focus-ring();
+    }
+    @include ui.hover {
+      border-color: var(--line);
+      background-color: var(--surface2);
+      color: var(--text);
+    }
+  }
+
+  .ui-bottom-shelf-surface {
+    position: relative;
+    isolation: isolate;
+    display: flex;
+    height: 100%;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .ui-bottom-shelf-drag-surface {
+    position: relative;
+    z-index: var(--z-bottom-shelf-controls);
+    display: grid;
+    min-height: ui.space(14);
+    flex-shrink: 0;
+    cursor: grab;
+    touch-action: none;
+    grid-template-columns: auto minmax(0,1fr) auto;
+    align-items: center;
+    gap: ui.space(2);
+    border-bottom: 1px solid var(--line);
+    padding-inline: ui.space(3);
+    padding-block: ui.space(1.5);
+    -webkit-user-select: none;
+    user-select: none;
+
+    &:active {
+      cursor: grabbing;
+    }
+  }
+
+  .ui-bottom-shelf-title {
+    max-width: 100%;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    text-align: center;
+    @include ui.type(base);
+    font-weight: var(--font-weight-bold);
+    letter-spacing: var(--tracking-tight);
+  }
+}
+
+@mixin presentation-styles {
+  .ui-bottom-shelf-header-label,
+  .ui-file-name-stem {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .ui-bottom-shelf-header-chevron {
+    display: grid;
+    flex: none;
+    place-items: center;
+  }
+
+  .ui-bottom-shelf-header-start {
+    min-width: 0;
+    max-width: 100%;
+    justify-self: start;
+  }
+
+  .ui-bottom-shelf-header-close { justify-self: end; }
+
+  .ui-bottom-shelf-body {
+    position: relative;
+    min-height: 0;
+    flex: 1;
+    overflow: hidden;
+  }
+}

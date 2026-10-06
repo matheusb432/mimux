@@ -18,6 +18,10 @@ pub struct TerminalPaneInspection {
     pub session_name: SessionName,
     pub pane_id: TerminalPaneId,
     pub foreground_process_name: String,
+    /// Whether the session currently shows this pane: the active pane of its active window.
+    pub displayed: bool,
+    /// The title a program set; empty when none did.
+    pub title: String,
 }
 
 pub trait TerminalActivityClient: Send + Sync + 'static {

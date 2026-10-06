@@ -8,16 +8,94 @@ use crate::{
 #[nutype(
     validate(greater = 0),
     derive(
-        Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, AsRef, Display
+        FromStr, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, AsRef, Display
     )
 )]
 pub struct TerminalLayoutId(i64);
 
-#[nutype(sanitize(trim), validate(predicate = |value| !value.is_empty() && value.len() <= 64 && !value.chars().any(char::is_control)), derive(Debug, Clone, PartialEq, Eq, AsRef, Display))]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TerminalLayoutTitle(String);
 
-#[nutype(validate(predicate = |value| !value.is_empty() && value.len() <= 64 && value.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-') && !value.starts_with('-') && !value.ends_with('-') && !value.contains("--")), default = "terminal", derive(Debug, Clone, PartialEq, Eq, AsRef, Display, Default))]
+impl TerminalLayoutTitle {
+    pub fn try_new(mut value: String) -> Result<Self, TerminalLayoutTitleError> {
+        crate::text::trim(&mut value);
+        if !(1..=64).contains(&value.len()) || value.chars().any(char::is_control) {
+            return Err(TerminalLayoutTitleError::PredicateViolated);
+        }
+        Ok(Self(value))
+    }
+
+    #[must_use]
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl AsRef<str> for TerminalLayoutTitle {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for TerminalLayoutTitle {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum TerminalLayoutTitleError {
+    #[error("invalid TerminalLayoutTitle")]
+    PredicateViolated,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TerminalLayoutIcon(String);
+
+impl TerminalLayoutIcon {
+    pub fn try_new(value: String) -> Result<Self, TerminalLayoutIconError> {
+        if !((1..=64).contains(&value.len())
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+            && !value.starts_with('-')
+            && !value.ends_with('-')
+            && !value.contains("--"))
+        {
+            return Err(TerminalLayoutIconError::PredicateViolated);
+        }
+        Ok(Self(value))
+    }
+
+    #[must_use]
+    pub fn into_inner(self) -> String {
+        self.0
+    }
+}
+
+impl AsRef<str> for TerminalLayoutIcon {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for TerminalLayoutIcon {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum TerminalLayoutIconError {
+    #[error("invalid TerminalLayoutIcon")]
+    PredicateViolated,
+}
+
+impl Default for TerminalLayoutIcon {
+    fn default() -> Self {
+        Self("terminal".to_owned())
+    }
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TerminalLayoutConfiguration {

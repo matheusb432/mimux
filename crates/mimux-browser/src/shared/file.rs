@@ -1,6 +1,5 @@
 use thiserror::Error;
 use wasm_bindgen::JsValue;
-use wasm_bindgen_futures::JsFuture;
 
 use super::error::opaque_diagnostic;
 
@@ -35,9 +34,4 @@ impl Drop for ObjectUrl {
     fn drop(&mut self) {
         let _ = web_sys::Url::revoke_object_url(&self.0);
     }
-}
-
-pub(crate) async fn read_file_bytes(file: web_sys::File) -> Result<Vec<u8>, BrowserFileError> {
-    let buffer = JsFuture::from(file.array_buffer()).await?;
-    Ok(js_sys::Uint8Array::new(&buffer).to_vec())
 }

@@ -9,6 +9,8 @@ pub(crate) mod profile_terminal_tabs;
 pub(crate) mod terminal_actions;
 pub(crate) mod terminal_actions_view;
 pub(crate) mod terminal_activity;
+pub(crate) mod terminal_bandwidth_setting;
+mod terminal_grid;
 pub(crate) mod terminal_model;
 pub(crate) mod terminal_picker_view;
 mod terminal_rail_gesture;
