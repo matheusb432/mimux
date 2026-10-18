@@ -61,21 +61,17 @@ impl<T> SessionCache<T> {
     }
 
     pub(super) fn retire(&mut self, generation: SessionGeneration) -> Option<T> {
-        if self
-            .entry
-            .as_ref()
-            .is_some_and(|entry| entry.generation == generation)
-        {
-            self.clear()
-        } else {
-            None
-        }
+        self.clear_if(|entry| entry.generation == generation)
     }
 
     pub(super) fn retire_unresponsive(&mut self, attempt: SessionAttempt) -> Option<T> {
-        if self.entry.as_ref().is_some_and(|entry| {
+        self.clear_if(|entry| {
             entry.generation == attempt.generation && entry.responses == attempt.responses
-        }) {
+        })
+    }
+
+    fn clear_if(&mut self, matches: impl FnOnce(&SessionEntry<T>) -> bool) -> Option<T> {
+        if self.entry.as_ref().is_some_and(matches) {
             self.clear()
         } else {
             None

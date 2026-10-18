@@ -46,9 +46,9 @@ impl SessionName {
 
     pub(crate) fn from_project_suffix(
         canonical_session_name: &crate::ProjectMuxSessionName,
-        suffix: usize,
+        index: u32,
     ) -> Self {
-        Self(format!("{canonical_session_name}-{suffix}"))
+        Self(format!("{canonical_session_name}-{index}"))
     }
 }
 

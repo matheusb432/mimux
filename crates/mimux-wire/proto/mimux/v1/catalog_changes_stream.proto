@@ -1,0 +1,16 @@
+syntax = "proto3";
+
+package mimux.v1;
+
+message WatchCatalogChangesRequest {}
+
+// Names the server-owned catalogs whose cached reads a client should reload. The first response
+// names every catalog, covering changes committed before the stream opened; later responses follow
+// committed changes from any client.
+message WatchCatalogChangesResponse {
+  // Profile membership, settings, or the shared active profile.
+  bool profiles = 1;
+  bool projects = 2;
+  // Terminal actions, layouts, keybars, command menus, or controls.
+  bool terminal_configuration = 3;
+}

@@ -21,6 +21,18 @@ harness = false
 name = "application_sqlite"
 harness = false
 
+[[bench]]
+name = "file_listing"
+harness = false
+
+[[bench]]
+name = "file_search"
+harness = false
+
+[[bench]]
+name = "terminal_activity"
+harness = false
+
 [dependencies]
 anyhow = { workspace = true }
 bytes = { workspace = true }

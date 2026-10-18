@@ -7,12 +7,12 @@ use leptos_forms_rs::{
 use mimux_models::{
     TerminalActionAppearance, TerminalActionConfiguration, TerminalActionDefinition,
     TerminalActionIcon, TerminalActionLabel, TerminalActionLabelError, TerminalActionText,
-    TerminalActionTextError, TerminalKeyCombination, TerminalKeyCombinationKey,
-    TerminalKeyCombinationModifier, TerminalTextAction, rgb_color::RgbColor,
+    TerminalActionTextError, TerminalKeyCombination, TerminalKeyCombinationModifier,
+    TerminalTextAction, rgb_color::RgbColor,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::shared::ui::key_combination_picker::{KeyCombination, KeyCombinationModifier};
+use crate::shared::ui::key_combination_picker::KeyCombination;
 
 pub(super) const LABEL_FIELD: &str = "label";
 pub(super) const ICON_FIELD: &str = "icon_id";
@@ -56,47 +56,6 @@ impl ActionDefinitionKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-enum ActionFormCombinationModifier {
-    Control,
-    Alt,
-}
-
-impl ActionFormCombinationModifier {
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::Control => "control",
-            Self::Alt => "alt",
-        }
-    }
-
-    fn parse(value: &str) -> Option<Self> {
-        match value {
-            "control" => Some(Self::Control),
-            "alt" => Some(Self::Alt),
-            _ => None,
-        }
-    }
-}
-
-impl From<KeyCombinationModifier> for ActionFormCombinationModifier {
-    fn from(value: KeyCombinationModifier) -> Self {
-        match value {
-            KeyCombinationModifier::Control => Self::Control,
-            KeyCombinationModifier::Alt => Self::Alt,
-        }
-    }
-}
-
-impl From<ActionFormCombinationModifier> for KeyCombinationModifier {
-    fn from(value: ActionFormCombinationModifier) -> Self {
-        match value {
-            ActionFormCombinationModifier::Control => Self::Control,
-            ActionFormCombinationModifier::Alt => Self::Alt,
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum ActionConfigurationError {
     InvalidLabel,
@@ -104,7 +63,6 @@ pub(super) enum ActionConfigurationError {
     InvalidIcon,
     InvalidColor,
     MissingCombination,
-    InvalidCombination,
     MissingText,
     InvalidText,
     TextTooLong,
@@ -117,7 +75,7 @@ impl ActionConfigurationError {
             Self::InvalidLabel | Self::LabelTooLong => LABEL_FIELD,
             Self::InvalidIcon => ICON_FIELD,
             Self::InvalidColor => COLOR_FIELD,
-            Self::MissingCombination | Self::InvalidCombination => COMBINATION_KEY_FIELD,
+            Self::MissingCombination => COMBINATION_KEY_FIELD,
             Self::MissingText | Self::InvalidText | Self::TextTooLong => TEXT_FIELD,
             Self::MissingPreservedDefinition => DEFINITION_KIND_FIELD,
         }
@@ -130,7 +88,7 @@ impl ActionConfigurationError {
             Self::InvalidIcon => INVALID_ICON,
             Self::InvalidColor => INVALID_COLOR,
             Self::MissingCombination => MISSING_COMBINATION,
-            Self::InvalidCombination | Self::MissingPreservedDefinition => INVALID_COMBINATION,
+            Self::MissingPreservedDefinition => INVALID_COMBINATION,
             Self::MissingText => MISSING_TEXT,
             Self::InvalidText => INVALID_TEXT,
             Self::TextTooLong => TEXT_TOO_LONG,
@@ -145,7 +103,7 @@ pub(super) struct ActionFormValues {
     color_override: String,
     definition_kind: ActionDefinitionKind,
     combination_key: String,
-    combination_modifier: ActionFormCombinationModifier,
+    combination_modifier: String,
     text: String,
     submit_text: bool,
     definition_preserved: bool,
@@ -159,7 +117,7 @@ impl ActionFormValues {
             color_override: String::new(),
             definition_kind: ActionDefinitionKind::Shortcut,
             combination_key: String::new(),
-            combination_modifier: ActionFormCombinationModifier::Control,
+            combination_modifier: String::new(),
             text: String::new(),
             submit_text: false,
             definition_preserved: false,
@@ -179,12 +137,13 @@ impl ActionFormValues {
     }
 
     pub(super) fn combination(&self) -> Option<KeyCombination> {
-        let mut characters = self.combination_key.chars();
-        let key = characters.next()?;
-        if characters.next().is_some() {
-            return None;
-        }
-        KeyCombination::try_new(key, self.combination_modifier.into()).ok()
+        let key = self.combination_key.parse().ok()?;
+        let modifier = match self.combination_modifier.as_str() {
+            "" => None,
+            modifier => Some(modifier.parse().ok()?),
+        };
+        let combination = TerminalKeyCombination::try_new(key, modifier).ok()?;
+        KeyCombination::try_new(combination).ok()
     }
 
     pub(super) fn text_input(&self) -> &str {
@@ -196,8 +155,10 @@ impl ActionFormValues {
     }
 
     fn set_combination(&mut self, combination: KeyCombination) {
+        let combination = combination.terminal_combination();
         self.combination_key = combination.key().to_string();
-        self.combination_modifier = combination.modifier().into();
+        combination_modifier_input(combination.modifier())
+            .clone_into(&mut self.combination_modifier);
     }
 
     pub(super) fn configuration(
@@ -319,7 +280,7 @@ impl Form for ActionFormValues {
             COLOR_FIELD => self.color_override.clone().into(),
             DEFINITION_KIND_FIELD => self.definition_kind.as_str().to_owned().into(),
             COMBINATION_KEY_FIELD => self.combination_key.clone().into(),
-            COMBINATION_MODIFIER_FIELD => self.combination_modifier.as_str().to_owned().into(),
+            COMBINATION_MODIFIER_FIELD => self.combination_modifier.clone().into(),
             TEXT_FIELD => self.text.clone().into(),
             SUBMIT_TEXT_FIELD => FieldValue::Boolean(self.submit_text),
             _ => FieldValue::Null,
@@ -338,9 +299,7 @@ impl Form for ActionFormValues {
             }
             (COMBINATION_KEY_FIELD, FieldValue::String(value)) => self.combination_key = value,
             (COMBINATION_MODIFIER_FIELD, FieldValue::String(value)) => {
-                if let Some(modifier) = ActionFormCombinationModifier::parse(&value) {
-                    self.combination_modifier = modifier;
-                }
+                self.combination_modifier = value;
             }
             (TEXT_FIELD, FieldValue::String(value)) => self.text = value,
             (SUBMIT_TEXT_FIELD, FieldValue::Boolean(value)) => self.submit_text = value,
@@ -414,6 +373,7 @@ impl ActionFormSetup {
 pub(super) fn action_form_combination_field_values(
     combination: KeyCombination,
 ) -> HashMap<String, FieldValue> {
+    let combination = combination.terminal_combination();
     HashMap::from([
         (
             COMBINATION_KEY_FIELD.to_owned(),
@@ -421,27 +381,20 @@ pub(super) fn action_form_combination_field_values(
         ),
         (
             COMBINATION_MODIFIER_FIELD.to_owned(),
-            ActionFormCombinationModifier::from(combination.modifier())
-                .as_str()
-                .into(),
+            combination_modifier_input(combination.modifier()).into(),
         ),
     ])
+}
+
+fn combination_modifier_input(modifier: Option<TerminalKeyCombinationModifier>) -> &'static str {
+    modifier.map_or("", TerminalKeyCombinationModifier::as_str)
 }
 
 fn editable_combination(definition: &TerminalActionDefinition) -> Option<KeyCombination> {
     let TerminalActionDefinition::KeyCombination(keypress) = definition else {
         return None;
     };
-    let modifier = match keypress.modifier()? {
-        TerminalKeyCombinationModifier::Control => KeyCombinationModifier::Control,
-        TerminalKeyCombinationModifier::Alt => KeyCombinationModifier::Alt,
-    };
-    let mut characters = keypress.key().as_ref().chars();
-    let key = characters.next()?;
-    if characters.next().is_some() {
-        return None;
-    }
-    KeyCombination::try_new(key, modifier).ok()
+    KeyCombination::try_new(*keypress).ok()
 }
 
 fn build_text_definition(
@@ -462,19 +415,15 @@ fn build_keypress_definition(
     combination: Option<KeyCombination>,
 ) -> Result<TerminalActionDefinition, ActionConfigurationError> {
     let combination = combination.ok_or(ActionConfigurationError::MissingCombination)?;
-    let key = TerminalKeyCombinationKey::try_new(combination.key().to_string())
-        .map_err(|_| ActionConfigurationError::InvalidCombination)?;
-    let modifier = match combination.modifier() {
-        KeyCombinationModifier::Control => TerminalKeyCombinationModifier::Control,
-        KeyCombinationModifier::Alt => TerminalKeyCombinationModifier::Alt,
-    };
-    let keypress = TerminalKeyCombination::try_new(key, Some(modifier))
-        .map_err(|_| ActionConfigurationError::InvalidCombination)?;
-    Ok(TerminalActionDefinition::KeyCombination(keypress))
+    Ok(TerminalActionDefinition::KeyCombination(
+        combination.terminal_combination(),
+    ))
 }
 
 #[cfg(test)]
 mod tests {
+    use mimux_models::TerminalKeyCombinationKey;
+
     use super::*;
 
     #[test]
@@ -496,7 +445,7 @@ mod tests {
 
     #[test]
     fn form_values_build_and_require_the_strict_shortcut() {
-        let combination = KeyCombination::try_new('L', KeyCombinationModifier::Control).unwrap();
+        let combination = key_combination("l", Some(TerminalKeyCombinationModifier::Control));
         let mut values = valid_action_form_values(ActionDefinitionKind::Shortcut);
         values.set_combination(combination);
         let configuration = values.configuration(None).unwrap();
@@ -506,7 +455,7 @@ mod tests {
             TerminalActionDefinition::Text(_) | TerminalActionDefinition::BuiltIn(_) => None,
         }
         .unwrap();
-        assert_eq!(keypress.key().as_ref(), "l");
+        assert_eq!(keypress.key().to_string(), "l");
         assert_eq!(
             keypress.modifier(),
             Some(TerminalKeyCombinationModifier::Control)
@@ -579,22 +528,37 @@ mod tests {
 
     #[test]
     fn existing_strict_shortcuts_are_editable() {
-        let definition = build_keypress_definition(Some(
-            KeyCombination::try_new('G', KeyCombinationModifier::Control).unwrap(),
-        ))
-        .unwrap();
+        for combination in [
+            key_combination("g", Some(TerminalKeyCombinationModifier::Control)),
+            key_combination("end", Some(TerminalKeyCombinationModifier::Control)),
+            key_combination("f5", None),
+        ] {
+            let definition = build_keypress_definition(Some(combination)).unwrap();
 
-        assert_eq!(
-            editable_combination(&definition),
-            Some(KeyCombination::try_new('G', KeyCombinationModifier::Control).unwrap())
-        );
+            assert_eq!(editable_combination(&definition), Some(combination));
+        }
+    }
+
+    #[test]
+    fn form_values_keep_named_keys_and_absent_modifiers() {
+        let mut values = valid_action_form_values(ActionDefinitionKind::Shortcut);
+        for combination in [
+            key_combination("page_down", None),
+            key_combination("end", Some(TerminalKeyCombinationModifier::Control)),
+        ] {
+            for (field, value) in action_form_combination_field_values(combination) {
+                values.set_field_value(&field, value);
+            }
+
+            assert_eq!(values.combination(), Some(combination));
+        }
     }
 
     #[test]
     fn unsupported_definitions_are_preserved_while_editing_metadata() {
         let definition = TerminalActionDefinition::KeyCombination(
             TerminalKeyCombination::try_new(
-                TerminalKeyCombinationKey::try_new("|".to_owned()).unwrap(),
+                "|".parse::<TerminalKeyCombinationKey>().unwrap(),
                 None,
             )
             .unwrap(),
@@ -632,6 +596,16 @@ mod tests {
         assert_eq!(setup.values.text, "git status");
         assert!(setup.values.submit_text);
         assert!(setup.preserved_definition.is_none());
+    }
+
+    fn key_combination(
+        key: &str,
+        modifier: Option<TerminalKeyCombinationModifier>,
+    ) -> KeyCombination {
+        KeyCombination::try_new(
+            TerminalKeyCombination::try_new(key.parse().unwrap(), modifier).unwrap(),
+        )
+        .unwrap()
     }
 
     fn valid_action_form_values(definition_kind: ActionDefinitionKind) -> ActionFormValues {

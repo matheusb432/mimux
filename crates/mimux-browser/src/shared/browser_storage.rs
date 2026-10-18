@@ -5,6 +5,10 @@ use leptos::prelude::*;
 use leptos_use::storage::{UseStorageOptions, use_local_storage, use_local_storage_with_options};
 use wasm_bindgen::JsValue;
 
+pub(crate) fn local_storage() -> Option<web_sys::Storage> {
+    web_sys::window().and_then(|window| window.local_storage().ok().flatten())
+}
+
 /// Binds a persistent browser key to the value decoded at its owning boundary.
 pub(crate) struct BrowserStorageKey<T> {
     name: &'static str,

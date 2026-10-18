@@ -108,6 +108,13 @@ pub(crate) fn invalidate_terminal_action_queries() {
     expect_context::<QueryClient>().invalidate_query_scope(terminal_actions_query());
 }
 
+pub(crate) fn invalidate_terminal_action_scopes(query_client: QueryClient) {
+    query_client.invalidate_query_scope(terminal_actions_query());
+    query_client.invalidate_query_scope(command_palette_menu_graph_query());
+    query_client.invalidate_query_scope(terminal_keybar_query());
+    query_client.invalidate_query_scope(action_placements_query());
+}
+
 pub(crate) fn invalidate_terminal_action_placement_query(action_id: TerminalActionId) {
     expect_context::<QueryClient>().invalidate_query(action_placements_query(), action_id);
 }

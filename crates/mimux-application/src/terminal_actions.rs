@@ -83,8 +83,9 @@ async fn insert_definition(
             sqlx::query!("INSERT INTO terminal_action_text (terminal_action_id, terminal_text, submit) VALUES (?1, ?2, ?3)", id.as_ref(), text.text().as_ref(), text.submit()).execute(connection).await?;
         }
         TerminalActionDefinition::KeyCombination(keys) => {
+            let key = keys.key().to_string();
             let modifier = keys.modifier().map(TerminalKeyCombinationModifier::as_str);
-            sqlx::query!("INSERT INTO terminal_action_key_combination (terminal_action_id, key, modifier) VALUES (?1, ?2, ?3)", id.as_ref(), keys.key().as_ref(), modifier).execute(connection).await?;
+            sqlx::query!("INSERT INTO terminal_action_key_combination (terminal_action_id, key, modifier) VALUES (?1, ?2, ?3)", id.as_ref(), key, modifier).execute(connection).await?;
         }
         TerminalActionDefinition::BuiltIn(_) => {
             anyhow::bail!("built-in definitions are supplied by the application")

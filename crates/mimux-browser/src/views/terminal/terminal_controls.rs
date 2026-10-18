@@ -4,7 +4,7 @@ pub(crate) mod presentation;
 use leptos::{html, prelude::*};
 use leptos_i18n::t_string;
 use leptos_use::{UseElementBoundingReturn, use_element_bounding};
-use mimux_i18n::use_i18n;
+use mimux_i18n::{Locale, use_i18n};
 use mimux_models::{
     TerminalAction, TerminalActionDefinition, TerminalBuiltInAction,
     terminal_controls::{
@@ -29,6 +29,7 @@ use super::{
         },
         terminal_keyboard_dpad::TerminalKeyboardDpad,
         terminal_keyboard_joystick::TerminalKeyboardJoystick,
+        terminal_navigation_joystick::TerminalNavigationJoystick,
         terminal_quick_read::TerminalQuickRead,
         terminal_scroll_joystick::TerminalScrollJoystick,
         terminal_selection_interaction::TerminalSelectionInteraction,
@@ -151,6 +152,9 @@ fn RuntimeControl(
             TerminalControlWidget::KeyboardJoystick => {
                 view! { <TerminalKeyboardJoystick opacity_behavior /> }.into_any()
             }
+            TerminalControlWidget::SessionNavigation => {
+                view! { <TerminalNavigationJoystick opacity_behavior /> }.into_any()
+            }
             TerminalControlWidget::KeyboardDpad => {
                 view! { <TerminalKeyboardDpad opacity_behavior /> }.into_any()
             }
@@ -199,13 +203,7 @@ fn RuntimeAction(
         Some((sessions.armed_modifier.get() == Some(modifier)).to_string())
     });
     let interaction = TerminalFloatingControlInteraction::new();
-    let item = Memo::new(move |_| {
-        presentation::presentation(
-            target,
-            i18n.get_locale(),
-            &actions.get().and_then(Result::ok).unwrap_or_default(),
-        )
-    });
+    let item = Memo::new(move |_| control_presentation(target, i18n.get_locale(), actions));
     let disabled = Signal::derive(move || {
         action
             .get()
@@ -270,12 +268,7 @@ fn OverflowControls(
                         />
                         <span>
                             {move || {
-                                presentation::presentation(
-                                        target,
-                                        i18n.get_locale(),
-                                        &actions.get().and_then(Result::ok).unwrap_or_default(),
-                                    )
-                                    .label
+                                control_presentation(target, i18n.get_locale(), actions).label
                             }}
                         </span>
                     </div>
@@ -344,4 +337,16 @@ fn control_opacity_behavior(
                 TerminalControlAppearance::opacity_behavior,
             )
     })
+}
+
+fn control_presentation(
+    target: TerminalControlTarget,
+    locale: Locale,
+    actions: LocalResource<Result<Vec<TerminalAction>, RequestError>>,
+) -> presentation::ControlPresentation {
+    presentation::presentation(
+        target,
+        locale,
+        &actions.get().and_then(Result::ok).unwrap_or_default(),
+    )
 }

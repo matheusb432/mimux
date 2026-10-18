@@ -1,3 +1,5 @@
+use futures_util::future::{Either, select};
+use gloo_timers::future::TimeoutFuture;
 use mimux_client::{MimuxClient, request};
 use mimux_wire::pb::{
     GetPushNotificationServerKeyRequest, RegisterPushSubscriptionRequest,
@@ -9,6 +11,8 @@ use wasm_bindgen_futures::JsFuture;
 use web_sys::{NotificationPermission, PushEncryptionKeyName, PushSubscription};
 
 use crate::shared::{error::log_warning, grpc::RequestError};
+
+const SERVICE_WORKER_READY_TIMEOUT_MS: u32 = 5_000;
 
 pub(crate) fn provide_registration_refresh(grpc_client: &MimuxClient) {
     let grpc_client = grpc_client.clone();
@@ -163,9 +167,13 @@ async fn push_manager() -> Result<web_sys::PushManager, PushDeviceError> {
         container
             .ready()
             .map_err(|_| PushDeviceError::Unsupported)?,
-    )
-    .await
-    .map_err(|_| PushDeviceError::Unsupported)?
+    );
+    let timeout = TimeoutFuture::new(SERVICE_WORKER_READY_TIMEOUT_MS);
+    futures_util::pin_mut!(registration, timeout);
+    let registration = match select(registration, timeout).await {
+        Either::Left((result, _)) => result.map_err(|_| PushDeviceError::Unsupported)?,
+        Either::Right(_) => return Err(PushDeviceError::Unsupported),
+    }
     .dyn_into::<web_sys::ServiceWorkerRegistration>()
     .map_err(|_| PushDeviceError::Unsupported)?;
     registration

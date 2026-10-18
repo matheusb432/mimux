@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use thiserror::Error;
 
 use crate::{
@@ -249,38 +247,43 @@ impl PushTarget {
     }
 }
 
+/// Push-enabled active projects, resolved against every active project's canonical name.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct PushTargets(HashMap<SessionName, PushTarget>);
+pub struct PushTargets {
+    targets: Vec<PushTarget>,
+    muted_project_session_names: Vec<ProjectMuxSessionName>,
+}
 
 impl PushTargets {
+    /// `muted_project_session_names` names the other active projects, whose canonical sessions
+    /// stay theirs when they match a target's indexed session.
     #[must_use]
-    pub fn new(projects: impl IntoIterator<Item = PushTarget>) -> Self {
-        Self(
-            projects
-                .into_iter()
-                .flat_map(|project| {
-                    project
-                        .mux_session_name
-                        .allowed_session_names()
-                        .into_iter()
-                        .map(move |name| (name, project.clone()))
-                })
-                .collect(),
-        )
+    pub fn new(
+        targets: Vec<PushTarget>,
+        muted_project_session_names: Vec<ProjectMuxSessionName>,
+    ) -> Self {
+        Self {
+            targets,
+            muted_project_session_names,
+        }
     }
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    pub fn session_names(&self) -> impl Iterator<Item = &SessionName> {
-        self.0.keys()
+        self.targets.is_empty()
     }
 
     #[must_use]
     pub fn project_for_session(&self, session: &SessionName) -> Option<&PushTarget> {
-        self.0.get(session)
+        if self
+            .muted_project_session_names
+            .iter()
+            .any(|name| name.as_ref() == session.as_ref())
+        {
+            return None;
+        }
+        crate::find_project_session_owner(&self.targets, session, |target| &target.mux_session_name)
+            .map(|(target, _)| target)
     }
 }
 
@@ -297,19 +300,23 @@ mod tests {
     }
 
     #[test]
-    fn targets_cover_the_canonical_session_and_both_project_slots() {
-        let targets = PushTargets::new([target("Mimux", "mimux")]);
-        let mut names = targets
-            .session_names()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>();
-        names.sort();
-        assert_eq!(names, ["mimux", "mimux-1", "mimux-2"]);
-        assert!(
-            targets
-                .project_for_session(&SessionName::try_new("other".to_owned()).unwrap())
-                .is_none()
+    fn targets_own_every_indexed_session_unless_another_project_owns_the_canonical_name() {
+        let targets = PushTargets::new(
+            vec![target("Mimux", "mimux")],
+            vec![ProjectMuxSessionName::try_new("mimux-7".to_owned()).unwrap()],
         );
+        let project_name = |session: &str| {
+            targets
+                .project_for_session(&SessionName::try_new(session.to_owned()).unwrap())
+                .map(|target| target.display_name().as_ref().to_owned())
+        };
+
+        assert_eq!(project_name("mimux").as_deref(), Some("Mimux"));
+        assert_eq!(project_name("mimux-1").as_deref(), Some("Mimux"));
+        assert_eq!(project_name("mimux-12").as_deref(), Some("Mimux"));
+        assert_eq!(project_name("mimux-7"), None);
+        assert_eq!(project_name("mimux-7-1"), None);
+        assert_eq!(project_name("other"), None);
     }
 
     #[test]

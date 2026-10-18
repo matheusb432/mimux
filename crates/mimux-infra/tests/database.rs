@@ -42,6 +42,207 @@ async fn insert_project(pool: &sqlx::SqlitePool, project_id: &str) {
 }
 
 #[tokio::test]
+async fn navigation_controls_upgrade_preserves_layouts_and_action_appearance() {
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    let migrator = sqlx::migrate!("../mimux-migrator/migrations");
+    let previous = sqlx::migrate::Migrator::with_migrations(
+        migrator
+            .iter()
+            .filter(|migration| migration.version < 10)
+            .cloned()
+            .collect(),
+    );
+    previous.run(&pool).await.unwrap();
+    sqlx::query("UPDATE terminal_action SET display_name = 'My escape', icon_id = 'keyboard', color_override = '#123456' WHERE terminal_action_id = (SELECT terminal_action_id FROM terminal_action_built_in WHERE built_in_action = 'escape')")
+        .execute(&pool).await.unwrap();
+    sqlx::query("UPDATE terminal_control SET opacity_behavior = 'opaque', revision = 7 WHERE widget = 'keyboard_joystick'")
+        .execute(&pool).await.unwrap();
+    let placements = || {
+        sqlx::query_as::<_, (i64, i64, i64, i64, f64, f64)>(
+            "SELECT terminal_controls_id, keyboard_shown, position, terminal_control_id, x, y FROM terminal_control_placement ORDER BY 1, 2, 3",
+        )
+    };
+    let controls = || {
+        sqlx::query_as::<_, (i64, Option<String>, Option<i64>, String, i64)>(
+            "SELECT terminal_control_id, widget, terminal_action_id, opacity_behavior, revision FROM terminal_control ORDER BY terminal_control_id",
+        )
+    };
+    let placements_before = placements().fetch_all(&pool).await.unwrap();
+    let controls_before = controls().fetch_all(&pool).await.unwrap();
+    migrator.run(&pool).await.unwrap();
+    assert_eq!(
+        placements().fetch_all(&pool).await.unwrap(),
+        placements_before
+    );
+    let controls_after = controls().fetch_all(&pool).await.unwrap();
+    assert_eq!(&controls_after[..controls_before.len()], &controls_before);
+    assert_eq!(controls_after.len(), controls_before.len() + 3);
+    let appearance: (String, String, String) = sqlx::query_as("SELECT a.display_name, a.icon_id, a.color_override FROM terminal_action a JOIN terminal_action_built_in b USING (terminal_action_id) WHERE b.built_in_action = 'escape'")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(
+        appearance,
+        (
+            "My escape".to_owned(),
+            "keyboard".to_owned(),
+            "#123456".to_owned()
+        )
+    );
+    let actions: Vec<String> = sqlx::query_scalar("SELECT built_in_action FROM terminal_action_built_in WHERE built_in_action IN ('previous_project', 'next_project', 'previous_session', 'next_session') ORDER BY built_in_action")
+        .fetch_all(&pool).await.unwrap();
+    assert_eq!(actions, ["next_session", "previous_session"]);
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM terminal_control WHERE widget = 'session_navigation'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(count, 1);
+    let violations: Vec<(String, i64, String, i64)> = sqlx::query_as("PRAGMA foreign_key_check")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(violations, []);
+}
+
+#[tokio::test]
+async fn session_navigation_upgrade_removes_project_controls_and_compacts_saved_placements() {
+    let pool = navigation_pool_before_unification().await;
+    let migrator = sqlx::migrate!("../mimux-migrator/migrations");
+    migrator.run(&pool).await.unwrap();
+    for table in ["cmd_palette_menu_entry", "terminal_keybar_action"] {
+        let statement = match table {
+            "cmd_palette_menu_entry" => {
+                "SELECT position, built_in_action FROM cmd_palette_menu_entry JOIN terminal_action_built_in USING (terminal_action_id) WHERE cmd_palette_menu_id = 9000 ORDER BY position"
+            }
+            _ => {
+                "SELECT position, built_in_action FROM terminal_keybar_action JOIN terminal_action_built_in USING (terminal_action_id) WHERE terminal_keybar_id = 9000 ORDER BY position"
+            }
+        };
+        let entries: Vec<(i64, String)> = sqlx::query_as(statement).fetch_all(&pool).await.unwrap();
+        assert_eq!(
+            entries,
+            [
+                (0, "next_session".to_owned()),
+                (1, "escape".to_owned()),
+                (2, "previous_session".to_owned())
+            ]
+        );
+    }
+    let placements = || {
+        sqlx::query_as::<_, (i64, String, f64, f64)>(
+            "SELECT position, coalesce(widget, built_in_action), x, y FROM terminal_control_placement
+             JOIN terminal_control USING (terminal_control_id)
+             LEFT JOIN terminal_action_built_in USING (terminal_action_id)
+             WHERE terminal_controls_id = 9000 AND keyboard_shown = ? ORDER BY position",
+        )
+    };
+    for keyboard_shown in [false, true] {
+        assert_eq!(
+            placements()
+                .bind(keyboard_shown)
+                .fetch_all(&pool)
+                .await
+                .unwrap(),
+            [
+                (0, "session_navigation".to_owned(), 101.0, 201.0),
+                (1, "next_session".to_owned(), 103.0, 203.0),
+                (2, "previous_session".to_owned(), 105.0, 205.0),
+                (3, "escape".to_owned(), 106.0, 206.0)
+            ]
+        );
+    }
+    let appearance: (String, i64) = sqlx::query_as("SELECT opacity_behavior, revision FROM terminal_control WHERE widget = 'session_navigation'")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(appearance, ("opaque".to_owned(), 7));
+    let action_appearance: (String, String, String) = sqlx::query_as("SELECT display_name, icon_id, color_override FROM terminal_action JOIN terminal_action_built_in USING (terminal_action_id) WHERE built_in_action = 'next_session'")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(
+        action_appearance,
+        (
+            "Advance".to_owned(),
+            "chevron-right".to_owned(),
+            "#123456".to_owned()
+        )
+    );
+    let revision: i64 = sqlx::query_scalar(
+        "SELECT revision FROM terminal_controls WHERE terminal_controls_id = 9000",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(revision, 2);
+    assert_sql_rejected(&pool, "UPDATE terminal_control SET widget = 'project_navigation' WHERE widget = 'session_navigation'").await;
+    assert_sql_rejected(&pool, "UPDATE terminal_action_built_in SET built_in_action = 'next_project' WHERE built_in_action = 'next_session'").await;
+    let violations: Vec<(String, i64, String, i64)> = sqlx::query_as("PRAGMA foreign_key_check")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(violations, []);
+    migrator.run(&pool).await.unwrap();
+    assert_eq!(
+        placements()
+            .bind(false)
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+            .len(),
+        4
+    );
+}
+
+async fn navigation_pool_before_unification() -> sqlx::SqlitePool {
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    let migrator = sqlx::migrate!("../mimux-migrator/migrations");
+    let previous = sqlx::migrate::Migrator::with_migrations(
+        migrator
+            .iter()
+            .filter(|migration| migration.version < 11)
+            .cloned()
+            .collect(),
+    );
+    previous.run(&pool).await.unwrap();
+    sqlx::raw_sql(
+        "UPDATE terminal_control SET opacity_behavior = 'opaque', revision = 7 WHERE widget = 'session_navigation';
+         UPDATE terminal_action SET display_name = 'Advance', icon_id = 'chevron-right', color_override = '#123456'
+         WHERE terminal_action_id = (SELECT terminal_action_id FROM terminal_action_built_in WHERE built_in_action = 'next_session');
+         INSERT INTO terminal_controls (terminal_controls_id, title) VALUES (9000, 'Navigation');
+         INSERT INTO terminal_control_variant VALUES (9000, 0, 400, 800, 400, 800), (9000, 1, 400, 500, 400, 800);
+         WITH targets(position, widget, action) AS (VALUES
+             (0, 'project_navigation', NULL), (1, 'session_navigation', NULL),
+             (2, NULL, 'next_project'), (3, NULL, 'next_session'),
+             (4, NULL, 'previous_project'), (5, NULL, 'previous_session'), (6, NULL, 'escape'))
+         INSERT INTO terminal_control_placement
+         SELECT 9000, variant.keyboard_shown, targets.position, control.terminal_control_id, 100 + targets.position, 200 + targets.position
+         FROM targets JOIN terminal_control AS control
+         LEFT JOIN terminal_action_built_in AS action USING (terminal_action_id)
+         JOIN terminal_control_variant AS variant ON variant.terminal_controls_id = 9000
+         WHERE control.widget = targets.widget OR action.built_in_action = targets.action;
+         INSERT INTO cmd_palette_menu VALUES (9000, 9000, 'Navigation', 'terminal');
+         WITH targets(position, action) AS (VALUES
+             (0, 'next_project'), (1, 'next_session'), (2, 'previous_project'), (3, 'escape'), (4, 'previous_session'))
+         INSERT INTO cmd_palette_menu_entry (root_cmd_palette_menu_id, cmd_palette_menu_id, position, terminal_action_id)
+         SELECT 9000, 9000, targets.position, action.terminal_action_id
+         FROM targets JOIN terminal_action_built_in AS action ON action.built_in_action = targets.action;
+         INSERT INTO terminal_keybar VALUES (9000, 'Navigation');
+         INSERT INTO terminal_keybar_action (terminal_keybar_id, position, terminal_action_id)
+         SELECT 9000, position, terminal_action_id FROM cmd_palette_menu_entry WHERE cmd_palette_menu_id = 9000;",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    pool
+}
+
+#[tokio::test]
 async fn quick_read_upgrade_preserves_all_files_for_existing_extension_lists() {
     let pool = sqlx::sqlite::SqlitePoolOptions::new()
         .max_connections(1)
@@ -638,7 +839,8 @@ async fn terminal_action_rows_require_exactly_one_matching_payload_at_commit() {
     )
     .await;
     assert_sql_rejected(&pool, "UPDATE terminal_action_key_combination SET key = '|', modifier = 'control' WHERE terminal_action_id = 1").await;
-    assert_sql_rejected(&pool, "UPDATE terminal_action_key_combination SET key = 'enter', modifier = 'alt' WHERE terminal_action_id = 1").await;
+    assert_sql_rejected(&pool, "UPDATE terminal_action_key_combination SET key = 'enter', modifier = 'control' WHERE terminal_action_id = 1").await;
+    sqlx::query("UPDATE terminal_action_key_combination SET key = 'page_down', modifier = 'control' WHERE terminal_action_id = 1").execute(&pool).await.unwrap();
     let mut transaction = pool.begin().await.unwrap();
     sqlx::query("DELETE FROM terminal_action_text WHERE terminal_action_id = 1000")
         .execute(&mut *transaction)

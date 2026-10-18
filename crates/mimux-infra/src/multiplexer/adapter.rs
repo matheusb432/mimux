@@ -192,10 +192,6 @@ impl<D: MultiplexerDriver> TerminalClient for MultiplexerAdapter<D> {
 }
 
 impl<D: MultiplexerDriver> Multiplexer for MultiplexerAdapter<D> {
-    fn live_sessions(&self) -> Vec<SessionName> {
-        list_session_names(&self.driver).unwrap_or_default()
-    }
-
     fn label(&self) -> &'static str {
         D::LABEL
     }

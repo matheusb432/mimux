@@ -1,4 +1,5 @@
 use mimux_models::rgb_color::RgbColor;
+use num_traits::ToPrimitive as _;
 
 #[derive(Clone, Copy)]
 pub(super) enum ColorComponent {
@@ -61,12 +62,13 @@ impl HsvColor {
             hue if hue < 300.0 => [secondary, 0.0, chroma],
             _ => [chroma, 0.0, secondary],
         };
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "bounded HSV channels round to 0..=255"
-        )]
-        let [red, green, blue] = channels.map(|channel| ((channel + offset) * 255.0).round() as u8);
+        let [red, green, blue] = channels.map(|channel| {
+            ((channel + offset) * 255.0)
+                .round()
+                .clamp(0.0, 255.0)
+                .to_u8()
+                .unwrap_or(0)
+        });
         RgbColor::from_rgb(red, green, blue)
     }
 

@@ -70,13 +70,16 @@ pub(super) fn files_url(route: &FilesRoute) -> String {
     let FilesRoute::Directory(directory) = route else {
         return AppRoute::Files.path().to_owned();
     };
-    let path = directory
+    let mut path = directory
         .path()
         .trim_start_matches('/')
         .split('/')
         .map(leptos_router::location::Url::escape)
         .collect::<Vec<_>>()
         .join("/");
+    if directory.path().starts_with("//") {
+        path.insert_str(0, "%2F%2F");
+    }
     let mut url = format!("{}/directory/{path}", AppRoute::Files.path());
     if let Some((id, root)) = directory.project() {
         let query = url::form_urlencoded::Serializer::new(String::new())

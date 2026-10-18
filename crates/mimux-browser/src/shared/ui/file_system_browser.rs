@@ -1,6 +1,7 @@
 //! Reusable filesystem navigation and list presentation.
 
 use leptos::{html, prelude::*};
+use mimux_models::host_path;
 
 use super::{
     chevron::Chevron,
@@ -11,6 +12,8 @@ use super::{
     list_row::{ListRow, ListRowPresentation},
     lucide_icon::LucideIcon,
 };
+
+const EXTENSION_SUFFIX_BYTES_MAX: usize = 13;
 
 /// Identifies a destination exposed by filesystem breadcrumbs.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -48,9 +51,15 @@ impl DirectoryBreadcrumb {
 
 /// Builds a breadcrumb trail for a canonical absolute directory.
 pub fn absolute_directory_breadcrumbs(path: &str) -> Vec<DirectoryBreadcrumb> {
-    let mut entries = vec![DirectoryBreadcrumb::directory("/", "/")];
-    let mut full_path = String::new();
-    for segment in path.split('/').filter(|segment| !segment.is_empty()) {
+    let root = host_path::root(path).unwrap_or("/");
+    let mut entries = vec![DirectoryBreadcrumb::directory(root, root)];
+    let mut full_path = root.trim_end_matches('/').to_owned();
+    for segment in path
+        .strip_prefix(root)
+        .unwrap_or(path)
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+    {
         full_path.push('/');
         full_path.push_str(segment);
         entries.push(DirectoryBreadcrumb::directory(segment, full_path.clone()));
@@ -60,11 +69,7 @@ pub fn absolute_directory_breadcrumbs(path: &str) -> Vec<DirectoryBreadcrumb> {
 
 /// Joins a canonical absolute directory and one entry name.
 pub fn join_directory_path(directory: &str, name: &str) -> String {
-    if directory == "/" {
-        format!("/{name}")
-    } else {
-        format!("{directory}/{name}")
-    }
+    format!("{}/{name}", directory.trim_end_matches('/'))
 }
 
 /// Returns the last nonempty path segment, or `/` when none exists.
@@ -110,7 +115,7 @@ pub(crate) fn FileNameLabel(
 
 fn file_name_parts(name: &str) -> (&str, &str) {
     name.rfind('.')
-        .filter(|index| *index > 0 && name.len() - index <= 13)
+        .filter(|index| *index > 0 && name.len() - index <= EXTENSION_SUFFIX_BYTES_MAX)
         .map_or((name, ""), |index| name.split_at(index))
 }
 
@@ -329,9 +334,39 @@ mod tests {
     #[test]
     fn joining_an_entry_preserves_the_root_path() {
         assert_eq!(join_directory_path("/", "etc"), "/etc");
+        assert_eq!(join_directory_path("C:/", "Users"), "C:/Users");
+        assert_eq!(
+            join_directory_path("//nas/share/", "notes"),
+            "//nas/share/notes"
+        );
         assert_eq!(
             join_directory_path("/home/developer", "notes.md"),
             "/home/developer/notes.md"
+        );
+    }
+
+    #[test]
+    fn absolute_breadcrumbs_preserve_drive_and_share_roots() {
+        for (path, root, child) in [
+            ("C:/Users/dev", "C:/", "Users"),
+            ("//nas/share/notes/dev", "//nas/share/", "notes"),
+        ] {
+            assert_eq!(
+                absolute_directory_breadcrumbs(path),
+                vec![
+                    DirectoryBreadcrumb::directory(root, root),
+                    DirectoryBreadcrumb::directory(child, format!("{root}{child}")),
+                    DirectoryBreadcrumb::directory("dev", path),
+                ]
+            );
+            assert_eq!(
+                absolute_directory_breadcrumbs(root),
+                vec![DirectoryBreadcrumb::directory(root, root)]
+            );
+        }
+        assert_eq!(
+            absolute_directory_breadcrumbs("//nas/share"),
+            vec![DirectoryBreadcrumb::directory("//nas/share", "//nas/share")]
         );
     }
 }

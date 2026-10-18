@@ -16,6 +16,7 @@ use mimux_application::{
             TerminalActivityClient, TerminalOutputEvent, TerminalOutputObserver,
         },
     },
+    profile_terminal_tabs::close_ended_terminal_tabs::{self, CloseEndedTerminalTabs},
     push_notifications::{
         list_push_targets::{self, ListPushTargets},
         send_attention_push::{self, SendAttentionPush},
@@ -32,12 +33,12 @@ use mimux_models::{
 };
 use push_gate::AttentionPushGate;
 use tokio::{
-    sync::{OwnedSemaphorePermit, Semaphore, broadcast, mpsc, watch},
+    sync::{Notify, OwnedSemaphorePermit, Semaphore, broadcast, mpsc, watch},
     task::{JoinHandle, JoinSet},
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::state::CommittedChange;
+use crate::state::{CommittedChange, CommittedChanges};
 
 mod attention;
 mod push_gate;
@@ -45,7 +46,7 @@ mod push_gate;
 const SCAN_INTERVAL: Duration = Duration::from_secs(2);
 const PUBLISH_INTERVAL: Duration = Duration::from_millis(100);
 const SUBSCRIBERS_MAX: usize = 64;
-const OBSERVERS_MAX: usize = 64;
+const OBSERVERS_MAX: usize = 128;
 const ATTENTION_EVENTS_QUEUE_MAX: usize = 64;
 
 #[derive(Clone)]
@@ -68,10 +69,39 @@ pub(crate) struct AttentionPushDispatch<G> {
     pub(crate) committed_changes: broadcast::Receiver<CommittedChange>,
 }
 
+/// Closes saved tabs whose indexed sessions ended, so tabs cannot outlive their workstreams.
+pub(crate) struct EndedTabCleanup {
+    pub(crate) database: sqlx::SqlitePool,
+    pub(crate) committed_changes: CommittedChanges,
+}
+
+impl EndedTabCleanup {
+    async fn close_ended_tabs(&self, client: &impl TerminalActivityClient) {
+        match close_ended_terminal_tabs::execute(CloseEndedTerminalTabs, &self.database, client)
+            .await
+        {
+            Ok(true) => self
+                .committed_changes
+                .publish(CommittedChange::ProjectTerminalTabs),
+            Ok(false) => {}
+            Err(error) => tracing::warn!(%error, "closing ended terminal tabs failed"),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct AttentionEvent {
     session: SessionName,
     reason: TerminalAttentionReason,
+}
+
+/// Where session workers report what their observers saw.
+#[derive(Clone)]
+struct WorkerReports {
+    attention_events: mpsc::Sender<AttentionEvent>,
+    /// Observed panes report their title updates here, so the next publish rescans their titles
+    /// instead of waiting for the periodic scan.
+    title_updates: Arc<Notify>,
 }
 
 impl TerminalActivitySubscription {
@@ -164,18 +194,25 @@ impl TerminalActivityMonitor {
         self,
         client: impl TerminalActivityClient,
         mut push: AttentionPushDispatch<G>,
+        ended_tabs: EndedTabCleanup,
         cancellation: CancellationToken,
     ) {
         let client = Arc::new(client);
         let mut interests = self.interests.subscribe();
         let mut workers = HashMap::<SessionName, AttentionWorker>::new();
         let mut available: Option<TerminalSessionScan> = None;
+        let mut previously_live: Option<HashSet<SessionName>> = None;
         let mut inspection_failed = false;
         let mut targets = load_push_targets(&push.database).await;
         let mut gate = AttentionPushGate::default();
         let mut sends = JoinSet::<(SessionName, Result<(), String>)>::new();
         let (attention_events, mut attention_inbox) =
             mpsc::channel::<AttentionEvent>(ATTENTION_EVENTS_QUEUE_MAX);
+        let reports = WorkerReports {
+            attention_events,
+            title_updates: Arc::new(Notify::new()),
+        };
+        let mut titles_stale = false;
         let mut scanning = tokio::time::interval(SCAN_INTERVAL);
         let mut publishing = tokio::time::interval(PUBLISH_INTERVAL);
         scanning.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -197,7 +234,13 @@ impl TerminalActivityMonitor {
                 change = push.committed_changes.recv() => {
                     match change {
                         Err(broadcast::error::RecvError::Closed) => break,
-                        Ok(CommittedChange::Profile(_) | CommittedChange::SystemSettings) => continue,
+                        Ok(
+                            CommittedChange::ProfileMembership(_)
+                            | CommittedChange::ProfileSettings
+                            | CommittedChange::ProjectTerminalTabs
+                            | CommittedChange::SystemSettings
+                            | CommittedChange::TerminalConfiguration,
+                        ) => continue,
                         Ok(CommittedChange::ProjectCatalog | CommittedChange::PushSubscriptions)
                         | Err(broadcast::error::RecvError::Lagged(_)) => {}
                     }
@@ -236,15 +279,24 @@ impl TerminalActivityMonitor {
                     }
                     continue;
                 }
+                () = reports.title_updates.notified() => {
+                    titles_stale = true;
+                    continue;
+                }
                 _ = scanning.tick(), if requested => true,
                 _ = publishing.tick(), if requested => {
-                    self.publish(available.as_ref(), &workers);
-                    continue;
+                    if std::mem::take(&mut titles_stale) {
+                        true
+                    } else {
+                        self.publish(available.as_ref(), &workers);
+                        continue;
+                    }
                 }
             };
             if interests.borrow().is_empty() && targets.is_empty() {
                 stop_workers(workers.drain().map(|(_, worker)| worker)).await;
                 available = None;
+                previously_live = None;
                 gate.clear();
                 self.publish(None, &workers);
                 continue;
@@ -256,6 +308,29 @@ impl TerminalActivityMonitor {
                 };
                 scanning.reset();
             }
+            let live: Option<HashSet<_>> = available.as_ref().map(|sessions| {
+                sessions
+                    .session_names()
+                    .map(|name| name.as_session_name().clone())
+                    .collect()
+            });
+            let scanned_live = live.as_ref().filter(|_| discover);
+            let sessions_ended = scanned_live
+                .is_some_and(|live| sessions_ended_since(previously_live.as_ref(), live));
+            if let Some(live) = scanned_live {
+                previously_live = Some(live.clone());
+            }
+            if sessions_ended {
+                tokio::select! {
+                    () = cancellation.cancelled() => break,
+                    () = ended_tabs.close_ended_tabs(&*client) => {}
+                }
+            }
+            let pushed = live
+                .iter()
+                .flatten()
+                .filter(|name| targets.project_for_session(name).is_some())
+                .cloned();
             let desired: HashSet<SessionName> = interests
                 .borrow()
                 .values()
@@ -265,14 +340,8 @@ impl TerminalActivityMonitor {
                         .iter()
                         .map(|name| name.as_session_name().clone())
                 })
-                .chain(targets.session_names().cloned())
+                .chain(pushed)
                 .collect();
-            let live: Option<HashSet<_>> = available.as_ref().map(|sessions| {
-                sessions
-                    .session_names()
-                    .map(|name| name.as_session_name().clone())
-                    .collect()
-            });
             let removed: Vec<_> = workers
                 .keys()
                 .filter(|name| {
@@ -291,7 +360,7 @@ impl TerminalActivityMonitor {
                 &desired,
                 available.as_ref(),
                 &client,
-                &attention_events,
+                &reports,
             );
             self.publish(available.as_ref(), &workers);
         }
@@ -332,12 +401,20 @@ impl TerminalActivityMonitor {
     }
 }
 
+/// A first scan counts as ending sessions, since they could have ended while nothing scanned.
+fn sessions_ended_since(
+    previously_live: Option<&HashSet<SessionName>>,
+    live: &HashSet<SessionName>,
+) -> bool {
+    previously_live.is_none_or(|previous| previous.iter().any(|name| !live.contains(name)))
+}
+
 fn sync_workers(
     workers: &mut HashMap<SessionName, AttentionWorker>,
     desired: &HashSet<SessionName>,
     available: Option<&TerminalSessionScan>,
     client: &Arc<impl TerminalActivityClient>,
-    attention_events: &mpsc::Sender<AttentionEvent>,
+    reports: &WorkerReports,
 ) {
     for (name, foregrounds) in desired.iter().filter_map(|name| {
         available
@@ -351,7 +428,7 @@ fn sync_workers(
                     client.clone(),
                     name.clone(),
                     foregrounds.clone(),
-                    attention_events.clone(),
+                    reports.clone(),
                 )
             })
             .update_foregrounds(foregrounds);
@@ -405,7 +482,7 @@ fn start_worker(
     client: Arc<impl TerminalActivityClient>,
     name: SessionName,
     foregrounds: TerminalPaneForegrounds,
-    attention_events: mpsc::Sender<AttentionEvent>,
+    reports: WorkerReports,
 ) -> AttentionWorker {
     let cancellation = CancellationToken::new();
     let cancelled = cancellation.clone();
@@ -430,7 +507,7 @@ fn start_worker(
                 &cancelled,
                 initial,
                 &name,
-                &attention_events,
+                &reports,
             )
             .await;
             updates.send_replace(None);
@@ -452,7 +529,7 @@ async fn track_attention(
     cancelled: &CancellationToken,
     initial: TerminalAttentionVersion,
     name: &SessionName,
-    attention_events: &mpsc::Sender<AttentionEvent>,
+    reports: &WorkerReports,
 ) {
     let mut current = initial;
     updates.send_replace(Some(current));
@@ -467,6 +544,10 @@ async fn track_attention(
                 Ok(TerminalOutputEvent::Bell) => vec![TerminalAttentionReason::Bell],
                 Ok(TerminalOutputEvent::Notification(notification)) => {
                     vec![TerminalAttentionReason::Notification(notification)]
+                }
+                Ok(TerminalOutputEvent::TitleSet) => {
+                    reports.title_updates.notify_one();
+                    Vec::new()
                 }
                 Ok(TerminalOutputEvent::Ready) | Err(_) => break,
             },
@@ -484,7 +565,7 @@ async fn track_attention(
             };
             current = next;
             updates.send_replace(Some(current));
-            let _ = attention_events.try_send(AttentionEvent {
+            let _ = reports.attention_events.try_send(AttentionEvent {
                 session: name.clone(),
                 reason,
             });

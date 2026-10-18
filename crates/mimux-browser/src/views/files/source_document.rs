@@ -1,64 +1,52 @@
-//! Line-indexed preview text and its syntax tokens.
+//! Shared preview text, logical lines, and syntax tokens.
 
-use std::ops::Range;
+use std::{ops::Range, sync::OnceLock};
 
-use crate::views::files::{read_file::FileContent, syntax_tokens::SyntaxTokens};
+use crate::views::files::syntax_tokens::SyntaxTokens;
 
-/// Preview text split into logical lines. Syntax tokens, when present, were
-/// validated against the same UTF-8 bytes as the text.
+/// Shared preview text and syntax tokens validated against its UTF-8 bytes.
 #[derive(Debug)]
 pub(crate) struct SourceDocument {
     text: String,
-    line_starts: Vec<usize>,
     tokens: SyntaxTokens,
+    line_count: OnceLock<usize>,
 }
 
 impl SourceDocument {
-    /// Returns `None` for content that should not preview as text.
-    pub(crate) fn from_content(content: &FileContent) -> Option<Self> {
-        let text = content.text_lossy()?;
-        // Decoding rejects non-UTF-8 data, so lossy conversion kept every token offset.
-        let tokens = content.syntax_tokens().cloned().unwrap_or_default();
-        Some(Self::new(text, tokens))
-    }
-
     /// `tokens` must have been decoded against the bytes of `text`.
-    pub(in crate::views::files) fn new(text: String, tokens: SyntaxTokens) -> Self {
-        let mut line_starts = vec![0];
-        line_starts.extend(text.match_indices('\n').map(|(index, _)| index + 1));
-        // A final newline ends the last line instead of starting an empty one.
-        if text.ends_with('\n') {
-            line_starts.pop();
-        }
+    pub(super) fn new(text: String, tokens: SyntaxTokens) -> Self {
         Self {
             text,
-            line_starts,
             tokens,
+            line_count: OnceLock::new(),
         }
     }
 
+    pub(super) fn as_str(&self) -> &str {
+        &self.text
+    }
+
+    /// Counts only when a source preview needs lines, then reuses the cached count.
     pub(crate) fn line_count(&self) -> usize {
-        self.line_starts.len()
+        *self.line_count.get_or_init(|| {
+            self.text.bytes().filter(|byte| *byte == b'\n').count()
+                + usize::from(!self.text.ends_with('\n'))
+        })
     }
 
-    /// Returns a line's bytes without its `\n` or `\r\n` terminator.
-    ///
-    /// # Panics
-    ///
-    /// Panics when `line` is not below [`Self::line_count`].
-    pub(crate) fn line_byte_range(&self, line: usize) -> Range<usize> {
-        let start = self.line_starts[line];
-        let mut end = self
-            .line_starts
-            .get(line + 1)
-            .map_or(self.text.len(), |next_start| next_start - 1);
-        if self.text[start..end].ends_with('\n') {
-            end -= 1;
-        }
-        if self.text[start..end].ends_with('\r') {
-            end -= 1;
-        }
-        start..end
+    /// Yields logical lines without terminators, including one line for empty text.
+    pub(crate) fn line_byte_ranges(&self) -> impl Iterator<Item = Range<usize>> + '_ {
+        let text = self.text.as_str();
+        let mut start = 0;
+        text.split_inclusive('\n')
+            .chain(text.is_empty().then_some(""))
+            .map(move |line| {
+                let content = line.strip_suffix('\n').unwrap_or(line);
+                let content = content.strip_suffix('\r').unwrap_or(content);
+                let range = start..start + content.len();
+                start += line.len();
+                range
+            })
     }
 
     /// Returns text on character boundaries produced by this document.
@@ -77,20 +65,26 @@ mod tests {
 
     fn lines(text: &str) -> Vec<&str> {
         let document = SourceDocument::new(text.to_owned(), SyntaxTokens::default());
-        (0..document.line_count())
-            .map(|line| &text[document.line_byte_range(line)])
-            .collect()
+        let lines = document
+            .line_byte_ranges()
+            .map(|range| &text[range])
+            .collect::<Vec<_>>();
+        assert_eq!(document.line_count(), lines.len());
+        lines
     }
 
     #[test]
     fn lines_drop_terminators_and_a_final_newline() {
         assert_eq!(lines("one\r\ntwo\n\nfour\n"), ["one", "two", "", "four"]);
         assert_eq!(lines("no newline"), ["no newline"]);
+        assert_eq!(lines("café\r\n界\r"), ["café", "界"]);
+        assert_eq!(lines("one\r\r\n"), ["one\r"]);
     }
 
     #[test]
     fn empty_text_is_one_empty_line() {
         assert_eq!(lines(""), [""]);
         assert_eq!(lines("\n"), [""]);
+        assert_eq!(lines("\n\n"), ["", ""]);
     }
 }

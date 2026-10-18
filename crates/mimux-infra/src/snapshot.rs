@@ -15,14 +15,18 @@ use sqlx::{
 const SNAPSHOT_WAIT_MAX: Duration = Duration::from_secs(60);
 const SQLITE_COMPANION_SUFFIXES: [&str; 3] = ["-wal", "-shm", "-journal"];
 
-const MACHINE_IDENTITY_DELETE_STATEMENTS: [&str; 4] = [
+/// Each machine keeps its own pairing and push identity, its own active profile, and its tabs on
+/// other hosts, which name them by this machine's SSH aliases.
+const MACHINE_STATE_CLEAR_STATEMENTS: [&str; 6] = [
     "DELETE FROM pairing_grant",
     "DELETE FROM paired_device",
     "DELETE FROM push_subscription",
     "DELETE FROM push_vapid_key",
+    "UPDATE profile_state SET active_profile_id = NULL",
+    "DELETE FROM project_terminal_tab WHERE host IS NOT NULL",
 ];
 
-const MACHINE_IDENTITY_COPY_STATEMENTS: [&str; 4] = [
+const MACHINE_STATE_COPY_STATEMENTS: [&str; 6] = [
     "INSERT INTO main.paired_device (device_id, credential_hash, label, origin, created_at) \
      SELECT device_id, credential_hash, label, origin, created_at FROM live.paired_device",
     "INSERT INTO main.pairing_grant \
@@ -33,6 +37,15 @@ const MACHINE_IDENTITY_COPY_STATEMENTS: [&str; 4] = [
      SELECT endpoint, app_origin, p256dh, auth, created_at FROM live.push_subscription",
     "INSERT INTO main.push_vapid_key (push_vapid_key_id, private_key, public_key) \
      SELECT push_vapid_key_id, private_key, public_key FROM live.push_vapid_key",
+    "UPDATE main.profile_state SET active_profile_id = ( \
+         SELECT live_state.active_profile_id FROM live.profile_state AS live_state \
+         WHERE live_state.profile_state_id = 1 \
+           AND live_state.active_profile_id IN (SELECT profile_id FROM main.profile) \
+     ) \
+     WHERE profile_state_id = 1",
+    "INSERT INTO main.project_terminal_tab (project_id, host, session_name) \
+     SELECT project_id, host, session_name FROM live.project_terminal_tab \
+     WHERE host IS NOT NULL AND project_id IN (SELECT project_id FROM main.project)",
 ];
 
 #[derive(Debug, Eq, PartialEq)]
@@ -106,7 +119,7 @@ async fn write_database_snapshot(database: &Path, snapshot: &Path) -> anyhow::Re
     vacuum.with_context(|| format!("writing database snapshot {}", snapshot.display()))?;
 
     let snapshot_pool = open_single_file(snapshot).await?;
-    let schema_version = strip_machine_identity(&snapshot_pool).await;
+    let schema_version = strip_machine_state(&snapshot_pool).await;
     snapshot_pool.close().await;
     schema_version?.with_context(|| {
         format!(
@@ -116,13 +129,13 @@ async fn write_database_snapshot(database: &Path, snapshot: &Path) -> anyhow::Re
     })
 }
 
-async fn strip_machine_identity(snapshot: &SqlitePool) -> anyhow::Result<Option<i64>> {
+async fn strip_machine_state(snapshot: &SqlitePool) -> anyhow::Result<Option<i64>> {
     let mut transaction = snapshot.begin().await?;
-    for statement in MACHINE_IDENTITY_DELETE_STATEMENTS {
+    for statement in MACHINE_STATE_CLEAR_STATEMENTS {
         sqlx::query(statement)
             .execute(&mut *transaction)
             .await
-            .context("removing machine identity from the snapshot")?;
+            .context("removing machine state from the snapshot")?;
     }
     transaction.commit().await?;
     applied_schema_version(snapshot).await
@@ -164,7 +177,7 @@ async fn migrate_staged_database(
         .try_exists()
         .with_context(|| format!("checking database {}", database.display()))?
     {
-        copy_machine_identity(staged, database).await?;
+        copy_machine_state(staged, database).await?;
     }
 
     let report: Vec<String> = sqlx::query_scalar("PRAGMA integrity_check")
@@ -182,7 +195,7 @@ async fn migrate_staged_database(
     })
 }
 
-async fn copy_machine_identity(staged: &SqlitePool, database: &Path) -> anyhow::Result<()> {
+async fn copy_machine_state(staged: &SqlitePool, database: &Path) -> anyhow::Result<()> {
     let database_text = database
         .to_str()
         .with_context(|| format!("database path is not valid UTF-8: {}", database.display()))?;
@@ -191,17 +204,17 @@ async fn copy_machine_identity(staged: &SqlitePool, database: &Path) -> anyhow::
         .execute(staged)
         .await
         .with_context(|| format!("attaching the live database {}", database.display()))?;
-    let copied = copy_attached_machine_identity(staged).await;
+    let copied = copy_attached_machine_state(staged).await;
     sqlx::query("DETACH DATABASE live")
         .execute(staged)
         .await
         .context("detaching the live database")?;
-    copied.context("preserving the target's machine identity; its schema must match this build")
+    copied.context("preserving the target's machine state; its schema must match this build")
 }
 
-async fn copy_attached_machine_identity(staged: &SqlitePool) -> anyhow::Result<()> {
+async fn copy_attached_machine_state(staged: &SqlitePool) -> anyhow::Result<()> {
     let mut transaction = staged.begin().await?;
-    for statement in MACHINE_IDENTITY_COPY_STATEMENTS {
+    for statement in MACHINE_STATE_COPY_STATEMENTS {
         sqlx::query(statement).execute(&mut *transaction).await?;
     }
     transaction.commit().await?;

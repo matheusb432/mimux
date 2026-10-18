@@ -118,8 +118,8 @@ fn run_pick_iteration(
 ) -> anyhow::Result<PickLoop> {
     use std::io::{BufRead as _, Write as _};
 
+    let sessions = multiplexer.session_names()?;
     print!("\x1b[2J\x1b[H");
-    let sessions = multiplexer.live_sessions();
     render_sessions(multiplexer.label(), &sessions);
     println!("\n  n) new session    q) quit    [number/name] to attach");
     print!("pick: ");

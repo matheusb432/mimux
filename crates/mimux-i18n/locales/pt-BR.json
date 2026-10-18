@@ -405,9 +405,11 @@
     "submit_text_hint": "Ative para executar o texto imediatamente; desative para inseri-lo no prompt.",
     "key_combination": "Combinação de teclas",
     "choose_key_title": "Escolher combinação de teclas",
-    "choose_key_description": "Selecione uma tecla alfanumérica e Ctrl ou Alt.",
-    "choose_key_empty": "Escolha Ctrl ou Alt e uma tecla",
-    "key": "Tecla",
+    "choose_key_description": "Selecione uma tecla e um modificador opcional. Letras e dígitos exigem Ctrl ou Alt.",
+    "choose_key_empty": "Escolha uma tecla",
+    "character_keys": "Letras e dígitos",
+    "special_keys": "Teclas especiais",
+    "function_keys": "Teclas de função",
     "modifier": "Modificador",
     "control": "Ctrl",
     "alt": "Alt",
@@ -595,6 +597,8 @@
     "trigger": "Ações"
   },
   "terminal_actions": {
+    "previous_session": "Sessão anterior",
+    "next_session": "Próxima sessão",
     "escape": "Escape",
     "tab": "Tab",
     "control": "Control",
@@ -700,9 +704,13 @@
     "rendered_preview": "Visualização renderizada de {{ title }}",
     "restore_original": "Restaurar arquivo original",
     "binary_no_preview": "Prévia indisponível",
+    "audio_play": "Reproduzir {{ name }}",
+    "audio_pause": "Pausar {{ name }}",
+    "audio_failed": "Não foi possível reproduzir este áudio. Tente novamente ou abra o arquivo para baixá-lo.",
     "empty_filtered": "Nenhum arquivo corresponde às configurações de visibilidade.",
     "empty_filtered_help": "Arquivos ocultos ou regras do projeto podem excluir o conteúdo desta pasta. Revise Opções ou as configurações de Arquivos do projeto.",
     "file_details": "Detalhes do arquivo",
+    "zoom_reset": "Redefinir zoom",
     "text_size": "Tamanho do texto",
     "wrap_on": "Quebra ligada",
     "wrap_off": "Quebra desligada",
@@ -772,7 +780,7 @@
       "add_profile_projects": {
         "profile_not_found": "Este perfil não existe mais.",
         "limit_reached": "Um perfil pode incluir no máximo 30 projetos.",
-        "terminal_tab_limit_reached": "Feche algumas abas de terminal antes de adicionar estes projetos (máximo de 16 por perfil).",
+        "terminal_tab_limit_reached": "Feche algumas abas de terminal antes de adicionar estes projetos (máximo de 32 por perfil).",
         "unexpected": "Não foi possível adicionar os projetos. Tente novamente."
       },
       "update_profile": {
@@ -780,7 +788,7 @@
         "project_not_found": "O projeto \"{{ project_id }}\" está indisponível.",
         "conflict": "Os projetos do perfil mudaram. Revise a lista atualizada e salve novamente.",
         "limit_reached": "Um perfil pode incluir no máximo 30 projetos.",
-        "terminal_tab_limit_reached": "Feche algumas abas de terminal antes de adicionar estes projetos (máximo de 16 por perfil).",
+        "terminal_tab_limit_reached": "Feche algumas abas de terminal antes de adicionar estes projetos (máximo de 32 por perfil).",
         "unexpected": "Não foi possível salvar os projetos do perfil. Tente novamente."
       },
       "delete_profile": {
@@ -938,7 +946,9 @@
     "actions": "Ações da sessão {{ name }}",
     "delete": "Excluir sessão",
     "delete_failed": "Não foi possível excluir a sessão.",
-    "close_failed": "Sessão excluída, mas não foi possível salvar o fechamento da aba."
+    "close_failed": "Sessão excluída, mas não foi possível salvar o fechamento da aba.",
+    "other_hosts": "Iniciar em outro host",
+    "host_checking": "Verificando…"
   },
   "terminal_layouts": {
     "settings_title": "Layout",
@@ -1001,6 +1011,8 @@
     "change": "Trocar"
   },
   "floating_controls": {
+    "session_navigation": "Navegação entre sessões",
+    "session_navigation_hint": "Mova para a esquerda ou direita entre as sessões abertas de todos os projetos.",
     "pan_up": "Mover visualização para cima",
     "pan_right": "Mover visualização para a direita",
     "pan_down": "Mover visualização para baixo",

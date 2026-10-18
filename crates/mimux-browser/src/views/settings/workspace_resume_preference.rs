@@ -1,6 +1,6 @@
 use leptos::prelude::*;
-use leptos_use::storage::UseStorageOptions;
 
+use super::stored_bool_preference::use_stored_bool_preference;
 use crate::shared::browser_storage::BrowserStorageKey;
 
 const WORKSPACE_RESUME_PREFERENCE_STORAGE_KEY: BrowserStorageKey<bool> =
@@ -14,17 +14,10 @@ pub(crate) struct WorkspaceResumePreference {
 }
 
 pub(crate) fn provide_workspace_resume_preference() {
-    let persistence_failed = RwSignal::new(false);
-    let (stored, set_stored) = WORKSPACE_RESUME_PREFERENCE_STORAGE_KEY.use_value_with_options(
-        UseStorageOptions::default()
-            .initial_value(true)
-            .on_error(move |_| persistence_failed.set(true)),
-    );
+    let preference = use_stored_bool_preference(&WORKSPACE_RESUME_PREFERENCE_STORAGE_KEY, true);
     provide_context(WorkspaceResumePreference {
-        resume_last_session_on_startup: stored,
-        set_resume_last_session_on_startup: Callback::new(move |enabled: bool| {
-            set_stored.set(enabled);
-        }),
-        persistence_failed,
+        resume_last_session_on_startup: preference.value,
+        set_resume_last_session_on_startup: preference.set_value,
+        persistence_failed: preference.persistence_failed,
     });
 }

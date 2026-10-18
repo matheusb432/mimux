@@ -42,7 +42,6 @@ pub(crate) fn use_set_profile_file_filter(
 
     Action::new_local(move |input: &SetProfileFileFilter| {
         let grpc_client = grpc_client.clone();
-        let query_client = query_client;
         let input = input.clone();
         let on_result = Rc::clone(&on_result);
         async move {

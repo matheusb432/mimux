@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use mimux_models::{
-    ProjectId, ProjectMuxSessionName, ProjectPath, SessionName,
+    Project, ProjectId, ProjectPath, SessionName, find_project_session_owner,
     project::session_selection::ProjectTerminalSessionSelection,
 };
 use thiserror::Error;
@@ -34,6 +34,8 @@ pub enum CreateProjectTerminalSessionsError {
         project_id: ProjectId,
         session_name: SessionName,
     },
+    #[error("{0} is not a configured remote host")]
+    UnknownHost(mimux_models::RemoteHost),
     #[error(transparent)]
     Unexpected(#[from] anyhow::Error),
     #[error("creating project terminal session {session_name}")]
@@ -46,7 +48,7 @@ pub enum CreateProjectTerminalSessionsError {
     },
 }
 
-/// Creates the selected sessions for one active project in configured slot order.
+/// Creates the selected sessions for one active project in session index order.
 ///
 /// All database-backed validation completes against one read snapshot before the first
 /// terminal mutation. If a later creation fails, the error reports every session already created
@@ -65,43 +67,43 @@ pub async fn execute(
             project_id: command.project_id.clone(),
         })?;
     let directory = project.path().clone();
-    let mux_session_name = project.mux_session_name().clone();
-    let other_session_names = projects
+    let active_projects = projects
         .iter()
-        .filter(|project| project.id() != &command.project_id && project.is_active())
-        .map(|project| SessionName::from(project.mux_session_name().clone()))
+        .filter(|project| project.is_active())
         .collect::<Vec<_>>();
     let session_names = validate_and_order_selection(
         &command.project_id,
-        &mux_session_name,
-        &other_session_names,
+        &active_projects,
         command.session_names.as_slice(),
     )?;
     create_sessions(terminal, command.project_id, directory, session_names).await
 }
 
-fn validate_and_order_selection(
+pub(super) fn validate_and_order_selection(
     project_id: &ProjectId,
-    canonical_session_name: &ProjectMuxSessionName,
-    other_canonical_session_names: &[SessionName],
+    active_projects: &[&Project],
     selected_session_names: &[SessionName],
 ) -> Result<Vec<SessionName>, CreateProjectTerminalSessionsError> {
-    let allowed_session_names = canonical_session_name.allowed_session_names();
-    if let Some(session_name) = selected_session_names.iter().find(|session_name| {
-        !allowed_session_names.contains(session_name)
-            || other_canonical_session_names.contains(session_name)
-    }) {
-        return Err(
-            CreateProjectTerminalSessionsError::InvalidSessionSelection {
-                project_id: project_id.clone(),
-                session_name: session_name.clone(),
-            },
-        );
+    let mut ordered = Vec::with_capacity(selected_session_names.len());
+    for session_name in selected_session_names {
+        let Some(index) = find_project_session_owner(active_projects, session_name, |project| {
+            project.mux_session_name()
+        })
+        .filter(|(owner, _)| owner.id() == project_id)
+        .map(|(_, index)| index) else {
+            return Err(
+                CreateProjectTerminalSessionsError::InvalidSessionSelection {
+                    project_id: project_id.clone(),
+                    session_name: session_name.clone(),
+                },
+            );
+        };
+        ordered.push((index, session_name.clone()));
     }
-
-    Ok(allowed_session_names
+    ordered.sort_by_key(|(index, _)| *index);
+    Ok(ordered
         .into_iter()
-        .filter(|session_name| selected_session_names.contains(session_name))
+        .map(|(_, session_name)| session_name)
         .collect())
 }
 
@@ -183,6 +185,54 @@ mod tests {
 
     fn session_name(value: &str) -> SessionName {
         SessionName::try_new(value.to_owned()).unwrap()
+    }
+
+    fn project(id: &str, canonical: &str) -> Project {
+        Project::new(
+            ProjectId::try_new(id.to_owned()).unwrap(),
+            mimux_models::ProjectName::try_new(id.to_owned()).unwrap(),
+            mimux_models::ProjectMuxSessionName::try_new(canonical.to_owned()).unwrap(),
+            ProjectPath::try_new(format!("/projects/{id}").into()).unwrap(),
+            None,
+            mimux_models::ProjectStatus::Active,
+        )
+    }
+
+    #[test]
+    fn selection_accepts_any_owned_index_in_index_order_and_rejects_claimed_names() {
+        let projects = [project("MUX", "mux"), project("MXO", "mux-1")];
+        let active_projects = projects.iter().collect::<Vec<_>>();
+        let project_id = ProjectId::try_new("MUX".to_owned()).unwrap();
+
+        let ordered = validate_and_order_selection(
+            &project_id,
+            &active_projects,
+            &[
+                session_name("mux-12"),
+                session_name("mux"),
+                session_name("mux-3"),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            ordered,
+            [
+                session_name("mux"),
+                session_name("mux-3"),
+                session_name("mux-12")
+            ]
+        );
+
+        for rejected in ["mux-1", "mux-01", "other"] {
+            assert!(matches!(
+                validate_and_order_selection(
+                    &project_id,
+                    &active_projects,
+                    &[session_name(rejected)],
+                ),
+                Err(CreateProjectTerminalSessionsError::InvalidSessionSelection { .. })
+            ));
+        }
     }
 
     #[tokio::test]

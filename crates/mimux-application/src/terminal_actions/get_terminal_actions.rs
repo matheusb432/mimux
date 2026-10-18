@@ -68,7 +68,7 @@ pub(super) async fn load_terminal_actions(
             .map(|value| TerminalKeyCombinationModifier::from_str(&value))
             .transpose()?;
         let definition = TerminalActionDefinition::KeyCombination(TerminalKeyCombination::try_new(
-            TerminalKeyCombinationKey::try_new(row.key)?,
+            row.key.parse::<TerminalKeyCombinationKey>()?,
             modifier,
         )?);
         actions.push(decode_terminal_action(

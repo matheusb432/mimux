@@ -16,6 +16,7 @@ use crate::{
     },
     views::{
         files::{
+            audio_playback::AudioPlaybackProvider,
             files_route::FilesRouteContext,
             files_tour,
             files_view_state::{FilesViewState, active_profile_file_filter},
@@ -106,7 +107,14 @@ pub(crate) fn FilesView(
                     }
                         .into_any()
                 }
-                Some(Ok(())) => view! { <FileBrowser /> }.into_any(),
+                Some(Ok(())) => {
+                    view! {
+                        <AudioPlaybackProvider>
+                            <FileBrowser />
+                        </AudioPlaybackProvider>
+                    }
+                        .into_any()
+                }
             }}
             <FileViewerShelf viewing />
         </Screen>

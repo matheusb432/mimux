@@ -198,6 +198,15 @@ pub(crate) fn run_logged_output_within(
         poll_interval = (poll_interval * 2).min(BOUNDED_OUTPUT_POLL_INTERVAL_MAX);
     };
     log.exited(pid, &ChildExit::from(status));
+    while !stdout.is_finished() || !stderr.is_finished() {
+        if Instant::now() >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("child process output exceeded {duration_max:?}"),
+            ));
+        }
+        std::thread::sleep(poll_interval);
+    }
     Ok(Output {
         status,
         stdout: join_reader(stdout)?,
@@ -285,6 +294,21 @@ mod tests {
 
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bounded_output_times_out_when_a_descendant_keeps_the_pipes_open() {
+        let started = Instant::now();
+        let error = run_logged_output_within(
+            Command::new("sh").args(["-c", "sleep 2 &"]),
+            ChildProcessVerbosity::Debug,
+            Duration::from_millis(100),
+        )
+        .unwrap_err();
+
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(1));
     }
 
     #[test]

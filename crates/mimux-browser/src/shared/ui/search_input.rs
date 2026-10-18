@@ -42,7 +42,7 @@ impl SearchInputController {
     pub fn close(self) {
         self.open.set(false);
         request_animation_frame(move || {
-            if let Some(trigger) = self.trigger.get() {
+            if let Some(trigger) = self.trigger.try_get().flatten() {
                 let _ = trigger.focus();
             }
         });
@@ -67,8 +67,8 @@ pub fn use_search_input_with_open(open: RwSignal<bool>) -> SearchInputController
             return;
         }
         request_animation_frame(move || {
-            if controller.is_open_untracked()
-                && let Some(input) = controller.input.get()
+            if controller.open.try_get_untracked() == Some(true)
+                && let Some(input) = controller.input.try_get().flatten()
             {
                 let _ = input.focus();
             }

@@ -1,7 +1,7 @@
 use anyhow::{Result, ensure};
 use mimux_application::connections::get_lan_configuration;
 use mimux_infra::{app_db::SqliteAppDb, db};
-use mimux_models::ProjectMuxSessionName;
+use mimux_models::{ProjectMuxSessionName, ProjectSessionIndex};
 use sqlx::{Sqlite, SqlitePool, pool::PoolConnection};
 
 pub struct Fixture {
@@ -27,7 +27,7 @@ impl Fixture {
         .await?;
         ensure!(
             action_count >= initial_count,
-            "fixture cannot discard built-in actions"
+            "fixture action count {action_count} is below migrated catalog size {initial_count}"
         );
         for offset in 1..=action_count - initial_count {
             let id = id_max + offset;
@@ -60,11 +60,11 @@ impl Fixture {
                 .bind(&id).bind(format!("Project {index:02}"))
                 .bind(directory.path().join(&id).to_string_lossy().as_ref())
                 .bind(session.as_ref()).execute(&mut *transaction).await?;
-            for name in session
-                .allowed_session_names()
-                .iter()
-                .take(if index < 8 { 2 } else { 0 })
-            {
+            let tab_session_names = [
+                session.session_name(ProjectSessionIndex::CANONICAL),
+                session.session_name(ProjectSessionIndex::new(1)),
+            ];
+            for name in tab_session_names.iter().take(if index < 8 { 2 } else { 0 }) {
                 sqlx::query(
                     "INSERT INTO project_terminal_tab (project_id, session_name) VALUES (?1, ?2)",
                 )

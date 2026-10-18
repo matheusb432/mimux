@@ -28,7 +28,7 @@ impl OutputQueue {
     }
 
     fn coalesce(&mut self, data: TerminalData) -> Result<TerminalData, TerminalDataError> {
-        let mut bytes = data.into_bytes().to_vec();
+        let mut bytes = Vec::from(data.into_bytes());
         while bytes.len() < BATCH_BYTES_MAX {
             match self.receiver.try_recv() {
                 Ok(PtyOutput::Data(next)) if bytes.len() + next.len() <= BATCH_BYTES_MAX => {
@@ -140,6 +140,48 @@ pub(super) async fn forward_output(
 mod tests {
     #![allow(clippy::panic, reason = "unexpected test fixtures fail the test")]
     use super::*;
+
+    #[test]
+    fn coalescing_reuses_exclusively_owned_output() {
+        let bytes = vec![1; 8192];
+        let pointer = bytes.as_ptr();
+        let first = TerminalData::try_new(bytes).unwrap();
+        let (_sender, receiver) = tokio::sync::mpsc::channel(1);
+        let mut queue = OutputQueue {
+            receiver,
+            pending: None,
+        };
+
+        let batch = queue.coalesce(first).unwrap();
+
+        assert_eq!(batch.as_bytes(), &[1; 8192]);
+        assert_eq!(batch.as_bytes().as_ptr(), pointer);
+    }
+
+    #[tokio::test]
+    async fn coalescing_preserves_shared_output() {
+        for bytes in [
+            bytes::Bytes::from(b"first".to_vec()),
+            bytes::Bytes::from_static(b"first"),
+        ] {
+            let first = TerminalData::try_new(bytes).unwrap();
+            let retained = first.clone();
+            let (sender, receiver) = tokio::sync::mpsc::channel(1);
+            sender
+                .send(PtyOutput::Data(
+                    TerminalData::try_new(b"second".to_vec()).unwrap(),
+                ))
+                .await
+                .unwrap();
+            let mut queue = OutputQueue {
+                receiver,
+                pending: None,
+            };
+
+            assert_eq!(queue.coalesce(first).unwrap().as_bytes(), b"firstsecond");
+            assert_eq!(retained.as_bytes(), b"first");
+        }
+    }
 
     #[tokio::test]
     async fn coalescing_preserves_overflow_and_eof_without_waiting() {

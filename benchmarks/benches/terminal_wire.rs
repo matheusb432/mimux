@@ -281,7 +281,7 @@ fn bench_client_controls(
     bench_hello(
         c,
         &TerminalHello {
-            target: TerminalTarget::Named(session_name.clone()),
+            target: TerminalTarget::Named(mimux_models::HostSession::local(session_name.clone())),
             dimensions,
             bandwidth_mode: mimux_wire::terminal::TerminalBandwidthMode::Standard,
             visibility: mimux_wire::terminal::TerminalVisibility::Shown,

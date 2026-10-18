@@ -39,9 +39,35 @@ pub struct SessionEntry {
     pub project_name: String,
     pub session: String,
     pub live: bool,
+    #[serde(default = "session_in_profile_default")]
+    pub in_profile: bool,
     /// The project's `#rrggbb` color; empty from companions that predate it.
     #[serde(default)]
     pub color: String,
+    /// The SSH host running the session; absent for this machine's sessions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    /// The session the picker offers to start on `host`; the picker shows one host's offer per
+    /// project. Absent from companions that predate it.
+    #[serde(default)]
+    pub host_offer: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RemoteSessionEntry {
+    pub host: String,
+    pub session: String,
+}
+
+/// A configured host whose latest session listing failed.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct OfflineHost {
+    pub host: String,
+    pub reason: String,
+}
+
+const fn session_in_profile_default() -> bool {
+    true
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -62,6 +88,13 @@ pub struct State {
     /// Absent from companions that predate it.
     #[serde(default, with = "tab_title_mode::TabTitleModeJson")]
     pub tab_title_mode: TerminalTabTitleMode,
+    /// Tabs of sessions on other hosts; these lists are absent from companions that predate them.
+    #[serde(default)]
+    pub remote_tabs: Vec<RemoteSessionEntry>,
+    #[serde(default)]
+    pub remote_stopped: Vec<RemoteSessionEntry>,
+    #[serde(default)]
+    pub offline_hosts: Vec<OfflineHost>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -78,12 +111,19 @@ pub enum Action {
     },
     Open {
         session: String,
+        /// Names the SSH host of a remote session.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host: Option<String>,
     },
     Close {
         session: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host: Option<String>,
     },
     Kill {
         session: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host: Option<String>,
     },
     Preview {
         #[serde(with = "appearance")]
@@ -91,6 +131,9 @@ pub enum Action {
         owner: u32,
     },
     Save {
+        owner: u32,
+    },
+    SaveShaders {
         owner: u32,
     },
     Revert {
@@ -106,6 +149,53 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn local_entries_and_actions_omit_the_host() {
+        let entry = SessionEntry {
+            project: "MUX".to_owned(),
+            project_name: "Mimux".to_owned(),
+            session: "mux".to_owned(),
+            live: true,
+            in_profile: true,
+            color: String::new(),
+            host: None,
+            host_offer: false,
+        };
+        assert!(serde_json::to_value(&entry).unwrap().get("host").is_none());
+        let action = Action::Open {
+            session: "mux".to_owned(),
+            host: None,
+        };
+        assert_eq!(
+            serde_json::to_value(action).unwrap(),
+            json!({"action": "open", "session": "mux"})
+        );
+        let remote: Action = serde_json::from_value(
+            json!({"action": "close", "session": "mux", "host": "notebook"}),
+        )
+        .unwrap();
+        assert!(matches!(remote, Action::Close { host: Some(host), .. } if host == "notebook"));
+    }
+
+    #[test]
+    fn older_companion_sessions_default_to_profile_membership() {
+        let entry: SessionEntry = serde_json::from_value(json!({
+            "project": "MUX", "project_name": "Mimux", "session": "mux", "live": true,
+        }))
+        .unwrap();
+        assert!(entry.in_profile);
+        assert!(!entry.host_offer);
+        let outside = SessionEntry {
+            in_profile: false,
+            ..entry
+        };
+        assert_eq!(
+            serde_json::from_value::<SessionEntry>(serde_json::to_value(&outside).unwrap())
+                .unwrap(),
+            outside
+        );
+    }
 
     fn shader() -> &'static str {
         if cfg!(windows) {
@@ -213,6 +303,9 @@ mod tests {
             previewing: false,
             preview_owner: None,
             tab_title_mode: TerminalTabTitleMode::NameAndTerminal,
+            remote_tabs: Vec::new(),
+            remote_stopped: Vec::new(),
+            offline_hosts: Vec::new(),
         };
         let state_json = serde_json::to_value(&state).unwrap();
         let state_decoded: State = serde_json::from_value(state_json.clone()).unwrap();
@@ -283,6 +376,9 @@ mod tests {
             previewing: false,
             preview_owner: None,
             tab_title_mode: TerminalTabTitleMode::Terminal,
+            remote_tabs: Vec::new(),
+            remote_stopped: Vec::new(),
+            offline_hosts: Vec::new(),
         };
         let mut state_json = serde_json::to_value(&state).unwrap();
         assert_eq!(state_json["tab_title_mode"], "terminal");

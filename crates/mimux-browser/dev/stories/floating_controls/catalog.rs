@@ -69,6 +69,8 @@ impl Control {
                 TerminalBuiltInAction::OpenSettings => "Open settings",
                 TerminalBuiltInAction::CycleTheme => "Cycle theme",
                 TerminalBuiltInAction::QuickUpload => "Quick upload",
+                TerminalBuiltInAction::PreviousSession => "Previous session",
+                TerminalBuiltInAction::NextSession => "Next session",
             },
         }
     }
@@ -116,6 +118,8 @@ impl Control {
                 TerminalBuiltInAction::OpenSettings => icondata::LuSettings,
                 TerminalBuiltInAction::CycleTheme => icondata::LuPalette,
                 TerminalBuiltInAction::QuickUpload => icondata::LuUpload,
+                TerminalBuiltInAction::PreviousSession => icondata::LuChevronLeft,
+                TerminalBuiltInAction::NextSession => icondata::LuChevronRight,
             },
         }
     }
@@ -124,7 +128,7 @@ impl Control {
         match self {
             Self::BuiltIn(action) => Some(TerminalActionDefinition::BuiltIn(action)),
             Self::AltW => TerminalKeyCombination::try_new(
-                TerminalKeyCombinationKey::try_new("w".to_owned()).ok()?,
+                "w".parse::<TerminalKeyCombinationKey>().ok()?,
                 Some(TerminalKeyCombinationModifier::Alt),
             )
             .ok()

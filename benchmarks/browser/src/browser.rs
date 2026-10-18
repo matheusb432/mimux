@@ -1,5 +1,7 @@
 //! Isolated browser sessions for performance measurements.
 
+pub mod metrics;
+
 use anyhow::{Context as _, Result, bail, ensure};
 use playwright_rs::{
     Playwright,

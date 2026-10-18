@@ -31,7 +31,6 @@ pub(crate) fn use_delete_profile(
 
     Action::new_local(move |profile_id: &ProfileId| {
         let grpc_client = grpc_client.clone();
-        let query_client = query_client;
         let profile_id = *profile_id;
         let on_result = Rc::clone(&on_result);
         async move {

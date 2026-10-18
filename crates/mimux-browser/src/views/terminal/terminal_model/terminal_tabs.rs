@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 
 use mimux_models::{
-    ProfileProject, ProfileTerminalTabs, Project, ProjectId, SessionName, TerminalTabTitleMode,
-    terminal_activity::TerminalTitle,
+    HostSession, ProfileProject, ProfileTerminalTabs, Project, ProjectId, SessionName,
+    TerminalTabTitleMode, terminal_activity::TerminalTitle,
 };
 
 use super::project_sessions::project_session_names;
@@ -12,10 +12,10 @@ use crate::shared::sequence::{SequenceDirection, nearest_available};
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(in crate::views::terminal) struct VisibleTerminalTab {
-    pub(in crate::views::terminal) name: SessionName,
+    pub(in crate::views::terminal) name: HostSession,
     pub(in crate::views::terminal) project_id: Option<ProjectId>,
-    pub(in crate::views::terminal) session_names: Vec<SessionName>,
-    pub(in crate::views::terminal) activation_name: SessionName,
+    pub(in crate::views::terminal) session_names: Vec<HostSession>,
+    pub(in crate::views::terminal) activation_name: HostSession,
     pub(in crate::views::terminal) is_open: bool,
 }
 
@@ -36,15 +36,15 @@ impl From<TerminalTabDirection> for SequenceDirection {
 
 impl VisibleTerminalTab {
     #[must_use]
-    pub fn contains(&self, session_name: &SessionName) -> bool {
+    pub fn contains(&self, session_name: &HostSession) -> bool {
         self.session_names.contains(session_name)
     }
 }
 
 pub(in crate::views::terminal) fn cycle_tab_session(
     tab: &VisibleTerminalTab,
-    active: Option<&SessionName>,
-) -> SessionName {
+    active: Option<&HostSession>,
+) -> HostSession {
     active
         .and_then(|active| tab.session_names.iter().position(|name| name == active))
         .and_then(|index| {
@@ -58,10 +58,10 @@ pub(in crate::views::terminal) fn cycle_tab_session(
 
 pub(in crate::views::terminal) fn replacement_after_deletion(
     tabs: &[VisibleTerminalTab],
-    deleted: &SessionName,
-    open: &[SessionName],
-) -> Option<SessionName> {
-    let remaining = |name: &&SessionName| *name != deleted && open.contains(name);
+    deleted: &HostSession,
+    open: &[HostSession],
+) -> Option<HostSession> {
+    let remaining = |name: &&HostSession| *name != deleted && open.contains(name);
     let Some(index) = tabs.iter().position(|tab| tab.contains(deleted)) else {
         return open.iter().find(remaining).cloned();
     };
@@ -87,10 +87,10 @@ pub(in crate::views::terminal) fn replacement_after_deletion(
 pub(in crate::views::terminal) fn visible_tabs(
     profile_projects: Option<&[ProfileProject]>,
     profile_tabs: Option<&ProfileTerminalTabs>,
-    project_selections: Option<&HashMap<ProjectId, SessionName>>,
+    project_selections: Option<&HashMap<ProjectId, HostSession>>,
     projects: &[Project],
-    available_terminal_sessions: &[SessionName],
-    open: &[SessionName],
+    available_terminal_sessions: &[HostSession],
+    open: &[HostSession],
 ) -> Vec<VisibleTerminalTab> {
     let Some(profile_projects) = profile_projects else {
         return open.iter().cloned().map(ungrouped_open_tab).collect();
@@ -100,7 +100,7 @@ pub(in crate::views::terminal) fn visible_tabs(
     for name in open.iter().chain(
         profile_tabs
             .into_iter()
-            .flat_map(ProfileTerminalTabs::session_names),
+            .flat_map(ProfileTerminalTabs::sessions),
     ) {
         if !represented_session_names.contains(name) {
             represented_session_names.push(name.clone());
@@ -113,7 +113,8 @@ pub(in crate::views::terminal) fn visible_tabs(
             let project = projects
                 .iter()
                 .find(|candidate| candidate.id() == profile_project.id())?;
-            let canonical_name = SessionName::from(project.mux_session_name().clone());
+            let canonical_name =
+                HostSession::local(SessionName::from(project.mux_session_name().clone()));
             let session_names =
                 project_session_names(project, projects, &represented_session_names);
             let browser_selection =
@@ -149,7 +150,7 @@ pub(in crate::views::terminal) fn visible_tabs(
     visible
 }
 
-fn ungrouped_open_tab(name: SessionName) -> VisibleTerminalTab {
+fn ungrouped_open_tab(name: HostSession) -> VisibleTerminalTab {
     VisibleTerminalTab {
         name: name.clone(),
         project_id: None,
@@ -174,23 +175,21 @@ pub(in crate::views::terminal) fn terminal_tab_accessible_name(
     }
 }
 
-pub(in crate::views::terminal) fn step_workspace_context(
+pub(in crate::views::terminal) fn step_workspace_session(
     tabs: &[VisibleTerminalTab],
-    current: &SessionName,
+    open: &[HostSession],
+    current: &HostSession,
     direction: TerminalTabDirection,
-) -> Option<SessionName> {
-    let project = tabs.iter().position(|tab| tab.contains(current))?;
-    let tab = &tabs[project];
-    let slot = tab.session_names.iter().position(|name| name == current)?;
-    let adjacent = match direction {
-        TerminalTabDirection::Previous => slot.checked_sub(1),
-        TerminalTabDirection::Next => Some(slot + 1),
-    };
-    if let Some(name) = adjacent.and_then(|slot| tab.session_names.get(slot)) {
-        return Some(name.clone());
-    }
-    let next = nearest_available(tabs, project, direction.into(), |tab| tab.is_open)?;
-    Some(tabs[next].activation_name.clone())
+) -> Option<HostSession> {
+    let sessions = tabs
+        .iter()
+        .flat_map(|tab| &tab.session_names)
+        .collect::<Vec<_>>();
+    let current = sessions.iter().position(|name| *name == current)?;
+    let next = nearest_available(&sessions, current, direction.into(), |name| {
+        open.contains(name)
+    })?;
+    Some(sessions[next].clone())
 }
 
 #[cfg(test)]
@@ -202,8 +201,8 @@ mod tests {
 
     use super::*;
 
-    fn name(value: &str) -> SessionName {
-        SessionName::try_new(value.to_owned()).unwrap()
+    fn name(value: &str) -> HostSession {
+        HostSession::local(SessionName::try_new(value.to_owned()).unwrap())
     }
 
     #[test]
@@ -228,7 +227,7 @@ mod tests {
         }
     }
 
-    fn names(values: &[&str]) -> Vec<SessionName> {
+    fn names(values: &[&str]) -> Vec<HostSession> {
         values.iter().map(|value| name(value)).collect()
     }
 
@@ -344,62 +343,36 @@ mod tests {
     }
 
     #[test]
-    fn horizontal_steps_follow_profile_order_without_wrapping() {
-        let profile_projects = profile_projects(&["MUX", "LOM"]);
-        let projects = [
-            tracked_project("MUX", "mux"),
-            tracked_project("LOM", "loom"),
-        ];
-        let live = names(&["mux", "mux-1", "mux-2", "loom"]);
-        let open = names(&["mux", "mux-1", "loom"]);
-        let tabs = visible_tabs(Some(&profile_projects), None, None, &projects, &live, &open);
-
-        assert_eq!(
-            step_workspace_context(&tabs, &name("mux-1"), TerminalTabDirection::Next,),
-            Some(name("mux-2"))
-        );
-        assert_eq!(
-            step_workspace_context(&tabs, &name("loom"), TerminalTabDirection::Next,),
-            None
-        );
-        assert_eq!(
-            step_workspace_context(&tabs, &name("mux-1"), TerminalTabDirection::Previous,),
-            Some(name("mux"))
-        );
-        assert_eq!(
-            step_workspace_context(&tabs, &name("loom"), TerminalTabDirection::Previous,),
-            Some(name("mux"))
-        );
-    }
-
-    #[test]
-    fn horizontal_steps_skip_closed_projects_and_keep_the_selected_context() {
-        let projects = tracked_projects(&["AA", "BB", "CC", "DD", "EE"]);
-        let profile = profile_projects(&["AA", "BB", "CC", "DD", "EE"]);
-        let live = names(&["aa", "bb", "cc", "dd", "dd-1", "ee", "scratch"]);
-        let open = names(&["aa", "dd", "dd-1", "scratch"]);
-        let selections =
-            HashMap::from([(ProjectId::try_new("DD".to_owned()).unwrap(), name("dd-1"))]);
+    fn session_steps_follow_rail_order_across_projects_and_standalone_sessions() {
+        let projects = tracked_projects(&["AA", "BB"]);
+        let open = names(&["bb-1", "scratch", "aa-2", "aa", "bb", "aa-1"]);
+        let selections = HashMap::from([
+            (ProjectId::try_new("AA".to_owned()).unwrap(), name("aa-1")),
+            (ProjectId::try_new("BB".to_owned()).unwrap(), name("bb-1")),
+        ]);
         let tabs = visible_tabs(
-            Some(&profile),
+            Some(&profile_projects(&["AA", "BB"])),
             None,
             Some(&selections),
             &projects,
-            &live,
+            &open,
             &open,
         );
-
         for (current, direction, expected) in [
-            ("aa", TerminalTabDirection::Next, Some("dd-1")),
-            ("dd", TerminalTabDirection::Previous, Some("aa")),
-            ("dd-1", TerminalTabDirection::Next, Some("scratch")),
-            ("scratch", TerminalTabDirection::Previous, Some("dd-1")),
             ("aa", TerminalTabDirection::Previous, None),
+            ("aa", TerminalTabDirection::Next, Some("aa-1")),
+            ("aa-1", TerminalTabDirection::Previous, Some("aa")),
+            ("aa-1", TerminalTabDirection::Next, Some("aa-2")),
+            ("aa-2", TerminalTabDirection::Next, Some("bb")),
+            ("bb", TerminalTabDirection::Previous, Some("aa-2")),
+            ("bb", TerminalTabDirection::Next, Some("bb-1")),
+            ("bb-1", TerminalTabDirection::Next, Some("scratch")),
+            ("scratch", TerminalTabDirection::Previous, Some("bb-1")),
             ("scratch", TerminalTabDirection::Next, None),
             ("unknown", TerminalTabDirection::Next, None),
         ] {
             assert_eq!(
-                step_workspace_context(&tabs, &name(current), direction),
+                step_workspace_session(&tabs, &open, &name(current), direction),
                 expected.map(name),
                 "{current} {direction:?}"
             );
@@ -407,18 +380,51 @@ mod tests {
     }
 
     #[test]
-    fn horizontal_steps_stop_when_every_other_project_is_closed() {
-        let projects = tracked_projects(&["AA", "BB", "CC"]);
+    fn session_steps_skip_closed_sessions_and_projects_but_keep_missing_open_sessions() {
+        let projects = tracked_projects(&["AA", "BB", "CC", "DD"]);
+        let live = names(&["aa", "aa-1", "aa-2", "bb", "cc", "dd", "dd-1", "scratch"]);
+        let open = names(&["aa", "aa-2", "dd-1", "dd-2", "scratch"]);
         let tabs = visible_tabs(
-            Some(&profile_projects(&["AA", "BB", "CC"])),
+            Some(&profile_projects(&["AA", "BB", "CC", "DD"])),
             None,
             None,
             &projects,
-            &names(&["aa", "bb", "cc"]),
-            &names(&["bb"]),
+            &live,
+            &open,
+        );
+        for (current, direction, expected) in [
+            ("aa", TerminalTabDirection::Next, Some("aa-2")),
+            ("aa-2", TerminalTabDirection::Previous, Some("aa")),
+            ("aa-2", TerminalTabDirection::Next, Some("dd-1")),
+            ("dd-1", TerminalTabDirection::Previous, Some("aa-2")),
+            ("dd-1", TerminalTabDirection::Next, Some("dd-2")),
+            ("scratch", TerminalTabDirection::Previous, Some("dd-2")),
+        ] {
+            assert_eq!(
+                step_workspace_session(&tabs, &open, &name(current), direction),
+                expected.map(name),
+                "{current} {direction:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn session_steps_without_a_profile_use_open_tab_order_and_stop_at_the_edges() {
+        let open = names(&["scratch", "work"]);
+        let tabs = visible_tabs(None, None, None, &[], &open, &open);
+        assert_eq!(
+            step_workspace_session(&tabs, &open, &name("scratch"), TerminalTabDirection::Next),
+            Some(name("work"))
+        );
+        assert_eq!(
+            step_workspace_session(&tabs, &open, &name("work"), TerminalTabDirection::Previous),
+            Some(name("scratch"))
         );
         for direction in [TerminalTabDirection::Previous, TerminalTabDirection::Next] {
-            assert_eq!(step_workspace_context(&tabs, &name("bb"), direction), None);
+            assert_eq!(
+                step_workspace_session(&tabs, &names(&["scratch"]), &name("scratch"), direction),
+                None
+            );
         }
     }
 

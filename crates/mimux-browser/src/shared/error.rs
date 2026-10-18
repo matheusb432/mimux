@@ -4,9 +4,16 @@ pub(crate) fn opaque_diagnostic(error: &impl Debug) -> anyhow::Error {
     anyhow::anyhow!("{error:?}")
 }
 
-pub(crate) fn log_error(context: impl Into<String>, error: impl Error + Send + Sync + 'static) {
+fn error_report_message(
+    context: impl Into<String>,
+    error: impl Error + Send + Sync + 'static,
+) -> String {
     let report = anyhow::Error::new(error).context(context.into());
-    let message = format!("{report:#}");
+    format!("{report:#}")
+}
+
+pub(crate) fn log_error(context: impl Into<String>, error: impl Error + Send + Sync + 'static) {
+    let message = error_report_message(context, error);
 
     #[cfg(target_arch = "wasm32")]
     web_sys::console::error_1(&message.into());
@@ -15,8 +22,7 @@ pub(crate) fn log_error(context: impl Into<String>, error: impl Error + Send + S
 }
 
 pub(crate) fn log_warning(context: impl Into<String>, error: impl Error + Send + Sync + 'static) {
-    let report = anyhow::Error::new(error).context(context.into());
-    let message = format!("{report:#}");
+    let message = error_report_message(context, error);
 
     #[cfg(target_arch = "wasm32")]
     web_sys::console::warn_1(&message.into());

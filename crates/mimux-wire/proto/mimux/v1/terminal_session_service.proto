@@ -12,20 +12,41 @@ message ListTerminalSessionsRequest {}
 
 message ListTerminalSessionsResponse {
   repeated string session_names = 1;
+  // Configured SSH hosts in configuration order.
+  repeated RemoteHostSessions remote_hosts = 2;
+}
+
+message RemoteHostSessions {
+  string host = 1;
+  // Absent until the host's first listing finishes.
+  oneof listing {
+    RemoteSessionNames running = 2;
+    // Why the latest listing failed.
+    string unreachable = 3;
+  }
+}
+
+message RemoteSessionNames {
+  repeated string session_names = 1;
 }
 
 message CheckTerminalSessionRequest {
   string session_name = 1;
+  // A configured SSH host, answered from its latest listing; absent for this machine.
+  optional string host = 2;
 }
 
 message CheckTerminalSessionResponse {
   bool live = 1;
 }
 
-// Terminates the session and removes its saved project tab in every profile before replying.
+// Terminates the session, on this machine or through a configured host's own Mimux, and removes
+// its saved project tab in every profile before replying.
 // A missing process with a saved tab is still deletable; absence of both returns NOT_FOUND.
 message DeleteTerminalSessionRequest {
   string session_name = 1;
+  // A configured SSH host whose own Mimux ends the session; absent for this machine.
+  optional string host = 2;
 }
 
 message DeleteTerminalSessionResponse {}

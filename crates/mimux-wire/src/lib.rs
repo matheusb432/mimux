@@ -28,7 +28,7 @@ pub const WIRE_CONTRACT: &str = include!(concat!(env!("OUT_DIR"), "/wire_contrac
 
 #[cfg(feature = "grpc")]
 pub use grpc::{
-    DecodeModelError, decode_command_palette_graph, decode_file_icon_theme,
+    DecodeModelError, decode_command_palette_graph, decode_file_icon_theme, decode_host_session,
     decode_profile_file_filter, decode_project_move_direction, decode_project_terminal_tab_title,
     decode_project_update_warnings, decode_terminal_control_opacity_behavior,
     decode_terminal_keybar_configuration, decode_terminal_shell_lifecycle,

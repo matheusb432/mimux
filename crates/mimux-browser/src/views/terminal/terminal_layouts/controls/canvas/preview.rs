@@ -60,35 +60,7 @@ pub(super) fn PreviewControl(workspace: Workspace, target: TerminalControlTarget
                 })
             />
         }.into_any(),
-        TerminalControlTarget::Widget(TerminalControlWidget::KeyboardJoystick|TerminalControlWidget::ScrollRoller)=>view! {
-            <Joystick
-                axes=if target == TerminalControlTarget::Widget(TerminalControlWidget::ScrollRoller)
-                {
-                    JoystickAxes::Vertical
-                } else {
-                    JoystickAxes::HorizontalAndVertical
-                }
-                aria_label=item.label
-                initial_tick_on_engage=true
-                on_drive_start=Callback::new(move |()| {
-                    interaction.start_interaction();
-                    true
-                })
-                on_drive_end=Callback::new(move |()| interaction.finish_interaction())
-                on_drive=Callback::new(move |direction| {
-                    let direction = cardinal_direction_label(i18n.get_locale(), direction);
-                    workspace
-                        .status
-                        .set(
-                            td_string!(
-                                i18n.get_locale(),floating_controls.preview_direction,direction=direction
-                            ),
-                        );
-                })
-            >
-                <LucideIcon icon=item.icon size=22 />
-            </Joystick>
-        }.into_any(),
+        TerminalControlTarget::Widget(widget @ (TerminalControlWidget::KeyboardJoystick|TerminalControlWidget::ScrollRoller|TerminalControlWidget::SessionNavigation))=>view! { <JoystickPreview workspace widget label=item.label icon=item.icon interaction /> }.into_any(),
         _=>view! {
             <button
                 type="button"
@@ -114,6 +86,47 @@ pub(super) fn PreviewControl(workspace: Workspace, target: TerminalControlTarget
         <TerminalFloatingControlSurface interaction opacity_behavior>
             {control}
         </TerminalFloatingControlSurface>
+    }
+}
+
+#[component]
+fn JoystickPreview(
+    workspace: Workspace,
+    widget: TerminalControlWidget,
+    label: String,
+    icon: icondata::Icon,
+    interaction: TerminalFloatingControlInteraction,
+) -> impl IntoView {
+    let i18n = use_i18n();
+    let axes = match widget {
+        TerminalControlWidget::ScrollRoller => JoystickAxes::Vertical,
+        TerminalControlWidget::SessionNavigation => JoystickAxes::Horizontal,
+        _ => JoystickAxes::HorizontalAndVertical,
+    };
+    view! {
+        <Joystick
+            axes
+            aria_label=label
+            ticks_per_second_maximum=if axes == JoystickAxes::Horizontal { 3.0 } else { 24.0 }
+            initial_tick_on_engage=true
+            on_drive_start=Callback::new(move |()| {
+                interaction.start_interaction();
+                true
+            })
+            on_drive_end=Callback::new(move |()| interaction.finish_interaction())
+            on_drive=Callback::new(move |direction| {
+                let direction = cardinal_direction_label(i18n.get_locale(), direction);
+                workspace
+                    .status
+                    .set(
+                        td_string!(
+                            i18n.get_locale(), floating_controls.preview_direction, direction = direction
+                        ),
+                    );
+            })
+        >
+            <LucideIcon icon size=22 />
+        </Joystick>
     }
 }
 

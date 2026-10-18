@@ -8,7 +8,7 @@ use futures_util::future::{join_all, select};
 use gloo_timers::future::TimeoutFuture;
 use js_sys::Uint8Array;
 use leptos::prelude::*;
-use mimux_models::{RecentFiles, SessionName};
+use mimux_models::{HostSession, RecentFiles};
 use mimux_transport::client::{ConnState, ResumeStrategy};
 use mimux_wire::{
     pb,
@@ -100,9 +100,18 @@ fn accepts_terminal_input(state: ConnState) -> bool {
     matches!(state, ConnState::Connecting | ConnState::Connected)
 }
 
+fn input_accepted_untracked(
+    terminal_sessions: TerminalSessionsContext,
+    generation: SessionGeneration,
+    connection_state: RwSignal<ConnState>,
+) -> bool {
+    terminal_sessions.is_generation_active_untracked(generation)
+        && accepts_terminal_input(connection_state.get_untracked())
+}
+
 fn record_recent_files(
     terminal_sessions: RwSignal<TerminalSessions>,
-    session_name: &SessionName,
+    session_name: &HostSession,
     generation: SessionGeneration,
     recent_files: RecentFiles,
 ) {
@@ -202,12 +211,12 @@ pub(in crate::views::terminal) struct TerminalRuntimeRegistration {
     bandwidth_mode: Signal<TerminalBandwidthMode>,
     generation: SessionGeneration,
     on_ended: Rc<dyn Fn()>,
-    on_missing: Rc<dyn Fn(SessionName)>,
+    on_missing: Rc<dyn Fn(HostSession)>,
 }
 
 fn record_terminal_rejection(
     terminal_sessions: RwSignal<TerminalSessions>,
-    session_name: &SessionName,
+    session_name: &HostSession,
     generation: SessionGeneration,
     error: TerminalRejection,
 ) {
@@ -224,7 +233,7 @@ fn notify_terminal_ended(on_ended: Rc<dyn Fn()>) {
 
 fn update_session_connection(
     sessions: &mut TerminalSessions,
-    session_name: &SessionName,
+    session_name: &HostSession,
     generation: SessionGeneration,
     state: ConnState,
 ) {
@@ -245,7 +254,7 @@ fn handle_connection_state(
     on_ended: &Rc<dyn Fn()>,
     connection_state: RwSignal<ConnState>,
     terminal_sessions: RwSignal<TerminalSessions>,
-    session_name: &SessionName,
+    session_name: &HostSession,
     generation: SessionGeneration,
 ) {
     if state == ConnState::Failed && ended_received.replace(false) {
@@ -266,9 +275,7 @@ fn handle_terminal_input(
     armed_modifier: RwSignal<Option<TerminalModifier>>,
     send_input: &TerminalBinarySink,
 ) {
-    if !terminal_sessions.is_generation_active_untracked(generation)
-        || !accepts_terminal_input(connection_state.get_untracked())
-    {
+    if !input_accepted_untracked(terminal_sessions, generation, connection_state) {
         return;
     }
     let current_modifier = armed_modifier.get_untracked();
@@ -287,9 +294,7 @@ fn send_if_active(
     connection_state: RwSignal<ConnState>,
     send: &TerminalBinarySink,
 ) {
-    if terminal_sessions.is_generation_active_untracked(generation)
-        && accepts_terminal_input(connection_state.get_untracked())
-    {
+    if input_accepted_untracked(terminal_sessions, generation, connection_state) {
         send(bytes);
     }
 }
@@ -340,7 +345,7 @@ impl TerminalRuntimeRegistration {
         bandwidth_mode: Signal<TerminalBandwidthMode>,
         generation: SessionGeneration,
         on_ended: Rc<dyn Fn()>,
-        on_missing: Rc<dyn Fn(SessionName)>,
+        on_missing: Rc<dyn Fn(HostSession)>,
     ) -> Self {
         Self {
             client,
@@ -364,10 +369,10 @@ impl TerminalRuntimeRegistration {
 pub(in crate::views::terminal) fn mount_terminal_session(
     host_element: &web_sys::Element,
     configuration: &TerminalRendererConfig,
-    session_name: &SessionName,
+    session_name: &HostSession,
     registration: TerminalRuntimeRegistration,
 ) -> Result<Box<dyn FnOnce()>, TerminalMountError> {
-    const SETTLE_MS: i32 = 120;
+    const RESIZE_SETTLE_MS: i32 = 120;
     let TerminalRuntimeRegistration {
         client,
         foreground,
@@ -462,9 +467,9 @@ pub(in crate::views::terminal) fn mount_terminal_session(
                     connection.reconcile_renderer();
                 }
                 TerminalServerFrame::Rejected {
-                    error: TerminalRejection::SessionNotFound { session_name },
+                    error: TerminalRejection::SessionNotFound { .. },
                 } if !ready => {
-                    on_missing(session_name);
+                    on_missing(frame_session_name.clone());
                     connection.reject();
                 }
                 TerminalServerFrame::Rejected { error } if !ready => {
@@ -541,7 +546,6 @@ pub(in crate::views::terminal) fn mount_terminal_session(
 
     let state_session_name = session_name.clone();
     let connection_state = terminal_session_state.connection;
-    let state_ended_received = ended_received;
     let state_ended_handler = on_ended;
     let resume_renderer = Rc::clone(&renderer);
     let resume_handler = Box::new(move |connection: &TerminalConnectionHandle| {
@@ -568,7 +572,7 @@ pub(in crate::views::terminal) fn mount_terminal_session(
         on_state: Box::new(move |state| {
             handle_connection_state(
                 state,
-                &state_ended_received,
+                &ended_received,
                 &state_ended_handler,
                 connection_state,
                 terminal_sessions,
@@ -581,7 +585,6 @@ pub(in crate::views::terminal) fn mount_terminal_session(
     {
         // The byte sink follows socket replacement, so input survives reconnects and resume.
         let send_input = connection.input_sink();
-        let connection_state = terminal_session_state.connection;
         let armed_modifier = terminal_sessions_ctx.armed_modifier;
         renderer.on_input(Box::new(move |input| {
             handle_terminal_input(
@@ -636,7 +639,7 @@ pub(in crate::views::terminal) fn mount_terminal_session(
         }
         if let Ok(handle) = debounce_window.set_timeout_with_callback_and_timeout_and_arguments_0(
             do_fit.as_ref().unchecked_ref(),
-            SETTLE_MS,
+            RESIZE_SETTLE_MS,
         ) {
             pending_debounce.set(Some(handle));
         }

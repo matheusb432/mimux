@@ -293,6 +293,48 @@
     @include ui.type(sm);
     font-weight: var(--font-weight-semibold);
   }
+
+  .terminal-other-host {
+    display: flex;
+    min-width: 0;
+    flex: 1;
+    align-items: center;
+    justify-content: space-between;
+    gap: ui.space(3);
+  }
+
+  .terminal-other-host-identity {
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+  }
+
+  .terminal-other-host-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: "Maple Mono", ui-monospace, monospace;
+    @include ui.type(sm);
+    font-weight: var(--font-weight-semibold);
+    color: var(--text);
+  }
+
+  .terminal-other-host-detail {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    @include ui.type(caption);
+    color: var(--faint);
+
+    &[data-unreachable="true"] {
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 3;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      color: var(--danger);
+    }
+  }
 }
 
 @mixin terminal-session-feedback-animations {

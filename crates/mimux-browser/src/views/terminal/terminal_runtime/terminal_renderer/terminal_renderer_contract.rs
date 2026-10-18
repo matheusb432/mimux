@@ -32,14 +32,14 @@ pub struct TerminalRendererTheme {
 
 impl TerminalRendererTheme {
     /// Builds a complete terminal theme from a static ANSI palette.
-    pub fn from_palette(p: &AnsiPalette) -> Self {
+    pub fn from_palette(palette: &AnsiPalette) -> Self {
         Self {
-            background: p.background.to_string(),
-            foreground: p.foreground.to_string(),
-            cursor: p.cursor.to_string(),
-            cursor_accent: p.background.to_string(),
-            selection_background: p.selection.to_string(),
-            ansi: p.ansi.map(str::to_string),
+            background: palette.background.to_string(),
+            foreground: palette.foreground.to_string(),
+            cursor: palette.cursor.to_string(),
+            cursor_accent: palette.background.to_string(),
+            selection_background: palette.selection.to_string(),
+            ansi: palette.ansi.map(str::to_string),
         }
     }
 }

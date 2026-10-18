@@ -89,10 +89,7 @@ pub(crate) async fn reconcile_profile_queries_after_mutation<T>(
         return;
     }
 
-    query_client.invalidate_query_scope(profiles_query());
-    query_client.invalidate_query_scope(profile_query());
-    query_client.invalidate_query_scope(active_profile_query());
-    crate::views::files::api::get_profile_file_scope::invalidate_profile_file_scope(query_client);
+    invalidate_profile_queries_with_client(query_client);
     let _ = query_client.fetch_query_local(profiles_query(), ()).await;
     let _ = query_client
         .fetch_query_local(active_profile_query(), ())

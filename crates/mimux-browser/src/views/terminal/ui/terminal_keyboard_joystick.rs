@@ -7,7 +7,7 @@ use mimux_models::terminal_controls::TerminalControlOpacityBehavior;
 use mimux_ui_contracts::test_ids;
 
 use super::{
-    terminal_action_execution::send_input,
+    terminal_action_execution::{begin_arrow_drive, send_arrow_key},
     terminal_floating_control_visibility::{
         TerminalFloatingControlInteraction, TerminalFloatingControlSurface,
     },
@@ -17,10 +17,7 @@ use crate::{
         joystick::{Joystick, JoystickAxes},
         lucide_icon::LucideIcon,
     },
-    views::terminal::{
-        terminal_model::terminal_input::{TerminalInput, terminal_arrow_key},
-        terminal_state::TerminalSessionsContext,
-    },
+    views::terminal::terminal_state::TerminalSessionsContext,
 };
 
 /// Renders a cardinal-direction terminal keyboard joystick.
@@ -47,17 +44,10 @@ pub fn TerminalKeyboardJoystick(
                 disabled
                 initial_tick_on_engage=true
                 on_drive_start=Callback::new(move |()| {
-                    let available = terminal_sessions_ctx.has_active_capabilities_untracked();
-                    if available {
-                        floating_control_interaction.start_interaction();
-                    }
-                    available
+                    begin_arrow_drive(terminal_sessions_ctx, floating_control_interaction)
                 })
                 on_drive=Callback::new(move |direction| {
-                    send_input(
-                        terminal_sessions_ctx,
-                        TerminalInput::Key(terminal_arrow_key(direction)),
-                    );
+                    send_arrow_key(terminal_sessions_ctx, direction);
                 })
                 on_drive_end=Callback::new(move |()| {
                     floating_control_interaction.finish_interaction();

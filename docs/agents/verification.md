@@ -7,7 +7,7 @@ Focused commands select feedback while working and do not replace the root gates
 ## Application and server changes
 
 Test pure decisions beside their application operation and persistence, protocol, or process behavior at its owning integration boundary.
-[Server tests](../../crates/mimux-server/tests) drive the built executable; adapter tests isolate state and inject external executables through the child environment.
+[Server tests](../../crates/mimux-server/tests) drive the built executable through [the isolated command builder](../../crates/mimux-server/tests/support/mod.rs), which builds the child environment from scratch so no server reaches user state; adapter tests isolate state and inject external executables through the child environment.
 
 For a live hermetic drive, use `just up`, read its emitted address and state location, and exercise the affected surface through a browser or protocol client.
 Use [Backend diagnostics](backend.md#diagnostics) to inspect the structured log.
@@ -30,6 +30,13 @@ Verify those on the device when the change depends on them.
 
 ## Native platforms
 
+Run desktop interaction checks in isolated, headless instances with disposable state and a private display and session bus.
+Contain the entire fixture process tree in a separate systemd unit or container with explicit memory and process limits, and bound build/test concurrency on shared hosts.
+Verify the resource boundary before starting the workload; private displays, session buses, and temporary directories do not provide it.
+Teardown must remove every process in that group, including daemonized helpers.
+Focusing, minimizing, sending input to, restarting, or changing the user's running application requires explicit permission.
+Xvfb checks cover X11; reproduce Wayland window lifecycle failures with a private headless Wayland compositor.
+
 Use [Ghostty verification](../ghostty.md#verification) for native desktop runtime checks.
 When changing renderer setup or packaging, verify the packaged build assets and invoke `mimux ghostty setup` from outside the checkout with isolated configuration, data, and cache paths.
 Launch native runtime checks through the configuration produced by setup.
@@ -45,7 +52,11 @@ Capture a fresh baseline immediately before implementation and compare the candi
 Do not treat an old report as a current performance contract.
 
 Discover workload recipes under `just --list`.
+[Directory listing workloads](../../benchmarks/benches/file_listing.rs) measure warm first, middle, and last pages through the production operation and filesystem adapter with `just bench file-listing`.
+[File search workloads](../../benchmarks/benches/file_search.rs) measure warm recursive name matches, path matches, and misses through the production operation and filesystem adapter with `just bench file-search`.
+[Terminal activity workloads](../../benchmarks/benches/terminal_activity.rs) measure title decoding and title/notification normalization through model constructors with `just bench terminal-activity`.
 [Browser benchmark support](../../benchmarks/browser/src/lib.rs) owns isolated server and browser processes for performance measurements.
+[Renderer metrics](../../benchmarks/browser/src/browser/metrics.rs) owns CPU and memory collection for the [terminal](../../benchmarks/browser/src/bin/terminal_browser_report.rs) and [file preview](../../benchmarks/browser/src/bin/file_preview_report.rs) reports.
 Playwright remains a benchmark dependency; install its matching browsers with `just install-browsers` before running those workloads.
 `just setup` does not install browsers, and the required test gates do not launch them.
 [Custom reports](../../benchmarks/src/custom_report.rs), [options](../../benchmarks/src/report_options.rs), [statistics](../../benchmarks/src/statistics.rs), and [budgets](../../benchmarks/src/budget.rs) own baseline compatibility, launch counts, progress, comparisons, and acceptance.

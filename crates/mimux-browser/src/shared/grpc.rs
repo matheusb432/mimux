@@ -65,6 +65,22 @@ impl From<Status> for RequestError {
     }
 }
 
+/// Runs `invalidate` unless the server rejected the mutation.
+pub(crate) fn settle_mutation<T, E: Into<RequestError>>(
+    result: Result<T, E>,
+    invalidate: impl FnOnce(),
+) -> Result<T, RequestError> {
+    let result = result.map_err(Into::into);
+    if result
+        .as_ref()
+        .err()
+        .is_none_or(RequestError::requires_reconciliation)
+    {
+        invalidate();
+    }
+    result
+}
+
 pub(crate) fn report_request_error(
     context: impl Into<String>,
     locale: Locale,
@@ -168,5 +184,29 @@ mod tests {
             }
             .requires_reconciliation()
         );
+    }
+
+    #[test]
+    fn mutation_reconciles_success_and_uncertain_outcomes_but_not_rejections() {
+        for (result, expected) in [
+            (Ok(()), true),
+            (Err(RequestError::Timeout), true),
+            (Err(RequestError::Transport), true),
+            (Err(RequestError::InvalidResponse), true),
+            (
+                Err(RequestError::Api {
+                    detail: Box::new(ErrorDetail {
+                        reason: ErrorReason::NotFound.into(),
+                        ..ErrorDetail::default()
+                    }),
+                }),
+                false,
+            ),
+        ] {
+            let mut reconciled = false;
+            let settled = settle_mutation(result.clone(), || reconciled = true);
+            assert_eq!(settled, result);
+            assert_eq!(reconciled, expected);
+        }
     }
 }

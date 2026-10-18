@@ -35,7 +35,7 @@ pub(in crate::views::terminal) fn provide_terminal_quick_read() {
         selected_file: RwSignal::new(None),
     };
     Effect::new(move |_| {
-        let _ = sessions.active_terminal.get();
+        sessions.active_terminal.track();
         context.open.set(false);
         context.selected_file.set(None);
     });
@@ -124,7 +124,7 @@ pub(in crate::views::terminal) fn TerminalQuickReadSurface() -> impl IntoView {
 #[component]
 fn RecentFileButton(path: String, on_select: Callback<String>) -> impl IntoView {
     let i18n = use_i18n();
-    let name = file_name(&path).clone();
+    let name = file_name(&path);
     let label = td_string!(
         i18n.get_locale(),
         terminal.read_recent_file,

@@ -49,18 +49,18 @@ Name routable components `XView` and place them in `x_view.rs` under the owning 
 
 [Workspace routes](../../crates/mimux-browser/src/app/workspace_route.rs) own project, context-slot, section, and query values.
 Share their constants across declarations, parsing, and URL construction.
-Keep fixed slot and section parsing in `const fn`; project validation and URL decoding run at runtime.
+Keep fixed section parsing in `const fn`; slot numbers, project validation, and URL decoding run at runtime.
 The Project section uses the `settings` route segment.
 
 [Project workspace](../../crates/mimux-browser/src/app/project_workspace.rs) retains each context's selected section and Files state while project settings and referenced layouts remain shared.
 Section changes retain terminal runtimes and file locations.
 [Workspace resume](../../crates/mimux-browser/src/app/workspace_resume.rs) restores the previous project's Terminal or Files section unless the user returned Home.
 
-[Rail gesture decisions](../../crates/mimux-browser/src/views/terminal/terminal_rail_gesture.rs) and [scrub feedback](../../crates/mimux-browser/src/shared/ui/tab_rail/scrub.rs) own horizontal navigation.
-Content swipes select the adjacent existing context, then the next open project at the boundary, without wrapping.
+[Session navigation](../../crates/mimux-browser/src/views/terminal/terminal_navigation.rs) owns horizontal destinations; [rail gestures](../../crates/mimux-browser/src/views/terminal/terminal_rail_gesture.rs) and [scrub feedback](../../crates/mimux-browser/src/shared/ui/tab_rail/scrub.rs) own gesture lifecycle and feedback.
+Content swipes and navigation controls select the adjacent open session in rail order without wrapping, crossing project boundaries after the last or before the first open session of a project.
 Content stays stationary until release; feedback previews the destination in the rail without mounting its view.
 Content swipes and rail drags skip closed project tabs; tapping a closed tab reopens it.
-With swipe preview disabled, content swipes select one adjacent context or open project, while rail gestures only scroll.
+With swipe preview disabled, content swipes still select one adjacent open session, while rail gestures only scroll.
 Holding a gesture must not navigate or recenter.
 Activation centers the tab once; later manual scrolling stays under user control until another activation.
 Pending indicators keep fixed geometry and map progress linearly to opacity, with one active underline or session segment.
@@ -71,6 +71,10 @@ Holding a context opens its action menu; deletion requires choosing Delete, and 
 Standalone sessions expose terminal controls only.
 System settings exposes [Low bandwidth](../../crates/mimux-browser/src/views/terminal/terminal_bandwidth_setting.rs) as a [saved browser preference](../../crates/mimux-browser/src/views/settings/terminal_bandwidth_preference.rs) for all current and future terminal sessions on this device.
 [Server-scoped settings](../../crates/mimux-browser/src/views/settings/system_settings.rs) follow the server's settings stream while the page is visible, so changes from another client apply without a reload.
+The settings owner applies stream snapshots and generation-checked fallback reads; save handlers request reconciliation without replacing the shared snapshot with their responses.
+[Catalog changes](../../crates/mimux-browser/src/app/catalog_changes.rs) follow the server's catalog stream while the page is visible and invalidate the cached profile, project, and terminal configuration queries each update names, so another client's changes apply without a reload.
+Each opening names every catalog, covering changes made while the page was hidden or disconnected.
+[Push registration](../../crates/mimux-browser/src/views/settings/push_device.rs) bounds its service-worker readiness wait and resolves unavailable readiness through the existing browser fallback.
 
 ## Profile and project management
 
@@ -93,6 +97,11 @@ Use [StarIndicator](../../crates/mimux-browser/src/shared/ui/star_indicator.rs) 
 Display saved setup titles verbatim; field labels identify keybars and menus without title suffixes.
 The keybar uses swipe scrolling and full-height keys.
 Command-palette actions use round icon controls, with Close or Back in the center.
+
+## Zoom
+
+[The HTML shell](../../crates/mimux-browser/index.html) and [its document styles](../../crates/mimux-browser/index.scss) disable browser page zoom, which would break the fixed-height layout and keyboard tracking.
+Content that benefits from magnification zooms inside its own scroller through [shared zoom gestures](../../crates/mimux-browser/src/shared/zoom.rs), so closing it cannot leave the app zoomed.
 
 ## Dialogs
 

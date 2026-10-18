@@ -7,7 +7,7 @@ use mimux_models::terminal_controls::TerminalControlOpacityBehavior;
 use mimux_ui_contracts::test_ids;
 
 use super::{
-    terminal_action_execution::send_input,
+    terminal_action_execution::{begin_arrow_drive, send_arrow_key},
     terminal_floating_control_visibility::{
         TerminalFloatingControlInteraction, TerminalFloatingControlSurface,
     },
@@ -16,8 +16,7 @@ use crate::{
     shared::ui::{cardinal_direction::DirectionalInputLabels, dpad::Dpad},
     views::terminal::{
         terminal_model::terminal_input::{
-            TERMINAL_KEY_REPEAT_DELAY_MS, TERMINAL_KEY_REPEAT_INTERVAL_MS, TerminalInput,
-            terminal_arrow_key,
+            TERMINAL_KEY_REPEAT_DELAY_MS, TERMINAL_KEY_REPEAT_INTERVAL_MS,
         },
         terminal_state::TerminalSessionsContext,
     },
@@ -54,17 +53,10 @@ pub fn TerminalKeyboardDpad(
                 repeat_interval_ms=TERMINAL_KEY_REPEAT_INTERVAL_MS
                 disabled
                 on_direction_start=Callback::new(move |()| {
-                    let available = terminal_sessions_ctx.has_active_capabilities_untracked();
-                    if available {
-                        floating_control_interaction.start_interaction();
-                    }
-                    available
+                    begin_arrow_drive(terminal_sessions_ctx, floating_control_interaction)
                 })
                 on_direction=Callback::new(move |direction| {
-                    send_input(
-                        terminal_sessions_ctx,
-                        TerminalInput::Key(terminal_arrow_key(direction)),
-                    );
+                    send_arrow_key(terminal_sessions_ctx, direction);
                 })
                 on_direction_end=Callback::new(move |()| {
                     floating_control_interaction.finish_interaction();

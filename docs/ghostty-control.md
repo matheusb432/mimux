@@ -13,8 +13,19 @@ Native build dependencies remain in the container.
 The renderer links the system fontconfig, FreeType, libpng, and zlib that GTK loads, and the patch hides the bundled HarfBuzz, which is newer than the system's.
 The executable must export none of these libraries' symbols: the dynamic linker would bind part of GTK's calls to the bundled copy, and fontconfig's cache reference counts would then free fonts the renderer still reads.
 The bundle includes the executable, themes, shell integration, and shared library.
+The static HarfBuzz and ImGui archives consume FreeType's header paths; their Zig
+modules link the shared library at the final link. Archiving the shared object
+itself produces Zig's misleading `unexpected LLD stderr` failure diagnostic even
+when the build exits successfully.
 
 ## Control protocol
+
+The managed process disables GTK animations before creating its window. In
+[libadwaita's tab removal](https://github.com/GNOME/libadwaita/blob/1.5.0/src/adw-tab-box.c#L1946),
+finishing a reorder can free a list link that the hover path then reads.
+Replacing the picker with a session reorders tabs and closes the picker, exposing
+this use-after-free. Immediate GTK transitions keep native mutations synchronous,
+including user closures and child exits. Terminal shader animation is independent.
 
 Set `GHOSTTY_CONTROL=1` and configure a unique `class` and
 `gtk-single-instance = true` in the last configuration file Ghostty loads, because
@@ -41,10 +52,33 @@ so GTK's last-window teardown cannot swallow its `TabClosed` event. The exceptio
 is a final picker whose process exits, which closes the window like a final shell.
 `Present` raises the window on its selected tab; a non-empty activation token
 lets the compositor give it focus.
-`Reload` applies only to the addressed instance. The extension has no profile,
+`Reload` applies only to the addressed instance. Initialized terminals receive the
+new configuration immediately; unopened tabs read the current application
+configuration when their terminal starts. They must not retain creation-time
+appearance settings across a reload. The extension has no profile,
 database, session, or network synchronization logic.
 
 `MoveTab` sets native order without replacing surfaces or changing selection.
+`UpdateTabs` applies a bounded batch of closures, keyed creations, and final key
+order in one GTK dispatch. It validates the whole request before changing tabs;
+repeating a completed batch preserves existing keys and native identities.
+Departing tabs disappear while their terminal, renderer, and search workers finish
+in the background. The extension removes these surfaces from application event
+dispatch and retains their tab trees until their workers exit, then releases one
+per timer tick on the GTK thread. Keeping the tree also preserves each surface's
+signal owners. Finalization still joins the workers before freeing shared
+resources. The renderer worker stays alive until terminal and search workers have
+finished and its pending messages have been consumed. Late input, focus,
+clipboard, and search callbacks ignore a surface once its shutdown starts.
+An open inspector detaches before the workers are stopped.
+The surface retains its GL context for deferred image-texture cleanup.
+The extension bounds active and departing surfaces together; closing a full tab
+set leaves room for its replacement. Both sets can temporarily retain terminal
+state. Application shutdown drains any remaining surfaces. Tabs that require
+close confirmation keep the normal shutdown path.
+The companion computes the changes from saved intent, so the renderer does not
+need profile or session ownership rules. Unlisted tabs, including the picker,
+follow the ordered session tabs.
 `SetTabTitle` overrides a tab's title, so titles the terminal program sets cannot
 replace it; the companion composes it from the shared tab title setting.
 The companion supplies `GHOSTTY_CONTROL_OWNER` with its session-bus name;
@@ -55,9 +89,32 @@ The extension caps its tracked tabs and validates keys, titles, argument counts,
 and argument bytes before creating a surface. It is disabled without the opt-in
 environment variable.
 
+The managed process preserves GDK debug diagnostics in `ghostty.log`, including the Wayland library's protocol failures.
+GTK otherwise sends these diagnostics through debug logging, which release builds discard, leaving only the final display disconnect message.
+This captures the compositor's error without enabling the full `WAYLAND_DEBUG` event trace.
+
 The [desktop guide](ghostty.md) covers the companion and its settings.
 
 ## Verification
+
+Follow the [native isolation boundary](agents/verification.md#native-platforms).
+
+After changing the renderer or its build, run `just ghostty fmt-check` and
+`just ghostty test BINARY` with the executable printed by the new setup build.
+The [native regressions](../crates/mimux-infra/tests/ghostty_control.rs) require
+Xvfb, dbus-daemon, xdotool, and xwd. They run the real renderer on private displays
+and buses. Tab coverage repeatedly reorders and closes tabs with the pointer over
+the tab bar, replays batches, selects remaining surfaces, and checks clean shutdown.
+Appearance coverage checks rendered shader replacement, removal, and stack order
+in visible, hidden, unopened, and newly created tabs. Each terminal has a distinct
+unshaded color, so capturing the previously selected tab cannot satisfy an assertion.
+The host suite lists these tests as ignored because they require a separately built renderer.
+Keep the pointer position in this regression: repeated creation and closure with
+the pointer outside the tab bar does not exercise the failing libadwaita branch.
+
+For Wayland minimize/restore failures, use GNOME Shell's headless mode with virtual monitors, a private session bus, and disposable XDG directories.
+Confirm the shell's D-Bus owner is the spawned compositor before sending input through its remote-desktop interface.
+Exercise the relevant dock shortcut, active terminal output, tab changes while hidden, and monitor transitions; a passing X11 tab test does not verify these paths.
 
 Use a private D-Bus session and Xvfb with software rendering. Provide disposable
 XDG directories, disable portal activation and cgroup integration in that test
@@ -67,6 +124,14 @@ may initialize lazily, so select a tab before testing its child process.
 Exercise tab creation, repeated creation with the same key, targeted closure,
 keyboard closure, child exit, configuration reload, and application quit. Inspect
 the corresponding native events and ensure ordinary Ghostty instances are isolated.
+Check batch replay and verify that malformed or over-capacity batches leave the
+tab inventory unchanged.
 For profile-switch changes, compare overlapping and disjoint saved-tab sets, keep the picker selected, and check that shared tabs retain native identities and background tabs start only when selected.
+Measure both unopened and previously selected tabs: initialized surfaces include
+renderer, I/O worker, and child-process shutdown costs. Check terminal input and
+tmux session survival after repeated switches, and reconnect after a server restart.
 Measure through a subsequent control response so a delayed GTK stall after the tab list changes is included.
+The native shutdown regression keeps a child alive after hangup and checks control
+responses, appearance reload, and a rendered replacement before that child exits.
+It checks focus and rendering again after the child exits to catch delayed cleanup stalls.
 Use [desktop verification](ghostty.md#verification) for setup and synchronization checks.

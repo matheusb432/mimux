@@ -1,5 +1,5 @@
 use anyhow::Context as _;
-use mimux_models::SessionName;
+use mimux_models::{SessionName, find_project_session_owner};
 
 use super::ports::DesktopClient;
 
@@ -7,10 +7,14 @@ use super::ports::DesktopClient;
 #[cqrsy::command]
 pub async fn execute(session: SessionName, client: &impl DesktopClient) -> anyhow::Result<()> {
     let projects = client.projects().await?;
-    let project = projects
+    let active_projects = projects
         .iter()
-        .find(|project| project.is_active() && project.mux_session_name().owns_session(&session))
-        .with_context(|| format!("no active project owns session {session}"))?;
+        .filter(|project| project.is_active())
+        .collect::<Vec<_>>();
+    let (project, _) = find_project_session_owner(&active_projects, &session, |project| {
+        project.mux_session_name()
+    })
+    .with_context(|| format!("no active project owns session {session}"))?;
     client.create_session(project.id(), &session).await
 }
 
@@ -22,10 +26,10 @@ mod tests {
     };
 
     #[tokio::test]
-    async fn missing_slot_session_is_created_in_its_owning_project() -> anyhow::Result<()> {
+    async fn missing_indexed_session_is_created_in_its_owning_project() -> anyhow::Result<()> {
         let client = Client::new();
-        create_desktop_session::execute(session("beta-2"), &client).await?;
-        assert!(client.live.lock().unwrap().contains(&session("beta-2")));
+        create_desktop_session::execute(session("beta-14"), &client).await?;
+        assert!(client.live.lock().unwrap().contains(&session("beta-14")));
         Ok(())
     }
 

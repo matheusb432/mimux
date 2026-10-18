@@ -9,23 +9,52 @@ pub(super) const SOURCE_PREFERENCES: BrowserStorageKey<SourcePreferences> =
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) enum SourceFontSize {
+    Px10,
     Px12,
     #[default]
     Px14,
     Px16,
     Px18,
+    Px20,
+    Px24,
+    Px28,
 }
 
 impl SourceFontSize {
-    pub(super) const ALL: [Self; 4] = [Self::Px12, Self::Px14, Self::Px16, Self::Px18];
+    pub(super) const ALL: [Self; 8] = [
+        Self::Px10,
+        Self::Px12,
+        Self::Px14,
+        Self::Px16,
+        Self::Px18,
+        Self::Px20,
+        Self::Px24,
+        Self::Px28,
+    ];
 
     pub(super) const fn px(self) -> u8 {
         match self {
+            Self::Px10 => 10,
             Self::Px12 => 12,
             Self::Px14 => 14,
             Self::Px16 => 16,
             Self::Px18 => 18,
+            Self::Px20 => 20,
+            Self::Px24 => 24,
+            Self::Px28 => 28,
         }
+    }
+
+    /// Returns the available size closest to a continuous pinch or wheel size.
+    pub(super) fn nearest_to_px(px: f64) -> Self {
+        Self::ALL
+            .into_iter()
+            .min_by(|first, second| {
+                (f64::from(first.px()) - px)
+                    .abs()
+                    .total_cmp(&(f64::from(second.px()) - px).abs())
+            })
+            .unwrap_or_default()
     }
 
     /// Decodes a pixel count written by [`Self::px`], rejecting sizes outside [`Self::ALL`].
@@ -101,6 +130,18 @@ impl FromStr for SourcePreferences {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn continuous_sizes_snap_to_the_nearest_available_size() {
+        for (px, size) in [
+            (0.0, SourceFontSize::Px10),
+            (14.9, SourceFontSize::Px14),
+            (22.5, SourceFontSize::Px24),
+            (1_000.0, SourceFontSize::Px28),
+        ] {
+            assert_eq!(SourceFontSize::nearest_to_px(px), size, "{px}");
+        }
+    }
 
     #[test]
     fn invalid_storage_cannot_create_unreadable_font_sizes() {

@@ -1,4 +1,4 @@
-//! Browser-facing contracts shared by the client and its end-to-end tests.
+//! Browser identifiers shared by the client and performance workloads.
 
 /// A stable browser test identifier and its CSS selector.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -46,7 +46,6 @@ pub mod test_ids {
     define_test_id!(APP_BAR, "app-bar");
     define_test_id!(APP_BAR_NAVIGATION, "app-bar-navigation");
     define_test_id!(APP_BAR_TITLE, "app-bar-title");
-    define_test_id!(APPLICATION_TAB_BAR, "application-tab-bar");
     define_test_id!(BOTTOM_SHELF, "bottom-shelf");
     define_test_id!(BOTTOM_SHELF_DRAG_SURFACE, "bottom-shelf-drag-surface");
     define_test_id!(TERMINAL_TAB_BUTTON, "terminal-tab-button");
@@ -133,8 +132,6 @@ pub mod test_ids {
         PROFILE_MANAGE_PROJECTS_TRIGGER,
         "profile-manage-projects-trigger"
     );
-    define_test_id!(PROFILE_COMMAND_PALETTE_ROW, "profile-command-palette-row");
-    define_test_id!(PROFILE_KEYBAR_ROW, "profile-keybar-row");
     define_test_id!(PROFILE_KEYBAR_PREVIEW, "profile-keybar-preview");
     define_test_id!(PROFILE_KEYBAR_ADD_ACTION, "profile-keybar-add-action");
     define_test_id!(PROFILE_KEYBAR_SAVE, "profile-keybar-save");
@@ -231,12 +228,6 @@ pub mod test_ids {
         repeated_entity("project-row", project_id)
     }
 
-    /// Returns the test ID for a project-session creation option.
-    #[must_use]
-    pub fn project_session_creation_option(name: &str) -> String {
-        repeated_entity("project-session-creation-option", name)
-    }
-
     /// Returns the test ID for a tracked-project picker option.
     #[must_use]
     pub fn profile_project_option(project_id: &str) -> String {
@@ -279,36 +270,6 @@ pub mod test_ids {
         repeated_entity("terminal-action-catalog-row", &action_id.to_string())
     }
 
-    /// Returns the test ID for one profile in the shared-action placement draft.
-    #[must_use]
-    pub fn terminal_action_placement_profile(profile_id: i64) -> String {
-        repeated_entity("terminal-action-placement-profile", &profile_id.to_string())
-    }
-
-    /// Returns the test ID for a palette-menu destination in a placement draft.
-    #[must_use]
-    pub fn terminal_action_placement_menu(profile_id: i64, menu_id: i64) -> String {
-        repeated_entity(
-            "terminal-action-placement-menu",
-            &format!("{profile_id}:{menu_id}"),
-        )
-    }
-
-    /// Returns the test ID for the palette-root destination in a placement draft.
-    #[must_use]
-    pub fn terminal_action_placement_palette_root(profile_id: i64) -> String {
-        repeated_entity(
-            "terminal-action-placement-palette-root",
-            &profile_id.to_string(),
-        )
-    }
-
-    /// Returns the test ID for a profile keybar destination in a placement draft.
-    #[must_use]
-    pub fn terminal_action_placement_keybar(profile_id: i64) -> String {
-        repeated_entity("terminal-action-placement-keybar", &profile_id.to_string())
-    }
-
     /// Returns the test ID for a command-palette submenu icon option.
     #[must_use]
     pub fn command_palette_submenu_icon_option(icon_id: &str) -> String {
@@ -334,10 +295,6 @@ mod tests {
     fn repeated_entity_test_ids_include_their_stable_identity() {
         assert_eq!(test_ids::terminal_key("Esc"), "terminal-key:Esc");
         assert_eq!(test_ids::project_row("MUX"), "project-row:MUX");
-        assert_eq!(
-            test_ids::project_session_creation_option("delta-1"),
-            "project-session-creation-option:delta-1"
-        );
         assert_eq!(
             test_ids::profile_project_option("ATL"),
             "profile-project-option:ATL"
@@ -377,14 +334,6 @@ mod tests {
         assert_eq!(
             test_ids::terminal_action_catalog_row(17),
             "terminal-action-catalog-row:17"
-        );
-        assert_eq!(
-            test_ids::terminal_action_placement_menu(2, 9),
-            "terminal-action-placement-menu:2:9"
-        );
-        assert_eq!(
-            test_ids::terminal_action_placement_palette_root(2),
-            "terminal-action-placement-palette-root:2"
         );
     }
 }

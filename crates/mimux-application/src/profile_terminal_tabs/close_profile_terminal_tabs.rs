@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use anyhow::Context as _;
-use mimux_models::{ProfileId, ProfileTerminalTabs, SessionName};
+use mimux_models::{HostSession, ProfileId, ProfileTerminalTabs};
 use thiserror::Error;
 
 use super::persistence;
@@ -10,7 +10,7 @@ use crate::database;
 #[derive(Debug)]
 pub struct CloseProfileTerminalTabs {
     pub profile_id: ProfileId,
-    pub session_names: Vec<SessionName>,
+    pub sessions: Vec<HostSession>,
 }
 
 #[derive(Debug, Error)]
@@ -36,19 +36,20 @@ pub async fn execute(
         ));
     }
 
-    let mut unique_session_names = HashSet::new();
-    for session_name in command.session_names {
-        if !unique_session_names.insert(session_name.clone()) {
+    let mut unique_sessions = HashSet::new();
+    for session in command.sessions {
+        if !unique_sessions.insert(session.clone()) {
             continue;
         }
         sqlx::query(
             "DELETE FROM project_terminal_tab \
-             WHERE session_name = ?1 AND project_id IN ( \
+             WHERE host IS ?1 AND session_name = ?2 AND project_id IN ( \
                  SELECT project_id FROM profile_project \
-                 WHERE profile_id = ?2 AND position IS NOT NULL \
+                 WHERE profile_id = ?3 AND position IS NOT NULL \
              )",
         )
-        .bind(session_name.as_ref())
+        .bind(session.host().map(AsRef::<str>::as_ref))
+        .bind(session.name().as_ref())
         .bind(command.profile_id.as_ref())
         .execute(&mut *transaction)
         .await

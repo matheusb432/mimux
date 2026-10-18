@@ -85,7 +85,7 @@ async fn quick_read_settings_follow_the_committed_project_across_profiles_and_ca
 }
 
 #[tokio::test]
-async fn quick_read_policy_resolves_canonical_projects_before_conflicting_numbered_slots() {
+async fn quick_read_policy_resolves_canonical_projects_before_conflicting_indexed_sessions() {
     use mimux_application::terminal::quick_read::get_terminal_quick_read_policy::{
         self, GetTerminalQuickReadPolicy,
     };
@@ -101,7 +101,8 @@ async fn quick_read_policy_resolves_canonical_projects_before_conflicting_number
         ("mimux-1", true),
         ("mimux-1-2", true),
         ("mimux-2", false),
-        ("mimux-12", true),
+        ("mimux-12", false),
+        ("mimux-012", true),
     ] {
         let policy = get_terminal_quick_read_policy::execute(
             GetTerminalQuickReadPolicy {

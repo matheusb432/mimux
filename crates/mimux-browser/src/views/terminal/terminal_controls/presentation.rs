@@ -46,6 +46,11 @@ pub(crate) fn presentation(
             td_string!(locale, floating_controls.keyboard_joystick_hint),
             icondata::LuKeyboard,
         ),
+        TerminalControlWidget::SessionNavigation => (
+            td_string!(locale, floating_controls.session_navigation),
+            td_string!(locale, floating_controls.session_navigation_hint),
+            icondata::LuPanelTop,
+        ),
         TerminalControlWidget::KeyboardDpad => (
             td_string!(locale, floating_controls.keyboard_dpad),
             td_string!(locale, floating_controls.keyboard_dpad_hint),

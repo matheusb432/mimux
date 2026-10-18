@@ -20,6 +20,9 @@ macro_rules! sandbox_tokens {
 /// document away from the app's DOM, storage, and session cookie.
 pub const SANDBOX_TOKENS: &str = sandbox_tokens!();
 
+/// Opaque preview frames need explicit playback delegation.
+pub const FRAME_PERMISSIONS: &str = "clipboard-write; autoplay *";
+
 /// Response policy that enforces [`SANDBOX_TOKENS`] even when the preview URL is opened directly.
 pub const CONTENT_SECURITY_POLICY: &str =
     concat!("sandbox ", sandbox_tokens!(), "; frame-ancestors 'self'");

@@ -1,7 +1,7 @@
 use anyhow::Context as _;
 use mimux_models::{
-    ProfileId, ProfileTerminalTab, ProfileTerminalTabs, ProjectId, ProjectMuxSessionName,
-    SessionName,
+    HostSession, ProfileId, ProfileTerminalTab, ProfileTerminalTabs, ProjectId,
+    ProjectMuxSessionName, RemoteHost, SessionName, find_project_session_owner,
 };
 use sqlx::Row as _;
 
@@ -17,6 +17,7 @@ pub(super) async fn load_tabs(
         r"
         SELECT
             project_terminal_tab.project_id,
+            project_terminal_tab.host,
             project_terminal_tab.session_name,
             profile_project.position,
             project.mux_session_name
@@ -28,7 +29,7 @@ pub(super) async fn load_tabs(
           AND profile_project.position IS NOT NULL
           AND project.paused_at IS NULL
         UNION ALL
-        SELECT NULL, NULL, NULL, NULL FROM profile
+        SELECT NULL, NULL, NULL, NULL, NULL FROM profile
         WHERE profile.profile_id = ?1
         ",
     )
@@ -52,25 +53,38 @@ pub(super) async fn load_tabs(
         let canonical =
             ProjectMuxSessionName::try_new(row.try_get::<String, _>("mux_session_name")?)
                 .context("validating stored project session name")?;
-        let slot = canonical
-            .allowed_session_names()
-            .iter()
-            .position(|allowed| allowed == &session_name)
-            .with_context(|| {
-                format!(
-                    "stored terminal session {session_name} is not managed by project {project_id}"
-                )
-            })?;
+        let index = canonical.session_index(&session_name).with_context(|| {
+            format!("stored terminal session {session_name} is not managed by project {project_id}")
+        })?;
         let position = row
             .try_get::<i64, _>("position")
             .context("decoding terminal project position")?;
+        let session = match row.try_get::<Option<String>, _>("host")? {
+            Some(host) => HostSession::remote(
+                RemoteHost::try_new(host).context("validating stored terminal host")?,
+                session_name,
+            ),
+            None => HostSession::local(session_name),
+        };
         ordered_tabs.push((
             position,
-            slot,
-            ProfileTerminalTab::new(project_id, session_name),
+            index,
+            ProfileTerminalTab::new(project_id, session),
         ));
     }
-    ordered_tabs.sort_by_key(|(position, slot, _)| (*position, *slot));
+    // A project's tabs on this machine come first, then each host's by name.
+    ordered_tabs.sort_by(
+        |(position, index, tab), (other_position, other_index, other)| {
+            let host = tab.session().host().map(AsRef::<str>::as_ref);
+            let other_host = other.session().host().map(AsRef::<str>::as_ref);
+            (position, host.is_some(), host, index).cmp(&(
+                other_position,
+                other_host.is_some(),
+                other_host,
+                other_index,
+            ))
+        },
+    );
     let tabs = ordered_tabs.into_iter().map(|(_, _, tab)| tab).collect();
 
     ProfileTerminalTabs::try_new(profile_id, tabs)
@@ -102,20 +116,12 @@ pub(super) async fn resolve_managed_project_session(
         let canonical =
             ProjectMuxSessionName::try_new(row.try_get::<String, _>("mux_session_name")?)
                 .context("validating managed project session name")?;
-        projects.push((project_id, canonical.allowed_session_names()));
+        projects.push((project_id, canonical));
     }
 
-    let owner = projects
-        .iter()
-        .find(|(_, allowed)| &allowed[0] == session_name)
-        .or_else(|| {
-            projects.iter().find(|(_, allowed)| {
-                allowed[1..]
-                    .iter()
-                    .any(|allowed_name| allowed_name == session_name)
-            })
-        });
-    let Some((project_id, _)) = owner else {
+    let Some(((project_id, _), _)) =
+        find_project_session_owner(&projects, session_name, |(_, canonical)| canonical)
+    else {
         return Ok(None);
     };
     let belongs_to_profile = sqlx::query_scalar::<_, bool>(

@@ -1,24 +1,29 @@
 //! Terminal-owned execution for actions shared by the command palette and keybar.
 
 use leptos::prelude::*;
-use mimux_models::{TerminalAction, TerminalActionDefinition, TerminalBuiltInAction};
+use mimux_models::{
+    TerminalAction, TerminalActionDefinition, TerminalBuiltInAction, TerminalNamedKey,
+};
 
 use super::{
     super::{
         terminal_model::terminal_input::{
             TerminalInput, TerminalKey, TerminalModifier, encode_terminal_input,
-            terminal_action_bytes,
+            terminal_action_bytes, terminal_arrow_key,
         },
         terminal_state::TerminalSessionsContext,
     },
+    terminal_floating_control_visibility::TerminalFloatingControlInteraction,
     terminal_paste_interaction::TerminalPasteInteraction,
     terminal_selection_interaction::TerminalSelectionInteraction,
 };
 use crate::{
     app::application_navigation::{AppNavigation, use_app_navigation},
-    shared::toast::toast_context::ToastContext,
+    shared::{toast::toast_context::ToastContext, ui::cardinal_direction::CardinalDirection},
     views::terminal::{
         terminal_actions::TerminalActionHandlers,
+        terminal_model::terminal_tabs::TerminalTabDirection,
+        terminal_navigation::TerminalNavigation,
         terminal_settings::terminal_settings_storage::TerminalSettingsContext,
     },
 };
@@ -27,6 +32,7 @@ use crate::{
 struct TerminalActionExecution {
     terminal_sessions: TerminalSessionsContext,
     terminal_settings: TerminalSettingsContext,
+    navigation: TerminalNavigation,
     quick_upload: super::terminal_quick_upload::QuickUploadContext,
     app_navigation: AppNavigation,
     paste_interaction: StoredValue<TerminalPasteInteraction>,
@@ -39,6 +45,7 @@ impl TerminalActionExecution {
         let terminal_sessions = expect_context::<TerminalSessionsContext>();
         Self {
             terminal_sessions,
+            navigation: expect_context(),
             terminal_settings: expect_context::<TerminalSettingsContext>(),
             quick_upload: expect_context::<super::terminal_quick_upload::QuickUploadContext>(),
             app_navigation: use_app_navigation(),
@@ -71,6 +78,13 @@ impl TerminalActionExecution {
 
     fn built_in_is_available(self, action: TerminalBuiltInAction) -> bool {
         match action {
+            TerminalBuiltInAction::PreviousSession => self
+                .navigation
+                .target(TerminalTabDirection::Previous)
+                .is_some(),
+            TerminalBuiltInAction::NextSession => {
+                self.navigation.target(TerminalTabDirection::Next).is_some()
+            }
             TerminalBuiltInAction::QuickUpload => self.quick_upload.0.is_available(),
             TerminalBuiltInAction::OpenTerminalPicker
             | TerminalBuiltInAction::OpenSettings
@@ -126,13 +140,33 @@ impl TerminalActionExecution {
 
     fn activate_built_in(self, action: TerminalBuiltInAction) -> bool {
         match action {
+            TerminalBuiltInAction::PreviousSession => {
+                self.navigation.navigate(TerminalTabDirection::Previous)
+            }
+            TerminalBuiltInAction::NextSession => {
+                self.navigation.navigate(TerminalTabDirection::Next)
+            }
             TerminalBuiltInAction::QuickUpload => self.quick_upload.0.open(),
+            // Escape dismisses a selection without reaching the program, which may treat it as
+            // an interrupt.
             TerminalBuiltInAction::Escape => {
-                send_input(self.terminal_sessions, TerminalInput::Key(TerminalKey::Esc))
+                if self
+                    .selection_interaction
+                    .with_value(TerminalSelectionInteraction::is_selecting_untracked)
+                {
+                    self.selection_interaction
+                        .with_value(TerminalSelectionInteraction::cancel_selection);
+                    return true;
+                }
+                send_input(
+                    self.terminal_sessions,
+                    TerminalInput::Key(TerminalKey::Named(TerminalNamedKey::Escape)),
+                )
             }
-            TerminalBuiltInAction::Tab => {
-                send_input(self.terminal_sessions, TerminalInput::Key(TerminalKey::Tab))
-            }
+            TerminalBuiltInAction::Tab => send_input(
+                self.terminal_sessions,
+                TerminalInput::Key(TerminalKey::Named(TerminalNamedKey::Tab)),
+            ),
             TerminalBuiltInAction::Control => {
                 toggle_modifier(self.terminal_sessions, TerminalModifier::Ctrl)
             }
@@ -142,30 +176,32 @@ impl TerminalActionExecution {
             TerminalBuiltInAction::Interrupt => send_interrupt(self.terminal_sessions),
             TerminalBuiltInAction::Backspace => send_input(
                 self.terminal_sessions,
-                TerminalInput::Key(TerminalKey::Backspace),
+                TerminalInput::Key(TerminalKey::Named(TerminalNamedKey::Backspace)),
             ),
             TerminalBuiltInAction::Left => send_input(
                 self.terminal_sessions,
-                TerminalInput::Key(TerminalKey::Left),
+                TerminalInput::Key(TerminalKey::Named(TerminalNamedKey::ArrowLeft)),
             ),
-            TerminalBuiltInAction::Up => {
-                send_input(self.terminal_sessions, TerminalInput::Key(TerminalKey::Up))
-            }
+            TerminalBuiltInAction::Up => send_input(
+                self.terminal_sessions,
+                TerminalInput::Key(TerminalKey::Named(TerminalNamedKey::ArrowUp)),
+            ),
             TerminalBuiltInAction::Down => send_input(
                 self.terminal_sessions,
-                TerminalInput::Key(TerminalKey::Down),
+                TerminalInput::Key(TerminalKey::Named(TerminalNamedKey::ArrowDown)),
             ),
             TerminalBuiltInAction::Right => send_input(
                 self.terminal_sessions,
-                TerminalInput::Key(TerminalKey::Right),
+                TerminalInput::Key(TerminalKey::Named(TerminalNamedKey::ArrowRight)),
             ),
             TerminalBuiltInAction::Home => send_input(
                 self.terminal_sessions,
-                TerminalInput::Key(TerminalKey::Home),
+                TerminalInput::Key(TerminalKey::Named(TerminalNamedKey::Home)),
             ),
-            TerminalBuiltInAction::End => {
-                send_input(self.terminal_sessions, TerminalInput::Key(TerminalKey::End))
-            }
+            TerminalBuiltInAction::End => send_input(
+                self.terminal_sessions,
+                TerminalInput::Key(TerminalKey::Named(TerminalNamedKey::End)),
+            ),
             TerminalBuiltInAction::OpenTerminalPicker => {
                 self.app_navigation.terminal.picker();
                 true
@@ -221,6 +257,27 @@ pub(super) fn send_input(terminal_sessions: TerminalSessionsContext, input: Term
     terminal_sessions.try_with_active_capabilities_untracked(|capabilities| {
         (capabilities.send)(encoding.bytes());
     })
+}
+
+pub(super) fn begin_arrow_drive(
+    terminal_sessions: TerminalSessionsContext,
+    interaction: TerminalFloatingControlInteraction,
+) -> bool {
+    let available = terminal_sessions.has_active_capabilities_untracked();
+    if available {
+        interaction.start_interaction();
+    }
+    available
+}
+
+pub(super) fn send_arrow_key(
+    terminal_sessions: TerminalSessionsContext,
+    direction: CardinalDirection,
+) {
+    send_input(
+        terminal_sessions,
+        TerminalInput::Key(terminal_arrow_key(direction)),
+    );
 }
 
 fn toggle_modifier(terminal_sessions: TerminalSessionsContext, modifier: TerminalModifier) -> bool {

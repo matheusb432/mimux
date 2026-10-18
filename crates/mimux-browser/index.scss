@@ -5,6 +5,8 @@
     height: var(--spacing-app-viewport);
     overflow: hidden;
     overscroll-behavior: none;
+    // Page zoom breaks the fixed-height layout; zoomable content handles pinches itself.
+    touch-action: pan-x pan-y;
     background-color: var(--bg);
     --software-keyboard-inset-height: 0px;
   }

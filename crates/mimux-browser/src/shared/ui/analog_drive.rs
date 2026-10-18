@@ -13,6 +13,15 @@ const ANIMATION_FRAME_DURATION_MS: f64 = 16.0;
 
 type AnimationFrameCallbackHolder = Rc<RefCell<Option<Closure<dyn FnMut()>>>>;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct DriveGeneration(u64);
+
+impl DriveGeneration {
+    fn next(self) -> Self {
+        Self(self.0.wrapping_add(1))
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct AnalogOffsetPixels {
     pub(super) horizontal: f64,
@@ -76,6 +85,7 @@ struct PointerDriveState {
     on_drive: Callback<CardinalDirection>,
     on_drive_end: Callback<()>,
     component_alive: Rc<Cell<bool>>,
+    drive_generation: Rc<Cell<DriveGeneration>>,
 }
 
 impl PointerDriveState {
@@ -129,6 +139,7 @@ pub(super) fn use_analog_drive(
         on_drive,
         on_drive_end,
         component_alive: Rc::clone(&component_alive),
+        drive_generation: Rc::new(Cell::new(DriveGeneration::default())),
     };
 
     on_cleanup({
@@ -177,6 +188,7 @@ fn pointer_down_callback(state: PointerDriveState) -> Callback<web_sys::PointerE
             state.options,
             state.on_drive,
             Rc::clone(&state.component_alive),
+            Rc::clone(&state.drive_generation),
         );
     })
 }
@@ -255,12 +267,15 @@ fn start_analog_drive(
     options: AnalogDriveOptions,
     on_drive: Callback<CardinalDirection>,
     component_alive: Rc<Cell<bool>>,
+    drive_generation: Rc<Cell<DriveGeneration>>,
 ) {
+    let generation = drive_generation.get().next();
+    drive_generation.set(generation);
     let tick_remainder = Rc::new(Cell::new(0.0_f64));
     let callback_holder: AnimationFrameCallbackHolder = Rc::new(RefCell::new(None));
     let retained_callback = Rc::clone(&callback_holder);
     *callback_holder.borrow_mut() = Some(Closure::wrap(Box::new(move || {
-        if !component_alive.get() {
+        if !component_alive.get() || drive_generation.get() != generation {
             retained_callback.borrow_mut().take();
             return;
         }
@@ -312,9 +327,13 @@ fn constrain_offset(
         } else {
             0.0
         },
-        vertical: offset_pixels
-            .vertical
-            .clamp(-track_half_pixels, track_half_pixels),
+        vertical: if axes.includes_vertical() {
+            offset_pixels
+                .vertical
+                .clamp(-track_half_pixels, track_half_pixels)
+        } else {
+            0.0
+        },
     };
     if axes == JoystickAxes::HorizontalAndVertical {
         let magnitude = constrained.magnitude();
@@ -385,9 +404,9 @@ fn advance_tick_remainder(
 }
 
 fn keyboard_drive_direction(axes: JoystickAxes, key: &str) -> Option<CardinalDirection> {
-    CardinalDirection::from_arrow_key(key).filter(|direction| {
-        axes.includes_horizontal()
-            || matches!(direction, CardinalDirection::Up | CardinalDirection::Down)
+    CardinalDirection::from_arrow_key(key).filter(|direction| match direction {
+        CardinalDirection::Left | CardinalDirection::Right => axes.includes_horizontal(),
+        CardinalDirection::Up | CardinalDirection::Down => axes.includes_vertical(),
     })
 }
 
@@ -397,6 +416,25 @@ mod tests {
 
     #[test]
     fn axes_constrain_pointer_offsets() {
+        let horizontal = constrain_offset(
+            JoystickAxes::Horizontal,
+            AnalogOffsetPixels {
+                horizontal: -34.0,
+                vertical: 80.0,
+            },
+            100.0,
+        );
+        assert_eq!(
+            horizontal,
+            AnalogOffsetPixels {
+                horizontal: -34.0,
+                vertical: 0.0
+            }
+        );
+        assert_eq!(
+            analog_direction(JoystickAxes::Horizontal, horizontal, 8.0),
+            Some(CardinalDirection::Left)
+        );
         assert_eq!(
             constrain_offset(
                 JoystickAxes::Vertical,
@@ -495,6 +533,14 @@ mod tests {
 
     #[test]
     fn keyboard_input_follows_the_configured_axes() {
+        assert_eq!(
+            keyboard_drive_direction(JoystickAxes::Horizontal, "ArrowUp"),
+            None
+        );
+        assert_eq!(
+            keyboard_drive_direction(JoystickAxes::Horizontal, "ArrowRight"),
+            Some(CardinalDirection::Right)
+        );
         assert_eq!(
             keyboard_drive_direction(JoystickAxes::Vertical, "ArrowLeft"),
             None

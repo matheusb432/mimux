@@ -84,6 +84,14 @@ impl UserConfig {
         ))
     }
 
+    /// Reads `remote.hosts`, the SSH aliases of other hosts, on demand so a malformed list only
+    /// affects the commands that reach them.
+    #[cfg(all(feature = "ghostty", target_os = "linux"))]
+    pub(crate) fn remote_hosts(&self) -> Result<Vec<mimux_models::RemoteHost>, Error> {
+        mimux_infra::remote_hosts::read(&self.path)
+            .map_err(|error| Error::InvalidInvocation(format!("{:#}", anyhow::Error::new(error))))
+    }
+
     #[cfg(all(feature = "ghostty", target_os = "linux"))]
     pub(crate) fn save_ghostty_binary(&mut self, binary: PathBuf) -> Result<(), Error> {
         let text = binary.to_str().ok_or_else(|| {

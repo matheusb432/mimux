@@ -49,6 +49,7 @@ pub async fn run(port: ConfiguredServerPort, command: ProjectCommand) -> Result<
                     mimux_wire::pb::CreateProjectTerminalSessionsRequest {
                         project_id: project_id.to_string(),
                         session_names: session_names.iter().map(ToString::to_string).collect(),
+                        host: None,
                     },
                 ))
                 .await

@@ -128,6 +128,60 @@ fn owned_text_construction_and_normalization_keep_the_supplied_buffer() {
 }
 
 #[test]
+fn resolving_project_appearance_keeps_the_owned_icon_and_tab_title() {
+    use mimux_models::{
+        Project, ProjectAppearance, ProjectColor, ProjectIcon, ProjectMuxSessionName, ProjectPath,
+        ProjectStatus, project::terminal_tab_title::ProjectTerminalTabTitle,
+    };
+
+    let appearance_color = ProjectColor::from_rgb(17, 34, 51);
+    let configured_color = ProjectColor::from_rgb(68, 85, 102);
+    for configured in [None, Some(configured_color)] {
+        for overridden in [false, true] {
+            let mut raw_icon = String::with_capacity(128);
+            raw_icon.push_str("database");
+            let pointer = raw_icon.as_ptr();
+            let icon = ProjectIcon::try_new(raw_icon).unwrap();
+            let appearance = if overridden {
+                ProjectAppearance::with_color_override(icon, appearance_color)
+            } else {
+                ProjectAppearance::with_inherited_color(icon, appearance_color)
+            }
+            .with_terminal_tab_title(ProjectTerminalTabTitle::IconProjectName);
+
+            let project = Project::new_with_appearance(
+                ProjectId::try_new("MUX".to_owned()).unwrap(),
+                ProjectName::try_new("Mimux".to_owned()).unwrap(),
+                ProjectMuxSessionName::try_new("mimux".to_owned()).unwrap(),
+                ProjectPath::try_new(absolute_fixture().into()).unwrap(),
+                configured,
+                appearance,
+                ProjectStatus::Active,
+            );
+
+            assert_eq!(project.appearance().icon().as_str(), "database");
+            assert_eq!(project.appearance().icon().as_str().as_ptr(), pointer);
+            assert_eq!(
+                project.appearance().terminal_tab_title(),
+                ProjectTerminalTabTitle::IconProjectName
+            );
+            assert_eq!(
+                project.appearance().color_override(),
+                overridden.then_some(appearance_color)
+            );
+            assert_eq!(
+                project.appearance().color(),
+                if overridden {
+                    appearance_color
+                } else {
+                    configured.unwrap_or_default()
+                }
+            );
+        }
+    }
+}
+
+#[test]
 fn absolute_path_construction_moves_the_path_buffer() {
     let raw = std::path::PathBuf::from(absolute_fixture());
     let pointer = raw.as_os_str().as_encoded_bytes().as_ptr();

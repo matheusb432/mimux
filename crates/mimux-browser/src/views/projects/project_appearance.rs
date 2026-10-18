@@ -51,6 +51,7 @@ pub fn ProjectAppearanceMark(
     } else {
         IconTileSize::Standard
     };
+    let glyph = move || view! { <LucideIcon icon=project_icon_data(&icon.get()) size=size /> };
     view! {
         <span data-testid=test_id aria-hidden="true">
             {match presentation {
@@ -58,11 +59,7 @@ pub fn ProjectAppearanceMark(
                     view! {
                         <IconTile size=tile_size tone=IconTileTone::Neutral>
                             <span class="project-appearance-glyph" style:color=color_css>
-                                {move || {
-                                    view! {
-                                        <LucideIcon icon=project_icon_data(&icon.get()) size=size />
-                                    }
-                                }}
+                                {glyph}
                             </span>
                         </IconTile>
                     }
@@ -71,11 +68,7 @@ pub fn ProjectAppearanceMark(
                 ProjectAppearanceMarkPresentation::Bare => {
                     view! {
                         <span class="project-appearance-icon" style:color=color_css>
-                            {move || {
-                                view! {
-                                    <LucideIcon icon=project_icon_data(&icon.get()) size=size />
-                                }
-                            }}
+                            {glyph}
                         </span>
                     }
                         .into_any()

@@ -38,8 +38,8 @@ pub(crate) struct ProjectWorkspaceNavigation {
     pub(crate) section: Memo<ProjectSection>,
     pub(crate) project: Memo<Option<Project>>,
     pub(crate) select: Callback<ProjectSection>,
-    pub(crate) section_for: Callback<mimux_models::SessionName, ProjectSection>,
-    pub(crate) target: Memo<Option<mimux_models::SessionName>>,
+    pub(crate) section_for: Callback<mimux_models::HostSession, ProjectSection>,
+    pub(crate) target: Memo<Option<mimux_models::HostSession>>,
 }
 
 #[derive(Clone, Copy)]

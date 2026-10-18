@@ -12,10 +12,10 @@ use mimux_infra::{
     pty::ChildSpec,
     tmux::Tmux,
 };
-use mimux_models::{ProfileId, TerminalShellLifecycle};
+use mimux_models::{ProfileId, RemoteHost, TerminalShellLifecycle};
 use tokio::sync::broadcast;
 
-use crate::file_operations::FileOperationAdmission;
+use crate::{file_operations::FileOperationAdmission, remote_hosts::RemoteHosts};
 
 pub type DynTerminal = Arc<dyn mimux_application::ports::TerminalClient>;
 
@@ -24,16 +24,24 @@ const COMMITTED_CHANGES_CAPACITY: usize = 64;
 /// Names the stored state that a committed write changed.
 ///
 /// Live views reload when a change touches the state they derive from: profile terminal tab
-/// watchers follow their profile and the project catalog, including shared project tabs, and
-/// attention pushes follow the project catalog and push subscriptions.
+/// watchers follow their profile's membership, the project catalog, and shared project tabs;
+/// attention pushes follow the project catalog and push subscriptions; catalog watchers follow
+/// profiles, projects, and terminal configuration.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum CommittedChange {
-    /// One profile's details or project membership.
-    Profile(ProfileId),
-    /// Any project mutation or change to its shared terminal tabs.
+    /// One profile's project membership, or its deletion.
+    ProfileMembership(ProfileId),
+    /// Profile creation, appearance, layout or file-filter selection, or the shared active
+    /// profile; none of these change saved tabs.
+    ProfileSettings,
+    /// Any project mutation.
     ProjectCatalog,
+    /// Saved terminal tabs, shared by every profile containing their project.
+    ProjectTerminalTabs,
     PushSubscriptions,
     SystemSettings,
+    /// Terminal actions, layouts, keybars, command menus, or controls.
+    TerminalConfiguration,
 }
 
 #[derive(Clone)]
@@ -105,6 +113,7 @@ pub struct AppState {
     pub(crate) terminal: DynTerminal,
     pub(crate) active_terminal_shell_lifecycle: TerminalShellLifecycle,
     pub(crate) stream: StreamState,
+    pub(crate) remote_hosts: RemoteHosts,
 }
 
 impl AppState {
@@ -136,7 +145,19 @@ impl AppState {
             terminal,
             active_terminal_shell_lifecycle,
             stream,
+            remote_hosts: RemoteHosts::new(Vec::new(), mimux_infra::ssh::SshRemoteHosts::default()),
         }
+    }
+
+    /// Lists and attaches the sessions of the configured SSH hosts through `client`.
+    #[must_use]
+    pub fn with_remote_hosts(
+        mut self,
+        hosts: Vec<RemoteHost>,
+        client: mimux_infra::ssh::SshRemoteHosts,
+    ) -> Self {
+        self.remote_hosts = RemoteHosts::new(hosts, client);
+        self
     }
 }
 

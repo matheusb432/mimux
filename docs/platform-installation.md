@@ -22,6 +22,8 @@ Direct shells start the user's login shell on Linux and macOS and `%ComSpec%`, n
 
 launchd starts the LaunchAgent with only the system directories on `PATH`. The plist therefore sets `PATH` to `~/.local/bin`, `~/.cargo/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, `/opt/local/bin`, the system directories, and `/Applications/Tailscale.app/Contents/MacOS`, and sets `LC_CTYPE=UTF-8`. The server finds `tailscale`, `tmux`, and `zellij` only in those directories. Direct shells are login shells and load the user's own profile.
 
+The server runs `tmux` from the service's `PATH` unless [`MIMUX_TMUX_BINARY`](../crates/mimux-server/src/mux.rs) names another executable. Set it in the service's environment, such as a systemd `environment.d` file, when `PATH` reaches tmux through a wrapper like a version-manager shim. Activity scans run tmux continuously, so each wrapper start adds CPU load and delays scans and attachments.
+
 Browsers reach terminals through WebTransport on UDP, which listens on every interface at the server port. Tailscale Serve forwards only the HTTPS traffic, so a phone on the tailnet or LAN still needs inbound UDP to reach the host:
 
 - Windows Defender Firewall blocks it until an administrator allows `mimux-server.exe`, for example with `New-NetFirewallRule -DisplayName "Mimux terminals" -Direction Inbound -Program "$env:USERPROFILE\.cargo\bin\mimux-server.exe" -Protocol UDP -LocalPort 7681 -Action Allow -Profile Private`. Adjust the program path for another install root and the port for another configured port.

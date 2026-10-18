@@ -18,7 +18,7 @@ use super::{
     icon_button::{IconButton, IconButtonVariant},
     lucide_icon::LucideIcon,
 };
-use crate::shared::browser_storage::BrowserStorageKey;
+use crate::shared::browser_storage::{BrowserStorageKey, local_storage};
 
 const SEEN_GUIDED_TOURS_STORAGE_KEY: BrowserStorageKey<SeenGuidedTours> =
     BrowserStorageKey::new("guidedTours.seen");
@@ -112,12 +112,12 @@ impl GuidedTourControl {
 }
 
 fn read_seen_guided_tours() -> Option<SeenGuidedTours> {
-    let storage = window().local_storage().ok().flatten()?;
+    let storage = local_storage()?;
     SEEN_GUIDED_TOURS_STORAGE_KEY.read(&storage).ok().flatten()
 }
 
 fn record_seen_guided_tour(tour_id: &str) {
-    let Some(storage) = window().local_storage().ok().flatten() else {
+    let Some(storage) = local_storage() else {
         return;
     };
     let mut seen = SEEN_GUIDED_TOURS_STORAGE_KEY

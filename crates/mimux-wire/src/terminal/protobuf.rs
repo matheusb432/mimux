@@ -3,7 +3,7 @@ pub use mimux_models::terminal::{
     TerminalVisibility,
     dimensions::{TerminalDimensions, TerminalDimensionsError},
 };
-use mimux_models::{RecentFilePath, RecentFiles, SessionName, host_path};
+use mimux_models::{HostSession, RecentFilePath, RecentFiles, RemoteHost, SessionName, host_path};
 use prost::Message as _;
 use thiserror::Error;
 
@@ -13,7 +13,7 @@ pub const TERMINAL_DATA_BYTES_MAX: usize = 64 * 1024;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TerminalTarget {
-    Named(SessionName),
+    Named(HostSession),
     Picker,
 }
 
@@ -164,6 +164,8 @@ pub enum DecodeTerminalFrameError {
     MissingDimensions,
     #[error("terminal session name is not canonical")]
     InvalidSessionName,
+    #[error("terminal hello names an invalid remote host")]
+    InvalidHost,
     #[error("terminal rejection has no reason")]
     MissingRejectionReason,
     #[error("terminal hello has an unknown reconnect policy")]
@@ -397,10 +399,15 @@ fn decode_dimensions(
 
 #[must_use]
 pub fn encode_terminal_hello(hello: &TerminalHello) -> pb::TerminalClientHello {
+    let host = match &hello.target {
+        TerminalTarget::Named(session) => session.host().map(ToString::to_string),
+        TerminalTarget::Picker => None,
+    };
     pb::TerminalClientHello {
+        host,
         target: Some(match &hello.target {
-            TerminalTarget::Named(session_name) => {
-                pb::terminal_client_hello::Target::SessionName(session_name.as_ref().to_owned())
+            TerminalTarget::Named(session) => {
+                pb::terminal_client_hello::Target::SessionName(session.name().as_ref().to_owned())
             }
             TerminalTarget::Picker => {
                 pb::terminal_client_hello::Target::Picker(pb::TerminalPickerTarget {})
@@ -422,7 +429,13 @@ pub fn decode_terminal_hello(
         pb::terminal_client_hello::Target::SessionName(raw) => {
             let session_name = SessionName::try_new(raw)
                 .map_err(|_| DecodeTerminalFrameError::InvalidSessionName)?;
-            TerminalTarget::Named(session_name)
+            TerminalTarget::Named(match hello.host {
+                Some(host) => HostSession::remote(
+                    RemoteHost::try_new(host).map_err(|_| DecodeTerminalFrameError::InvalidHost)?,
+                    session_name,
+                ),
+                None => HostSession::local(session_name),
+            })
         }
         pb::terminal_client_hello::Target::Picker(_) => TerminalTarget::Picker,
     };
@@ -494,8 +507,15 @@ mod tests {
     fn hellos_round_trip() {
         for (target, visibility) in [
             (
-                TerminalTarget::Named(session_name()),
+                TerminalTarget::Named(HostSession::local(session_name())),
                 TerminalVisibility::Hidden,
+            ),
+            (
+                TerminalTarget::Named(HostSession::remote(
+                    RemoteHost::try_new("notebook".to_owned()).unwrap(),
+                    session_name(),
+                )),
+                TerminalVisibility::Shown,
             ),
             (TerminalTarget::Picker, TerminalVisibility::Shown),
         ] {
@@ -606,6 +626,18 @@ mod tests {
         assert!(matches!(
             decode_terminal_hello(noncanonical),
             Err(DecodeTerminalFrameError::InvalidSessionName)
+        ));
+        let option_like_host = pb::TerminalClientHello {
+            target: Some(pb::terminal_client_hello::Target::SessionName(
+                "work".to_owned(),
+            )),
+            host: Some("-oProxyCommand=x".to_owned()),
+            dimensions: Some(dimensions_to_proto(dimensions())),
+            ..Default::default()
+        };
+        assert!(matches!(
+            decode_terminal_hello(option_like_host),
+            Err(DecodeTerminalFrameError::InvalidHost)
         ));
 
         let unspecified_reconnect_policy = pb::TerminalServerFrame {

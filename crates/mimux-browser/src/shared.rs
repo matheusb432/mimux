@@ -12,6 +12,7 @@ pub(crate) mod theme;
 pub(crate) mod toast;
 pub(crate) mod ui;
 pub(crate) mod unsaved_changes;
+pub(crate) mod zoom;
 
 pub(crate) mod keyboard_viewport;
 

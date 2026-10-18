@@ -7,7 +7,7 @@ use gloo_timers::future::TimeoutFuture;
 use leptos::{prelude::*, task::spawn_local};
 use leptos_router::NavigateOptions;
 use mimux_client::{MimuxClient, request};
-use mimux_models::{ProfileId, ProfileTerminalTabs, ProjectId, SessionName};
+use mimux_models::{HostSession, ProfileId, ProfileTerminalTabs, ProjectId};
 use mimux_transport::limits::{FOREGROUND_RECOVERY_TIMEOUT_MS, STREAM_CONNECTION_OPEN_TIMEOUT_MS};
 use mimux_wire::pb::{
     CloseProfileTerminalTabsRequest, ErrorReason, OpenProfileTerminalTabRequest,
@@ -39,7 +39,7 @@ pub(crate) struct ProfileTerminalTabsContext {
     tabs: RwSignal<Option<ProfileTerminalTabs>>,
     active_profile_id: RwSignal<Option<ProfileId>>,
     active_profile_loaded: RwSignal<bool>,
-    project_selections: RwSignal<HashMap<(ProfileId, ProjectId), SessionName>>,
+    project_selections: RwSignal<HashMap<(ProfileId, ProjectId), HostSession>>,
 }
 
 impl ProfileTerminalTabsContext {
@@ -67,7 +67,7 @@ impl ProfileTerminalTabsContext {
         });
     }
 
-    pub(in crate::views::terminal) fn remove_deleted_session(self, name: &SessionName) {
+    pub(in crate::views::terminal) fn remove_deleted_session(self, name: &HostSession) {
         self.tabs.update(|tabs| {
             if let Some(tabs) = tabs {
                 tabs.remove_session(name);
@@ -104,21 +104,21 @@ impl ProfileTerminalTabsContext {
     }
 
     #[must_use]
-    pub(crate) fn project_selections(self) -> HashMap<ProjectId, SessionName> {
+    pub(crate) fn project_selections(self) -> HashMap<ProjectId, HostSession> {
         let tabs = self.tabs.get();
         self.project_selections
             .with(|selections| selections_for_profile(tabs.as_ref(), selections))
     }
 
     #[must_use]
-    pub(crate) fn project_selections_untracked(self) -> HashMap<ProjectId, SessionName> {
+    pub(crate) fn project_selections_untracked(self) -> HashMap<ProjectId, HostSession> {
         let tabs = self.tabs.get_untracked();
         self.project_selections
             .with_untracked(|selections| selections_for_profile(tabs.as_ref(), selections))
     }
 
     #[must_use]
-    pub(crate) fn project_id_for_session(self, session_name: &SessionName) -> Option<ProjectId> {
+    pub(crate) fn project_id_for_session(self, session_name: &HostSession) -> Option<ProjectId> {
         self.tabs.with(|tabs| {
             tabs.as_ref()
                 .and_then(|tabs| tabs.project_id_for_session(session_name))
@@ -129,9 +129,9 @@ impl ProfileTerminalTabsContext {
     #[must_use]
     pub(crate) fn replacement_after_close(
         self,
-        active: &SessionName,
-        closing: &[SessionName],
-    ) -> Option<SessionName> {
+        active: &HostSession,
+        closing: &[HostSession],
+    ) -> Option<HostSession> {
         self.tabs.with_untracked(|tabs| {
             let tabs = tabs.as_ref()?;
             replacement_for_close(tabs, active, closing)
@@ -141,12 +141,12 @@ impl ProfileTerminalTabsContext {
 
 fn replacement_for_close(
     tabs: &ProfileTerminalTabs,
-    active: &SessionName,
-    closing: &[SessionName],
-) -> Option<SessionName> {
+    active: &HostSession,
+    closing: &[HostSession],
+) -> Option<HostSession> {
     let active_project_id = tabs.project_id_for_session(active)?;
     tabs.tabs_for_project(active_project_id)
-        .map(mimux_models::ProfileTerminalTab::session_name)
+        .map(mimux_models::ProfileTerminalTab::session)
         .find(|session_name| !closing.contains(session_name))
         .cloned()
         .or_else(|| adjacent_remaining_tab(tabs, active, closing))
@@ -154,28 +154,25 @@ fn replacement_for_close(
 
 fn adjacent_remaining_tab(
     tabs: &ProfileTerminalTabs,
-    active: &SessionName,
-    closing: &[SessionName],
-) -> Option<SessionName> {
+    active: &HostSession,
+    closing: &[HostSession],
+) -> Option<HostSession> {
     let remaining = tabs
         .tabs()
         .iter()
-        .filter(|tab| !closing.contains(tab.session_name()))
+        .filter(|tab| !closing.contains(tab.session()))
         .collect::<Vec<_>>();
-    let active_index = tabs
-        .tabs()
-        .iter()
-        .position(|tab| tab.session_name() == active)?;
+    let active_index = tabs.tabs().iter().position(|tab| tab.session() == active)?;
     remaining
         .get(active_index)
         .or_else(|| remaining.last())
-        .map(|tab| tab.session_name().clone())
+        .map(|tab| tab.session().clone())
 }
 
 fn selections_for_profile(
     tabs: Option<&ProfileTerminalTabs>,
-    selections: &HashMap<(ProfileId, ProjectId), SessionName>,
-) -> HashMap<ProjectId, SessionName> {
+    selections: &HashMap<(ProfileId, ProjectId), HostSession>,
+) -> HashMap<ProjectId, HostSession> {
     let Some(tabs) = tabs else {
         return HashMap::new();
     };
@@ -187,7 +184,7 @@ fn selections_for_profile(
 }
 
 fn prune_closed_selections(
-    selections: &mut HashMap<(ProfileId, ProjectId), SessionName>,
+    selections: &mut HashMap<(ProfileId, ProjectId), HostSession>,
     tabs: &ProfileTerminalTabs,
 ) {
     selections.retain(|(profile_id, project_id), session_name| {
@@ -223,7 +220,7 @@ pub(crate) fn provide_profile_terminal_tabs() {
         );
     });
     let navigate = use_guarded_navigate();
-    let navigate_to_terminal = Callback::new(move |session_name: SessionName| {
+    let navigate_to_terminal = Callback::new(move |session_name: HostSession| {
         navigate(
             &workspace_routes.url(&session_name),
             NavigateOptions {
@@ -307,7 +304,7 @@ async fn watch_tabs(
     context: ProfileTerminalTabsContext,
     terminal_sessions: TerminalSessionsContext,
     navigate_to_picker: Callback<()>,
-    navigate_to_terminal: Callback<SessionName>,
+    navigate_to_terminal: Callback<HostSession>,
     foreground_recovery: bool,
 ) {
     let mut reconnect_delay_ms = STREAM_RECONNECT_DELAY_INITIAL_MS;
@@ -358,7 +355,7 @@ async fn consume_tab_updates(
     context: ProfileTerminalTabsContext,
     terminal_sessions: TerminalSessionsContext,
     navigate_to_picker: Callback<()>,
-    navigate_to_terminal: Callback<SessionName>,
+    navigate_to_terminal: Callback<HostSession>,
 ) {
     loop {
         match updates.message().await {
@@ -388,7 +385,7 @@ fn handle_tab_update(
     context: ProfileTerminalTabsContext,
     terminal_sessions: TerminalSessionsContext,
     navigate_to_picker: Callback<()>,
-    navigate_to_terminal: Callback<SessionName>,
+    navigate_to_terminal: Callback<HostSession>,
 ) {
     if context.active_profile_id_untracked() != Some(profile_id) {
         return;
@@ -419,7 +416,7 @@ fn apply_tabs(
     context: ProfileTerminalTabsContext,
     terminal_sessions: TerminalSessionsContext,
     navigate_to_picker: Callback<()>,
-    navigate_to_terminal: Callback<SessionName>,
+    navigate_to_terminal: Callback<HostSession>,
     tabs: ProfileTerminalTabs,
 ) {
     let previous = context.tabs.get_untracked();
@@ -461,17 +458,21 @@ fn apply_no_profile(
     leave_removed_active_terminal(terminal_sessions, navigate_to_picker);
 }
 
+fn active_terminal_exists(
+    terminal_sessions: TerminalSessionsContext,
+    active: Option<&HostSession>,
+) -> bool {
+    terminal_sessions.sessions.with_untracked(|sessions| {
+        active.is_none_or(|session_name| sessions.find(session_name).is_some())
+    })
+}
+
 fn leave_removed_active_terminal(
     terminal_sessions: TerminalSessionsContext,
     navigate_to_picker: Callback<()>,
 ) {
     let active = terminal_sessions.active_terminal.get_untracked();
-    let active_exists = terminal_sessions.sessions.with_untracked(|sessions| {
-        active
-            .as_ref()
-            .is_none_or(|session_name| sessions.find(session_name).is_some())
-    });
-    if active_exists {
+    if active_terminal_exists(terminal_sessions, active.as_ref()) {
         return;
     }
     terminal_sessions.active_terminal.set(None);
@@ -485,15 +486,10 @@ fn reconcile_active_terminal(
     context: ProfileTerminalTabsContext,
     terminal_sessions: TerminalSessionsContext,
     navigate_to_picker: Callback<()>,
-    navigate_to_terminal: Callback<SessionName>,
+    navigate_to_terminal: Callback<HostSession>,
 ) {
     let active = terminal_sessions.active_terminal.get_untracked();
-    let active_exists = terminal_sessions.sessions.with_untracked(|sessions| {
-        active
-            .as_ref()
-            .is_none_or(|session_name| sessions.find(session_name).is_some())
-    });
-    if active_exists {
+    if active_terminal_exists(terminal_sessions, active.as_ref()) {
         return;
     }
 
@@ -520,27 +516,27 @@ fn reconcile_active_terminal(
 fn replacement_after_update(
     previous: Option<&ProfileTerminalTabs>,
     tabs: &ProfileTerminalTabs,
-    selections: &HashMap<(ProfileId, ProjectId), SessionName>,
-    active: &SessionName,
-) -> Option<SessionName> {
+    selections: &HashMap<(ProfileId, ProjectId), HostSession>,
+    active: &HostSession,
+) -> Option<HostSession> {
     let previous = previous?;
     let previous_tab_index = previous
         .tabs()
         .iter()
-        .position(|tab| tab.session_name() == active)?;
+        .position(|tab| tab.session() == active)?;
     let previous_project_id = previous.project_id_for_session(active)?;
     let select_project = |project_id: &ProjectId| {
         selections
             .get(&(tabs.profile_id(), project_id.clone()))
             .filter(|selected| {
                 tabs.tabs_for_project(project_id)
-                    .any(|tab| tab.session_name() == *selected)
+                    .any(|tab| tab.session() == *selected)
             })
             .cloned()
             .or_else(|| {
                 tabs.tabs_for_project(project_id)
                     .next()
-                    .map(|tab| tab.session_name().clone())
+                    .map(|tab| tab.session().clone())
             })
     };
     select_project(previous_project_id).or_else(|| {
@@ -554,7 +550,7 @@ fn replacement_after_update(
 pub(crate) async fn persist_open_terminal(
     grpc_client: &MimuxClient,
     context: ProfileTerminalTabsContext,
-    session_name: &SessionName,
+    session_name: &HostSession,
 ) -> Result<Option<ProfileId>, RequestError> {
     let Some(profile_id) = context.active_profile_id_untracked() else {
         return Ok(None);
@@ -563,7 +559,8 @@ pub(crate) async fn persist_open_terminal(
         .profile_terminal_tabs()
         .open_profile_terminal_tab(request(OpenProfileTerminalTabRequest {
             profile_id: *profile_id.as_ref(),
-            session_name: session_name.to_string(),
+            session_name: session_name.name().to_string(),
+            host: session_name.host().map(ToString::to_string),
         }))
         .await;
     match result {
@@ -582,7 +579,7 @@ pub(crate) async fn persist_open_terminal(
 pub(crate) async fn persist_closed_terminals(
     grpc_client: &MimuxClient,
     profile_id: Option<ProfileId>,
-    session_names: &[SessionName],
+    session_names: &[HostSession],
 ) -> Result<(), RequestError> {
     let Some(profile_id) = profile_id else {
         return Ok(());
@@ -591,7 +588,10 @@ pub(crate) async fn persist_closed_terminals(
         .profile_terminal_tabs()
         .close_profile_terminal_tabs(request(CloseProfileTerminalTabsRequest {
             profile_id: *profile_id.as_ref(),
-            session_names: session_names.iter().map(ToString::to_string).collect(),
+            sessions: session_names
+                .iter()
+                .map(mimux_wire::pb::HostSessionName::from)
+                .collect(),
         }))
         .await?;
     Ok(())
@@ -606,7 +606,9 @@ mod tests {
     fn tab(project_id: &str, session_name: &str) -> ProfileTerminalTab {
         ProfileTerminalTab::new(
             ProjectId::try_new(project_id.to_owned()).unwrap(),
-            SessionName::try_new(session_name.to_owned()).unwrap(),
+            HostSession::local(
+                mimux_models::SessionName::try_new(session_name.to_owned()).unwrap(),
+            ),
         )
     }
 
@@ -630,7 +632,7 @@ mod tests {
                 ProfileId::try_new(1).unwrap(),
                 ProjectId::try_new("MUX".to_owned()).unwrap(),
             ),
-            SessionName::try_new("mux".to_owned()).unwrap(),
+            HostSession::local(mimux_models::SessionName::try_new("mux".to_owned()).unwrap()),
         )]);
 
         assert_eq!(
@@ -638,9 +640,13 @@ mod tests {
                 Some(&previous),
                 &remaining,
                 &selections,
-                &SessionName::try_new("mux-1".to_owned()).unwrap(),
+                &HostSession::local(
+                    mimux_models::SessionName::try_new("mux-1".to_owned()).unwrap()
+                ),
             ),
-            Some(SessionName::try_new("mux".to_owned()).unwrap())
+            Some(HostSession::local(
+                mimux_models::SessionName::try_new("mux".to_owned()).unwrap()
+            ))
         );
 
         let without_project = tabs(&[("LOM", "loom")]);
@@ -649,9 +655,13 @@ mod tests {
                 Some(&previous),
                 &without_project,
                 &selections,
-                &SessionName::try_new("mux-1".to_owned()).unwrap(),
+                &HostSession::local(
+                    mimux_models::SessionName::try_new("mux-1".to_owned()).unwrap()
+                ),
             ),
-            Some(SessionName::try_new("loom".to_owned()).unwrap())
+            Some(HostSession::local(
+                mimux_models::SessionName::try_new("loom".to_owned()).unwrap()
+            ))
         );
     }
 
@@ -663,11 +673,11 @@ mod tests {
         let mut selections = HashMap::from([
             (
                 (profile_id, project_id.clone()),
-                SessionName::try_new("mux-1".to_owned()).unwrap(),
+                HostSession::local(mimux_models::SessionName::try_new("mux-1".to_owned()).unwrap()),
             ),
             (
                 (other_profile_id, project_id),
-                SessionName::try_new("mux-1".to_owned()).unwrap(),
+                HostSession::local(mimux_models::SessionName::try_new("mux-1".to_owned()).unwrap()),
             ),
         ]);
 

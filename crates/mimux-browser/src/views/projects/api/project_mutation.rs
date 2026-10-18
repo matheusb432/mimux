@@ -25,7 +25,6 @@ where
     Action::new_local(move |project_id: &ProjectId| {
         let mutation = mutation.clone();
         let grpc_client = grpc_client.clone();
-        let query_client = query_client;
         let project_id = project_id.clone();
         let on_result = Rc::clone(&on_result);
         async move {

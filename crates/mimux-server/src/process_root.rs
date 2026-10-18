@@ -9,7 +9,10 @@ use crate::{
     build_picker_child,
     cli::{Cli, Cmd, MultiplexerKind, ServeArgs},
     is_loopback,
-    mux::{compose_driver, compose_terminal, resolve_terminal_shell_lifecycle},
+    mux::{
+        TMUX_BINARY_ENVIRONMENT, compose_driver, compose_terminal,
+        resolve_terminal_shell_lifecycle, resolve_tmux,
+    },
     state::{AppState, ConfiguredAutostartManager, DynTerminal, StreamState},
 };
 
@@ -30,6 +33,7 @@ pub async fn run() -> anyhow::Result<()> {
             ensure_multiplexer_available(cli.serve.hermetic)?;
             let multiplexer = compose_driver(
                 operational_multiplexer(cli.serve.mux).await?,
+                configured_tmux()?,
                 resolved_home()?,
             );
             crate::ops::run_status(multiplexer.as_ref(), json)
@@ -38,6 +42,7 @@ pub async fn run() -> anyhow::Result<()> {
             ensure_multiplexer_available(cli.serve.hermetic)?;
             let multiplexer = compose_driver(
                 operational_multiplexer(cli.serve.mux).await?,
+                configured_tmux()?,
                 resolved_home()?,
             );
             crate::picker::run_pick(multiplexer.as_ref(), arguments.attach.as_ref())
@@ -123,6 +128,10 @@ fn ensure_multiplexer_available(hermetic: bool) -> anyhow::Result<()> {
         anyhow::bail!("hermetic mode has no multiplexer");
     }
     Ok(())
+}
+
+fn configured_tmux() -> anyhow::Result<mimux_infra::tmux::Tmux> {
+    resolve_tmux(std::env::var_os(TMUX_BINARY_ENVIRONMENT))
 }
 
 fn resolved_home() -> anyhow::Result<PathBuf> {
@@ -224,9 +233,10 @@ async fn serve(
     let terminal_adapter_lifecycle = (!arguments.hermetic).then_some(active_lifecycle);
     let multiplexer = terminal_adapter_lifecycle.and_then(TerminalShellLifecycle::multiplexer);
     let home = resolved_home()?;
-    let terminal: DynTerminal = compose_terminal(terminal_adapter_lifecycle, home.clone());
-    let terminal_activity_client =
-        (multiplexer == Some(TerminalMultiplexer::Tmux)).then(mimux_infra::tmux::Tmux::default);
+    let tmux = configured_tmux()?;
+    let terminal: DynTerminal =
+        compose_terminal(terminal_adapter_lifecycle, tmux.clone(), home.clone());
+    let terminal_activity_client = (multiplexer == Some(TerminalMultiplexer::Tmux)).then_some(tmux);
 
     let picker = build_picker_child(&self_executable, multiplexer);
     let autostart = compose_autostart_manager(arguments.hermetic, &self_executable, port);
@@ -239,6 +249,10 @@ async fn serve(
         terminal_activity_client,
         terminal,
         active_lifecycle,
+    )
+    .with_remote_hosts(
+        crate::remote_hosts::configured_hosts(arguments.hermetic),
+        mimux_infra::ssh::SshRemoteHosts::new(home),
     );
     let address = SocketAddr::new(arguments.interface, port);
     let listener = tokio::net::TcpListener::bind(address)
@@ -342,16 +356,26 @@ async fn serve_application(
     grpc_health: crate::grpc::GrpcHealth,
 ) -> anyhow::Result<()> {
     let activity_cancellation = tokio_util::sync::CancellationToken::new();
+    let remote_hosts_worker = tokio::spawn(state.remote_hosts.clone().run(
+        state.database.clone(),
+        state.committed_changes.clone(),
+        activity_cancellation.clone(),
+    ));
     let activity_worker = match (state.terminal_activity, state.terminal_activity_client) {
         (Some(monitor), Some(client)) => {
             let push = crate::terminal_activity::AttentionPushDispatch {
-                database: state.database,
+                database: state.database.clone(),
                 gateway: state.push,
                 committed_changes: state.committed_changes.subscribe(),
+            };
+            let ended_tabs = crate::terminal_activity::EndedTabCleanup {
+                database: state.database,
+                committed_changes: state.committed_changes,
             };
             Some(tokio::spawn(monitor.run(
                 client,
                 push,
+                ended_tabs,
                 activity_cancellation.clone(),
             )))
         }
@@ -369,6 +393,9 @@ async fn serve_application(
     if let Some(worker) = activity_worker {
         worker.await.context("joining terminal activity monitor")?;
     }
+    remote_hosts_worker
+        .await
+        .context("joining remote host listings")?;
     result
 }
 

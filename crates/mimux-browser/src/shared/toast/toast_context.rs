@@ -40,7 +40,7 @@ impl ToastContext {
 
         let items = self.items;
         set_timeout(
-            move || items.update(|list| toast_queue::dismiss(list, id)),
+            move || _ = items.try_update(|list| toast_queue::dismiss(list, id)),
             AUTO_DISMISS,
         );
     }

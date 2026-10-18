@@ -7,8 +7,8 @@ use std::{
 
 use anyhow::Context as _;
 use mimux_models::{
-    FileSearchMatch, FileSearchMatcher, FileSearchQuery, ProfileId, ProjectFileIgnoreMode,
-    ProjectId, ProjectPath, host_path,
+    FileSearchMatcher, FileSearchQuery, ProfileId, ProjectFileIgnoreMode, ProjectId, ProjectPath,
+    files::FileSearchRank, host_path,
 };
 
 use super::{FileEntryKind, list_directory::AbsoluteDirectoryPath, profile_file_scope};
@@ -160,7 +160,7 @@ async fn execute_with_limits(
     let mut incomplete_reasons = BTreeSet::new();
     let roots = prepare_roots(root_specs, file_system, &mut incomplete_reasons)?;
     let entries = search_roots(
-        roots,
+        &roots,
         &query.query,
         query.show_hidden_files,
         file_system,
@@ -193,7 +193,6 @@ impl Default for SearchFilesLimits {
     }
 }
 
-#[derive(Clone)]
 struct ProjectSearchSettings {
     project_id: ProjectId,
     configured_root: ProjectPath,
@@ -207,7 +206,6 @@ struct RootSpec {
     required: bool,
 }
 
-#[derive(Clone)]
 struct SearchRoot {
     path: PathBuf,
     project: Option<ProjectSearchSettings>,
@@ -397,22 +395,22 @@ fn prepare_root(
     })
 }
 
-struct QueuedDirectory {
-    root: SearchRoot,
+struct QueuedDirectory<'root> {
+    root: &'root SearchRoot,
     path: PathBuf,
     depth: usize,
 }
 
 struct RankedEntry {
     entry: SearchFileEntry,
-    matched: FileSearchMatch,
+    rank: FileSearchRank,
     depth: usize,
     root_order: usize,
     normalized_path: String,
 }
 
 fn search_roots(
-    roots: Vec<SearchRoot>,
+    roots: &[SearchRoot],
     query: &FileSearchQuery,
     show_hidden_files: bool,
     file_system: &dyn FileSystem,
@@ -423,7 +421,7 @@ fn search_roots(
     let started = Instant::now();
     let matcher = FileSearchMatcher::default();
     let mut directories = roots
-        .into_iter()
+        .iter()
         .map(|root| QueuedDirectory {
             path: root.path.clone(),
             root,
@@ -484,7 +482,7 @@ fn search_roots(
         let mut entries = bounded.entries;
         entries.retain(|entry| show_hidden_files || !entry.name.starts_with('.'));
         let entries = visible_entries(
-            &directory.root,
+            directory.root,
             opened.path(),
             entries,
             project_file_visibility,
@@ -542,13 +540,13 @@ fn visible_entries(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn inspect_entry(
+fn inspect_entry<'root>(
     entry: FileDirectoryEntry,
-    directory: &QueuedDirectory,
+    directory: &QueuedDirectory<'root>,
     query: &FileSearchQuery,
     matcher: &FileSearchMatcher,
     depth_max: usize,
-    directories: &mut VecDeque<QueuedDirectory>,
+    directories: &mut VecDeque<QueuedDirectory<'root>>,
     ranked: &mut Vec<RankedEntry>,
     incomplete_reasons: &mut BTreeSet<SearchFilesIncompleteReason>,
 ) {
@@ -560,7 +558,7 @@ fn inspect_entry(
     if depth_max != 0 && kind == FileEntryKind::Directory {
         if entry_depth < depth_max {
             directories.push_back(QueuedDirectory {
-                root: directory.root.clone(),
+                root: directory.root,
                 path: path.clone(),
                 depth: entry_depth,
             });
@@ -568,7 +566,7 @@ fn inspect_entry(
             incomplete_reasons.insert(SearchFilesIncompleteReason::DepthLimit);
         }
     }
-    let Some(search_match) = matcher.match_path(query, &entry.name, &relative_path) else {
+    let Some(rank) = matcher.rank_path(query, &entry.name, &relative_path) else {
         return;
     };
     ranked.push(RankedEntry {
@@ -584,7 +582,7 @@ fn inspect_entry(
             name: entry.name,
             kind,
         },
-        matched: search_match,
+        rank,
         depth: entry_depth,
         root_order: directory.root.order,
         normalized_path: relative_path.to_lowercase(),
@@ -593,11 +591,11 @@ fn inspect_entry(
 
 fn compare_ranked_entries(left: &RankedEntry, right: &RankedEntry) -> Ordering {
     right
-        .matched
+        .rank
         .kind()
         .precedence()
-        .cmp(&left.matched.kind().precedence())
-        .then_with(|| right.matched.score().cmp(&left.matched.score()))
+        .cmp(&left.rank.kind().precedence())
+        .then_with(|| right.rank.score().cmp(&left.rank.score()))
         .then_with(|| left.depth.cmp(&right.depth))
         .then_with(|| left.root_order.cmp(&right.root_order))
         .then_with(|| left.normalized_path.cmp(&right.normalized_path))

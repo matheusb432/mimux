@@ -23,9 +23,9 @@ pub async fn execute(
     if matches!(command, RestoreDesktopAppearance::Reload) {
         renderer.reload().await?;
     }
-    desktop.state.appearance = desktop.saved.appearance.clone();
-    desktop.state.previewing = false;
-    desktop.state.preview_owner = None;
+    desktop.appearance = desktop.saved.appearance.clone();
+    desktop.previewing = false;
+    desktop.preview_owner = None;
     desktop.preview_deadline = None;
     Ok(())
 }

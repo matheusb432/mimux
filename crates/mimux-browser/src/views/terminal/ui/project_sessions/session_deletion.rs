@@ -2,7 +2,7 @@ use leptos::{prelude::*, task::spawn_local};
 use leptos_i18n::t_string;
 use mimux_client::MimuxClient;
 use mimux_i18n::use_i18n;
-use mimux_models::SessionName;
+use mimux_models::HostSession;
 
 use super::{
     super::super::{
@@ -12,7 +12,7 @@ use super::{
         terminal_model::terminal_tabs::{
             VisibleTerminalTab, replacement_after_deletion, visible_tabs,
         },
-        terminal_state::{TerminalSessions, TerminalSessionsContext},
+        terminal_state::{SessionGeneration, TerminalSessions, TerminalSessionsContext},
     },
     session_tab_feedback::SessionTabFeedback,
 };
@@ -28,7 +28,7 @@ use crate::{
 pub(super) fn use_delete_terminal_session(
     pending: RwSignal<bool>,
     feedback: RwSignal<Option<SessionTabFeedback>>,
-) -> Callback<SessionName> {
+) -> Callback<HostSession> {
     let i18n = use_i18n();
     let available = expect_context::<AvailableTerminalSessionsContext>();
     let terminal = expect_context::<TerminalSessionsContext>();
@@ -38,7 +38,7 @@ pub(super) fn use_delete_terminal_session(
     let toasts = expect_context::<ToastContext>();
     let projects_resource = use_list_projects();
     let active_profile_resource = use_get_active_profile();
-    Callback::new(move |name: SessionName| {
+    Callback::new(move |name: HostSession| {
         if pending.get_untracked() {
             return;
         }
@@ -46,9 +46,7 @@ pub(super) fn use_delete_terminal_session(
         feedback.set(Some(SessionTabFeedback::Deleting(name.clone())));
         let grpc_client = grpc_client.clone();
         let profile_id = profile.active_profile_id_untracked();
-        let generation = terminal
-            .sessions
-            .with_untracked(|sessions| sessions.find(&name).map(|session| session.generation));
+        let generation = session_generation(terminal, &name);
         let active_profile = active_profile_resource
             .get_untracked()
             .and_then(Result::ok)
@@ -81,9 +79,7 @@ pub(super) fn use_delete_terminal_session(
                 available.refetch();
                 return;
             }
-            let current_generation = terminal
-                .sessions
-                .with_untracked(|sessions| sessions.find(&name).map(|session| session.generation));
+            let current_generation = session_generation(terminal, &name);
             let session_replaced = current_generation.is_some() && current_generation != generation;
             if profile.active_profile_id_untracked() == profile_id && !session_replaced {
                 remove_deleted_terminal(terminal, navigation, &visible, &name);
@@ -101,11 +97,20 @@ pub(super) fn use_delete_terminal_session(
     })
 }
 
+fn session_generation(
+    terminal: TerminalSessionsContext,
+    name: &HostSession,
+) -> Option<SessionGeneration> {
+    terminal
+        .sessions
+        .with_untracked(|sessions| sessions.find(name).map(|session| session.generation))
+}
+
 fn remove_deleted_terminal(
     terminal: TerminalSessionsContext,
     navigation: TerminalNavigation,
     visible: &[VisibleTerminalTab],
-    name: &SessionName,
+    name: &HostSession,
 ) {
     let active = terminal.active_terminal.get_untracked().as_ref() == Some(name);
     let replacement = active.then(|| {

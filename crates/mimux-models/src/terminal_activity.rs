@@ -14,6 +14,7 @@ const TERMINAL_COMMAND_NAME_CHARS_MAX: usize = 64;
 const TERMINAL_TITLE_CHARS_MAX: usize = 128;
 const TERMINAL_NOTIFICATION_TITLE_CHARS_MAX: usize = 64;
 const TERMINAL_NOTIFICATION_BODY_CHARS_MAX: usize = 256;
+const TEXT_TRUNCATION_SUFFIX: char = '\u{2026}';
 
 /// A multiplexer identity that fits the terminal activity protocol.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -185,10 +186,21 @@ pub struct TerminalTitle(String);
 impl TerminalTitle {
     /// Accepts only text that [`Self::from_text`] would keep unchanged.
     pub fn try_new(value: String) -> Result<Self, TerminalTitleError> {
-        match Self::from_text(&value) {
-            Some(title) if title.0 == value => Ok(Self(value)),
-            _ => Err(TerminalTitleError),
+        let mut space_previous = false;
+        if value.is_empty()
+            || value.starts_with(' ')
+            || value.ends_with(' ')
+            || value.chars().enumerate().any(|(index, character)| {
+                let invalid = index >= TERMINAL_TITLE_CHARS_MAX
+                    || character.is_control()
+                    || (character.is_whitespace() && (character != ' ' || space_previous));
+                space_previous = character == ' ';
+                invalid
+            })
+        {
+            return Err(TerminalTitleError);
         }
+        Ok(Self(value))
     }
 
     /// Returns `None` when the text has nothing printable.
@@ -375,22 +387,35 @@ impl fmt::Display for TerminalAttentionReason {
 /// Replaces control characters with spaces, collapses whitespace, and truncates the text to
 /// `chars_max` characters, ending a truncated text with an ellipsis.
 fn printable_text(raw: &str, chars_max: usize) -> Option<String> {
-    let text = raw
-        .split(|character: char| character.is_whitespace() || character.is_control())
-        .filter(|word| !word.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ");
-    if text.is_empty() {
-        return None;
+    let mut text = String::new();
+    let mut characters_count = 0;
+    let mut space_pending = false;
+    for character in raw.chars() {
+        if character.is_whitespace() || character.is_control() {
+            space_pending = !text.is_empty();
+            continue;
+        }
+        if text.is_empty() {
+            let bytes_initial = chars_max.saturating_add(TEXT_TRUNCATION_SUFFIX.len_utf8() - 1);
+            text.reserve(raw.len().min(bytes_initial));
+        }
+        for character in space_pending
+            .then_some(' ')
+            .into_iter()
+            .chain(Some(character))
+        {
+            if characters_count == chars_max {
+                text.pop();
+                text.truncate(text.trim_end().len());
+                text.push(TEXT_TRUNCATION_SUFFIX);
+                return Some(text);
+            }
+            text.push(character);
+            characters_count += 1;
+        }
+        space_pending = false;
     }
-    if text.chars().count() <= chars_max {
-        return Some(text);
-    }
-    let kept = text
-        .chars()
-        .take(chars_max.saturating_sub(1))
-        .collect::<String>();
-    Some(format!("{}\u{2026}", kept.trim_end()))
+    (!text.is_empty()).then_some(text)
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -547,12 +572,37 @@ mod tests {
         let long = TerminalTitle::from_text(&"x".repeat(300)).unwrap();
         assert_eq!(long.as_ref().chars().count(), TERMINAL_TITLE_CHARS_MAX);
         assert_eq!(TerminalTitle::try_new(long.to_string()), Ok(long));
-        for invalid in ["", " Fix bug", "Fix\tbug", &"x".repeat(129)] {
+        for invalid in [
+            "",
+            " Fix bug",
+            "Fix bug ",
+            "Fix  bug",
+            "Fix\tbug",
+            "Fix\u{2003}bug",
+            "Fix\u{7}bug",
+            &"x".repeat(129),
+        ] {
             assert_eq!(
                 TerminalTitle::try_new(invalid.to_owned()),
                 Err(TerminalTitleError)
             );
         }
+    }
+
+    #[test]
+    fn text_truncation_preserves_unicode_and_trims_only_truncated_separators() {
+        for (raw, maximum, expected) in [
+            ("αβγδ", 4, "αβγδ"),
+            ("αβγδε", 4, "αβγ\u{2026}"),
+            ("αβγδ \t\r\n", 4, "αβγδ"),
+            ("αβγδ β", 4, "αβγ\u{2026}"),
+            ("alpha beta", 6, "alpha\u{2026}"),
+            ("alpha beta", 7, "alpha\u{2026}"),
+            ("alpha\u{7}\u{2003}βeta", 8, "alpha β\u{2026}"),
+        ] {
+            assert_eq!(printable_text(raw, maximum).as_deref(), Some(expected));
+        }
+        assert_eq!(printable_text("\t\u{7}\u{2003}\n", 128), None);
     }
 
     #[test]

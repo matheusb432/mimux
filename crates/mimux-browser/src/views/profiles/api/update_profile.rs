@@ -53,7 +53,6 @@ pub(crate) fn use_update_profile(
 
     Action::new_local(move |command: &UpdateProfile| {
         let grpc_client = grpc_client.clone();
-        let query_client = query_client;
         let profile_id = command.profile_id;
         let request_value = command.clone().into_request();
         let on_result = Rc::clone(&on_result);

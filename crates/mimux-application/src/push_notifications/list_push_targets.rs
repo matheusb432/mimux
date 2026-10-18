@@ -34,17 +34,20 @@ pub async fn execute(
     .fetch_all(connection)
     .await
     .context("listing push notification projects")?;
-    let projects = rows
-        .into_iter()
-        .filter(|row| ProjectPushNotifications::from(row.push_notifications_enabled).is_enabled())
-        .map(|row| {
-            Ok::<_, anyhow::Error>(PushTarget::new(
+    let mut targets = Vec::new();
+    let mut muted_project_session_names = Vec::new();
+    for row in rows {
+        let mux_session_name = ProjectMuxSessionName::try_new(row.mux_session_name)
+            .context("validating stored project mux session name")?;
+        if ProjectPushNotifications::from(row.push_notifications_enabled).is_enabled() {
+            targets.push(PushTarget::new(
                 ProjectName::try_new(row.display_name)
                     .context("validating stored project display name")?,
-                ProjectMuxSessionName::try_new(row.mux_session_name)
-                    .context("validating stored project mux session name")?,
-            ))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(PushTargets::new(projects))
+                mux_session_name,
+            ));
+        } else {
+            muted_project_session_names.push(mux_session_name);
+        }
+    }
+    Ok(PushTargets::new(targets, muted_project_session_names))
 }

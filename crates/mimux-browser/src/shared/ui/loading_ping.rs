@@ -1,6 +1,8 @@
 use leptos::prelude::*;
 use leptos_use::{UseTimeoutFnReturn, use_timeout_fn};
 
+const LOADING_PING_DELAY_MILLISECONDS: f64 = 150.0;
+
 /// Shows pending feedback after 150 ms, retaining optional idle content until then.
 #[component]
 pub(crate) fn LoadingPing(
@@ -12,7 +14,8 @@ pub(crate) fn LoadingPing(
     #[prop(optional)] children: Option<Children>,
 ) -> impl IntoView {
     let elapsed = RwSignal::new(false);
-    let UseTimeoutFnReturn { start, stop, .. } = use_timeout_fn(move |()| elapsed.set(true), 150.0);
+    let UseTimeoutFnReturn { start, stop, .. } =
+        use_timeout_fn(move |()| elapsed.set(true), LOADING_PING_DELAY_MILLISECONDS);
     Effect::new(move |_| {
         let active = active.get();
         stop();

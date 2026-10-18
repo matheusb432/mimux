@@ -15,12 +15,15 @@ Infrastructure supplies terminal I/O; the server owns its bridge and the browser
 | Shared browser connection and foreground events | [Streaming](../../crates/mimux-browser/src/shared/streaming.rs), [session cache](../../crates/mimux-browser/src/shared/streaming/session_cache.rs), and [foreground notifications](../../crates/mimux-browser/src/shared/foreground.rs) |
 | PTY I/O, backpressure, and shutdown | [Server bridge](../../crates/mimux-server/src/stream.rs) and [PTY adapter](../../crates/mimux-infra/src/pty.rs) |
 | Multiplexer and shell effects | [Shared adapter](../../crates/mimux-infra/src/multiplexer/adapter.rs), [tmux](../../crates/mimux-infra/src/tmux.rs), [zellij](../../crates/mimux-infra/src/zellij.rs), and [shell](../../crates/mimux-infra/src/shell.rs) |
+| Sessions on other hosts | [Host listings](../../crates/mimux-server/src/remote_hosts.rs), [remote open](../../crates/mimux-application/src/terminal/open_remote_terminal.rs), [remote creation](../../crates/mimux-application/src/projects/create_remote_project_terminal_sessions.rs), [remote deletion](../../crates/mimux-application/src/terminal/delete_remote_terminal_session.rs), and [SSH adapter](../../crates/mimux-infra/src/ssh.rs) |
 | Native terminal and managed Ghostty tabs | [Attachment](../../crates/mimux-cli/src/terminal/attach.rs), [desktop interactors](../../crates/mimux-application/src/ghostty.rs), [native adapters](../../crates/mimux-infra/src/ghostty.rs), and [desktop guide](../ghostty.md) |
 
 ## Tab intent and navigation
 
 Persisted project tabs express which sessions the user wants open across profiles containing the project.
-A missing multiplexer session does not close its saved tab.
+A saved tab names its session's host; [Sessions on other hosts](../connections.md#sessions-on-other-hosts) describes tabs on other hosts, and this machine's session cleanup, deletion, activity, and quick-read ignore them.
+A missing canonical session keeps its saved tab.
+Once an indexed session ends, [the activity monitor](../../crates/mimux-server/src/terminal_activity.rs) [closes its saved tabs](../../crates/mimux-application/src/profile_terminal_tabs/close_ended_terminal_tabs.rs) on its next scan, including sessions that ended while nothing was scanning.
 Closing a browser tab, including Home's Close all terminal tabs action, does not delete multiplexer sessions.
 [Deleting a session](../../crates/mimux-application/src/terminal/delete_terminal_session.rs) terminates it and removes its saved project tab across profiles before replying.
 An already-ended session with a saved tab can still be deleted; absence of both returns not found.
@@ -32,6 +35,9 @@ The global [tab title mode](../../crates/mimux-models/src/system_settings.rs) sh
 Read [Client workspace navigation](client.md#workspace-navigation) for context, swipe, drawer, and resume behavior.
 
 Tmux and zellij attach existing sessions by exact name and create project sessions in the project directory.
+[Project session indexes](../../crates/mimux-models/src/project/session_index.rs) own the session grammar `<base>(-<index>)?` and resolve collisions in favor of another project's canonical name.
+Projects have no session cap.
+Session chips, the desktop picker, and push targets list indexed sessions from the live multiplexer, shell targets resolve any requested index, and creation offers the lowest free index.
 [SessionName](../../crates/mimux-models/src/terminal/session_name.rs) rejects noncanonical identities; use its explicit consuming normalization only to create a new name.
 [Activity identities](../../crates/mimux-models/src/terminal_activity.rs) own the activity protocol's narrower name limit.
 [Project selections](../../crates/mimux-models/src/project/session_selection.rs) require distinct identities before checking current project ownership.
@@ -43,7 +49,7 @@ A browser stream reports whether the page shows its session: the page is visible
 A hidden attachment carries tmux's `ignore-size` client flag from its hello or a later visibility frame, so other clients size the shared window; showing it clears the flag on the same stream.
 Zellij and shell lifecycles ignore visibility.
 The attachment declares tmux's `sync` client feature, so tmux brackets its redraws with synchronized output.
-[Server startup](../../crates/mimux-infra/src/multiplexer/server_start.rs) uses a systemd user scope on Linux so multiplexer servers outlive the Mimux service.
+[Server startup](../../crates/mimux-infra/src/multiplexer/server_start.rs) uses a systemd user scope on Linux so multiplexer servers outlive the Mimux service and remain running when a child process is OOM-killed.
 Zellij lists running sessions only, preserves the user's configuration and keybindings, and deletes saved state when deleting a session.
 
 ## Stream and resume contracts
@@ -57,7 +63,7 @@ An attachment that falls behind its bounded queue ends without `Ended`, and reco
 Terminal and subscription frames use reliable streams; terminal bytes require ordered delivery, and a resume probe must test their stream.
 QUIC keep-alive and idle timeout detect vanished peers; a lost connection ends its streams without application heartbeats.
 
-Foreground recovery applies to the active terminal generation.
+Foreground recovery applies to the active terminal generation; inactive sessions defer it until activation but keep retrying closed streams while the page is visible.
 A terminal resume probe's nonce acknowledgement retains the stream and renderer; its bounded deadline opens a replacement when no reply arrives.
 The foreground deadline includes the probe, HTTP bootstrap, WebTransport readiness, and terminal handshake; subsequent attempts use the ordinary retry budget.
 An unanswered opening retires the shared transport only if no stream has received a response since that attempt started.
@@ -89,8 +95,10 @@ Attention versions advance only for a bell outside escape strings, an OSC 9 or O
 Title terminators, numeric OSC progress commands, and ordinary output do not request attention.
 [Output observation](../../crates/mimux-infra/src/tmux/output.rs) handles control-mode bytes and tmux passthrough; [foreground tracking](../../crates/mimux-server/src/terminal_activity/attention.rs) uses periodic pane scans.
 A failed tmux listing means no sessions only when [the default server socket](../../crates/mimux-infra/src/tmux/server_socket.rs) has no server; other failures leave activity unavailable.
+Operational status and the session picker propagate inspection failures instead of reporting an empty session list.
 Each scan also reports the title of the pane each session displays, ignoring tmux's host-name default; [activity inspection](../../crates/mimux-application/src/terminal/inspect_terminal_activity.rs) names an untitled pane after its foreground process.
 Activity frames carry these titles, so a title change resends the snapshot.
+An observed pane that sets its title triggers a rescan at the next publish instead of waiting for the periodic scan.
 Shell and zellij lifecycles do not supply activity monitoring or push.
 [Terminal notifications](../terminal-notifications.md) describes sender configuration.
 
@@ -117,10 +125,11 @@ Recording rechecks the shared policy so in-flight work cannot restore excluded p
 
 ## Touch selection
 
-Holding a cell begins a selection, and dragging before release extends it.
-While selecting, a tap dismisses the selection without focusing the keyboard; a drag moves the visible endpoint nearest its start and keeps the finger's offset from it.
+Holding a cell begins a selection with haptic feedback, and dragging before release extends it.
+While selecting, every touch grabs the visible endpoint nearest its start and keeps the finger's offset from it, so taps and small corrections never dismiss the selection or focus the keyboard.
 The selection overlay marks both endpoints and places its actions beside the selection inside the terminal viewport, so the keybar and software keyboard cannot cover them.
-Selection mode ends when xterm drops its selection, such as on input or a row-count resize.
+Only Cancel, the keybar's Escape, and a completed copy end selection mode; Escape is not sent to the program while selecting.
+When xterm drops its selection, such as on input or a row-count resize, [the selection interaction](../../crates/mimux-browser/src/views/terminal/ui/terminal_selection_interaction.rs) selects xterm's last range again.
 
 ## Shared terminal actions
 
@@ -129,6 +138,9 @@ Built-in behavior is fixed; appearance and placement are editable across profile
 Updates include the observed configuration to reject stale edits.
 Absent appearance uses defaults; an explicit empty label displays only the icon while preserving an accessible name.
 Reset restores defaults through the same update operation.
+[Key combination keys](../../crates/mimux-models/src/terminal_action.rs) own which modifiers each key accepts; [the input encoder](../../crates/mimux-browser/src/views/terminal/terminal_model/terminal_input.rs) sends a modified sequence for exactly those, and [the picker](../../crates/mimux-browser/src/shared/ui/key_combination_picker.rs) offers only them.
+[Workspace navigation](../../crates/mimux-browser/src/views/terminal/terminal_navigation.rs) shares project and session stepping across built-in actions and floating joysticks.
+Project actions select adjacent open tabs; session actions stay within the current project, and both stop at their ends.
 
 [The schema](../../crates/mimux-infra/schema.sql) owns action definitions, placements, menu graphs, and foreign keys.
 Deferred constraints require exactly one definition matching each action kind at commit.
@@ -153,6 +165,8 @@ Editing a shared setup affects every referencing layout; profile creation/deleti
 [The client](../../crates/mimux-browser/src/views/terminal/terminal_controls.rs) dispatches shared actions and selects the keyboard variant from viewport tracking.
 Runtime and editor use the same projection, keeping edge placements at their edges and overflow reachable independently of the command-menu widget.
 Runtime resize must not alter saved coordinates.
+Project and session navigation widgets use the [shared joystick](../../crates/mimux-browser/src/shared/ui/joystick.rs) on its horizontal axis; keyboard arrows retain both axes.
+Each joystick gesture owns its animation loop; a rapid restart must retire the previous loop before it can emit again.
 
 [The editor](../../crates/mimux-browser/src/views/terminal/terminal_layouts/controls.rs) keeps separate hidden/shown keyboard membership and coordinates, saved atomically with revision checks.
 Restore positions changes only the active draft variant and preserves actions.

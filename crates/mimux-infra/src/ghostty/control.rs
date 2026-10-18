@@ -6,7 +6,7 @@ use zbus::proxy;
 use super::controller;
 
 /// Matches the control protocol version the patched renderer reports from `ListTabs`.
-pub(super) const PROTOCOL_VERSION: u32 = 4;
+pub(super) const PROTOCOL_VERSION: u32 = 7;
 
 pub(super) fn name(port: u16) -> String {
     format!("io.github.mimux.Ghostty.p{port}")
@@ -18,6 +18,12 @@ pub(super) fn name(port: u16) -> String {
 )]
 pub trait Ghostty {
     fn list_tabs(&self) -> zbus::Result<(u32, Vec<(u64, String, String)>)>;
+    fn update_tabs(
+        &self,
+        close: &[u64],
+        create: &[(String, Vec<String>, String, bool)],
+        order: &[String],
+    ) -> zbus::Result<()>;
     fn create_tab(
         &self,
         key: &str,

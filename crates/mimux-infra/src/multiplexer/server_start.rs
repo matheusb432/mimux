@@ -35,6 +35,8 @@ impl MultiplexerServerStart {
                 "--quiet",
                 "--collect",
                 "--same-dir",
+                // A pane's OOM kill must not terminate every session sharing the server scope.
+                "--property=OOMPolicy=continue",
                 "--description",
                 &format!("Mimux {driver} server"),
                 "--",
@@ -63,6 +65,7 @@ mod tests {
                 "--quiet",
                 "--collect",
                 "--same-dir",
+                "--property=OOMPolicy=continue",
                 "--description",
                 "Mimux zellij server",
                 "--",

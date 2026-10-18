@@ -5,7 +5,7 @@ use leptos_router::{
     NavigateOptions,
     hooks::{use_location, use_query_map},
 };
-use mimux_models::{ProjectId, SessionName};
+use mimux_models::{HostSession, ProjectId};
 
 use super::{
     application_router::AppRoute,
@@ -16,7 +16,7 @@ use super::{
 };
 use crate::{
     shared::{
-        browser_storage::BrowserStorageKey,
+        browser_storage::{BrowserStorageKey, local_storage},
         ui::app_bar::{AppBar, RoutedAppBarController},
         unsaved_changes::use_guarded_navigate,
     },
@@ -77,13 +77,13 @@ impl fmt::Display for SavedWorkspaceContexts {
 
 #[derive(Clone, Copy)]
 pub(crate) struct WorkspaceRoutes {
-    current: Memo<Option<(SessionName, WorkspaceRoute)>>,
+    current: Memo<Option<(HostSession, WorkspaceRoute)>>,
     saved: RwSignal<Vec<WorkspaceRoute>>,
     projects: LocalResource<Result<Vec<mimux_models::Project>, crate::shared::grpc::RequestError>>,
 }
 
 impl WorkspaceRoutes {
-    pub(super) fn leaving_settings(self, target: &SessionName) -> bool {
+    pub(super) fn leaving_settings(self, target: &HostSession) -> bool {
         self.current.with_untracked(|current| {
             current.as_ref().is_some_and(|(name, route)| {
                 name != target && route.section == ProjectSection::Settings
@@ -91,7 +91,7 @@ impl WorkspaceRoutes {
         })
     }
 
-    fn for_session(self, name: &SessionName) -> Option<WorkspaceRoute> {
+    fn for_session(self, name: &HostSession) -> Option<WorkspaceRoute> {
         if let Some(route) = self.current.with(|current| {
             current
                 .as_ref()
@@ -120,7 +120,7 @@ impl WorkspaceRoutes {
             .or(Some(route))
     }
 
-    pub(crate) fn url(self, name: &SessionName) -> String {
+    pub(crate) fn url(self, name: &HostSession) -> String {
         self.for_session(name).map_or_else(
             || super::application_router::AppRoute::terminal_url(name),
             |route| route.url(),
@@ -141,7 +141,7 @@ pub(super) fn provide_project_workspace() -> ProjectWorkspaceNavigation {
         if path != AppRoute::TerminalSession.path() {
             return None;
         }
-        let name = SessionName::try_new(query.with(|query| query.get(TERMINAL_QUERY))?).ok()?;
+        let name = HostSession::from_key(&query.with(|query| query.get(TERMINAL_QUERY))?)?;
         let project =
             crate::views::terminal::terminal_model::project_sessions::project_for_session(
                 &projects,
@@ -174,7 +174,7 @@ pub(super) fn provide_project_workspace() -> ProjectWorkspaceNavigation {
             saved.insert(0, route);
             saved.truncate(CONTEXTS_MAX);
         });
-        if let Some(storage) = window().local_storage().ok().flatten() {
+        if let Some(storage) = local_storage() {
             routes.saved.with_untracked(|saved| {
                 let _ = CONTEXTS_STORAGE_KEY
                     .write(&storage, &SavedWorkspaceContexts::from_routes(saved));
@@ -189,7 +189,7 @@ pub(super) fn provide_project_workspace() -> ProjectWorkspaceNavigation {
         (route_location.pathname.get() == AppRoute::TerminalSession.path())
             .then(|| query.with(|query| query.get(TERMINAL_QUERY)))
             .flatten()
-            .and_then(|name| SessionName::try_new(name).ok())
+            .and_then(|name| HostSession::from_key(&name))
     });
     let project = use_session_project(target.into());
     let section = Memo::new(move |_| {
@@ -217,7 +217,7 @@ pub(super) fn provide_project_workspace() -> ProjectWorkspaceNavigation {
         project,
         select,
         target,
-        section_for: Callback::new(move |name: SessionName| {
+        section_for: Callback::new(move |name: HostSession| {
             routes
                 .for_session(&name)
                 .map_or(ProjectSection::Terminal, |route| route.section)
@@ -228,7 +228,7 @@ pub(super) fn provide_project_workspace() -> ProjectWorkspaceNavigation {
 }
 
 #[component]
-pub(super) fn ProjectWorkspaceContent(name: SessionName) -> impl IntoView {
+pub(super) fn ProjectWorkspaceContent(name: HostSession) -> impl IntoView {
     let routes = expect_context::<WorkspaceRoutes>();
     let shown =
         expect_context::<crate::views::projects::workspace_navigation::WorkspacePanelVisible>().0;

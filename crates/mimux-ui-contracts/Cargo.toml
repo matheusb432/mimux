@@ -2,7 +2,7 @@
 name = "mimux-ui-contracts"
 version.workspace = true
 edition.workspace = true
-description = "Shared browser-facing UI contracts for mimux client and end-to-end tests."
+description = "Browser identifiers shared by the Mimux client and performance workloads."
 license.workspace = true
 publish.workspace = true
 

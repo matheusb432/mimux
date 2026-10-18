@@ -14,9 +14,12 @@ use mimux_i18n::use_i18n;
 use mimux_ui_contracts::test_ids;
 
 use crate::{
-    shared::ui::{
-        button::{Button, ButtonSize, ButtonVariant},
-        select::{Select, SelectOption},
+    shared::{
+        ui::{
+            button::{Button, ButtonSize, ButtonVariant},
+            select::{Select, SelectOption},
+        },
+        zoom::{ZoomFocus, ZoomGesture, use_zoom_gestures},
     },
     views::files::{
         source_document::SourceDocument,
@@ -37,6 +40,7 @@ pub(super) fn SourcePreview(document: Arc<SourceDocument>) -> impl IntoView {
     let (preferences, set_preferences) = SOURCE_PREFERENCES.use_value();
     let scroll = NodeRef::<html::Div>::new();
     let probe = NodeRef::<html::Div>::new();
+    let canvas = NodeRef::<html::Div>::new();
     let probe_size = use_element_size(probe);
     let viewport_size = use_element_size(scroll);
     let scroll_top_px = RwSignal::new(0.0);
@@ -49,10 +53,14 @@ pub(super) fn SourcePreview(document: Arc<SourceDocument>) -> impl IntoView {
         )
     });
     let wrap = Memo::new(move |_| {
+        let width_px = viewport_size.width.get();
+        if width_px <= 0.0 {
+            return None;
+        }
         metrics.get().map(|metrics| {
             (
                 (preferences.get().wrap_mode == SourceWrapMode::Wrap)
-                    .then(|| metrics.wrap_columns(viewport_size.width.get(), gutter_columns)),
+                    .then(|| metrics.wrap_columns(width_px, gutter_columns)),
                 metrics.rows_max(),
             )
         })
@@ -70,6 +78,7 @@ pub(super) fn SourcePreview(document: Arc<SourceDocument>) -> impl IntoView {
         |_, _| true,
     );
     preserve_source_anchor(layout, metrics, scroll, scroll_top_px);
+    zoom_source_font_size(scroll, canvas, preferences, set_preferences);
 
     view! {
         <SourceReadingControls preferences set_preferences />
@@ -103,6 +112,7 @@ pub(super) fn SourcePreview(document: Arc<SourceDocument>) -> impl IntoView {
                     .map(|layout| {
                         view! {
                             <SourceRows
+                                canvas
                                 document=Arc::clone(&document)
                                 layout
                                 metrics
@@ -114,6 +124,99 @@ pub(super) fn SourcePreview(document: Arc<SourceDocument>) -> impl IntoView {
             }}
         </div>
     }
+}
+
+/// Pinches preview their size with a transform and change the saved text size on release, since
+/// re-wrapping mid-gesture would replace the rows receiving the touches. Ctrl+wheel steps change
+/// the size directly.
+fn zoom_source_font_size(
+    scroll: NodeRef<html::Div>,
+    canvas: NodeRef<html::Div>,
+    preferences: Signal<SourcePreferences>,
+    set_preferences: WriteSignal<SourcePreferences>,
+) {
+    let font_px_start = StoredValue::new(None::<f64>);
+    let font_px_pinched = StoredValue::new(None::<f64>);
+    let font_px_continuous = StoredValue::new(0.0_f64);
+    let font_px_saved = move || f64::from(preferences.get_untracked().font_size.px());
+    let clamp_font_px = |font_px: f64| {
+        font_px.clamp(
+            f64::from(SourceFontSize::Px10.px()),
+            f64::from(SourceFontSize::Px28.px()),
+        )
+    };
+    let apply_font_px = move |font_px: f64| {
+        font_px_continuous.set_value(font_px);
+        let font_size = SourceFontSize::nearest_to_px(font_px);
+        let current = preferences.get_untracked();
+        if font_size != current.font_size {
+            set_preferences.set(SourcePreferences {
+                font_size,
+                ..current
+            });
+        }
+    };
+    let preview_scale = move |scale: Option<(f64, ZoomFocus)>| {
+        let (Some(scroll), Some(canvas)) = (scroll.get_untracked(), canvas.get_untracked()) else {
+            return;
+        };
+        let style = web_sys::HtmlElement::style(&canvas);
+        let Some((scale, focus)) = scale else {
+            let _ = style.remove_property("transform");
+            let _ = style.remove_property("transform-origin");
+            return;
+        };
+        let scroll_rect = scroll.get_bounding_client_rect();
+        let canvas_rect = canvas.get_bounding_client_rect();
+        let _ = style.set_property(
+            "transform-origin",
+            &format!(
+                "{}px {}px",
+                scroll_rect.left() + focus.x_px - canvas_rect.left(),
+                scroll_rect.top() + focus.y_px - canvas_rect.top(),
+            ),
+        );
+        let _ = style.set_property("transform", &format!("scale({scale})"));
+    };
+    use_zoom_gestures(
+        scroll,
+        Callback::new(move |gesture| match gesture {
+            ZoomGesture::PinchStarted => {
+                font_px_start.set_value(Some(font_px_saved()));
+                font_px_pinched.set_value(None);
+            }
+            ZoomGesture::Pinched {
+                ratio_from_start,
+                focus,
+            } => {
+                if let Some(font_px_start) = font_px_start.get_value() {
+                    let font_px = clamp_font_px(font_px_start * ratio_from_start);
+                    font_px_pinched.set_value(Some(font_px));
+                    preview_scale(Some((font_px / font_px_start, focus)));
+                }
+            }
+            ZoomGesture::PinchEnded => {
+                font_px_start.set_value(None);
+                preview_scale(None);
+                if let Some(font_px) = font_px_pinched.try_update_value(Option::take).flatten() {
+                    apply_font_px(font_px);
+                }
+            }
+            ZoomGesture::Stepped { ratio, .. } => {
+                // Restart from the saved size after the select changed it.
+                let font_px = font_px_continuous.get_value();
+                let font_px = if SourceFontSize::nearest_to_px(font_px)
+                    == preferences.get_untracked().font_size
+                {
+                    font_px
+                } else {
+                    font_px_saved()
+                };
+                apply_font_px(clamp_font_px(font_px * ratio));
+            }
+            ZoomGesture::DoubleTapped { .. } => {}
+        }),
+    );
 }
 
 fn preserve_source_anchor(
@@ -229,6 +332,7 @@ fn SourceReadingControls(
 
 #[component]
 fn SourceRows(
+    canvas: NodeRef<html::Div>,
     document: Arc<SourceDocument>,
     layout: Arc<SourceLayout>,
     metrics: Memo<Option<SourceMetrics>>,
@@ -255,6 +359,7 @@ fn SourceRows(
 
     view! {
         <div
+            node_ref=canvas
             class="files-source-canvas"
             style:width=width
             style:height=move || format!("{}px", height_px(row_count))

@@ -87,6 +87,21 @@ The app calls other computers from its own address. A computer accepts such call
 
 Push notifications and plain LAN HTTP addresses still work only on the computer that served the app. Browser preferences are shared by all computers because they belong to the app's address.
 
+## Sessions on other hosts
+
+A profile's tabs can attach to tmux sessions running on other machines you reach over SSH, such as another computer in your tailnet. List their SSH host aliases in Mimux's `config.toml`, then restart the server and any desktop:
+
+```toml
+[remote]
+hosts = ["notebook", "build-box"]
+```
+
+Each entry is a destination from your SSH configuration, so its `HostName`, `User`, keys, and connection sharing apply. [The configuration reader](../crates/mimux-infra/src/remote_hosts.rs) rejects malformed or repeated entries; the server ignores an unreadable list and logs why. Each machine names the others with its own aliases, so `mimux data export` omits `remote.hosts` and the tabs on other hosts, and `mimux data import` keeps the receiving machine's.
+
+[The server](../crates/mimux-server/src/remote_hosts.rs) lists each host's tmux sessions over SSH, without prompting for credentials, periodically and whenever a client lists sessions, and backs off from a host that stops answering. Sessions whose names follow a project's session grammar join that project on the phone, after its sessions on this machine, and their session buttons name the host, such as `notebook 2`; a host shows only the sessions it runs and the saved tabs on it. Each project then ends with one button for other hosts. It starts the project's main session on a host, or its next free numbered session there once the main session exists. With one configured host, the button names it and starts that session at once; otherwise, or while that host's listing has not succeeded, it opens a menu listing each host with the session it would start, or why it cannot start one yet, such as the SSH error of a host that stopped answering. Starting one runs `mimux project sessions <project> <session>` on that host, so its own Mimux starts the session in the project's directory there; the host needs Mimux on its non-interactive `PATH`, a running server, and an active project with the same ID. Deleting one runs `mimux terminal delete <session>` there, which also closes that host's own tabs for it, then closes its tabs here.
+
+The server relays a tab on another host by running `ssh -t <host>` with the same tmux attachment it uses for this machine's sessions, so the phone needs no connection to that host. Activity markers, program titles, notifications, quick-read files, and quick uploads cover only this machine's sessions. Every attachment sizes the shared window, including the phone's hidden tabs, because this machine cannot name its tmux client on the other host. A numbered session's tab closes once its host's listing no longer shows it; a project's main session keeps its tab.
+
 ## WebTransport streams
 
 One WebTransport connection carries independent reliable streams for terminals, terminal activity, profile tabs, and pairing updates. Ordinary RPCs still use HTTP. There is no WebSocket fallback.

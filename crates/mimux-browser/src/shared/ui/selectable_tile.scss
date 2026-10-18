@@ -24,6 +24,11 @@
       background-color: var(--surface);
       color: var(--dim);
     }
+
+    &:disabled {
+      cursor: default;
+      opacity: 40%;
+    }
   }
 
   .ui-selectable-tile-color {

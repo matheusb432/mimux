@@ -81,12 +81,12 @@ impl ProfileAppearanceEditorState {
             conflict,
             error,
         };
-        use_unsaved_changes(move || state.dirty());
+        use_unsaved_changes(move || state.is_dirty());
         state
     }
 
     pub(super) fn reconcile(self, profile: &Profile) {
-        if !untrack(move || self.dirty()) {
+        if !untrack(move || self.is_dirty()) {
             self.saved.set(Some(profile.appearance()));
             self.draft.set(Some(profile.appearance()));
         }
@@ -96,7 +96,7 @@ impl ProfileAppearanceEditorState {
         self.draft.set(self.saved.get_untracked());
     }
 
-    pub(super) fn dirty(self) -> bool {
+    pub(super) fn is_dirty(self) -> bool {
         self.draft.get() != self.saved.get()
     }
 
@@ -122,7 +122,7 @@ pub(super) fn ProfileAppearanceEditor(
                 <p class="profile-appearance-hint">
                     {t_string!(i18n, profile_appearance.description)}
                 </p>
-                <Show when=move || state.dirty()>
+                <Show when=move || state.is_dirty()>
                     <Badge tone=BadgeTone::Accent>
                         {t_string!(i18n, profile_detail.projects_unsaved)}
                     </Badge>
@@ -153,7 +153,7 @@ pub(super) fn ProfileAppearanceSave(
     let i18n = use_i18n();
     let profiles = use_list_profiles();
     let disabled = Signal::derive(move || {
-        !state.dirty()
+        !state.is_dirty()
             || state.save.pending().get()
             || state.conflict.get().is_some()
             || !profiles.with(|result| matches!(result, Some(Ok(_))))

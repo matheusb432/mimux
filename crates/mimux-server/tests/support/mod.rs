@@ -5,14 +5,102 @@
 #![allow(clippy::unwrap_used, reason = "unwrap can be used in test setup")]
 
 use std::{
+    ffi::OsString,
     io::{BufRead as _, BufReader, Read as _},
     net::{SocketAddr, TcpStream},
-    path::Path,
-    process::Child,
+    path::{Path, PathBuf},
+    process::{Child, Command},
     sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
+
+/// Inherited variables that select tools, run the platform, or collect coverage without naming
+/// user state.
+#[cfg(unix)]
+const INHERITED_VARIABLES: &[&str] = &["PATH", "RUST_BACKTRACE"];
+#[cfg(windows)]
+const INHERITED_VARIABLES: &[&str] = &[
+    "PATH",
+    "PATHEXT",
+    "RUST_BACKTRACE",
+    "SystemRoot",
+    "SystemDrive",
+    "windir",
+    "ComSpec",
+    "TEMP",
+    "TMP",
+];
+const INHERITED_VARIABLE_PREFIXES: [&str; 2] = ["LLVM_", "CARGO_LLVM_COV"];
+
+/// Prepares the test's own server binary, as [`isolated_command`] does.
+pub fn server_command(root: &Path, executables: &[&Path]) -> Command {
+    isolated_command(
+        Path::new(env!("CARGO_BIN_EXE_mimux-server")),
+        root,
+        executables,
+    )
+}
+
+/// Prepares `program` to run in `root` with an environment built from scratch, so it can reach
+/// no user state through the environment: its home, configuration, data, state, cache, runtime,
+/// Loom, and tmux directories live under `root`, and `PATH` searches `executables` before the
+/// inherited tool path. Windows resolves known folders without the environment, so servers there
+/// stay hermetic only through `--hermetic`.
+pub fn isolated_command(program: &Path, root: &Path, executables: &[&Path]) -> Command {
+    let directory = |name: &str| {
+        let path = root.join(name);
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    };
+    let mut command = Command::new(program);
+    command
+        .env_clear()
+        .envs(std::env::vars_os().filter(|(name, _)| {
+            name.to_str().is_some_and(|name| {
+                INHERITED_VARIABLES.contains(&name)
+                    || INHERITED_VARIABLE_PREFIXES
+                        .iter()
+                        .any(|prefix| name.starts_with(prefix))
+            })
+        }))
+        .env("PATH", search_path(executables))
+        .env("HOME", directory("home"))
+        .env("XDG_CONFIG_HOME", directory("xdg-config"))
+        .env("XDG_DATA_HOME", directory("xdg-data"))
+        .env("XDG_STATE_HOME", directory("xdg-state"))
+        .env("XDG_CACHE_HOME", directory("xdg-cache"))
+        .env("TMUX_TMPDIR", directory("tmux-tmpdir"))
+        .env("LOOM_DATA_DIR", directory("loom-data"))
+        .current_dir(root);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let runtime = directory("xdg-runtime");
+        std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o700)).unwrap();
+        command
+            .env("XDG_RUNTIME_DIR", runtime)
+            .env("SHELL", "/bin/sh")
+            .env("LANG", "C.UTF-8");
+    }
+    #[cfg(windows)]
+    command
+        .env("USERPROFILE", directory("home"))
+        .env("APPDATA", directory("appdata-roaming"))
+        .env("LOCALAPPDATA", directory("appdata-local"));
+    command
+}
+
+fn search_path(executables: &[&Path]) -> OsString {
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let directories = executables
+        .iter()
+        .map(|directory| directory.to_path_buf())
+        .chain(std::env::split_paths(&inherited))
+        .collect::<Vec<PathBuf>>();
+    std::env::join_paths(directories).unwrap()
+}
 
 /// Migrates the isolated data home before a process-boundary server test starts.
 pub fn migrate_data_home(data_home: &Path) {

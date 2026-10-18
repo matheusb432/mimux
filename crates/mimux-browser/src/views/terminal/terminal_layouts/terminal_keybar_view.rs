@@ -15,6 +15,7 @@ use mimux_models::{
 use mimux_ui_contracts::test_ids;
 
 use self::draft::{KeybarDraft, KeybarDraftError, MoveDirection};
+use super::editor_controls::EditorControls;
 use crate::{
     app::application_navigation::use_app_navigation,
     shared::{
@@ -54,7 +55,9 @@ use crate::{
         },
         terminal_layouts::api::use_keybar_metadata,
         ui::{
-            action_chooser::TerminalActionChooserSheet, keycap_content::TerminalActionKeycapContent,
+            action_chooser::TerminalActionChooserSheet,
+            keycap_content::TerminalActionKeycapContent,
+            shared_action_dialog::{ActionDialogRequest, SharedActionDialog},
         },
     },
 };
@@ -207,8 +210,7 @@ fn TerminalKeybarRoute(terminal_keybar_id: TerminalKeybarId) -> impl IntoView {
 fn use_keybar_editor_controls(
     state: KeybarEditorState,
     terminal_keybar_id: TerminalKeybarId,
-) -> super::editor_controls::EditorControls {
-    use super::editor_controls::EditorControls;
+) -> EditorControls {
     let i18n = use_i18n();
     let toasts = expect_context::<ToastContext>();
     let replace = use_replace_terminal_keybar(move |result| match result {
@@ -263,12 +265,8 @@ fn use_keybar_editor_controls(
 pub(super) fn TerminalKeybarEditor(
     terminal_keybar_id: TerminalKeybarId,
     setup_title: TerminalKeybarTitle,
-    #[prop(optional)] on_ready: Option<Callback<super::editor_controls::EditorControls>>,
+    #[prop(optional)] on_ready: Option<Callback<EditorControls>>,
 ) -> impl IntoView {
-    use crate::views::terminal::ui::shared_action_dialog::{
-        ActionDialogRequest, SharedActionDialog,
-    };
-
     let i18n = use_i18n();
     let navigation = use_app_navigation();
     let toasts = expect_context::<ToastContext>();

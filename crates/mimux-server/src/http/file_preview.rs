@@ -3,7 +3,7 @@
 use axum::{
     Extension,
     extract::{Path, Query, State, rejection::QueryRejection},
-    http::{HeaderMap, HeaderValue, StatusCode, Uri, header},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header},
     response::{Html, IntoResponse, Response},
 };
 use mimux_application::files::{
@@ -22,6 +22,8 @@ use crate::{
     file_operations::FileOperationError,
     state::AppState,
 };
+
+mod byte_range;
 
 const VIEWER_HTML: &str = include_str!("file_preview/viewer.html");
 const VIEWER_CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; frame-src 'self'; frame-ancestors 'self'; base-uri 'none'";
@@ -80,6 +82,7 @@ pub(super) async fn read_mounted(
     Extension(credential): Extension<ConnectionCredential>,
     Path((_, path)): Path<(String, String)>,
     uri: Uri,
+    method: Method,
     headers: HeaderMap,
 ) -> Response {
     let Ok(path) = FilePreviewPath::parse(path) else {
@@ -109,10 +112,8 @@ pub(super) async fn read_mounted(
             )
         })
         .await;
-    match result {
-        Ok(Ok(file)) => {
-            isolated(([(header::CONTENT_TYPE, file.content_type)], file.bytes).into_response())
-        }
+    let mut response = match result {
+        Ok(Ok(file)) => isolated(byte_range::response(file, &headers, &method)),
         Ok(Err(read_file_preview::Error::Read(error))) => read_error(&error),
         Ok(Err(read_file_preview::Error::OutsideDirectory)) => error_response(
             StatusCode::FORBIDDEN,
@@ -123,12 +124,25 @@ pub(super) async fn read_mounted(
             "This file path cannot be previewed.",
         ),
         Err(error) => operation_error(error),
+    };
+    // The grant authorizes this directory; opaque preview scripts carry no cookies.
+    if headers
+        .get(header::ORIGIN)
+        .is_some_and(|origin| origin == "null")
+    {
+        response.headers_mut().insert(
+            header::ACCESS_CONTROL_ALLOW_ORIGIN,
+            HeaderValue::from_static("null"),
+        );
     }
+    response
 }
 
 pub(super) async fn read(
     State(state): State<AppState>,
     query: Result<Query<FilePreviewRequest>, QueryRejection>,
+    method: Method,
+    headers: HeaderMap,
 ) -> Response {
     let Ok(Query(query)) = query else {
         return error_response(StatusCode::BAD_REQUEST, "A file path is required.");
@@ -148,9 +162,7 @@ pub(super) async fn read(
         })
         .await;
     match result {
-        Ok(Ok(file)) => {
-            isolated(([(header::CONTENT_TYPE, file.content_type)], file.bytes).into_response())
-        }
+        Ok(Ok(file)) => isolated(byte_range::response(file, &headers, &method)),
         Ok(Err(error)) => read_error(&error),
         Err(error) => operation_error(error),
     }
@@ -210,9 +222,10 @@ fn viewer_response(status: StatusCode, source: &str, original: &str, message: &s
         )
     } else {
         format!(
-            "<iframe title=\"Rendered HTML preview\" src=\"{}\" sandbox=\"{}\" referrerpolicy=\"no-referrer\" allow=\"clipboard-write\"></iframe>",
+            "<iframe title=\"Rendered HTML preview\" src=\"{}\" sandbox=\"{}\" referrerpolicy=\"no-referrer\" allow=\"{}\"></iframe>",
             escape_html(source),
-            file_preview::SANDBOX_TOKENS
+            file_preview::SANDBOX_TOKENS,
+            file_preview::FRAME_PERMISSIONS
         )
     };
     let restore = if original.is_empty() {

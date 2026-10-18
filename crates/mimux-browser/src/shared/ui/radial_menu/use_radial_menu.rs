@@ -12,12 +12,22 @@ fn next_navigation_path(
 ) -> Option<Vec<RadialMenuKey>> {
     let resolved_path = resolve_navigation_path(graph, requested_path);
     let current_wheel = current_wheel(graph, &resolved_path)?;
+    (can_enter_wheel(graph, current_wheel, &resolved_path, menu_key)
+        && resolved_path.len() < graph.wheels.len())
+    .then_some(resolved_path)
+}
+
+fn can_enter_wheel(
+    graph: &RadialMenuGraph,
+    current_wheel: &RadialMenuWheel,
+    resolved_path: &[RadialMenuKey],
+    menu_key: &RadialMenuKey,
+) -> bool {
+    let repeats_wheel = menu_key == &graph.root_wheel_key || resolved_path.contains(menu_key);
     let is_target = current_wheel.items.iter().any(
         |item| matches!(&item.target, RadialMenuItemTarget::Menu(target) if target == menu_key),
     );
-    let would_repeat = menu_key == &graph.root_wheel_key || resolved_path.contains(menu_key);
-    (is_target && !would_repeat && resolved_path.len() < graph.wheels.len())
-        .then_some(resolved_path)
+    !repeats_wheel && is_target
 }
 
 #[derive(Clone, Copy)]
@@ -178,12 +188,7 @@ fn resolve_navigation_path(
     };
     let mut resolved_path = Vec::with_capacity(requested_path.len().min(graph.wheels.len()));
     for target_key in requested_path.iter().take(graph.wheels.len()) {
-        let repeats_wheel =
-            target_key == &graph.root_wheel_key || resolved_path.contains(target_key);
-        let is_target = current_wheel.items.iter().any(|item| {
-            matches!(&item.target, RadialMenuItemTarget::Menu(menu_key) if menu_key == target_key)
-        });
-        let Some(next_wheel) = (!repeats_wheel && is_target)
+        let Some(next_wheel) = can_enter_wheel(graph, current_wheel, &resolved_path, target_key)
             .then(|| graph.wheel(target_key))
             .flatten()
         else {

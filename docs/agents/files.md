@@ -25,6 +25,7 @@ Profiles select home-directory or ordered-project scope; projects supply roots, 
 The app retains the active profile, project catalog, and file-scope queries; their source owns refresh timing.
 Mutations invalidate affected queries immediately.
 Directory paths and optional project context live in the URL; search and preview selection live in the view.
+[Shared filesystem navigation](../../crates/mimux-browser/src/shared/ui/file_system_browser.rs) preserves the [host path root](../../crates/mimux-models/src/host_path.rs) for Unix directories, Windows drives, and network shares.
 An unresolved root must not offer home-directory uploads.
 Profile changes reload listings in place without navigation because hidden workspace views remain mounted.
 
@@ -47,12 +48,29 @@ They create the destination on first upload and number duplicate filenames; open
 Uploads under `.mimux` preserve existing `.gitignore` text and ensure its final rule is `*`.
 The project uploads route bypasses Git filtering within that destination.
 The browser sends the selected file behind a client-encoded gRPC-Web prefix so its bytes never enter WebAssembly memory, and the confirmation dialog shows send progress.
+Upload constraint retries and failure completions must leave a disposed view untouched.
 The terminal's quick upload confirms with either Upload, which shows the uploaded path to copy, or Upload and paste path, which pastes it shell-escaped into the active terminal and focuses it.
 
 All mounted views share the listing generation.
 Changes to roots, filtering, upload destinations, or project availability discard retained pages and search results, including hidden contexts.
 [File-read queries](../../crates/mimux-browser/src/views/files/read_file.rs) are shared with terminal quick-read.
 Keep query identity, retained pages, and invalidation aligned.
+
+## Preview zoom
+
+[Image and Markdown previews](../../crates/mimux-browser/src/views/files/ui/file_viewer.rs) zoom with pinches and Ctrl+wheel, keeping the gesture's focus in place; images also toggle on double tap.
+Markdown reflows at every scale, and the shelf header shows the scale as a reset control while zoomed.
+Zoom belongs to the open preview and resets when it closes or changes file or mode.
+[Source previews](../../crates/mimux-browser/src/views/files/ui/source_preview.rs) map pinches onto the saved text size, previewing with a transform until release because re-wrapping replaces the touched rows.
+Rendered HTML frames receive their own touches and do not zoom.
+
+## Audio playback
+
+[Inline playback](../../crates/mimux-browser/src/views/files/audio_playback.rs) adds a separate play/pause action to playable audio in directory and search rows.
+Start the media element from the tap handler before awaiting work, and fetch only the selected file.
+Keep one track active per listing and release it on navigation, filtering, preview opening, backgrounding, and unmount.
+The app sends origin-only referrers so native media requests use the existing paired preview authorization.
+[HTTP byte ranges](../../crates/mimux-server/src/http/file_preview/byte_range.rs) support native media loading and seeking within the existing file-read bounds.
 
 ## HTML and Markdown previews
 
@@ -65,6 +83,8 @@ HTML runs in a frame sandboxed without `allow-same-origin`; direct document navi
 Preview responses disable caching and outgoing referrers.
 The authorization request sends only the app origin as Referer; that fallback applies only to preview GET and HEAD requests.
 Frame requests use random grants bound to the origin's authority and connection cancellation state, without requiring document cookies or referrers.
+Mounted responses allow opaque-origin scripts to fetch assets within their authorized directory, including Web Audio buffers.
+Both preview containers delegate playback and load [the audio-session setup](../../crates/mimux-browser/pwa/audio-session.js) in the outer page, because WebKit ignores playback-session changes inside opaque frames.
 Keep grants expiring, bounded, and invalidated by device or listener revocation; [grant storage](../../crates/mimux-server/src/connections/file_previews.rs) owns their current limits.
 Missing files or grants produce readable errors.
 Restore original file creates a fresh preview; new-window navigation retains Return to Mimux and Restore original controls.
@@ -77,6 +97,9 @@ Image loading is bounded; repeated paths share object URLs, revoked when the doc
 Unavailable or excess images retain alt text.
 
 ## Text previews
+
+[File-read results](../../crates/mimux-browser/src/views/files/read_file.rs) retain one UTF-8 text buffer and its validated tokens, shared with [source documents](../../crates/mimux-browser/src/views/files/source_document.rs).
+Keep original bytes available for downloads, including when invalid UTF-8 needs lossy preview text.
 
 [Source layout](../../crates/mimux-browser/src/views/files/source_layout.rs) and [source preview](../../crates/mimux-browser/src/views/files/ui/source_preview.rs) own wrapping and virtualization.
 Wrap in Rust with fixed row heights and mount only nearby rows; measuring probes and rows must share typography.

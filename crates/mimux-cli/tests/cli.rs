@@ -57,6 +57,7 @@ fn ghostty_help_scopes_launch_options_to_open() -> TestResult {
     assert!(output.status.success(), "{}", stderr(&output));
     assert!(stdout(&output).contains("open"));
     assert!(!stdout(&output).contains("companion"));
+    assert!(!stdout(&output).contains("remote-attach"));
     let output = fixture.run(&["ghostty", "open", "--help"])?;
     assert!(output.status.success(), "{}", stderr(&output));
     for expected in ["--profile", "--binary", "--port", "MIMUX_GHOSTTY_BINARY"] {
@@ -100,6 +101,30 @@ fn ghostty_command(
         )
         .env_remove("MIMUX_GHOSTTY_BINARY");
     Ok(command)
+}
+
+#[test]
+#[cfg(feature = "ghostty")]
+fn ghostty_settings_rejects_redirected_streams_before_terminal_effects() -> TestResult {
+    let fixture = CliFixture::new()?;
+    let root = tempfile::tempdir()?;
+    fixture.write_executable(
+        "fc-list",
+        "#!/bin/sh\nprintf 'fc-list\\n' >> \"$MIMUX_TEST_LOG\"\nprintf 'monospace\\n'\n",
+    )?;
+    let output = ghostty_command(&fixture, root.path())?
+        .args(["ghostty", "settings"])
+        .stdin(std::process::Stdio::null())
+        .output()?;
+
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert!(stderr(&output).contains("requires an interactive terminal"));
+    assert_eq!(output.stdout, b"");
+    assert!(!output.stderr.contains(&0x1b));
+    assert_eq!(fixture.command_log(), "");
+    assert!(!root.path().join("state.db").exists());
+    assert!(!root.path().join("config/ghostty").exists());
+    Ok(())
 }
 
 #[test]
@@ -238,6 +263,84 @@ fn ghostty_rejects_invalid_path_configuration_before_desktop_effects() -> TestRe
         .output()?;
     assert_eq!(output.status.code(), Some(2));
     assert!(stderr(&output).contains("MIMUX_GHOSTTY_BINARY must name"));
+    Ok(())
+}
+
+#[test]
+#[cfg(feature = "ghostty")]
+fn ghostty_rejects_invalid_hosts_before_desktop_effects() -> TestResult {
+    let fixture = CliFixture::new()?;
+    let root = tempfile::tempdir()?;
+    for contents in [
+        "[remote]\nhosts = 'notebook'",
+        "[remote]\nhosts = ['-oProxyCommand=sh']",
+        "[remote]\nhosts = ['notebook', 'notebook']",
+    ] {
+        let mut command = ghostty_command(&fixture, root.path())?;
+        fs::write(root.path().join("config/config.toml"), contents)?;
+        let output = command
+            .args(["ghostty", "open", "--binary", "/missing/ghostty"])
+            .output()?;
+        assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+        assert!(
+            stderr(&output).contains("remote.hosts"),
+            "{}",
+            stderr(&output)
+        );
+        assert!(!root.path().join("config/ghostty").exists());
+    }
+    Ok(())
+}
+
+#[test]
+#[cfg(feature = "ghostty")]
+fn ghostty_remote_attach_reattaches_until_tmux_exits_successfully() -> TestResult {
+    let fixture = CliFixture::new()?;
+    let root = tempfile::tempdir()?;
+    let calls = root.path().join("ssh-calls");
+    fixture.write_executable(
+        "ssh",
+        &format!(
+            "#!/bin/sh\nprintf '%s|' \"$@\" >> '{calls}'\necho >> '{calls}'\n\
+             attempt=$(wc -l < '{calls}')\n\
+             case $attempt in 1) exit 255 ;; 2) echo \"can't find session\" >&2; exit 1 ;; esac\n",
+            calls = calls.display()
+        ),
+    )?;
+    let mut child = ghostty_command(&fixture, root.path())?
+        .args(["ghostty", "remote-attach", "notebook", "alpha-2"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()?;
+    // Each line skips one retry delay.
+    std::io::Write::write_all(&mut child.stdin.take().ok_or("stdin")?, b"\n\n")?;
+    let output = child.wait_with_output()?;
+    assert!(output.status.success(), "{}", stderr(&output));
+    let attempt = "-t|-o|ControlPath=none|-o|ConnectTimeout=10|-o|ServerAliveInterval=15|-o|ServerAliveCountMax=3|--|\
+                   notebook|'tmux' 'attach-session' '-t' '=alpha-2'|";
+    assert_eq!(
+        fs::read_to_string(&calls)?,
+        format!("{attempt}\n").repeat(3)
+    );
+    let shown = stdout(&output);
+    assert!(shown.contains("Disconnected from notebook."), "{shown}");
+    assert!(
+        shown.contains("tmux on notebook could not attach alpha-2 (exit status: 1)."),
+        "{shown}"
+    );
+
+    let output = ghostty_command(&fixture, root.path())?
+        .args([
+            "ghostty",
+            "remote-attach",
+            "--",
+            "-oProxyCommand=sh",
+            "alpha",
+        ])
+        .output()?;
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert_eq!(fs::read_to_string(&calls)?.lines().count(), 3);
     Ok(())
 }
 

@@ -8,7 +8,7 @@ use mimux_models::terminal_controls::{
 };
 use mimux_wire::pb;
 
-use crate::shared::grpc::RequestError;
+use crate::shared::grpc::{RequestError, settle_mutation};
 
 fn controls_query() -> QueryScopeLocal<(), Result<TerminalControlsCatalog, RequestError>> {
     QueryScopeLocal::new(list_controls)
@@ -29,6 +29,10 @@ pub(crate) fn use_control_appearances()
 }
 pub(crate) fn invalidate_controls() {
     expect_context::<QueryClient>().invalidate_query_scope(controls_query());
+}
+pub(crate) fn invalidate_terminal_control_scopes(query_client: QueryClient) {
+    query_client.invalidate_query_scope(controls_query());
+    query_client.invalidate_query_scope(control_appearances_query());
 }
 pub(super) async fn reload_controls() -> Result<TerminalControlsCatalog, RequestError> {
     let client = expect_context::<QueryClient>();
@@ -75,15 +79,17 @@ pub(super) async fn create_controls(
     client: &MimuxClient,
     title: &TerminalControlsTitle,
 ) -> Result<TerminalControlsId, RequestError> {
-    let response = client
-        .terminal_actions()
-        .create_terminal_controls(request(pb::CreateTerminalControlsRequest {
-            title: title.to_string(),
-            variants: Some((&TerminalControlVariants::default()).into()),
-        }))
-        .await?
-        .into_inner();
-    invalidate_controls();
+    let response = settle_mutation(
+        client
+            .terminal_actions()
+            .create_terminal_controls(request(pb::CreateTerminalControlsRequest {
+                title: title.to_string(),
+                variants: Some((&TerminalControlVariants::default()).into()),
+            }))
+            .await,
+        invalidate_controls,
+    )?
+    .into_inner();
     TerminalControlsId::try_new(response.terminal_controls_id)
         .map_err(|_| RequestError::InvalidResponse)
 }
@@ -92,16 +98,18 @@ pub(super) async fn update_controls(
     saved: &TerminalControls,
     changes: &TerminalControlsChanges,
 ) -> Result<(), RequestError> {
-    client
-        .terminal_actions()
-        .update_terminal_controls(request(pb::UpdateTerminalControlsRequest {
-            terminal_controls_id: *saved.id().as_ref(),
-            expected_revision: *saved.revision().as_ref(),
-            changes: Some(changes.into()),
-        }))
-        .await?;
-    invalidate_controls();
-    Ok(())
+    settle_mutation(
+        client
+            .terminal_actions()
+            .update_terminal_controls(request(pb::UpdateTerminalControlsRequest {
+                terminal_controls_id: *saved.id().as_ref(),
+                expected_revision: *saved.revision().as_ref(),
+                changes: Some(changes.into()),
+            }))
+            .await,
+        invalidate_controls,
+    )
+    .map(drop)
 }
 
 pub(super) async fn update_control_appearance(
@@ -122,23 +130,25 @@ pub(super) async fn update_control_appearance(
         .update_terminal_control_appearance(request(pb::UpdateTerminalControlAppearanceRequest {
             target,
             expected_revision: *appearance.revision().as_ref(),
-            opacity_behavior: pb::TerminalControlOpacityBehavior::from(opacity_behavior) as i32,
+            opacity_behavior: i32::from(pb::TerminalControlOpacityBehavior::from(opacity_behavior)),
         }))
         .await?;
-    let _ = reload_control_appearances().await?;
+    reload_control_appearances().await?;
     Ok(())
 }
 pub(super) async fn delete_controls(
     client: &MimuxClient,
     controls: &TerminalControls,
 ) -> Result<(), RequestError> {
-    client
-        .terminal_actions()
-        .delete_terminal_controls(request(pb::DeleteTerminalControlsRequest {
-            terminal_controls_id: *controls.id().as_ref(),
-            expected_revision: *controls.revision().as_ref(),
-        }))
-        .await?;
-    invalidate_controls();
-    Ok(())
+    settle_mutation(
+        client
+            .terminal_actions()
+            .delete_terminal_controls(request(pb::DeleteTerminalControlsRequest {
+                terminal_controls_id: *controls.id().as_ref(),
+                expected_revision: *controls.revision().as_ref(),
+            }))
+            .await,
+        invalidate_controls,
+    )
+    .map(drop)
 }

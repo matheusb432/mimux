@@ -1,11 +1,7 @@
 #![cfg(test)]
 #![cfg(unix)]
 
-use std::{
-    os::unix::fs::PermissionsExt as _,
-    path::Path,
-    process::{Command, Stdio},
-};
+use std::{os::unix::fs::PermissionsExt as _, path::Path, process::Stdio};
 
 use mimux_wire::pb::{connection_service_client::ConnectionServiceClient, *};
 use prost::Message as _;
@@ -376,9 +372,8 @@ esac
 
 fn spawn(directory: &Path) -> support::ServerProcess {
     support::spawn_on_free_port(|port| {
-        Command::new(directory.join("mimux-server"))
+        support::isolated_command(&directory.join("mimux-server"), directory, &[])
             .args(["--hermetic", "--port", &port.to_string()])
-            .current_dir(directory)
             .stdout(Stdio::piped())
             .spawn()
             .unwrap()

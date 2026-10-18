@@ -4,7 +4,7 @@ use leptos::prelude::*;
 use leptos_i18n::td_string;
 use mimux_i18n::{Locale, terminal_rejection_message};
 use mimux_models::{
-    PROFILE_TERMINAL_TABS_MAX, ProfileId, ProfileTerminalTabs, RecentFiles, SessionName,
+    HostSession, PROFILE_TERMINAL_TABS_MAX, ProfileId, ProfileTerminalTabs, RecentFiles,
 };
 use mimux_transport::{
     client::ConnState,
@@ -23,12 +23,14 @@ use super::{
     },
     terminal_settings::terminal_settings_model::TerminalFontSize,
 };
+use crate::shared::browser_storage::local_storage;
+
 pub(in crate::views::terminal) const MAX_OPEN_TERMINALS: usize = PROFILE_TERMINAL_TABS_MAX;
 
 #[derive(Clone, Copy)]
 pub(in crate::views::terminal) struct MissingSessionDialogState {
     open: RwSignal<bool>,
-    session_name: RwSignal<Option<SessionName>>,
+    session_name: RwSignal<Option<HostSession>>,
 }
 
 impl MissingSessionDialogState {
@@ -39,7 +41,7 @@ impl MissingSessionDialogState {
         }
     }
 
-    pub fn show(self, session_name: SessionName) {
+    pub fn show(self, session_name: HostSession) {
         self.session_name.set(Some(session_name));
         self.open.set(true);
     }
@@ -53,7 +55,7 @@ impl MissingSessionDialogState {
         self.open
     }
 
-    pub fn session_name(self) -> Option<SessionName> {
+    pub fn session_name(self) -> Option<HostSession> {
         self.open.get().then(|| self.session_name.get()).flatten()
     }
 }
@@ -151,7 +153,7 @@ pub(in crate::views::terminal) fn terminal_failure_message(
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(in crate::views::terminal) struct TerminalSession {
-    pub name: SessionName,
+    pub name: HostSession,
     pub profile_id: Option<ProfileId>,
     pub generation: SessionGeneration,
     pub connection: ConnState,
@@ -202,13 +204,13 @@ pub(in crate::views::terminal) struct TerminalSessions {
 
 impl TerminalSessions {
     #[cfg(test)]
-    pub fn open(&mut self, name: SessionName) -> Result<(), OpenTerminalError> {
+    pub fn open(&mut self, name: HostSession) -> Result<(), OpenTerminalError> {
         self.open_with_profile(name, None)
     }
 
     pub fn open_with_profile(
         &mut self,
-        name: SessionName,
+        name: HostSession,
         profile_id: Option<ProfileId>,
     ) -> Result<(), OpenTerminalError> {
         self.can_open(&name)?;
@@ -231,7 +233,7 @@ impl TerminalSessions {
         Ok(())
     }
 
-    fn can_open(&self, name: &SessionName) -> Result<(), OpenTerminalError> {
+    fn can_open(&self, name: &HostSession) -> Result<(), OpenTerminalError> {
         if self.find(name).is_none() && self.sessions.len() >= MAX_OPEN_TERMINALS {
             return Err(OpenTerminalError::LimitReached {
                 maximum: MAX_OPEN_TERMINALS,
@@ -246,7 +248,7 @@ impl TerminalSessions {
     }
 
     #[must_use]
-    pub fn names(&self) -> Vec<SessionName> {
+    pub fn names(&self) -> Vec<HostSession> {
         self.sessions
             .iter()
             .map(|session| session.name.clone())
@@ -254,11 +256,11 @@ impl TerminalSessions {
     }
 
     #[must_use]
-    pub fn find(&self, name: &SessionName) -> Option<&TerminalSession> {
+    pub fn find(&self, name: &HostSession) -> Option<&TerminalSession> {
         self.sessions.iter().find(|session| &session.name == name)
     }
 
-    fn find_mut(&mut self, name: &SessionName) -> Option<&mut TerminalSession> {
+    fn find_mut(&mut self, name: &HostSession) -> Option<&mut TerminalSession> {
         self.sessions
             .iter_mut()
             .find(|session| &session.name == name)
@@ -266,7 +268,7 @@ impl TerminalSessions {
 
     pub fn set_bandwidth_accepted(
         &mut self,
-        name: &SessionName,
+        name: &HostSession,
         generation: SessionGeneration,
         mode: Option<TerminalBandwidthMode>,
     ) {
@@ -284,7 +286,7 @@ impl TerminalSessions {
         tabs: &ProfileTerminalTabs,
     ) {
         let profile_id = tabs.profile_id();
-        let target_names = tabs.session_names().cloned().collect::<Vec<_>>();
+        let target_names = tabs.sessions().cloned().collect::<Vec<_>>();
         self.retain_workspace_sessions(previous_profile_id, profile_id, &target_names);
         self.assign_workspace_profile(profile_id, &target_names);
         self.make_room_for_workspace(&target_names);
@@ -308,7 +310,7 @@ impl TerminalSessions {
         &mut self,
         previous_profile_id: Option<ProfileId>,
         profile_id: ProfileId,
-        target_names: &[SessionName],
+        target_names: &[HostSession],
     ) {
         let switching_profiles = previous_profile_id.is_some_and(|previous| previous != profile_id);
         if switching_profiles {
@@ -321,14 +323,14 @@ impl TerminalSessions {
         }
     }
 
-    fn assign_workspace_profile(&mut self, profile_id: ProfileId, target_names: &[SessionName]) {
+    fn assign_workspace_profile(&mut self, profile_id: ProfileId, target_names: &[HostSession]) {
         self.sessions
             .iter_mut()
             .filter(|session| target_names.contains(&session.name))
             .for_each(|session| session.profile_id = Some(profile_id));
     }
 
-    fn make_room_for_workspace(&mut self, target_names: &[SessionName]) {
+    fn make_room_for_workspace(&mut self, target_names: &[HostSession]) {
         let missing_count = target_names
             .iter()
             .filter(|name| self.find(name).is_none())
@@ -343,7 +345,7 @@ impl TerminalSessions {
         }
     }
 
-    pub fn close_sessions(&mut self, names: &[SessionName]) -> Option<SessionName> {
+    pub fn close_sessions(&mut self, names: &[HostSession]) -> Option<HostSession> {
         let closing_index = self
             .sessions
             .iter()
@@ -362,7 +364,7 @@ impl TerminalSessions {
 
     pub fn set_connection(
         &mut self,
-        name: &SessionName,
+        name: &HostSession,
         generation: SessionGeneration,
         connection: ConnState,
     ) -> bool {
@@ -378,7 +380,7 @@ impl TerminalSessions {
 
     pub fn set_failure(
         &mut self,
-        name: &SessionName,
+        name: &HostSession,
         generation: SessionGeneration,
         failure: TerminalFailure,
     ) -> bool {
@@ -392,7 +394,7 @@ impl TerminalSessions {
 
     pub fn set_recent_files(
         &mut self,
-        name: &SessionName,
+        name: &HostSession,
         generation: SessionGeneration,
         recent_files: RecentFiles,
     ) -> bool {
@@ -405,7 +407,7 @@ impl TerminalSessions {
 
     fn find_matching_mut(
         &mut self,
-        name: &SessionName,
+        name: &HostSession,
         generation: SessionGeneration,
     ) -> Option<&mut TerminalSession> {
         self.sessions
@@ -417,7 +419,7 @@ impl TerminalSessions {
 fn retain_same_profile_sessions(
     sessions: &mut Vec<TerminalSession>,
     profile_id: ProfileId,
-    target_names: &[SessionName],
+    target_names: &[HostSession],
 ) {
     sessions.retain(|session| {
         session.profile_id != Some(profile_id) || target_names.contains(&session.name)
@@ -426,7 +428,7 @@ fn retain_same_profile_sessions(
 
 fn remove_last_unrepresented_session(
     sessions: &mut Vec<TerminalSession>,
-    target_names: &[SessionName],
+    target_names: &[HostSession],
 ) {
     let removable = sessions
         .iter()
@@ -440,7 +442,7 @@ fn remove_last_unrepresented_session(
 #[derive(Clone, Copy)]
 pub(crate) struct TerminalSessionsContext {
     pub(in crate::views::terminal) sessions: RwSignal<TerminalSessions>,
-    pub(in crate::views::terminal) active_terminal: RwSignal<Option<SessionName>>,
+    pub(in crate::views::terminal) active_terminal: RwSignal<Option<HostSession>>,
     pub(in crate::views::terminal) armed_modifier: RwSignal<Option<TerminalModifier>>,
     pub(in crate::views::terminal) input_focused: RwSignal<bool>,
     pub(in crate::views::terminal) missing_session_dialog: MissingSessionDialogState,
@@ -479,19 +481,19 @@ fn retry_generation(
 }
 
 impl TerminalSessionsContext {
-    pub(crate) fn show_missing_session_dialog(self, session_name: SessionName) {
+    pub(crate) fn show_missing_session_dialog(self, session_name: HostSession) {
         self.missing_session_dialog.show(session_name);
     }
 
     pub(crate) fn can_activate_terminal(
         self,
-        name: &SessionName,
+        name: &HostSession,
     ) -> Option<Result<(), OpenTerminalError>> {
         self.sessions
             .try_with_untracked(|sessions| sessions.can_open(name))
     }
 
-    pub(crate) fn activate_open_terminal(self, name: SessionName) -> TerminalOpenActivation {
+    pub(crate) fn activate_open_terminal(self, name: HostSession) -> TerminalOpenActivation {
         let activation = self
             .sessions
             .try_with_untracked(|sessions| match sessions.find(&name) {
@@ -517,7 +519,7 @@ impl TerminalSessionsContext {
 
     pub(crate) fn try_activate_profile_terminal(
         self,
-        name: SessionName,
+        name: HostSession,
         profile_id: Option<ProfileId>,
     ) -> Option<Result<(), OpenTerminalError>> {
         let active_terminal = name.clone();
@@ -708,7 +710,7 @@ impl TerminalSessionsContext {
         self.release_keyboard_focus();
     }
 
-    pub(in crate::views::terminal) fn retry_terminal(self, name: &SessionName) {
+    pub(in crate::views::terminal) fn retry_terminal(self, name: &HostSession) {
         let generation = self
             .sessions
             .with_untracked(|sessions| sessions.find(name).map(|session| session.generation));
@@ -733,8 +735,6 @@ impl TerminalSessionsContext {
 }
 
 pub(crate) fn provide_terminal_state() {
-    let local_storage =
-        || web_sys::window().and_then(|window| window.local_storage().ok().flatten());
     let context = terminal_sessions_context();
     if let Some(grid) =
         local_storage().and_then(|storage| TERMINAL_GRID_STORAGE_KEY.read(&storage).ok().flatten())
@@ -772,15 +772,15 @@ mod tests {
     use mimux_transport::client::ConnState;
 
     use super::*;
-    fn name(value: &str) -> SessionName {
-        SessionName::try_new(value.to_owned()).unwrap()
+    fn name(value: &str) -> HostSession {
+        HostSession::local(mimux_models::SessionName::try_new(value.to_owned()).unwrap())
     }
 
-    fn target(value: &str) -> SessionName {
+    fn target(value: &str) -> HostSession {
         name(value)
     }
 
-    fn names(values: &[&str]) -> Vec<SessionName> {
+    fn names(values: &[&str]) -> Vec<HostSession> {
         values.iter().map(|value| name(value)).collect()
     }
 
@@ -852,7 +852,7 @@ mod tests {
 
     #[test]
     fn bandwidth_acknowledgements_only_update_the_matching_session_generation() {
-        let name = SessionName::try_new("work".to_owned()).unwrap();
+        let name = self::name("work");
         let mut sessions = TerminalSessions::default();
         sessions.open(name.clone()).unwrap();
         let generation = sessions.find(&name).unwrap().generation;
@@ -985,7 +985,7 @@ mod tests {
                     &missing_name,
                     missing_generation,
                     TerminalFailure::Rejected(TerminalRejection::SessionNotFound {
-                        session_name: missing_name.clone(),
+                        session_name: missing_name.name().clone(),
                     }),
                 );
             });
@@ -1001,7 +1001,7 @@ mod tests {
     }
 
     #[test]
-    fn seventeenth_runtime_is_rejected() {
+    fn runtime_beyond_capacity_is_rejected() {
         let mut sessions = TerminalSessions::default();
         for index in 0..MAX_OPEN_TERMINALS {
             sessions.open(target(&format!("tab-{index}"))).unwrap();
@@ -1197,7 +1197,7 @@ mod tests {
                     maximum: MAX_OPEN_TERMINALS,
                 },
             ),
-            "Close a terminal before opening another (maximum 16)",
+            "Close a terminal before opening another (maximum 32)",
         );
     }
 }

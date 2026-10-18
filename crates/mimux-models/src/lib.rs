@@ -43,15 +43,16 @@ pub use profiles::{
     ProfileProjectsDraftError, ProjectMoveDirection,
 };
 pub use project::{
-    PROJECT_TMUX_SESSIONS_MAX, Project, ProjectAppearance, ProjectColor, ProjectFileIgnoreMode,
-    ProjectFileIgnoreModeError, ProjectIcon, ProjectIconError, ProjectId, ProjectIdError,
-    ProjectMuxSessionName, ProjectMuxSessionNameError, ProjectName, ProjectNameError, ProjectPath,
-    ProjectPathError, ProjectPushNotifications, ProjectPushNotificationsError, ProjectStatus,
+    Project, ProjectAppearance, ProjectColor, ProjectFileIgnoreMode, ProjectFileIgnoreModeError,
+    ProjectIcon, ProjectIconError, ProjectId, ProjectIdError, ProjectMuxSessionName,
+    ProjectMuxSessionNameError, ProjectName, ProjectNameError, ProjectPath, ProjectPathError,
+    ProjectPushNotifications, ProjectPushNotificationsError, ProjectStatus,
     VIEWABLE_FILE_EXTENSIONS_MAX, ViewableFileExtension, ViewableFileExtensionError,
     ViewableFileExtensions, ViewableFileExtensionsError,
     changes::ProjectChanges,
     new_project::NewProject,
     quick_read::{ProjectQuickReadMode, ProjectQuickReadModeError, ProjectQuickReadPolicy},
+    session_index::{ProjectSessionIndex, find_project_session_owner},
     update_warnings::{ProjectUpdateWarning, ProjectUpdateWarnings},
 };
 pub use push_notifications::{
@@ -64,7 +65,10 @@ pub use system_settings::{
     FileIconTheme, FileIconThemeError, SystemSettings, TerminalMultiplexer, TerminalShellLifecycle,
     TerminalShellLifecycleError, TerminalTabTitleMode, TerminalTabTitleModeError,
 };
-pub use terminal::{SessionName, SessionNameError, terminal_control_byte};
+pub use terminal::{
+    HostSession, RemoteHost, RemoteHostError, RemoteHostListing, RemoteHostSessions, SessionName,
+    SessionNameError, terminal_control_byte,
+};
 pub use terminal_action::{
     TERMINAL_ACTIONS_MAX, TerminalAction, TerminalActionAppearance, TerminalActionConfiguration,
     TerminalActionDefinition, TerminalActionIcon, TerminalActionIconError, TerminalActionId,
@@ -73,7 +77,8 @@ pub use terminal_action::{
     TerminalActionPlacements, TerminalActionText, TerminalActionTextError, TerminalBuiltInAction,
     TerminalBuiltInActionError, TerminalKeyCombination, TerminalKeyCombinationError,
     TerminalKeyCombinationKey, TerminalKeyCombinationKeyError, TerminalKeyCombinationModifier,
-    TerminalKeyCombinationModifierError, TerminalTextAction,
+    TerminalKeyCombinationModifierError, TerminalNamedKey, TerminalPrintableKey,
+    TerminalTextAction,
 };
 pub use terminal_keybar::{
     TERMINAL_KEYBAR_ACTIONS_MAX, TerminalKeybarConfiguration, TerminalKeybarConfigurationError,

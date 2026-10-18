@@ -3,9 +3,15 @@ use mimux_wire::ghostty::{Action, State};
 
 use super::ports::DesktopController;
 
+pub enum SaveScope {
+    Appearance,
+    Shaders,
+}
+
 pub struct SaveDesktopDraft {
     pub appearance: Appearance,
     pub owner: u32,
+    pub scope: SaveScope,
 }
 
 #[cqrsy::command]
@@ -19,9 +25,13 @@ pub async fn execute(
             owner: command.owner,
         })
         .await?;
-    controller
-        .execute(Action::Save {
+    let action = match command.scope {
+        SaveScope::Appearance => Action::Save {
             owner: command.owner,
-        })
-        .await
+        },
+        SaveScope::Shaders => Action::SaveShaders {
+            owner: command.owner,
+        },
+    };
+    controller.execute(action).await
 }

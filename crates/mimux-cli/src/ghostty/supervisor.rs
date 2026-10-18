@@ -4,7 +4,7 @@ use std::{
 };
 
 use anyhow::Context as _;
-use futures_util::StreamExt as _;
+use futures_util::{SinkExt as _, StreamExt as _};
 use mimux_application::ghostty::{
     Desktop, DesktopEvent, DesktopSubscription, apply_desktop_event,
     execute_desktop_action::{self, ExecuteDesktopAction},
@@ -15,19 +15,31 @@ use mimux_application::ghostty::{
     restore_desktop_appearance::{self, RestoreDesktopAppearance},
 };
 use mimux_client::{request, streaming::StreamConnection};
-use mimux_infra::ghostty::{
-    control::GhosttyProxy, launch, renderer::GhosttyRenderer, settings::Settings,
+use mimux_infra::{
+    ghostty::{control::GhosttyProxy, launch, renderer::GhosttyRenderer, settings::Settings},
+    ssh::Ssh,
 };
 use mimux_models::{
-    ProfileTerminalTabs, connections::ConfiguredServerPort, ghostty::ActivationToken,
+    ProfileTerminalTabs, RemoteHost, SessionName, connections::ConfiguredServerPort,
+    ghostty::ActivationToken, terminal_activity::TerminalActivitySubscriptions,
 };
-use mimux_wire::{pb, terminal_activity};
-use tokio::{sync::mpsc, task::JoinSet};
+use mimux_wire::{
+    ghostty::Action,
+    pb,
+    terminal_activity::{self, TerminalActivityClientFrame},
+};
+use tokio::{
+    sync::{mpsc, watch},
+    task::JoinSet,
+};
 
 use super::desktop;
 use crate::rpc::desktop_client::RpcDesktopClient;
 
 const RENDERER_CALL_TIMEOUT: Duration = Duration::from_secs(10);
+/// Keeps remote listings, and with them the shared SSH connection, fresh between refreshes.
+const REMOTE_LISTING_INTERVAL: Duration = Duration::from_secs(15);
+const REMOTE_LISTING_DELAY_MAX: Duration = Duration::from_mins(5);
 
 enum Event {
     Desktop(DesktopEvent),
@@ -44,6 +56,7 @@ pub(super) async fn run(
     profile: Option<String>,
     binary: &Path,
     config: &Path,
+    hosts: Vec<RemoteHost>,
 ) -> anyhow::Result<Supervision> {
     nix::unistd::setsid().context("detaching the desktop from the terminal")?;
     let bus = match session_bus().await {
@@ -55,22 +68,9 @@ pub(super) async fn run(
     };
     let (requests, mut incoming) = mpsc::channel(32);
     desktop::serve(&bus, requests).await?;
-    match bus
-        .request_name_with_flags(
-            desktop::name(port.get()),
-            zbus::fdo::RequestNameFlags::DoNotQueue.into(),
-        )
-        .await
-    {
-        Ok(
-            zbus::fdo::RequestNameReply::PrimaryOwner | zbus::fdo::RequestNameReply::AlreadyOwner,
-        ) => {}
-        Err(zbus::Error::NameTaken) => {
-            focus_existing(port, profile).await?;
-            return Ok(Supervision::FocusedExisting);
-        }
-        Ok(other) => anyhow::bail!("unexpected desktop name ownership: {other:?}"),
-        Err(error) => return Err(error.into()),
+    if !claim_desktop_name(&bus, port).await? {
+        focus_existing(port, profile).await?;
+        return Ok(Supervision::FocusedExisting);
     }
     super::binary::require(binary, config)?;
     let mut client = RpcDesktopClient::connect(port).await?;
@@ -82,6 +82,7 @@ pub(super) async fn run(
         InitializeDesktop {
             requested_profile: profile,
             inherited,
+            hosts: hosts.clone(),
         },
         &client,
         &settings,
@@ -92,13 +93,24 @@ pub(super) async fn run(
     let mut tasks = JoinSet::new();
     start_native_events(renderer.proxy(), &mut tasks, sender.clone()).await?;
     let mut subscription = desktop.subscription();
-    let mut watcher = tasks.spawn(watch(port, subscription, sender.clone()));
-    tasks.spawn(watch_titles(port, sender.clone()));
+    let (profile_changes, profiles) = watch::channel(subscription);
+    tasks.spawn(watch(port, profiles, sender.clone()));
+    let (activity_interest, activity_interests) = watch::channel(desktop.activity_subscriptions());
+    tasks.spawn(watch_titles(port, activity_interests, sender.clone()));
+    let (remote_refresh, remote_refresh_requests) = watch::channel(());
+    let ssh = Ssh::default();
+    tasks.spawn(watch_remote_hosts(
+        hosts,
+        remote_refresh_requests,
+        sender.clone(),
+        move |host| async move { ssh.list_tmux_sessions(&host).await },
+    ));
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let mut hangup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     // Release the caller's output before the loop answers the request `open` waits on.
     redirect_output(port, config)?;
+    let mut published = desktop.state();
     let outcome: anyhow::Result<()> = async {
         loop {
             tokio::select! {
@@ -107,12 +119,18 @@ pub(super) async fn run(
                 _ = terminate.recv() => break,
                 _ = hangup.recv() => break,
                 Some(request) = incoming.recv() => {
+                    if matches!(request.action, Action::Refresh) {
+                        remote_refresh.send_replace(());
+                    }
                     answer(request, &mut desktop, &mut client, &renderer, &settings).await;
                 }
                 Some(event) = events.recv() => match event {
                     Event::Quit => break,
                     Event::Desktop(event) => {
-                        if let Err(error) = apply_desktop_event::execute(event, &mut desktop, &mut client, &renderer).await {
+                        if matches!(event, DesktopEvent::NewTab) {
+                            remote_refresh.send_replace(());
+                        }
+                        if let Err(error) = apply_desktop_event::execute(event, &mut desktop, &mut client, &renderer, &settings).await {
                             desktop.report_error(&error);
                         }
                     },
@@ -122,9 +140,14 @@ pub(super) async fn run(
             }
             let next = desktop.subscription();
             if next != subscription {
-                watcher.abort();
                 subscription = next;
-                watcher = tasks.spawn(watch(port, subscription, sender.clone()));
+                profile_changes.send_replace(next);
+            }
+            follow_tabs_activity(&activity_interest, &desktop);
+            let next_state = desktop.state();
+            if next_state != published {
+                desktop::notify_changed(&bus).await?;
+                published = next_state;
             }
         }
         Ok(())
@@ -134,6 +157,40 @@ pub(super) async fn run(
         .and(cleanup)
         .and(refresh_launcher(port, &settings, config));
     ended.map(|()| Supervision::Ended)
+}
+
+/// Resubscribes the title stream only when the desktop's own tabs change.
+fn follow_tabs_activity(
+    interest: &watch::Sender<TerminalActivitySubscriptions>,
+    desktop: &Desktop,
+) {
+    let next = desktop.activity_subscriptions();
+    interest.send_if_modified(|current| {
+        let changed = *current != next;
+        *current = next;
+        changed
+    });
+}
+
+/// Claims the port's desktop name; false when another desktop already owns it.
+async fn claim_desktop_name(
+    bus: &zbus::Connection,
+    port: ConfiguredServerPort,
+) -> anyhow::Result<bool> {
+    match bus
+        .request_name_with_flags(
+            desktop::name(port.get()),
+            zbus::fdo::RequestNameFlags::DoNotQueue.into(),
+        )
+        .await
+    {
+        Ok(
+            zbus::fdo::RequestNameReply::PrimaryOwner | zbus::fdo::RequestNameReply::AlreadyOwner,
+        ) => Ok(true),
+        Err(zbus::Error::NameTaken) => Ok(false),
+        Ok(other) => anyhow::bail!("unexpected desktop name ownership: {other:?}"),
+        Err(error) => Err(error.into()),
+    }
 }
 
 async fn answer(
@@ -155,10 +212,10 @@ async fn answer(
     )
     .await;
     let reply = match result {
-        Ok(()) => Ok(desktop.state().clone()),
+        Ok(()) => Ok(desktop.state()),
         Err(error) => {
             desktop.report_error(&error);
-            Err(desktop.state().message.clone())
+            Err(desktop.state().message)
         }
     };
     let _ = request.reply.send(reply);
@@ -239,21 +296,23 @@ async fn shutdown(
 
 async fn watch(
     port: ConfiguredServerPort,
-    subscription: DesktopSubscription,
+    mut subscription: watch::Receiver<DesktopSubscription>,
     sender: mpsc::Sender<Event>,
 ) {
     let mut delay = Duration::from_millis(500);
     loop {
-        if let Err(error) = watch_subscription(port, subscription, &sender, &mut delay).await
-            && sender
+        if let Err(error) = watch_subscription(port, &mut subscription, &sender, &mut delay).await {
+            let generation = subscription.borrow().generation;
+            if sender
                 .send(Event::Desktop(DesktopEvent::Disconnected {
-                    generation: subscription.generation,
+                    generation,
                     message: format!("Reconnecting: {error:#}"),
                 }))
                 .await
                 .is_err()
-        {
-            return;
+            {
+                return;
+            }
         }
         tokio::time::sleep(delay).await;
         delay = (delay * 2).min(Duration::from_secs(5));
@@ -262,7 +321,7 @@ async fn watch(
 
 async fn watch_subscription(
     port: ConfiguredServerPort,
-    subscription: DesktopSubscription,
+    subscription: &mut watch::Receiver<DesktopSubscription>,
     sender: &mpsc::Sender<Event>,
     delay: &mut Duration,
 ) -> anyhow::Result<()> {
@@ -275,31 +334,43 @@ async fn watch_subscription(
         .into_inner();
     let connection =
         StreamConnection::connect(bootstrap, &format!("http://127.0.0.1:{port}")).await?;
-    let mut stream = connection
-        .open(pb::stream_open::Request::ProfileTabs(
-            pb::WatchProfileTerminalTabsRequest {
-                profile_id: *subscription.profile_id.as_ref(),
-            },
-        ))
-        .await?;
     loop {
-        let message: pb::WatchProfileTerminalTabsResponse =
-            stream.message().await?.context("tab subscription closed")?;
-        let tabs =
-            ProfileTerminalTabs::try_from(message.tabs.context("server omitted profile tabs")?)?;
-        sender
-            .send(Event::Desktop(DesktopEvent::snapshot(subscription, tabs)?))
+        let selected = *subscription.borrow_and_update();
+        let mut stream = connection
+            .open(pb::stream_open::Request::ProfileTabs(
+                pb::WatchProfileTerminalTabsRequest {
+                    profile_id: *selected.profile_id.as_ref(),
+                },
+            ))
             .await?;
-        *delay = Duration::from_millis(500);
+        loop {
+            let message: pb::WatchProfileTerminalTabsResponse = tokio::select! {
+                biased;
+                changed = subscription.changed() => { changed?; break; }
+                message = stream.message() => message?.context("tab subscription closed")?,
+            };
+            let tabs = ProfileTerminalTabs::try_from(
+                message.tabs.context("server omitted profile tabs")?,
+            )?;
+            sender
+                .send(Event::Desktop(DesktopEvent::snapshot(selected, tabs)?))
+                .await?;
+            *delay = Duration::from_millis(500);
+        }
     }
 }
 
 /// Follows program titles and the tab title mode; a lost connection leaves the last ones in place.
-async fn watch_titles(port: ConfiguredServerPort, sender: mpsc::Sender<Event>) {
+async fn watch_titles(
+    port: ConfiguredServerPort,
+    mut interests: watch::Receiver<TerminalActivitySubscriptions>,
+    sender: mpsc::Sender<Event>,
+) {
     let mut delay = Duration::from_millis(500);
     let mut reported = false;
     loop {
-        let result = watch_title_streams(port, &sender, &mut delay, &mut reported).await;
+        let result =
+            watch_title_streams(port, &mut interests, &sender, &mut delay, &mut reported).await;
         if sender.is_closed() {
             return;
         }
@@ -315,6 +386,7 @@ async fn watch_titles(port: ConfiguredServerPort, sender: mpsc::Sender<Event>) {
 
 async fn watch_title_streams(
     port: ConfiguredServerPort,
+    interests: &mut watch::Receiver<TerminalActivitySubscriptions>,
     sender: &mpsc::Sender<Event>,
     delay: &mut Duration,
     reported: &mut bool,
@@ -330,6 +402,14 @@ async fn watch_title_streams(
     let mut activity = connection
         .open(pb::stream_open::Request::Activity(true))
         .await?;
+    // A watch reference must not live across an await, so each frame is built before sending.
+    let subscribe = |interests: &mut watch::Receiver<TerminalActivitySubscriptions>| {
+        let subscriptions = interests.borrow_and_update().clone();
+        bytes::Bytes::from(terminal_activity::encode_client(
+            TerminalActivityClientFrame::Subscribe(subscriptions),
+        ))
+    };
+    activity.send(subscribe(interests)).await?;
     let mut settings = connection
         .open(pb::stream_open::Request::SystemSettings(
             pb::WatchSystemSettingsRequest {},
@@ -337,6 +417,11 @@ async fn watch_title_streams(
         .await?;
     loop {
         let event = tokio::select! {
+            changed = interests.changed() => {
+                changed?;
+                activity.send(subscribe(interests)).await?;
+                continue;
+            }
             frame = activity.next() => {
                 let frame = frame.context("activity stream closed")??;
                 DesktopEvent::session_titles(&terminal_activity::decode(&frame)?)
@@ -354,6 +439,73 @@ async fn watch_title_streams(
         sender.send(Event::Desktop(event)).await?;
         *delay = Duration::from_millis(500);
         *reported = false;
+    }
+}
+
+/// Lists each configured host's sessions on that host's own schedule, and every host at once on
+/// each refresh request, so an unreachable host never holds up the others.
+async fn watch_remote_hosts<Listing>(
+    hosts: Vec<RemoteHost>,
+    refresh: watch::Receiver<()>,
+    sender: mpsc::Sender<Event>,
+    list_sessions: impl Fn(RemoteHost) -> Listing,
+) where
+    Listing: Future<Output = anyhow::Result<Vec<SessionName>>>,
+{
+    futures_util::future::join_all(
+        hosts
+            .into_iter()
+            .map(|host| watch_remote_host(host, refresh.clone(), &sender, &list_sessions)),
+    )
+    .await;
+}
+
+async fn watch_remote_host<Listing>(
+    host: RemoteHost,
+    mut refresh: watch::Receiver<()>,
+    sender: &mpsc::Sender<Event>,
+    list_sessions: &impl Fn(RemoteHost) -> Listing,
+) where
+    Listing: Future<Output = anyhow::Result<Vec<SessionName>>>,
+{
+    let mut delay = RemoteListingDelay::default();
+    loop {
+        let listing = list_sessions(host.clone())
+            .await
+            .map_err(|error| format!("{error:#}"));
+        delay = delay.after_listing(listing.is_ok());
+        let event = Event::Desktop(DesktopEvent::RemoteSessions {
+            host: host.clone(),
+            listing,
+        });
+        if sender.send(event).await.is_err() {
+            return;
+        }
+        tokio::select! {
+            () = tokio::time::sleep(delay.0) => {}
+            Ok(()) = refresh.changed() => {}
+        }
+    }
+}
+
+/// The wait before listing a host again: the interval while it answers, doubling after each
+/// consecutive failure up to a cap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RemoteListingDelay(Duration);
+
+impl Default for RemoteListingDelay {
+    fn default() -> Self {
+        Self(REMOTE_LISTING_INTERVAL)
+    }
+}
+
+impl RemoteListingDelay {
+    fn after_listing(self, listing_succeeded: bool) -> Self {
+        if listing_succeeded {
+            Self::default()
+        } else {
+            Self(self.0.saturating_mul(2).min(REMOTE_LISTING_DELAY_MAX))
+        }
     }
 }
 
@@ -385,4 +537,141 @@ async fn start_native_events(
         let _ = sender.send(Event::Quit).await;
     });
     Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "test setup and assertions")]
+mod tests {
+    use std::{
+        collections::HashSet,
+        sync::{Arc, Mutex},
+    };
+
+    use super::*;
+
+    const UNREACHABLE_LISTING_DURATION: Duration = Duration::from_secs(10);
+
+    type ListingStarts = Arc<Mutex<Vec<(String, Duration)>>>;
+
+    fn seconds(values: &[u64]) -> Vec<Duration> {
+        values.iter().copied().map(Duration::from_secs).collect()
+    }
+
+    /// Answers for `notebook` at once and fails `build-box` once its connection times out.
+    async fn list_sessions(host: RemoteHost) -> anyhow::Result<Vec<SessionName>> {
+        if host.as_ref() == "build-box" {
+            tokio::time::sleep(UNREACHABLE_LISTING_DURATION).await;
+            anyhow::bail!("cannot reach build-box: connection timed out");
+        }
+        Ok(Vec::new())
+    }
+
+    /// Watches a reachable `notebook` and an unreachable `build-box`, recording when each listing
+    /// starts.
+    fn watch_two_hosts(refresh: watch::Receiver<()>) -> (ListingStarts, mpsc::Receiver<Event>) {
+        let began = tokio::time::Instant::now();
+        let starts = ListingStarts::default();
+        let recorded = starts.clone();
+        let (sender, events) = mpsc::channel(1024);
+        tokio::spawn(watch_remote_hosts(
+            vec![
+                RemoteHost::try_new("notebook".to_owned()).unwrap(),
+                RemoteHost::try_new("build-box".to_owned()).unwrap(),
+            ],
+            refresh,
+            sender,
+            move |host: RemoteHost| {
+                recorded
+                    .lock()
+                    .unwrap()
+                    .push((host.to_string(), began.elapsed()));
+                list_sessions(host)
+            },
+        ));
+        (starts, events)
+    }
+
+    fn starts_of(starts: &ListingStarts, host: &str) -> Vec<Duration> {
+        starts
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(listed, _)| listed == host)
+            .map(|(_, start)| *start)
+            .collect()
+    }
+
+    #[test]
+    fn remote_listing_delay_doubles_after_each_failure_up_to_the_cap_and_resets_on_success() {
+        let mut delay = RemoteListingDelay::default();
+        let mut delays = Vec::new();
+        for _ in 0..6 {
+            delay = delay.after_listing(false);
+            delays.push(delay.0);
+        }
+
+        assert_eq!(delays, seconds(&[30, 60, 120, 240, 300, 300]));
+        assert_eq!(delay.after_listing(true).0, Duration::from_secs(15));
+        assert_eq!(
+            RemoteListingDelay::default().after_listing(true).0,
+            Duration::from_secs(15)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unreachable_host_backs_off_while_a_reachable_one_keeps_the_interval() {
+        let (_refresh, refresh_requests) = watch::channel(());
+        let (starts, mut events) = watch_two_hosts(refresh_requests);
+        let watched = Duration::from_mins(20) - Duration::from_secs(1);
+
+        tokio::time::sleep(watched).await;
+
+        let interval_starts: Vec<Duration> = std::iter::successors(Some(Duration::ZERO), |start| {
+            Some(*start + REMOTE_LISTING_INTERVAL)
+        })
+        .take_while(|start| *start <= watched)
+        .collect();
+        assert_eq!(starts_of(&starts, "notebook"), interval_starts);
+        let unreachable_starts = starts_of(&starts, "build-box");
+        let waits_after_failure: Vec<Duration> = unreachable_starts
+            .windows(2)
+            .map(|pair| pair[1].saturating_sub(pair[0] + UNREACHABLE_LISTING_DURATION))
+            .collect();
+        assert_eq!(waits_after_failure, seconds(&[30, 60, 120, 240, 300, 300]));
+        let outcomes: HashSet<_> = std::iter::from_fn(|| events.try_recv().ok())
+            .filter_map(|event| match event {
+                Event::Desktop(DesktopEvent::RemoteSessions { host, listing }) => {
+                    Some((host.to_string(), listing))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            outcomes,
+            HashSet::from([
+                ("notebook".to_owned(), Ok(Vec::new())),
+                (
+                    "build-box".to_owned(),
+                    Err("cannot reach build-box: connection timed out".to_owned())
+                ),
+            ])
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refresh_lists_every_host_at_once_whatever_its_backoff() {
+        let (refresh, refresh_requests) = watch::channel(());
+        let (starts, _events) = watch_two_hosts(refresh_requests);
+        let refreshed_at = Duration::from_secs(307);
+
+        tokio::time::sleep(refreshed_at).await;
+        refresh.send_replace(());
+        tokio::time::sleep(Duration::from_secs(1)).await;
+
+        assert_eq!(
+            starts_of(&starts, "build-box"),
+            seconds(&[0, 40, 110, 240, 307])
+        );
+        assert_eq!(starts_of(&starts, "notebook").last(), Some(&refreshed_at));
+    }
 }

@@ -107,6 +107,7 @@ pub(crate) async fn run(
                 .terminal_sessions()
                 .check_terminal_session(request(pb::CheckTerminalSessionRequest {
                     session_name: session.to_string(),
+                    host: None,
                 }))
                 .await
                 .map_err(|status| rpc::error(&status))?
@@ -122,6 +123,7 @@ pub(crate) async fn run(
             client
                 .terminal_sessions()
                 .delete_terminal_session(request(pb::DeleteTerminalSessionRequest {
+                    host: None,
                     session_name: session.to_string(),
                 }))
                 .await

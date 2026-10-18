@@ -3,6 +3,7 @@ use mimux_application::projects::{
     create_project_terminal_sessions::{
         self, CreateProjectTerminalSessionsError, ProjectTerminalSessionCreationError,
     },
+    create_remote_project_terminal_sessions,
     delete_project::{self, DeleteProjectError},
     get_project::{self, GetProjectError},
     list_projects::{self, ListProjectsError},
@@ -12,7 +13,7 @@ use mimux_application::projects::{
     update_project::{self, UpdateProjectError},
 };
 use mimux_models::{
-    ProjectChanges, ProjectColor, ProjectIcon, ProjectId, SessionName,
+    ProjectChanges, ProjectColor, ProjectIcon, ProjectId, RemoteHost, SessionName,
     project::session_selection::ProjectTerminalSessionSelection,
 };
 use mimux_wire::{
@@ -186,18 +187,38 @@ impl ProjectService for ProjectApi {
     ) -> Result<Response<CreateProjectTerminalSessionsResponse>, Status> {
         let request = request.into_inner();
         let session_names = decode_session_names(request.session_names)?;
+        let project_id = decode_project_id(request.project_id)?;
+        let selection =
+            ProjectTerminalSessionSelection::try_new(session_names.clone()).map_err(|_| {
+                status(
+                    Code::InvalidArgument,
+                    "terminal session selection is invalid",
+                    error_detail(ErrorReason::InvalidSessionSelection),
+                )
+            })?;
+        if let Some(host) = request.host {
+            let host = RemoteHost::try_new(host).map_err(|_| invalid_argument("host"))?;
+            let remote_hosts = &self.state.remote_hosts;
+            create_remote_project_terminal_sessions::execute(
+                create_remote_project_terminal_sessions::CreateRemoteProjectTerminalSessions {
+                    project_id,
+                    host: host.clone(),
+                    session_names: selection,
+                },
+                &self.state.db,
+                remote_hosts.configured(),
+                &remote_hosts.client,
+            )
+            .await
+            .map_err(create_project_terminal_sessions_status)?;
+            remote_hosts.record_created(&host, &session_names);
+            remote_hosts.request_listing();
+            return Ok(Response::new(CreateProjectTerminalSessionsResponse {}));
+        }
         create_project_terminal_sessions::execute(
             create_project_terminal_sessions::CreateProjectTerminalSessions {
-                project_id: decode_project_id(request.project_id)?,
-                session_names: ProjectTerminalSessionSelection::try_new(session_names).map_err(
-                    |_| {
-                        status(
-                            Code::InvalidArgument,
-                            "terminal session selection is invalid",
-                            error_detail(ErrorReason::InvalidSessionSelection),
-                        )
-                    },
-                )?,
+                project_id,
+                session_names: selection,
             },
             &self.state.db,
             self.state.terminal.clone(),
@@ -418,6 +439,7 @@ fn create_project_terminal_sessions_status(error: CreateProjectTerminalSessionsE
                 ..error_detail(ErrorReason::InvalidSessionSelection)
             },
         ),
+        CreateProjectTerminalSessionsError::UnknownHost(_) => invalid_argument("host"),
         CreateProjectTerminalSessionsError::Unexpected(error) => unexpected(
             "reading project for terminal session creation failed",
             &error,

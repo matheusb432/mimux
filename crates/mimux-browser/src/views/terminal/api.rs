@@ -6,7 +6,7 @@ pub(super) mod delete_terminal_session;
 pub(super) mod list_terminal_sessions;
 
 pub(crate) fn use_session_project(
-    name: leptos::prelude::Signal<Option<mimux_models::SessionName>>,
+    name: leptos::prelude::Signal<Option<mimux_models::HostSession>>,
 ) -> leptos::prelude::Memo<Option<mimux_models::Project>> {
     use leptos::prelude::*;
     let projects = crate::views::projects::api::query::use_list_projects();
@@ -15,10 +15,7 @@ pub(crate) fn use_session_project(
     Memo::new(move |_| {
         let name = name.get()?;
         let projects = projects.get()?.ok()?;
-        let names = available
-            .session_names()
-            .and_then(Result::ok)
-            .unwrap_or_default();
+        let names = available.session_names_or_empty();
         super::terminal_model::project_sessions::project_for_session(&projects, &names, &name)
             .cloned()
     })

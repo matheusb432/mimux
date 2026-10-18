@@ -11,13 +11,14 @@ use leptos::{prelude::*, task::spawn_local};
 use leptos_i18n::td_string;
 use leptos_use::{UseEventListenerOptions, use_event_listener_with_options};
 use mimux_i18n::use_i18n;
-use mimux_models::SessionName;
+use mimux_models::HostSession;
 use mimux_ui_contracts::test_ids;
 use send_wrapper::SendWrapper;
 use terminal_touch_interaction::use_terminal_touch_interaction;
 
 use super::{
-    terminal_model::terminal_tabs::{TerminalTabDirection, step_workspace_context, visible_tabs},
+    terminal_model::terminal_tabs::TerminalTabDirection,
+    terminal_navigation::TerminalNavigation,
     terminal_runtime::{
         terminal_renderer::terminal_renderer_contract::{
             TerminalRendererConfig, TerminalRendererTheme,
@@ -31,16 +32,8 @@ use super::{
 };
 use crate::{
     shared::{error::log_error, toast::toast_context::ToastContext},
-    views::{
-        profiles::api::query::use_get_active_profile,
-        projects::{active_projects, api::query::use_list_projects},
-        terminal::{
-            available_terminal_sessions::AvailableTerminalSessionsContext,
-            terminal_settings::{
-                terminal_settings_storage::TerminalSettingsContext,
-                terminal_theme_palette::colors_for,
-            },
-        },
+    views::terminal::terminal_settings::{
+        terminal_settings_storage::TerminalSettingsContext, terminal_theme_palette::colors_for,
     },
 };
 
@@ -89,15 +82,15 @@ impl TerminalRendererMountLifecycle {
 /// Mounts one xterm renderer and owns its browser events and teardown.
 #[component]
 pub(in crate::views::terminal) fn TerminalSessionRendererHost(
-    session_name: SessionName,
+    session_name: HostSession,
     generation: SessionGeneration,
     on_ended: Callback<()>,
-    on_missing: Callback<SessionName>,
+    on_missing: Callback<HostSession>,
 ) -> impl IntoView {
     let terminal_host = NodeRef::<leptos::html::Div>::new();
     let terminal_session_name = session_name.to_string();
     let terminal_sessions_ctx = expect_context::<TerminalSessionsContext>();
-    use_terminal_touch_interaction(terminal_host, generation, use_terminal_project_navigation());
+    use_terminal_touch_interaction(terminal_host, generation, use_terminal_session_navigation());
     synchronize_terminal_session_mount(
         terminal_host,
         session_name,
@@ -138,50 +131,16 @@ pub(in crate::views::terminal) fn TerminalSessionRendererHost(
     }
 }
 
-fn use_terminal_project_navigation() -> Callback<TerminalTabDirection, Option<SessionName>> {
-    let terminal_sessions_ctx = expect_context::<TerminalSessionsContext>();
-    let active_profile_resource = use_get_active_profile();
-    let projects_resource = use_list_projects();
-    let available_terminal_sessions = expect_context::<AvailableTerminalSessionsContext>();
-    let profile_tabs = expect_context::<super::profile_terminal_tabs::ProfileTerminalTabsContext>();
-    Callback::new(move |direction: TerminalTabDirection| {
-        let active = terminal_sessions_ctx.active_terminal.get_untracked()?;
-        let active_profile = active_profile_resource
-            .get_untracked()
-            .and_then(Result::ok)
-            .flatten();
-        let profile_projects = active_profile.as_ref().map(mimux_models::Profile::projects);
-        let projects = active_projects(
-            projects_resource
-                .get_untracked()
-                .and_then(Result::ok)
-                .unwrap_or_default(),
-        );
-        let available_session_names = available_terminal_sessions
-            .session_names_untracked()
-            .and_then(Result::ok)
-            .unwrap_or_default();
-        let profile_tabs_snapshot = profile_tabs.tabs_untracked();
-        let project_selections = profile_tabs.project_selections_untracked();
-        terminal_sessions_ctx.sessions.with_untracked(|sessions| {
-            let tabs = visible_tabs(
-                profile_projects,
-                profile_tabs_snapshot.as_ref(),
-                Some(&project_selections),
-                &projects,
-                &available_session_names,
-                &sessions.names(),
-            );
-            step_workspace_context(&tabs, &active, direction)
-        })
-    })
+fn use_terminal_session_navigation() -> Callback<TerminalTabDirection, Option<HostSession>> {
+    let navigation = expect_context::<TerminalNavigation>();
+    Callback::new(move |direction| untrack(|| navigation.target(direction)))
 }
 
 async fn mount_terminal_renderer(
     lifecycle: TerminalRendererMountLifecycle,
     host_element: web_sys::HtmlDivElement,
     configuration: TerminalRendererConfig,
-    session_name: SessionName,
+    session_name: HostSession,
     registration: TerminalRuntimeRegistration,
     toasts: ToastContext,
     mount_error_message: String,
@@ -204,10 +163,10 @@ async fn mount_terminal_renderer(
 
 fn synchronize_terminal_session_mount(
     terminal_host: NodeRef<leptos::html::Div>,
-    session_name: SessionName,
+    session_name: HostSession,
     generation: SessionGeneration,
     on_ended: Callback<()>,
-    on_missing: Callback<SessionName>,
+    on_missing: Callback<HostSession>,
 ) {
     let client = expect_context::<mimux_client::MimuxClient>();
     let terminal_settings = expect_context::<TerminalSettingsContext>();
@@ -235,7 +194,7 @@ fn synchronize_terminal_session_mount(
         let session_name = session_name.clone();
         let ended_handler = Rc::new(move || on_ended.run(())) as Rc<dyn Fn()>;
         let missing_handler =
-            Rc::new(move |session_name| on_missing.run(session_name)) as Rc<dyn Fn(SessionName)>;
+            Rc::new(move |session_name| on_missing.run(session_name)) as Rc<dyn Fn(HostSession)>;
         let registration = TerminalRuntimeRegistration::new(
             client.clone(),
             terminal_sessions_ctx,
@@ -261,7 +220,7 @@ fn synchronize_terminal_session_mount(
             session_name,
             registration,
             toasts,
-            mount_error_message.clone(),
+            mount_error_message,
         ));
     });
 }

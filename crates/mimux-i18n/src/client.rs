@@ -1399,11 +1399,11 @@ mod tests {
         let tab_limit = detail(ErrorReason::ProfileTerminalCapacityReached);
         assert_eq!(
             add_profile_projects_error_message(Locale::en, &tab_limit),
-            "Close some terminal tabs before adding these projects (maximum 16 per profile).",
+            "Close some terminal tabs before adding these projects (maximum 32 per profile).",
         );
         assert_eq!(
             update_profile_error_message(Locale::pt_BR, &tab_limit),
-            "Feche algumas abas de terminal antes de adicionar estes projetos (máximo de 16 por perfil).",
+            "Feche algumas abas de terminal antes de adicionar estes projetos (máximo de 32 por perfil).",
         );
     }
 

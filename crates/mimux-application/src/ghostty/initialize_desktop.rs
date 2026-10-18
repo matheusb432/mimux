@@ -1,10 +1,9 @@
 use std::collections::HashMap;
 
-use mimux_models::{TerminalTabTitleMode, ghostty::InheritedAppearance};
-use mimux_wire::ghostty::State;
+use mimux_models::{RemoteHost, TerminalTabTitleMode, ghostty::InheritedAppearance};
 
 use super::{
-    Desktop, get_desktop_catalog,
+    Desktop, DesktopTabs, RemoteHostState, RemoteHostStatus, get_desktop_catalog,
     ports::{DesktopClient, DesktopSettings},
     require_desktop_shader, require_tmux,
     select_desktop_profile::{self, SelectDesktopProfile},
@@ -13,6 +12,8 @@ use super::{
 pub struct InitializeDesktop {
     pub requested_profile: Option<String>,
     pub inherited: InheritedAppearance,
+    /// SSH hosts whose sessions the desktop lists, each once.
+    pub hosts: Vec<RemoteHost>,
 }
 
 #[cqrsy::command]
@@ -32,32 +33,38 @@ pub async fn execute(
         client,
     )
     .await?;
-    let catalog = get_desktop_catalog::execute(selected, client).await?;
+    let catalog = get_desktop_catalog::execute((), client).await?;
     saved.profile = Some(*selected.as_ref());
     settings.save(&saved)?;
     settings.write_config(&saved.appearance)?;
     Ok(Desktop {
         profile_id: selected,
         generation: 1,
-        state: State {
-            schema_version: 1,
-            profile: *selected.as_ref(),
-            catalog,
-            tabs: Vec::new(),
-            stopped: Vec::new(),
-            connected: false,
-            message: "Connecting…".to_owned(),
-            appearance: saved.appearance.clone(),
-            inherited: command.inherited,
-            previewing: false,
-            preview_owner: None,
-            tab_title_mode: TerminalTabTitleMode::default(),
+        catalog,
+        tabs: DesktopTabs {
+            profile_id: selected,
+            entries: Vec::new(),
         },
+        connected: false,
+        message: "Connecting…".to_owned(),
+        appearance: saved.appearance.clone(),
+        inherited: command.inherited,
+        previewing: false,
+        preview_owner: None,
+        tab_title_mode: TerminalTabTitleMode::default(),
         saved,
         preview_deadline: None,
         restoring_tabs: true,
         session_titles: HashMap::new(),
-        tab_generations: HashMap::new(),
+        hosts: command
+            .hosts
+            .into_iter()
+            .map(|host| RemoteHostState {
+                host,
+                sessions: Vec::new(),
+                status: RemoteHostStatus::Pending,
+            })
+            .collect(),
     })
 }
 
@@ -85,6 +92,7 @@ mod tests {
                     InitializeDesktop {
                         requested_profile: None,
                         inherited: inherited(),
+                        hosts: Vec::new(),
                     },
                     &client,
                     &settings

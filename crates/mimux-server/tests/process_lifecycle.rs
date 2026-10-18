@@ -7,7 +7,7 @@
 use std::{
     net::{TcpListener, TcpStream},
     path::Path,
-    process::{Child, Command, Stdio},
+    process::{Child, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -16,6 +16,8 @@ use nix::{
     sys::signal::{Signal, kill},
     unistd::Pid,
 };
+
+mod support;
 
 const PROCESS_TIMEOUT: Duration = Duration::from_secs(5);
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
@@ -26,11 +28,9 @@ struct ServerProcess {
 }
 
 impl ServerProcess {
-    fn start(port: u16, data_home: &Path) -> Self {
-        let child = Command::new(env!("CARGO_BIN_EXE_mimux-server"))
+    fn start(port: u16, root: &Path) -> Self {
+        let child = support::server_command(root, &[])
             .args(["--port", &port.to_string(), "--interface", "127.0.0.1"])
-            .env("XDG_DATA_HOME", data_home)
-            .env("XDG_STATE_HOME", data_home)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -118,11 +118,11 @@ fn wait_for_port_release(port: u16) {
 #[test]
 fn startup_creates_and_migrates_a_missing_database_before_listening() {
     let port = free_port();
-    let data_home = tempfile::tempdir().unwrap();
-    let database_path = mimux_infra::db::database_path_in(data_home.path());
+    let root = tempfile::tempdir().unwrap();
+    let database_path = mimux_infra::db::database_path_in(&root.path().join("xdg-data"));
 
     assert!(!database_path.exists());
-    let mut server = ServerProcess::start(port, data_home.path());
+    let mut server = ServerProcess::start(port, root.path());
 
     assert!(database_path.exists());
     server.stop();
@@ -131,13 +131,13 @@ fn startup_creates_and_migrates_a_missing_database_before_listening() {
 #[test]
 fn graceful_shutdown_releases_the_port_for_an_immediate_restart() {
     let port = free_port();
-    let data_home = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
 
-    let mut first = ServerProcess::start(port, &data_home.path().join("first"));
+    let mut first = ServerProcess::start(port, &root.path().join("first"));
     first.stop();
     wait_for_port_release(port);
 
-    let mut second = ServerProcess::start(port, &data_home.path().join("second"));
+    let mut second = ServerProcess::start(port, &root.path().join("second"));
     second.stop();
     wait_for_port_release(port);
 }

@@ -1,7 +1,7 @@
 use leptos::prelude::*;
-use leptos_use::storage::UseStorageOptions;
 use mimux_wire::terminal::TerminalBandwidthMode;
 
+use super::stored_bool_preference::use_stored_bool_preference;
 use crate::shared::browser_storage::BrowserStorageKey;
 
 const TERMINAL_BANDWIDTH_PREFERENCE_STORAGE_KEY: BrowserStorageKey<bool> =
@@ -15,12 +15,8 @@ pub(crate) struct TerminalBandwidthPreference {
 }
 
 pub(crate) fn provide_terminal_bandwidth_preference() {
-    let persistence_failed = RwSignal::new(false);
-    let (stored, set_stored) = TERMINAL_BANDWIDTH_PREFERENCE_STORAGE_KEY.use_value_with_options(
-        UseStorageOptions::default()
-            .initial_value(false)
-            .on_error(move |_| persistence_failed.set(true)),
-    );
+    let preference = use_stored_bool_preference(&TERMINAL_BANDWIDTH_PREFERENCE_STORAGE_KEY, false);
+    let stored = preference.value;
     provide_context(TerminalBandwidthPreference {
         mode: Signal::derive(move || {
             if stored.get() {
@@ -29,7 +25,7 @@ pub(crate) fn provide_terminal_bandwidth_preference() {
                 TerminalBandwidthMode::Standard
             }
         }),
-        set_enabled: Callback::new(move |enabled| set_stored.set(enabled)),
-        persistence_failed: persistence_failed.into(),
+        set_enabled: preference.set_value,
+        persistence_failed: preference.persistence_failed.into(),
     });
 }

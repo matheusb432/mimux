@@ -118,18 +118,20 @@ impl ProjectFormValues {
         }
     }
 
+    fn suggested_from_directory_text(directory: String) -> Self {
+        ProjectPath::try_new(directory.into())
+            .map(|path| Self::suggested_from_directory(&path))
+            .unwrap_or_default()
+    }
+
     fn with_directory(&self, directory: String, suggest: bool) -> Self {
         let mut next = self.clone();
         next.directory.clone_from(&directory);
         if !suggest {
             return next;
         }
-        let previous = ProjectPath::try_new(self.directory.clone().into())
-            .map(|path| Self::suggested_from_directory(&path))
-            .unwrap_or_default();
-        let suggested = ProjectPath::try_new(directory.into())
-            .map(|path| Self::suggested_from_directory(&path))
-            .unwrap_or_default();
+        let previous = Self::suggested_from_directory_text(self.directory.clone());
+        let suggested = Self::suggested_from_directory_text(directory);
         for (current, old, suggestion) in [
             (
                 &mut next.project_id,

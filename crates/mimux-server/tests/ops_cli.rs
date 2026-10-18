@@ -14,8 +14,9 @@ mod support;
 
 static PORT_ALLOCATOR: Mutex<()> = Mutex::new(());
 
+/// Keeps the data and state at the top of `data_home`, where these tests inspect them.
 fn bin_with_data_home(data_home: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_mimux-server"));
+    let mut command = support::server_command(data_home, &[]);
     command.env("XDG_DATA_HOME", data_home);
     command.env("XDG_STATE_HOME", data_home);
     command
@@ -74,7 +75,7 @@ fn tmux_fixture() -> tempfile::TempDir {
     let executable = directory.path().join("tmux");
     std::fs::write(
         &executable,
-        "#!/bin/sh\ncase \"$*\" in\n  -V) printf 'tmux test\\n' ;;\n  'list-sessions -F #{session_name}:#{session_attached}') printf 'work:0\\n' ;;\n  *) printf 'unexpected tmux args: %s\\n' \"$*\" >&2; exit 64 ;;\nesac\n",
+        "#!/bin/sh\ncase \"$*\" in\n  -V) printf 'tmux test\\n' ;;\n  'list-sessions -F #{session_name}:#{session_attached}') if [ -n \"$MIMUX_TEST_TMUX_FAIL\" ]; then printf 'session inspection failed\\n' >&2; exit 64; fi; printf 'work:0\\n' ;;\n  *) printf 'unexpected tmux args: %s\\n' \"$*\" >&2; exit 64 ;;\nesac\n",
     ).unwrap();
     std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
     directory
@@ -116,6 +117,34 @@ fn status_json_reports_no_listener_in_fresh_dir() {
     assert_eq!(v["mux_on_path"], true);
     assert_eq!(v["sessions"], serde_json::json!(["work"]));
     assert_eq!(out.stderr, b"");
+}
+
+#[test]
+fn status_and_picker_report_session_inspection_failure() {
+    let _port_guard = lock_port_allocator();
+    let fixture = StatusFixture::new();
+    let port = free_port();
+    for json in [false, true] {
+        let mut command = fixture.command(port);
+        command.env("MIMUX_TEST_TMUX_FAIL", "1");
+        if json {
+            command.arg("--json");
+        }
+        let output = command.output().unwrap();
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("session inspection failed"));
+        assert_eq!(output.stdout, b"");
+    }
+    let output = bin_with_data_home(fixture.data_home.path())
+        .current_dir(fixture.directory.path())
+        .env("PATH", path_with(fixture.tmux.path()))
+        .env("MIMUX_TEST_TMUX_FAIL", "1")
+        .args(["--mux", "tmux", "pick"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("session inspection failed"));
+    assert_eq!(output.stdout, b"");
 }
 
 #[test]

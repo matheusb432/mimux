@@ -194,6 +194,8 @@ enum ProjectPushNotifications {
 message CreateProjectTerminalSessionsRequest {
   string project_id = 1;
   repeated string session_names = 2;
+  // A configured SSH host whose own Mimux creates the sessions; absent for this machine.
+  optional string host = 3;
 }
 
 message CreateProjectTerminalSessionsResponse {}

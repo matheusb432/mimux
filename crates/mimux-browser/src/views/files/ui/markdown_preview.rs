@@ -5,7 +5,11 @@ use mimux_ui_contracts::test_ids;
 use wasm_bindgen::JsCast as _;
 
 use crate::{
-    shared::{error::log_error, file::ObjectUrl},
+    shared::{
+        error::log_error,
+        file::ObjectUrl,
+        zoom::{ZoomRange, ZoomScale, use_scroll_zoom},
+    },
     views::files::{
         markdown_html::{
             MARKDOWN_ANCHOR_ATTRIBUTE, MARKDOWN_FILE_ATTRIBUTE, MARKDOWN_IMAGE_ATTRIBUTE,
@@ -15,26 +19,43 @@ use crate::{
     },
 };
 
+/// Text reflows at every scale, so zooming out stays readable and wide tables can fit.
+const MARKDOWN_ZOOM_RANGE: ZoomRange = ZoomRange::new(0.5, 3.0, None);
+
 #[component]
 pub(super) fn MarkdownPreview(
     document: RenderedMarkdown,
     on_open_file: Callback<String>,
+    zoom: RwSignal<ZoomScale>,
 ) -> impl IntoView {
     let pane = NodeRef::<html::Div>::new();
+    let content = NodeRef::<html::Div>::new();
     let (html, images) = document.into_parts();
+    use_scroll_zoom(
+        pane,
+        MARKDOWN_ZOOM_RANGE,
+        zoom,
+        Callback::new(move |scale: ZoomScale| {
+            if let Some(content) = content.get_untracked() {
+                let _ = web_sys::HtmlElement::style(&content)
+                    .set_property("zoom", &scale.value().to_string());
+            }
+        }),
+    );
 
     view! {
         <div
             node_ref=pane
             data-testid=test_ids::FILES_MARKDOWN_PREVIEW.value()
             class="files-markdown-preview"
-            inner_html=html
             on:click=move |event| {
                 if let Some(pane) = pane.get_untracked() {
                     follow_link(&pane, &event, on_open_file);
                 }
             }
-        ></div>
+        >
+            <div node_ref=content class="files-markdown-document" inner_html=html></div>
+        </div>
         {images
             .into_iter()
             .enumerate()

@@ -34,7 +34,7 @@ use tonic::{Code, Request, Response, Status};
 
 use crate::{
     grpc::{acquire_database_connection, error_detail, invalid_argument, logged_status, status},
-    state::AppState,
+    state::{AppState, CommittedChange},
 };
 
 #[derive(Clone)]
@@ -45,6 +45,12 @@ pub(super) struct TerminalActionApi {
 impl TerminalActionApi {
     pub(super) const fn new(state: AppState) -> Self {
         Self { state }
+    }
+
+    fn publish_terminal_configuration_change(&self) {
+        self.state
+            .committed_changes
+            .publish(CommittedChange::TerminalConfiguration);
     }
 }
 
@@ -60,7 +66,9 @@ impl TerminalActionService for TerminalActionApi {
         &self,
         request: Request<mimux_wire::pb::UpdateTerminalControlAppearanceRequest>,
     ) -> Result<Response<mimux_wire::pb::UpdateTerminalControlAppearanceResponse>, Status> {
-        controls::update_terminal_control_appearance(&self.state, request).await
+        let response = controls::update_terminal_control_appearance(&self.state, request).await?;
+        self.publish_terminal_configuration_change();
+        Ok(response)
     }
     async fn list_terminal_controls(
         &self,
@@ -72,19 +80,25 @@ impl TerminalActionService for TerminalActionApi {
         &self,
         request: Request<mimux_wire::pb::CreateTerminalControlsRequest>,
     ) -> Result<Response<mimux_wire::pb::CreateTerminalControlsResponse>, Status> {
-        controls::create_terminal_controls(&self.state, request).await
+        let response = controls::create_terminal_controls(&self.state, request).await?;
+        self.publish_terminal_configuration_change();
+        Ok(response)
     }
     async fn update_terminal_controls(
         &self,
         request: Request<mimux_wire::pb::UpdateTerminalControlsRequest>,
     ) -> Result<Response<mimux_wire::pb::UpdateTerminalControlsResponse>, Status> {
-        controls::update_terminal_controls(&self.state, request).await
+        let response = controls::update_terminal_controls(&self.state, request).await?;
+        self.publish_terminal_configuration_change();
+        Ok(response)
     }
     async fn delete_terminal_controls(
         &self,
         request: Request<mimux_wire::pb::DeleteTerminalControlsRequest>,
     ) -> Result<Response<mimux_wire::pb::DeleteTerminalControlsResponse>, Status> {
-        controls::delete_terminal_controls(&self.state, request).await
+        let response = controls::delete_terminal_controls(&self.state, request).await?;
+        self.publish_terminal_configuration_change();
+        Ok(response)
     }
     async fn list_terminal_actions(
         &self,
@@ -114,6 +128,7 @@ impl TerminalActionService for TerminalActionApi {
         )
         .await
         .map_err(create_action_status)?;
+        self.publish_terminal_configuration_change();
         Ok(Response::new(CreateTerminalActionResponse {
             terminal_action_id: *action_id.as_ref(),
         }))
@@ -140,6 +155,7 @@ impl TerminalActionService for TerminalActionApi {
         )
         .await
         .map_err(update_action_status)?;
+        self.publish_terminal_configuration_change();
         Ok(Response::new(UpdateTerminalActionResponse {}))
     }
 
@@ -157,6 +173,7 @@ impl TerminalActionService for TerminalActionApi {
         )
         .await
         .map_err(delete_action_status)?;
+        self.publish_terminal_configuration_change();
         Ok(Response::new(DeleteTerminalActionResponse {}))
     }
 
@@ -200,6 +217,7 @@ impl TerminalActionService for TerminalActionApi {
         )
         .await
         .map_err(replace_action_placements_status)?;
+        self.publish_terminal_configuration_change();
         Ok(Response::new(ReplaceTerminalActionPlacementsResponse {}))
     }
 
@@ -250,6 +268,7 @@ impl TerminalActionService for TerminalActionApi {
         )
         .await
         .map_err(replace_command_palette_menu_graph_status)?;
+        self.publish_terminal_configuration_change();
         Ok(Response::new(ReplaceCommandPaletteMenuGraphResponse {}))
     }
 
@@ -302,6 +321,7 @@ impl TerminalActionService for TerminalActionApi {
         )
         .await
         .map_err(replace_terminal_keybar_status)?;
+        self.publish_terminal_configuration_change();
         Ok(Response::new(ReplaceTerminalKeybarResponse {}))
     }
     async fn get_terminal_layouts(
@@ -315,28 +335,43 @@ impl TerminalActionService for TerminalActionApi {
         &self,
         request: Request<mimux_wire::pb::CreateTerminalLayoutRequest>,
     ) -> Result<Response<mimux_wire::pb::CreateTerminalLayoutResponse>, Status> {
-        layouts::create_terminal_layout(&self.state, request).await
+        let response = layouts::create_terminal_layout(&self.state, request).await?;
+        self.publish_terminal_configuration_change();
+        Ok(response)
     }
 
     async fn update_terminal_layout(
         &self,
         request: Request<mimux_wire::pb::UpdateTerminalLayoutRequest>,
     ) -> Result<Response<mimux_wire::pb::UpdateTerminalLayoutResponse>, Status> {
-        layouts::update_terminal_layout(&self.state, request).await
+        let response = layouts::update_terminal_layout(&self.state, request).await?;
+        self.publish_terminal_configuration_change();
+        Ok(response)
     }
 
     async fn delete_terminal_layout(
         &self,
         request: Request<mimux_wire::pb::DeleteTerminalLayoutRequest>,
     ) -> Result<Response<mimux_wire::pb::DeleteTerminalLayoutResponse>, Status> {
-        layouts::delete_terminal_layout(&self.state, request).await
+        let response = layouts::delete_terminal_layout(&self.state, request).await?;
+        self.publish_terminal_configuration_change();
+        // Deletion restores inheritance for every project and profile that selected the layout.
+        self.state
+            .committed_changes
+            .publish(CommittedChange::ProjectCatalog);
+        self.state
+            .committed_changes
+            .publish(CommittedChange::ProfileSettings);
+        Ok(response)
     }
 
     async fn set_default_terminal_layout(
         &self,
         request: Request<mimux_wire::pb::SetDefaultTerminalLayoutRequest>,
     ) -> Result<Response<mimux_wire::pb::SetDefaultTerminalLayoutResponse>, Status> {
-        layouts::set_default_terminal_layout(&self.state, request).await
+        let response = layouts::set_default_terminal_layout(&self.state, request).await?;
+        self.publish_terminal_configuration_change();
+        Ok(response)
     }
 
     async fn list_terminal_keybars(
@@ -357,28 +392,36 @@ impl TerminalActionService for TerminalActionApi {
         &self,
         request: Request<mimux_wire::pb::CreateTerminalKeybarRequest>,
     ) -> Result<Response<mimux_wire::pb::CreateTerminalKeybarResponse>, Status> {
-        layouts::create_terminal_keybar(&self.state, request).await
+        let response = layouts::create_terminal_keybar(&self.state, request).await?;
+        self.publish_terminal_configuration_change();
+        Ok(response)
     }
 
     async fn delete_terminal_keybar(
         &self,
         request: Request<mimux_wire::pb::DeleteTerminalKeybarRequest>,
     ) -> Result<Response<mimux_wire::pb::DeleteTerminalKeybarResponse>, Status> {
-        layouts::delete_terminal_keybar(&self.state, request).await
+        let response = layouts::delete_terminal_keybar(&self.state, request).await?;
+        self.publish_terminal_configuration_change();
+        Ok(response)
     }
 
     async fn create_command_palette_menu_graph(
         &self,
         request: Request<mimux_wire::pb::CreateCommandPaletteMenuGraphRequest>,
     ) -> Result<Response<mimux_wire::pb::CreateCommandPaletteMenuGraphResponse>, Status> {
-        layouts::create_command_palette_menu_graph(&self.state, request).await
+        let response = layouts::create_command_palette_menu_graph(&self.state, request).await?;
+        self.publish_terminal_configuration_change();
+        Ok(response)
     }
 
     async fn delete_command_palette_menu_graph(
         &self,
         request: Request<mimux_wire::pb::DeleteCommandPaletteMenuGraphRequest>,
     ) -> Result<Response<mimux_wire::pb::DeleteCommandPaletteMenuGraphResponse>, Status> {
-        layouts::delete_command_palette_menu_graph(&self.state, request).await
+        let response = layouts::delete_command_palette_menu_graph(&self.state, request).await?;
+        self.publish_terminal_configuration_change();
+        Ok(response)
     }
 }
 

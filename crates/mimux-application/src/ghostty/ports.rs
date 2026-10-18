@@ -1,7 +1,8 @@
 use std::path::Path;
 
 use mimux_models::{
-    Profile, ProfileId, Project, ProjectId, SessionName, TerminalShellLifecycle,
+    HostSession, Profile, ProfileId, Project, ProjectId, RemoteHost, SessionName,
+    TerminalShellLifecycle,
     ghostty::{ActivationToken, Appearance},
 };
 use mimux_wire::ghostty::{Action, SavedSettings, State};
@@ -21,21 +22,29 @@ pub trait DesktopClient: Send + Sync + 'static {
         project: &ProjectId,
         session: &SessionName,
     ) -> impl Future<Output = anyhow::Result<()>> + Send;
-    /// Ends a multiplexer session and closes its saved tabs on every client; succeeds when the
-    /// session is already gone.
+    /// Creates a project's session on another host through the server, which asks that host's
+    /// own Mimux to place it in the project's directory there.
+    fn create_remote_session(
+        &self,
+        host: &RemoteHost,
+        project: &ProjectId,
+        session: &SessionName,
+    ) -> impl Future<Output = anyhow::Result<()>> + Send;
+    /// Ends a multiplexer session, on this machine or through its host's own Mimux, and closes
+    /// its saved tabs on every client; succeeds when the session is already gone.
     fn delete_session(
         &self,
-        session: &SessionName,
+        session: &HostSession,
     ) -> impl Future<Output = anyhow::Result<()>> + Send;
     fn open_tab(
         &self,
         profile: ProfileId,
-        session: &SessionName,
+        session: &HostSession,
     ) -> impl Future<Output = anyhow::Result<()>> + Send;
     fn close_tab(
         &self,
         profile: ProfileId,
-        session: &SessionName,
+        session: &HostSession,
     ) -> impl Future<Output = anyhow::Result<()>> + Send;
 }
 
@@ -46,13 +55,23 @@ pub struct NativeTab {
     pub title: String,
 }
 
+pub struct NativeSessionTab {
+    pub key: String,
+    pub session: HostSession,
+    pub title: String,
+}
+
+pub struct NativeTabUpdate {
+    pub close: Vec<u64>,
+    pub create: Vec<NativeSessionTab>,
+    pub order: Vec<String>,
+}
+
 pub trait DesktopRenderer: Send + Sync + 'static {
     fn tabs(&self) -> impl Future<Output = anyhow::Result<Vec<NativeTab>>> + Send;
-    fn create_session_tab(
+    fn update_tabs(
         &self,
-        key: &str,
-        session: &SessionName,
-        title: &str,
+        update: &NativeTabUpdate,
     ) -> impl Future<Output = anyhow::Result<()>> + Send;
     fn create_picker_tab(&self) -> impl Future<Output = anyhow::Result<()>> + Send;
     fn close_tab(&self, id: u64) -> impl Future<Output = anyhow::Result<()>> + Send;
@@ -62,7 +81,6 @@ pub trait DesktopRenderer: Send + Sync + 'static {
         &self,
         activation_token: Option<&ActivationToken>,
     ) -> impl Future<Output = anyhow::Result<()>> + Send;
-    fn move_tab(&self, id: u64, position: u32) -> impl Future<Output = anyhow::Result<()>> + Send;
     fn set_tab_title(
         &self,
         id: u64,

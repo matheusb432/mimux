@@ -1,7 +1,7 @@
 use std::time::Instant;
 
 use mimux_models::{
-    ProfileId, SessionName,
+    HostSession, ProfileId, RemoteHost, SessionName,
     ghostty::{ActivationToken, PreviewOwner},
 };
 use mimux_wire::ghostty::Action;
@@ -13,7 +13,7 @@ use super::{
     ports::{DesktopClient, DesktopRenderer, DesktopSettings},
     preview_desktop_appearance::{self, PreviewDesktopAppearance},
     restore_desktop_appearance::{self, RestoreDesktopAppearance},
-    save_desktop_appearance,
+    save_desktop_appearance, save_desktop_shaders,
 };
 
 pub struct ExecuteDesktopAction {
@@ -33,8 +33,7 @@ pub async fn execute(
         Action::State => {}
         Action::Refresh => {
             client.reconnect().await?;
-            desktop.state.catalog =
-                get_desktop_catalog::execute(desktop.profile_id, client).await?;
+            desktop.catalog = get_desktop_catalog::execute((), client).await?;
         }
         Action::Focus { activation_token } => {
             let activation_token = activation_token.map(ActivationToken::try_new).transpose()?;
@@ -50,22 +49,32 @@ pub async fn execute(
             )
             .await;
         }
-        Action::Open { session } => {
-            open_desktop_session::execute(decode_session_name(session)?, desktop, client, renderer)
-                .await?;
-        }
-        Action::Close { session } => {
-            close_desktop_session::execute(
-                decode_session_name(session)?,
+        Action::Open { session, host } => {
+            open_desktop_session::execute(
+                decode_host_session(host, session)?,
                 desktop,
                 client,
                 renderer,
             )
             .await?;
         }
-        Action::Kill { session } => {
-            kill_desktop_session::execute(decode_session_name(session)?, desktop, client, renderer)
-                .await?;
+        Action::Close { session, host } => {
+            close_desktop_session::execute(
+                decode_host_session(host, session)?,
+                desktop,
+                client,
+                renderer,
+            )
+            .await?;
+        }
+        Action::Kill { session, host } => {
+            kill_desktop_session::execute(
+                decode_host_session(host, session)?,
+                desktop,
+                client,
+                renderer,
+            )
+            .await?;
         }
         Action::Preview { appearance, owner } => {
             preview_desktop_appearance::execute(
@@ -82,6 +91,9 @@ pub async fn execute(
         }
         Action::Save { owner } => {
             save_desktop_appearance::execute(&PreviewOwner::try_new(owner)?, desktop, settings)?;
+        }
+        Action::SaveShaders { owner } => {
+            save_desktop_shaders::execute(&PreviewOwner::try_new(owner)?, desktop, settings)?;
         }
         Action::Revert { owner } => {
             desktop.require_preview_owner(&PreviewOwner::try_new(owner)?)?;
@@ -100,6 +112,14 @@ pub async fn execute(
 fn decode_session_name(raw: String) -> anyhow::Result<SessionName> {
     let session = SessionName::try_new(raw)?;
     Ok(session)
+}
+
+fn decode_host_session(host: Option<String>, session: String) -> anyhow::Result<HostSession> {
+    let session = decode_session_name(session)?;
+    Ok(match host {
+        Some(host) => HostSession::remote(RemoteHost::try_new(host)?, session),
+        None => HostSession::local(session),
+    })
 }
 
 #[cfg(test)]

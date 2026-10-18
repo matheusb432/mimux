@@ -15,17 +15,23 @@ const TICKS_PER_SECOND_MAXIMUM: f64 = 24.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JoystickAxes {
+    Horizontal,
     Vertical,
     HorizontalAndVertical,
 }
 
 impl JoystickAxes {
     pub(super) fn includes_horizontal(self) -> bool {
-        self == Self::HorizontalAndVertical
+        self != Self::Vertical
+    }
+
+    pub(super) fn includes_vertical(self) -> bool {
+        self != Self::Horizontal
     }
 
     fn name(self) -> &'static str {
         match self {
+            Self::Horizontal => "horizontal",
             Self::Vertical => "vertical",
             Self::HorizontalAndVertical => "both",
         }
@@ -33,13 +39,14 @@ impl JoystickAxes {
 
     fn role(self) -> &'static str {
         match self {
-            Self::Vertical => "slider",
+            Self::Horizontal | Self::Vertical => "slider",
             Self::HorizontalAndVertical => "group",
         }
     }
 
     fn aria_orientation(self) -> Option<&'static str> {
         match self {
+            Self::Horizontal => Some("horizontal"),
             Self::Vertical => Some("vertical"),
             Self::HorizontalAndVertical => None,
         }
@@ -47,6 +54,7 @@ impl JoystickAxes {
 
     fn aria_keyshortcuts(self) -> &'static str {
         match self {
+            Self::Horizontal => "ArrowLeft ArrowRight",
             Self::Vertical => "ArrowUp ArrowDown",
             Self::HorizontalAndVertical => "ArrowUp ArrowRight ArrowDown ArrowLeft",
         }
@@ -54,6 +62,10 @@ impl JoystickAxes {
 
     fn value_percentage(self, offset_pixels: AnalogOffsetPixels) -> Option<String> {
         match self {
+            Self::Horizontal => Some(format!(
+                "{:.0}",
+                offset_pixels.horizontal / TRACK_HALF_PIXELS * 100.0
+            )),
             Self::Vertical => Some(format!(
                 "{:.0}",
                 offset_pixels.vertical / TRACK_HALF_PIXELS * 100.0
@@ -73,6 +85,7 @@ pub fn Joystick(
     on_drive_end: Callback<()>,
     #[prop(optional, into)] disabled: Signal<bool>,
     #[prop(optional)] initial_tick_on_engage: bool,
+    #[prop(default = TICKS_PER_SECOND_MAXIMUM)] ticks_per_second_maximum: f64,
 ) -> impl IntoView {
     let interaction_surface = NodeRef::<html::Div>::new();
     let guarded_drive_start =
@@ -82,7 +95,7 @@ pub fn Joystick(
             axes,
             track_half_pixels: TRACK_HALF_PIXELS,
             dead_zone_pixels: DEAD_ZONE_PIXELS,
-            ticks_per_second_maximum: TICKS_PER_SECOND_MAXIMUM,
+            ticks_per_second_maximum,
             initial_tick_on_engage,
         },
         interaction_surface,
@@ -129,6 +142,7 @@ pub fn Joystick(
 #[component]
 fn JoystickEndStops(axes: JoystickAxes, active: RwSignal<bool>) -> impl IntoView {
     let horizontal = axes.includes_horizontal();
+    let vertical = axes.includes_vertical();
     view! {
         <span
             aria-hidden="true"
@@ -148,12 +162,14 @@ fn JoystickEndStops(axes: JoystickAxes, active: RwSignal<bool>) -> impl IntoView
             aria-hidden="true"
             data-direction="up"
             class="ui-joystick-marker"
+            data-hidden=(!vertical).to_string()
             data-active=move || active.get().to_string()
         ></span>
         <span
             aria-hidden="true"
             data-direction="down"
             class="ui-joystick-marker"
+            data-hidden=(!vertical).to_string()
             data-active=move || active.get().to_string()
         ></span>
     }

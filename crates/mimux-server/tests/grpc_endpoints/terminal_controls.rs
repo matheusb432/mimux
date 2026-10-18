@@ -68,6 +68,11 @@ fn arrangement() -> pb::TerminalControlVariants {
             TerminalControlWidget::ArrowKeys,
         ))
         .unwrap();
+    hidden
+        .add(TerminalControlTarget::Widget(
+            TerminalControlWidget::SessionNavigation,
+        ))
+        .unwrap();
     hidden.restore(
         TerminalControlFrame::try_new(640.0, 400.0).unwrap(),
         TerminalControlFrame::try_new(640.0, 800.0).unwrap(),

@@ -26,6 +26,8 @@ struct TerminalSelectionInteractionState {
     next_write_generation: Cell<u64>,
     drag: RefCell<TerminalSelectionDrag>,
     renderer_selection_shown: Cell<bool>,
+    /// xterm's latest range, which follows scrollback trimming unlike the drag's endpoints.
+    renderer_range_last: Cell<Option<TerminalSelectionRange>>,
     captured_host: RefCell<Option<web_sys::HtmlElement>>,
     alive: Cell<bool>,
     terminal_sessions_ctx: TerminalSessionsContext,
@@ -66,6 +68,7 @@ impl TerminalSelectionInteractionState {
 
     fn clear_renderer_selection(&self) {
         self.renderer_selection_shown.set(false);
+        self.renderer_range_last.set(None);
         self.terminal_sessions_ctx
             .with_active_capabilities_untracked(|capabilities| {
                 (capabilities.clear_selection)();
@@ -78,15 +81,27 @@ impl TerminalSelectionInteractionState {
             .flatten()
     }
 
-    /// xterm drops its selection on input and row-count resizes; leave selection mode with it.
-    fn finish_selection_dropped_by_renderer(&self) {
-        if self.alive.get()
-            && self.selecting.get_untracked()
-            && self.drag.borrow().is_idle()
-            && self.renderer_selection_shown.get()
-            && self.selection_range().is_none()
-        {
-            self.finish_selection();
+    /// xterm drops its selection on input, row-count resizes, and buffer switches, but only
+    /// Cancel and Escape end selection mode, so select the last range again.
+    fn restore_selection_dropped_by_renderer(&self) {
+        if !self.alive.get() || !self.selecting.get_untracked() {
+            return;
+        }
+        if let Some(range) = self.selection_range() {
+            self.renderer_range_last.set(Some(range));
+            return;
+        }
+        if !self.drag.borrow().is_idle() || !self.renderer_selection_shown.get() {
+            return;
+        }
+        match self.renderer_range_last.get() {
+            Some(range) => {
+                self.select(range.endpoints());
+                if self.selection_range().is_none() {
+                    self.finish_selection();
+                }
+            }
+            None => self.finish_selection(),
         }
     }
 
@@ -132,6 +147,7 @@ impl TerminalSelectionInteraction {
             next_write_generation: Cell::new(0),
             drag: RefCell::new(TerminalSelectionDrag::default()),
             renderer_selection_shown: Cell::new(false),
+            renderer_range_last: Cell::new(None),
             captured_host: RefCell::new(None),
             alive: Cell::new(true),
             terminal_sessions_ctx,
@@ -144,7 +160,7 @@ impl TerminalSelectionInteraction {
         let reconciled = interaction.clone();
         Effect::new(move |_| {
             terminal_sessions_ctx.selection_layout_changed.track();
-            reconciled.state.finish_selection_dropped_by_renderer();
+            reconciled.state.restore_selection_dropped_by_renderer();
         });
         on_cleanup({
             let interaction = interaction.clone();
@@ -206,6 +222,7 @@ impl TerminalSelectionInteraction {
             });
         if ready {
             self.state.renderer_selection_shown.set(false);
+            self.state.renderer_range_last.set(None);
             self.state.selecting.set(true);
         }
         ready

@@ -9,7 +9,7 @@ use mimux_models::{
 use mimux_wire::pb;
 
 use crate::{
-    shared::grpc::RequestError,
+    shared::grpc::{RequestError, settle_mutation},
     views::{
         projects::api::query::use_list_projects,
         terminal::{
@@ -43,10 +43,12 @@ pub(crate) fn use_root_menus()
 }
 
 pub(crate) fn invalidate_terminal_setups() {
-    let client = expect_context::<QueryClient>();
-    client.invalidate_query_scope(layouts_query());
-    client.invalidate_query_scope(keybars_query());
-    client.invalidate_query_scope(menus_query());
+    invalidate_terminal_setup_scopes(expect_context::<QueryClient>());
+}
+pub(crate) fn invalidate_terminal_setup_scopes(query_client: QueryClient) {
+    query_client.invalidate_query_scope(layouts_query());
+    query_client.invalidate_query_scope(keybars_query());
+    query_client.invalidate_query_scope(menus_query());
 }
 pub(crate) fn use_keybar_metadata(
     id: TerminalKeybarId,
@@ -160,14 +162,16 @@ pub(super) async fn create_layout(
     client: &MimuxClient,
     configuration: &mimux_models::terminal_layout::TerminalLayoutConfiguration,
 ) -> Result<TerminalLayoutId, RequestError> {
-    let response = client
-        .terminal_actions()
-        .create_terminal_layout(request(pb::CreateTerminalLayoutRequest {
-            configuration: Some(configuration.into()),
-        }))
-        .await?
-        .into_inner();
-    invalidate_terminal_setups();
+    let response = settle_mutation(
+        client
+            .terminal_actions()
+            .create_terminal_layout(request(pb::CreateTerminalLayoutRequest {
+                configuration: Some(configuration.into()),
+            }))
+            .await,
+        invalidate_terminal_setups,
+    )?
+    .into_inner();
     TerminalLayoutId::try_new(response.terminal_layout_id)
         .map_err(|_| RequestError::InvalidResponse)
 }
@@ -176,118 +180,113 @@ pub(super) async fn update_layout(
     id: TerminalLayoutId,
     changes: &mimux_models::terminal_layout::TerminalLayoutChanges,
 ) -> Result<(), RequestError> {
-    let result = client
-        .terminal_actions()
-        .update_terminal_layout(request(pb::UpdateTerminalLayoutRequest {
-            terminal_layout_id: *id.as_ref(),
-            changes: Some(changes.into()),
-        }))
-        .await
-        .map(|_| ())
-        .map_err(RequestError::from);
-    reconcile(&result);
-    result
+    settle_mutation(
+        client
+            .terminal_actions()
+            .update_terminal_layout(request(pb::UpdateTerminalLayoutRequest {
+                terminal_layout_id: *id.as_ref(),
+                changes: Some(changes.into()),
+            }))
+            .await,
+        invalidate_terminal_setups,
+    )
+    .map(drop)
 }
 pub(super) async fn delete_layout(
     client: &MimuxClient,
     id: TerminalLayoutId,
 ) -> Result<(), RequestError> {
-    let result = client
-        .terminal_actions()
-        .delete_terminal_layout(request(pb::DeleteTerminalLayoutRequest {
-            terminal_layout_id: *id.as_ref(),
-        }))
-        .await
-        .map(|_| ())
-        .map_err(RequestError::from);
-    reconcile(&result);
-    if result.is_ok() {
-        crate::views::projects::api::query::invalidate_project_queries();
-        crate::views::profiles::api::query::invalidate_profile_queries();
-    }
-    result
+    settle_mutation(
+        client
+            .terminal_actions()
+            .delete_terminal_layout(request(pb::DeleteTerminalLayoutRequest {
+                terminal_layout_id: *id.as_ref(),
+            }))
+            .await,
+        || {
+            invalidate_terminal_setups();
+            crate::views::projects::api::query::invalidate_project_queries();
+            crate::views::profiles::api::query::invalidate_profile_queries();
+        },
+    )
+    .map(drop)
 }
 pub(super) async fn set_default_layout(
     client: &MimuxClient,
     id: TerminalLayoutId,
 ) -> Result<(), RequestError> {
-    let result = client
-        .terminal_actions()
-        .set_default_terminal_layout(request(pb::SetDefaultTerminalLayoutRequest {
-            terminal_layout_id: *id.as_ref(),
-        }))
-        .await
-        .map(|_| ())
-        .map_err(RequestError::from);
-    reconcile(&result);
-    result
+    settle_mutation(
+        client
+            .terminal_actions()
+            .set_default_terminal_layout(request(pb::SetDefaultTerminalLayoutRequest {
+                terminal_layout_id: *id.as_ref(),
+            }))
+            .await,
+        invalidate_terminal_setups,
+    )
+    .map(drop)
 }
 pub(super) async fn create_keybar(
     client: &MimuxClient,
     title: &mimux_models::terminal_keybar::TerminalKeybarTitle,
     actions: &mimux_models::TerminalKeybarConfiguration,
 ) -> Result<TerminalKeybarId, RequestError> {
-    let result = client
-        .terminal_actions()
-        .create_terminal_keybar(request(pb::CreateTerminalKeybarRequest {
-            title: title.to_string(),
-            actions: actions.placements().iter().map(|id| *id.as_ref()).collect(),
-        }))
-        .await?
-        .into_inner();
-    invalidate_terminal_setups();
+    let result = settle_mutation(
+        client
+            .terminal_actions()
+            .create_terminal_keybar(request(pb::CreateTerminalKeybarRequest {
+                title: title.to_string(),
+                actions: actions.placements().iter().map(|id| *id.as_ref()).collect(),
+            }))
+            .await,
+        invalidate_terminal_setups,
+    )?
+    .into_inner();
     TerminalKeybarId::try_new(result.terminal_keybar_id).map_err(|_| RequestError::InvalidResponse)
 }
 pub(super) async fn create_menu(
     client: &MimuxClient,
     graph: &mimux_models::CmdPaletteMenuGraph,
 ) -> Result<CmdPaletteMenuId, RequestError> {
-    let result = client
-        .terminal_actions()
-        .create_command_palette_menu_graph(request(pb::CreateCommandPaletteMenuGraphRequest {
-            graph: Some(graph.into()),
-        }))
-        .await?
-        .into_inner();
-    invalidate_terminal_setups();
+    let result = settle_mutation(
+        client
+            .terminal_actions()
+            .create_command_palette_menu_graph(request(pb::CreateCommandPaletteMenuGraphRequest {
+                graph: Some(graph.into()),
+            }))
+            .await,
+        invalidate_terminal_setups,
+    )?
+    .into_inner();
     CmdPaletteMenuId::try_new(result.cmd_palette_menu_id).map_err(|_| RequestError::InvalidResponse)
 }
 pub(super) async fn delete_keybar(
     client: &MimuxClient,
     id: TerminalKeybarId,
 ) -> Result<(), RequestError> {
-    let result = client
-        .terminal_actions()
-        .delete_terminal_keybar(request(pb::DeleteTerminalKeybarRequest {
-            terminal_keybar_id: *id.as_ref(),
-        }))
-        .await
-        .map(|_| ())
-        .map_err(RequestError::from);
-    reconcile(&result);
-    result
+    settle_mutation(
+        client
+            .terminal_actions()
+            .delete_terminal_keybar(request(pb::DeleteTerminalKeybarRequest {
+                terminal_keybar_id: *id.as_ref(),
+            }))
+            .await,
+        invalidate_terminal_setups,
+    )
+    .map(drop)
 }
 pub(super) async fn delete_menu(
     client: &MimuxClient,
     id: CmdPaletteMenuId,
 ) -> Result<(), RequestError> {
-    let result = client
-        .terminal_actions()
-        .delete_command_palette_menu_graph(request(pb::DeleteCommandPaletteMenuGraphRequest {
-            cmd_palette_menu_id: *id.as_ref(),
-        }))
-        .await
-        .map(|_| ())
-        .map_err(RequestError::from);
-    reconcile(&result);
-    result
-}
-fn reconcile<T>(result: &Result<T, RequestError>) {
-    if result.is_ok()
-        || result
-            .as_ref()
-            .is_err_and(RequestError::requires_reconciliation)
-    {
-        invalidate_terminal_setups();
-    }
+    settle_mutation(
+        client
+            .terminal_actions()
+            .delete_command_palette_menu_graph(request(pb::DeleteCommandPaletteMenuGraphRequest {
+                cmd_palette_menu_id: *id.as_ref(),
+            }))
+            .await,
+        invalidate_terminal_setups,
+    )
+    .map(drop)
 }

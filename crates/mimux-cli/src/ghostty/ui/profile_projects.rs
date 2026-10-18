@@ -24,6 +24,7 @@ pub(super) struct ProjectEntry {
 }
 
 /// One profile's membership draft, compared against the membership it was loaded with.
+#[derive(Clone)]
 pub(super) struct ProfileProjectsEditor {
     profile: Profile,
     projects: Vec<Project>,
@@ -79,6 +80,14 @@ impl ProfileProjectsEditor {
             .map_err(|status| crate::rpc::error(&status))?;
         self.saved = self.draft.clone();
         Ok(true)
+    }
+
+    pub(super) fn reconcile(&mut self, updated: Self) {
+        self.profile = updated.profile;
+        self.projects = updated.projects;
+        self.saved = updated.saved;
+        self.draft = updated.draft;
+        self.select_row(self.selected_row);
     }
 
     pub(super) const fn profile(&self) -> &Profile {
@@ -209,21 +218,20 @@ async fn read(
     client: &MimuxClient,
     profile_id: ProfileId,
 ) -> anyhow::Result<(Profile, Vec<Project>)> {
-    let profile = client
-        .profiles()
-        .get_profile(request(pb::GetProfileRequest {
+    let mut profiles_client = client.profiles();
+    let mut projects_client = client.projects();
+    let (profile, projects) = tokio::try_join!(
+        profiles_client.get_profile(request(pb::GetProfileRequest {
             profile_id: *profile_id.as_ref(),
-        }))
-        .await
-        .map_err(|status| crate::rpc::error(&status))?
+        })),
+        projects_client.list_projects(request(pb::ListProjectsRequest {})),
+    )
+    .map_err(|status| crate::rpc::error(&status))?;
+    let profile = profile
         .into_inner()
         .profile
         .ok_or_else(|| anyhow::anyhow!("profile {profile_id} no longer exists"))?;
-    let projects = client
-        .projects()
-        .list_projects(request(pb::ListProjectsRequest {}))
-        .await
-        .map_err(|status| crate::rpc::error(&status))?
+    let projects = projects
         .into_inner()
         .projects
         .into_iter()

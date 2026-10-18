@@ -44,7 +44,7 @@ use mimux_application::{
 };
 use mimux_infra::web_push::WebPushGateway;
 use mimux_models::{
-    CmdPaletteMenuId, FileIconTheme, ProfileId, ProjectId, TerminalActionId,
+    CmdPaletteMenuId, FileIconTheme, ProfileId, ProjectId, SessionName, TerminalActionId,
     TerminalKeybarConfiguration, TerminalMultiplexer, TerminalShellLifecycle,
     terminal_controls::{
         TerminalControlAppearanceRevision, TerminalControlOpacityBehavior, TerminalControlTarget,
@@ -54,6 +54,8 @@ use mimux_models::{
 };
 use sqlx::Acquire as _;
 use tokio::runtime::Runtime;
+
+const ACTION_COUNT_SMALL: i64 = 32;
 
 #[allow(
     clippy::expect_used,
@@ -115,7 +117,7 @@ async fn measure_iterations<P, O>(
 
 fn bench_settings(c: &mut Criterion, runtime: &Runtime) -> Result<()> {
     let profile_id = ProfileId::try_new(1)?;
-    let fixture = || runtime.block_on(Fixture::new(8, 24));
+    let fixture = || runtime.block_on(Fixture::new(8, ACTION_COUNT_SMALL));
 
     let mut theme = FileIconTheme::CatppuccinLatte;
     bench_operation(
@@ -188,7 +190,7 @@ fn bench_settings(c: &mut Criterion, runtime: &Runtime) -> Result<()> {
 }
 
 fn bench_connections_push(c: &mut Criterion, runtime: &Runtime) -> Result<()> {
-    let fixture = || runtime.block_on(Fixture::new(8, 24));
+    let fixture = || runtime.block_on(Fixture::new(8, ACTION_COUNT_SMALL));
     bench_operation(
         c,
         "sqlite/connections/lan-existing",
@@ -224,6 +226,7 @@ fn bench_connections_push(c: &mut Criterion, runtime: &Runtime) -> Result<()> {
         },
         |key| assert_eq!(key.public_key()[0], 4),
     )?;
+    let indexed_session = SessionName::try_new("project-00-7".to_owned())?;
     for subscribed in [false, true] {
         let mut fixture = fixture()?;
         if !subscribed {
@@ -245,9 +248,10 @@ fn bench_connections_push(c: &mut Criterion, runtime: &Runtime) -> Result<()> {
                 Ok(list_push_targets::execute(request, &mut fixture.connection).await?)
             },
             |targets| {
+                assert_eq!(targets.is_empty(), !subscribed);
                 assert_eq!(
-                    targets.session_names().count(),
-                    if subscribed { 90 } else { 0 }
+                    targets.project_for_session(&indexed_session).is_some(),
+                    subscribed
                 );
             },
         )?;
@@ -256,9 +260,9 @@ fn bench_connections_push(c: &mut Criterion, runtime: &Runtime) -> Result<()> {
 }
 
 fn bench_action_reads(c: &mut Criterion, runtime: &Runtime) -> Result<()> {
-    let fixture = || runtime.block_on(Fixture::new(8, 24));
+    let fixture = || runtime.block_on(Fixture::new(8, ACTION_COUNT_SMALL));
     let keybar_id = TerminalKeybarId::try_new(1)?;
-    for count in [24, 256] {
+    for count in [ACTION_COUNT_SMALL, 256] {
         bench_operation(
             c,
             &format!("sqlite/actions/catalog-{count}"),
@@ -302,7 +306,7 @@ fn bench_action_reads(c: &mut Criterion, runtime: &Runtime) -> Result<()> {
 }
 
 fn bench_workspace_reads(c: &mut Criterion, runtime: &Runtime) -> Result<()> {
-    let fixture = || runtime.block_on(Fixture::new(8, 24));
+    let fixture = || runtime.block_on(Fixture::new(8, ACTION_COUNT_SMALL));
     let profile_id = ProfileId::try_new(1)?;
     let menu_id = CmdPaletteMenuId::try_new(1)?;
     bench_operation(
@@ -375,7 +379,7 @@ fn bench_keybar_writes(c: &mut Criterion, runtime: &Runtime) -> Result<()> {
 }
 
 fn bench_control_writes(c: &mut Criterion, runtime: &Runtime) -> Result<()> {
-    let fixture = || runtime.block_on(Fixture::new(8, 24));
+    let fixture = || runtime.block_on(Fixture::new(8, ACTION_COUNT_SMALL));
     let title = TerminalControlsTitle::try_new("Benchmark".to_owned())?;
     let variants = TerminalControlVariants::default();
     bench_operation(
@@ -429,7 +433,7 @@ fn bench_control_writes(c: &mut Criterion, runtime: &Runtime) -> Result<()> {
 }
 
 fn bench_profile_deletes(c: &mut Criterion, runtime: &Runtime) -> Result<()> {
-    let fixture = || runtime.block_on(Fixture::new(8, 24));
+    let fixture = || runtime.block_on(Fixture::new(8, ACTION_COUNT_SMALL));
     let profile_id = ProfileId::try_new(1)?;
     let deleted_profile = ProfileId::try_new(9)?;
     bench_operation(
@@ -481,7 +485,7 @@ fn bench_project_resume(c: &mut Criterion, runtime: &Runtime) -> Result<()> {
             c,
             &format!("sqlite/projects/resume-{profiles}-profiles"),
             runtime,
-            runtime.block_on(Fixture::new(profiles, 24))?,
+            runtime.block_on(Fixture::new(profiles, ACTION_COUNT_SMALL))?,
             async |fixture| {
                 pause_project::execute(
                     PauseProject {
@@ -510,7 +514,7 @@ fn bench_quick_read_policy(c: &mut Criterion, runtime: &Runtime) -> Result<()> {
         c,
         "sqlite/quick-read/cached-policy-30-projects",
         runtime,
-        runtime.block_on(Fixture::new(8, 24))?,
+        runtime.block_on(Fixture::new(8, ACTION_COUNT_SMALL))?,
         async |_| {
             Ok(GetTerminalQuickReadPolicy {
                 session_name: session_name.clone(),

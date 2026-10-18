@@ -1,6 +1,22 @@
 @use "../../../shared/styles/mixins" as ui;
 
 @mixin styles {
+  .files-entry {
+    display: flex;
+    align-items: center;
+    border-bottom: 1px solid var(--line);
+
+    &:last-child {
+      border-bottom: 0;
+    }
+
+    > .list-row {
+      min-width: 0;
+      flex: 1;
+      border-bottom: 0;
+    }
+  }
+
   .files-more-entries {
     padding-block: ui.space(4);
     text-align: center;

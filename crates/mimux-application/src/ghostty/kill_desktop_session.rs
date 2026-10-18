@@ -1,5 +1,4 @@
-use anyhow::Context as _;
-use mimux_models::SessionName;
+use mimux_models::HostSession;
 
 use super::{
     Desktop, get_desktop_catalog,
@@ -7,38 +6,48 @@ use super::{
     reconcile_desktop_tabs,
 };
 
-/// Ends a profile session's multiplexer session; the server closes its saved tabs everywhere.
+/// Ends a profile session's multiplexer session, on this machine or through its host's own
+/// Mimux; the server closes its saved tabs everywhere.
 #[cqrsy::command]
 pub async fn execute(
-    session: SessionName,
+    session: HostSession,
     desktop: &mut Desktop,
     client: &impl DesktopClient,
     renderer: &impl DesktopRenderer,
 ) -> anyhow::Result<()> {
     anyhow::ensure!(
-        desktop.state.connected,
+        desktop.connected,
         "desktop is reconnecting; retry after a fresh snapshot"
     );
-    let mut catalog = get_desktop_catalog::execute(desktop.profile_id, client).await?;
-    let entry = catalog
-        .sessions
-        .iter_mut()
-        .find(|entry| entry.session == session.as_ref())
-        .context("session does not belong to the desktop profile")?;
+    let mut catalog = get_desktop_catalog::execute((), client).await?;
+    anyhow::ensure!(
+        catalog
+            .sessions(desktop.profile_id, &desktop.hosts, &desktop.remote_tabs())
+            .iter()
+            .any(|entry| entry.in_profile && entry.session == session),
+        "session does not belong to the desktop profile"
+    );
     client.delete_session(&session).await?;
-    entry.live = false;
-    desktop.state.catalog = catalog;
+    match session.host() {
+        Some(host) => {
+            if let Some(state) = desktop.hosts.iter_mut().find(|state| &state.host == host) {
+                state.sessions.retain(|name| name != session.name());
+            }
+        }
+        None => catalog.live.retain(|live| live != session.name()),
+    }
+    desktop.catalog = catalog;
     desktop.remove_tab(&session);
     reconcile_desktop_tabs::execute((), desktop, renderer).await
 }
 
 #[cfg(test)]
 mod tests {
-    use mimux_models::{ProfileTerminalTab, ProfileTerminalTabs, ProjectId};
+    use mimux_models::{HostSession, ProfileTerminalTab, ProfileTerminalTabs, ProjectId};
 
     use crate::ghostty::{
-        DesktopEvent, apply_desktop_event, kill_desktop_session,
-        test_support::{fixture, id, session},
+        DesktopEvent, apply_desktop_event, kill_desktop_session, open_desktop_session,
+        test_support::{Settings, fixture, fixture_with, host, id, remote, session},
     };
 
     #[tokio::test]
@@ -52,17 +61,18 @@ mod tests {
                     id(1),
                     vec![ProfileTerminalTab::new(
                         ProjectId::try_new("ALP".to_owned())?,
-                        session("alpha"),
+                        HostSession::local(session("alpha")),
                     )],
                 )?,
             },
             &mut fixture.desktop,
             &mut fixture.client,
             &fixture.renderer,
+            &fixture.settings,
         )
         .await?;
         kill_desktop_session::execute(
-            session("alpha"),
+            HostSession::local(session("alpha")),
             &mut fixture.desktop,
             &fixture.client,
             &fixture.renderer,
@@ -76,6 +86,7 @@ mod tests {
             &mut fixture.desktop,
             &mut fixture.client,
             &fixture.renderer,
+            &fixture.settings,
         )
         .await?;
 
@@ -101,12 +112,13 @@ mod tests {
             &mut fixture.desktop,
             &mut fixture.client,
             &fixture.renderer,
+            &fixture.settings,
         )
         .await?;
 
         assert!(
             kill_desktop_session::execute(
-                session("beta"),
+                HostSession::local(session("beta")),
                 &mut fixture.desktop,
                 &fixture.client,
                 &fixture.renderer,
@@ -121,6 +133,56 @@ mod tests {
                 .lock()
                 .unwrap()
                 .contains(&session("beta"))
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn killing_a_remote_session_ends_it_through_the_server_and_closes_its_tab()
+    -> anyhow::Result<()> {
+        let mut fixture = fixture_with(&["notebook"], Settings::new()).await?;
+        fixture
+            .apply(DesktopEvent::RemoteSessions {
+                host: host("notebook"),
+                listing: Ok(vec![session("alpha-2")]),
+            })
+            .await?;
+        fixture
+            .apply(DesktopEvent::Snapshot {
+                generation: 1,
+                tabs: ProfileTerminalTabs::try_new(id(1), vec![])?,
+            })
+            .await?;
+        open_desktop_session::execute(
+            remote("notebook", "alpha-2"),
+            &mut fixture.desktop,
+            &fixture.client,
+            &fixture.renderer,
+        )
+        .await?;
+        assert_eq!(fixture.renderer.keys(), ["1:notebook:alpha-2"]);
+
+        kill_desktop_session::execute(
+            remote("notebook", "alpha-2"),
+            &mut fixture.desktop,
+            &fixture.client,
+            &fixture.renderer,
+        )
+        .await?;
+        assert_eq!(
+            *fixture.client.saved_tabs.lock().unwrap(),
+            [HostSession::local(session("alpha"))]
+        );
+        assert_eq!(fixture.renderer.keys(), ["settings"]);
+        assert!(
+            fixture
+                .desktop
+                .state()
+                .catalog
+                .sessions
+                .iter()
+                .filter(|entry| entry.host.is_some())
+                .all(|entry| !entry.live)
         );
         Ok(())
     }

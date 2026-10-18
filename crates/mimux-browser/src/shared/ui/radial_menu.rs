@@ -1,7 +1,7 @@
 #[path = "radial_menu/use_radial_menu.rs"]
 pub mod use_radial_menu;
 
-use std::{fmt, sync::Arc, time::Duration};
+use std::{collections::HashSet, fmt, sync::Arc, time::Duration};
 
 use leptos::{
     html,
@@ -135,7 +135,7 @@ impl RadialMenuItems {
                 maximum: RADIAL_MENU_ITEMS_MAX,
             });
         }
-        let mut keys = std::collections::HashSet::with_capacity(items.len());
+        let mut keys = HashSet::with_capacity(items.len());
         if let Some(duplicate) = items.iter().find(|item| !keys.insert(item.key.clone())) {
             return Err(RadialMenuItemsError::DuplicateKey {
                 key: duplicate.key.to_string(),
@@ -195,7 +195,7 @@ pub struct RadialMenuGraph {
 
 fn missing_target_key<'a>(
     wheel: &'a RadialMenuWheel,
-    wheel_keys: &std::collections::HashSet<RadialMenuKey>,
+    wheel_keys: &HashSet<RadialMenuKey>,
 ) -> Option<&'a RadialMenuKey> {
     wheel.items.iter().find_map(|item| match &item.target {
         RadialMenuItemTarget::Menu(target_key) if !wheel_keys.contains(target_key) => {
@@ -207,7 +207,7 @@ fn missing_target_key<'a>(
 
 fn missing_target<'a>(
     wheels: &'a [RadialMenuWheel],
-    wheel_keys: &std::collections::HashSet<RadialMenuKey>,
+    wheel_keys: &HashSet<RadialMenuKey>,
 ) -> Option<(&'a RadialMenuKey, &'a RadialMenuKey)> {
     wheels.iter().find_map(|wheel| {
         missing_target_key(wheel, wheel_keys).map(|target_key| (&wheel.key, target_key))
@@ -224,7 +224,7 @@ impl RadialMenuGraph {
             return Err(RadialMenuGraphError::Empty);
         }
 
-        let mut wheel_keys = std::collections::HashSet::with_capacity(wheels.len());
+        let mut wheel_keys = HashSet::with_capacity(wheels.len());
         if let Some(duplicate) = wheels
             .iter()
             .find(|wheel| !wheel_keys.insert(wheel.key.clone()))
@@ -361,24 +361,18 @@ const RADIAL_MENU_REVEAL_DELAYS: [RadialMenuRevealDelay; RADIAL_MENU_ITEMS_MAX] 
     RadialMenuRevealDelay::Fourth,
     RadialMenuRevealDelay::Fifth,
 ];
-const RADIAL_MENU_POSITION_INDICES_0: [usize; 0] = [];
-const RADIAL_MENU_POSITION_INDICES_1: [usize; 1] = [0];
-const RADIAL_MENU_POSITION_INDICES_2: [usize; 2] = [0, 3];
-const RADIAL_MENU_POSITION_INDICES_3: [usize; 3] = [0, 2, 4];
-const RADIAL_MENU_POSITION_INDICES_4: [usize; 4] = [0, 1, 3, 5];
-const RADIAL_MENU_POSITION_INDICES_5: [usize; 5] = [0, 1, 2, 4, 5];
-const RADIAL_MENU_POSITION_INDICES_6: [usize; 6] = [0, 1, 2, 3, 4, 5];
+const RADIAL_MENU_POSITION_INDICES: [&[usize]; RADIAL_MENU_ITEMS_MAX + 1] = [
+    &[],
+    &[0],
+    &[0, 3],
+    &[0, 2, 4],
+    &[0, 1, 3, 5],
+    &[0, 1, 2, 4, 5],
+    &[0, 1, 2, 3, 4, 5],
+];
 
 fn radial_menu_position_indices(item_count: usize) -> &'static [usize] {
-    match item_count {
-        0 => &RADIAL_MENU_POSITION_INDICES_0,
-        1 => &RADIAL_MENU_POSITION_INDICES_1,
-        2 => &RADIAL_MENU_POSITION_INDICES_2,
-        3 => &RADIAL_MENU_POSITION_INDICES_3,
-        4 => &RADIAL_MENU_POSITION_INDICES_4,
-        5 => &RADIAL_MENU_POSITION_INDICES_5,
-        _ => &RADIAL_MENU_POSITION_INDICES_6,
-    }
+    RADIAL_MENU_POSITION_INDICES[item_count.min(RADIAL_MENU_ITEMS_MAX)]
 }
 
 #[component]
@@ -715,10 +709,7 @@ fn RadialMenuTrigger(
         >
             <span
                 class="ui-radial-menu-trigger-icon"
-                style:transform=move || radial_menu_trigger_icon_transform(
-                    expanded.get(),
-                    nested.get(),
-                )
+                style:transform=move || radial_menu_trigger_icon_transform(expanded.get())
             >
                 {move || {
                     let icon = if nested.get() {
@@ -755,10 +746,11 @@ fn focus_radial_menu_trigger(trigger_ref: NodeRef<html::Button>) {
     }
 }
 
-fn radial_menu_trigger_icon_transform(open: bool, nested: bool) -> &'static str {
-    match (open, nested) {
-        (false, _) => "translateY(0) scale(1.9) rotate(0deg)",
-        (true, _) => "translateY(-0.5rem) scale(1) rotate(0deg)",
+const fn radial_menu_trigger_icon_transform(open: bool) -> &'static str {
+    if open {
+        "translateY(-0.5rem) scale(1) rotate(0deg)"
+    } else {
+        "translateY(0) scale(1.9) rotate(0deg)"
     }
 }
 

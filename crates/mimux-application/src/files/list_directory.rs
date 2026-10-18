@@ -265,7 +265,8 @@ pub async fn execute(
         .collect::<Vec<_>>();
     sort_entries(&mut entries);
     if let Some(cursor) = query.page.cursor {
-        entries.retain(|entry| entry_key(entry) > cursor.after);
+        let start = entries.partition_point(|entry| entry_key(entry) <= cursor.after);
+        entries.drain(..start);
     }
     let has_more = entries.len() > query.page.size;
     entries.truncate(query.page.size);

@@ -12,6 +12,7 @@ pub(in crate::views::terminal) mod terminal_floating_control_visibility;
 pub(in crate::views::terminal) mod terminal_keybar;
 pub(in crate::views::terminal) mod terminal_keyboard_dpad;
 pub(in crate::views::terminal) mod terminal_keyboard_joystick;
+pub(in crate::views::terminal) mod terminal_navigation_joystick;
 pub(in crate::views::terminal) mod terminal_paste_interaction;
 pub(in crate::views::terminal) mod terminal_quick_read;
 pub(in crate::views::terminal) mod terminal_scroll_joystick;

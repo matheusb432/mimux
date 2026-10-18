@@ -34,15 +34,7 @@ impl FileOrderBy {
     ];
 
     pub(crate) fn from_storage(value: &str) -> Option<Self> {
-        match value {
-            "server" => Some(Self::Server),
-            "natural" => Some(Self::Natural),
-            "name-ascending" => Some(Self::NameAscending),
-            "name-descending" => Some(Self::NameDescending),
-            "modified-newest" => Some(Self::ModifiedNewest),
-            "modified-oldest" => Some(Self::ModifiedOldest),
-            _ => None,
-        }
+        Self::ALL.into_iter().find(|by| by.storage_value() == value)
     }
 
     pub(crate) const fn storage_value(self) -> &'static str {

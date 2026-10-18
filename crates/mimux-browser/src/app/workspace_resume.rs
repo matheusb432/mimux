@@ -2,14 +2,17 @@ use std::{fmt, str::FromStr};
 
 use leptos::prelude::*;
 use leptos_router::{NavigateOptions, hooks::use_location};
-use mimux_models::{ProfileId, SessionName};
+use mimux_models::{HostSession, ProfileId};
 
 use super::{
     application_router::AppRoute,
     workspace_route::{SECTION_QUERY, TERMINAL_QUERY},
 };
 use crate::{
-    shared::{browser_storage::BrowserStorageKey, unsaved_changes::use_guarded_navigate},
+    shared::{
+        browser_storage::{BrowserStorageKey, local_storage},
+        unsaved_changes::use_guarded_navigate,
+    },
     views::{
         profiles::api::query::use_get_active_profile,
         projects::workspace_navigation::ProjectSection,
@@ -60,9 +63,7 @@ pub(super) fn provide_workspace_resume() {
         let Some(Ok(Some(profile))) = profile.get() else {
             return;
         };
-        let Some(storage) =
-            web_sys::window().and_then(|window| window.local_storage().ok().flatten())
-        else {
+        let Some(storage) = local_storage() else {
             return;
         };
         let path = location.pathname.get();
@@ -114,7 +115,7 @@ fn valid_workspace_url(value: &str) -> bool {
         .collect::<std::collections::HashMap<_, _>>();
     query
         .remove(TERMINAL_QUERY)
-        .is_some_and(|name| SessionName::try_new(name).is_ok())
+        .is_some_and(|name| HostSession::from_key(&name).is_some())
         && query
             .get(SECTION_QUERY)
             .is_none_or(|section| ProjectSection::parse(section).is_some())
@@ -132,7 +133,7 @@ mod tests {
         assert_eq!(decoded.to_string(), stored);
         for invalid in [
             "0\n/workspaces/projects/mux/1/files",
-            "2\n/workspaces/projects/mux/8/files",
+            "2\n/workspaces/projects/mux/0/files",
             "2\n/settings/system",
             "not-a-profile\n/",
         ] {

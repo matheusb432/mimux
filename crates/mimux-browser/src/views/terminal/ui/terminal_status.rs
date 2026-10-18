@@ -1,7 +1,7 @@
 use leptos::prelude::*;
 use leptos_i18n::t_string;
 use mimux_i18n::use_i18n;
-use mimux_models::SessionName;
+use mimux_models::HostSession;
 
 use super::super::{
     terminal_activity::TerminalActivityContext,
@@ -38,7 +38,7 @@ pub(in crate::views::terminal) fn TerminalStatusAnnouncement() -> impl IntoView 
     }
 }
 
-fn use_terminal_session_status(selected: SessionName) -> Memo<Option<TerminalStatus>> {
+fn use_terminal_session_status(selected: HostSession) -> Memo<Option<TerminalStatus>> {
     let terminal_sessions = expect_context::<TerminalSessionsContext>().sessions;
     Memo::new(move |_| {
         terminal_sessions.with(|sessions| sessions.find(&selected).map(TerminalSession::status))
@@ -47,8 +47,8 @@ fn use_terminal_session_status(selected: SessionName) -> Memo<Option<TerminalSta
 
 #[component]
 pub(in crate::views::terminal) fn TerminalSessionStatusGlyph(
-    names: Vec<SessionName>,
-    selected: SessionName,
+    names: Vec<HostSession>,
+    selected: HostSession,
     #[prop(default = 16)] size: u8,
 ) -> impl IntoView {
     let i18n = use_i18n();
@@ -114,13 +114,11 @@ pub(in crate::views::terminal) fn TerminalStatusGlyph(
         kind,
         TerminalStatusKind::Connecting | TerminalStatusKind::Reconnecting
     );
-    let attempt = show_attempt
-        .then(|| match status {
-            TerminalStatus::Connecting => Some(0),
-            TerminalStatus::Reconnecting { attempt } => Some(attempt.number()),
-            _ => None,
-        })
-        .flatten();
+    let attempt = match status {
+        TerminalStatus::Connecting if show_attempt => Some(0),
+        TerminalStatus::Reconnecting { attempt } if show_attempt => Some(attempt.number()),
+        _ => None,
+    };
 
     view! {
         <span

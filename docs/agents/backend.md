@@ -9,6 +9,7 @@ The server owns process composition, argument parsing, gRPC and WebTransport tra
 An endpoint decodes the request, calls exactly one application operation, and maps its result.
 Compose feature decisions or multiple operations in the application crate.
 Keep byte and event pumps in the server.
+After every successful mutation of state that live views follow, publish its [committed change](../../crates/mimux-server/src/state.rs); stream watchers, attention pushes, and clients' catalog caches reload only from these events.
 Give each bridge one cancellation owner, join spawned work, and bound queues, admission, waits, and shutdown.
 Abort-on-drop is a fallback; join work on ordinary shutdown.
 Keep blocking reads, process shutdown, and thread joins off asynchronous workers.

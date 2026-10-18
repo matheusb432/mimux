@@ -11,6 +11,8 @@ pub enum TerminalOutputEvent {
     Ready,
     Bell,
     Notification(TerminalNotification),
+    /// A pane set its title; the next inspection reads it.
+    TitleSet,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

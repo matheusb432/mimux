@@ -320,10 +320,7 @@ async fn profile_terminal_tabs_stream_initial_and_mutated_snapshots() -> TestRes
     assert_eq!(next_tabs(&mut another_updates).await?.tabs, no_tabs);
 
     client
-        .open_profile_terminal_tab(OpenProfileTerminalTabRequest {
-            profile_id,
-            session_name: "mimux".to_owned(),
-        })
+        .open_profile_terminal_tab(open_local_tab(profile_id, "mimux"))
         .await?;
     let opened = next_tabs(&mut updates).await?;
     assert_eq!(opened.tabs.len(), 1);
@@ -332,10 +329,7 @@ async fn profile_terminal_tabs_stream_initial_and_mutated_snapshots() -> TestRes
     assert_eq!(next_tabs(&mut another_updates).await?.tabs, opened.tabs);
 
     client
-        .open_profile_terminal_tab(OpenProfileTerminalTabRequest {
-            profile_id,
-            session_name: "mimux-1".to_owned(),
-        })
+        .open_profile_terminal_tab(open_local_tab(profile_id, "mimux-1"))
         .await?;
     let second = next_tabs(&mut updates).await?;
     assert_eq!(
@@ -351,7 +345,9 @@ async fn profile_terminal_tabs_stream_initial_and_mutated_snapshots() -> TestRes
     client
         .close_profile_terminal_tabs(CloseProfileTerminalTabsRequest {
             profile_id,
-            session_names: vec!["mimux-1".to_owned()],
+            sessions: vec![mimux_wire::pb::HostSessionName::from(&local_session(
+                "mimux-1",
+            ))],
         })
         .await?;
     let closed = next_tabs(&mut updates).await?;
@@ -360,10 +356,7 @@ async fn profile_terminal_tabs_stream_initial_and_mutated_snapshots() -> TestRes
     assert_eq!(next_tabs(&mut another_updates).await?.tabs, closed.tabs);
 
     let status = client
-        .open_profile_terminal_tab(OpenProfileTerminalTabRequest {
-            profile_id,
-            session_name: "scratch".to_owned(),
-        })
+        .open_profile_terminal_tab(open_local_tab(profile_id, "scratch"))
         .await
         .unwrap_err();
     assert_eq!(status.code(), tonic::Code::FailedPrecondition);
@@ -374,6 +367,18 @@ async fn profile_terminal_tabs_stream_initial_and_mutated_snapshots() -> TestRes
     );
 
     server.stop().await
+}
+
+fn local_session(name: &str) -> mimux_models::HostSession {
+    mimux_models::HostSession::local(mimux_models::SessionName::try_new(name.to_owned()).unwrap())
+}
+
+fn open_local_tab(profile_id: i64, session_name: &str) -> OpenProfileTerminalTabRequest {
+    OpenProfileTerminalTabRequest {
+        profile_id,
+        session_name: session_name.to_owned(),
+        host: None,
+    }
 }
 
 #[tokio::test]
@@ -400,6 +405,7 @@ async fn profile_terminal_tabs_stream_follows_project_reordering() -> TestResult
         tabs.open_profile_terminal_tab(OpenProfileTerminalTabRequest {
             profile_id,
             session_name: session_name.to_owned(),
+            host: None,
         })
         .await?;
     }

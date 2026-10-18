@@ -1,10 +1,10 @@
-use mimux_models::{SessionName, ghostty::ActivationToken};
+use mimux_models::{HostSession, ghostty::ActivationToken};
 
 use super::{Desktop, is_picker_key, ports::DesktopRenderer};
 
 pub enum FocusDesktop {
     Picker,
-    Session(SessionName),
+    Session(HostSession),
     Window(Option<ActivationToken>),
 }
 

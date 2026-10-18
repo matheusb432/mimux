@@ -1,5 +1,7 @@
 use anyhow::Context as _;
-use mimux_models::{PROFILE_TERMINAL_TABS_MAX, ProfileId, ProfileTerminalTabs, SessionName};
+use mimux_models::{
+    HostSession, PROFILE_TERMINAL_TABS_MAX, ProfileId, ProfileTerminalTabs, RemoteHost,
+};
 use thiserror::Error;
 
 use super::persistence;
@@ -8,30 +10,38 @@ use crate::database;
 #[derive(Debug)]
 pub struct OpenProfileTerminalTab {
     pub profile_id: ProfileId,
-    pub session_name: SessionName,
+    pub session: HostSession,
 }
 
 #[derive(Debug, Error)]
 pub enum OpenProfileTerminalTabError {
     #[error("profile not found: {0}")]
     ProfileNotFound(ProfileId),
-    #[error("terminal session is not managed by profile {profile_id}: {session_name}")]
+    #[error("terminal session is not managed by profile {profile_id}: {session}")]
     SessionNotManaged {
         profile_id: ProfileId,
-        session_name: SessionName,
+        session: HostSession,
     },
+    #[error("{0} is not a configured remote host")]
+    UnknownHost(RemoteHost),
     #[error("profile terminal tabs are at capacity: {0}")]
     Capacity(ProfileId),
     #[error(transparent)]
     Unexpected(#[from] anyhow::Error),
 }
 
-/// Saves one managed project session as an open tab.
+/// Saves one managed project session, on this machine or a configured host, as an open tab.
 #[cqrsy::command]
 pub async fn execute(
     command: OpenProfileTerminalTab,
     connection: &mut sqlx::SqliteConnection,
+    configured_hosts: &[RemoteHost],
 ) -> Result<ProfileTerminalTabs, OpenProfileTerminalTabError> {
+    if let Some(host) = command.session.host()
+        && !configured_hosts.contains(host)
+    {
+        return Err(OpenProfileTerminalTabError::UnknownHost(host.clone()));
+    }
     let mut transaction = database::begin_write(connection)
         .await
         .context("starting profile terminal tab open transaction")?;
@@ -43,31 +53,34 @@ pub async fn execute(
     let owner = persistence::resolve_managed_project_session(
         &mut transaction,
         command.profile_id,
-        &command.session_name,
+        command.session.name(),
     )
     .await?
     .ok_or_else(|| OpenProfileTerminalTabError::SessionNotManaged {
         profile_id: command.profile_id,
-        session_name: command.session_name.clone(),
+        session: command.session.clone(),
     })?;
 
+    let host = command.session.host().map(AsRef::<str>::as_ref);
     let exists = sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS(SELECT 1 FROM project_terminal_tab \
-         WHERE project_id = ?1 AND session_name = ?2)",
+         WHERE project_id = ?1 AND host IS ?2 AND session_name = ?3)",
     )
     .bind(owner.project_id.as_ref())
-    .bind(command.session_name.as_ref())
+    .bind(host)
+    .bind(command.session.name().as_ref())
     .fetch_one(&mut *transaction)
     .await
     .context("checking existing profile terminal tab")?;
     if !exists {
         ensure_capacity(&mut transaction, &owner.project_id).await?;
         sqlx::query(
-            "INSERT INTO project_terminal_tab (project_id, session_name) \
-             VALUES (?1, ?2)",
+            "INSERT INTO project_terminal_tab (project_id, host, session_name) \
+             VALUES (?1, ?2, ?3)",
         )
         .bind(owner.project_id.as_ref())
-        .bind(command.session_name.as_ref())
+        .bind(host)
+        .bind(command.session.name().as_ref())
         .execute(&mut *transaction)
         .await
         .context("opening profile terminal tab")?;

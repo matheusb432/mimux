@@ -183,6 +183,58 @@ async fn pages_have_a_total_order_and_continue_after_a_removed_entry() {
 }
 
 #[tokio::test]
+async fn continuation_tracks_entries_added_or_removed_around_an_absent_cursor() {
+    let home = tempfile::tempdir().unwrap();
+    for name in ["bravo", "delta"] {
+        std::fs::write(home.path().join(name), "").unwrap();
+    }
+    let file_system = TempFileSystem::new(home.path());
+    let database = TestDatabase::new().await;
+    let query = |token: Option<&str>| ListDirectory {
+        show_hidden_files: false,
+        target: DirectoryTarget::Home,
+        page: DirectoryPage::try_new(1, token).unwrap(),
+    };
+    let first = list_directory::execute(
+        query(None),
+        &file_system,
+        &PassThroughVisibility,
+        &database.db,
+    )
+    .await
+    .unwrap();
+    assert_eq!(first.entries[0].name, "bravo");
+    let token = first.next_page_token.unwrap();
+    for name in ["bravo", "delta"] {
+        std::fs::remove_file(home.path().join(name)).unwrap();
+    }
+    std::fs::write(home.path().join("alpha"), "").unwrap();
+    let empty = list_directory::execute(
+        query(Some(&token)),
+        &file_system,
+        &PassThroughVisibility,
+        &database.db,
+    )
+    .await
+    .unwrap();
+    assert_eq!(empty.entries, []);
+    assert!(empty.next_page_token.is_none());
+
+    std::fs::write(home.path().join("charlie"), "").unwrap();
+    let added = list_directory::execute(
+        query(Some(&token)),
+        &file_system,
+        &PassThroughVisibility,
+        &database.db,
+    )
+    .await
+    .unwrap();
+    assert_eq!(added.entries.len(), 1);
+    assert_eq!(added.entries[0].name, "charlie");
+    assert!(added.next_page_token.is_none());
+}
+
+#[tokio::test]
 async fn continuation_tokens_cannot_be_reused_for_another_directory() {
     let home = tempfile::tempdir().unwrap();
     std::fs::create_dir(home.path().join("child")).unwrap();

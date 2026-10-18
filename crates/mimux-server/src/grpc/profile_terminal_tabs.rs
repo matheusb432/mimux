@@ -6,12 +6,15 @@ use mimux_application::profile_terminal_tabs::{
     get_profile_terminal_tabs::{self, GetProfileTerminalTabsError},
     open_profile_terminal_tab::{self, OpenProfileTerminalTabError},
 };
-use mimux_models::{ProfileId, ProfileTerminalTabs, SessionName};
-use mimux_wire::pb::{
-    CloseProfileTerminalTabsRequest, CloseProfileTerminalTabsResponse, ErrorDetail, ErrorReason,
-    OpenProfileTerminalTabRequest, OpenProfileTerminalTabResponse, WatchProfileTerminalTabsRequest,
-    WatchProfileTerminalTabsResponse,
-    profile_terminal_tab_service_server::ProfileTerminalTabService,
+use mimux_models::{HostSession, ProfileId, ProfileTerminalTabs};
+use mimux_wire::{
+    decode_host_session,
+    pb::{
+        CloseProfileTerminalTabsRequest, CloseProfileTerminalTabsResponse, ErrorDetail,
+        ErrorReason, OpenProfileTerminalTabRequest, OpenProfileTerminalTabResponse,
+        WatchProfileTerminalTabsRequest, WatchProfileTerminalTabsResponse,
+        profile_terminal_tab_service_server::ProfileTerminalTabService,
+    },
 };
 use tonic::{Code, Request, Response, Status};
 
@@ -50,14 +53,16 @@ pub(crate) async fn watch(
         move |(mut receiver, state)| async move {
             loop {
                 match receiver.recv().await {
-                    Ok(CommittedChange::Profile(changed_profile_id))
+                    Ok(CommittedChange::ProfileMembership(changed_profile_id))
                         if changed_profile_id == profile_id => {}
-                    Ok(CommittedChange::ProjectCatalog)
+                    Ok(CommittedChange::ProjectCatalog | CommittedChange::ProjectTerminalTabs)
                     | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                     Ok(
-                        CommittedChange::Profile(_)
+                        CommittedChange::ProfileMembership(_)
+                        | CommittedChange::ProfileSettings
                         | CommittedChange::PushSubscriptions
-                        | CommittedChange::SystemSettings,
+                        | CommittedChange::SystemSettings
+                        | CommittedChange::TerminalConfiguration,
                     ) => {
                         continue;
                     }
@@ -82,20 +87,22 @@ impl ProfileTerminalTabService for ProfileTerminalTabApi {
     ) -> Result<Response<OpenProfileTerminalTabResponse>, Status> {
         let request = request.into_inner();
         let profile_id = decode_profile_id(request.profile_id)?;
-        let session_name = decode_session_name(request.session_name, "session_name")?;
+        let session = decode_host_session(request.host, request.session_name, "session_name")
+            .map_err(|error| invalid_argument(error.field()))?;
         let mut connection = acquire_database_connection(&self.state.database).await?;
         open_profile_terminal_tab::execute(
             open_profile_terminal_tab::OpenProfileTerminalTab {
                 profile_id,
-                session_name,
+                session,
             },
             &mut connection,
+            self.state.remote_hosts.configured(),
         )
         .await
         .map_err(open_status)?;
         self.state
             .committed_changes
-            .publish(CommittedChange::ProjectCatalog);
+            .publish(CommittedChange::ProjectTerminalTabs);
         Ok(Response::new(OpenProfileTerminalTabResponse {}))
     }
 
@@ -105,16 +112,17 @@ impl ProfileTerminalTabService for ProfileTerminalTabApi {
     ) -> Result<Response<CloseProfileTerminalTabsResponse>, Status> {
         let request = request.into_inner();
         let profile_id = decode_profile_id(request.profile_id)?;
-        let session_names = request
-            .session_names
+        let sessions = request
+            .sessions
             .into_iter()
-            .map(|session_name| decode_session_name(session_name, "session_names"))
-            .collect::<Result<Vec<_>, _>>()?;
+            .map(HostSession::try_from)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| invalid_argument("sessions"))?;
         let mut connection = acquire_database_connection(&self.state.database).await?;
         close_profile_terminal_tabs::execute(
             close_profile_terminal_tabs::CloseProfileTerminalTabs {
                 profile_id,
-                session_names,
+                sessions,
             },
             &mut connection,
         )
@@ -122,7 +130,7 @@ impl ProfileTerminalTabService for ProfileTerminalTabApi {
         .map_err(close_status)?;
         self.state
             .committed_changes
-            .publish(CommittedChange::ProjectCatalog);
+            .publish(CommittedChange::ProjectTerminalTabs);
         Ok(Response::new(CloseProfileTerminalTabsResponse {}))
     }
 }
@@ -143,10 +151,6 @@ fn encode_tabs(tabs: &ProfileTerminalTabs) -> WatchProfileTerminalTabsResponse {
     }
 }
 
-fn decode_session_name(value: String, field: &'static str) -> Result<SessionName, Status> {
-    SessionName::try_new(value).map_err(|_| invalid_argument(field))
-}
-
 fn get_status(error: GetProfileTerminalTabsError) -> Status {
     match error {
         GetProfileTerminalTabsError::ProfileNotFound(profile_id) => profile_not_found(profile_id),
@@ -165,16 +169,17 @@ fn open_status(error: OpenProfileTerminalTabError) -> Status {
         OpenProfileTerminalTabError::ProfileNotFound(profile_id) => profile_not_found(profile_id),
         OpenProfileTerminalTabError::SessionNotManaged {
             profile_id,
-            session_name,
+            session,
         } => status(
             Code::FailedPrecondition,
             "terminal session is not managed by the profile",
             ErrorDetail {
                 profile_id: Some(*profile_id.as_ref()),
-                session_name: Some(session_name.to_string()),
+                session_name: Some(session.name().to_string()),
                 ..error_detail(ErrorReason::ProfileTerminalSessionNotManaged)
             },
         ),
+        OpenProfileTerminalTabError::UnknownHost(_) => invalid_argument("host"),
         OpenProfileTerminalTabError::Capacity(profile_id) => status(
             Code::ResourceExhausted,
             "profile terminal tabs are at capacity",

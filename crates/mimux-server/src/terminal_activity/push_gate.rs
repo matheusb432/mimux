@@ -48,10 +48,13 @@ mod tests {
     }
 
     fn targets() -> PushTargets {
-        PushTargets::new([PushTarget::new(
-            ProjectName::try_new("Work".to_owned()).unwrap(),
-            ProjectMuxSessionName::try_new("work".to_owned()).unwrap(),
-        )])
+        PushTargets::new(
+            vec![PushTarget::new(
+                ProjectName::try_new("Work".to_owned()).unwrap(),
+                ProjectMuxSessionName::try_new("work".to_owned()).unwrap(),
+            )],
+            Vec::new(),
+        )
     }
 
     #[test]

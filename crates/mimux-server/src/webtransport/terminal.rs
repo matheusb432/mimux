@@ -6,9 +6,12 @@ use anyhow::Context as _;
 use futures_util::SinkExt as _;
 use mimux_application::{
     ports::{TerminalClientError, TerminalSession},
-    terminal::open_terminal::{self, Error, OpenTerminal},
+    terminal::{
+        open_remote_terminal::{self, OpenRemoteTerminal, OpenRemoteTerminalError},
+        open_terminal::{self, Error, OpenTerminal},
+    },
 };
-use mimux_models::terminal::SessionName;
+use mimux_models::{RemoteHost, terminal::SessionName};
 use mimux_wire::{
     pb,
     terminal::{
@@ -206,6 +209,63 @@ async fn handle_named_terminal_socket(
     .await
 }
 
+/// Relays a session on a configured host. Its quick-read paths, activity, and directories live on
+/// that host, so the stream reports none of them.
+async fn handle_remote_terminal_socket(
+    socket: StreamSocket,
+    state: AppState,
+    host: RemoteHost,
+    session_name: SessionName,
+    dimensions: TerminalDimensions,
+    cancellation: crate::connections::ConnectionCancellation,
+    bandwidth_mode: TerminalBandwidthMode,
+) -> anyhow::Result<()> {
+    let label = format!("{host}:{session_name}");
+    let opened = match open_remote_terminal::execute(
+        OpenRemoteTerminal {
+            host,
+            session_name,
+            dimensions,
+        },
+        &state.remote_hosts.snapshot(),
+        &state.remote_hosts.client,
+    )
+    .await
+    {
+        Ok(opened) => opened,
+        Err(OpenRemoteTerminalError::SessionNotFound(session)) => {
+            return reject(
+                socket,
+                TerminalRejection::SessionNotFound {
+                    session_name: session.name().clone(),
+                },
+            )
+            .await;
+        }
+        Err(error) => {
+            tracing::warn!(
+                session = %label,
+                error = format!("{error:#}"),
+                "remote terminal open failed"
+            );
+            return reject(socket, TerminalRejection::OpenFailed).await;
+        }
+    };
+    accept_terminal_socket(
+        socket,
+        opened.session,
+        label,
+        TerminalStreamPolicy {
+            reconnect: TerminalReconnectPolicy::Automatic,
+            state: TerminalStreamState::Fresh,
+            bandwidth: bandwidth_mode,
+        },
+        None,
+        cancellation,
+    )
+    .await
+}
+
 async fn handle_picker_terminal_socket(
     socket: StreamSocket,
     stream_state: StreamState,
@@ -261,18 +321,32 @@ pub(super) async fn handle_terminal_socket(
     };
 
     match target {
-        TerminalTarget::Named(session_name) => {
-            handle_named_terminal_socket(
-                socket,
-                state,
-                session_name,
-                dimensions,
-                visibility,
-                cancellation,
-                bandwidth_mode,
-            )
-            .await
-        }
+        TerminalTarget::Named(session) => match session.host() {
+            Some(host) => {
+                handle_remote_terminal_socket(
+                    socket,
+                    state.clone(),
+                    host.clone(),
+                    session.name().clone(),
+                    dimensions,
+                    cancellation,
+                    bandwidth_mode,
+                )
+                .await
+            }
+            None => {
+                handle_named_terminal_socket(
+                    socket,
+                    state,
+                    session.name().clone(),
+                    dimensions,
+                    visibility,
+                    cancellation,
+                    bandwidth_mode,
+                )
+                .await
+            }
+        },
         TerminalTarget::Picker => {
             handle_picker_terminal_socket(
                 socket,

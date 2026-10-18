@@ -30,6 +30,8 @@ pub struct TmuxOutputObserver {
     session_id: Vec<u8>,
     scanners: HashMap<TerminalPaneId, TerminalSignalScanner>,
     pane_output: Vec<u8>,
+    /// A title set beside an attention signal, reported after it.
+    deferred_event: Option<TerminalOutputEvent>,
 }
 
 impl TmuxOutputObserver {
@@ -76,6 +78,7 @@ impl TmuxOutputObserver {
             session_id: Vec::new(),
             scanners: HashMap::new(),
             pane_output: Vec::new(),
+            deferred_event: None,
         })
     }
 
@@ -137,13 +140,21 @@ impl TmuxOutputObserver {
         let payload = payload.strip_suffix(b"\n").unwrap_or(payload);
         unescape_control_output(payload, &mut self.pane_output)?;
         let signals = pane_scanner(&mut self.scanners, pane_id).scan(&self.pane_output);
-        Ok(match signals {
+        let title_set = signals.title_set.then_some(TerminalOutputEvent::TitleSet);
+        let attention = match signals {
             TerminalSignals {
                 notification: Some(notification),
                 ..
             } => Some(TerminalOutputEvent::Notification(notification)),
             TerminalSignals { bell: true, .. } => Some(TerminalOutputEvent::Bell),
             TerminalSignals { .. } => None,
+        };
+        Ok(match attention {
+            Some(event) => {
+                self.deferred_event = title_set;
+                Some(event)
+            }
+            None => title_set,
         })
     }
 }
@@ -204,6 +215,9 @@ impl TerminalOutputObserver for TmuxOutputObserver {
                 .await
                 .map_err(TerminalActivityInspectionError::Process)?;
             self.command_sent = true;
+        }
+        if let Some(event) = self.deferred_event.take() {
+            return Ok(event);
         }
         loop {
             let remaining = LINE_BYTES_MAX + 1 - self.line.len() as u64;
@@ -373,10 +387,9 @@ mod tests {
         );
         assert_eq!(private.dimensions(), before);
         private.respawn_unselected_pane("printf '\\033]0;title\\007new information'; sleep 30");
-        assert!(
-            tokio::time::timeout(Duration::from_millis(1200), observer.next_event())
-                .await
-                .is_err()
+        assert_eq!(
+            event_within_two_seconds(&mut observer).await,
+            TerminalOutputEvent::TitleSet
         );
         private.respawn_unselected_pane("printf '\\033]777;notify;Build;done\\033\\\\'; sleep 30");
         assert_eq!(
@@ -423,6 +436,7 @@ read -r command
 printf '%%output %%1 replay\\007\n%%begin 1 1 0\nmimux-output-observer-ready\n%%end 1 1 0\n'
 printf '%%window-renamed @1 title\n%%output %%1 data\\033]0;title\\007\n'
 printf '%%extended-output %%2 0 : \\033]777;notify;Build;\n%%output %%1 ring\\007\n'
+printf '%%output %%1 \\033]2;both\\007ring\\007\n'
 printf '%%extended-output %%2 0 : done \\134o/\\033\\134\n%%output %%1 bad\\9\n'
 exec cat
 ",
@@ -434,7 +448,10 @@ exec cat
         .unwrap();
         for expected in [
             TerminalOutputEvent::Ready,
+            TerminalOutputEvent::TitleSet,
             TerminalOutputEvent::Bell,
+            TerminalOutputEvent::Bell,
+            TerminalOutputEvent::TitleSet,
             TerminalOutputEvent::Notification(
                 TerminalNotification::from_text("Build", "done \\o/").unwrap(),
             ),

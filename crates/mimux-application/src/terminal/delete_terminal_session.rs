@@ -33,12 +33,13 @@ pub async fn execute(
         .await
         .map_err(DeleteTerminalSessionError::Worker)?
         .map_err(DeleteTerminalSessionError::Terminal)?;
-    let closed = sqlx::query("DELETE FROM project_terminal_tab WHERE session_name = ?1")
-        .bind(command.session_name.as_ref())
-        .execute(database)
-        .await
-        .map_err(DeleteTerminalSessionError::Persistence)?
-        .rows_affected();
+    let closed =
+        sqlx::query("DELETE FROM project_terminal_tab WHERE host IS NULL AND session_name = ?1")
+            .bind(command.session_name.as_ref())
+            .execute(database)
+            .await
+            .map_err(DeleteTerminalSessionError::Persistence)?
+            .rows_affected();
     if deleted || closed > 0 {
         Ok(())
     } else {

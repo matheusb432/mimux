@@ -4,7 +4,7 @@ use leptos::{prelude::*, task::spawn_local};
 use leptos_i18n::t_string;
 use mimux_client::MimuxClient;
 use mimux_i18n::{list_profiles_error_message, list_projects_error_message, use_i18n};
-use mimux_models::{Project, ProjectAppearance, SessionName};
+use mimux_models::{HostSession, Project, ProjectAppearance};
 use mimux_ui_contracts::test_ids;
 
 use super::{
@@ -76,10 +76,7 @@ pub(crate) fn TerminalPickerView() -> impl IntoView {
             profile_tabs.tabs().as_ref(),
             Some(&profile_tabs.project_selections()),
             &projects,
-            &available
-                .session_names()
-                .and_then(Result::ok)
-                .unwrap_or_default(),
+            &available.session_names_or_empty(),
             &sessions.with(TerminalSessions::names),
         )
         .into_iter()
@@ -242,7 +239,7 @@ fn CloseAllTerminalTabs() -> impl IntoView {
         let Some(tabs) = profile_tabs.tabs_untracked() else {
             return;
         };
-        let names = tabs.session_names().cloned().collect::<Vec<_>>();
+        let names = tabs.sessions().cloned().collect::<Vec<_>>();
         if names.is_empty() {
             open.set(false);
             return;
@@ -312,9 +309,9 @@ fn CloseAllTerminalTabs() -> impl IntoView {
 
 #[derive(Clone, Eq, PartialEq)]
 struct ProfileProjectListEntry {
-    name: SessionName,
-    activation_name: SessionName,
-    session_names: Vec<SessionName>,
+    name: HostSession,
+    activation_name: HostSession,
+    session_names: Vec<HostSession>,
     label: String,
     appearance: ProjectAppearance,
 }
@@ -323,7 +320,7 @@ struct ProfileProjectListEntry {
 fn ProfileProjectList(
     tabs: Memo<Vec<VisibleTerminalTab>>,
     projects: LocalResource<Result<Vec<Project>, RequestError>>,
-    on_select: Callback<SessionName>,
+    on_select: Callback<HostSession>,
 ) -> impl IntoView {
     let entries = Memo::new(move |_| {
         let tabs = tabs.get();
@@ -371,7 +368,7 @@ fn profile_project_list_entries(
 #[component]
 fn ProfileProjectRow(
     entry: ProfileProjectListEntry,
-    on_select: Callback<SessionName>,
+    on_select: Callback<HostSession>,
 ) -> impl IntoView {
     let target = entry.activation_name.clone();
     view! {
@@ -471,13 +468,11 @@ pub(crate) fn OtherSessionsView() -> impl IntoView {
     let sessions = expect_context::<TerminalSessionsContext>();
     let names = Memo::new(move |_| {
         let projects = projects.get().and_then(Result::ok).unwrap_or_default();
-        let available = available
-            .session_names()
-            .and_then(Result::ok)
-            .unwrap_or_default();
+        let available = available.session_names_or_empty();
         let mut names = available.clone();
         names.extend(sessions.sessions.with(TerminalSessions::names));
-        names.sort_by(|a, b| a.as_ref().cmp(b.as_ref()));
+        names.retain(|name| name.host().is_none());
+        names.sort_by(|a, b| a.name().as_ref().cmp(b.name().as_ref()));
         names.dedup();
         names.retain(|name| project_for_session(&projects, &available, name).is_none());
         names
@@ -540,7 +535,7 @@ pub(crate) fn OtherSessionsView() -> impl IntoView {
 
 /// Lists a session outside every project under the label its tab would show.
 #[component]
-fn OtherSessionRow(name: SessionName) -> impl IntoView {
+fn OtherSessionRow(name: HostSession) -> impl IntoView {
     let navigation = use_app_navigation();
     let title_mode = expect_context::<SystemSettingsContext>().terminal_tab_title_mode();
     let activity = expect_context::<TerminalActivityContext>();
@@ -549,7 +544,7 @@ fn OtherSessionRow(name: SessionName) -> impl IntoView {
     let label = move || {
         title_mode
             .get()
-            .label(name.as_ref(), activity.title(&name).as_ref())
+            .label(&name.to_string(), activity.title(&name).as_ref())
     };
     view! {
         <ListRow

@@ -14,7 +14,7 @@ pub(crate) trait MultiplexerDriver: Clone + Send + Sync + 'static {
     /// Prints the version without contacting a server.
     const VERSION_FLAG: &'static str;
 
-    fn executable(&self) -> &'static str;
+    fn executable(&self) -> &str;
 
     /// Reports whether the multiplexer's command line can address `name`.
     fn addresses(_name: &SessionName) -> bool {

@@ -1,6 +1,10 @@
 //! Browser-only terminal retention and tab-switch CPU measurements.
 
-use std::{fs, path::Path, time::Duration};
+use std::{
+    fs,
+    path::Path,
+    time::{Duration, Instant},
+};
 
 use anyhow::{Context as _, Result};
 use mimux_benchmarks::{
@@ -12,13 +16,15 @@ use mimux_benchmarks::{
 };
 use mimux_browser_benchmarks::{
     app::{self, ProfileFileFilterSeed, ServerOptions, TrackedProjectSeed},
-    browser, handles, terminal,
+    browser,
+    browser::metrics::{Snapshot, install_memory_probe, renderer_cpu_seconds, snapshot},
+    handles, terminal,
 };
-use playwright_rs::{expect, protocol::CDPSession};
+use playwright_rs::expect;
 use serde::{Deserialize, Serialize};
 
 const ARTIFACTS: &str = ".artifacts/benchmarks/terminal-browser";
-const SCHEMA_VERSION: u32 = 4;
+const SCHEMA_VERSION: u32 = 5;
 const WORKLOADS: [(usize, bool); 4] = [(4, false), (10, false), (4, true), (10, true)];
 const SWITCHES: u16 = 200;
 const METRICS: [Metric<Sample>; 3] = [
@@ -44,24 +50,12 @@ const METRICS: [Metric<Sample>; 3] = [
 const IDS: [&str; 10] = ["AA", "AB", "AC", "AD", "AE", "AF", "AG", "AH", "AI", "AJ"];
 
 #[derive(Deserialize, Serialize)]
-struct Snapshot {
-    timestamp_seconds: f64,
-    renderer_pss_bytes: u64,
-    renderer_private_bytes: u64,
-    renderer_cpu_seconds: f64,
-    script_seconds: f64,
-    layout_seconds: f64,
-    style_seconds: f64,
-    js_heap_bytes: u64,
-    backing_storage_bytes: u64,
-    dom_nodes: u64,
-    event_listeners: u64,
-}
-
-#[derive(Deserialize, Serialize)]
 struct Sample {
     terminals: usize,
     streaming: bool,
+    stationary_cpu_seconds: f64,
+    stationary_elapsed_seconds: f64,
+    switch_cpu_seconds: f64,
     before: Snapshot,
     after_idle: Snapshot,
     after: Snapshot,
@@ -69,13 +63,11 @@ struct Sample {
 
 impl Sample {
     fn switch_cpu_ms(&self) -> f64 {
-        (self.after.renderer_cpu_seconds - self.after_idle.renderer_cpu_seconds) * 1000.0
-            / f64::from(SWITCHES)
+        self.switch_cpu_seconds * 1000.0 / f64::from(SWITCHES)
     }
 
     fn stationary_cpu_ms_per_second(&self) -> f64 {
-        (self.after_idle.renderer_cpu_seconds - self.before.renderer_cpu_seconds) * 1000.0
-            / (self.after_idle.timestamp_seconds - self.before.timestamp_seconds)
+        self.stationary_cpu_seconds * 1000.0 / self.stationary_elapsed_seconds
     }
 
     fn renderer_pss_mebibytes(&self) -> f64 {
@@ -100,7 +92,7 @@ impl LaunchReport for TerminalBrowserReport {
             file_prefix: "",
             schema_version: SCHEMA_VERSION,
             workload: format!(
-                "terminal-browser-v4:{}:414x896:4,10-terminals:5000-lines:idle,2-streams-40-lines-50ms:3s-idle:200-tab-clicks:gc",
+                "terminal-browser-v5:{}:414x896:4,10-terminals:5000-lines:idle,2-streams-40-lines-50ms:3s-idle:200-tab-clicks:gc-outside-cpu",
                 self.browser_version
             ),
         }
@@ -173,6 +165,7 @@ async fn measure(step: &mut Step<'_>, terminals: usize, streaming: bool) -> Resu
     let server = app::start(server_options(workspace.path(), terminals, streaming)?).await?;
     let session = browser::open().await?;
     let page = &session.page;
+    install_memory_probe(page).await?;
     server.authorize(page).await?;
     page.goto(&server.url("/terminal?term=browser-00"), None)
         .await?;
@@ -192,9 +185,14 @@ async fn measure(step: &mut Step<'_>, terminals: usize, streaming: bool) -> Resu
     page_cdp.send("Performance.enable", None).await?;
     step.phase("idling 3s");
     let before = snapshot(&browser_cdp, &page_cdp).await?;
+    let idle_cpu_seconds_start = renderer_cpu_seconds(&browser_cdp).await?;
+    let idle_started = Instant::now();
     tokio::time::sleep(Duration::from_secs(3)).await;
+    let stationary_cpu_seconds = renderer_cpu_seconds(&browser_cdp).await? - idle_cpu_seconds_start;
+    let stationary_elapsed_seconds = idle_started.elapsed().as_secs_f64();
     let after_idle = snapshot(&browser_cdp, &page_cdp).await?;
     step.phase("switching tabs");
+    let switch_cpu_seconds_start = renderer_cpu_seconds(&browser_cdp).await?;
     for index in 0..SWITCHES {
         step.count(index, SWITCHES);
         page.locator(handles::terminal_tab(&format!(
@@ -204,87 +202,19 @@ async fn measure(step: &mut Step<'_>, terminals: usize, streaming: bool) -> Resu
         .click(None)
         .await?;
     }
+    let switch_cpu_seconds = renderer_cpu_seconds(&browser_cdp).await? - switch_cpu_seconds_start;
     terminal::expect_output_contains(page, "fixture ready").await?;
     let after = snapshot(&browser_cdp, &page_cdp).await?;
     session.close().await?;
     Ok(Sample {
         terminals,
         streaming,
+        stationary_cpu_seconds,
+        stationary_elapsed_seconds,
+        switch_cpu_seconds,
         before,
         after_idle,
         after,
-    })
-}
-
-async fn snapshot(browser: &CDPSession, page: &CDPSession) -> Result<Snapshot> {
-    page.send("HeapProfiler.collectGarbage", None).await?;
-    let heap = page.send("Runtime.getHeapUsage", None).await?;
-    let dom = page.send("Memory.getDOMCounters", None).await?;
-    let performance = page.send("Performance.getMetrics", None).await?;
-    let metrics = performance["result"]["metrics"]
-        .as_array()
-        .context("missing performance metrics")?;
-    let metric = |name: &str| -> Result<f64> {
-        metrics
-            .iter()
-            .find(|metric| metric["name"] == name)
-            .and_then(|metric| metric["value"].as_f64())
-            .with_context(|| format!("missing {name} metric"))
-    };
-    let processes = browser.send("SystemInfo.getProcessInfo", None).await?;
-    let mut pss = 0;
-    let mut private = 0;
-    let mut cpu = 0.0;
-    for process in processes["result"]["processInfo"]
-        .as_array()
-        .context("missing process info")?
-    {
-        if process["type"] != "renderer" {
-            continue;
-        }
-        let pid = process["id"].as_u64().context("missing renderer PID")?;
-        let smaps = fs::read_to_string(format!("/proc/{pid}/smaps_rollup"))?;
-        for line in smaps.lines() {
-            let mut fields = line.split_whitespace();
-            let key = fields.next().unwrap_or_default();
-            if !matches!(key, "Pss:" | "Private_Clean:" | "Private_Dirty:") {
-                continue;
-            }
-            let bytes = fields
-                .next()
-                .context("missing memory count")?
-                .parse::<u64>()?
-                * 1024;
-            if key == "Pss:" {
-                pss += bytes;
-            } else {
-                private += bytes;
-            }
-        }
-        cpu += process["cpuTime"]
-            .as_f64()
-            .context("missing renderer CPU")?;
-    }
-    Ok(Snapshot {
-        timestamp_seconds: metric("Timestamp")?,
-        renderer_pss_bytes: pss,
-        renderer_private_bytes: private,
-        renderer_cpu_seconds: cpu,
-        script_seconds: metric("ScriptDuration")?,
-        layout_seconds: metric("LayoutDuration")?,
-        style_seconds: metric("RecalcStyleDuration")?,
-        js_heap_bytes: heap["result"]["usedSize"]
-            .as_u64()
-            .context("missing JS heap usage")?,
-        backing_storage_bytes: heap["result"]["backingStorageSize"]
-            .as_u64()
-            .context("missing backing storage")?,
-        dom_nodes: dom["result"]["nodes"]
-            .as_u64()
-            .context("missing DOM node count")?,
-        event_listeners: dom["result"]["jsEventListeners"]
-            .as_u64()
-            .context("missing listener count")?,
     })
 }
 

@@ -58,10 +58,6 @@ pub enum ButtonType {
     #[default]
     Button,
     /// Submits the enclosing form through its native submit event.
-    #[allow(
-        dead_code,
-        reason = "the component preview exercises submission before the project form ships"
-    )]
     Submit,
 }
 

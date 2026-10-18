@@ -198,9 +198,15 @@ impl PickerCommand {
                     || matches!(self, Self::Left | Self::Right | Self::Down | Self::Activate)
             }
             Screen::Sessions => {
-                list_navigation || matches!(self, Self::CloseSession | Self::KillSession)
+                list_navigation
+                    || matches!(
+                        self,
+                        Self::Left | Self::Right | Self::CloseSession | Self::KillSession
+                    )
             }
-            Screen::Profiles => list_navigation || matches!(self, Self::EditProjects),
+            Screen::Profiles => {
+                list_navigation || matches!(self, Self::EditProjects | Self::Toggle)
+            }
             Screen::ProfileProjects => matches!(
                 self,
                 Self::Cancel
@@ -231,7 +237,6 @@ impl PickerCommand {
                     | Self::Last
                     | Self::Activate
                     | Self::Toggle
-                    | Self::Save
             ),
             Screen::ConfirmKill => matches!(self, Self::Cancel | Self::Confirm),
             Screen::Disconnected => matches!(
@@ -754,6 +759,6 @@ mod tests {
             "{error}"
         );
 
-        keymap_ok("[keys]\nclose-session = \"h\"");
+        keymap_ok("[keys]\nclose-session = \"p\"");
     }
 }

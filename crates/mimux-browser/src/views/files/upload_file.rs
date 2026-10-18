@@ -119,12 +119,15 @@ fn UploadFileActionContent(
                 let locale = i18n.get_locale_untracked();
                 let constraints_grpc_client = constraints_grpc_client.clone();
                 spawn_local(async move {
-                    match constraints::retry_upload_file_constraints(
+                    let result = constraints::retry_upload_file_constraints(
                         query_client,
                         constraints_grpc_client,
                     )
-                    .await
-                    {
+                    .await;
+                    if flow.is_disposed() {
+                        return;
+                    }
+                    match result {
                         Ok(_) => picker.open(),
                         Err(error) => {
                             log_error("retrying file-upload constraints failed", error);
@@ -256,7 +259,7 @@ fn UploadFileActionContent(
                         log_error("refreshing file-upload constraints failed", refresh_error);
                     }
                     let message = error.message(locale);
-                    flow.update(|flow| {
+                    flow.try_update(|flow| {
                         if let Some(flow) = flow {
                             flow.stage = UploadStage::Failed(message);
                         }
@@ -472,8 +475,7 @@ impl UploadAttemptError {
         match self {
             Self::TooLarge(error) => {
                 log_error("encoding a browser file upload failed", error);
-                let size = format_file_size(u64::from(u32::MAX));
-                td_string!(locale, files.upload_too_large, size = size.as_str())
+                upload_too_large_message(locale, u64::from(u32::MAX))
             }
             Self::Request(error) => report_request_error(
                 "uploading a browser file failed",
@@ -491,10 +493,14 @@ fn upload_selection_error_message(locale: Locale, error: &UploadSelectionError) 
             td_string!(locale, files.upload_invalid_file_name).to_owned()
         }
         UploadSelectionError::TooLarge { size_bytes_max, .. } => {
-            let size = format_file_size(*size_bytes_max);
-            td_string!(locale, files.upload_too_large, size = size.as_str())
+            upload_too_large_message(locale, *size_bytes_max)
         }
     }
+}
+
+fn upload_too_large_message(locale: Locale, size_bytes_max: u64) -> String {
+    let size = format_file_size(size_bytes_max);
+    td_string!(locale, files.upload_too_large, size = size.as_str())
 }
 
 fn exact_browser_file_size(size: f64) -> Option<u64> {

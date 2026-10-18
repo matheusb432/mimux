@@ -86,12 +86,17 @@ pub(crate) fn use_get_project(
         .local_resource(project_query(grpc_client), move || project_id.get_value())
 }
 
-pub(crate) fn invalidate_project_queries() {
-    let query_client = expect_context::<QueryClient>();
-    let grpc_client = expect_context::<MimuxClient>();
+pub(crate) fn invalidate_project_scopes(query_client: QueryClient, grpc_client: &MimuxClient) {
     query_client.invalidate_query_scope(list_projects_query(grpc_client.clone()));
-    query_client.invalidate_query_scope(project_query(grpc_client));
+    query_client.invalidate_query_scope(project_query(grpc_client.clone()));
     crate::views::files::api::get_profile_file_scope::invalidate_profile_file_scope(query_client);
+}
+
+pub(crate) fn invalidate_project_queries() {
+    invalidate_project_scopes(
+        expect_context::<QueryClient>(),
+        &expect_context::<MimuxClient>(),
+    );
 }
 
 pub(crate) async fn reconcile_project_queries_after_mutation(
@@ -107,9 +112,8 @@ pub(crate) async fn reconcile_project_queries_after_mutation(
         return;
     }
 
-    let catalog_query = list_projects_query(grpc_client.clone());
-    query_client.invalidate_query_scope(catalog_query.clone());
-    query_client.invalidate_query_scope(project_query(grpc_client.clone()));
-    crate::views::files::api::get_profile_file_scope::invalidate_profile_file_scope(query_client);
-    let _ = query_client.fetch_query_local(catalog_query, ()).await;
+    invalidate_project_scopes(query_client, grpc_client);
+    let _ = query_client
+        .fetch_query_local(list_projects_query(grpc_client.clone()), ())
+        .await;
 }

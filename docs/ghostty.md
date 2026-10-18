@@ -13,7 +13,7 @@ To install from this checkout without the desktop command, companion, or picker 
 cargo install --path crates/mimux --locked --no-default-features
 ```
 
-`just update --no-default-features` forwards the same option when rebuilding and installing from the checkout.
+`just update --no-default-features` forwards the same option when rebuilding and installing from the checkout. `just update` then installs the same commit on gus through `loom box update`; `--force` also replaces a Gus build with commits this checkout lacks.
 Add `--features ghostty` to enable the desktop explicitly when defaults are disabled.
 `mimux terminal attach` remains available with the feature disabled.
 
@@ -64,7 +64,8 @@ The [launcher](../crates/mimux-cli/src/ghostty/open.rs) owns the startup time li
 
 Use `--port` for another local server and `--profile NAME` to select a desktop
 profile on launch. The desktop remembers its selection; its first launch uses
-the server's active profile. Launching again raises the existing window on its
+the server's active profile. Data handoff between machines keeps each machine's
+active profile and desktop selections. Launching again raises the existing window on its
 current tab. When a launcher passes an activation token, the window takes focus;
 without one, the shell may only mark it as needing attention.
 
@@ -88,6 +89,8 @@ The executable precedence is `--binary`, `MIMUX_GHOSTTY_BINARY`, `ghostty.binary
 Relative paths in `ghostty.binary` resolve beside the configuration file; flag and environment paths resolve from the working directory.
 Use literal paths; TOML values do not expand shell variables or `~`.
 The [CLI resolver](../crates/mimux-cli/src/ghostty/binary.rs) owns executable selection.
+`mimux data export` omits `ghostty.binary`, and `mimux data import` keeps the receiving
+machine's value, so each machine launches its own renderer.
 
 The ordinary Ghostty executable lacks Mimux's required tab-control interface.
 Pointing the setting at an ordinary system Ghostty installation does not enable synchronization.
@@ -102,11 +105,15 @@ with no saved tabs, the picker stays. Opening a session from the picker replaces
 picker tab with the session. When no session tab remains, the picker takes its place,
 so the window stays open; quitting that last picker closes the desktop.
 
-The picker opens on Sessions with its search focused. Type part of a session's
+The picker opens on Sessions with its search focused. Each project lists its
+main session, its running numbered sessions such as `mimux-4`, and the
+lowest free number, which Enter starts. Type part of a session's
 name, or of its project's name, and press Enter to open the highlighted result;
 an exact name always ranks first. The highlighted row shows what Enter does:
 switch to an open tab, attach a running session, or start one that is not
-running. Ctrl+K kills the highlighted running session after a confirmation;
+running. Active projects outside the desktop profile follow its members, dimmed
+and marked `outside profile`; they remain searchable. Enter adds their project
+to the profile and opens the chosen session. Ctrl+K kills the highlighted running session after a confirmation;
 Delete closes its tab and keeps the session. Esc closes the confirmation, then
 clears the search, then quits.
 
@@ -115,14 +122,24 @@ Ctrl or Alt, arrows, and other named keys run commands there. Moving up from the
 first row selects the tab row, where Left and Right switch between Sessions,
 Profiles, and Appearance and Down returns to the section. Tab and Shift+Tab
 switch sections anywhere; in Profiles and Appearance, 1, 2, and 3 do too.
-Choosing a profile returns to its sessions. Footer actions respond to clicks, a click on the selected row
-activates it, the row's ✕ closes a tab, and the mouse wheel moves the selection.
+Space activates the highlighted profile and returns to its sessions; Enter opens
+its project editor. Footer actions respond to clicks, a click on the selected row
+performs its Enter action, the row's ✕ closes a tab, and the mouse wheel moves the selection.
+Clickable controls have a subtle background highlight on hover. Section tabs
+include their gaps and underline in the clickable area.
 
 Profile changes keep the current native tabs until the new profile's saved tabs arrive.
+The companion switches subscriptions on its existing streaming connection and
+notifies the picker when its state changes, so completed work appears immediately.
 Sessions shared by both profiles retain their terminals and scrollback; only sessions entering or leaving the profile create or close native tabs.
-Background tabs initialize their terminal surface when first selected, and the picker keeps focus while the tabs change.
+Native tab changes and ordering run as one batch.
+GTK interface transitions complete immediately to avoid a libadwaita crash when
+closing a tab during reordering. Custom terminal shader animation keeps its setting.
+Background tabs initialize their terminal surface with the current appearance when
+first selected, and the picker keeps focus while the tabs change.
 
-P, Right, or a click on `projects ›` opens the highlighted profile's projects.
+Enter, P, Right, or a click on `projects ›` opens the highlighted profile's projects.
+The profile's `Space use` label also activates it with a click.
 The editor lists the profile's projects in order, then the active projects
 outside it; typing filters both by name, ID, or path. Enter or the row's + and ✕
 adds or removes the highlighted project, and Shift+Up and Shift+Down reorder it.
@@ -133,6 +150,8 @@ profile's projects after the editor read them; saving again replaces that change
 
 When the desktop is not running, the picker offers to open it and connects once
 the desktop answers, including a desktop started elsewhere.
+Search, navigation, and resizing remain available while a request is pending.
+Changes run one at a time; quitting waits for a change already being applied.
 
 Appearance includes font, size, theme, padding, opacity, a GLSL shader stack,
 shader animation, and the tab title. Each value comes from the imported Ghostty configuration until you change
@@ -144,18 +163,20 @@ require restarting the desktop, depending on the compositor.
 
 Tab title chooses what session tabs show: the session name, the title of the
 program the session displays, or both as `session | title`. A program without a
-title is named after its process, such as `zsh`. Titles follow the program within
-a few seconds. Unlike the other Appearance rows, Tab title applies immediately and
-has no draft. It is the server's shared terminal tab title setting, so the PWA's
-System settings and `mimux settings terminal-tab-title` change it too.
+title is named after its process, such as `zsh`. Titles follow the program as it
+sets them, so a title spinner animates. Unlike the other Appearance rows, Tab
+title applies immediately and has no draft. It is the server's shared terminal
+tab title setting, so the PWA's System settings and
+`mimux settings terminal-tab-title` change it too.
 
 Enter or an arrow on Shaders opens the stack editor. Left and Right move between
 roles, Up and Down browse the role's shaders, and Space selects one. Trail,
 landscape, typing, and cursor roles hold one shader each and preview the
 highlighted shader live; overlays compose and apply once selected. A cursor
-preview moves the terminal cursor so cursor shaders have motion to draw. Enter
-keeps the stack as an unsaved change, Esc restores the stack from before editing,
-and a saved stack replaces the imported one.
+preview moves the terminal cursor so cursor shaders have motion to draw. Selecting
+a shader saves the stack immediately; Enter and Esc return to Appearance and keep
+the selected stack. Browsing previews do not change the selection. The selected
+stack replaces the imported one, and other appearance changes keep their drafts.
 
 Shader files come from the ordinary Ghostty shader directory; the desktop only
 reads them. Set `ghostty.shader_catalog` in Mimux's `config.toml` to a catalog
@@ -179,6 +200,53 @@ and the settings the desktop requires. A file included by an included file loads
 after the generated file and can override it. Appearance reloads address only
 this instance. `mimux ghostty status` reports the running desktop's state as JSON.
 
+## Remote hosts
+
+The desktop opens tmux sessions on the hosts configured as described in
+[Sessions on other hosts](connections.md#sessions-on-other-hosts); a desktop
+and the phone share those tabs through the profile's saved tabs.
+
+The desktop lists each host's default tmux server over SSH, without
+prompting for credentials, when it starts and periodically afterwards. After a
+failed listing, the desktop waits longer before trying that host again, doubling
+the wait with each further failure up to a cap, while other hosts keep the
+interval; a successful listing restores the interval. Opening the picker with
+Ghostty's new-tab button or shortcut, or refreshing a picker, lists every host at
+once, whatever its wait. [The companion](../crates/mimux-cli/src/ghostty/supervisor.rs)
+owns the interval and the cap. A host without a tmux server has no sessions. Sessions
+whose names follow a project's session grammar appear under that project after
+this machine's sessions, labelled with their host, such as `notebook: alpha-2`;
+search also matches host names. A host shows only sessions it runs and saved
+tabs, not sessions it could start. Instead, each project ends with one `+` row
+offering a session on a configured host: its main session unless that host runs
+it or has its tab, and otherwise its lowest free numbered session. With more
+than one host, the row reads `+ ◀ notebook ▶ alpha-2`; Left and Right, or the
+row's arrows, move it between hosts, and the picker remembers the choice for
+the project. A search shows the chosen host's offer when it matches, and
+otherwise the closest matching one. Opening a session that the host's listing
+shows missing asks the server to start it there; on a host that stopped
+answering, the offer shows `◌ offline` and Enter reports the SSH error instead.
+Killing a session asks the server to end it there.
+
+Opening a remote row creates its own tab running
+`ssh -t <host> tmux attach-session -t =<session>` through `mimux ghostty
+remote-attach`, so this machine runs no tmux client for it. The tab's title
+names the host and follows no program title. Remote tabs are saved with the
+profile's other tabs, after the project's tabs on this machine, and appear
+while their host is configured.
+
+When a host stops answering, its rows show `◌ offline`, the picker's status
+line shows the SSH error for a selected row, and its tab titles end in
+`(offline)`. A tab whose connection drops stays open, reports the
+disconnection, and reattaches after a short backoff once the host answers
+again; Enter retries at once and Ctrl+C closes the tab. Detaching from tmux, or
+the session ending, closes the tab and keeps it in Sessions, as Ctrl+] does for
+this machine's tabs. Each tab's `ssh` opens its own connection instead of
+sharing one through `ControlMaster`: a shared connection outlives an `ssh`
+killed abruptly, and Tailscale SSH then leaves the remote tmux client attached.
+SSH keepalives detect a vanished host within about a minute; host listings may
+share a connection, which uses the options of the client that started it.
+
 ## Terminal lifecycle
 
 Closing a native session tab removes its shared saved-tab intent and detaches
@@ -188,8 +256,10 @@ connection preserves saved tabs and tmux sessions. Reconnect reads a fresh
 snapshot before accepting further tab changes. A renderer process failure or
 Ctrl+] detaches while retaining intent; open the session in the picker to attach
 again. When a session tab's tmux session is missing or has ended, Enter creates
-it in its project and attaches. Killing a session from the picker deletes its
-tmux session and closes its saved tab on every client.
+it in its project and attaches. A numbered session's tab closes on every client
+once its session ends; the project's main session keeps its tab. Killing a
+session from the picker deletes its tmux session and closes its saved tab on
+every client.
 
 `mimux terminal attach <session>` exposes the same authenticated terminal stream
 in an existing Linux terminal. It forwards input, output, and resize events;
@@ -213,6 +283,7 @@ not change the phone's active tab.
 ## Verification
 
 Application, server, API, and native adapter tests run through `just test`.
+With `dbus-daemon` and `stty` available, run `just test -p mimux-cli --test ghostty_picker --run-ignored all` to check input, resize, and shutdown during delayed desktop replies in a private PTY and D-Bus session.
 Build the pinned renderer with `just ghostty build` and use an isolated server from `just up` to inspect native tab creation, closure, profile selection, terminal input, and synchronization with the phone.
 Use disposable application settings and tmux sessions for these runtime checks.
 See [GTK integration verification](ghostty-control.md#verification) for the native control boundary.

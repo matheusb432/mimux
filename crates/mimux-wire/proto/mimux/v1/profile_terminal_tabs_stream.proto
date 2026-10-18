@@ -18,4 +18,6 @@ message ProfileTerminalTabs {
 message ProfileTerminalTab {
   string project_id = 1;
   string session_name = 2;
+  // A configured SSH host that runs the session; absent for this machine.
+  optional string host = 3;
 }

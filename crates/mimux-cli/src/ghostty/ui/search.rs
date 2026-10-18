@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use mimux_wire::ghostty::SessionEntry;
 
 /// Ordered from the closest match; a name typed in full always ranks first.
@@ -7,6 +9,7 @@ enum Closeness {
     Prefix,
     Substring,
     Project,
+    Host,
     Scattered,
 }
 
@@ -17,6 +20,10 @@ pub(super) struct SessionMatch {
     pub session_positions: Vec<usize>,
     /// Character indices of the project name that matched the query.
     pub project_positions: Vec<usize>,
+    /// Character indices of the remote host that matched the query.
+    pub host_positions: Vec<usize>,
+    /// For a host offer, the matched hosts offering its project, in catalog order.
+    pub offer_hosts: Vec<String>,
 }
 
 /// Returns the sessions matching `query`, closest first; an empty query keeps catalog order.
@@ -28,6 +35,8 @@ pub(super) fn rank(sessions: &[SessionEntry], query: &str) -> Vec<SessionMatch> 
                 catalog_row,
                 session_positions: Vec::new(),
                 project_positions: Vec::new(),
+                host_positions: Vec::new(),
+                offer_hosts: Vec::new(),
             })
             .collect();
     }
@@ -53,6 +62,8 @@ fn closeness(
         catalog_row,
         session_positions,
         project_positions,
+        host_positions: Vec::new(),
+        offer_hosts: Vec::new(),
     };
     if let Some(start) = find(&session, query) {
         let closeness = if session.len() == query.len() {
@@ -74,8 +85,68 @@ fn closeness(
             matched(Vec::new(), (start..start + query.len()).collect()),
         ));
     }
+    let host: Vec<char> = entry
+        .host
+        .iter()
+        .flat_map(|host| host.chars())
+        .map(fold)
+        .collect();
+    if let Some(start) = find(&host, query) {
+        return Some((
+            Closeness::Host,
+            SessionMatch {
+                host_positions: (start..start + query.len()).collect(),
+                ..matched(Vec::new(), Vec::new())
+            },
+        ));
+    }
     let positions = scattered(&session, query)?;
     Some((Closeness::Scattered, matched(positions, Vec::new())))
+}
+
+/// Keeps one host offer per project where it ranks: the chosen host's when it matched, else the
+/// closest.
+pub(super) fn collapse_host_offers(
+    sessions: &[SessionEntry],
+    matches: Vec<SessionMatch>,
+    chosen_hosts: &HashMap<String, String>,
+) -> Vec<SessionMatch> {
+    let offer = |matched: &SessionMatch| {
+        let entry = sessions
+            .get(matched.catalog_row)
+            .filter(|entry| entry.host_offer)?;
+        Some((entry, entry.host.clone()?))
+    };
+    let mut hosts_by_project: HashMap<String, Vec<(usize, String)>> = HashMap::new();
+    let mut kept_rows: HashMap<String, usize> = HashMap::new();
+    for matched in &matches {
+        let Some((entry, host)) = offer(matched) else {
+            continue;
+        };
+        let is_chosen = chosen_hosts.get(&entry.project) == Some(&host);
+        hosts_by_project
+            .entry(entry.project.clone())
+            .or_default()
+            .push((matched.catalog_row, host));
+        if is_chosen || !kept_rows.contains_key(&entry.project) {
+            kept_rows.insert(entry.project.clone(), matched.catalog_row);
+        }
+    }
+    matches
+        .into_iter()
+        .filter_map(|mut matched| {
+            let Some((entry, _)) = offer(&matched) else {
+                return Some(matched);
+            };
+            if kept_rows.get(&entry.project) != Some(&matched.catalog_row) {
+                return None;
+            }
+            let mut hosts = hosts_by_project.remove(&entry.project).unwrap_or_default();
+            hosts.sort_by_key(|(catalog_row, _)| *catalog_row);
+            matched.offer_hosts = hosts.into_iter().map(|(_, host)| host).collect();
+            Some(matched)
+        })
+        .collect()
 }
 
 fn find(haystack: &[char], needle: &[char]) -> Option<usize> {
@@ -114,7 +185,10 @@ mod tests {
             project_name: project_name.to_owned(),
             session: session.to_owned(),
             live: false,
+            in_profile: true,
             color: String::new(),
+            host: None,
+            host_offer: false,
         }
     }
 
@@ -149,6 +223,69 @@ mod tests {
             ["mux-1", "mux", "gtl", "gtl-1", "notes", "mux-2"]
         );
         assert_eq!(sessions("zz"), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn remote_sessions_match_their_host_after_local_names_and_projects() {
+        let mut catalog = catalog();
+        catalog.push(SessionEntry {
+            host: Some("notebook".to_owned()),
+            ..entry("gtl-3", "Gateway")
+        });
+        let ranked = rank(&catalog, "note");
+        assert_eq!(
+            ranked
+                .iter()
+                .map(|matched| matched.catalog_row)
+                .collect::<Vec<_>>(),
+            [4, 6]
+        );
+        assert_eq!(ranked[1].host_positions, [0, 1, 2, 3]);
+        assert_eq!(rank(&catalog, "gtl-3")[0].catalog_row, 6);
+    }
+
+    #[test]
+    fn host_offers_collapse_to_the_chosen_or_closest_host_per_project() {
+        let offer = |host: &str, session: &str, project_name: &str| SessionEntry {
+            host: Some(host.to_owned()),
+            host_offer: true,
+            project: project_name.to_owned(),
+            ..entry(session, project_name)
+        };
+        let catalog = vec![
+            entry("mux", "Mux"),
+            offer("notebook", "mux", "Mux"),
+            offer("rig", "mux-1", "Mux"),
+            offer("notebook", "gtl", "Gateway"),
+        ];
+        let shown = |query: &str, chosen: &[(&str, &str)]| {
+            let chosen = chosen
+                .iter()
+                .map(|(project, host)| ((*project).to_owned(), (*host).to_owned()))
+                .collect();
+            collapse_host_offers(&catalog, rank(&catalog, query), &chosen)
+                .into_iter()
+                .map(|matched| (matched.catalog_row, matched.offer_hosts))
+                .collect::<Vec<_>>()
+        };
+        let hosts = |hosts: &[&str]| hosts.iter().map(|host| (*host).to_owned()).collect();
+        assert_eq!(
+            shown("", &[]),
+            [
+                (0, Vec::new()),
+                (1, hosts(&["notebook", "rig"])),
+                (3, hosts(&["notebook"]))
+            ]
+        );
+        assert_eq!(
+            shown("", &[("Mux", "rig")]),
+            [
+                (0, Vec::new()),
+                (2, hosts(&["notebook", "rig"])),
+                (3, hosts(&["notebook"]))
+            ]
+        );
+        assert_eq!(shown("rig", &[("Mux", "notebook")]), [(2, hosts(&["rig"]))]);
     }
 
     #[test]

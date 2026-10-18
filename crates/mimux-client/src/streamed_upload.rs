@@ -20,7 +20,6 @@ use tonic::{Code, Status};
 use crate::RpcError;
 
 const FRAME_HEADER_SIZE_BYTES: usize = 5;
-const FRAME_FLAG_COMPRESSED: u8 = 0x01;
 const FRAME_FLAG_TRAILERS: u8 = 0x80;
 const UPLOAD_FILE_DATA_FIELD: u32 = 3;
 const UPLOAD_PROJECT_FILE_DATA_FIELD: u32 = 4;
@@ -165,17 +164,20 @@ impl<'body> ResponseFrames<'body> {
             trailers: None,
         };
         while !body.is_empty() {
+            if frames.trailers.is_some() {
+                return None;
+            }
             let (header, rest) = body.split_at_checked(FRAME_HEADER_SIZE_BYTES)?;
             let (&flags, length) = header.split_first()?;
             let length = usize::try_from(u32::from_be_bytes(length.try_into().ok()?)).ok()?;
             let (payload, rest) = rest.split_at_checked(length)?;
             body = rest;
-            if flags & FRAME_FLAG_TRAILERS != 0 {
-                frames.trailers = Some(parse_header_lines(std::str::from_utf8(payload).ok()?));
-            } else if flags & FRAME_FLAG_COMPRESSED != 0 || frames.message.is_some() {
-                return None;
-            } else {
-                frames.message = Some(payload);
+            match flags {
+                0 if frames.message.is_none() => frames.message = Some(payload),
+                FRAME_FLAG_TRAILERS => {
+                    frames.trailers = Some(parse_header_lines(std::str::from_utf8(payload).ok()?));
+                }
+                _ => return None,
             }
         }
         Some(frames)
@@ -410,8 +412,38 @@ mod tests {
             Vec::new(),
             vec![0, 0, 0],
             vec![0, 0, 0, 0, 9, 1],
-            frame(FRAME_FLAG_COMPRESSED, b"x"),
+            frame(0x01, b"x"),
             [message.clone(), message].concat(),
+        ] {
+            let error = decode_unary_response::<UploadFileResponse>(200, "", &body).unwrap_err();
+            assert_eq!(error.code(), Code::DataLoss, "{body:?}");
+        }
+    }
+
+    #[test]
+    fn unsupported_frame_flags_are_invalid_responses() {
+        let response = UploadFileResponse::default().encode_to_vec();
+        for flags in [0x01, 0x02, 0x40, 0x7f, 0x81, 0x82, 0xff] {
+            for body in [
+                frame(flags, &response),
+                [frame(0, &response), frame(flags, b"grpc-status: 0\r\n")].concat(),
+            ] {
+                let error =
+                    decode_unary_response::<UploadFileResponse>(200, "", &body).unwrap_err();
+                assert_eq!(error.code(), Code::DataLoss, "flags {flags:#04x}");
+            }
+        }
+    }
+
+    #[test]
+    fn trailers_must_end_the_unary_response() {
+        let message = frame(0, &UploadFileResponse::default().encode_to_vec());
+        let success = frame(FRAME_FLAG_TRAILERS, b"grpc-status: 0\r\n");
+        let failure = frame(FRAME_FLAG_TRAILERS, b"grpc-status: 7\r\n");
+        for body in [
+            [success.clone(), message.clone()].concat(),
+            [message.clone(), success.clone(), success.clone()].concat(),
+            [message, failure, success].concat(),
         ] {
             let error = decode_unary_response::<UploadFileResponse>(200, "", &body).unwrap_err();
             assert_eq!(error.code(), Code::DataLoss, "{body:?}");

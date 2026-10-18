@@ -13,6 +13,7 @@ pub mod paths;
 pub mod picker;
 mod process_root;
 mod recent_files;
+mod remote_hosts;
 pub mod state;
 pub mod stream;
 mod terminal_activity;

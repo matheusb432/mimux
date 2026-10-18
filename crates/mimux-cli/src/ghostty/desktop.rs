@@ -17,6 +17,9 @@ struct Desktop {
 
 #[zbus::interface(name = "io.github.mimux.Desktop1")]
 impl Desktop {
+    #[zbus(signal)]
+    async fn state_changed(emitter: &zbus::object_server::SignalEmitter<'_>) -> zbus::Result<()>;
+
     async fn execute(&self, input: &str) -> zbus::fdo::Result<String> {
         if input.len() > 16_384 {
             return Err(zbus::fdo::Error::InvalidArgs(
@@ -36,6 +39,14 @@ impl Desktop {
             .map_err(zbus::fdo::Error::Failed)?;
         serde_json::to_string(&state).map_err(|error| zbus::fdo::Error::Failed(error.to_string()))
     }
+}
+
+pub(super) async fn notify_changed(bus: &zbus::Connection) -> zbus::Result<()> {
+    Desktop::state_changed(&zbus::object_server::SignalEmitter::new(bus, PATH)?).await
+}
+
+pub(super) async fn proxy(bus: &zbus::Connection, port: u16) -> zbus::Result<zbus::Proxy<'_>> {
+    zbus::Proxy::new(bus, name(port), PATH, "io.github.mimux.Desktop1").await
 }
 
 pub(super) async fn serve(

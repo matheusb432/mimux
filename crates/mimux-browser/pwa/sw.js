@@ -1,4 +1,4 @@
-const CACHE_VERSION = '2026-10-07-dom-renderer';
+const CACHE_VERSION = '2026-10-10-audio-playback';
 const SHELL_CACHE = `mimux-shell-${CACHE_VERSION}`;
 const FILE_ICON_CACHE_VERSION = 'catppuccin-1.26.0-material-5.38.1-catalog-1';
 const FILE_ICON_CACHE = `mimux-file-icons-${FILE_ICON_CACHE_VERSION}`;
@@ -10,6 +10,7 @@ const STATIC_SHELL = [
   '/app-icon.svg',
   '/pwa-register.js',
   '/preview-window.js',
+  '/audio-session.js',
   '/xterm/xterm.css',
   '/xterm/xterm.js',
   '/xterm/addon-fit.js',

@@ -144,24 +144,27 @@ impl PtyProcess {
         log.spawned(child.process_id());
         drop(pair.slave); // so the pty signals EOF when the child exits
 
-        let reader = pair.master.try_clone_reader()?;
-        let writer = pair.master.take_writer()?;
-
-        let (input, in_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(INPUT_QUEUE_DEPTH);
         let input_stopped = Arc::new(AtomicBool::new(false));
-        let writer_stopped = Arc::clone(&input_stopped);
-        let write_handle = std::thread::spawn(move || write_input(writer, in_rx, &writer_stopped));
-
-        Ok(Self {
+        let mut process = Self {
             master: pair.master,
-            input: Some(input),
-            reader: Some(reader),
+            input: None,
+            reader: None,
             child: Some(child),
-            write_handle: Some(write_handle),
+            write_handle: None,
             input_stopped,
             child_label,
             log,
-        })
+        };
+        process.reader = Some(process.master.try_clone_reader()?);
+        let writer = process.master.take_writer()?;
+        let (input, in_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(INPUT_QUEUE_DEPTH);
+        process.input = Some(input);
+        let writer_stopped = Arc::clone(&process.input_stopped);
+        process.write_handle = Some(
+            std::thread::Builder::new()
+                .spawn(move || write_input(writer, in_rx, &writer_stopped))?,
+        );
+        Ok(process)
     }
 
     /// Takes the terminal I/O handles once.

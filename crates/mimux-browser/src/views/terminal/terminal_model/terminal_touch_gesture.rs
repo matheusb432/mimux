@@ -45,7 +45,6 @@ impl TerminalTouchPoint {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::views::terminal) enum TerminalTouchGestureAction {
     FocusKeyboard,
-    DismissSelection,
     Scroll(i32),
     EndScroll,
     Navigate(TerminalTabDirection),
@@ -87,10 +86,10 @@ impl TerminalTouchGesture {
     ) -> Option<TerminalTouchGestureAction> {
         let state = mem::take(&mut self.state);
         let (state, action) = match state {
-            TerminalTouchState::Idle => (
-                TerminalTouchState::One(OneTouchGesture::new(point, selection_active)),
-                None,
-            ),
+            TerminalTouchState::Idle => {
+                let (one, action) = OneTouchGesture::new(point, selection_active);
+                (TerminalTouchState::One(one), action)
+            }
             TerminalTouchState::One(one) if one.pointer_id() == point.pointer_id => {
                 (TerminalTouchState::One(one), None)
             }
@@ -123,29 +122,25 @@ impl TerminalTouchGesture {
         &mut self,
         point: TerminalTouchPoint,
     ) -> Option<TerminalTouchGestureAction> {
-        let state = mem::take(&mut self.state);
-        let (state, action) = match state {
-            TerminalTouchState::One(one) if one.pointer_id() == point.pointer_id => {
-                (TerminalTouchState::Idle, one.finish(point))
-            }
-            TerminalTouchState::One(one) => (TerminalTouchState::One(one), None),
-            TerminalTouchState::Suppressed { pointers_active } => {
-                (suppressed_after_pointer_release(pointers_active), None)
-            }
-            TerminalTouchState::Idle => (TerminalTouchState::Idle, None),
-        };
-        self.state = state;
-        action
+        self.release_pointer(point.pointer_id, |one| one.finish(point))
     }
 
     pub(in crate::views::terminal) fn pointer_cancel(
         &mut self,
         pointer_id: i32,
     ) -> Option<TerminalTouchGestureAction> {
+        self.release_pointer(pointer_id, OneTouchGesture::cancel_action)
+    }
+
+    fn release_pointer(
+        &mut self,
+        pointer_id: i32,
+        end: impl FnOnce(OneTouchGesture) -> Option<TerminalTouchGestureAction>,
+    ) -> Option<TerminalTouchGestureAction> {
         let state = mem::take(&mut self.state);
         let (state, action) = match state {
             TerminalTouchState::One(one) if one.pointer_id() == pointer_id => {
-                (TerminalTouchState::Idle, one.cancel_action())
+                (TerminalTouchState::Idle, end(one))
             }
             TerminalTouchState::One(one) => (TerminalTouchState::One(one), None),
             TerminalTouchState::Suppressed { pointers_active } => {
@@ -207,19 +202,45 @@ struct OneTouchGesture {
 }
 
 impl OneTouchGesture {
-    fn new(point: TerminalTouchPoint, selection_active: bool) -> Self {
-        Self {
-            start: point,
-            current: point,
-            mode: OneTouchMode::Pending {
-                selection_active,
-                hold_eligible: !selection_active,
+    /// While selecting, every touch grabs the nearest endpoint at once, so lifting a finger or a
+    /// small correction never dismisses the selection.
+    fn new(
+        point: TerminalTouchPoint,
+        selection_active: bool,
+    ) -> (Self, Option<TerminalTouchGestureAction>) {
+        let (mode, action) = if selection_active {
+            (
+                OneTouchMode::Selecting,
+                Some(TerminalTouchGestureAction::AdjustSelection {
+                    pointer_id: point.pointer_id,
+                    start: point,
+                    focus: point,
+                }),
+            )
+        } else {
+            (
+                OneTouchMode::Pending {
+                    hold_eligible: true,
+                },
+                None,
+            )
+        };
+        (
+            Self {
+                start: point,
+                current: point,
+                mode,
             },
-        }
+            action,
+        )
     }
 
     fn pointer_id(&self) -> i32 {
         self.current.pointer_id
+    }
+
+    fn horizontal_displacement_px(&self) -> i32 {
+        self.current.x_px.saturating_sub(self.start.x_px)
     }
 
     fn move_to(&mut self, point: TerminalTouchPoint) -> Option<TerminalTouchGestureAction> {
@@ -230,62 +251,44 @@ impl OneTouchGesture {
         self.current = point;
         let mode = mem::replace(&mut self.mode, OneTouchMode::Horizontal);
         let (mode, action) = match mode {
-            OneTouchMode::Pending {
-                selection_active,
-                hold_eligible,
-            } if !movement_exceeds_hold_tolerance(self.start, self.current) => (
-                OneTouchMode::Pending {
-                    selection_active,
-                    hold_eligible,
-                },
-                None,
-            ),
-            OneTouchMode::Pending {
-                selection_active: true,
-                ..
-            } => (
-                OneTouchMode::Selecting,
-                Some(TerminalTouchGestureAction::AdjustSelection {
-                    pointer_id: point.pointer_id,
-                    start: self.start,
-                    focus: self.current,
-                }),
-            ),
-            OneTouchMode::Pending {
-                selection_active: false,
-                ..
-            } => match dominant_axis(self.current.delta_from(self.start)) {
-                Some(TerminalTouchAxis::Horizontal) => (
-                    OneTouchMode::Horizontal,
-                    Some(TerminalTouchGestureAction::StartSwipe(
-                        self.current.x_px.saturating_sub(self.start.x_px),
-                    )),
-                ),
-                Some(TerminalTouchAxis::Vertical) => {
-                    let mut distance_remainder_px = 0;
-                    let ticks = scroll_ticks(
-                        self.current.delta_from(self.start).y_px,
-                        &mut distance_remainder_px,
-                    );
-                    (
-                        OneTouchMode::Vertical {
-                            distance_remainder_px,
+            OneTouchMode::Pending { hold_eligible }
+                if !movement_exceeds_hold_tolerance(self.start, self.current) =>
+            {
+                (OneTouchMode::Pending { hold_eligible }, None)
+            }
+            OneTouchMode::Pending { .. } => {
+                match dominant_axis(self.current.delta_from(self.start)) {
+                    Some(TerminalTouchAxis::Horizontal) => (
+                        OneTouchMode::Horizontal,
+                        Some(TerminalTouchGestureAction::StartSwipe(
+                            self.horizontal_displacement_px(),
+                        )),
+                    ),
+                    Some(TerminalTouchAxis::Vertical) => {
+                        let mut distance_remainder_px = 0;
+                        let ticks = scroll_ticks(
+                            self.current.delta_from(self.start).y_px,
+                            &mut distance_remainder_px,
+                        );
+                        (
+                            OneTouchMode::Vertical {
+                                distance_remainder_px,
+                            },
+                            Some(TerminalTouchGestureAction::Scroll(ticks)),
+                        )
+                    }
+                    None => (
+                        OneTouchMode::Pending {
+                            hold_eligible: false,
                         },
-                        Some(TerminalTouchGestureAction::Scroll(ticks)),
-                    )
+                        None,
+                    ),
                 }
-                None => (
-                    OneTouchMode::Pending {
-                        selection_active: false,
-                        hold_eligible: false,
-                    },
-                    None,
-                ),
-            },
+            }
             OneTouchMode::Horizontal => (
                 OneTouchMode::Horizontal,
                 Some(TerminalTouchGestureAction::UpdateSwipe(
-                    self.current.x_px.saturating_sub(self.start.x_px),
+                    self.horizontal_displacement_px(),
                 )),
             ),
             OneTouchMode::Vertical {
@@ -317,26 +320,15 @@ impl OneTouchGesture {
     fn finish(mut self, point: TerminalTouchPoint) -> Option<TerminalTouchGestureAction> {
         self.current = point;
         match self.mode {
-            OneTouchMode::Pending {
-                selection_active, ..
-            } if !movement_exceeds_hold_tolerance(self.start, self.current) => {
-                Some(if selection_active {
-                    TerminalTouchGestureAction::DismissSelection
-                } else {
-                    TerminalTouchGestureAction::FocusKeyboard
-                })
+            OneTouchMode::Pending { .. }
+                if !movement_exceeds_hold_tolerance(self.start, self.current) =>
+            {
+                Some(TerminalTouchGestureAction::FocusKeyboard)
             }
-            OneTouchMode::Pending {
-                selection_active: false,
-                ..
-            } => project_navigation(self.start, self.current),
+            OneTouchMode::Pending { .. } => session_navigation(self.start, self.current),
             OneTouchMode::Horizontal => Some(TerminalTouchGestureAction::FinishSwipe(
-                self.current.x_px.saturating_sub(self.start.x_px),
+                self.horizontal_displacement_px(),
             )),
-            OneTouchMode::Pending {
-                selection_active: true,
-                ..
-            } => None,
             OneTouchMode::Vertical { .. } => Some(TerminalTouchGestureAction::EndScroll),
             OneTouchMode::Selecting => Some(TerminalTouchGestureAction::FinishSelection {
                 pointer_id: point.pointer_id,
@@ -364,7 +356,6 @@ impl OneTouchGesture {
         matches!(
             self.mode,
             OneTouchMode::Pending {
-                selection_active: false,
                 hold_eligible: true,
             }
         )
@@ -385,14 +376,9 @@ impl OneTouchGesture {
 
 #[derive(Debug)]
 enum OneTouchMode {
-    Pending {
-        selection_active: bool,
-        hold_eligible: bool,
-    },
+    Pending { hold_eligible: bool },
     Horizontal,
-    Vertical {
-        distance_remainder_px: i64,
-    },
+    Vertical { distance_remainder_px: i64 },
     Selecting,
 }
 
@@ -429,18 +415,14 @@ fn dominant_axis(delta: TerminalTouchDelta) -> Option<TerminalTouchAxis> {
         .then_some(TerminalTouchAxis::Vertical)
 }
 
-fn project_navigation(
+fn session_navigation(
     start: TerminalTouchPoint,
     current: TerminalTouchPoint,
 ) -> Option<TerminalTouchGestureAction> {
     let delta = current.delta_from(start);
     (dominant_axis(delta) == Some(TerminalTouchAxis::Horizontal)
         && delta.x_px.abs() >= SWIPE_DISTANCE_PX_MIN)
-        .then(|| project_navigation_action(delta.x_px))
-}
-
-fn project_navigation_action(horizontal_delta_px: i64) -> TerminalTouchGestureAction {
-    TerminalTouchGestureAction::Navigate(direction_for_delta(horizontal_delta_px))
+        .then(|| TerminalTouchGestureAction::Navigate(direction_for_delta(delta.x_px)))
 }
 
 fn direction_for_delta(delta_px: i64) -> TerminalTabDirection {
@@ -538,7 +520,7 @@ mod tests {
     }
 
     #[test]
-    fn horizontal_axis_lock_preserves_project_navigation() {
+    fn horizontal_axis_lock_preserves_session_navigation() {
         let mut gesture = TerminalTouchGesture::default();
         gesture.pointer_down(point(1, 120, 80), false);
         assert_eq!(
@@ -575,30 +557,36 @@ mod tests {
     }
 
     #[test]
-    fn selection_mode_tap_dismisses_while_dragging_adjusts() {
+    fn selection_mode_touches_adjust_at_once_and_never_dismiss() {
         let mut gesture = TerminalTouchGesture::default();
-        gesture.pointer_down(point(1, 20, 30), true);
+        assert_eq!(
+            gesture.pointer_down(point(1, 20, 30), true),
+            Some(TerminalTouchGestureAction::AdjustSelection {
+                pointer_id: 1,
+                start: point(1, 20, 30),
+                focus: point(1, 20, 30),
+            })
+        );
         assert_eq!(gesture.hold_pointer_id(), None);
         assert_eq!(
             gesture.pointer_up(point(1, 22, 32)),
-            Some(TerminalTouchGestureAction::DismissSelection)
+            Some(TerminalTouchGestureAction::FinishSelection {
+                pointer_id: 1,
+                focus: point(1, 22, 32),
+            })
         );
 
         gesture.pointer_down(point(2, 20, 30), true);
         assert_eq!(
-            gesture.pointer_move(point(2, 50, 60)),
-            Some(TerminalTouchGestureAction::AdjustSelection {
+            gesture.pointer_move(point(2, 24, 30)),
+            Some(TerminalTouchGestureAction::UpdateSelection {
                 pointer_id: 2,
-                start: point(2, 20, 30),
-                focus: point(2, 50, 60),
+                focus: point(2, 24, 30),
             })
         );
         assert_eq!(
-            gesture.pointer_up(point(2, 60, 70)),
-            Some(TerminalTouchGestureAction::FinishSelection {
-                pointer_id: 2,
-                focus: point(2, 60, 70),
-            })
+            gesture.pointer_down(point(3, 80, 30), true),
+            Some(TerminalTouchGestureAction::CancelSelectionDrag(2))
         );
     }
 

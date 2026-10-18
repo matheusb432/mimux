@@ -47,10 +47,17 @@ pub(in crate::views::files) fn use_active_profile_file_scope(
     generation: RwSignal<u64>,
 ) -> ProfileFileScopeResource {
     expect_context::<QueryClient>().local_resource(profile_file_scope_query(), move || {
-        active_profile_id(active_profile_resource).map(|profile_id| ProfileFileScopeQuery {
-            profile_id,
-            generation: generation.get(),
-        })
+        active_profile_file_scope_query(active_profile_resource, generation)
+    })
+}
+
+fn active_profile_file_scope_query(
+    active_profile_resource: ActiveProfileMemo,
+    generation: RwSignal<u64>,
+) -> Option<ProfileFileScopeQuery> {
+    active_profile_id(active_profile_resource).map(|profile_id| ProfileFileScopeQuery {
+        profile_id,
+        generation: generation.get(),
     })
 }
 
@@ -81,15 +88,10 @@ pub(in crate::views::files) fn use_profile_scope_fetching(
     active_profile_resource: ActiveProfileMemo,
     generation: RwSignal<u64>,
 ) -> Signal<bool> {
-    expect_context::<QueryClient>().subscribe_is_fetching_local(
-        profile_file_scope_query(),
-        move || {
-            active_profile_id(active_profile_resource).map(|profile_id| ProfileFileScopeQuery {
-                profile_id,
-                generation: generation.get(),
-            })
-        },
-    )
+    expect_context::<QueryClient>()
+        .subscribe_is_fetching_local(profile_file_scope_query(), move || {
+            active_profile_file_scope_query(active_profile_resource, generation)
+        })
 }
 
 fn decode_scope(scope: pb::ProfileFileScope) -> Option<ProfileFileScope> {

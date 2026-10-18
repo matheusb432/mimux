@@ -1,6 +1,6 @@
 use leptos::prelude::*;
-use leptos_use::storage::UseStorageOptions;
 
+use super::stored_bool_preference::use_stored_bool_preference;
 use crate::shared::browser_storage::BrowserStorageKey;
 
 const WORKSPACE_RAIL_PREVIEW_STORAGE_KEY: BrowserStorageKey<bool> =
@@ -14,17 +14,10 @@ pub(crate) struct WorkspaceRailPreference {
 }
 
 pub(crate) fn provide_workspace_rail_preference() {
-    let persistence_failed = RwSignal::new(false);
-    let (stored, set_stored) = WORKSPACE_RAIL_PREVIEW_STORAGE_KEY.use_value_with_options(
-        UseStorageOptions::default()
-            .initial_value(true)
-            .on_error(move |_| persistence_failed.set(true)),
-    );
+    let preference = use_stored_bool_preference(&WORKSPACE_RAIL_PREVIEW_STORAGE_KEY, true);
     provide_context(WorkspaceRailPreference {
-        swipe_preview_enabled: stored,
-        set_swipe_preview_enabled: Callback::new(move |enabled: bool| {
-            set_stored.set(enabled);
-        }),
-        persistence_failed,
+        swipe_preview_enabled: preference.value,
+        set_swipe_preview_enabled: preference.set_value,
+        persistence_failed: preference.persistence_failed,
     });
 }

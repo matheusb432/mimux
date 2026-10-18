@@ -173,9 +173,10 @@ CREATE TABLE "project" (
 , quick_read_mode TEXT NOT NULL DEFAULT 'all'
 CHECK (quick_read_mode IN ('all', 'include', 'exclude', 'disabled'))) STRICT;
 
-CREATE TABLE project_terminal_tab (
+CREATE TABLE "project_terminal_tab" (
     project_id   TEXT NOT NULL REFERENCES project (project_id) ON DELETE CASCADE,
-    session_name TEXT PRIMARY KEY NOT NULL
+    host         TEXT CHECK (host IS NULL OR length(host) BETWEEN 1 AND 253),
+    session_name TEXT NOT NULL
 ) STRICT;
 
 CREATE TABLE push_subscription (
@@ -251,23 +252,35 @@ CREATE TABLE terminal_action_built_in (
         'begin_selection',
         'open_settings',
         'cycle_theme',
-        'quick_upload'
+        'quick_upload',
+        'previous_session',
+        'next_session'
     )),
     FOREIGN KEY (terminal_action_id, terminal_action_kind)
         REFERENCES terminal_action (terminal_action_id, terminal_action_kind)
         ON DELETE RESTRICT DEFERRABLE INITIALLY DEFERRED
 ) STRICT;
 
-CREATE TABLE terminal_action_key_combination (
+CREATE TABLE "terminal_action_key_combination" (
     terminal_action_id INTEGER PRIMARY KEY,
     terminal_action_kind TEXT GENERATED ALWAYS AS ('key_combination'),
     key TEXT NOT NULL CHECK (
         (length(key) = 1 AND unicode(key) BETWEEN 32 AND 126)
-        OR key IN ('enter', 'escape', 'tab', 'backspace', 'arrow_up', 'arrow_down', 'arrow_left', 'arrow_right', 'home', 'end')
+        OR key IN (
+            'enter', 'escape', 'tab', 'backspace',
+            'arrow_up', 'arrow_down', 'arrow_left', 'arrow_right',
+            'home', 'end', 'page_up', 'page_down', 'insert', 'delete',
+            'f1', 'f2', 'f3', 'f4', 'f5', 'f6', 'f7', 'f8', 'f9', 'f10', 'f11', 'f12'
+        )
     ),
     modifier TEXT CHECK (modifier IS NULL OR modifier IN ('control', 'alt')),
-    CHECK (modifier IS NULL OR (length(key) = 1 AND unicode(key) BETWEEN 32 AND 126)),
-    CHECK (modifier IS NULL OR modifier <> 'control' OR key GLOB '[A-Za-z]'),
+    CHECK (
+        modifier IS NULL
+        OR modifier <> 'control'
+        OR key GLOB '[A-Za-z]'
+        OR key IN (' ', '@', '2', '[', '3', '\', '4', ']', '5', '^', '6', '_', '/', '7', '?', '8')
+        OR (length(key) > 1 AND key NOT IN ('enter', 'escape', 'tab'))
+    ),
     FOREIGN KEY (terminal_action_id, terminal_action_kind)
         REFERENCES terminal_action (terminal_action_id, terminal_action_kind)
         ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED
@@ -288,7 +301,7 @@ CREATE TABLE terminal_action_text (
         ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED
 ) STRICT;
 
-CREATE TABLE terminal_control (
+CREATE TABLE "terminal_control" (
     terminal_control_id INTEGER PRIMARY KEY,
     widget TEXT UNIQUE CHECK (widget IN (
         'keyboard_joystick',
@@ -296,7 +309,8 @@ CREATE TABLE terminal_control (
         'arrow_keys',
         'scroll_roller',
         'command_menu',
-        'quick_read'
+        'quick_read',
+        'session_navigation'
     )),
     terminal_action_id INTEGER UNIQUE REFERENCES terminal_action ON DELETE CASCADE,
     opacity_behavior TEXT NOT NULL CHECK (opacity_behavior IN (
@@ -381,6 +395,9 @@ CREATE UNIQUE INDEX cmd_palette_menu_entry_action_unique ON cmd_palette_menu_ent
 CREATE UNIQUE INDEX cmd_palette_menu_entry_child_unique ON cmd_palette_menu_entry (cmd_palette_menu_id, child_cmd_palette_menu_id);
 
 CREATE UNIQUE INDEX profile_appearance_unique ON profile (appearance_icon, appearance_color);
+
+CREATE UNIQUE INDEX project_terminal_tab_session
+    ON project_terminal_tab (ifnull(host, ''), session_name);
 
 CREATE UNIQUE INDEX terminal_action_custom_label_unique ON terminal_action (display_name)
 WHERE terminal_action_kind <> 'built_in';

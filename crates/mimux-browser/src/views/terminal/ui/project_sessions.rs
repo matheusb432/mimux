@@ -9,7 +9,7 @@ use leptos::{
 use leptos_i18n::{t_string, td_string};
 use mimux_client::MimuxClient;
 use mimux_i18n::use_i18n;
-use mimux_models::{Project, SessionName};
+use mimux_models::{HostSession, Project, ProjectId, ProjectSessionIndex, RemoteHost};
 use mimux_ui_contracts::test_ids;
 
 use self::session_tab_feedback::SessionTabFeedback;
@@ -17,7 +17,13 @@ use super::super::{
     api::create_project_terminal_sessions::create_project_terminal_sessions,
     available_terminal_sessions::AvailableTerminalSessionsContext,
     terminal_activity::TerminalActivityContext,
-    terminal_model::terminal_tabs::terminal_tab_accessible_name,
+    terminal_model::{
+        project_sessions::{
+            RemoteSessionOffer, RemoteSessionOfferAvailability, next_project_session_name,
+            remote_session_offers,
+        },
+        terminal_tabs::terminal_tab_accessible_name,
+    },
     terminal_state::TerminalSessionsContext,
 };
 use crate::{
@@ -42,13 +48,13 @@ use crate::{
 };
 
 /// Names a session for assistive technology with the program title its tab would show.
-fn use_session_accessible_name() -> Callback<SessionName, String> {
+fn use_session_accessible_name() -> Callback<HostSession, String> {
     let title_mode = expect_context::<SystemSettingsContext>().terminal_tab_title_mode();
     let activity = expect_context::<TerminalActivityContext>();
-    Callback::new(move |name: SessionName| {
+    Callback::new(move |name: HostSession| {
         terminal_tab_accessible_name(
             title_mode.get(),
-            name.as_ref(),
+            &name.to_string(),
             activity.title(&name).as_ref(),
         )
     })
@@ -78,10 +84,17 @@ fn session_actions_menu_placement(
     }
 }
 
+/// What the open menu acts on: one session, or starting one on another host.
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum SessionMenuSubject {
+    Session(HostSession),
+    OtherHosts,
+}
+
 #[derive(Clone, Copy)]
 struct ProjectSessionActions {
     disclosure: Disclosure,
-    selected: RwSignal<Option<SessionName>>,
+    selected: RwSignal<Option<SessionMenuSubject>>,
     menu: NodeRef<html::Div>,
     placement: RwSignal<SessionActionsMenuPlacement>,
 }
@@ -96,7 +109,7 @@ impl ProjectSessionActions {
         }
     }
 
-    fn open(self, name: SessionName, trigger: NodeRef<html::Button>) {
+    fn open(self, subject: SessionMenuSubject, trigger: NodeRef<html::Button>) {
         if let Some(trigger) = trigger.get_untracked() {
             self.disclosure.trigger_ref().load(&trigger);
             if let Some(container) = self.disclosure.container_ref().get_untracked()
@@ -111,31 +124,56 @@ impl ProjectSessionActions {
                 ));
             }
         }
-        self.selected.set(Some(name));
+        self.selected.set(Some(subject));
         self.disclosure.open();
     }
 
-    fn is_open_for(self, name: &SessionName) -> bool {
+    fn is_open_for(self, subject: &SessionMenuSubject) -> bool {
         self.disclosure.is_open()
             && self
                 .selected
-                .with(|selected| selected.as_ref() == Some(name))
+                .with(|selected| selected.as_ref() == Some(subject))
+    }
+
+    fn selected_session(self) -> Option<HostSession> {
+        self.selected.with(|selected| match selected {
+            Some(SessionMenuSubject::Session(name)) => Some(name.clone()),
+            Some(SessionMenuSubject::OtherHosts) | None => None,
+        })
+    }
+
+    fn selected_session_untracked(self) -> Option<HostSession> {
+        self.selected.with_untracked(|selected| match selected {
+            Some(SessionMenuSubject::Session(name)) => Some(name.clone()),
+            Some(SessionMenuSubject::OtherHosts) | None => None,
+        })
     }
 }
 
 #[component]
 pub(in crate::views::terminal) fn ProjectContextTabs(
     project: Project,
+    /// The project's sessions in index order, starting with its canonical session.
+    #[prop(into)]
+    session_names: Signal<Vec<HostSession>>,
     controls: Disclosure,
 ) -> impl IntoView {
     let i18n = use_i18n();
     let pending = RwSignal::new(false);
     let feedback = RwSignal::new(None);
     let delete = session_deletion::use_delete_terminal_session(pending, feedback);
+    let start = use_start_project_session(project.id().clone(), controls, pending, feedback);
     let projects = use_list_projects();
-    let candidates = project.mux_session_name().allowed_session_names();
+    let available = expect_context::<AvailableTerminalSessionsContext>();
     let project = StoredValue::new(project);
     let actions = ProjectSessionActions::new();
+    let offers = Memo::new(move |_| {
+        let projects = projects.get().and_then(Result::ok).unwrap_or_default();
+        let shown = session_names.get();
+        let remote_hosts = available.remote_hosts();
+        project
+            .with_value(|project| remote_session_offers(project, &projects, &shown, &remote_hosts))
+    });
     Effect::new(move |_| {
         if !controls.is_open() {
             actions.disclosure.close();
@@ -155,48 +193,130 @@ pub(in crate::views::terminal) fn ProjectContextTabs(
                 <For
                     each=move || {
                         let projects = projects.get().and_then(Result::ok).unwrap_or_default();
-                        candidates
-                            .clone()
-                            .into_iter()
-                            .enumerate()
-                            .filter(|(_, name)| {
-                                !projects
-                                    .iter()
-                                    .any(|other| {
-                                        other.is_active() && other.id() != project.get_value().id()
-                                            && SessionName::from(other.mux_session_name().clone())
-                                                == *name
-                                    })
-                            })
-                            .collect::<Vec<_>>()
+                        let shown = session_names.get();
+                        project.with_value(|project| context_tabs(project, &projects, &shown))
                     }
                     key=|(_, name)| name.clone()
-                    children=move |(position, name)| {
+                    children=move |(index, name)| {
                         view! {
-                            <ProjectContextTab
-                                project=project.get_value()
-                                name
-                                position
-                                controls
-                                pending
-                                feedback
-                                actions
-                            />
+                            <ProjectContextTab name index controls pending feedback actions start />
                         }
                     }
                 />
+                <Show when=move || offers.with(|offers| !offers.is_empty())>
+                    <OtherHostsTab offers pending feedback actions start />
+                </Show>
             </TabRail>
-            <ProjectSessionActionsMenu actions pending delete />
+            <ProjectSessionActionsMenu actions pending delete offers start />
         </div>
     }
 }
 
-/// Stays mounted so opening and closing animate; it keeps the last session while closing.
+/// Groups the shown sessions by host, this machine's first and ending with the session it can
+/// start next, each group in index order. Other hosts start sessions through [`OtherHostsTab`].
+fn context_tabs(
+    project: &Project,
+    projects: &[Project],
+    shown: &[HostSession],
+) -> Vec<(ProjectSessionIndex, HostSession)> {
+    let mut hosts: Vec<Option<RemoteHost>> = vec![None];
+    for host in shown.iter().map(|session| session.host().cloned()) {
+        if !hosts.contains(&host) {
+            hosts.push(host);
+        }
+    }
+    hosts
+        .into_iter()
+        .flat_map(|host| {
+            let next = host
+                .is_none()
+                .then(|| next_project_session_name(project, projects, shown, None))
+                .flatten();
+            let mut tabs = shown
+                .iter()
+                .filter(|session| session.host() == host.as_ref())
+                .cloned()
+                .chain(next)
+                .filter_map(|session| {
+                    project
+                        .mux_session_name()
+                        .session_index(session.name())
+                        .map(|index| (index, session))
+                })
+                .collect::<Vec<_>>();
+            tabs.sort_by_key(|(index, _)| *index);
+            tabs
+        })
+        .collect()
+}
+
+/// Starts a project session and opens it once the server confirms it, while the drawer still
+/// shows the same project.
+fn use_start_project_session(
+    project_id: ProjectId,
+    controls: Disclosure,
+    pending: RwSignal<bool>,
+    feedback: RwSignal<Option<SessionTabFeedback>>,
+) -> Callback<HostSession> {
+    let i18n = use_i18n();
+    let available = expect_context::<AvailableTerminalSessionsContext>();
+    let sessions = expect_context::<TerminalSessionsContext>();
+    let workspace = expect_context::<ProjectWorkspaceNavigation>();
+    let navigation = use_app_navigation();
+    let client = expect_context::<MimuxClient>();
+    let toasts = expect_context::<ToastContext>();
+    Callback::new(move |name: HostSession| {
+        if pending.get_untracked() {
+            return;
+        }
+        pending.set(true);
+        let client = client.clone();
+        let project_id = project_id.clone();
+        feedback.set(Some(SessionTabFeedback::Creating(name.clone())));
+        spawn_local(async move {
+            let result = create_project_terminal_sessions(
+                &client,
+                &project_id,
+                name.host(),
+                std::slice::from_ref(name.name()),
+            )
+            .await;
+            pending.try_set(false);
+            if let Err(error) = result {
+                feedback.try_set(None);
+                available.refetch();
+                log_error("creating project terminal session failed", error);
+                toasts.error(t_string!(i18n, terminal_errors.create_session_failed).to_owned());
+                return;
+            }
+            available.insert_created_session(&name);
+            feedback.try_set(Some(SessionTabFeedback::Created(name.clone())));
+            TimeoutFuture::new(SESSION_CREATED_REVEAL_DURATION_MS).await;
+            if controls.is_open_untracked() && shows_project(workspace, &project_id) {
+                sessions.retry_terminal(&name);
+                controls.close();
+                navigation.terminal.terminal(name);
+            }
+        });
+    })
+}
+
+fn shows_project(workspace: ProjectWorkspaceNavigation, project_id: &ProjectId) -> bool {
+    workspace.project.with_untracked(|project| {
+        project
+            .as_ref()
+            .is_some_and(|project| project.id() == project_id)
+    })
+}
+
+/// Stays mounted so opening and closing animate; it keeps the last subject while closing.
 #[component]
 fn ProjectSessionActionsMenu(
     actions: ProjectSessionActions,
     pending: RwSignal<bool>,
-    delete: Callback<SessionName>,
+    delete: Callback<HostSession>,
+    offers: Memo<Vec<RemoteSessionOffer>>,
+    start: Callback<HostSession>,
 ) -> impl IntoView {
     let i18n = use_i18n();
     let activity = expect_context::<TerminalActivityContext>();
@@ -214,21 +334,31 @@ fn ProjectSessionActionsMenu(
     });
     let accessible_name = use_session_accessible_name();
     let menu_label = Signal::derive(move || {
-        actions.selected.get().map(|name| {
-            let name = accessible_name.run(name);
-            td_string!(
-                i18n.get_locale(),
-                project_sessions.actions,
-                name = name.as_str()
-            )
-            .to_owned()
+        actions.selected.get().map(|subject| match subject {
+            SessionMenuSubject::Session(name) => {
+                let name = accessible_name.run(name);
+                td_string!(
+                    i18n.get_locale(),
+                    project_sessions.actions,
+                    name = name.as_str()
+                )
+                .to_owned()
+            }
+            SessionMenuSubject::OtherHosts => {
+                t_string!(i18n, project_sessions.other_hosts).to_owned()
+            }
         })
     });
     let program_title = move || {
         actions
-            .selected
-            .with(|name| name.as_ref().and_then(|name| activity.title(name)))
+            .selected_session()
+            .and_then(|name| activity.title(&name))
             .map(|title| title.to_string())
+    };
+    let shows_other_hosts = move || {
+        actions
+            .selected
+            .with(|selected| selected == &Some(SessionMenuSubject::OtherHosts))
     };
 
     view! {
@@ -248,11 +378,28 @@ fn ProjectSessionActionsMenu(
         >
             <div class="terminal-session-actions-header" aria-hidden="true">
                 <span class="terminal-session-actions-icon">
-                    <LucideIcon icon=icondata::LuSquareTerminal size=16 />
+                    {move || {
+                        view! {
+                            <LucideIcon
+                                icon=if shows_other_hosts() {
+                                    icondata::LuServer
+                                } else {
+                                    icondata::LuSquareTerminal
+                                }
+                                size=16
+                            />
+                        }
+                    }}
                 </span>
                 <span class="terminal-session-actions-identity">
                     <span class="terminal-session-actions-name">
-                        {move || actions.selected.get().map(|name| name.to_string())}
+                        {move || {
+                            if shows_other_hosts() {
+                                Some(t_string!(i18n, project_sessions.other_hosts).to_owned())
+                            } else {
+                                actions.selected_session().map(|name| name.to_string())
+                            }
+                        }}
                     </span>
                     {move || {
                         program_title()
@@ -264,49 +411,208 @@ fn ProjectSessionActionsMenu(
                     }}
                 </span>
             </div>
-            <SettingsRow
-                presentation=SettingsRowPresentation::CompactMenu
-                role="menuitem"
-                disabled=Signal::derive(move || pending.get())
-                on_click=Callback::new(move |()| {
-                    let Some(name) = actions.selected.get_untracked() else {
-                        return;
-                    };
-                    actions.disclosure.close();
-                    delete.run(name);
-                })
+            <Show
+                when=shows_other_hosts
+                fallback=move || {
+                    view! {
+                        <SettingsRow
+                            presentation=SettingsRowPresentation::CompactMenu
+                            role="menuitem"
+                            disabled=Signal::derive(move || pending.get())
+                            on_click=Callback::new(move |()| {
+                                let Some(name) = actions.selected_session_untracked() else {
+                                    return;
+                                };
+                                actions.disclosure.close();
+                                delete.run(name);
+                            })
+                        >
+                            <span class="terminal-session-actions-delete">
+                                <span class="terminal-session-actions-delete-label">
+                                    {move || t_string!(i18n, project_sessions.delete)}
+                                </span>
+                                <span aria-hidden="true">
+                                    <LucideIcon icon=icondata::LuTrash2 size=18 />
+                                </span>
+                            </span>
+                        </SettingsRow>
+                    }
+                }
             >
-                <span class="terminal-session-actions-delete">
-                    <span class="terminal-session-actions-delete-label">
-                        {move || t_string!(i18n, project_sessions.delete)}
-                    </span>
-                    <span aria-hidden="true">
-                        <LucideIcon icon=icondata::LuTrash2 size=18 />
+                <For
+                    each=move || offers.get()
+                    key=|offer| offer.clone()
+                    children=move |offer| {
+                        view! { <OtherHostRow offer actions pending start /> }
+                    }
+                />
+            </Show>
+        </div>
+    }
+}
+
+/// Offers one host; only a host whose latest listing succeeded can start a session.
+#[component]
+fn OtherHostRow(
+    offer: RemoteSessionOffer,
+    actions: ProjectSessionActions,
+    pending: RwSignal<bool>,
+    start: Callback<HostSession>,
+) -> impl IntoView {
+    let i18n = use_i18n();
+    let session = match &offer.availability {
+        RemoteSessionOfferAvailability::Ready(session) => Some(session.clone()),
+        RemoteSessionOfferAvailability::Pending
+        | RemoteSessionOfferAvailability::Unreachable { .. } => None,
+    };
+    let unreachable = matches!(
+        offer.availability,
+        RemoteSessionOfferAvailability::Unreachable { .. }
+    );
+    let detail = match offer.availability {
+        RemoteSessionOfferAvailability::Ready(session) => session.name().to_string(),
+        RemoteSessionOfferAvailability::Pending => {
+            t_string!(i18n, project_sessions.host_checking).to_owned()
+        }
+        RemoteSessionOfferAvailability::Unreachable { reason } => reason,
+    };
+    let startable = session.is_some();
+    view! {
+        <SettingsRow
+            presentation=SettingsRowPresentation::CompactMenu
+            role="menuitem"
+            disabled=Signal::derive(move || !startable || pending.get())
+            on_click=Callback::new(move |()| {
+                if let Some(session) = session.clone() {
+                    actions.disclosure.close();
+                    start.run(session);
+                }
+            })
+        >
+            <span class="terminal-other-host">
+                <span class="terminal-other-host-identity">
+                    <span class="terminal-other-host-name">{offer.host.to_string()}</span>
+                    <span
+                        class="terminal-other-host-detail"
+                        data-unreachable=unreachable.to_string()
+                    >
+                        {detail}
                     </span>
                 </span>
-            </SettingsRow>
-        </div>
+                <span aria-hidden="true">
+                    <LucideIcon icon=icondata::LuPlus size=18 />
+                </span>
+            </span>
+        </SettingsRow>
+    }
+}
+
+/// Starts a session on the only other host at once, or lets the user pick among several.
+#[component]
+fn OtherHostsTab(
+    offers: Memo<Vec<RemoteSessionOffer>>,
+    pending: RwSignal<bool>,
+    feedback: RwSignal<Option<SessionTabFeedback>>,
+    actions: ProjectSessionActions,
+    start: Callback<HostSession>,
+) -> impl IntoView {
+    let i18n = use_i18n();
+    let trigger = NodeRef::new();
+    let only_offer = Memo::new(move |_| {
+        offers.with(|offers| match offers.as_slice() {
+            [offer] => Some(offer.clone()),
+            _ => None,
+        })
+    });
+    let only_session = Memo::new(move |_| {
+        only_offer.get().and_then(|offer| match offer.availability {
+            RemoteSessionOfferAvailability::Ready(session) => Some(session),
+            RemoteSessionOfferAvailability::Pending
+            | RemoteSessionOfferAvailability::Unreachable { .. } => None,
+        })
+    });
+    let startable = Signal::derive(move || {
+        offers.with(|offers| {
+            offers
+                .iter()
+                .any(|offer| matches!(offer.availability, RemoteSessionOfferAvailability::Ready(_)))
+        })
+    });
+    let label = Signal::derive(move || match only_session.get() {
+        Some(session) => td_string!(
+            i18n.get_locale(),
+            project_sessions.create,
+            name = session.to_string()
+        )
+        .to_owned(),
+        None => t_string!(i18n, project_sessions.other_hosts).to_owned(),
+    });
+    let feedback_state = move || {
+        let session = only_session.get()?;
+        feedback.with(|feedback| feedback.as_ref()?.tab_state(&session))
+    };
+    let select = Callback::new(move |()| {
+        if actions.disclosure.is_open_untracked() {
+            actions.disclosure.close();
+            return;
+        }
+        if pending.get_untracked() {
+            return;
+        }
+        match only_session.get_untracked() {
+            Some(session) => start.run(session),
+            None => actions.open(SessionMenuSubject::OtherHosts, trigger),
+        }
+    });
+    view! {
+        <TabRailItem
+            active=Signal::stored(false)
+            available=startable
+            data_name="other-hosts"
+            {..}
+            data-session-feedback=feedback_state
+            data-actions-open=move || {
+                actions.is_open_for(&SessionMenuSubject::OtherHosts).to_string()
+            }
+        >
+            <TabRailItemTrigger
+                node_ref=trigger
+                active=Signal::stored(false)
+                available=startable
+                aria_label=label
+                on_click=select
+            >
+                <span class="terminal-session-tab-content">
+                    <LucideIcon size=16 icon=icondata::LuServer />
+                    {move || {
+                        only_offer
+                            .get()
+                            .map(|offer| view! { <span>{offer.host.to_string()}</span> })
+                    }}
+                </span>
+            </TabRailItemTrigger>
+            <span aria-hidden="true" class="terminal-session-change-progress"></span>
+        </TabRailItem>
     }
 }
 
 #[component]
 fn ProjectContextTab(
-    project: Project,
-    name: SessionName,
-    position: usize,
+    name: HostSession,
+    index: ProjectSessionIndex,
     controls: Disclosure,
     pending: RwSignal<bool>,
     feedback: RwSignal<Option<SessionTabFeedback>>,
     actions: ProjectSessionActions,
+    start: Callback<HostSession>,
 ) -> impl IntoView {
     let i18n = use_i18n();
     let available = expect_context::<AvailableTerminalSessionsContext>();
     let sessions = expect_context::<TerminalSessionsContext>();
     let workspace = expect_context::<ProjectWorkspaceNavigation>();
     let navigation = use_app_navigation();
-    let client = expect_context::<MimuxClient>();
-    let toasts = expect_context::<ToastContext>();
     let name = StoredValue::new(name);
+    let subject = SessionMenuSubject::Session(name.get_value());
     let trigger = NodeRef::new();
     let exists = Signal::derive(move || available.contains(&name.get_value()));
     let active = Signal::derive(move || {
@@ -323,7 +629,7 @@ fn ProjectContextTab(
             td_string!(
                 i18n.get_locale(),
                 project_sessions.create,
-                name = session_name.as_ref()
+                name = session_name.to_string()
             )
             .to_owned()
         }
@@ -357,43 +663,9 @@ fn ProjectContextTab(
             navigation.terminal.terminal(name.get_value());
             return;
         }
-        pending.set(true);
-        let client = client.clone();
-        let project_id = project.id().clone();
-        let name = name.get_value();
-        feedback.set(Some(SessionTabFeedback::Creating(name.clone())));
-        spawn_local(async move {
-            let result =
-                create_project_terminal_sessions(&client, &project_id, std::slice::from_ref(&name))
-                    .await;
-            pending.try_set(false);
-            match result {
-                Ok(()) => {
-                    available.insert_created_session(&name);
-                    feedback.try_set(Some(SessionTabFeedback::Created(name.clone())));
-                    TimeoutFuture::new(SESSION_CREATED_REVEAL_DURATION_MS).await;
-                    if !controls.is_open_untracked()
-                        || !workspace.project.with_untracked(|project| {
-                            project
-                                .as_ref()
-                                .is_some_and(|project| project.id() == &project_id)
-                        })
-                    {
-                        return;
-                    }
-                    sessions.retry_terminal(&name);
-                    controls.close();
-                    navigation.terminal.terminal(name);
-                }
-                Err(error) => {
-                    feedback.try_set(None);
-                    available.refetch();
-                    log_error("creating project terminal session failed", error);
-                    toasts.error(t_string!(i18n, terminal_errors.create_session_failed).to_owned());
-                }
-            }
-        });
+        start.run(name.get_value());
     });
+    let subject = StoredValue::new(subject);
     view! {
         <TabRailItem
             active
@@ -401,7 +673,9 @@ fn ProjectContextTab(
             data_name=name.get_value().to_string()
             {..}
             data-session-feedback=feedback_state
-            data-actions-open=move || actions.is_open_for(&name.get_value()).to_string()
+            data-actions-open=move || {
+                subject.with_value(|subject| actions.is_open_for(subject)).to_string()
+            }
         >
             <TabRailItemTrigger
                 node_ref=trigger
@@ -412,7 +686,7 @@ fn ProjectContextTab(
                 on_long_press=Some(
                     Callback::new(move |()| {
                         if exists.get_untracked() && !pending.get_untracked() {
-                            actions.open(name.get_value(), trigger);
+                            actions.open(subject.get_value(), trigger);
                         }
                     }),
                 )
@@ -437,7 +711,17 @@ fn ProjectContextTab(
                             />
                         }
                     }}
-                    <span>{position + 1}</span>
+                    <span>
+                        {name
+                            .with_value(|name| {
+                                let ordinal = u64::from(index.get()) + 1;
+                                name.host()
+                                    .map_or_else(
+                                        || ordinal.to_string(),
+                                        |host| format!("{host} {ordinal}"),
+                                    )
+                            })}
+                    </span>
                 </span>
             </TabRailItemTrigger>
             <span aria-hidden="true" class="terminal-session-change-progress"></span>

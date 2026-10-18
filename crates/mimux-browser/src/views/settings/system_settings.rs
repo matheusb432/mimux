@@ -35,10 +35,62 @@ pub(crate) struct SystemSettingsSnapshot {
 
 #[derive(Clone, Copy)]
 pub(crate) struct SystemSettingsContext {
-    pub(crate) snapshot: RwSignal<Option<SystemSettingsSnapshot>>,
-    pub(crate) load_failed: RwSignal<bool>,
-    pub(crate) resource: LocalResource<Result<SystemSettingsSnapshot, RequestError>>,
+    pub(crate) snapshot: Memo<Option<SystemSettingsSnapshot>>,
+    pub(crate) load_failed: Memo<bool>,
+    resource: LocalResource<(SettingsRead, Result<SystemSettingsSnapshot, RequestError>)>,
+    state: RwSignal<SettingsState>,
     terminal_tab_title_mode: Memo<TerminalTabTitleMode>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct SettingsRead(u64);
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct SettingsState {
+    snapshot: Option<SystemSettingsSnapshot>,
+    load_failed: bool,
+    generation: u64,
+    streaming: bool,
+}
+
+impl SettingsState {
+    fn begin_read(&mut self) -> SettingsRead {
+        self.generation = self.generation.wrapping_add(1);
+        SettingsRead(self.generation)
+    }
+
+    fn finish_read(
+        &mut self,
+        read: SettingsRead,
+        result: Result<SystemSettingsSnapshot, RequestError>,
+    ) -> Result<(), RequestError> {
+        if self.streaming || read.0 != self.generation {
+            return Ok(());
+        }
+        match result {
+            Ok(snapshot) => {
+                self.snapshot = Some(snapshot);
+                self.load_failed = false;
+                Ok(())
+            }
+            Err(error) => {
+                self.load_failed = true;
+                Err(error)
+            }
+        }
+    }
+
+    fn receive(&mut self, snapshot: SystemSettingsSnapshot) {
+        self.generation = self.generation.wrapping_add(1);
+        self.streaming = true;
+        self.snapshot = Some(snapshot);
+        self.load_failed = false;
+    }
+
+    fn disconnect(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.streaming = false;
+    }
 }
 
 impl SystemSettingsContext {
@@ -56,41 +108,45 @@ impl SystemSettingsContext {
         self.terminal_tab_title_mode
     }
 
-    fn apply(self, settings: SystemSettingsSnapshot) {
-        self.snapshot.maybe_update(|snapshot| {
-            let changed = snapshot.as_ref() != Some(&settings);
-            *snapshot = Some(settings);
-            changed
-        });
-        self.load_failed.set(false);
+    pub(crate) fn refresh(self) {
+        if !self.state.with_untracked(|state| state.streaming) {
+            self.resource.refetch();
+        }
+    }
+
+    fn disconnect(self) {
+        self.state.update(SettingsState::disconnect);
+        self.refresh();
     }
 }
 
 pub(crate) fn provide_system_settings(grpc_client: &MimuxClient) -> SystemSettingsContext {
-    let snapshot = RwSignal::new(None);
-    let load_failed = RwSignal::new(false);
+    let state = RwSignal::new(SettingsState::default());
+    let snapshot = Memo::new(move |_| state.with(|state| state.snapshot));
+    let load_failed = Memo::new(move |_| state.with(|state| state.load_failed));
     let resource_client = grpc_client.clone();
     let resource = LocalResource::new(move || {
+        let read = state.write().begin_read();
         let grpc_client = resource_client.clone();
-        async move { get_system_settings(&grpc_client).await }
+        async move { (read, get_system_settings(&grpc_client).await) }
     });
     let context = SystemSettingsContext {
         snapshot,
         load_failed,
         resource,
+        state,
         terminal_tab_title_mode: Memo::new(move |_| {
             snapshot
                 .with(|settings| settings.map(|settings| settings.terminal_tab_title_mode))
                 .unwrap_or_default()
         }),
     };
-    Effect::new(move |_| match resource.get() {
-        Some(Ok(settings)) => context.apply(settings),
-        Some(Err(error)) => {
+    Effect::new(move |_| {
+        if let Some((read, result)) = resource.get()
+            && let Some(Err(error)) = state.try_update(|state| state.finish_read(read, result))
+        {
             log_error("loading global system settings", error);
-            load_failed.set(true);
         }
-        None => {}
     });
     follow_settings_changes(grpc_client.clone(), context);
     provide_context(context);
@@ -108,6 +164,7 @@ fn follow_settings_changes(grpc_client: MimuxClient, context: SystemSettingsCont
             return generation;
         }
         abort_stream(abort_handle);
+        context.disconnect();
         if generation.is_some() {
             let (handle, registration) = AbortHandle::new_pair();
             abort_handle.set(Some(handle));
@@ -141,6 +198,7 @@ async fn watch_settings(grpc_client: MimuxClient, context: SystemSettingsContext
             Ok(updates) => {
                 reconnect_delay_ms = STREAM_RECONNECT_DELAY_INITIAL_MS;
                 consume_settings_updates(updates, context).await;
+                context.disconnect();
             }
             Err(error) => log_warning(
                 "opening system settings stream failed",
@@ -161,7 +219,7 @@ async fn consume_settings_updates(
     loop {
         match updates.message().await {
             Ok(Some(update)) => match decode_settings(update.settings) {
-                Ok(settings) => context.apply(settings),
+                Ok(settings) => context.state.update(|state| state.receive(settings)),
                 Err(error) => {
                     log_error("decoding system settings update failed", error);
                     return;
@@ -269,4 +327,63 @@ fn decode_settings(
         terminal_tab_title_mode: decode_terminal_tab_title_mode(settings.terminal_tab_title_mode)
             .map_err(|_| RequestError::InvalidResponse)?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn snapshot(autostart_enabled: bool) -> SystemSettingsSnapshot {
+        SystemSettingsSnapshot {
+            configured_terminal_shell_lifecycle: TerminalShellLifecycle::Shell,
+            active_terminal_shell_lifecycle: TerminalShellLifecycle::Shell,
+            autostart_enabled,
+            file_icon_theme: FileIconTheme::default(),
+            terminal_tab_title_mode: TerminalTabTitleMode::default(),
+        }
+    }
+
+    #[test]
+    fn subscription_supersedes_delayed_http_success_and_failure() {
+        for result in [Ok(snapshot(false)), Err(RequestError::Transport)] {
+            let mut state = SettingsState::default();
+            let initial = state.begin_read();
+            state.receive(snapshot(true));
+
+            assert_eq!(state.finish_read(initial, result), Ok(()));
+            assert_eq!(state.snapshot, Some(snapshot(true)));
+            assert!(!state.load_failed);
+        }
+    }
+
+    #[test]
+    fn disconnected_subscription_accepts_fresh_reads_only() {
+        let mut state = SettingsState::default();
+        let initial = state.begin_read();
+        state.receive(snapshot(true));
+        state.disconnect();
+
+        assert_eq!(state.finish_read(initial, Ok(snapshot(false))), Ok(()));
+        assert_eq!(state.snapshot, Some(snapshot(true)));
+        let refresh = state.begin_read();
+        assert_eq!(state.finish_read(refresh, Ok(snapshot(false))), Ok(()));
+        assert_eq!(state.snapshot, Some(snapshot(false)));
+    }
+
+    #[test]
+    fn latest_fallback_read_wins_and_reconnection_clears_failure() {
+        let mut state = SettingsState::default();
+        let older = state.begin_read();
+        let latest = state.begin_read();
+        assert_eq!(
+            state.finish_read(latest, Err(RequestError::Transport)),
+            Err(RequestError::Transport)
+        );
+        assert!(state.load_failed);
+        assert_eq!(state.finish_read(older, Ok(snapshot(false))), Ok(()));
+        assert_eq!(state.snapshot, None);
+        state.receive(snapshot(true));
+        assert!(!state.load_failed);
+        assert_eq!(state.snapshot, Some(snapshot(true)));
+    }
 }

@@ -109,9 +109,9 @@ async fn run() -> Result<()> {
 
     let session = browser::open().await?;
     let outcome = run_in_session(&session.page).await;
-    let close = session.context.close().await;
+    let close = session.close().await;
     outcome?;
-    close.context("closing the xterm benchmark browser context")?;
+    close.context("closing the xterm benchmark browser session")?;
     Ok(())
 }
 

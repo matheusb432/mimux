@@ -9,6 +9,7 @@ mod project_icon_catalog;
 #[path = "../src/shared"]
 mod shared {
     pub(crate) mod browser_storage;
+    pub(crate) mod error;
     pub(crate) mod sequence;
     pub(crate) mod theme;
     pub(crate) mod toast;

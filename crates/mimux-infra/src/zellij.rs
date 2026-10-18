@@ -83,7 +83,7 @@ impl MultiplexerDriver for Zellij {
     const LABEL: &'static str = "zellij";
     const VERSION_FLAG: &'static str = "--version";
 
-    fn executable(&self) -> &'static str {
+    fn executable(&self) -> &str {
         self.executable
     }
 

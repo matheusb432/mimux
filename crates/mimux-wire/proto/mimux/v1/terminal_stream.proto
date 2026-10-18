@@ -24,6 +24,8 @@ message TerminalClientHello {
   TerminalDimensions dimensions = 3;
   TerminalOutputCompression output_compression = 4;
   TerminalVisibility visibility = 5;
+  // A configured SSH host that runs the named session; absent for this machine.
+  optional string host = 6;
 }
 
 message TerminalPickerTarget {}

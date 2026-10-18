@@ -1,7 +1,7 @@
 use leptos::prelude::*;
 use leptos_i18n::t_string;
 use mimux_i18n::use_i18n;
-use mimux_models::SessionName;
+use mimux_models::HostSession;
 use mimux_transport::client::ConnState;
 use mimux_ui_contracts::test_ids;
 
@@ -9,6 +9,7 @@ use super::super::{
     terminal_activity::TerminalActivityContext,
     terminal_state::{TerminalSession, TerminalSessionsContext, TerminalStatus},
 };
+use crate::shared::ui::lucide_icon::LucideIcon;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum TabHealth {
@@ -48,7 +49,7 @@ impl TabHealth {
 pub(super) fn session_health(
     terminal: TerminalSessionsContext,
     activity: TerminalActivityContext,
-    name: &SessionName,
+    name: &HostSession,
 ) -> TabHealth {
     // A hidden session waits for the visible terminal's grid before it starts connecting.
     let status = terminal.sessions.with(|sessions| {
@@ -83,10 +84,7 @@ pub(super) fn TerminalTabNotice(health: Signal<TabHealth>) -> impl IntoView {
                         aria-label=move || t_string!(i18n, terminal_status.failed)
                         class="terminal-tab-failure"
                     >
-                        <crate::shared::ui::lucide_icon::LucideIcon
-                            icon=icondata::LuCircleX
-                            size=14
-                        />
+                        <LucideIcon icon=icondata::LuCircleX size=14 />
                     </span>
                 }
                     .into_any()
@@ -108,7 +106,7 @@ pub(super) fn TerminalTabNotice(health: Signal<TabHealth>) -> impl IntoView {
 
 #[component]
 pub(super) fn TerminalSessionSegments(
-    names: Vec<SessionName>,
+    names: Vec<HostSession>,
     active: Memo<bool>,
 ) -> impl IntoView {
     let terminal = expect_context::<TerminalSessionsContext>();

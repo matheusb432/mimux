@@ -1,15 +1,15 @@
 use std::collections::HashMap;
 
 use mimux_models::{
-    ProfileTerminalTabs, SessionName, TerminalTabTitleMode,
+    ProfileTerminalTabs, RemoteHost, SessionName, TerminalTabTitleMode,
     terminal_activity::{TerminalActivitySnapshot, TerminalTitle},
 };
 
 use super::{
-    Desktop, DesktopSubscription, close_desktop_session,
+    Desktop, DesktopSubscription, RemoteHostStatus, close_desktop_session,
     focus_desktop::{self, FocusDesktop},
     get_desktop_catalog, is_picker_key,
-    ports::{DesktopClient, DesktopRenderer},
+    ports::{DesktopClient, DesktopRenderer, DesktopSettings},
     reconcile_desktop_tabs, retitle_desktop_tabs,
 };
 
@@ -29,6 +29,11 @@ pub enum DesktopEvent {
     NewTab,
     SessionTitles(HashMap<SessionName, TerminalTitle>),
     TabTitleMode(TerminalTabTitleMode),
+    /// A configured host's tmux sessions, or why listing them failed.
+    RemoteSessions {
+        host: RemoteHost,
+        listing: Result<Vec<SessionName>, String>,
+    },
 }
 
 impl DesktopEvent {
@@ -72,6 +77,7 @@ pub async fn execute(
     desktop: &mut Desktop,
     client: &mut impl DesktopClient,
     renderer: &impl DesktopRenderer,
+    settings: &impl DesktopSettings,
 ) -> anyhow::Result<()> {
     match event {
         DesktopEvent::Snapshot { generation, tabs } if generation == desktop.generation => {
@@ -79,14 +85,16 @@ pub async fn execute(
                 tabs.profile_id() == desktop.profile_id,
                 "subscription returned another profile"
             );
-            desktop.replace_tabs(&tabs);
-            desktop.state.connected = true;
-            "Synced".clone_into(&mut desktop.state.message);
-            client.reconnect().await?;
-            match get_desktop_catalog::execute(desktop.profile_id, client).await {
-                Ok(catalog) => desktop.state.catalog = catalog,
+            if !desktop.connected {
+                client.reconnect().await?;
+            }
+            desktop.connected = true;
+            "Synced".clone_into(&mut desktop.message);
+            match get_desktop_catalog::execute((), client).await {
+                Ok(catalog) => desktop.catalog = catalog,
                 Err(error) => desktop.report_error(&error),
             }
+            desktop.replace_tabs(&tabs);
             reconcile_desktop_tabs::execute((), desktop, renderer).await?;
             if std::mem::take(&mut desktop.restoring_tabs) {
                 restore_first_tab(desktop, renderer).await?;
@@ -96,8 +104,8 @@ pub async fn execute(
             generation,
             message,
         } if generation == desktop.generation => {
-            desktop.state.connected = false;
-            desktop.state.message = message;
+            desktop.connected = false;
+            desktop.message = message;
         }
         DesktopEvent::Closed { key, reason } => {
             closed(&key, &reason, desktop, client, renderer).await?;
@@ -109,9 +117,12 @@ pub async fn execute(
             desktop.session_titles = titles;
             retitle_desktop_tabs::execute((), desktop, renderer).await?;
         }
-        DesktopEvent::TabTitleMode(mode) if mode != desktop.state.tab_title_mode => {
-            desktop.state.tab_title_mode = mode;
+        DesktopEvent::TabTitleMode(mode) if mode != desktop.tab_title_mode => {
+            desktop.tab_title_mode = mode;
             retitle_desktop_tabs::execute((), desktop, renderer).await?;
+        }
+        DesktopEvent::RemoteSessions { host, listing } => {
+            remote_sessions(&host, listing, desktop, renderer).await?;
         }
         _ => {}
     }
@@ -123,14 +134,14 @@ async fn restore_first_tab(
     desktop: &Desktop,
     renderer: &impl DesktopRenderer,
 ) -> anyhow::Result<()> {
-    let first = desktop
-        .state
-        .tabs
-        .iter()
-        .find(|session| !desktop.state.stopped.contains(session));
-    if let Some(session) = first {
-        let session = SessionName::try_new(session.to_owned())?;
-        focus_desktop::execute(FocusDesktop::Session(session), desktop, renderer).await?;
+    let first = desktop.tabs.entries.iter().find(|tab| !tab.stopped);
+    if let Some(tab) = first {
+        focus_desktop::execute(
+            FocusDesktop::Session(tab.session.clone()),
+            desktop,
+            renderer,
+        )
+        .await?;
     }
     reconcile_desktop_tabs::dismiss_picker(renderer).await
 }
@@ -148,12 +159,12 @@ async fn closed(
     let Some(session) = desktop.session_for_key(key) else {
         return Ok(());
     };
-    if !desktop.state.tabs.iter().any(|tab| tab == session.as_ref()) {
+    if !desktop.current_tabs().any(|tab| tab.session == session) {
         return Ok(());
     }
-    if reason == "user" && !desktop.state.connected {
+    if reason == "user" && !desktop.connected {
         "Saved tab retained while offline; reconnect will restore it."
-            .clone_into(&mut desktop.state.message);
+            .clone_into(&mut desktop.message);
         return Ok(());
     }
     if reason == "user" {
@@ -163,16 +174,41 @@ async fn closed(
             return Err(error);
         }
     } else if reason != "controller" {
-        if !desktop
-            .state
-            .stopped
-            .iter()
-            .any(|stopped| stopped == session.as_ref())
+        if let Some(tab) = desktop
+            .tabs
+            .entries
+            .iter_mut()
+            .find(|tab| tab.session == session)
         {
-            desktop.state.stopped.push(session.to_string());
+            tab.stopped = true;
         }
         "Terminal detached; saved tab retained. Open it in Sessions to attach again."
-            .clone_into(&mut desktop.state.message);
+            .clone_into(&mut desktop.message);
+    }
+    Ok(())
+}
+
+/// Records a host's listing; titles mark the host's tabs while it is unreachable. The server
+/// closes saved tabs of remote numbered sessions that ended.
+async fn remote_sessions(
+    host: &RemoteHost,
+    listing: Result<Vec<SessionName>, String>,
+    desktop: &mut Desktop,
+    renderer: &impl DesktopRenderer,
+) -> anyhow::Result<()> {
+    let Some(state) = desktop.hosts.iter_mut().find(|state| &state.host == host) else {
+        return Ok(());
+    };
+    let was_offline = state.is_offline();
+    match listing {
+        Ok(sessions) => {
+            state.sessions = sessions;
+            state.status = RemoteHostStatus::Online;
+        }
+        Err(reason) => state.status = RemoteHostStatus::Offline { reason },
+    }
+    if was_offline != state.is_offline() {
+        retitle_desktop_tabs::execute((), desktop, renderer).await?;
     }
     Ok(())
 }
@@ -182,7 +218,8 @@ mod tests {
     use std::sync::atomic::Ordering;
 
     use mimux_models::{
-        ProfileId, ProfileTerminalTab, ProfileTerminalTabs, ProjectId, TerminalTabTitleMode,
+        HostSession, ProfileId, ProfileTerminalTab, ProfileTerminalTabs, ProjectId,
+        TerminalTabTitleMode,
         terminal_activity::{
             TerminalActivitySessionName, TerminalActivitySnapshot, TerminalSessionActivities,
             TerminalSessionActivity, TerminalTitle,
@@ -193,8 +230,129 @@ mod tests {
     use crate::ghostty::{
         apply_desktop_event, change_desktop_profile, open_desktop_session,
         ports::DesktopRenderer as _,
-        test_support::{fixture, id, profile, session},
+        test_support::{
+            Fixture, Settings, fixture, fixture_with, host, id, profile, remote, session,
+        },
     };
+
+    fn listing(host_name: &str, sessions: &[&str]) -> DesktopEvent {
+        DesktopEvent::RemoteSessions {
+            host: host(host_name),
+            listing: Ok(sessions.iter().map(|name| session(name)).collect()),
+        }
+    }
+
+    async fn open(fixture: &mut Fixture, session: HostSession) -> anyhow::Result<()> {
+        open_desktop_session::execute(
+            session,
+            &mut fixture.desktop,
+            &fixture.client,
+            &fixture.renderer,
+        )
+        .await
+    }
+
+    fn saved_sessions(fixture: &Fixture) -> Vec<String> {
+        fixture
+            .client
+            .saved_tabs
+            .lock()
+            .unwrap()
+            .iter()
+            .map(ToString::to_string)
+            .collect()
+    }
+
+    fn remove_native_tab(fixture: &Fixture, key: &str) {
+        fixture
+            .renderer
+            .tabs
+            .lock()
+            .unwrap()
+            .retain(|tab| tab.key != key);
+    }
+
+    #[tokio::test]
+    async fn activity_subscriptions_name_only_this_machines_tabs() -> anyhow::Result<()> {
+        let mut fixture = fixture_with(&["notebook"], Settings::new()).await?;
+        fixture.apply(listing("notebook", &["alpha"])).await?;
+        fixture
+            .apply(snapshot_sessions(1, id(1), &["alpha", "alpha-1"]))
+            .await?;
+        open(&mut fixture, remote("notebook", "alpha")).await?;
+        let subscriptions = fixture.desktop.activity_subscriptions();
+        let names: Vec<_> = subscriptions.names().iter().map(AsRef::as_ref).collect();
+        assert_eq!(names, ["alpha", "alpha-1"]);
+        assert_eq!(subscriptions.viewed(), None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn remote_tabs_save_with_the_profile_and_follow_their_hosts_reachability()
+    -> anyhow::Result<()> {
+        let mut fixture = fixture_with(&["notebook"], Settings::new()).await?;
+        fixture
+            .apply(listing("notebook", &["alpha", "alpha-2"]))
+            .await?;
+        fixture.apply(snapshot(1, id(1))).await?;
+        open(&mut fixture, remote("notebook", "alpha-2")).await?;
+        assert_eq!(fixture.renderer.keys(), ["1:alpha", "1:notebook:alpha-2"]);
+        assert_eq!(saved_sessions(&fixture), ["alpha", "notebook: alpha-2"]);
+
+        fixture
+            .apply(DesktopEvent::RemoteSessions {
+                host: host("notebook"),
+                listing: Err("cannot reach notebook".to_owned()),
+            })
+            .await?;
+        assert_eq!(fixture.renderer.titles()[1], "notebook: alpha-2 (offline)");
+        assert_eq!(
+            fixture.desktop.state().offline_hosts[0].reason,
+            "cannot reach notebook"
+        );
+
+        remove_native_tab(&fixture, "1:notebook:alpha-2");
+        fixture
+            .apply(DesktopEvent::Closed {
+                key: "1:notebook:alpha-2".to_owned(),
+                reason: "user".to_owned(),
+            })
+            .await?;
+        assert_eq!(saved_sessions(&fixture), ["alpha"]);
+        assert_eq!(fixture.desktop.state().remote_tabs, []);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn snapshots_restore_remote_tabs_only_for_listed_hosts() -> anyhow::Result<()> {
+        let tabs = |generation| DesktopEvent::Snapshot {
+            generation,
+            tabs: ProfileTerminalTabs::try_new(
+                id(1),
+                vec![
+                    ProfileTerminalTab::new(
+                        ProjectId::try_new("ALP".to_owned()).unwrap(),
+                        HostSession::local(session("alpha")),
+                    ),
+                    ProfileTerminalTab::new(
+                        ProjectId::try_new("ALP".to_owned()).unwrap(),
+                        remote("notebook", "alpha-2"),
+                    ),
+                ],
+            )
+            .unwrap(),
+        };
+        let mut fixture = fixture_with(&["notebook"], Settings::new()).await?;
+        fixture.apply(tabs(1)).await?;
+        assert_eq!(fixture.renderer.keys(), ["1:alpha", "1:notebook:alpha-2"]);
+        fixture.apply(snapshot(1, id(1))).await?;
+        assert_eq!(fixture.renderer.keys(), ["1:alpha"]);
+
+        let mut fixture = fixture_with(&[], Settings::new()).await?;
+        fixture.apply(tabs(1)).await?;
+        assert_eq!(fixture.renderer.keys(), ["1:alpha"]);
+        Ok(())
+    }
 
     fn snapshot(generation: u64, profile_id: ProfileId) -> DesktopEvent {
         snapshot_sessions(generation, profile_id, &["alpha"])
@@ -222,7 +380,7 @@ mod tests {
                                 .to_owned(),
                             )
                             .unwrap(),
-                            session(name),
+                            HostSession::local(session(name)),
                         )
                     })
                     .collect(),
@@ -240,6 +398,7 @@ mod tests {
             &mut fixture.desktop,
             &mut fixture.client,
             &fixture.renderer,
+            &fixture.settings,
         )
         .await?;
         assert_eq!(fixture.renderer.keys(), ["1:alpha"]);
@@ -255,6 +414,7 @@ mod tests {
             &mut fixture.desktop,
             &mut fixture.client,
             &fixture.renderer,
+            &fixture.settings,
         )
         .await?;
         apply_desktop_event::execute(
@@ -265,6 +425,7 @@ mod tests {
             &mut fixture.desktop,
             &mut fixture.client,
             &fixture.renderer,
+            &fixture.settings,
         )
         .await?;
         assert!(
@@ -272,7 +433,8 @@ mod tests {
                 snapshot(2, id(1)),
                 &mut fixture.desktop,
                 &mut fixture.client,
-                &fixture.renderer
+                &fixture.renderer,
+                &fixture.settings
             )
             .await
             .is_err()
@@ -283,7 +445,7 @@ mod tests {
         assert_eq!(fixture.renderer.keys(), ["1:alpha"]);
         assert_eq!(
             *fixture.client.saved_tabs.lock().unwrap(),
-            [session("alpha")]
+            [HostSession::local(session("alpha"))]
         );
         assert_eq!(fixture.client.active, Some(id(1)));
         Ok(())
@@ -311,6 +473,8 @@ mod tests {
             fixture.renderer.keys(),
             ["1:alpha", "1:alpha-1", "settings"]
         );
+        assert_eq!(fixture.desktop.state().tabs, Vec::<String>::new());
+        assert_eq!(fixture.desktop.state().stopped, Vec::<String>::new());
         fixture
             .apply(snapshot_sessions(2, id(2), &["beta", "alpha"]))
             .await?;
@@ -379,7 +543,7 @@ mod tests {
         assert_eq!(fixture.desktop.state().stopped, Vec::<String>::new());
         assert_eq!(
             *fixture.client.saved_tabs.lock().unwrap(),
-            [session("alpha")]
+            [HostSession::local(session("alpha"))]
         );
         Ok(())
     }
@@ -393,6 +557,7 @@ mod tests {
             &mut fixture.desktop,
             &mut fixture.client,
             &fixture.renderer,
+            &fixture.settings,
         )
         .await?;
         apply_desktop_event::execute(
@@ -403,6 +568,7 @@ mod tests {
             &mut fixture.desktop,
             &mut fixture.client,
             &fixture.renderer,
+            &fixture.settings,
         )
         .await?;
         apply_desktop_event::execute(
@@ -413,19 +579,20 @@ mod tests {
             &mut fixture.desktop,
             &mut fixture.client,
             &fixture.renderer,
+            &fixture.settings,
         )
         .await?;
         assert_eq!(fixture.desktop.state().tabs, ["alpha"]);
         assert_eq!(
             *fixture.client.saved_tabs.lock().unwrap(),
-            [session("alpha")]
+            [HostSession::local(session("alpha"))]
         );
         assert!(
             open_desktop_session::execute(
-                session("alpha"),
+                HostSession::local(session("alpha")),
                 &mut fixture.desktop,
                 &fixture.client,
-                &fixture.renderer
+                &fixture.renderer,
             )
             .await
             .is_err()
@@ -435,6 +602,7 @@ mod tests {
             &mut fixture.desktop,
             &mut fixture.client,
             &fixture.renderer,
+            &fixture.settings,
         )
         .await?;
         fixture
@@ -451,11 +619,12 @@ mod tests {
             &mut fixture.desktop,
             &mut fixture.client,
             &fixture.renderer,
+            &fixture.settings,
         )
         .await?;
         assert_eq!(fixture.desktop.state().stopped, ["alpha"]);
         open_desktop_session::execute(
-            session("alpha"),
+            HostSession::local(session("alpha")),
             &mut fixture.desktop,
             &fixture.client,
             &fixture.renderer,
@@ -475,6 +644,7 @@ mod tests {
             &mut fixture.desktop,
             &mut fixture.client,
             &fixture.renderer,
+            &fixture.settings,
         )
         .await?;
         fixture.client.reject_close = true;
@@ -492,7 +662,8 @@ mod tests {
                 },
                 &mut fixture.desktop,
                 &mut fixture.client,
-                &fixture.renderer
+                &fixture.renderer,
+                &fixture.settings
             )
             .await
             .is_err()
@@ -500,17 +671,17 @@ mod tests {
         assert_eq!(fixture.renderer.keys(), ["1:alpha"]);
         assert!(
             open_desktop_session::execute(
-                session("beta"),
+                HostSession::local(session("beta")),
                 &mut fixture.desktop,
                 &fixture.client,
-                &fixture.renderer
+                &fixture.renderer,
             )
             .await
             .is_err()
         );
         assert_eq!(
             *fixture.client.saved_tabs.lock().unwrap(),
-            [session("alpha")]
+            [HostSession::local(session("alpha"))]
         );
         Ok(())
     }
@@ -524,6 +695,7 @@ mod tests {
             &mut fixture.desktop,
             &mut fixture.client,
             &fixture.renderer,
+            &fixture.settings,
         )
         .await?;
         assert_eq!(fixture.renderer.keys(), ["1:alpha"]);
@@ -532,6 +704,7 @@ mod tests {
             &mut fixture.desktop,
             &mut fixture.client,
             &fixture.renderer,
+            &fixture.settings,
         )
         .await?;
         apply_desktop_event::execute(
@@ -539,11 +712,12 @@ mod tests {
             &mut fixture.desktop,
             &mut fixture.client,
             &fixture.renderer,
+            &fixture.settings,
         )
         .await?;
         assert_eq!(fixture.renderer.keys(), ["1:alpha", "settings"]);
         open_desktop_session::execute(
-            session("alpha"),
+            HostSession::local(session("alpha")),
             &mut fixture.desktop,
             &fixture.client,
             &fixture.renderer,
@@ -564,6 +738,7 @@ mod tests {
             &mut fixture.desktop,
             &mut fixture.client,
             &fixture.renderer,
+            &fixture.settings,
         )
         .await?;
         assert_eq!(fixture.renderer.keys(), [""]);
@@ -579,6 +754,7 @@ mod tests {
             &mut fixture.desktop,
             &mut fixture.client,
             &fixture.renderer,
+            &fixture.settings,
         )
         .await?;
         apply_desktop_event::execute(
@@ -589,6 +765,7 @@ mod tests {
             &mut fixture.desktop,
             &mut fixture.client,
             &fixture.renderer,
+            &fixture.settings,
         )
         .await?;
         assert_eq!(fixture.renderer.keys(), ["settings"]);
@@ -604,6 +781,7 @@ mod tests {
                 &mut fixture.desktop,
                 &mut fixture.client,
                 &fixture.renderer,
+                &fixture.settings,
             )
             .await
         };

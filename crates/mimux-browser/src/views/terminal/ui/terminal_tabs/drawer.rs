@@ -88,8 +88,17 @@ pub(super) fn TerminalDrawer(
             project
                 .get()
                 .map(|project| {
+                    let session_names = Signal::derive(move || {
+                        active_tab
+                            .with(|tab| tab.as_ref().map(|tab| tab.session_names.clone()))
+                            .unwrap_or_default()
+                    });
                     view! {
-                        <super::super::project_sessions::ProjectContextTabs project controls />
+                        <super::super::project_sessions::ProjectContextTabs
+                            project
+                            session_names
+                            controls
+                        />
                     }
                 })
         }}

@@ -2,6 +2,8 @@ syntax = "proto3";
 
 package mimux.v1;
 
+import "mimux/v1/host_session.proto";
+
 service ProfileTerminalTabService {
   rpc OpenProfileTerminalTab(OpenProfileTerminalTabRequest) returns (OpenProfileTerminalTabResponse);
   rpc CloseProfileTerminalTabs(CloseProfileTerminalTabsRequest) returns (CloseProfileTerminalTabsResponse);
@@ -10,13 +12,18 @@ service ProfileTerminalTabService {
 message OpenProfileTerminalTabRequest {
   int64 profile_id = 1;
   string session_name = 2;
+  // A configured SSH host that runs the session; absent for this machine.
+  optional string host = 3;
 }
 
 message OpenProfileTerminalTabResponse {}
 
 message CloseProfileTerminalTabsRequest {
+  reserved 2;
+  reserved "session_names";
+
   int64 profile_id = 1;
-  repeated string session_names = 2;
+  repeated HostSessionName sessions = 3;
 }
 
 message CloseProfileTerminalTabsResponse {}

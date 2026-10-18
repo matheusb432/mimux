@@ -143,6 +143,7 @@ mimux terminal controls appearance '{"target":{"widget":"command_menu"},"expecte
 
 Action configurations contain `definition` and optional `appearance` (`icon`, optional `label`, optional `color`).
 Definitions use `kind:text`, `kind:key_combination`, or `kind:built_in` with an `action` string for an existing built-in action.
+A key combination's `key` is one printable ASCII character or a [named key](../crates/mimux-models/src/terminal_action.rs), and its optional `modifier` is `control` or `alt` where that key supports it.
 Built-in definitions are supplied by the application; creation accepts custom text/key actions.
 Action edits require both `configuration` and `configuration_observed`, using the configuration returned by `action get`.
 

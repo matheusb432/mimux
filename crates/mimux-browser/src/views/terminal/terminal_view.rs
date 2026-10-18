@@ -5,7 +5,7 @@ use mimux_client::MimuxClient;
 use mimux_i18n::{
     create_project_terminal_session_confirmation, terminal_rejection_message, use_i18n,
 };
-use mimux_models::{ProfileId, Project, SessionName};
+use mimux_models::{HostSession, ProfileId, Project, find_project_session_owner};
 use mimux_wire::terminal::TerminalRejection;
 
 use super::{
@@ -57,7 +57,7 @@ use crate::{
     },
 };
 
-fn use_terminal_workspace(route_target: Memo<Option<SessionName>>) {
+fn use_terminal_workspace(route_target: Memo<Option<HostSession>>) {
     let terminal_sessions_ctx = expect_context::<TerminalSessionsContext>();
     let app_navigation = use_app_navigation();
 
@@ -81,8 +81,8 @@ fn use_terminal_workspace(route_target: Memo<Option<SessionName>>) {
 pub(crate) fn TerminalWorkspace(
     workspace_route: Memo<bool>,
     terminal_route: Memo<bool>,
-    route_target: Memo<Option<SessionName>>,
-    content: Callback<SessionName, AnyView>,
+    route_target: Memo<Option<HostSession>>,
+    content: Callback<HostSession, AnyView>,
 ) -> impl IntoView {
     use_terminal_workspace(route_target);
     provide_context(TerminalVisibility(terminal_route));
@@ -130,23 +130,12 @@ fn MissingMuxSessionDialog() -> impl IntoView {
                                 projects.iter().find(|project| project.id() == project_id).cloned()
                             })
                             .or_else(|| {
-                                projects
-                                    .iter()
-                                    .find(|project| {
-                                        SessionName::from(project.mux_session_name().clone())
-                                            == session_name
-                                    })
-                                    .cloned()
-                            })
-                            .or_else(|| {
-                                projects
-                                    .into_iter()
-                                    .find(|project| {
-                                        project
-                                            .mux_session_name()
-                                            .allowed_session_names()
-                                            .contains(&session_name)
-                                    })
+                                find_project_session_owner(
+                                        &projects,
+                                        session_name.name(),
+                                        Project::mux_session_name,
+                                    )
+                                    .map(|(project, _)| project.clone())
                             })
                     });
                 if let Some(project) = project {
@@ -162,7 +151,7 @@ fn MissingMuxSessionDialog() -> impl IntoView {
                         terminal_rejection_message(
                             i18n.get_locale(),
                             &TerminalRejection::SessionNotFound {
-                                session_name: session_name.clone(),
+                                session_name: session_name.name().clone(),
                             },
                         )
                     };
@@ -203,7 +192,7 @@ fn MissingMuxSessionDialog() -> impl IntoView {
 #[component]
 fn MissingProjectMuxSessionDialogContent(
     project: Project,
-    session_name: SessionName,
+    session_name: HostSession,
     dialog_state: MissingSessionDialogState,
 ) -> impl IntoView {
     let i18n = use_i18n();
@@ -217,7 +206,7 @@ fn MissingProjectMuxSessionDialogContent(
     let description = create_project_terminal_session_confirmation(
         i18n.get_locale(),
         project.display_name().as_ref(),
-        session_name.as_ref(),
+        &session_name.to_string(),
     );
     let close_name = StoredValue::new(session_name.clone());
     let create = Callback::new(move |()| {
@@ -233,7 +222,8 @@ fn MissingProjectMuxSessionDialogContent(
             let result = create_project_terminal_sessions::create_project_terminal_sessions(
                 &grpc_client,
                 &project_id,
-                std::slice::from_ref(&session_name),
+                session_name.host(),
+                std::slice::from_ref(session_name.name()),
             )
             .await;
             creating.set(false);
@@ -291,7 +281,7 @@ fn MissingProjectMuxSessionDialogContent(
 
 #[component]
 fn MissingSessionCloseAction(
-    session_name: SessionName,
+    session_name: HostSession,
     dialog_state: MissingSessionDialogState,
     busy: RwSignal<bool>,
 ) -> impl IntoView {
@@ -358,7 +348,7 @@ fn MissingSessionCloseAction(
 
 /// Keeps terminal navigation and interaction chrome mounted while route focus changes.
 #[component]
-fn TerminalLayout(content: Callback<SessionName, AnyView>) -> impl IntoView {
+fn TerminalLayout(content: Callback<HostSession, AnyView>) -> impl IntoView {
     let visible = expect_context::<TerminalVisibility>().0;
     let i18n = use_i18n();
     let terminal_sessions_ctx = expect_context::<TerminalSessionsContext>();
@@ -390,11 +380,12 @@ fn TerminalLayout(content: Callback<SessionName, AnyView>) -> impl IntoView {
     let navigation = use_app_navigation();
     TerminalRailGesture::provide(
         viewport,
-        Callback::new(move |name: SessionName| {
+        Callback::new(move |name: HostSession| {
             navigation.terminal.terminal(name);
         }),
     );
     let workspace_tabs = super::ui::terminal_tabs::use_visible_terminal_tabs();
+    super::terminal_navigation::TerminalNavigation::provide(workspace_tabs);
     provide_context(super::ui::terminal_tabs::WorkspaceDrawer(
         crate::shared::ui::disclosure::use_disclosure_with_initial(false),
     ));
@@ -443,7 +434,7 @@ fn TerminalLayout(content: Callback<SessionName, AnyView>) -> impl IntoView {
                     }
                     let:mount
                 >
-                    <PersistentTerminalSession session=mount.session content tabs=workspace_tabs />
+                    <PersistentTerminalSession session=mount.session content />
                 </For>
                 <Show when=move || visible.get()>
                     <super::terminal_controls::TerminalFloatingControls />
@@ -483,10 +474,10 @@ struct PersistentTerminalSessionMount {
 }
 
 struct PersistentTerminalSessionBindings {
-    name: SessionName,
+    name: HostSession,
     generation: SessionGeneration,
     on_ended: Callback<()>,
-    on_missing: Callback<SessionName>,
+    on_missing: Callback<HostSession>,
 }
 
 fn schedule_active_terminal_refit(
@@ -519,12 +510,12 @@ fn reconcile_terminal_activation(
 enum EndedSessionOutcome {
     Stale,
     Retained,
-    Closed(Option<SessionName>),
+    Closed(Option<HostSession>),
 }
 
 fn handle_ended_session(
     sessions: &mut TerminalSessions,
-    session_name: &SessionName,
+    session_name: &HostSession,
     generation: SessionGeneration,
 ) -> EndedSessionOutcome {
     let Some(session) = sessions.find(session_name) else {
@@ -591,7 +582,7 @@ fn use_persistent_terminal_session(session: TerminalSession) -> PersistentTermin
         }
     });
     let missing_name = name.clone();
-    let on_missing = Callback::new(move |reported_name: SessionName| {
+    let on_missing = Callback::new(move |reported_name: HostSession| {
         if reported_name != missing_name {
             return;
         }
@@ -604,7 +595,7 @@ fn use_persistent_terminal_session(session: TerminalSession) -> PersistentTermin
                     &missing_name,
                     generation,
                     TerminalFailure::Rejected(TerminalRejection::SessionNotFound {
-                        session_name: missing_name.clone(),
+                        session_name: missing_name.name().clone(),
                     }),
                 )
             })
@@ -628,8 +619,7 @@ fn use_persistent_terminal_session(session: TerminalSession) -> PersistentTermin
 #[component]
 fn PersistentTerminalSession(
     session: TerminalSession,
-    content: Callback<SessionName, AnyView>,
-    tabs: Memo<Vec<super::terminal_model::terminal_tabs::VisibleTerminalTab>>,
+    content: Callback<HostSession, AnyView>,
 ) -> impl IntoView {
     let bindings = use_persistent_terminal_session(session);
     let name = bindings.name;
@@ -671,7 +661,6 @@ fn PersistentTerminalSession(
                 />
             </div>
             <super::ui::workspace_content::WorkspaceContent
-                tabs
                 generation=bindings.generation
                 visible=Signal::derive(move || !terminal_visible.get())
             >
@@ -731,10 +720,10 @@ struct CloseTerminalSessionRequest {
     grpc_client: MimuxClient,
     profile_id: Option<ProfileId>,
     generation: Option<SessionGeneration>,
-    name: SessionName,
-    project_replacement: Option<SessionName>,
+    name: HostSession,
+    project_replacement: Option<HostSession>,
     terminal_sessions: RwSignal<TerminalSessions>,
-    active_terminal: RwSignal<Option<SessionName>>,
+    active_terminal: RwSignal<Option<HostSession>>,
     app_navigation: crate::app::application_navigation::AppNavigation,
     toasts: ToastContext,
     locale: mimux_i18n::Locale,
@@ -742,7 +731,7 @@ struct CloseTerminalSessionRequest {
 
 fn terminal_ownership(
     sessions: &TerminalSessions,
-    active: &SessionName,
+    active: &HostSession,
 ) -> (Option<ProfileId>, Option<SessionGeneration>) {
     sessions.find(active).map_or((None, None), |session| {
         (session.profile_id, Some(session.generation))
@@ -904,8 +893,8 @@ mod tests {
         terminal_state::{TerminalFailure, TerminalSessions, TerminalStatus},
     };
 
-    fn name(value: &str) -> SessionName {
-        SessionName::try_new(value.to_owned()).unwrap()
+    fn name(value: &str) -> HostSession {
+        HostSession::local(mimux_models::SessionName::try_new(value.to_owned()).unwrap())
     }
 
     fn session(connection: ConnState, failure: Option<TerminalFailure>) -> TerminalSession {

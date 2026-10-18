@@ -294,7 +294,7 @@ struct ResourceSample {
 
 struct ResourceMonitor {
     stop: Arc<AtomicBool>,
-    thread: thread::JoinHandle<Result<u64>>,
+    thread: Option<thread::JoinHandle<Result<u64>>>,
 }
 
 impl ResourceMonitor {
@@ -304,14 +304,28 @@ impl ResourceMonitor {
         let thread = thread::spawn(move || {
             monitor_process_tree_rss(process_tree, initial_rss_bytes, &monitor_stop)
         });
-        Self { stop, thread }
+        Self {
+            stop,
+            thread: Some(thread),
+        }
     }
 
-    fn finish(self) -> Result<u64> {
+    fn finish(mut self) -> Result<u64> {
         self.stop.store(true, Ordering::Release);
         self.thread
+            .take()
+            .context("resource monitor thread was already joined")?
             .join()
             .map_err(|_| anyhow::anyhow!("resource monitor thread panicked"))?
+    }
+}
+
+impl Drop for ResourceMonitor {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
     }
 }
 
@@ -363,3 +377,21 @@ type Channel = tonic::service::interceptor::InterceptedService<
     tonic::transport::Channel,
     BenchmarkAuthorization,
 >;
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dropping_resource_monitor_stops_and_joins_its_sampler() -> Result<()> {
+        let process_tree = ProcessTree::new(std::process::id())?;
+        let monitor = ResourceMonitor::start(process_tree, process_tree.rss_bytes()?);
+        let stop = Arc::clone(&monitor.stop);
+
+        drop(monitor);
+
+        assert!(stop.load(Ordering::Acquire));
+        assert_eq!(Arc::strong_count(&stop), 1);
+        Ok(())
+    }
+}

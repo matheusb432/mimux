@@ -1,4 +1,4 @@
-use mimux_models::{Project, ProjectId, SessionName};
+use mimux_models::{HostSession, Project, ProjectId, ProjectSessionIndex, RemoteHost};
 
 use crate::views::projects::workspace_navigation::ProjectSection;
 
@@ -13,48 +13,40 @@ pub(super) const DIRECTORY_QUERY: &str = "directory";
 pub(super) const UPLOADS_QUERY: &str = "uploads";
 pub(super) const ENABLED_QUERY_VALUE: &str = "1";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum WorkspaceSlot {
-    First,
-    Second,
-    Third,
+/// URL slot `n + 1` addresses the project session with index `n`, so slot `1` is the canonical
+/// session; `host:n` addresses it on another host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct WorkspaceSlot {
+    host: Option<RemoteHost>,
+    index: ProjectSessionIndex,
 }
 
 impl WorkspaceSlot {
-    const FIRST: &str = "1";
-    const SECOND: &str = "2";
-    const THIRD: &str = "3";
-    const FIRST_BYTES: &[u8] = Self::FIRST.as_bytes();
-    const SECOND_BYTES: &[u8] = Self::SECOND.as_bytes();
-    const THIRD_BYTES: &[u8] = Self::THIRD.as_bytes();
-    const fn parse(value: &str) -> Option<Self> {
-        match value.as_bytes() {
-            Self::FIRST_BYTES => Some(Self::First),
-            Self::SECOND_BYTES => Some(Self::Second),
-            Self::THIRD_BYTES => Some(Self::Third),
-            _ => None,
+    fn parse(value: &str) -> Option<Self> {
+        let (host, ordinal) = match value.split_once(':') {
+            Some((host, ordinal)) => (Some(RemoteHost::try_new(host.to_owned()).ok()?), ordinal),
+            None => (None, value),
+        };
+        let leading_digit_is_nonzero = ordinal
+            .as_bytes()
+            .first()
+            .is_some_and(|byte| matches!(byte, b'1'..=b'9'));
+        if !leading_digit_is_nonzero || !ordinal.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
         }
+        let ordinal = ordinal.parse::<u64>().ok()?;
+        let index = u32::try_from(ordinal.checked_sub(1)?).ok()?;
+        Some(Self {
+            host,
+            index: ProjectSessionIndex::new(index),
+        })
     }
-    const fn index(self) -> usize {
-        match self {
-            Self::First => 0,
-            Self::Second => 1,
-            Self::Third => 2,
-        }
-    }
-    const fn from_index(index: usize) -> Option<Self> {
-        match index {
-            0 => Some(Self::First),
-            1 => Some(Self::Second),
-            2 => Some(Self::Third),
-            _ => None,
-        }
-    }
-    const fn segment(self) -> &'static str {
-        match self {
-            Self::First => Self::FIRST,
-            Self::Second => Self::SECOND,
-            Self::Third => Self::THIRD,
+
+    fn segment(&self) -> String {
+        let ordinal = u64::from(self.index.get()) + 1;
+        match &self.host {
+            Some(host) => format!("{host}:{ordinal}"),
+            None => ordinal.to_string(),
         }
     }
 }
@@ -98,15 +90,14 @@ impl WorkspaceRoute {
         Some(route)
     }
 
-    pub fn for_session(project: &Project, name: &SessionName) -> Option<Self> {
-        let slot = project
-            .mux_session_name()
-            .allowed_session_names()
-            .iter()
-            .position(|candidate| candidate == name)?;
+    pub fn for_session(project: &Project, session: &HostSession) -> Option<Self> {
+        let index = project.mux_session_name().session_index(session.name())?;
         Some(Self {
             project: project.id().clone(),
-            slot: WorkspaceSlot::from_index(slot)?,
+            slot: WorkspaceSlot {
+                host: session.host().cloned(),
+                index,
+            },
             section: ProjectSection::Terminal,
             directory: None,
             uploads: false,
@@ -117,18 +108,20 @@ impl WorkspaceRoute {
         self.project == other.project && self.slot == other.slot
     }
 
-    pub fn session(&self, projects: &[Project]) -> Option<SessionName> {
+    pub fn session(&self, projects: &[Project]) -> Option<HostSession> {
         let project = projects
             .iter()
             .find(|project| project.id() == &self.project)?;
-        let name = project.mux_session_name().allowed_session_names()[self.slot.index()].clone();
+        let name = project.mux_session_name().session_name(self.slot.index);
         if projects.iter().any(|other| {
-            other.id() != project.id()
-                && SessionName::from(other.mux_session_name().clone()) == name
+            other.id() != project.id() && other.mux_session_name().as_ref() == name.as_ref()
         }) {
             return None;
         }
-        Some(name)
+        Some(match &self.slot.host {
+            Some(host) => HostSession::remote(host.clone(), name),
+            None => HostSession::local(name),
+        })
     }
 
     pub fn url(&self) -> String {
@@ -166,18 +159,78 @@ mod tests {
         )
         .unwrap();
         assert_eq!(route.project.as_ref(), "MUX");
-        assert_eq!(route.slot, WorkspaceSlot::Second);
+        assert_eq!(
+            route.slot,
+            WorkspaceSlot {
+                host: None,
+                index: ProjectSessionIndex::new(1)
+            }
+        );
         assert_eq!(
             route.url(),
             "/workspaces/projects/mux/2/files?directory=%2Fwork%2Fa+b&uploads=1"
         );
         for path in [
             "/workspaces/projects/mux/0/files",
-            "/workspaces/projects/mux/4/files",
+            "/workspaces/projects/mux/01/files",
+            "/workspaces/projects/mux/4294967297/files",
             "/workspaces/projects/mux/1/unknown",
             "/workspaces/projects/mux/1/files/extra",
+            "/workspaces/projects/mux/-rig:1/files",
+            "/workspaces/projects/mux/rig:0/files",
         ] {
-            assert!(WorkspaceRoute::parse(path, "").is_none());
+            assert!(WorkspaceRoute::parse(path, "").is_none(), "{path}");
         }
+    }
+
+    fn project(id: &str, canonical: &str) -> Project {
+        Project::new(
+            ProjectId::try_new(id.to_owned()).unwrap(),
+            mimux_models::ProjectName::try_new(id.to_owned()).unwrap(),
+            mimux_models::ProjectMuxSessionName::try_new(canonical.to_owned()).unwrap(),
+            mimux_models::ProjectPath::try_new(format!("/projects/{id}").into()).unwrap(),
+            None,
+            mimux_models::ProjectStatus::Active,
+        )
+    }
+
+    #[test]
+    fn slots_address_any_session_index_unless_another_project_owns_the_name() {
+        let projects = [project("MUX", "mux"), project("MXO", "mux-1")];
+        let session = |path: &str| {
+            WorkspaceRoute::parse(path, "")
+                .unwrap()
+                .session(&projects)
+                .map(|name| name.to_string())
+        };
+
+        assert_eq!(
+            session("/workspaces/projects/mux/1/terminal").as_deref(),
+            Some("mux")
+        );
+        assert_eq!(
+            session("/workspaces/projects/mux/13/terminal").as_deref(),
+            Some("mux-12")
+        );
+        assert_eq!(session("/workspaces/projects/mux/2/terminal"), None);
+
+        assert_eq!(
+            session("/workspaces/projects/mux/rig:3/terminal").as_deref(),
+            Some("rig: mux-2")
+        );
+        let name = mimux_models::SessionName::try_new("mux-12".to_owned()).unwrap();
+        assert_eq!(
+            WorkspaceRoute::for_session(&projects[0], &HostSession::local(name.clone()))
+                .unwrap()
+                .url(),
+            "/workspaces/projects/mux/13/terminal"
+        );
+        let rig = RemoteHost::try_new("rig".to_owned()).unwrap();
+        assert_eq!(
+            WorkspaceRoute::for_session(&projects[0], &HostSession::remote(rig, name))
+                .unwrap()
+                .url(),
+            "/workspaces/projects/mux/rig:13/terminal"
+        );
     }
 }

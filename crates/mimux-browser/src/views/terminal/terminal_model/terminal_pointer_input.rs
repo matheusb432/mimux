@@ -29,8 +29,8 @@ pub struct CellRect {
 
 /// Encodes an SGR mouse report with 1-based coordinates.
 pub fn sgr_mouse(button: MouseButton, col: u16, row: u16, press: bool) -> Vec<u8> {
-    let fin = if press { 'M' } else { 'm' };
-    format!("\x1b[<{};{};{}{}", button.code(), col, row, fin).into_bytes()
+    let final_character = if press { 'M' } else { 'm' };
+    format!("\x1b[<{};{};{}{}", button.code(), col, row, final_character).into_bytes()
 }
 
 /// Maps a viewport point to a 1-based terminal cell, clamped to the grid.

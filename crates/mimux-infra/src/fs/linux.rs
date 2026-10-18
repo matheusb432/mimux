@@ -4,6 +4,7 @@ use std::{
     io::{self, Read, Write},
     os::{fd::AsRawFd, unix::ffi::OsStrExt},
     path::{Path, PathBuf},
+    time::{Duration, UNIX_EPOCH},
 };
 
 use mimux_application::ports::{
@@ -14,7 +15,7 @@ use mimux_application::ports::{
     },
 };
 use rustix::{
-    fs::{self, Dir, FileType, Mode, OFlags},
+    fs::{self, AtFlags, Dir, FileType, Mode, OFlags},
     io::Errno,
 };
 
@@ -134,14 +135,20 @@ impl OpenedPath for LocalOpenedPath {
         while let Some(entry) = directory.read() {
             let entry = entry.map_err(open_error)?;
             let name_bytes = entry.file_name().to_bytes();
-            self.push_directory_entry(&mut entries, name_bytes, entry.file_type());
-            if entries.len() > entries_max {
-                entries.truncate(entries_max);
+            if matches!(name_bytes, b"." | b"..") {
+                continue;
+            }
+            if entries.len() == entries_max {
                 return Ok(BoundedFileDirectoryEntries {
                     entries,
                     has_more: true,
                 });
             }
+            entries.push(FileDirectoryEntry {
+                name: String::from_utf8_lossy(name_bytes).into_owned(),
+                is_symlink: entry.file_type() == FileType::Symlink,
+                metadata: self.entry_metadata(Path::new(OsStr::from_bytes(name_bytes))),
+            });
         }
         Ok(BoundedFileDirectoryEntries {
             entries,
@@ -161,22 +168,6 @@ impl OpenedPath for LocalOpenedPath {
 }
 
 impl LocalOpenedPath {
-    fn push_directory_entry(
-        &self,
-        entries: &mut Vec<FileDirectoryEntry>,
-        name_bytes: &[u8],
-        file_type: FileType,
-    ) {
-        if matches!(name_bytes, b"." | b"..") {
-            return;
-        }
-        entries.push(FileDirectoryEntry {
-            name: String::from_utf8_lossy(name_bytes).into_owned(),
-            is_symlink: file_type == FileType::Symlink,
-            metadata: self.entry_metadata(Path::new(OsStr::from_bytes(name_bytes))),
-        });
-    }
-
     fn reopen_for_read(&self) -> Result<File, FileSystemError> {
         if !self.metadata.is_file {
             return Err(FileSystemError::new(
@@ -189,17 +180,24 @@ impl LocalOpenedPath {
     }
 
     fn entry_metadata(&self, name: &Path) -> Option<FileMetadata> {
-        let descriptor = fs::openat(
-            &self.file,
-            name,
-            OFlags::PATH | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .ok()?;
-        File::from(descriptor)
-            .metadata()
-            .ok()
-            .map(|metadata| file_metadata(&metadata))
+        let stat = fs::statat(&self.file, name, AtFlags::empty()).ok()?;
+        let file_type = FileType::from_raw_mode(stat.st_mode);
+        let seconds = Duration::from_secs(stat.st_mtime.unsigned_abs());
+        let modified = if stat.st_mtime >= 0 {
+            UNIX_EPOCH.checked_add(seconds)
+        } else {
+            UNIX_EPOCH.checked_sub(seconds)
+        }
+        .and_then(|time| {
+            let nanoseconds = u32::try_from(stat.st_mtime_nsec).ok()?;
+            time.checked_add(Duration::new(0, nanoseconds))
+        });
+        Some(FileMetadata {
+            is_dir: file_type == FileType::Directory,
+            is_file: file_type == FileType::RegularFile,
+            len: stat.st_size.cast_unsigned(),
+            modified,
+        })
     }
 }
 
@@ -377,6 +375,71 @@ mod tests {
 
         assert!(entry.is_symlink);
         assert!(entry.metadata.unwrap().is_file);
+    }
+
+    #[test]
+    fn directory_entries_preserve_file_types_sizes_and_timestamp_precision() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::create_dir(directory.path().join("child")).unwrap();
+        for (name, modified) in [
+            (
+                "recent",
+                std::time::UNIX_EPOCH + Duration::new(1_700_000_000, 123_456_789),
+            ),
+            ("old", std::time::UNIX_EPOCH - Duration::new(1, 123_456_789)),
+        ] {
+            let mut file = File::create(directory.path().join(name)).unwrap();
+            file.write_all(b"contents").unwrap();
+            file.set_times(std::fs::FileTimes::new().set_modified(modified))
+                .unwrap();
+        }
+        symlink("recent", directory.path().join("link")).unwrap();
+        symlink("missing", directory.path().join("dangling")).unwrap();
+        fs::mkfifoat(
+            fs::CWD,
+            directory.path().join("fifo"),
+            Mode::RUSR | Mode::WUSR,
+        )
+        .unwrap();
+
+        let entries = LocalFileSystem
+            .open(directory.path())
+            .unwrap()
+            .read_dir()
+            .unwrap();
+
+        assert_eq!(entries.len(), 6);
+        for entry in entries {
+            assert_eq!(
+                entry.is_symlink,
+                matches!(entry.name.as_str(), "link" | "dangling")
+            );
+            assert_eq!(
+                entry.metadata,
+                LocalFileSystem
+                    .metadata(&directory.path().join(&entry.name))
+                    .ok(),
+                "metadata for {}",
+                entry.name,
+            );
+        }
+    }
+
+    #[test]
+    fn bounded_directory_reads_distinguish_full_pages_from_more_entries() {
+        let directory = tempfile::tempdir().unwrap();
+        let opened = LocalFileSystem.open(directory.path()).unwrap();
+        let empty = opened.read_dir_bounded(0).unwrap();
+        assert_eq!(empty.entries, []);
+        assert!(!empty.has_more);
+        for name in ["one", "two", "three"] {
+            std::fs::write(directory.path().join(name), b"x").unwrap();
+        }
+        for limit in 0..=4 {
+            let page = opened.read_dir_bounded(limit).unwrap();
+            assert_eq!(page.entries.len(), limit.min(3));
+            assert_eq!(page.has_more, limit < 3);
+        }
     }
 
     #[test]

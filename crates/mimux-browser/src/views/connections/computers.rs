@@ -6,7 +6,10 @@ use std::{fmt, str::FromStr};
 use mimux_client::MimuxClient;
 use mimux_models::connections::{ConnectionOrigin, PAIRING_URL_FRAGMENT_PARAMETER};
 
-use crate::shared::{browser_storage::BrowserStorageKey, error::opaque_diagnostic};
+use crate::shared::{
+    browser_storage::{BrowserStorageKey, local_storage},
+    error::opaque_diagnostic,
+};
 
 const SAVED_COMPUTERS_STORAGE_KEY: BrowserStorageKey<SavedComputers> =
     BrowserStorageKey::new("mimux.computers");
@@ -218,10 +221,6 @@ fn save_change(
         }
     }
     Ok(())
-}
-
-fn local_storage() -> Option<web_sys::Storage> {
-    web_sys::window().and_then(|window| window.local_storage().ok().flatten())
 }
 
 /// Reads an address typed for another computer, assuming HTTPS when the scheme is omitted.

@@ -6,6 +6,7 @@ pub mod file_system;
 pub mod file_upload_store;
 pub mod project_file_visibility;
 pub mod push_gateway;
+pub mod remote_host_client;
 pub mod terminal_activity_client;
 pub mod terminal_client;
 
@@ -17,6 +18,7 @@ pub use file_system::{
 pub use file_upload_store::{FileUploadStore, FileUploadStoreError, FileUploadStoreErrorKind};
 pub use project_file_visibility::ProjectFileVisibility;
 pub use push_gateway::{PushGateway, PushGatewayError};
+pub use remote_host_client::RemoteHostClient;
 pub use terminal_client::{
     TerminalClient, TerminalClientError, TerminalInput, TerminalIo, TerminalSession,
     TerminalTarget, TerminalVisibilityControl, TerminalWorkingDirectory,

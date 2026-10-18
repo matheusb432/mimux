@@ -47,6 +47,7 @@ the shared client owns gRPC and optional native WebTransport support.
 The CLI composes the Linux Ghostty companion and terminal attachment.
 [Desktop interactors](../../crates/mimux-application/src/ghostty.rs) own profile selection,
 catalogs, tab reconciliation, and appearance preview, save, and expiry.
+The desktop retains typed tab records across profile subscriptions and projects them into wire responses at its controller boundary.
 The CLI implements [remote capability ports](../../crates/mimux-application/src/ghostty/ports.rs)
 with [RPC forwarders](../../crates/mimux-cli/src/rpc/desktop_client.rs) and owns process,
 signal, and stream lifecycles. [Infrastructure](../../crates/mimux-infra/src/ghostty.rs)

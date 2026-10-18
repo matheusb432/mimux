@@ -1,0 +1,116 @@
+//! The other hosts this machine reaches over SSH, listed as `remote.hosts` in the user's
+//! `config.toml`.
+
+use std::{
+    ffi::OsString,
+    io,
+    path::{Path, PathBuf},
+};
+
+use mimux_models::RemoteHost;
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum RemoteHostsConfigError {
+    #[error("reading `{}`", path.display())]
+    Read {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("`{}` is not valid TOML: {detail}", path.display())]
+    Syntax { path: PathBuf, detail: String },
+    #[error("`remote.hosts` in `{}` {detail}", path.display())]
+    Invalid { path: PathBuf, detail: String },
+    #[error("the platform user configuration directory is unavailable; set MIMUX_CONFIG")]
+    NoConfigDirectory,
+}
+
+/// `MIMUX_CONFIG`, or `mimux/config.toml` in the platform configuration directory.
+pub fn config_path(override_path: Option<OsString>) -> Result<PathBuf, RemoteHostsConfigError> {
+    if let Some(path) = override_path.filter(|path| !path.is_empty()) {
+        return Ok(PathBuf::from(path));
+    }
+    dirs::config_dir()
+        .map(|directory| directory.join("mimux").join("config.toml"))
+        .ok_or(RemoteHostsConfigError::NoConfigDirectory)
+}
+
+/// Reads the configured hosts in configuration order; a missing file or list names none.
+pub fn read(path: &Path) -> Result<Vec<RemoteHost>, RemoteHostsConfigError> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(source) => {
+            return Err(RemoteHostsConfigError::Read {
+                path: path.to_owned(),
+                source,
+            });
+        }
+    };
+    let document =
+        text.parse::<toml_edit::DocumentMut>()
+            .map_err(|error| RemoteHostsConfigError::Syntax {
+                path: path.to_owned(),
+                detail: error.to_string(),
+            })?;
+    parse(&document).map_err(|detail| RemoteHostsConfigError::Invalid {
+        path: path.to_owned(),
+        detail,
+    })
+}
+
+fn parse(document: &toml_edit::DocumentMut) -> Result<Vec<RemoteHost>, String> {
+    const NOT_A_LIST: &str = "must be an array of SSH host aliases";
+    let Some(hosts) = document
+        .get("remote")
+        .and_then(|remote| remote.get("hosts"))
+    else {
+        return Ok(Vec::new());
+    };
+    let hosts = hosts.as_array().ok_or_else(|| NOT_A_LIST.to_owned())?;
+    let mut parsed: Vec<RemoteHost> = Vec::with_capacity(hosts.len());
+    for host in hosts {
+        let host = host.as_str().ok_or_else(|| NOT_A_LIST.to_owned())?;
+        let host = RemoteHost::try_new(host.to_owned())
+            .map_err(|error| format!("lists `{host}`, but {error}"))?;
+        if parsed.contains(&host) {
+            return Err(format!("lists `{host}` twice"));
+        }
+        parsed.push(host);
+    }
+    Ok(parsed)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "test setup and assertions")]
+mod tests {
+    use super::*;
+
+    fn hosts(text: &str) -> Result<Vec<String>, String> {
+        parse(&text.parse().unwrap()).map(|hosts| hosts.iter().map(ToString::to_string).collect())
+    }
+
+    #[test]
+    fn hosts_keep_configuration_order_and_reject_malformed_or_repeated_entries() {
+        assert_eq!(hosts("").unwrap(), Vec::<String>::new());
+        assert_eq!(
+            hosts("[remote]\nhosts = [\"notebook\", \"rig\"]\n").unwrap(),
+            ["notebook", "rig"]
+        );
+        for text in [
+            "[remote]\nhosts = \"notebook\"\n",
+            "[remote]\nhosts = [1]\n",
+            "[remote]\nhosts = [\"-oProxyCommand=x\"]\n",
+            "[remote]\nhosts = [\"rig\", \"rig\"]\n",
+        ] {
+            assert!(hosts(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_missing_file_names_no_hosts() {
+        let directory = tempfile::tempdir().unwrap();
+        assert_eq!(read(&directory.path().join("config.toml")).unwrap(), []);
+    }
+}

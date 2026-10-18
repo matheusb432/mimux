@@ -4,24 +4,25 @@ use std::collections::HashSet;
 
 use thiserror::Error;
 
-use crate::{ProfileId, ProjectId, SessionName};
+use crate::{HostSession, ProfileId, ProjectId};
 
 /// Maximum number of terminal tabs one profile can keep open.
-pub const PROFILE_TERMINAL_TABS_MAX: usize = 16;
+pub const PROFILE_TERMINAL_TABS_MAX: usize = 32;
 
-/// One project terminal tab that the browser intends to keep open.
+/// One project terminal tab that clients intend to keep open, on this machine or on the host
+/// that runs its session.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProfileTerminalTab {
     project_id: ProjectId,
-    session_name: SessionName,
+    session: HostSession,
 }
 
 impl ProfileTerminalTab {
     #[must_use]
-    pub const fn new(project_id: ProjectId, session_name: SessionName) -> Self {
+    pub const fn new(project_id: ProjectId, session: HostSession) -> Self {
         Self {
             project_id,
-            session_name,
+            session,
         }
     }
 
@@ -31,8 +32,8 @@ impl ProfileTerminalTab {
     }
 
     #[must_use]
-    pub fn session_name(&self) -> &SessionName {
-        &self.session_name
+    pub fn session(&self) -> &HostSession {
+        &self.session
     }
 }
 
@@ -52,13 +53,10 @@ impl ProfileTerminalTabs {
             return Err(ProfileTerminalTabsError::Capacity);
         }
 
-        let mut session_names = HashSet::with_capacity(tabs.len());
-        if let Some(tab) = tabs
-            .iter()
-            .find(|tab| !session_names.insert(tab.session_name()))
-        {
+        let mut sessions = HashSet::with_capacity(tabs.len());
+        if let Some(tab) = tabs.iter().find(|tab| !sessions.insert(tab.session())) {
             return Err(ProfileTerminalTabsError::DuplicateSession(
-                tab.session_name().clone(),
+                tab.session().clone(),
             ));
         }
 
@@ -76,24 +74,24 @@ impl ProfileTerminalTabs {
     }
 
     #[must_use]
-    pub fn contains_session(&self, session_name: &SessionName) -> bool {
-        self.project_id_for_session(session_name).is_some()
+    pub fn contains_session(&self, session: &HostSession) -> bool {
+        self.project_id_for_session(session).is_some()
     }
 
     #[must_use]
-    pub fn project_id_for_session(&self, session_name: &SessionName) -> Option<&ProjectId> {
+    pub fn project_id_for_session(&self, session: &HostSession) -> Option<&ProjectId> {
         self.tabs
             .iter()
-            .find(|tab| tab.session_name() == session_name)
+            .find(|tab| tab.session() == session)
             .map(ProfileTerminalTab::project_id)
     }
 
-    pub fn session_names(&self) -> impl Iterator<Item = &SessionName> {
-        self.tabs.iter().map(ProfileTerminalTab::session_name)
+    pub fn sessions(&self) -> impl Iterator<Item = &HostSession> {
+        self.tabs.iter().map(ProfileTerminalTab::session)
     }
 
-    pub fn remove_session(&mut self, session_name: &SessionName) {
-        self.tabs.retain(|tab| tab.session_name() != session_name);
+    pub fn remove_session(&mut self, session: &HostSession) {
+        self.tabs.retain(|tab| tab.session() != session);
     }
 
     pub fn tabs_for_project(
@@ -109,7 +107,7 @@ impl ProfileTerminalTabs {
 #[derive(Debug, Error)]
 pub enum ProfileTerminalTabsError {
     #[error("duplicate session in profile terminal tabs: {0}")]
-    DuplicateSession(SessionName),
+    DuplicateSession(HostSession),
     #[error("profile terminal tabs exceed their capacity")]
     Capacity,
 }
@@ -117,11 +115,26 @@ pub enum ProfileTerminalTabsError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{RemoteHost, SessionName};
+
+    fn session(name: &str) -> SessionName {
+        SessionName::try_new(name.to_owned()).unwrap()
+    }
 
     fn tab(project_id: &str, session_name: &str) -> ProfileTerminalTab {
         ProfileTerminalTab::new(
             ProjectId::try_new(project_id.to_owned()).unwrap(),
-            SessionName::try_new(session_name.to_owned()).unwrap(),
+            HostSession::local(session(session_name)),
+        )
+    }
+
+    fn remote_tab(project_id: &str, host: &str, session_name: &str) -> ProfileTerminalTab {
+        ProfileTerminalTab::new(
+            ProjectId::try_new(project_id.to_owned()).unwrap(),
+            HostSession::remote(
+                RemoteHost::try_new(host.to_owned()).unwrap(),
+                session(session_name),
+            ),
         )
     }
 
@@ -132,6 +145,7 @@ mod tests {
             vec![
                 tab("AAA", "alpha"),
                 tab("AAA", "alpha-1"),
+                remote_tab("AAA", "rig", "alpha-1"),
                 tab("BET", "beta"),
             ],
         )
@@ -139,14 +153,12 @@ mod tests {
 
         assert_eq!(tabs.profile_id(), ProfileId::try_new(7).unwrap());
         assert_eq!(
-            tabs.project_id_for_session(&SessionName::try_new("alpha-1".to_owned()).unwrap()),
+            tabs.project_id_for_session(&HostSession::local(session("alpha-1"))),
             Some(&ProjectId::try_new("AAA".to_owned()).unwrap())
         );
         assert_eq!(
-            tabs.session_names()
-                .map(SessionName::as_ref)
-                .collect::<Vec<_>>(),
-            vec!["alpha", "alpha-1", "beta"]
+            tabs.sessions().map(ToString::to_string).collect::<Vec<_>>(),
+            vec!["alpha", "alpha-1", "rig: alpha-1", "beta"]
         );
     }
 

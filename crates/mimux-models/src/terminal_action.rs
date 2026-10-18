@@ -159,32 +159,186 @@ impl TerminalTextAction {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct TerminalKeyCombinationKey(String);
+/// A non-printable key a key combination can send.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum TerminalNamedKey {
+    Enter,
+    Escape,
+    Tab,
+    Backspace,
+    ArrowUp,
+    ArrowDown,
+    ArrowLeft,
+    ArrowRight,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    Insert,
+    Delete,
+    F1,
+    F2,
+    F3,
+    F4,
+    F5,
+    F6,
+    F7,
+    F8,
+    F9,
+    F10,
+    F11,
+    F12,
+}
 
-impl TerminalKeyCombinationKey {
-    pub fn try_new(value: String) -> Result<Self, TerminalKeyCombinationKeyError> {
-        if !is_terminal_key_combination_key(&value) {
-            return Err(TerminalKeyCombinationKeyError::PredicateViolated);
-        }
-        Ok(Self(value))
-    }
+impl TerminalNamedKey {
+    pub const ALL: [Self; 26] = [
+        Self::Enter,
+        Self::Escape,
+        Self::Tab,
+        Self::Backspace,
+        Self::ArrowUp,
+        Self::ArrowDown,
+        Self::ArrowLeft,
+        Self::ArrowRight,
+        Self::Home,
+        Self::End,
+        Self::PageUp,
+        Self::PageDown,
+        Self::Insert,
+        Self::Delete,
+        Self::F1,
+        Self::F2,
+        Self::F3,
+        Self::F4,
+        Self::F5,
+        Self::F6,
+        Self::F7,
+        Self::F8,
+        Self::F9,
+        Self::F10,
+        Self::F11,
+        Self::F12,
+    ];
 
     #[must_use]
-    pub fn into_inner(self) -> String {
-        self.0
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Enter => "enter",
+            Self::Escape => "escape",
+            Self::Tab => "tab",
+            Self::Backspace => "backspace",
+            Self::ArrowUp => "arrow_up",
+            Self::ArrowDown => "arrow_down",
+            Self::ArrowLeft => "arrow_left",
+            Self::ArrowRight => "arrow_right",
+            Self::Home => "home",
+            Self::End => "end",
+            Self::PageUp => "page_up",
+            Self::PageDown => "page_down",
+            Self::Insert => "insert",
+            Self::Delete => "delete",
+            Self::F1 => "f1",
+            Self::F2 => "f2",
+            Self::F3 => "f3",
+            Self::F4 => "f4",
+            Self::F5 => "f5",
+            Self::F6 => "f6",
+            Self::F7 => "f7",
+            Self::F8 => "f8",
+            Self::F9 => "f9",
+            Self::F10 => "f10",
+            Self::F11 => "f11",
+            Self::F12 => "f12",
+        }
+    }
+
+    /// Reports whether terminals have an encoding for this key with `modifier`.
+    #[must_use]
+    pub const fn supports_modifier(self, modifier: TerminalKeyCombinationModifier) -> bool {
+        !matches!(
+            (self, modifier),
+            (
+                Self::Enter | Self::Escape | Self::Tab,
+                TerminalKeyCombinationModifier::Control
+            )
+        )
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|key| key.as_str() == value)
     }
 }
 
-impl AsRef<str> for TerminalKeyCombinationKey {
-    fn as_ref(&self) -> &str {
-        &self.0
+impl Display for TerminalNamedKey {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+/// One printable ASCII character a key combination can send.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct TerminalPrintableKey(char);
+
+impl TerminalPrintableKey {
+    pub fn try_new(character: char) -> Result<Self, TerminalKeyCombinationKeyError> {
+        if character.is_ascii_graphic() || character == ' ' {
+            Ok(Self(character))
+        } else {
+            Err(TerminalKeyCombinationKeyError::PredicateViolated)
+        }
+    }
+
+    #[must_use]
+    pub const fn character(self) -> char {
+        self.0
+    }
+
+    const fn supports_modifier(self, modifier: TerminalKeyCombinationModifier) -> bool {
+        match modifier {
+            TerminalKeyCombinationModifier::Control => terminal_control_byte(self.0).is_some(),
+            TerminalKeyCombinationModifier::Alt => true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum TerminalKeyCombinationKey {
+    Printable(TerminalPrintableKey),
+    Named(TerminalNamedKey),
+}
+
+impl TerminalKeyCombinationKey {
+    #[must_use]
+    pub const fn supports_modifier(self, modifier: TerminalKeyCombinationModifier) -> bool {
+        match self {
+            Self::Printable(key) => key.supports_modifier(modifier),
+            Self::Named(key) => key.supports_modifier(modifier),
+        }
+    }
+}
+
+impl FromStr for TerminalKeyCombinationKey {
+    type Err = TerminalKeyCombinationKeyError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let mut characters = value.chars();
+        match (characters.next(), characters.next()) {
+            (Some(character), None) => {
+                TerminalPrintableKey::try_new(character).map(Self::Printable)
+            }
+            _ => TerminalNamedKey::parse(value)
+                .map(Self::Named)
+                .ok_or(TerminalKeyCombinationKeyError::PredicateViolated),
+        }
     }
 }
 
 impl std::fmt::Display for TerminalKeyCombinationKey {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&self.0)
+        match self {
+            Self::Printable(key) => std::fmt::Display::fmt(&key.character(), formatter),
+            Self::Named(key) => formatter.write_str(key.as_str()),
+        }
     }
 }
 
@@ -192,13 +346,6 @@ impl std::fmt::Display for TerminalKeyCombinationKey {
 pub enum TerminalKeyCombinationKeyError {
     #[error("invalid TerminalKeyCombinationKey")]
     PredicateViolated,
-}
-
-impl TerminalKeyCombinationKey {
-    #[must_use]
-    pub fn is_printable_character(&self) -> bool {
-        self.as_ref().len() == 1
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -237,7 +384,7 @@ impl FromStr for TerminalKeyCombinationModifier {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TerminalKeyCombination {
     key: TerminalKeyCombinationKey,
     modifier: Option<TerminalKeyCombinationModifier>,
@@ -248,26 +395,18 @@ impl TerminalKeyCombination {
         key: TerminalKeyCombinationKey,
         modifier: Option<TerminalKeyCombinationModifier>,
     ) -> Result<Self, TerminalKeyCombinationError> {
-        if modifier.is_some() && !key.is_printable_character() {
-            return Err(TerminalKeyCombinationError::ModifiedSpecialKey { key });
-        }
-        if modifier == Some(TerminalKeyCombinationModifier::Control)
-            && key
-                .as_ref()
-                .chars()
-                .next()
-                .and_then(terminal_control_byte)
-                .is_none()
+        if let Some(modifier) = modifier
+            && !key.supports_modifier(modifier)
         {
-            return Err(TerminalKeyCombinationError::UnsupportedControlCharacter { key });
+            return Err(TerminalKeyCombinationError::UnsupportedModifier { key, modifier });
         }
 
         Ok(Self { key, modifier })
     }
 
     #[must_use]
-    pub fn key(&self) -> &TerminalKeyCombinationKey {
-        &self.key
+    pub const fn key(&self) -> TerminalKeyCombinationKey {
+        self.key
     }
 
     #[must_use]
@@ -483,10 +622,12 @@ pub enum TerminalBuiltInAction {
     OpenSettings,
     CycleTheme,
     QuickUpload,
+    PreviousSession,
+    NextSession,
 }
 
 impl TerminalBuiltInAction {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 20] = [
         Self::Escape,
         Self::Tab,
         Self::Control,
@@ -505,6 +646,8 @@ impl TerminalBuiltInAction {
         Self::OpenSettings,
         Self::CycleTheme,
         Self::QuickUpload,
+        Self::PreviousSession,
+        Self::NextSession,
     ];
 
     pub const COMMAND_PALETTE_DEFAULTS: [Self; 5] = [
@@ -550,6 +693,8 @@ impl TerminalBuiltInAction {
             Self::BeginSelection => "begin_selection",
             Self::OpenSettings => "open_settings",
             Self::CycleTheme => "cycle_theme",
+            Self::PreviousSession => "previous_session",
+            Self::NextSession => "next_session",
             Self::QuickUpload => "quick_upload",
         }
     }
@@ -583,6 +728,8 @@ impl FromStr for TerminalBuiltInAction {
             "begin_selection" => Ok(Self::BeginSelection),
             "open_settings" => Ok(Self::OpenSettings),
             "cycle_theme" => Ok(Self::CycleTheme),
+            "previous_session" => Ok(Self::PreviousSession),
+            "next_session" => Ok(Self::NextSession),
             "quick_upload" => Ok(Self::QuickUpload),
             _ => Err(TerminalBuiltInActionError {
                 value: value.to_string(),
@@ -682,10 +829,11 @@ impl TerminalActionPlacements {
 
 #[derive(Debug, Error)]
 pub enum TerminalKeyCombinationError {
-    #[error("special key {key} cannot have a modifier")]
-    ModifiedSpecialKey { key: TerminalKeyCombinationKey },
-    #[error("Control does not support {key}")]
-    UnsupportedControlCharacter { key: TerminalKeyCombinationKey },
+    #[error("{modifier} does not support {key}")]
+    UnsupportedModifier {
+        key: TerminalKeyCombinationKey,
+        modifier: TerminalKeyCombinationModifier,
+    },
 }
 
 #[derive(Debug, Error)]
@@ -714,26 +862,6 @@ fn is_terminal_action_icon(value: &str) -> bool {
         && !value.starts_with('-')
         && !value.ends_with('-')
         && !value.contains("--")
-}
-
-fn is_terminal_key_combination_key(value: &str) -> bool {
-    (value.len() == 1
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_graphic() || byte == b' '))
-        || matches!(
-            value,
-            "enter"
-                | "escape"
-                | "tab"
-                | "backspace"
-                | "arrow_up"
-                | "arrow_down"
-                | "arrow_left"
-                | "arrow_right"
-                | "home"
-                | "end"
-        )
 }
 
 #[cfg(test)]
@@ -791,7 +919,7 @@ mod tests {
     fn action_configuration_accepts_an_icon_without_a_label() {
         let definition = TerminalActionDefinition::KeyCombination(
             TerminalKeyCombination::try_new(
-                TerminalKeyCombinationKey::try_new("x".to_owned()).unwrap(),
+                "x".parse::<TerminalKeyCombinationKey>().unwrap(),
                 None,
             )
             .unwrap(),
@@ -803,29 +931,43 @@ mod tests {
     }
 
     #[test]
-    fn keypress_rejects_modified_special_keys_and_unsupported_control_characters() {
-        let alt_w = TerminalKeyCombination::try_new(
-            TerminalKeyCombinationKey::try_new("w".to_owned()).unwrap(),
-            Some(TerminalKeyCombinationModifier::Alt),
-        );
-        let control_pipe = TerminalKeyCombination::try_new(
-            TerminalKeyCombinationKey::try_new("|".to_owned()).unwrap(),
-            Some(TerminalKeyCombinationModifier::Control),
-        );
-        let alt_enter = TerminalKeyCombination::try_new(
-            TerminalKeyCombinationKey::try_new("enter".to_owned()).unwrap(),
-            Some(TerminalKeyCombinationModifier::Alt),
-        );
+    fn keypress_rejects_modifiers_without_a_terminal_encoding() {
+        for (key, modifier, supported) in [
+            ("w", TerminalKeyCombinationModifier::Alt, true),
+            ("|", TerminalKeyCombinationModifier::Control, false),
+            ("end", TerminalKeyCombinationModifier::Control, true),
+            ("page_down", TerminalKeyCombinationModifier::Alt, true),
+            ("f5", TerminalKeyCombinationModifier::Control, true),
+            ("enter", TerminalKeyCombinationModifier::Alt, true),
+            ("enter", TerminalKeyCombinationModifier::Control, false),
+            ("tab", TerminalKeyCombinationModifier::Control, false),
+            ("escape", TerminalKeyCombinationModifier::Control, false),
+        ] {
+            let keypress = TerminalKeyCombination::try_new(
+                key.parse::<TerminalKeyCombinationKey>().unwrap(),
+                Some(modifier),
+            );
 
-        assert!(alt_w.is_ok());
-        assert!(matches!(
-            control_pipe,
-            Err(TerminalKeyCombinationError::UnsupportedControlCharacter { .. })
-        ));
-        assert!(matches!(
-            alt_enter,
-            Err(TerminalKeyCombinationError::ModifiedSpecialKey { .. })
-        ));
+            assert_eq!(keypress.is_ok(), supported, "{modifier} + {key}");
+        }
+    }
+
+    #[test]
+    fn key_combination_keys_round_trip_their_stored_names() {
+        for key in TerminalNamedKey::ALL {
+            assert_eq!(
+                key.as_str().parse::<TerminalKeyCombinationKey>(),
+                Ok(TerminalKeyCombinationKey::Named(key))
+            );
+        }
+        assert_eq!(
+            "x".parse::<TerminalKeyCombinationKey>()
+                .map(|key| key.to_string()),
+            Ok("x".to_owned())
+        );
+        for invalid in ["", "\t", "é", "f13", "End"] {
+            assert!(invalid.parse::<TerminalKeyCombinationKey>().is_err());
+        }
     }
 
     #[test]
@@ -834,7 +976,10 @@ mod tests {
             " @2ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz[3\\4]5^6_/7?8".chars()
         {
             let keypress = TerminalKeyCombination::try_new(
-                TerminalKeyCombinationKey::try_new(character.to_string()).unwrap(),
+                character
+                    .to_string()
+                    .parse::<TerminalKeyCombinationKey>()
+                    .unwrap(),
                 Some(TerminalKeyCombinationModifier::Control),
             );
 

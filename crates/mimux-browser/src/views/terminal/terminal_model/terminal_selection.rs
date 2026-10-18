@@ -86,8 +86,9 @@ impl TerminalSelectionDrag {
     }
 
     pub fn cancel(&mut self, pointer_id: i32) -> Option<i32> {
-        self.active
-            .filter(|active| active.pointer_id == pointer_id)?;
+        if !self.owns_pointer(pointer_id) {
+            return None;
+        }
         self.active = None;
         Some(pointer_id)
     }
@@ -237,6 +238,14 @@ impl TerminalSelectionRange {
         };
         ((last.row, last.column) >= (start.row, start.column))
             .then_some(Self { first: start, last })
+    }
+
+    /// Returns endpoints that select this range again.
+    pub const fn endpoints(self) -> TerminalSelectionEndpoints {
+        TerminalSelectionEndpoints {
+            anchor: self.first,
+            focus: self.last,
+        }
     }
 
     /// Locates the handles of visible endpoints; `None` when no selected row is visible.

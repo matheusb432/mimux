@@ -4,6 +4,8 @@ use mimux_models::rgb_color::RgbColor;
 
 use super::{button::ButtonType, loading_ping::LoadingPing};
 
+const ICON_BUTTON_FEEDBACK_DURATION_MILLISECONDS: f64 = 300.0;
+
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum IconButtonShape {
     #[default]
@@ -88,7 +90,7 @@ pub fn IconButton(
         start: show_feedback,
         stop: clear_feedback,
         ..
-    } = use_timeout_fn(|()| {}, 300.0);
+    } = use_timeout_fn(|()| {}, ICON_BUTTON_FEEDBACK_DURATION_MILLISECONDS);
     let clear_feedback_on_key = clear_feedback.clone();
 
     view! {

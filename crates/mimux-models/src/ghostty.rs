@@ -6,6 +6,10 @@ use std::{
 use nutype::nutype;
 use thiserror::Error;
 
+mod remote_tabs;
+
+pub use remote_tabs::RemoteTab;
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FontFamily(String);
 

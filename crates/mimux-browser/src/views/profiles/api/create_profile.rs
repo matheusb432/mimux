@@ -32,7 +32,6 @@ pub(crate) fn use_create_profile(
 
     Action::new_local(move |profile_name: &ProfileName| {
         let grpc_client = grpc_client.clone();
-        let query_client = query_client;
         let profile_name = profile_name.clone();
         let on_result = Rc::clone(&on_result);
         async move {

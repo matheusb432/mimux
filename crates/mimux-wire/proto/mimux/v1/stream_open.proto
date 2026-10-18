@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package mimux.v1;
 
+import "mimux/v1/catalog_changes_stream.proto";
 import "mimux/v1/pairing_stream.proto";
 import "mimux/v1/profile_terminal_tabs_stream.proto";
 import "mimux/v1/system_settings_stream.proto";
@@ -18,5 +19,6 @@ message StreamOpen {
     WatchProfileTerminalTabsRequest profile_tabs = 3;
     WatchPairingRequest pairing = 4;
     WatchSystemSettingsRequest system_settings = 6;
+    WatchCatalogChangesRequest catalog_changes = 7;
   }
 }

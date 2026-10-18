@@ -2,10 +2,7 @@
 
 //! Drives each gRPC service through the real process and migrated database.
 
-use std::{
-    path::Path,
-    process::{Child, Command},
-};
+use std::{path::Path, process::Child};
 
 use mimux_wire::pb::{
     AddProfileProjectsRequest, CheckTerminalSessionRequest, CreateProfileRequest,
@@ -42,7 +39,7 @@ mod support;
 
 fn spawn_hermetic_server(port: u16, home: &Path, workspace: &Path) -> Child {
     support::migrate_data_home(&workspace.join(".run/dev-state/data"));
-    Command::new(env!("CARGO_BIN_EXE_mimux-server"))
+    support::server_command(workspace, &[])
         .args([
             "--hermetic",
             "--port",
@@ -53,7 +50,6 @@ fn spawn_hermetic_server(port: u16, home: &Path, workspace: &Path) -> Child {
         .args(support::WEBTRANSPORT_PORT_EPHEMERAL_ARGS)
         .env("HOME", home)
         .env("USERPROFILE", home)
-        .current_dir(workspace)
         .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap()
@@ -1390,6 +1386,7 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
     assert_eq!(live_sessions, Vec::<String>::new());
     let missing_project = projects
         .create_project_terminal_sessions(CreateProjectTerminalSessionsRequest {
+            host: None,
             project_id: "MISS".to_owned(),
             session_names: vec!["missing".to_owned()],
         })
@@ -1402,6 +1399,7 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
     );
     let unavailable_project_mux = projects
         .create_project_terminal_sessions(CreateProjectTerminalSessionsRequest {
+            host: None,
             project_id: "ONE".to_owned(),
             session_names: vec!["one".to_owned()],
         })
@@ -1414,6 +1412,7 @@ async fn generated_clients_cover_all_application_services_and_rest_is_retired() 
     );
     let unavailable = terminal
         .check_terminal_session(CheckTerminalSessionRequest {
+            host: None,
             session_name: "work".to_owned(),
         })
         .await
@@ -2084,6 +2083,13 @@ async fn built_in_actions_share_the_catalog_placements_and_appearance_lifecycle(
         spawn_hermetic_server(port, home.path(), workspace.path())
     });
     let mut client = TerminalActionServiceClient::new(connect(server.port()).await);
+    for action in [
+        TerminalBuiltInAction::PreviousSession,
+        TerminalBuiltInAction::NextSession,
+    ] {
+        let action = built_in_action(&mut client, action).await;
+        assert!(action.configuration.unwrap().appearance.is_none());
+    }
     let paste = built_in_action(&mut client, TerminalBuiltInAction::PasteClipboard).await;
     let initial = paste.configuration.unwrap();
     assert!(initial.appearance.is_none());
@@ -2372,6 +2378,8 @@ async fn terminal_action_kind_changes_replace_the_payload_without_changing_ident
         .unwrap();
 }
 
+#[path = "grpc_endpoints/catalog_changes.rs"]
+mod catalog_changes;
 #[path = "grpc_endpoints/profile_workspace.rs"]
 mod profile_workspace;
 #[path = "grpc_endpoints/terminal_controls.rs"]

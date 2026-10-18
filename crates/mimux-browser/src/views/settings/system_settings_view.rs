@@ -257,11 +257,7 @@ fn AutostartSetting(state: SystemSettingsContext) -> impl IntoView {
         };
         match result {
             Ok(enabled) => {
-                state.snapshot.update(|snapshot| {
-                    if let Some(snapshot) = snapshot {
-                        snapshot.autostart_enabled = enabled;
-                    }
-                });
+                state.refresh();
                 let message = if enabled {
                     t_string!(i18n, system_settings.autostart_enabled_saved)
                 } else {
@@ -272,7 +268,7 @@ fn AutostartSetting(state: SystemSettingsContext) -> impl IntoView {
             Err(error) => {
                 log_error("saving autostart", error);
                 toasts.error(t_string!(i18n, system_settings.autostart_save_failed));
-                state.resource.refetch();
+                state.refresh();
             }
         }
     });
@@ -358,14 +354,14 @@ fn FileIconThemeSetting(state: SystemSettingsContext) -> impl IntoView {
             return;
         };
         match result {
-            Ok(snapshot) => {
-                state.snapshot.set(Some(snapshot));
+            Ok(_) => {
+                state.refresh();
                 toasts.success(t_string!(i18n, system_settings.file_icon_theme_saved));
             }
             Err(error) => {
                 log_error("saving file icon theme", error);
                 toasts.error(t_string!(i18n, system_settings.file_icon_theme_save_failed));
-                state.resource.refetch();
+                state.refresh();
             }
         }
     });
@@ -451,8 +447,8 @@ fn TerminalTabTitleModeSetting(state: SystemSettingsContext) -> impl IntoView {
             return;
         };
         match result {
-            Ok(snapshot) => {
-                state.snapshot.set(Some(snapshot));
+            Ok(_) => {
+                state.refresh();
                 toasts.success(t_string!(i18n, system_settings.terminal_tab_title_saved));
             }
             Err(error) => {
@@ -461,7 +457,7 @@ fn TerminalTabTitleModeSetting(state: SystemSettingsContext) -> impl IntoView {
                     i18n,
                     system_settings.terminal_tab_title_save_failed
                 ));
-                state.resource.refetch();
+                state.refresh();
             }
         }
     });
@@ -538,14 +534,14 @@ fn TerminalShellLifecycleSetting(state: SystemSettingsContext) -> impl IntoView 
             return;
         };
         match result {
-            Ok(snapshot) => {
-                state.snapshot.set(Some(snapshot));
+            Ok(_) => {
+                state.refresh();
                 toasts.success(t_string!(i18n, system_settings.shell_lifecycle_saved));
             }
             Err(error) => {
                 log_error("saving terminal shell lifecycle", error);
                 toasts.error(t_string!(i18n, system_settings.shell_lifecycle_save_failed));
-                state.resource.refetch();
+                state.refresh();
             }
         }
     });

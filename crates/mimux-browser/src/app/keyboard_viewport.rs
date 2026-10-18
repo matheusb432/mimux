@@ -14,6 +14,9 @@ use crate::shared::keyboard_viewport::{SoftwareKeyboardContext, SoftwareKeyboard
 const SOFTWARE_KEYBOARD_INSET_HEIGHT_PX_MIN: f64 = 64.0;
 const KEYBOARD_VIEWPORT_HEIGHT_PROPERTY: &str = "--keyboard-viewport-height";
 const SOFTWARE_KEYBOARD_INSET_HEIGHT_PROPERTY: &str = "--software-keyboard-inset-height";
+const WINDOW_EVENT_NAMES: [&str; 2] = ["resize", "pageshow"];
+const DOCUMENT_EVENT_NAMES: [&str; 3] = ["visibilitychange", "focusin", "focusout"];
+const VISUAL_VIEWPORT_EVENT_NAMES: [&str; 2] = ["resize", "scroll"];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum KeyboardFocus {
@@ -112,19 +115,20 @@ struct KeyboardViewportListeners {
 impl KeyboardViewportListeners {
     fn remove(&self) {
         let callback = self.update.as_ref().unchecked_ref();
-        for event in ["resize", "pageshow"] {
+        for event in WINDOW_EVENT_NAMES {
             let _ = self
                 .window
                 .remove_event_listener_with_callback(event, callback);
         }
-        for event in ["visibilitychange", "focusin", "focusout"] {
+        for event in DOCUMENT_EVENT_NAMES {
             let _ = self
                 .document
                 .remove_event_listener_with_callback(event, callback);
         }
         if let Some(visual_viewport) = &self.visual_viewport {
-            let _ = visual_viewport.remove_event_listener_with_callback("resize", callback);
-            let _ = visual_viewport.remove_event_listener_with_callback("scroll", callback);
+            for event in VISUAL_VIEWPORT_EVENT_NAMES {
+                let _ = visual_viewport.remove_event_listener_with_callback(event, callback);
+            }
         }
         if let Some(frame) = self.pending_frame.take() {
             frame.cancel();
@@ -191,15 +195,16 @@ pub(super) fn install_keyboard_viewport_metrics() {
         }
     });
     let callback = update.as_ref().unchecked_ref();
-    for event in ["resize", "pageshow"] {
+    for event in WINDOW_EVENT_NAMES {
         let _ = window.add_event_listener_with_callback(event, callback);
     }
-    for event in ["visibilitychange", "focusin", "focusout"] {
+    for event in DOCUMENT_EVENT_NAMES {
         let _ = document.add_event_listener_with_callback(event, callback);
     }
     if let Some(visual_viewport) = &visual_viewport {
-        let _ = visual_viewport.add_event_listener_with_callback("resize", callback);
-        let _ = visual_viewport.add_event_listener_with_callback("scroll", callback);
+        for event in VISUAL_VIEWPORT_EVENT_NAMES {
+            let _ = visual_viewport.add_event_listener_with_callback(event, callback);
+        }
     }
 
     let listeners = SendWrapper::new(KeyboardViewportListeners {

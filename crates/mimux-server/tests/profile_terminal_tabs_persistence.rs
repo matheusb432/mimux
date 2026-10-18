@@ -8,7 +8,8 @@ use mimux_application::{
     projects::{pause_project, update_project},
 };
 use mimux_models::{
-    ProfileId, ProjectId, ProjectMuxSessionName, ProjectUpdateWarning, SessionName,
+    HostSession, PROFILE_TERMINAL_TABS_MAX, ProfileId, ProjectId, ProjectMuxSessionName,
+    ProjectUpdateWarning, SessionName,
 };
 
 struct TestDatabase {
@@ -41,6 +42,10 @@ async fn database() -> TestDatabase {
 
 fn session_name(value: &str) -> SessionName {
     SessionName::try_new(value.to_owned()).unwrap()
+}
+
+fn session(value: &str) -> HostSession {
+    HostSession::local(session_name(value))
 }
 
 async fn seed_profile(database: &TestDatabase, name: &str, position: i64) -> ProfileId {
@@ -98,35 +103,27 @@ async fn open(
     open_profile_terminal_tab::execute(
         open_profile_terminal_tab::OpenProfileTerminalTab {
             profile_id,
-            session_name: self::session_name(session_name),
+            session: session(session_name),
         },
         &mut connection,
+        &[],
     )
     .await
     .unwrap()
 }
 
+/// Fills the profile's tab capacity with one project's canonical and indexed sessions.
 async fn seed_full_profile(
     database: &TestDatabase,
     profile_id: ProfileId,
-    first_position: i64,
+    position: i64,
 ) -> Vec<ProjectId> {
-    let mut project_ids = Vec::new();
-    for index in 0_u8..16 {
-        let project_id = format!("A{}", char::from(b'A' + index));
-        let session_name = format!("project_{index}");
-        seed_project(
-            database,
-            profile_id,
-            &project_id,
-            &session_name,
-            i64::from(index) + first_position,
-        )
-        .await;
-        open(database, profile_id, &session_name).await;
-        project_ids.push(ProjectId::try_new(project_id).unwrap());
+    seed_project(database, profile_id, "FUL", "full", position).await;
+    open(database, profile_id, "full").await;
+    for index in 1..PROFILE_TERMINAL_TABS_MAX {
+        open(database, profile_id, &format!("full-{index}")).await;
     }
-    project_ids
+    vec![ProjectId::try_new("FUL".to_owned()).unwrap()]
 }
 
 #[tokio::test]
@@ -148,7 +145,10 @@ async fn tab_mutations_are_idempotent_shared_by_project_and_survive_reconnect() 
     assert_eq!(idempotent, opened);
     let additional = open(&database, work, "mimux-1").await;
     assert_eq!(
-        additional.session_names().collect::<Vec<_>>(),
+        additional
+            .sessions()
+            .map(HostSession::name)
+            .collect::<Vec<_>>(),
         [&session_name("mimux"), &session_name("mimux-1")]
     );
 
@@ -162,14 +162,23 @@ async fn tab_mutations_are_idempotent_shared_by_project_and_survive_reconnect() 
     .await
     .unwrap();
     assert_eq!(
-        personal_tabs.session_names().collect::<Vec<_>>(),
-        additional.session_names().collect::<Vec<_>>()
+        personal_tabs
+            .sessions()
+            .map(HostSession::name)
+            .collect::<Vec<_>>(),
+        additional
+            .sessions()
+            .map(HostSession::name)
+            .collect::<Vec<_>>()
     );
     drop(connection);
 
     let personal_tabs = open(&database, personal, "mimux").await;
     assert_eq!(
-        personal_tabs.session_names().collect::<Vec<_>>(),
+        personal_tabs
+            .sessions()
+            .map(HostSession::name)
+            .collect::<Vec<_>>(),
         [&session_name("mimux"), &session_name("mimux-1")]
     );
 
@@ -177,14 +186,14 @@ async fn tab_mutations_are_idempotent_shared_by_project_and_survive_reconnect() 
     let closed = close_profile_terminal_tabs::execute(
         close_profile_terminal_tabs::CloseProfileTerminalTabs {
             profile_id: personal,
-            session_names: vec![session_name("mimux-1")],
+            sessions: vec![session("mimux-1")],
         },
         &mut connection,
     )
     .await
     .unwrap();
     assert_eq!(
-        closed.session_names().collect::<Vec<_>>(),
+        closed.sessions().map(HostSession::name).collect::<Vec<_>>(),
         [&session_name("mimux")]
     );
     let work_tabs = get_profile_terminal_tabs::execute(
@@ -194,8 +203,11 @@ async fn tab_mutations_are_idempotent_shared_by_project_and_survive_reconnect() 
     .await
     .unwrap();
     assert_eq!(
-        work_tabs.session_names().collect::<Vec<_>>(),
-        closed.session_names().collect::<Vec<_>>()
+        work_tabs
+            .sessions()
+            .map(HostSession::name)
+            .collect::<Vec<_>>(),
+        closed.sessions().map(HostSession::name).collect::<Vec<_>>()
     );
     drop(connection);
 
@@ -211,7 +223,10 @@ async fn tab_mutations_are_idempotent_shared_by_project_and_survive_reconnect() 
     .await
     .unwrap();
     assert_eq!(
-        restored.session_names().collect::<Vec<_>>(),
+        restored
+            .sessions()
+            .map(HostSession::name)
+            .collect::<Vec<_>>(),
         [&session_name("mimux")]
     );
 }
@@ -237,7 +252,7 @@ async fn closing_profile_tabs_leaves_other_profiles_exclusive_projects_open() {
     let closed = close_profile_terminal_tabs::execute(
         close_profile_terminal_tabs::CloseProfileTerminalTabs {
             profile_id: work,
-            session_names: vec![session_name("mimux"), session_name("beta")],
+            sessions: vec![session("mimux"), session("beta")],
         },
         &mut connection,
     )
@@ -253,7 +268,10 @@ async fn closing_profile_tabs_leaves_other_profiles_exclusive_projects_open() {
     .await
     .unwrap();
     assert_eq!(
-        personal_tabs.session_names().collect::<Vec<_>>(),
+        personal_tabs
+            .sessions()
+            .map(HostSession::name)
+            .collect::<Vec<_>>(),
         [&session_name("beta")]
     );
 }
@@ -277,9 +295,10 @@ async fn opening_a_shared_project_respects_capacity_in_every_profile() {
     let error = open_profile_terminal_tab::execute(
         open_profile_terminal_tab::OpenProfileTerminalTab {
             profile_id: work,
-            session_name: session_name("mimux"),
+            session: session("mimux"),
         },
         &mut connection,
+        &[],
     )
     .await
     .unwrap_err();
@@ -342,8 +361,8 @@ async fn adding_a_project_rejects_tab_overflow_without_changing_membership() {
     )
     .await
     .unwrap();
-    assert_eq!(tabs.tabs().len(), 16);
-    assert!(!tabs.contains_session(&session_name("mimux")));
+    assert_eq!(tabs.tabs().len(), PROFILE_TERMINAL_TABS_MAX);
+    assert!(!tabs.contains_session(&session("mimux")));
 }
 
 #[tokio::test]
@@ -401,31 +420,20 @@ async fn project_session_rename_and_pause_close_affected_tabs() {
 }
 
 #[tokio::test]
-async fn tab_capacity_rejects_only_the_seventeenth_distinct_session() {
+async fn tab_capacity_rejects_only_the_session_beyond_capacity() {
     let database = database().await;
     let profile_id = seed_profile(&database, "work", 0).await;
-    for index in 0_u8..16 {
-        let project_id = format!("A{}", char::from(b'A' + index));
-        let session_name = format!("project_{index}");
-        seed_project(
-            &database,
-            profile_id,
-            &project_id,
-            &session_name,
-            i64::from(index),
-        )
-        .await;
-        open(&database, profile_id, &session_name).await;
-    }
-    seed_project(&database, profile_id, "AQ", "project_16", 16).await;
+    seed_full_profile(&database, profile_id, 0).await;
+    open(&database, profile_id, "full").await;
 
     let mut connection = database.connection().await;
     let error = open_profile_terminal_tab::execute(
         open_profile_terminal_tab::OpenProfileTerminalTab {
             profile_id,
-            session_name: session_name("project_16"),
+            session: session(&format!("full-{PROFILE_TERMINAL_TABS_MAX}")),
         },
         &mut connection,
+        &[],
     )
     .await
     .unwrap_err();
@@ -435,4 +443,37 @@ async fn tab_capacity_rejects_only_the_seventeenth_distinct_session() {
         open_profile_terminal_tab::OpenProfileTerminalTabError::Capacity(id)
             if id == profile_id
     ));
+}
+
+#[tokio::test]
+async fn tabs_follow_project_order_then_session_index_and_canonical_names_win_collisions() {
+    let database = database().await;
+    let profile_id = seed_profile(&database, "work", 0).await;
+    seed_project(&database, profile_id, "WRK", "work", 0).await;
+    seed_project(&database, profile_id, "ONE", "work-1", 1).await;
+    for session in ["work-1-2", "work-10", "work-1", "work", "work-2"] {
+        open(&database, profile_id, session).await;
+    }
+
+    let mut connection = database.connection().await;
+    let tabs = get_profile_terminal_tabs::execute(
+        get_profile_terminal_tabs::GetProfileTerminalTabs { profile_id },
+        &mut connection,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        tabs.tabs()
+            .iter()
+            .map(|tab| (tab.project_id().as_ref(), tab.session().name().as_ref()))
+            .collect::<Vec<_>>(),
+        [
+            ("WRK", "work"),
+            ("WRK", "work-2"),
+            ("WRK", "work-10"),
+            ("ONE", "work-1"),
+            ("ONE", "work-1-2"),
+        ]
+    );
 }

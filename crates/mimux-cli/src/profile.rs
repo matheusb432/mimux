@@ -119,12 +119,18 @@ enum TabsCommand {
         id: ProfileId,
         #[arg(value_parser = crate::terminal::parse_session_name)]
         session_name: mimux_models::SessionName,
+        /// A configured `[remote] hosts` alias that runs the session.
+        #[arg(long, value_parser = parse_remote_host)]
+        host: Option<mimux_models::RemoteHost>,
     },
     /// Close saved tabs in this profile, preserving the session processes.
     Close {
         id: ProfileId,
         #[arg(required = true, num_args = 1.., value_parser = crate::terminal::parse_session_name)]
         session_names: Vec<mimux_models::SessionName>,
+        /// A configured `[remote] hosts` alias that runs the sessions.
+        #[arg(long, value_parser = parse_remote_host)]
+        host: Option<mimux_models::RemoteHost>,
     },
 }
 
@@ -327,51 +333,70 @@ async fn tabs(
             )
             .await
             .map_err(|error| Error::Unavailable(error.to_string()))?;
-            let mut stream = connection
-                .open(pb::stream_open::Request::ProfileTabs(
-                    pb::WatchProfileTerminalTabsRequest {
-                        profile_id: id.into_inner(),
-                    },
-                ))
+            let message = async {
+                let mut stream = connection
+                    .open(pb::stream_open::Request::ProfileTabs(
+                        pb::WatchProfileTerminalTabsRequest {
+                            profile_id: id.into_inner(),
+                        },
+                    ))
+                    .await
+                    .map_err(|error| Error::Unavailable(error.to_string()))?;
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(15),
+                    stream.message::<pb::WatchProfileTerminalTabsResponse>(),
+                )
                 .await
-                .map_err(|error| Error::Unavailable(error.to_string()))?;
-            let message = tokio::time::timeout(
-                std::time::Duration::from_secs(15),
-                stream.message::<pb::WatchProfileTerminalTabsResponse>(),
-            )
-            .await
-            .map_err(|_| Error::Unavailable("profile tabs snapshot timed out".into()))?
-            .map_err(|error| Error::Unavailable(error.to_string()))?
-            .ok_or_else(|| {
-                Error::Unexpected("profile tabs stream closed without a snapshot".into())
-            })?;
-            let tabs = message
+                .map_err(|_| Error::Unavailable("profile tabs snapshot timed out".into()))?
+                .map_err(|error| Error::Unavailable(error.to_string()))?
+                .ok_or_else(|| {
+                    Error::Unexpected("profile tabs stream closed without a snapshot".into())
+                })
+            }
+            .await;
+            connection.close().await;
+            let tabs = message?
                 .tabs
                 .ok_or_else(|| Error::Unexpected("Mimux omitted profile tabs".into()))?;
             let tabs = mimux_models::ProfileTerminalTabs::try_from(tabs)
                 .map_err(|error| Error::Unexpected(error.to_string()))?;
             return Outcome::json(
                 ExitCode::Success,
-                &json!({"id": *tabs.profile_id().as_ref(), "tabs": tabs.tabs().iter().map(|tab| json!({"project_id": tab.project_id().to_string(), "session_name": tab.session_name().to_string()})).collect::<Vec<_>>()}),
+                &json!({"id": *tabs.profile_id().as_ref(), "tabs": tabs.tabs().iter().map(tab_json).collect::<Vec<_>>()}),
             );
         }
-        TabsCommand::Open { id, session_name } => {
+        TabsCommand::Open {
+            id,
+            session_name,
+            host,
+        } => {
             client
                 .profile_terminal_tabs()
                 .open_profile_terminal_tab(request(pb::OpenProfileTerminalTabRequest {
                     profile_id: id.into_inner(),
                     session_name: session_name.to_string(),
+                    host: host.map(|host| host.to_string()),
                 }))
                 .await
                 .map_err(|status| rpc::error(&status))?;
             id
         }
-        TabsCommand::Close { id, session_names } => {
+        TabsCommand::Close {
+            id,
+            session_names,
+            host,
+        } => {
             client
                 .profile_terminal_tabs()
                 .close_profile_terminal_tabs(request(pb::CloseProfileTerminalTabsRequest {
                     profile_id: id.into_inner(),
-                    session_names: session_names.iter().map(ToString::to_string).collect(),
+                    sessions: session_names
+                        .iter()
+                        .map(|name| pb::HostSessionName {
+                            host: host.as_ref().map(ToString::to_string),
+                            session_name: name.to_string(),
+                        })
+                        .collect(),
                 }))
                 .await
                 .map_err(|status| rpc::error(&status))?;
@@ -379,6 +404,22 @@ async fn tabs(
         }
     };
     Outcome::mutation("Updated profile", id.into_inner(), json_output)
+}
+
+/// Names the host only for sessions on another host.
+fn tab_json(tab: &mimux_models::ProfileTerminalTab) -> Value {
+    let mut entry = json!({
+        "project_id": tab.project_id().to_string(),
+        "session_name": tab.session().name().to_string(),
+    });
+    if let Some(host) = tab.session().host() {
+        entry["host"] = json!(host.to_string());
+    }
+    entry
+}
+
+fn parse_remote_host(value: &str) -> Result<mimux_models::RemoteHost, String> {
+    mimux_models::RemoteHost::try_new(value.to_owned()).map_err(|error| error.to_string())
 }
 
 fn parse_file_filter(value: &str) -> Result<ProfileFileFilter, String> {

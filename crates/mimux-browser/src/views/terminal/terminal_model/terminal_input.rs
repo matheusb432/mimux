@@ -1,8 +1,8 @@
 //! Pure translation from UI key intents to PTY input bytes.
 
 use mimux_models::{
-    TerminalActionDefinition, TerminalKeyCombination, TerminalKeyCombinationModifier,
-    terminal_control_byte,
+    TerminalActionDefinition, TerminalKeyCombination, TerminalKeyCombinationKey,
+    TerminalKeyCombinationModifier, TerminalNamedKey, terminal_control_byte,
 };
 
 use crate::shared::ui::cardinal_direction::CardinalDirection;
@@ -29,30 +29,61 @@ impl TerminalInput {
     }
 }
 
-/// Non-printable terminal keys emitted by Mimux controls.
+/// Non-printable terminal keys emitted by controls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TerminalKey {
-    Enter,
-    Esc,
-    Tab,
-    Backspace,
+    Named(TerminalNamedKey),
     Interrupt,
-    Up,
-    Down,
-    Left,
-    Right,
-    Home,
-    End,
 }
 
 pub(in crate::views::terminal) const fn terminal_arrow_key(
     direction: CardinalDirection,
 ) -> TerminalKey {
-    match direction {
-        CardinalDirection::Up => TerminalKey::Up,
-        CardinalDirection::Right => TerminalKey::Right,
-        CardinalDirection::Down => TerminalKey::Down,
-        CardinalDirection::Left => TerminalKey::Left,
+    TerminalKey::Named(match direction {
+        CardinalDirection::Up => TerminalNamedKey::ArrowUp,
+        CardinalDirection::Right => TerminalNamedKey::ArrowRight,
+        CardinalDirection::Down => TerminalNamedKey::ArrowDown,
+        CardinalDirection::Left => TerminalNamedKey::ArrowLeft,
+    })
+}
+
+/// The VT sequence family a named key is encoded with.
+#[derive(Clone, Copy)]
+enum NamedKeySequence {
+    Byte(u8),
+    Csi(u8),
+    Ss3(u8),
+    Tilde(&'static [u8]),
+}
+
+const fn named_key_sequence(key: TerminalNamedKey) -> NamedKeySequence {
+    match key {
+        TerminalNamedKey::Enter => NamedKeySequence::Byte(b'\r'),
+        TerminalNamedKey::Escape => NamedKeySequence::Byte(0x1b),
+        TerminalNamedKey::Tab => NamedKeySequence::Byte(0x09),
+        TerminalNamedKey::Backspace => NamedKeySequence::Byte(0x7f),
+        TerminalNamedKey::ArrowUp => NamedKeySequence::Csi(b'A'),
+        TerminalNamedKey::ArrowDown => NamedKeySequence::Csi(b'B'),
+        TerminalNamedKey::ArrowRight => NamedKeySequence::Csi(b'C'),
+        TerminalNamedKey::ArrowLeft => NamedKeySequence::Csi(b'D'),
+        TerminalNamedKey::Home => NamedKeySequence::Csi(b'H'),
+        TerminalNamedKey::End => NamedKeySequence::Csi(b'F'),
+        TerminalNamedKey::Insert => NamedKeySequence::Tilde(b"2"),
+        TerminalNamedKey::Delete => NamedKeySequence::Tilde(b"3"),
+        TerminalNamedKey::PageUp => NamedKeySequence::Tilde(b"5"),
+        TerminalNamedKey::PageDown => NamedKeySequence::Tilde(b"6"),
+        TerminalNamedKey::F1 => NamedKeySequence::Ss3(b'P'),
+        TerminalNamedKey::F2 => NamedKeySequence::Ss3(b'Q'),
+        TerminalNamedKey::F3 => NamedKeySequence::Ss3(b'R'),
+        TerminalNamedKey::F4 => NamedKeySequence::Ss3(b'S'),
+        TerminalNamedKey::F5 => NamedKeySequence::Tilde(b"15"),
+        TerminalNamedKey::F6 => NamedKeySequence::Tilde(b"17"),
+        TerminalNamedKey::F7 => NamedKeySequence::Tilde(b"18"),
+        TerminalNamedKey::F8 => NamedKeySequence::Tilde(b"19"),
+        TerminalNamedKey::F9 => NamedKeySequence::Tilde(b"20"),
+        TerminalNamedKey::F10 => NamedKeySequence::Tilde(b"21"),
+        TerminalNamedKey::F11 => NamedKeySequence::Tilde(b"23"),
+        TerminalNamedKey::F12 => NamedKeySequence::Tilde(b"24"),
     }
 }
 
@@ -135,21 +166,9 @@ pub fn terminal_action_bytes(definition: &TerminalActionDefinition) -> Option<Ve
 }
 
 fn terminal_key_combination_bytes(keypress: &TerminalKeyCombination) -> Vec<u8> {
-    let input = match keypress.key().as_ref() {
-        "enter" => TerminalInput::Key(TerminalKey::Enter),
-        "escape" => TerminalInput::Key(TerminalKey::Esc),
-        "tab" => TerminalInput::Key(TerminalKey::Tab),
-        "backspace" => TerminalInput::Key(TerminalKey::Backspace),
-        "arrow_up" => TerminalInput::Key(TerminalKey::Up),
-        "arrow_down" => TerminalInput::Key(TerminalKey::Down),
-        "arrow_left" => TerminalInput::Key(TerminalKey::Left),
-        "arrow_right" => TerminalInput::Key(TerminalKey::Right),
-        "home" => TerminalInput::Key(TerminalKey::Home),
-        "end" => TerminalInput::Key(TerminalKey::End),
-        printable => single_printable_character(printable).map_or_else(
-            || TerminalInput::Verbatim(printable.as_bytes().to_vec()),
-            TerminalInput::Character,
-        ),
+    let input = match keypress.key() {
+        TerminalKeyCombinationKey::Named(key) => TerminalInput::Key(TerminalKey::Named(key)),
+        TerminalKeyCombinationKey::Printable(key) => TerminalInput::Character(key.character()),
     };
     let modifier = keypress.modifier().map(|modifier| match modifier {
         TerminalKeyCombinationModifier::Control => TerminalModifier::Ctrl,
@@ -191,46 +210,52 @@ fn modified_character_bytes(modifier: TerminalModifier, character: char) -> Opti
 }
 
 fn modified_key_bytes(modifier: TerminalModifier, key: TerminalKey) -> Option<Vec<u8>> {
-    match (modifier, key) {
-        (TerminalModifier::Ctrl, TerminalKey::Backspace) => return Some(vec![0x08]),
-        (TerminalModifier::Alt, TerminalKey::Backspace) => return Some(vec![0x1b, 0x7f]),
-        _ => {}
+    match key {
+        TerminalKey::Named(key) => modified_named_key_bytes(modifier, key),
+        TerminalKey::Interrupt => None,
     }
+}
 
-    let final_byte = match key {
-        TerminalKey::Up => b'A',
-        TerminalKey::Down => b'B',
-        TerminalKey::Right => b'C',
-        TerminalKey::Left => b'D',
-        TerminalKey::Home => b'H',
-        TerminalKey::End => b'F',
-        TerminalKey::Enter
-        | TerminalKey::Esc
-        | TerminalKey::Tab
-        | TerminalKey::Backspace
-        | TerminalKey::Interrupt => return None,
-    };
+fn modified_named_key_bytes(modifier: TerminalModifier, key: TerminalNamedKey) -> Option<Vec<u8>> {
     let modifier_parameter = match modifier {
         TerminalModifier::Ctrl => b'5',
         TerminalModifier::Alt => b'3',
     };
-
-    Some(vec![0x1b, b'[', b'1', b';', modifier_parameter, final_byte])
+    match (named_key_sequence(key), modifier) {
+        (NamedKeySequence::Byte(_), TerminalModifier::Ctrl) => {
+            (key == TerminalNamedKey::Backspace).then(|| vec![0x08])
+        }
+        (NamedKeySequence::Byte(byte), TerminalModifier::Alt) => Some(vec![0x1b, byte]),
+        (NamedKeySequence::Csi(final_byte) | NamedKeySequence::Ss3(final_byte), _) => {
+            Some(vec![0x1b, b'[', b'1', b';', modifier_parameter, final_byte])
+        }
+        (NamedKeySequence::Tilde(number), _) => {
+            let mut bytes = vec![0x1b, b'['];
+            bytes.extend_from_slice(number);
+            bytes.extend_from_slice(&[b';', modifier_parameter, b'~']);
+            Some(bytes)
+        }
+    }
 }
 
 fn terminal_key_bytes(key: TerminalKey) -> Vec<u8> {
     match key {
-        TerminalKey::Enter => vec![b'\r'],
-        TerminalKey::Esc => vec![0x1b],
-        TerminalKey::Tab => vec![0x09],
-        TerminalKey::Backspace => vec![0x7f],
+        TerminalKey::Named(key) => named_key_bytes(key),
         TerminalKey::Interrupt => vec![0x03],
-        TerminalKey::Up => vec![0x1b, b'[', b'A'],
-        TerminalKey::Down => vec![0x1b, b'[', b'B'],
-        TerminalKey::Right => vec![0x1b, b'[', b'C'],
-        TerminalKey::Left => vec![0x1b, b'[', b'D'],
-        TerminalKey::Home => vec![0x1b, b'[', b'H'],
-        TerminalKey::End => vec![0x1b, b'[', b'F'],
+    }
+}
+
+fn named_key_bytes(key: TerminalNamedKey) -> Vec<u8> {
+    match named_key_sequence(key) {
+        NamedKeySequence::Byte(byte) => vec![byte],
+        NamedKeySequence::Csi(final_byte) => vec![0x1b, b'[', final_byte],
+        NamedKeySequence::Ss3(final_byte) => vec![0x1b, b'O', final_byte],
+        NamedKeySequence::Tilde(number) => {
+            let mut bytes = vec![0x1b, b'['];
+            bytes.extend_from_slice(number);
+            bytes.push(b'~');
+            bytes
+        }
     }
 }
 
@@ -268,17 +293,79 @@ mod tests {
     #[test]
     fn unmodified_keys_are_vt100() {
         for (key, expected) in [
-            (TerminalKey::Enter, b"\r".as_slice()),
-            (TerminalKey::Esc, b"\x1b".as_slice()),
-            (TerminalKey::Tab, b"\x09".as_slice()),
-            (TerminalKey::Backspace, b"\x7f".as_slice()),
+            (
+                TerminalKey::Named(TerminalNamedKey::Enter),
+                b"\r".as_slice(),
+            ),
+            (
+                TerminalKey::Named(TerminalNamedKey::Escape),
+                b"\x1b".as_slice(),
+            ),
+            (
+                TerminalKey::Named(TerminalNamedKey::Tab),
+                b"\x09".as_slice(),
+            ),
+            (
+                TerminalKey::Named(TerminalNamedKey::Backspace),
+                b"\x7f".as_slice(),
+            ),
             (TerminalKey::Interrupt, b"\x03".as_slice()),
-            (TerminalKey::Up, b"\x1b[A".as_slice()),
-            (TerminalKey::Down, b"\x1b[B".as_slice()),
-            (TerminalKey::Right, b"\x1b[C".as_slice()),
-            (TerminalKey::Left, b"\x1b[D".as_slice()),
-            (TerminalKey::Home, b"\x1b[H".as_slice()),
-            (TerminalKey::End, b"\x1b[F".as_slice()),
+            (
+                TerminalKey::Named(TerminalNamedKey::ArrowUp),
+                b"\x1b[A".as_slice(),
+            ),
+            (
+                TerminalKey::Named(TerminalNamedKey::ArrowDown),
+                b"\x1b[B".as_slice(),
+            ),
+            (
+                TerminalKey::Named(TerminalNamedKey::ArrowRight),
+                b"\x1b[C".as_slice(),
+            ),
+            (
+                TerminalKey::Named(TerminalNamedKey::ArrowLeft),
+                b"\x1b[D".as_slice(),
+            ),
+            (
+                TerminalKey::Named(TerminalNamedKey::Home),
+                b"\x1b[H".as_slice(),
+            ),
+            (
+                TerminalKey::Named(TerminalNamedKey::End),
+                b"\x1b[F".as_slice(),
+            ),
+            (
+                TerminalKey::Named(TerminalNamedKey::Insert),
+                b"\x1b[2~".as_slice(),
+            ),
+            (
+                TerminalKey::Named(TerminalNamedKey::Delete),
+                b"\x1b[3~".as_slice(),
+            ),
+            (
+                TerminalKey::Named(TerminalNamedKey::PageUp),
+                b"\x1b[5~".as_slice(),
+            ),
+            (
+                TerminalKey::Named(TerminalNamedKey::PageDown),
+                b"\x1b[6~".as_slice(),
+            ),
+            (
+                TerminalKey::Named(TerminalNamedKey::F1),
+                b"\x1bOP".as_slice(),
+            ),
+            (
+                TerminalKey::Named(TerminalNamedKey::F4),
+                b"\x1bOS".as_slice(),
+            ),
+            (
+                TerminalKey::Named(TerminalNamedKey::F5),
+                b"\x1b[15~".as_slice(),
+            ),
+            (
+                TerminalKey::Named(TerminalNamedKey::F12),
+                b"\x1b[24~".as_slice(),
+            ),
         ] {
             assert_encoding(TerminalInput::Key(key), None, expected, None);
         }
@@ -293,10 +380,22 @@ mod tests {
     #[test]
     fn cardinal_directions_select_terminal_arrow_keys() {
         for (direction, expected) in [
-            (CardinalDirection::Up, TerminalKey::Up),
-            (CardinalDirection::Right, TerminalKey::Right),
-            (CardinalDirection::Down, TerminalKey::Down),
-            (CardinalDirection::Left, TerminalKey::Left),
+            (
+                CardinalDirection::Up,
+                TerminalKey::Named(TerminalNamedKey::ArrowUp),
+            ),
+            (
+                CardinalDirection::Right,
+                TerminalKey::Named(TerminalNamedKey::ArrowRight),
+            ),
+            (
+                CardinalDirection::Down,
+                TerminalKey::Named(TerminalNamedKey::ArrowDown),
+            ),
+            (
+                CardinalDirection::Left,
+                TerminalKey::Named(TerminalNamedKey::ArrowLeft),
+            ),
         ] {
             assert_eq!(terminal_arrow_key(direction), expected);
         }
@@ -377,39 +476,59 @@ mod tests {
     fn modified_special_keys_match_xterm_protocol() {
         for (key, ctrl_bytes, alt_bytes) in [
             (
-                TerminalKey::Backspace,
+                TerminalKey::Named(TerminalNamedKey::Backspace),
                 b"\x08".as_slice(),
                 b"\x1b\x7f".as_slice(),
             ),
             (
-                TerminalKey::Up,
+                TerminalKey::Named(TerminalNamedKey::ArrowUp),
                 b"\x1b[1;5A".as_slice(),
                 b"\x1b[1;3A".as_slice(),
             ),
             (
-                TerminalKey::Down,
+                TerminalKey::Named(TerminalNamedKey::ArrowDown),
                 b"\x1b[1;5B".as_slice(),
                 b"\x1b[1;3B".as_slice(),
             ),
             (
-                TerminalKey::Right,
+                TerminalKey::Named(TerminalNamedKey::ArrowRight),
                 b"\x1b[1;5C".as_slice(),
                 b"\x1b[1;3C".as_slice(),
             ),
             (
-                TerminalKey::Left,
+                TerminalKey::Named(TerminalNamedKey::ArrowLeft),
                 b"\x1b[1;5D".as_slice(),
                 b"\x1b[1;3D".as_slice(),
             ),
             (
-                TerminalKey::Home,
+                TerminalKey::Named(TerminalNamedKey::Home),
                 b"\x1b[1;5H".as_slice(),
                 b"\x1b[1;3H".as_slice(),
             ),
             (
-                TerminalKey::End,
+                TerminalKey::Named(TerminalNamedKey::End),
                 b"\x1b[1;5F".as_slice(),
                 b"\x1b[1;3F".as_slice(),
+            ),
+            (
+                TerminalKey::Named(TerminalNamedKey::Delete),
+                b"\x1b[3;5~".as_slice(),
+                b"\x1b[3;3~".as_slice(),
+            ),
+            (
+                TerminalKey::Named(TerminalNamedKey::PageDown),
+                b"\x1b[6;5~".as_slice(),
+                b"\x1b[6;3~".as_slice(),
+            ),
+            (
+                TerminalKey::Named(TerminalNamedKey::F1),
+                b"\x1b[1;5P".as_slice(),
+                b"\x1b[1;3P".as_slice(),
+            ),
+            (
+                TerminalKey::Named(TerminalNamedKey::F10),
+                b"\x1b[21;5~".as_slice(),
+                b"\x1b[21;3~".as_slice(),
             ),
         ] {
             assert_encoding(
@@ -428,14 +547,59 @@ mod tests {
     }
 
     #[test]
+    fn alt_prefixes_byte_keys_with_escape() {
+        for (key, expected) in [
+            (TerminalNamedKey::Enter, b"\x1b\r".as_slice()),
+            (TerminalNamedKey::Escape, b"\x1b\x1b".as_slice()),
+            (TerminalNamedKey::Tab, b"\x1b\x09".as_slice()),
+        ] {
+            assert_encoding(
+                TerminalInput::Key(TerminalKey::Named(key)),
+                Some(TerminalModifier::Alt),
+                expected,
+                None,
+            );
+        }
+    }
+
+    #[test]
     fn unsupported_modified_keys_do_not_disarm() {
         for (key, expected) in [
-            (TerminalKey::Enter, b"\r".as_slice()),
-            (TerminalKey::Esc, b"\x1b".as_slice()),
-            (TerminalKey::Tab, b"\x09".as_slice()),
-            (TerminalKey::Interrupt, b"\x03".as_slice()),
+            (TerminalNamedKey::Enter, b"\r".as_slice()),
+            (TerminalNamedKey::Escape, b"\x1b".as_slice()),
+            (TerminalNamedKey::Tab, b"\x09".as_slice()),
         ] {
-            assert_unsupported_modified_key(key, expected);
+            assert_encoding(
+                TerminalInput::Key(TerminalKey::Named(key)),
+                Some(TerminalModifier::Ctrl),
+                expected,
+                Some(TerminalModifier::Ctrl),
+            );
+        }
+        assert_unsupported_modified_key(TerminalKey::Interrupt, b"\x03");
+    }
+
+    #[test]
+    fn named_keys_encode_exactly_the_modifiers_key_combinations_accept() {
+        for key in TerminalNamedKey::ALL {
+            for (modifier, terminal_modifier) in [
+                (
+                    TerminalKeyCombinationModifier::Control,
+                    TerminalModifier::Ctrl,
+                ),
+                (TerminalKeyCombinationModifier::Alt, TerminalModifier::Alt),
+            ] {
+                let encoding = encode_terminal_input(
+                    TerminalInput::Key(TerminalKey::Named(key)),
+                    Some(terminal_modifier),
+                );
+
+                assert_eq!(
+                    encoding.armed_modifier().is_none(),
+                    key.supports_modifier(modifier),
+                    "{modifier} + {key}"
+                );
+            }
         }
     }
 
@@ -507,7 +671,7 @@ mod tests {
         ] {
             let definition = TerminalActionDefinition::KeyCombination(
                 TerminalKeyCombination::try_new(
-                    TerminalKeyCombinationKey::try_new(key.to_owned()).unwrap(),
+                    key.parse::<TerminalKeyCombinationKey>().unwrap(),
                     None,
                 )
                 .unwrap(),
@@ -537,10 +701,20 @@ mod tests {
                 TerminalKeyCombinationModifier::Alt,
                 b"\x1bc".as_slice(),
             ),
+            (
+                "end",
+                TerminalKeyCombinationModifier::Control,
+                b"\x1b[1;5F".as_slice(),
+            ),
+            (
+                "enter",
+                TerminalKeyCombinationModifier::Alt,
+                b"\x1b\r".as_slice(),
+            ),
         ] {
             let definition = TerminalActionDefinition::KeyCombination(
                 TerminalKeyCombination::try_new(
-                    TerminalKeyCombinationKey::try_new(key.to_owned()).unwrap(),
+                    key.parse::<TerminalKeyCombinationKey>().unwrap(),
                     Some(modifier),
                 )
                 .unwrap(),

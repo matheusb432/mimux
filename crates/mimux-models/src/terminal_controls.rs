@@ -70,6 +70,7 @@ pub enum TerminalControlsTitleError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TerminalControlWidget {
     KeyboardJoystick,
+    SessionNavigation,
     KeyboardDpad,
     ArrowKeys,
     ScrollRoller,
@@ -78,8 +79,9 @@ pub enum TerminalControlWidget {
 }
 
 impl TerminalControlWidget {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::KeyboardJoystick,
+        Self::SessionNavigation,
         Self::KeyboardDpad,
         Self::ArrowKeys,
         Self::ScrollRoller,
@@ -90,6 +92,7 @@ impl TerminalControlWidget {
     pub const fn id(self) -> &'static str {
         match self {
             Self::KeyboardJoystick => "keyboard_joystick",
+            Self::SessionNavigation => "session_navigation",
             Self::KeyboardDpad => "keyboard_dpad",
             Self::ArrowKeys => "arrow_keys",
             Self::ScrollRoller => "scroll_roller",
@@ -166,7 +169,9 @@ impl TerminalControlTarget {
                 TerminalControlOpacityBehavior::Opaque
             }
             Self::Widget(
-                TerminalControlWidget::ScrollRoller | TerminalControlWidget::QuickRead,
+                TerminalControlWidget::ScrollRoller
+                | TerminalControlWidget::QuickRead
+                | TerminalControlWidget::SessionNavigation,
             )
             | Self::Action(_) => TerminalControlOpacityBehavior::TranslucentUntilInteraction,
         }
@@ -243,7 +248,9 @@ impl TerminalControlTarget {
                 TerminalControlFootprint::new(160.0, 40.0)
             }
             Self::Widget(
-                TerminalControlWidget::KeyboardJoystick | TerminalControlWidget::ScrollRoller,
+                TerminalControlWidget::KeyboardJoystick
+                | TerminalControlWidget::ScrollRoller
+                | TerminalControlWidget::SessionNavigation,
             ) => TerminalControlFootprint::square(64.0),
             _ => TerminalControlFootprint::square(48.0),
         }

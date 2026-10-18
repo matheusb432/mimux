@@ -43,9 +43,12 @@ pub(crate) async fn watch(state: &AppState) -> Result<SystemSettingsStream, Stat
                 match receiver.recv().await {
                     Ok(CommittedChange::SystemSettings) | Err(RecvError::Lagged(_)) => {}
                     Ok(
-                        CommittedChange::Profile(_)
+                        CommittedChange::ProfileMembership(_)
+                        | CommittedChange::ProfileSettings
                         | CommittedChange::ProjectCatalog
-                        | CommittedChange::PushSubscriptions,
+                        | CommittedChange::ProjectTerminalTabs
+                        | CommittedChange::PushSubscriptions
+                        | CommittedChange::TerminalConfiguration,
                     ) => continue,
                     Err(RecvError::Closed) => return None,
                 }

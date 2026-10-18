@@ -9,15 +9,15 @@ pub fn execute(
     settings: &impl DesktopSettings,
 ) -> anyhow::Result<()> {
     desktop.require_preview_owner(owner)?;
-    require_desktop_shader::execute(&desktop.state.appearance, settings)?;
+    require_desktop_shader::execute(&desktop.appearance, settings)?;
     let mut saved = desktop.saved.clone();
-    saved.appearance = desktop.state.appearance.clone();
+    saved.appearance = desktop.appearance.clone();
     settings.save(&saved)?;
     desktop.saved = saved;
     desktop.preview_deadline = None;
-    desktop.state.previewing = false;
-    desktop.state.preview_owner = None;
+    desktop.previewing = false;
+    desktop.preview_owner = None;
     "Appearance saved. Opacity may require restarting the desktop on some compositors."
-        .clone_into(&mut desktop.state.message);
+        .clone_into(&mut desktop.message);
     Ok(())
 }

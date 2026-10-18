@@ -25,11 +25,10 @@ pub async fn execute(
     require_desktop_shader::execute(&command.appearance, settings)?;
     settings.write_config(&command.appearance)?;
     renderer.reload().await?;
-    desktop.state.appearance = command.appearance;
-    desktop.state.previewing = desktop.state.appearance != desktop.saved.appearance;
-    desktop.state.preview_owner = desktop.state.previewing.then(|| command.owner.into_inner());
+    desktop.appearance = command.appearance;
+    desktop.previewing = desktop.appearance != desktop.saved.appearance;
+    desktop.preview_owner = desktop.previewing.then_some(command.owner);
     desktop.preview_deadline = desktop
-        .state
         .previewing
         .then(|| command.now + Duration::from_secs(15));
     Ok(())

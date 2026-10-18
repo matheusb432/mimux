@@ -1,5 +1,6 @@
 pub mod create_project;
 pub mod create_project_terminal_sessions;
+pub mod create_remote_project_terminal_sessions;
 pub mod delete_project;
 pub mod get_project;
 pub mod list_projects;

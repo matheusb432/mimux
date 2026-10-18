@@ -47,6 +47,12 @@ impl ProfileApi {
     pub(super) const fn new(state: AppState) -> Self {
         Self { state }
     }
+
+    fn publish_profile_settings_change(&self) {
+        self.state
+            .committed_changes
+            .publish(CommittedChange::ProfileSettings);
+    }
 }
 
 #[tonic::async_trait]
@@ -68,6 +74,7 @@ impl ProfileService for ProfileApi {
                     error_detail(ErrorReason::Unexpected),
                 )
             })?;
+        self.publish_profile_settings_change();
         Ok(Response::new(mimux_wire::pb::EnsureActiveProfileResponse {
             profile_id: *profile_id.as_ref(),
         }))
@@ -95,6 +102,7 @@ impl ProfileService for ProfileApi {
         update_profile_terminal_layout::execute(command, &mut connection)
             .await
             .map_err(update_profile_terminal_layout_status)?;
+        self.publish_profile_settings_change();
         Ok(Response::new(
             mimux_wire::pb::UpdateProfileTerminalLayoutResponse {},
         ))
@@ -122,6 +130,7 @@ impl ProfileService for ProfileApi {
         update_profile_appearance::execute(command, &mut connection)
             .await
             .map_err(update_profile_appearance_status)?;
+        self.publish_profile_settings_change();
         Ok(Response::new(UpdateProfileAppearanceResponse {}))
     }
 
@@ -178,6 +187,7 @@ impl ProfileService for ProfileApi {
         )
         .await
         .map_err(create_profile_status)?;
+        self.publish_profile_settings_change();
         Ok(Response::new(CreateProfileResponse {
             profile_id: *profile_id.as_ref(),
         }))
@@ -195,7 +205,7 @@ impl ProfileService for ProfileApi {
             .map_err(update_profile_status)?;
         self.state
             .committed_changes
-            .publish(CommittedChange::Profile(profile_id));
+            .publish(CommittedChange::ProfileMembership(profile_id));
         Ok(Response::new(UpdateProfileResponse {}))
     }
 
@@ -222,7 +232,7 @@ impl ProfileService for ProfileApi {
             .map_err(move_profile_project_status)?;
         self.state
             .committed_changes
-            .publish(CommittedChange::Profile(profile_id));
+            .publish(CommittedChange::ProfileMembership(profile_id));
         Ok(Response::new(MoveProfileProjectResponse {}))
     }
 
@@ -240,7 +250,7 @@ impl ProfileService for ProfileApi {
         .map_err(delete_profile_status)?;
         self.state
             .committed_changes
-            .publish(CommittedChange::Profile(profile_id));
+            .publish(CommittedChange::ProfileMembership(profile_id));
         Ok(Response::new(DeleteProfileResponse {}))
     }
 
@@ -258,6 +268,7 @@ impl ProfileService for ProfileApi {
         set_profile_file_filter::execute(command, &mut connection)
             .await
             .map_err(set_profile_file_filter_status)?;
+        self.publish_profile_settings_change();
         Ok(Response::new(SetProfileFileFilterResponse {}))
     }
 
@@ -277,7 +288,7 @@ impl ProfileService for ProfileApi {
             .map_err(delete_profile_project_status)?;
         self.state
             .committed_changes
-            .publish(CommittedChange::Profile(profile_id));
+            .publish(CommittedChange::ProfileMembership(profile_id));
         Ok(Response::new(DeleteProfileProjectResponse {}))
     }
 
@@ -302,7 +313,7 @@ impl ProfileService for ProfileApi {
             .map_err(add_profile_projects_status)?;
         self.state
             .committed_changes
-            .publish(CommittedChange::Profile(profile_id));
+            .publish(CommittedChange::ProfileMembership(profile_id));
         Ok(Response::new(AddProfileProjectsResponse {}))
     }
 
@@ -318,6 +329,7 @@ impl ProfileService for ProfileApi {
         )
         .await
         .map_err(set_active_profile_status)?;
+        self.publish_profile_settings_change();
         Ok(Response::new(SetActiveProfileResponse {}))
     }
 }

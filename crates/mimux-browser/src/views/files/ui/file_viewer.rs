@@ -1,12 +1,13 @@
 //! File viewer content presentation.
 
-use std::{rc::Rc, sync::Arc};
+use std::rc::Rc;
 
-use leptos::prelude::*;
+use leptos::{html, prelude::*};
 use leptos_i18n::{t_string, td_string};
 use mimux_i18n::{Locale, read_file_error_message, use_i18n};
 use mimux_ui_contracts::test_ids;
 use mimux_wire::file_preview;
+use wasm_bindgen::JsCast as _;
 
 use crate::{
     shared::{
@@ -23,6 +24,7 @@ use crate::{
             select::SelectOption,
             status_state::{StatusState, StatusStateVariant},
         },
+        zoom::{ZoomRange, ZoomScale, use_scroll_zoom},
     },
     views::{
         connections::computers::ComputerSelection,
@@ -30,7 +32,6 @@ use crate::{
             markdown_html::{MARKDOWN_RENDERED_BYTES_MAX, render_markdown_html},
             open_file_preview, read_file,
             read_file::FileContent,
-            source_document::SourceDocument,
             syntax_tokens::SyntaxTokens,
             ui::{
                 copy_path::CopyPathButton, markdown_preview::MarkdownPreview,
@@ -50,6 +51,11 @@ enum PreviewKind {
     Text,
 }
 
+/// Double taps magnify enough to read small text in a screenshot.
+const IMAGE_ZOOM_RANGE: ZoomRange = ZoomRange::new(1.0, 8.0, Some(2.5));
+const IMAGE_ZOOM_PROPERTY: &str = "--files-image-zoom";
+const IMAGE_NATURAL_WIDTH_PROPERTY: &str = "--files-image-natural-width";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DocumentFormat {
     Html,
@@ -61,7 +67,7 @@ impl PreviewKind {
         let extension = path.rsplit('.').next().unwrap_or_default().to_lowercase();
         match extension.as_str() {
             "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "ico" | "bmp" | "avif" => Self::Image,
-            "ogg" | "oga" | "opus" | "mp3" | "wav" | "flac" | "m4a" | "aac" | "weba" => Self::Audio,
+            _ if super::super::audio_playback::audio_content_type(path).is_some() => Self::Audio,
             "html" | "htm" => Self::Document(DocumentFormat::Html),
             "md" | "markdown" => Self::Document(DocumentFormat::Markdown),
             _ => Self::Text,
@@ -99,15 +105,17 @@ fn FileViewer(
     path: String,
     mode: RwSignal<PreviewMode>,
     reload: RwSignal<u64>,
+    zoom: RwSignal<ZoomScale>,
     on_open_file: Callback<String>,
 ) -> impl IntoView {
     let name = file_name(&path);
     let kind = PreviewKind::from_path(&path);
     let body = match kind {
-        PreviewKind::Image => view! { <ImagePreview path name /> }.into_any(),
+        PreviewKind::Image => view! { <ImagePreview path name zoom /> }.into_any(),
         PreviewKind::Audio => view! { <AudioPreview path name /> }.into_any(),
         PreviewKind::Document(format) => {
-            view! { <DocumentPreview path format title=name mode reload on_open_file /> }.into_any()
+            view! { <DocumentPreview path format title=name mode reload zoom on_open_file /> }
+                .into_any()
         }
         PreviewKind::Text => view! { <TextPreview path /> }.into_any(),
     };
@@ -130,6 +138,7 @@ pub(crate) fn FileViewerShelf(
     let i18n = use_i18n();
     let mode = RwSignal::new(PreviewMode::default());
     let reload = RwSignal::new(0_u64);
+    let zoom = RwSignal::new(ZoomScale::ACTUAL);
     let details_open = RwSignal::new(false);
     let open = Signal::derive(move || viewing.with(Option::is_some));
     let title = Signal::derive(move || {
@@ -171,7 +180,7 @@ pub(crate) fn FileViewerShelf(
                 </button>
             </BottomShelfTitle>
             <BottomShelfHeaderStart slot:header_start>
-                <PreviewControls viewing mode reload />
+                <PreviewControls viewing mode reload zoom />
             </BottomShelfHeaderStart>
             <div class="files-viewer">
                 <Show when=move || {
@@ -195,7 +204,7 @@ pub(crate) fn FileViewerShelf(
                     {move || {
                         viewing
                             .get()
-                            .map(|path| view! { <FileViewer path mode reload on_open_file /> })
+                            .map(|path| view! { <FileViewer path mode reload zoom on_open_file /> })
                     }}
                 </div>
             </div>
@@ -208,6 +217,7 @@ fn PreviewControls(
     viewing: RwSignal<Option<String>>,
     mode: RwSignal<PreviewMode>,
     reload: RwSignal<u64>,
+    zoom: RwSignal<ZoomScale>,
 ) -> impl IntoView {
     let i18n = use_i18n();
     let document = move || {
@@ -242,6 +252,16 @@ fn PreviewControls(
                 >
                     <LucideIcon icon=icondata::LuRotateCcw size=16 />
                 </IconButton>
+            </Show>
+            <Show when=move || !zoom.get().is_actual()>
+                <button
+                    type="button"
+                    class="files-preview-zoom-reset"
+                    aria-label=move || t_string!(i18n, files.zoom_reset)
+                    on:click=move |_| zoom.set(ZoomScale::ACTUAL)
+                >
+                    {move || format!("{}%", zoom.get().percent())}
+                </button>
             </Show>
         </div>
     }
@@ -287,36 +307,79 @@ fn PreviewModeSelect(mode: RwSignal<PreviewMode>) -> impl IntoView {
 }
 
 #[component]
-fn ImagePreview(path: String, name: String) -> impl IntoView {
+fn ImagePreview(path: String, name: String, zoom: RwSignal<ZoomScale>) -> impl IntoView {
     let i18n = use_i18n();
     let content = read_file::use_read_file(path);
     view! {
         {move || match content.get() {
             None => loading_view(i18n.get_locale()),
-            Some(Ok(content)) => view! { <ImageBlob content name=name.clone() /> }.into_any(),
+            Some(Ok(content)) => view! { <ImageBlob content name=name.clone() zoom /> }.into_any(),
             Some(Err(error)) => request_error_view(i18n.get_locale(), &error),
         }}
     }
 }
 
 #[component]
-fn ImageBlob(content: Rc<FileContent>, name: String) -> impl IntoView {
+fn ImageBlob(content: Rc<FileContent>, name: String, zoom: RwSignal<ZoomScale>) -> impl IntoView {
     let i18n = use_i18n();
     match ObjectUrl::try_new(content.bytes(), content.content_type()) {
         Ok(object_url) => {
             let src = object_url.as_str().to_owned();
             on_cleanup(move || drop(object_url));
-            view! {
-                <div class="files-image-preview">
-                    <img class="files-preview-image" src=src alt=name />
-                </div>
-            }
-            .into_any()
+            view! { <ZoomableImage src name zoom /> }.into_any()
         }
         Err(error) => {
             log_error("creating an image preview URL failed", error);
             invalid_preview_view(i18n.get_locale())
         }
+    }
+}
+
+/// Zoom styles are written directly so the scroller can measure the new size
+/// within the same gesture frame.
+#[component]
+fn ZoomableImage(src: String, name: String, zoom: RwSignal<ZoomScale>) -> impl IntoView {
+    let scroller = NodeRef::<html::Div>::new();
+    let image = NodeRef::<html::Img>::new();
+    use_scroll_zoom(
+        scroller,
+        IMAGE_ZOOM_RANGE,
+        zoom,
+        Callback::new(move |scale: ZoomScale| {
+            if let Some(image) = image.get_untracked() {
+                let _ = web_sys::HtmlElement::style(&image)
+                    .set_property(IMAGE_ZOOM_PROPERTY, &scale.value().to_string());
+            }
+        }),
+    );
+    view! {
+        <div node_ref=scroller class="files-image-preview">
+            <img
+                node_ref=image
+                class="files-preview-image"
+                src=src
+                alt=name
+                on:load=move |event| {
+                    if let Some(image) = event
+                        .target()
+                        .and_then(|target| target.dyn_into::<web_sys::HtmlImageElement>().ok())
+                    {
+                        record_natural_width(&image);
+                    }
+                }
+            />
+        </div>
+    }
+}
+
+/// Zoom scales from the fitted width, which never enlarges a small image beyond its natural size.
+fn record_natural_width(image: &web_sys::HtmlImageElement) {
+    let natural_width_px = image.natural_width();
+    if natural_width_px > 0 {
+        let _ = web_sys::HtmlElement::style(image).set_property(
+            IMAGE_NATURAL_WIDTH_PROPERTY,
+            &format!("{natural_width_px}px"),
+        );
     }
 }
 
@@ -380,6 +443,7 @@ fn DocumentPreview(
     title: String,
     mode: RwSignal<PreviewMode>,
     reload: RwSignal<u64>,
+    zoom: RwSignal<ZoomScale>,
     on_open_file: Callback<String>,
 ) -> impl IntoView {
     view! {
@@ -389,7 +453,7 @@ fn DocumentPreview(
                     .into_any()
             }
             (PreviewMode::Rendered, DocumentFormat::Markdown) => {
-                view! { <RenderedMarkdownPreview path=path.clone() on_open_file /> }.into_any()
+                view! { <RenderedMarkdownPreview path=path.clone() zoom on_open_file /> }.into_any()
             }
             (PreviewMode::Source, _) => view! { <TextPreview path=path.clone() /> }.into_any(),
         }}
@@ -420,7 +484,7 @@ fn RenderedHtmlPreview(path: String, title: String, reload: RwSignal<u64>) -> im
                                 computer.url(&file_preview::mounted_url(&grant, &path))
                             })
                         sandbox=file_preview::SANDBOX_TOKENS
-                        allow="clipboard-write"
+                        allow=file_preview::FRAME_PERMISSIONS
                         referrerpolicy="no-referrer"
                         title=td_string!(
                             i18n.get_locale(), files.rendered_preview, title = title.as_str()
@@ -435,14 +499,18 @@ fn RenderedHtmlPreview(path: String, title: String, reload: RwSignal<u64>) -> im
 }
 
 #[component]
-fn RenderedMarkdownPreview(path: String, on_open_file: Callback<String>) -> impl IntoView {
+fn RenderedMarkdownPreview(
+    path: String,
+    zoom: RwSignal<ZoomScale>,
+    on_open_file: Callback<String>,
+) -> impl IntoView {
     let i18n = use_i18n();
     let content = read_file::use_read_file(path.clone());
     view! {
         {move || match content.get() {
             None => loading_view(i18n.get_locale()),
             Some(Ok(content)) => {
-                markdown_view(i18n.get_locale(), content, path.clone(), on_open_file)
+                markdown_view(i18n.get_locale(), content, path.clone(), zoom, on_open_file)
             }
             Some(Err(error)) => request_error_view(i18n.get_locale(), &error),
         }}
@@ -453,6 +521,7 @@ fn markdown_view(
     locale: Locale,
     content: Rc<FileContent>,
     path: String,
+    zoom: RwSignal<ZoomScale>,
     on_open_file: Callback<String>,
 ) -> AnyView {
     let Some(text) = content.text_lossy() else {
@@ -473,7 +542,7 @@ fn markdown_view(
         content.syntax_tokens().unwrap_or(&SyntaxTokens::default()),
         &path,
     );
-    view! { <MarkdownPreview document on_open_file /> }.into_any()
+    view! { <MarkdownPreview document on_open_file zoom /> }.into_any()
 }
 
 #[component]
@@ -485,10 +554,8 @@ fn TextPreview(path: String) -> impl IntoView {
         {move || match content.get() {
             None => loading_view(i18n.get_locale()),
             Some(Ok(content)) => {
-                match SourceDocument::from_content(&content) {
-                    Some(document) => {
-                        view! { <SourcePreview document=Arc::new(document) /> }.into_any()
-                    }
+                match content.source_document() {
+                    Some(document) => view! { <SourcePreview document /> }.into_any(),
                     None => view! { <UnsupportedPreview content path=path.clone() /> }.into_any(),
                 }
             }

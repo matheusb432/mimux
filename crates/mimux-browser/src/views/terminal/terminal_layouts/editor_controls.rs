@@ -1,6 +1,7 @@
 use leptos::prelude::*;
 
 use crate::shared::ui::{
+    app_bar::{RoutedAppBarConfig, RoutedAppBarController},
     guided_tour::{GuidedTour, GuidedTourAnchor},
     icon_button::{IconButton, IconButtonVariant},
     lucide_icon::LucideIcon,
@@ -41,7 +42,7 @@ impl EditorControls {
     pub(super) fn bind(
         self,
         on_ready: Option<Callback<Self>>,
-        route: crate::shared::ui::app_bar::RoutedAppBarConfig,
+        route: RoutedAppBarConfig,
         guide: GuidedTour,
         save_label: String,
         test_id: &'static str,
@@ -49,7 +50,6 @@ impl EditorControls {
         if let Some(on_ready) = on_ready {
             on_ready.run(self);
         } else {
-            use crate::shared::ui::app_bar::RoutedAppBarController;
             let save_label = Signal::stored(save_label);
             RoutedAppBarController::expect().configure(
                 route

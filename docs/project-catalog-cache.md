@@ -4,7 +4,7 @@ The browser and server retain the full project catalog, including paused project
 
 `AppShell` provides one `ProjectCatalogResource`. Files markers, terminal views, profile editors, and project settings reuse its `LocalResource` handle. Successful create, update, delete, pause, resume, and appearance mutations refetch that resource and invalidate project detail queries. Ambiguous mutation failures retain the existing reconciliation policy. Retry starts a fresh catalog request, including after a failed initial load.
 
-The resource lasts until the app shell is disposed. Directory navigation and the passage of time do not reload it. Another browser's mutations become visible after reloading the page; there is no cross-browser catalog subscription.
+The resource lasts until the app shell is disposed. Directory navigation and the passage of time do not reload it. [Catalog changes](../crates/mimux-browser/src/app/catalog_changes.rs) invalidate it after any client, including the CLI and desktop, commits a project change, and again on each return to the page.
 
 `AppState` shares one `SqliteAppDb` across project operations and affected consumers. Its feature-owned `ProjectCache` retains one immutable catalog snapshot and no error values. Ordinary store `get` and `list` calls reuse that snapshot without acquiring a database connection. Mutation workflows read exact preconditions, such as project status, through their supplied write transaction and observe earlier writes in that transaction.
 

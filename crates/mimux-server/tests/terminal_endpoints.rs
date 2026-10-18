@@ -5,7 +5,7 @@
 
 use std::{
     path::{Path, PathBuf},
-    process::{Child, Command},
+    process::Child,
     time::Duration,
 };
 
@@ -44,13 +44,7 @@ mod common {
         let executable_dir = cwd.join(format!("mimux-test-bin-{port}"));
         std::fs::create_dir(&executable_dir).unwrap();
         symlink(tmux_source, executable_dir.join("tmux")).unwrap();
-        let path = std::iter::once(executable_dir)
-            .chain(std::env::split_paths(
-                &std::env::var_os("PATH").unwrap_or_default(),
-            ))
-            .collect::<Vec<_>>();
-
-        Command::new(env!("CARGO_BIN_EXE_mimux-server"))
+        super::support::server_command(cwd, &[&executable_dir])
             .args([
                 "--port",
                 &port.to_string(),
@@ -59,12 +53,6 @@ mod common {
                 "--mux",
                 "tmux",
             ])
-            .env("LOOM_DATA_DIR", cwd.join("loom-data"))
-            .env("PATH", std::env::join_paths(path).unwrap())
-            .env("XDG_DATA_HOME", cwd.join("xdg-data"))
-            .env("XDG_STATE_HOME", cwd.join("xdg-state"))
-            .env_remove("MIMUX_LOG")
-            .current_dir(cwd)
             .stdout(std::process::Stdio::piped())
             .spawn()
             .unwrap()
@@ -119,26 +107,15 @@ mod common {
 
     pub fn spawn_server_with_mux(port: u16, cwd: &Path, mux: &str, executable_dir: &Path) -> Child {
         super::support::migrate_data_home(&cwd.join("xdg-data"));
-        let path = std::iter::once(executable_dir.to_path_buf())
-            .chain(std::env::split_paths(
-                &std::env::var_os("PATH").unwrap_or_default(),
-            ))
-            .collect::<Vec<_>>();
-        let mut command = Command::new(env!("CARGO_BIN_EXE_mimux-server"));
-        command.args([
-            "--port",
-            &port.to_string(),
-            "--interface",
-            "127.0.0.1",
-            "--mux",
-            mux,
-        ]);
-        command
-            .env("PATH", std::env::join_paths(path).unwrap())
-            .env("LOOM_DATA_DIR", cwd.join("loom-data"))
-            .env("XDG_DATA_HOME", cwd.join("xdg-data"))
-            .env("XDG_STATE_HOME", cwd.join("xdg-state"))
-            .current_dir(cwd)
+        super::support::server_command(cwd, &[executable_dir])
+            .args([
+                "--port",
+                &port.to_string(),
+                "--interface",
+                "127.0.0.1",
+                "--mux",
+                mux,
+            ])
             .stdout(std::process::Stdio::piped())
             .spawn()
             .unwrap()
@@ -146,20 +123,9 @@ mod common {
 
     pub fn spawn_server_from_settings(port: u16, cwd: &Path, executable_dir: &Path) -> Child {
         super::support::migrate_data_home(&cwd.join("xdg-data"));
-        let path = std::iter::once(executable_dir.to_path_buf())
-            .chain(std::env::split_paths(
-                &std::env::var_os("PATH").unwrap_or_default(),
-            ))
-            .collect::<Vec<_>>();
-        Command::new(env!("CARGO_BIN_EXE_mimux-server"))
+        super::support::server_command(cwd, &[executable_dir])
             .args(["--port", &port.to_string(), "--interface", "127.0.0.1"])
             .args(super::support::WEBTRANSPORT_PORT_EPHEMERAL_ARGS)
-            .env("PATH", std::env::join_paths(path).unwrap())
-            .env("SHELL", "/bin/sh")
-            .env("LOOM_DATA_DIR", cwd.join("loom-data"))
-            .env("XDG_DATA_HOME", cwd.join("xdg-data"))
-            .env("XDG_STATE_HOME", cwd.join("xdg-state"))
-            .current_dir(cwd)
             .stdout(std::process::Stdio::piped())
             .spawn()
             .unwrap()
@@ -216,7 +182,11 @@ async fn open_terminal(port: u16, target: TerminalTarget) -> TestWebTransport {
 }
 
 async fn open_named_terminal(port: u16, name: &str) -> TestWebTransport {
-    open_terminal(port, TerminalTarget::Named(session_name(name))).await
+    open_terminal(
+        port,
+        TerminalTarget::Named(mimux_models::HostSession::local(session_name(name))),
+    )
+    .await
 }
 
 async fn send_client_frame(ws: &mut TestWebTransport, frame: &TerminalClientFrame) {
@@ -598,6 +568,7 @@ async fn assert_missing_direct_shell_target_is_not_treated_as_mux_session(
         .unwrap();
     let error = TerminalSessionServiceClient::new(channel)
         .check_terminal_session(CheckTerminalSessionRequest {
+            host: None,
             session_name: "missing".to_owned(),
         })
         .await
@@ -914,6 +885,7 @@ async fn direct_shell_session_creation_starts_each_selected_project_shell() {
 
     ProjectServiceClient::new(server.channel.clone())
         .create_project_terminal_sessions(CreateProjectTerminalSessionsRequest {
+            host: None,
             project_id: "WORK".to_owned(),
             session_names: vec!["work-2".to_owned(), "work-1".to_owned()],
         })
@@ -956,6 +928,7 @@ async fn deleting_a_direct_shell_ends_its_attachment_and_preserves_other_session
     for name in ["", " work-1", "work-1 ", "work.1", "work:1"] {
         let invalid = client
             .delete_terminal_session(DeleteTerminalSessionRequest {
+                host: None,
                 session_name: name.to_owned(),
             })
             .await
@@ -971,6 +944,7 @@ async fn deleting_a_direct_shell_ends_its_attachment_and_preserves_other_session
     assert_eq!(available, ["work-1", "work-2"]);
     client
         .delete_terminal_session(DeleteTerminalSessionRequest {
+            host: None,
             session_name: "work-1".to_owned(),
         })
         .await
@@ -984,6 +958,7 @@ async fn deleting_a_direct_shell_ends_its_attachment_and_preserves_other_session
     assert_eq!(available, ["work-2"]);
     let missing = client
         .delete_terminal_session(DeleteTerminalSessionRequest {
+            host: None,
             session_name: "work-1".to_owned(),
         })
         .await
@@ -1039,6 +1014,7 @@ async fn deleting_a_tmux_session_closes_shared_tabs_and_retries_partial_failure(
     std::fs::write(&denied, "").unwrap();
     let error = client
         .delete_terminal_session(DeleteTerminalSessionRequest {
+            host: None,
             session_name: "itest".to_owned(),
         })
         .await
@@ -1060,6 +1036,7 @@ async fn deleting_a_tmux_session_closes_shared_tabs_and_retries_partial_failure(
     .unwrap();
     let error = client
         .delete_terminal_session(DeleteTerminalSessionRequest {
+            host: None,
             session_name: "itest".to_owned(),
         })
         .await
@@ -1073,6 +1050,7 @@ async fn deleting_a_tmux_session_closes_shared_tabs_and_retries_partial_failure(
 
     client
         .delete_terminal_session(DeleteTerminalSessionRequest {
+            host: None,
             session_name: "itest".to_owned(),
         })
         .await
@@ -1089,6 +1067,7 @@ async fn deleting_a_tmux_session_closes_shared_tabs_and_retries_partial_failure(
     }
     let missing = client
         .delete_terminal_session(DeleteTerminalSessionRequest {
+            host: None,
             session_name: "itest".to_owned(),
         })
         .await
@@ -1099,6 +1078,7 @@ async fn deleting_a_tmux_session_closes_shared_tabs_and_retries_partial_failure(
         channel,
     )
     .open_profile_terminal_tab(mimux_wire::pb::OpenProfileTerminalTabRequest {
+        host: None,
         profile_id,
         session_name: "itest".to_owned(),
     })
@@ -1109,6 +1089,7 @@ async fn deleting_a_tmux_session_closes_shared_tabs_and_retries_partial_failure(
     }
     client
         .delete_terminal_session(DeleteTerminalSessionRequest {
+            host: None,
             session_name: "itest".to_owned(),
         })
         .await
@@ -1156,6 +1137,7 @@ async fn shared_deletion_tabs(
         for session_name in ["itest", "itest-1"] {
             tabs_client
                 .open_profile_terminal_tab(pb::OpenProfileTerminalTabRequest {
+                    host: None,
                     profile_id,
                     session_name: session_name.to_owned(),
                 })
@@ -1757,9 +1739,9 @@ async fn echo_term_teardown_survives_nondraining_client() {
     // The connection outlives the stream, as a browser tab's shared session does.
     let connection = support::stream_connection(server.port()).await;
     let mut ws = connection
-        .open(terminal_open_request(TerminalTarget::Named(session_name(
-            mimux_server::ECHO_TERM,
-        ))))
+        .open(terminal_open_request(TerminalTarget::Named(
+            mimux_models::HostSession::local(session_name(mimux_server::ECHO_TERM)),
+        )))
         .await
         .unwrap();
     assert!(matches!(
@@ -2067,6 +2049,7 @@ async fn terminal_session_health_distinguishes_live_missing_and_unavailable() {
 
     let live = client
         .check_terminal_session(CheckTerminalSessionRequest {
+            host: None,
             session_name: "itest".to_owned(),
         })
         .await
@@ -2076,6 +2059,7 @@ async fn terminal_session_health_distinguishes_live_missing_and_unavailable() {
 
     let missing = client
         .check_terminal_session(CheckTerminalSessionRequest {
+            host: None,
             session_name: "missing".to_owned(),
         })
         .await
@@ -2085,6 +2069,7 @@ async fn terminal_session_health_distinguishes_live_missing_and_unavailable() {
 
     let unavailable = client
         .check_terminal_session(CheckTerminalSessionRequest {
+            host: None,
             session_name: "unexpected".to_owned(),
         })
         .await
@@ -2117,7 +2102,9 @@ async fn low_bandwidth_compresses_output_and_switches_modes_on_the_existing_stre
         common::spawn_server(port, tmp.path(), common::stub_tmux_empty())
     });
     let hello = TerminalHello {
-        target: TerminalTarget::Named(session_name(mimux_server::ECHO_TERM)),
+        target: TerminalTarget::Named(mimux_models::HostSession::local(session_name(
+            mimux_server::ECHO_TERM,
+        ))),
         dimensions: terminal_dimensions(),
         bandwidth_mode: TerminalBandwidthMode::Low,
         visibility: TerminalVisibility::Shown,
@@ -2173,7 +2160,9 @@ async fn an_unknown_compression_offer_gets_a_usable_standard_stream() {
         common::spawn_server(port, tmp.path(), common::stub_tmux_empty())
     });
     let mut hello = encode_terminal_hello(&TerminalHello {
-        target: TerminalTarget::Named(session_name(mimux_server::ECHO_TERM)),
+        target: TerminalTarget::Named(mimux_models::HostSession::local(session_name(
+            mimux_server::ECHO_TERM,
+        ))),
         dimensions: terminal_dimensions(),
         bandwidth_mode: TerminalBandwidthMode::Standard,
         visibility: TerminalVisibility::Shown,

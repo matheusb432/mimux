@@ -408,9 +408,7 @@ fn current_connection(
 
 fn set_connection_timer(connection: &Rc<TerminalConnectionInner>, deadline: ConnectionDeadline) {
     clear_timer(connection);
-    if !connection.foreground.is_visible_untracked()
-        || (connection.browser_resume_pending.get() && !(connection.handlers.resume_eligibility)())
-    {
+    if !connection.foreground.is_visible_untracked() {
         return;
     }
     let ConnectionDeadline::At(deadline) = deadline else {
@@ -419,8 +417,7 @@ fn set_connection_timer(connection: &Rc<TerminalConnectionInner>, deadline: Conn
     let Some(window) = web_sys::window() else {
         return;
     };
-    let delay_ms =
-        i32::try_from(deadline.saturating_sub(now_ms()).min(i32::MAX as u64)).unwrap_or(i32::MAX);
+    let delay_ms = i32::try_from(deadline.saturating_sub(now_ms())).unwrap_or(i32::MAX);
     if let Some(callback) = connection.timeout_callback.borrow().as_ref()
         && let Ok(handle) = window.set_timeout_with_callback_and_timeout_and_arguments_0(
             callback.as_ref().unchecked_ref(),
@@ -431,12 +428,16 @@ fn set_connection_timer(connection: &Rc<TerminalConnectionInner>, deadline: Conn
     }
 }
 
-fn clear_timer(connection: &TerminalConnectionInner) {
-    if let Some(handle) = connection.timer.take()
+fn clear_window_timeout(timer: &Cell<Option<i32>>) {
+    if let Some(handle) = timer.take()
         && let Some(window) = web_sys::window()
     {
         window.clear_timeout_with_handle(handle);
     }
+}
+
+fn clear_timer(connection: &TerminalConnectionInner) {
+    clear_window_timeout(&connection.timer);
 }
 
 fn schedule_renderer_resume(connection: &Rc<TerminalConnectionInner>) {
@@ -459,11 +460,7 @@ fn schedule_renderer_resume(connection: &Rc<TerminalConnectionInner>) {
 }
 
 fn clear_renderer_resume_timer(connection: &TerminalConnectionInner) {
-    if let Some(handle) = connection.renderer_resume_timer.take()
-        && let Some(window) = web_sys::window()
-    {
-        window.clear_timeout_with_handle(handle);
-    }
+    clear_window_timeout(&connection.renderer_resume_timer);
 }
 
 fn reconcile_renderer_after_resume(connection: &Rc<TerminalConnectionInner>) {
@@ -601,7 +598,12 @@ fn subscribe_foreground(connection: &Rc<TerminalConnectionInner>) {
                 clear_timer(&connection);
                 clear_renderer_resume_timer(&connection);
             }
-            ForegroundEvent::Resumed => resume_browser_connection_if_eligible(&connection),
+            ForegroundEvent::Resumed => {
+                resume_browser_connection_if_eligible(&connection);
+                // A deferred resume still retries a closed stream instead of waiting for
+                // activation.
+                apply_pending_effects(&connection);
+            }
         }
     });
     *connection.foreground_subscription.borrow_mut() = Some(subscription);

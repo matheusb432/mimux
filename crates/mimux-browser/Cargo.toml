@@ -58,13 +58,14 @@ percent-encoding = "2.3.2"
 [dependencies.web-sys]
 workspace = true
 features = [
-  "Blob", "BlobPropertyBag", "File", "FileList", "HtmlInputElement", "Url",
+  "Blob", "BlobPropertyBag", "File", "FileList", "HtmlImageElement", "HtmlInputElement", "Url",
+  "HtmlAudioElement", "HtmlMediaElement",
   "Window", "Location", "History", "Document", "HtmlElement", "CssStyleDeclaration",
   "UrlSearchParams", "Element", "NodeList", "DomRect", "Performance",
   "ReadableStream", "ReadableStreamDefaultReader", "WritableStream", "WritableStreamDefaultWriter", "Event", "PageTransitionEvent",
   "FontFaceSet", "HtmlDialogElement",
   "Navigator", "Response", "RequestInit", "ReferrerPolicy", "Screen", "Clipboard", "ClipboardEvent", "DataTransfer",
-  "InputEvent", "KeyboardEvent", "MouseEvent", "PointerEvent", "HtmlTextAreaElement",
+  "InputEvent", "KeyboardEvent", "MouseEvent", "PointerEvent", "Touch", "TouchEvent", "TouchList", "HtmlTextAreaElement",
   "VisualViewport", "MediaQueryList", "ScrollBehavior", "ScrollIntoViewOptions", "ScrollLogicalPosition", "ScrollToOptions", "WheelEvent",
   "ServiceWorkerContainer", "ServiceWorkerRegistration", "PushManager", "PushSubscription",
   "PushSubscriptionOptionsInit", "PushEncryptionKeyName", "Notification", "NotificationPermission",

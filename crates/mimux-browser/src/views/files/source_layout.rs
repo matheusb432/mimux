@@ -143,38 +143,50 @@ pub(crate) struct SourceLayout {
     rows: Vec<VisualRow>,
     lines_shown: usize,
     columns_unwrapped: Option<usize>,
-    unwrapped_fallback: bool,
+    wraps_lines: bool,
 }
 
 impl SourceLayout {
     /// Lays out lines until `rows_max`, after which the preview ends early.
     pub(crate) fn new(document: &SourceDocument, columns: WrapColumns, rows_max: usize) -> Self {
-        let mut rows = Vec::new();
-        let mut lines_shown = 0;
-        for line in 0..document.line_count() {
-            let line_bytes = document.line_byte_range(line);
-            lines_shown = line + 1;
+        let mut layout = Self {
+            rows: Vec::with_capacity(document.line_count().min(rows_max)),
+            lines_shown: 0,
+            columns_unwrapped: None,
+            wraps_lines: false,
+        };
+        for (line, line_bytes) in document.line_byte_ranges().enumerate() {
+            layout.lines_shown = line + 1;
             let flow = wrap_line(document.text(line_bytes.clone()), columns, |row| {
-                let row = VisualRow {
-                    line,
-                    byte_range: line_bytes.start + row.byte_range.start
-                        ..line_bytes.start + row.byte_range.end,
-                    starts_line: row.byte_range.start == 0,
-                    column_start: row.column_start,
-                    indent_columns: row.indent_columns,
-                };
-                push_row_capped(&mut rows, rows_max, row)
+                layout.push_row(line, &line_bytes, &row, rows_max)
             });
-            if flow.is_break() || rows.len() == rows_max {
+            if flow.is_break() || layout.rows.len() == rows_max {
                 break;
             }
         }
-        Self {
-            rows,
-            lines_shown,
-            columns_unwrapped: None,
-            unwrapped_fallback: false,
+        layout
+    }
+
+    fn push_row(
+        &mut self,
+        line: usize,
+        line_bytes: &Range<usize>,
+        row: &LineRow,
+        rows_max: usize,
+    ) -> ControlFlow<()> {
+        if self.rows.len() == rows_max {
+            return ControlFlow::Break(());
         }
+        self.wraps_lines |= row.byte_range.start != 0 || row.byte_range.end < line_bytes.len();
+        self.rows.push(VisualRow {
+            line,
+            byte_range: line_bytes.start + row.byte_range.start
+                ..line_bytes.start + row.byte_range.end,
+            starts_line: row.byte_range.start == 0,
+            column_start: row.column_start,
+            indent_columns: row.indent_columns,
+        });
+        ControlFlow::Continue(())
     }
 
     /// Keeps ordinary lines intact; exceptionally long lines still have bounded DOM rows.
@@ -195,8 +207,6 @@ impl SourceLayout {
                 - row.column_start
                 + row.indent_columns;
             columns_max = columns_max.max(columns);
-            layout.unwrapped_fallback |=
-                !row.starts_line || row.byte_range.end < document.line_byte_range(row.line).end;
         }
         layout.columns_unwrapped = Some(columns_max);
         layout
@@ -207,7 +217,7 @@ impl SourceLayout {
     }
 
     pub(crate) const fn unwrapped_fallback(&self) -> bool {
-        self.unwrapped_fallback
+        self.columns_unwrapped.is_some() && self.wraps_lines
     }
 
     pub(crate) fn row_count(&self) -> usize {
@@ -232,14 +242,6 @@ impl SourceLayout {
     pub(crate) fn truncated_after_line(&self, document: &SourceDocument) -> Option<usize> {
         (self.lines_shown < document.line_count()).then_some(self.lines_shown)
     }
-}
-
-fn push_row_capped(rows: &mut Vec<VisualRow>, rows_max: usize, row: VisualRow) -> ControlFlow<()> {
-    if rows.len() == rows_max {
-        return ControlFlow::Break(());
-    }
-    rows.push(row);
-    ControlFlow::Continue(())
 }
 
 /// Renders a row's code as escaped HTML with one span per syntax token.
@@ -312,6 +314,14 @@ fn wrap_line(
     mut emit: impl FnMut(LineRow) -> ControlFlow<()>,
 ) -> ControlFlow<()> {
     let columns = columns.0;
+    // Except tabs, a character occupies no more columns than its UTF-8 bytes.
+    if line.len() <= columns.min(VISUAL_ROW_BYTES_MAX) && !line.contains('\t') {
+        return emit(LineRow {
+            byte_range: 0..line.len(),
+            column_start: 0,
+            indent_columns: 0,
+        });
+    }
     let hanging_columns = leading_columns(line).min(columns / 2);
     let mut row = LineRow {
         byte_range: 0..0,
@@ -446,6 +456,24 @@ mod tests {
             wrapped("abcdefg      h", 8),
             [("abcdefg      ".to_owned(), 0), ("h".to_owned(), 0)]
         );
+    }
+
+    #[test]
+    fn short_lines_preserve_unicode_and_expand_tabs_before_wrapping() {
+        assert_eq!(wrapped("a界é", 8), [("a界é".to_owned(), 0)]);
+        assert_eq!(
+            wrapped("\t\t\tx", 8),
+            [("\t\t\t".to_owned(), 0), ("x".to_owned(), 4)],
+        );
+    }
+
+    #[test]
+    fn wide_viewports_still_bound_row_bytes() {
+        let text = "x".repeat(VISUAL_ROW_BYTES_MAX + 1);
+        let rows = wrapped(&text, text.len());
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].0.len(), VISUAL_ROW_BYTES_MAX);
+        assert_eq!(rows[1].0, "x");
     }
 
     #[test]

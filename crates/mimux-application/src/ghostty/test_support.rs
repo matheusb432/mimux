@@ -8,9 +8,9 @@ use std::{
 };
 
 use mimux_models::{
-    Profile, ProfileFileFilter, ProfileId, ProfileName, Project, ProjectColor, ProjectId,
-    ProjectMuxSessionName, ProjectName, ProjectPath, ProjectStatus, SessionName,
-    TerminalMultiplexer, TerminalShellLifecycle,
+    HostSession, Profile, ProfileFileFilter, ProfileId, ProfileName, Project, ProjectColor,
+    ProjectId, ProjectMuxSessionName, ProjectName, ProjectPath, ProjectStatus, RemoteHost,
+    SessionName, TerminalMultiplexer, TerminalShellLifecycle,
     ghostty::{ActivationToken, Appearance, InheritedAppearance},
     profiles::appearance::ProfileAppearance,
 };
@@ -19,14 +19,15 @@ use mimux_wire::ghostty::SavedSettings;
 use super::{
     Desktop, apply_desktop_event,
     initialize_desktop::{self, InitializeDesktop},
-    ports::{DesktopClient, DesktopRenderer, DesktopSettings, NativeTab},
+    ports::{DesktopClient, DesktopRenderer, DesktopSettings, NativeTab, NativeTabUpdate},
 };
 
 pub(super) struct Client {
     pub profiles: Vec<Profile>,
     pub projects: Vec<Project>,
     pub live: Mutex<Vec<SessionName>>,
-    pub saved_tabs: Mutex<Vec<SessionName>>,
+    pub saved_tabs: Mutex<Vec<HostSession>>,
+    pub remote_created: Mutex<Vec<HostSession>>,
     pub active: Option<ProfileId>,
     pub lifecycle: TerminalShellLifecycle,
     pub reject_close: bool,
@@ -38,7 +39,8 @@ impl Client {
             profiles: vec![profile(1, "Work", &["ALP"]), profile(2, "Phone", &["BET"])],
             projects: vec![project("ALP", "alpha"), project("BET", "beta")],
             live: Mutex::new(vec![session("alpha")]),
-            saved_tabs: Mutex::new(vec![session("alpha")]),
+            saved_tabs: Mutex::new(vec![HostSession::local(session("alpha"))]),
+            remote_created: Mutex::new(Vec::new()),
             active: Some(id(1)),
             lifecycle: TerminalShellLifecycle::Multiplexer(TerminalMultiplexer::Tmux),
             reject_close: false,
@@ -75,18 +77,35 @@ impl DesktopClient for Client {
         self.live.lock().unwrap().push(session.clone());
         ready(Ok(()))
     }
-    fn delete_session(
+    fn create_remote_session(
         &self,
+        host: &RemoteHost,
+        _: &ProjectId,
         session: &SessionName,
     ) -> impl Future<Output = anyhow::Result<()>> + Send {
-        self.live.lock().unwrap().retain(|live| live != session);
+        self.remote_created
+            .lock()
+            .unwrap()
+            .push(HostSession::remote(host.clone(), session.clone()));
+        ready(Ok(()))
+    }
+    fn delete_session(
+        &self,
+        session: &HostSession,
+    ) -> impl Future<Output = anyhow::Result<()>> + Send {
+        if session.host().is_none() {
+            self.live
+                .lock()
+                .unwrap()
+                .retain(|live| live != session.name());
+        }
         self.saved_tabs.lock().unwrap().retain(|tab| tab != session);
         ready(Ok(()))
     }
     fn open_tab(
         &self,
         _: ProfileId,
-        session: &SessionName,
+        session: &HostSession,
     ) -> impl Future<Output = anyhow::Result<()>> + Send {
         let mut tabs = self.saved_tabs.lock().unwrap();
         if !tabs.contains(session) {
@@ -97,7 +116,7 @@ impl DesktopClient for Client {
     fn close_tab(
         &self,
         _: ProfileId,
-        session: &SessionName,
+        session: &HostSession,
     ) -> impl Future<Output = anyhow::Result<()>> + Send {
         ready(if self.reject_close {
             Err(anyhow::anyhow!("remote close failed"))
@@ -162,17 +181,32 @@ impl DesktopRenderer for Renderer {
             })
             .collect()))
     }
-    fn create_session_tab(
+    fn update_tabs(
         &self,
-        key: &str,
-        _: &SessionName,
-        title: &str,
+        update: &NativeTabUpdate,
     ) -> impl Future<Output = anyhow::Result<()>> + Send {
-        self.tabs.lock().unwrap().push(NativeTab {
-            id: self.id_next.fetch_add(1, Ordering::Relaxed),
-            key: key.to_owned(),
-            title: title.to_owned(),
-        });
+        let mut tabs = self.tabs.lock().unwrap();
+        tabs.retain(|tab| !update.close.contains(&tab.id));
+        for tab in &update.create {
+            if !tabs.iter().any(|existing| existing.key == tab.key) {
+                tabs.push(NativeTab {
+                    id: self.id_next.fetch_add(1, Ordering::Relaxed),
+                    key: tab.key.clone(),
+                    title: tab.title.clone(),
+                });
+            }
+        }
+        let mut position = 0;
+        for key in &update.order {
+            let Some(index) = tabs.iter().position(|tab| &tab.key == key) else {
+                continue;
+            };
+            if index != position {
+                self.moves.fetch_add(1, Ordering::Relaxed);
+                tabs[position..=index].rotate_right(1);
+            }
+            position += 1;
+        }
         ready(Ok(()))
     }
     fn create_picker_tab(&self) -> impl Future<Output = anyhow::Result<()>> + Send {
@@ -198,16 +232,6 @@ impl DesktopRenderer for Renderer {
             .lock()
             .unwrap()
             .push(activation_token.map(|token| token.as_ref().to_owned()));
-        ready(Ok(()))
-    }
-    fn move_tab(&self, id: u64, position: u32) -> impl Future<Output = anyhow::Result<()>> + Send {
-        self.moves.fetch_add(1, Ordering::Relaxed);
-        let mut tabs = self.tabs.lock().unwrap();
-        if let Some(index) = tabs.iter().position(|tab| tab.id == id) {
-            let tab = tabs.remove(index);
-            let position = usize::try_from(position).unwrap().min(tabs.len());
-            tabs.insert(position, tab);
-        }
         ready(Ok(()))
     }
     fn set_tab_title(
@@ -280,19 +304,30 @@ pub(super) struct Fixture {
 
 impl Fixture {
     pub async fn apply(&mut self, event: super::DesktopEvent) -> anyhow::Result<()> {
-        apply_desktop_event::execute(event, &mut self.desktop, &mut self.client, &self.renderer)
-            .await
+        apply_desktop_event::execute(
+            event,
+            &mut self.desktop,
+            &mut self.client,
+            &self.renderer,
+            &self.settings,
+        )
+        .await
     }
 }
 
 pub(super) async fn fixture() -> anyhow::Result<Fixture> {
+    fixture_with(&[], Settings::new()).await
+}
+
+/// A desktop listing the sessions of `hosts`, starting from `settings`.
+pub(super) async fn fixture_with(hosts: &[&str], settings: Settings) -> anyhow::Result<Fixture> {
     let client = Client::new();
     let renderer = Renderer::new();
-    let settings = Settings::new();
     let desktop = initialize_desktop::execute(
         InitializeDesktop {
             requested_profile: None,
             inherited: inherited(),
+            hosts: hosts.iter().map(|name| host(name)).collect(),
         },
         &client,
         &settings,
@@ -325,6 +360,14 @@ pub(super) fn session(name: &str) -> SessionName {
     SessionName::try_new(name.to_owned()).unwrap()
 }
 
+pub(super) fn host(name: &str) -> RemoteHost {
+    RemoteHost::try_new(name.to_owned()).unwrap()
+}
+
+pub(super) fn remote(host_name: &str, name: &str) -> HostSession {
+    HostSession::remote(host(host_name), session(name))
+}
+
 pub(super) fn profile(value: i64, name: &str, projects: &[&str]) -> Profile {
     Profile::try_new(
         id(value),
@@ -338,7 +381,7 @@ pub(super) fn profile(value: i64, name: &str, projects: &[&str]) -> Profile {
     .unwrap()
 }
 
-fn project(id: &str, name: &str) -> Project {
+pub(super) fn project(id: &str, name: &str) -> Project {
     Project::new(
         ProjectId::try_new(id.to_owned()).unwrap(),
         ProjectName::try_new(name.to_owned()).unwrap(),

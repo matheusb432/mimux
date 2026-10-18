@@ -5,14 +5,11 @@ use leptos_i18n::{t_string, td_string};
 use mimux_client::MimuxClient;
 use mimux_i18n::{terminal_rejection_message, use_i18n};
 use mimux_models::{
-    ProfileId, ProjectId, SessionName, project::terminal_tab_title::ProjectTerminalTabTitle,
+    HostSession, ProfileId, ProjectId, project::terminal_tab_title::ProjectTerminalTabTitle,
 };
 use mimux_ui_contracts::test_ids;
 
 mod drawer;
-
-#[derive(Clone, Copy)]
-pub(in crate::views::terminal) struct WorkspaceDrawer(pub(in crate::views::terminal) Disclosure);
 
 use super::{
     super::{
@@ -27,11 +24,11 @@ use super::{
         },
     },
     terminal_tab_status::{
-        TerminalSessionSegments, TerminalTabNotice, TerminalTabStatus, session_health,
+        TabHealth, TerminalSessionSegments, TerminalTabNotice, TerminalTabStatus, session_health,
     },
 };
 use crate::{
-    app::application_navigation::use_app_navigation,
+    app::application_navigation::{AppNavigation, use_app_navigation},
     shared::{
         error::log_error,
         toast::toast_context::ToastContext,
@@ -54,6 +51,9 @@ use crate::{
     },
 };
 
+#[derive(Clone, Copy)]
+pub(in crate::views::terminal) struct WorkspaceDrawer(pub(in crate::views::terminal) Disclosure);
+
 pub(in crate::views::terminal) fn use_visible_terminal_tabs() -> Memo<Vec<VisibleTerminalTab>> {
     let terminal_sessions = expect_context::<TerminalSessionsContext>().sessions;
     let available_terminal_sessions = expect_context::<AvailableTerminalSessionsContext>();
@@ -68,10 +68,7 @@ pub(in crate::views::terminal) fn use_visible_terminal_tabs() -> Memo<Vec<Visibl
                 .and_then(Result::ok)
                 .unwrap_or_default(),
         );
-        let available_session_names = available_terminal_sessions
-            .session_names()
-            .and_then(Result::ok)
-            .unwrap_or_default();
+        let available_session_names = available_terminal_sessions.session_names_or_empty();
         let open = terminal_sessions.with(TerminalSessions::names);
         visible_tabs(
             active_profile.as_ref().map(mimux_models::Profile::projects),
@@ -156,7 +153,7 @@ struct TerminalTabBindings {
     is_active: Memo<bool>,
 }
 
-fn use_terminal_tab(session_names: &[SessionName]) -> TerminalTabBindings {
+fn use_terminal_tab(session_names: &[HostSession]) -> TerminalTabBindings {
     let terminal_sessions_ctx = expect_context::<TerminalSessionsContext>();
     let terminal_sessions = terminal_sessions_ctx.sessions;
     let open_names = session_names.to_vec();
@@ -228,7 +225,7 @@ fn TerminalTab(tab: VisibleTerminalTab) -> impl IntoView {
 
 /// Labels a tab by its selected session, shaped by the shared title mode.
 #[component]
-fn TerminalTabTitle(project_id: Option<ProjectId>, session_name: SessionName) -> impl IntoView {
+fn TerminalTabTitle(project_id: Option<ProjectId>, session_name: HostSession) -> impl IntoView {
     let projects_resource = use_list_projects();
     let title_mode = expect_context::<SystemSettingsContext>().terminal_tab_title_mode();
     let activity = expect_context::<TerminalActivityContext>();
@@ -241,11 +238,7 @@ fn TerminalTabTitle(project_id: Option<ProjectId>, session_name: SessionName) ->
                 .get()
                 .and_then(Result::ok)
                 .and_then(|projects| {
-                    project_id
-                        .as_ref()
-                        .and_then(|project_id| {
-                            projects.iter().find(|project| project.id() == project_id).cloned()
-                        })
+                    projects.into_iter().find(|project| Some(project.id()) == project_id.as_ref())
                 })
                 .map_or_else(
                     || {
@@ -253,7 +246,9 @@ fn TerminalTabTitle(project_id: Option<ProjectId>, session_name: SessionName) ->
                         let label = move || {
                             terminal_title
                                 .with(|title| {
-                                    title_mode.get().label(session_name.as_ref(), title.as_ref())
+                                    title_mode
+                                        .get()
+                                        .label(&session_name.to_string(), title.as_ref())
                                 })
                         };
                         view! {
@@ -283,7 +278,7 @@ fn TerminalTabTitle(project_id: Option<ProjectId>, session_name: SessionName) ->
 
 fn use_terminal_tab_accessible_name(
     accessible_project_id: Option<ProjectId>,
-    accessible_name: SessionName,
+    accessible_name: HostSession,
 ) -> Signal<String> {
     let projects_resource = use_list_projects();
     let title_mode = expect_context::<SystemSettingsContext>().terminal_tab_title_mode();
@@ -316,7 +311,7 @@ fn use_terminal_tab_accessible_name(
 fn TerminalTabTrigger(
     tab: VisibleTerminalTab,
     bindings: TerminalTabBindings,
-    health: Signal<super::terminal_tab_status::TabHealth>,
+    health: Signal<TabHealth>,
     trigger_ref: NodeRef<leptos::html::Button>,
 ) -> impl IntoView {
     let i18n = use_i18n();
@@ -336,7 +331,7 @@ fn TerminalTabTrigger(
             .active_terminal
             .get()
             .filter(|name| status_names.contains(name));
-        let status = if health.get() == super::terminal_tab_status::TabHealth::Attention {
+        let status = if health.get() == TabHealth::Attention {
             t_string!(i18n, terminal_activity.attention).to_owned()
         } else if is_open.get() {
             let status_name = selected
@@ -376,7 +371,7 @@ fn TerminalTabTrigger(
                 let session = td_string!(
                     i18n.get_locale(),
                     terminal.session_option,
-                    name = selected.as_ref(),
+                    name = selected.to_string(),
                     position = position,
                     count = status_names.len()
                 );
@@ -405,7 +400,7 @@ fn TerminalTabTrigger(
 }
 
 #[component]
-fn TerminalTabClose(session_names: Vec<SessionName>) -> impl IntoView {
+fn TerminalTabClose(session_names: Vec<HostSession>) -> impl IntoView {
     let i18n = use_i18n();
     let terminal_sessions_ctx = expect_context::<TerminalSessionsContext>();
     let terminal_sessions = terminal_sessions_ctx.sessions;
@@ -417,7 +412,7 @@ fn TerminalTabClose(session_names: Vec<SessionName>) -> impl IntoView {
     let is_open = bindings.is_open;
     let is_active = bindings.is_active;
     let visible = Signal::derive(move || is_active.get() && is_open.get());
-    let close_terminal_tab = Callback::new(move |terminal_names: Vec<SessionName>| {
+    let close_terminal_tab = Callback::new(move |terminal_names: Vec<HostSession>| {
         let active = terminal_sessions_ctx.active_terminal.get_untracked();
         let closed_active_terminal = active
             .as_ref()
@@ -476,21 +471,21 @@ fn TerminalTabClose(session_names: Vec<SessionName>) -> impl IntoView {
 struct CloseTerminalTabRequest {
     grpc_client: MimuxClient,
     profile_id: Option<ProfileId>,
-    terminal_names: Vec<SessionName>,
-    ownership: Vec<(SessionName, Option<ProfileId>, SessionGeneration)>,
+    terminal_names: Vec<HostSession>,
+    ownership: Vec<(HostSession, Option<ProfileId>, SessionGeneration)>,
     closed_active_terminal: bool,
-    project_replacement: Option<SessionName>,
+    project_replacement: Option<HostSession>,
     terminal_sessions: RwSignal<TerminalSessions>,
-    active_terminal: RwSignal<Option<SessionName>>,
-    closed_active_name: Option<SessionName>,
-    app_navigation: crate::app::application_navigation::AppNavigation,
+    active_terminal: RwSignal<Option<HostSession>>,
+    closed_active_name: Option<HostSession>,
+    app_navigation: AppNavigation,
     toasts: ToastContext,
     locale: mimux_i18n::Locale,
 }
 
 fn terminal_ownership_changed(
     sessions: &TerminalSessions,
-    ownership: &[(SessionName, Option<ProfileId>, SessionGeneration)],
+    ownership: &[(HostSession, Option<ProfileId>, SessionGeneration)],
 ) -> bool {
     ownership.iter().any(|(name, profile_id, generation)| {
         sessions.find(name).is_some_and(|session| {

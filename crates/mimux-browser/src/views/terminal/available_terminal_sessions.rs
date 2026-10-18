@@ -1,53 +1,77 @@
 use leptos::prelude::*;
 use mimux_client::MimuxClient;
-use mimux_models::SessionName;
+use mimux_models::{HostSession, RemoteHostSessions};
 
-use super::api::list_terminal_sessions::list_terminal_sessions;
+use super::api::list_terminal_sessions::{TerminalSessionListing, list_terminal_sessions};
 use crate::shared::{error::log_error, grpc::RequestError};
 
 #[derive(Clone, Copy)]
 pub(in crate::views::terminal) struct AvailableTerminalSessionsContext {
-    resource: LocalResource<Result<Vec<SessionName>, RequestError>>,
+    resource: LocalResource<Result<TerminalSessionListing, RequestError>>,
 }
 
 impl AvailableTerminalSessionsContext {
     pub(in crate::views::terminal) fn session_names(
         self,
-    ) -> Option<Result<Vec<SessionName>, RequestError>> {
-        self.resource.get()
+    ) -> Option<Result<Vec<HostSession>, RequestError>> {
+        self.resource
+            .get()
+            .map(|listing| listing.map(|listing| listing.sessions))
+    }
+
+    pub(in crate::views::terminal) fn session_names_or_empty(self) -> Vec<HostSession> {
+        self.session_names()
+            .and_then(Result::ok)
+            .unwrap_or_default()
     }
 
     pub(in crate::views::terminal) fn session_names_untracked(
         self,
-    ) -> Option<Result<Vec<SessionName>, RequestError>> {
-        self.resource.get_untracked()
+    ) -> Option<Result<Vec<HostSession>, RequestError>> {
+        self.resource
+            .get_untracked()
+            .map(|listing| listing.map(|listing| listing.sessions))
     }
 
-    pub(in crate::views::terminal) fn contains(self, session_name: &SessionName) -> bool {
-        self.session_names()
-            .and_then(Result::ok)
-            .is_some_and(|session_names| session_names.contains(session_name))
+    /// Each configured host's latest listing, in configuration order.
+    pub(in crate::views::terminal) fn remote_hosts(self) -> Vec<RemoteHostSessions> {
+        self.resource.with(|listing| {
+            listing
+                .as_ref()
+                .and_then(|listing| listing.as_ref().ok())
+                .map(|listing| listing.remote_hosts.clone())
+                .unwrap_or_default()
+        })
+    }
+
+    pub(in crate::views::terminal) fn contains(self, session: &HostSession) -> bool {
+        self.resource.with(|listing| {
+            listing
+                .as_ref()
+                .and_then(|listing| listing.as_ref().ok())
+                .is_some_and(|listing| listing.sessions.contains(session))
+        })
     }
 
     pub(in crate::views::terminal) fn refetch(self) {
         self.resource.refetch();
     }
 
-    pub(in crate::views::terminal) fn insert_created_session(self, name: &SessionName) {
+    pub(in crate::views::terminal) fn insert_created_session(self, session: &HostSession) {
         self.resource.update(|result| {
-            if let Some(Ok(names)) = result
-                && !names.contains(name)
+            if let Some(Ok(listing)) = result
+                && !listing.sessions.contains(session)
             {
-                names.push(name.clone());
+                listing.sessions.push(session.clone());
             }
         });
         self.refetch();
     }
 
-    pub(in crate::views::terminal) fn remove_deleted_session(self, name: &SessionName) {
+    pub(in crate::views::terminal) fn remove_deleted_session(self, session: &HostSession) {
         self.resource.update(|result| {
-            if let Some(Ok(names)) = result {
-                names.retain(|available| available != name);
+            if let Some(Ok(listing)) = result {
+                listing.sessions.retain(|available| available != session);
             }
         });
         self.refetch();

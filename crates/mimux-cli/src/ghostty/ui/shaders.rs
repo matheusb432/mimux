@@ -222,6 +222,7 @@ impl ShaderRow {
 
 /// Browses one role at a time. Highlighting a shader of an exclusive role previews it; Space
 /// selects it, or toggles an overlay.
+#[derive(Clone)]
 pub(super) struct ShaderEditor {
     roles: Vec<ShaderRole>,
     role_position: usize,

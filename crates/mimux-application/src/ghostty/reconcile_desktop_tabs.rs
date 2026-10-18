@@ -1,8 +1,9 @@
 use std::collections::HashSet;
 
-use mimux_models::SessionName;
-
-use super::{Desktop, is_picker_key, ports::DesktopRenderer};
+use super::{
+    Desktop, is_picker_key,
+    ports::{DesktopRenderer, NativeSessionTab, NativeTabUpdate},
+};
 
 /// Matches native tabs to saved intent and orders the picker after the sessions. A picker
 /// appears before the last session tab closes, so the window never empties.
@@ -12,80 +13,64 @@ pub async fn execute(
     desktop: &Desktop,
     renderer: &impl DesktopRenderer,
 ) -> anyhow::Result<()> {
-    let mut inventory = renderer.tabs().await?;
+    let inventory = renderer.tabs().await?;
     let sessions = desktop
-        .state
         .tabs
+        .entries
         .iter()
-        .map(|session| {
-            let session = SessionName::try_new(session.to_owned())?;
-            let key = desktop.session_key(&session);
-            Ok((session, key))
-        })
-        .collect::<anyhow::Result<Vec<_>>>()?;
+        .map(|tab| (tab, desktop.session_key(&tab.session)))
+        .collect::<Vec<_>>();
     let expected: HashSet<&str> = sessions.iter().map(|(_, key)| key.as_str()).collect();
     let session_tab_remains = inventory
         .iter()
         .any(|tab| expected.contains(tab.key.as_str()));
     let picker_needed = !session_tab_remains
-        && (!inventory.is_empty()
-            || desktop
-                .state
-                .tabs
-                .iter()
-                .all(|session| desktop.state.stopped.contains(session)));
-    let mut changed = false;
+        && (!inventory.is_empty() || desktop.tabs.entries.iter().all(|tab| tab.stopped));
     if picker_needed && !inventory.iter().any(|tab| is_picker_key(&tab.key)) {
         renderer.create_picker_tab().await?;
-        changed = true;
     }
-    for tab in &inventory {
-        if !is_picker_key(&tab.key) && !expected.contains(tab.key.as_str()) {
-            renderer.close_tab(tab.id).await?;
-            changed = true;
-        }
-    }
-    for (session, key) in &sessions {
-        if !inventory.iter().any(|tab| tab.key == *key)
-            && !desktop
-                .state
-                .stopped
-                .iter()
-                .any(|stopped| stopped == session.as_ref())
-        {
-            renderer
-                .create_session_tab(key, session, &desktop.tab_title(session))
-                .await?;
-            changed = true;
-        }
-    }
-    if changed {
-        inventory = renderer.tabs().await?;
-    }
-    let order: Vec<u64> = sessions
+    let close: Vec<_> = inventory
         .iter()
-        .filter_map(|(_, key)| {
-            inventory
-                .iter()
-                .find(|tab| tab.key == *key)
-                .map(|tab| tab.id)
-        })
+        .filter(|tab| !is_picker_key(&tab.key) && !expected.contains(tab.key.as_str()))
+        .map(|tab| tab.id)
+        .collect();
+    let mut create = Vec::new();
+    for (tab, key) in &sessions {
+        if !inventory.iter().any(|tab| tab.key == *key) && !tab.stopped {
+            create.push(NativeSessionTab {
+                key: key.clone(),
+                session: tab.session.clone(),
+                title: desktop.tab_title(&tab.session),
+            });
+        }
+    }
+    let order: Vec<_> = sessions.into_iter().map(|(_, key)| key).collect();
+    let retained_order = order
+        .iter()
+        .filter(|key| inventory.iter().any(|tab| &tab.key == *key))
+        .map(String::as_str)
         .chain(
             inventory
                 .iter()
                 .filter(|tab| is_picker_key(&tab.key))
-                .map(|tab| tab.id),
-        )
-        .collect();
-    for (position, id) in order.into_iter().enumerate() {
-        if let Some(index) = inventory.iter().position(|tab| tab.id == id)
-            && index != position
-        {
-            renderer.move_tab(id, u32::try_from(position)?).await?;
-            inventory[position..=index].rotate_right(1);
-        }
+                .map(|tab| tab.key.as_str()),
+        );
+    if close.is_empty()
+        && create.is_empty()
+        && inventory
+            .iter()
+            .map(|tab| tab.key.as_str())
+            .eq(retained_order)
+    {
+        return Ok(());
     }
-    Ok(())
+    renderer
+        .update_tabs(&NativeTabUpdate {
+            close,
+            create,
+            order,
+        })
+        .await
 }
 
 /// Closes picker tabs when another tab can take their place.

@@ -24,9 +24,9 @@ async fn set_project_appearance(
         .set_project_appearance(request(SetProjectAppearanceRequest {
             project_id: input.project_id.to_string(),
             icon: input.appearance.icon().as_str().to_owned(),
-            terminal_tab_title: mimux_wire::pb::ProjectTerminalTabTitle::from(
+            terminal_tab_title: i32::from(mimux_wire::pb::ProjectTerminalTabTitle::from(
                 input.appearance.terminal_tab_title(),
-            ) as i32,
+            )),
             color_override: input
                 .appearance
                 .color_override()
@@ -45,7 +45,6 @@ pub(crate) fn use_set_project_appearance(
 
     Action::new_local(move |input: &SetProjectAppearance| {
         let grpc_client = grpc_client.clone();
-        let query_client = query_client;
         let input = input.clone();
         let on_result = Rc::clone(&on_result);
         async move {

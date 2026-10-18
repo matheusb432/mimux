@@ -13,7 +13,10 @@ use mimux_models::{
     TerminalBuiltInAction, TerminalKeyCombinationModifier, rgb_color::RgbColor,
 };
 
-use crate::views::projects::project_icon_catalog::project_icon_option;
+use crate::{
+    shared::ui::key_combination_picker::key_combination_key_label,
+    views::projects::project_icon_catalog::project_icon_option,
+};
 
 pub(crate) fn resolve_terminal_action(
     target: TerminalActionId,
@@ -131,6 +134,10 @@ fn built_in_label(locale: Locale, action: TerminalBuiltInAction) -> String {
         }
         TerminalBuiltInAction::OpenSettings => td_string!(locale, common.settings),
         TerminalBuiltInAction::CycleTheme => td_string!(locale, terminal_actions.cycle_theme),
+        TerminalBuiltInAction::PreviousSession => {
+            td_string!(locale, terminal_actions.previous_session)
+        }
+        TerminalBuiltInAction::NextSession => td_string!(locale, terminal_actions.next_session),
         TerminalBuiltInAction::QuickUpload => td_string!(locale, terminal_actions.quick_upload),
     }
     .to_owned()
@@ -156,6 +163,8 @@ fn built_in_detail(locale: Locale, action: TerminalBuiltInAction) -> String {
         | TerminalBuiltInAction::BeginSelection
         | TerminalBuiltInAction::OpenSettings
         | TerminalBuiltInAction::CycleTheme
+        | TerminalBuiltInAction::PreviousSession
+        | TerminalBuiltInAction::NextSession
         | TerminalBuiltInAction::QuickUpload => {
             td_string!(locale, terminal_actions.built_in_action)
         }
@@ -182,6 +191,8 @@ pub(crate) fn built_in_icon_id(action: TerminalBuiltInAction) -> &'static str {
         TerminalBuiltInAction::BeginSelection => "text-select",
         TerminalBuiltInAction::OpenSettings => "settings-2",
         TerminalBuiltInAction::CycleTheme => "palette",
+        TerminalBuiltInAction::PreviousSession => "chevron-left",
+        TerminalBuiltInAction::NextSession => "chevron-right",
         TerminalBuiltInAction::QuickUpload => "upload",
     }
 }
@@ -226,16 +237,7 @@ pub(crate) fn terminal_action_detail(
     match definition {
         TerminalActionDefinition::BuiltIn(action) => built_in_detail(locale, *action),
         TerminalActionDefinition::KeyCombination(keypress) => {
-            let key = keypress
-                .key()
-                .as_ref()
-                .chars()
-                .next()
-                .filter(|_| keypress.key().as_ref().len() == 1)
-                .map_or_else(
-                    || keypress.key().to_string(),
-                    |key| key.to_ascii_uppercase().to_string(),
-                );
+            let key = key_combination_key_label(keypress.key());
             let shortcut = keypress_shortcut(locale, key, keypress.modifier());
             td_string!(locale, command_palette.shared_shortcut, shortcut = shortcut)
         }
@@ -345,7 +347,7 @@ mod tests {
     fn terminal_action_details_present_shortcuts_and_text_macros() {
         let shortcut = TerminalActionDefinition::KeyCombination(
             TerminalKeyCombination::try_new(
-                TerminalKeyCombinationKey::try_new("g".to_owned()).unwrap(),
+                "g".parse::<TerminalKeyCombinationKey>().unwrap(),
                 Some(TerminalKeyCombinationModifier::Control),
             )
             .unwrap(),
@@ -362,6 +364,17 @@ mod tests {
         assert_eq!(
             terminal_action_detail(Locale::en, &shortcut),
             "Shared / Ctrl + G"
+        );
+        let end = TerminalActionDefinition::KeyCombination(
+            TerminalKeyCombination::try_new(
+                "end".parse::<TerminalKeyCombinationKey>().unwrap(),
+                Some(TerminalKeyCombinationModifier::Control),
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            terminal_action_detail(Locale::en, &end),
+            "Shared / Ctrl + End"
         );
         assert_eq!(
             terminal_action_detail(Locale::pt_BR, &text),

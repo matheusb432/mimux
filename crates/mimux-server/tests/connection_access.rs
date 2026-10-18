@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use mimux_models::connections::PairingState;
 
@@ -11,9 +11,8 @@ async fn unpaired_clients_see_the_wire_contract_but_cannot_open_terminal_connect
     let workspace = tempfile::tempdir().unwrap();
     support::migrate_data_home(&workspace.path().join(".run/dev-state/data"));
     let server = support::spawn_on_free_port(|port| {
-        Command::new(env!("CARGO_BIN_EXE_mimux-server"))
+        support::server_command(workspace.path(), &[])
             .args(["--hermetic", "--port", &port.to_string()])
-            .current_dir(workspace.path())
             .stdout(Stdio::piped())
             .spawn()
             .unwrap()
@@ -289,9 +288,8 @@ async fn lan_changes_preserve_loopback_and_refuse_occupied_ports() {
     let data_home = workspace.path().join(".run/dev-state/data");
     support::migrate_data_home(&data_home);
     let server = support::spawn_on_free_port(|port| {
-        Command::new(env!("CARGO_BIN_EXE_mimux-server"))
+        support::server_command(workspace.path(), &[])
             .args(["--hermetic", "--port", &port.to_string()])
-            .current_dir(workspace.path())
             .stdout(Stdio::piped())
             .spawn()
             .unwrap()
@@ -344,10 +342,9 @@ async fn lan_changes_preserve_loopback_and_refuse_occupied_ports() {
         .await
         .unwrap();
     let server = server.restart(|port| {
-        Command::new(env!("CARGO_BIN_EXE_mimux-server"))
+        support::server_command(workspace.path(), &[])
             .args(["--hermetic", "--port", &port.to_string()])
             .args(support::WEBTRANSPORT_PORT_EPHEMERAL_ARGS)
-            .current_dir(workspace.path())
             .stdout(Stdio::piped())
             .spawn()
             .unwrap()
@@ -479,9 +476,8 @@ async fn expired_pairing_does_not_authorize_a_browser() {
     let data_home = workspace.path().join(".run/dev-state/data");
     support::migrate_data_home(&data_home);
     let server = support::spawn_on_free_port(|port| {
-        Command::new(env!("CARGO_BIN_EXE_mimux-server"))
+        support::server_command(workspace.path(), &[])
             .args(["--hermetic", "--port", &port.to_string()])
-            .current_dir(workspace.path())
             .stdout(Stdio::piped())
             .spawn()
             .unwrap()
@@ -526,9 +522,8 @@ async fn expired_pairing_does_not_authorize_a_browser() {
 
 fn spawn_hermetic(workspace: &std::path::Path) -> support::ServerProcess {
     support::spawn_on_free_port(|port| {
-        Command::new(env!("CARGO_BIN_EXE_mimux-server"))
+        support::server_command(workspace, &[])
             .args(["--hermetic", "--port", &port.to_string()])
-            .current_dir(workspace)
             .stdout(Stdio::piped())
             .spawn()
             .unwrap()
@@ -540,10 +535,9 @@ fn restart_hermetic(
     workspace: &std::path::Path,
 ) -> support::ServerProcess {
     server.restart(|port| {
-        Command::new(env!("CARGO_BIN_EXE_mimux-server"))
+        support::server_command(workspace, &[])
             .args(["--hermetic", "--port", &port.to_string()])
             .args(support::WEBTRANSPORT_PORT_EPHEMERAL_ARGS)
-            .current_dir(workspace)
             .stdout(Stdio::piped())
             .spawn()
             .unwrap()
@@ -593,7 +587,7 @@ async fn connect_prints_a_persisted_phone_code_and_shares_it_with_connections() 
         format!("Bearer {}", host.expose()).parse().unwrap(),
     );
     client.enable_lan_access(enable).await.unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_mimux-server"))
+    let output = support::server_command(workspace.path(), &[])
         .args([
             "connections",
             "--port",
@@ -1054,7 +1048,10 @@ async fn paired_terminal_stream(
         .open(mimux_wire::pb::stream_open::Request::Terminal(
             mimux_wire::terminal::encode_terminal_hello(&mimux_wire::terminal::TerminalHello {
                 target: mimux_wire::terminal::TerminalTarget::Named(
-                    mimux_models::SessionName::try_new(mimux_server::ECHO_TERM.to_owned()).unwrap(),
+                    mimux_models::HostSession::local(
+                        mimux_models::SessionName::try_new(mimux_server::ECHO_TERM.to_owned())
+                            .unwrap(),
+                    ),
                 ),
                 dimensions: mimux_wire::terminal::TerminalDimensions::default(),
                 bandwidth_mode: mimux_wire::terminal::TerminalBandwidthMode::Standard,

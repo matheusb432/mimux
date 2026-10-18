@@ -29,6 +29,7 @@ The [CLI API map](../cli-api.md) maps every PWA database mutation to a resource 
 | Profile membership, appearance, layouts, and saved tabs | [Profile commands](../../crates/mimux-cli/src/profile.rs) |
 | Terminal actions, layouts, keybars, menus, and controls | [Terminal commands](../../crates/mimux-cli/src/terminal.rs) |
 | Managed desktop launch, requests, and native event wiring | [Launcher](../../crates/mimux-cli/src/ghostty/open.rs), [companion](../../crates/mimux-cli/src/ghostty/supervisor.rs), [RPC forwarders](../../crates/mimux-cli/src/rpc/desktop_client.rs), and [desktop interactors](../../crates/mimux-application/src/ghostty.rs) |
+| Remote host listing, session creation, and remote tab attachment | [SSH adapter](../../crates/mimux-infra/src/ssh.rs) and [remote attachment](../../crates/mimux-cli/src/ghostty/remote_attach.rs) |
 | Desktop settings picker layout, mouse targets, and key bindings | [Picker](../../crates/mimux-cli/src/ghostty/ui.rs), [view](../../crates/mimux-cli/src/ghostty/ui/view.rs), [keymap](../../crates/mimux-cli/src/ghostty/ui/keymap.rs), and [profile project editor](../../crates/mimux-cli/src/ghostty/ui/profile_projects.rs) |
 | Ghostty installation and executable selection | [Setup command](../../crates/mimux-cli/src/ghostty/setup.rs), [resolver](../../crates/mimux-cli/src/ghostty/binary.rs), and [build adapter](../../crates/mimux-infra/src/ghostty/setup.rs) |
 | Persisted system settings and push subscriptions | [Settings](../../crates/mimux-cli/src/settings.rs) and [Push](../../crates/mimux-cli/src/push.rs) |
@@ -45,8 +46,12 @@ The [distribution](../../crates/mimux/Cargo.toml) and [CLI](../../crates/mimux-c
 Parse the complete invocation before effects.
 Gather command configuration and transport inputs in the shell; keep desktop workflows at the application boundary described above.
 Resource API commands use RPCs without starting the service or reading rows directly.
+One-shot stream reads close and drain their connection before the CLI runtime exits, including failed reads.
 The desktop picker reads and changes server-owned resources, such as profile membership, through `mimux-client` as the PWA does.
 It asks the companion over D-Bus only for desktop-local state and actions, such as open tabs, previews, and catalog refreshes.
+The picker requires terminal input and output; redirected invocations fail before loading catalogs or enabling terminal modes.
+The [picker request scheduler](../../crates/mimux-cli/src/ghostty/ui/requests.rs) keeps remote effects outside input and rendering, coalesces refreshes and previews, and serializes mutations.
+Quitting cancels reads and waits for an active mutation; completions preserve newer drafts and cannot reopen a dismissed editor.
 Connection management and portable-data commands delegate to the sibling `mimux-server` executable; device pairing exchanges call the authenticated RPC directly.
 
 ## Configuration and lifecycle
@@ -85,7 +90,7 @@ Connection commands invoke the validated sibling `mimux-server connections` comm
 `connect` skips setup and lifecycle calls when the server is healthy.
 
 For data handoff, the server owns the consistent database snapshot and manifest; the CLI adds portable TOML and sequences the service without opening the database.
-Exclude host credentials and machine/device identity from snapshots and retain the target's identities on import.
+Exclude host credentials, machine/device identity, the active profile, `ghostty.binary`, `remote.hosts`, and saved tabs on other hosts from snapshots and retain the target's values on import; desktop selections under `ghostty/<port>/` stay outside snapshots.
 Stage and forward-migrate imports before stopping the service; reject newer or diverging histories before mutation.
 Use the ordinary stop/start paths for the swap and restart only when previously active.
 
@@ -94,6 +99,7 @@ Use the ordinary stop/start paths for the swap and restart only when previously 
 Tailscale access and server lifecycle are independent.
 Setup/startup do not inspect or mutate Tailscale; enabling Serve does not require or start the server.
 Mimux owns only the node HTTPS root handler targeting its configured loopback port.
+The [command runner](../../crates/mimux-cli/src/process.rs) applies one shared deadline to command execution and output collection, including pipes retained by descendants.
 
 - Keep enable, status, and disable explicit.
 - Never install/authenticate Tailscale, invoke `sudo`, create auth keys, change tailnet policy, or enable Funnel.

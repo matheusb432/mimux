@@ -82,9 +82,18 @@ setup *args:
 ship *args:
     @cargo run --quiet -p xtask -- ship {{ args }}
 
-# Build the embedded client and update the installed CLI and server binaries.
+# Build the embedded client and update the installed CLI and server binaries, then on gus; `--force` replaces a Gus build with commits this checkout lacks, and other arguments reach `cargo install`.
 [group('release')]
-update *args: (cli::update args)
+update *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cargo_arguments=()
+    box_arguments=()
+    for argument in "$@"; do
+        if [[ $argument == --force ]]; then box_arguments+=(--force); else cargo_arguments+=("$argument"); fi
+    done
+    just cli update "${cargo_arguments[@]}"
+    if command -v loom >/dev/null; then loom box update --to gus "${box_arguments[@]}"; fi
 
 # Run the hot-reloading hermetic development server.
 [group('development')]
@@ -141,17 +150,17 @@ coverage *args:
     else \
       cargo llvm-cov nextest "$@"; \
     fi
-    @cargo +nightly llvm-cov --doc --workspace --exclude mimux-browser-benchmarks
+    @RUSTC_BOOTSTRAP=1 cargo llvm-cov --doc --workspace --exclude mimux-browser-benchmarks
     @cargo clean --target-dir target/llvm-cov-target
 
 # Compare Criterion benchmarks against the local baseline. Use --update to replace it.
-[arg("benchmark", help="Benchmark target or all", pattern="all|application-sqlite|terminal-quick-read|terminal-transport|terminal-wire")]
+[arg("benchmark", help="Benchmark target or all", pattern="all|application-sqlite|file-listing|file-search|terminal-activity|terminal-quick-read|terminal-transport|terminal-wire")]
 [arg("case", help="Exact Criterion benchmark case")]
 [arg("update", long="update", value="--save-baseline local", help="Compare and replace the local baseline")]
 [arg("quick", long="quick", value="--quick", help="Stop once Criterion reaches statistical significance")]
 [group('performance')]
 bench benchmark="all" case="" update="--baseline local" quick="":
-    CRITERION_HOME="{{ justfile_directory() }}/.artifacts/benchmarks/criterion" cargo bench --locked -p mimux-benchmarks {{ if benchmark == "all" { "--bench application_sqlite --bench terminal_quick_read --bench terminal_transport --bench terminal_wire" } else { "--bench " + replace(benchmark, "-", "_") } }} -- {{ if case == "" { "" } else { quote(case) + " --exact" } }} {{ update }} {{ quick }}
+    CRITERION_HOME="{{ justfile_directory() }}/.artifacts/benchmarks/criterion" cargo bench --locked -p mimux-benchmarks {{ if benchmark == "all" { "--bench application_sqlite --bench file_listing --bench file_search --bench terminal_activity --bench terminal_quick_read --bench terminal_transport --bench terminal_wire" } else { "--bench " + replace(benchmark, "-", "_") } }} -- {{ if case == "" { "" } else { quote(case) + " --exact" } }} {{ update }} {{ quick }}
 
 # Measure project Git-ignore filtering through the release server's gRPC boundary.
 [group('performance')]
@@ -186,6 +195,12 @@ bench-swipes *args:
 bench-terminal-browser *args:
     @just build --release
     @MIMUX_BROWSER=chromium PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked --release -p mimux-browser-benchmarks --bin terminal_browser_report -- {{ args }}
+
+# Compare source preview CPU and memory, including cached reopening.
+[group('performance')]
+bench-file-preview *args:
+    @just build --release
+    @MIMUX_BROWSER=chromium PLAYWRIGHT_DRIVER_CACHE_DIR="{{ justfile_directory() }}/.cache/playwright-driver" cargo run --locked --release -p mimux-browser-benchmarks --bin file_preview_report -- {{ args }}
 
 # Compare visible TUI catch-up and simulated foreground recovery through isolated tmux.
 [group('performance')]

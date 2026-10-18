@@ -13,6 +13,8 @@ mod binary;
 mod desktop;
 #[cfg(target_os = "linux")]
 mod open;
+#[cfg(target_os = "linux")]
+mod remote_attach;
 mod setup;
 #[cfg(target_os = "linux")]
 mod supervisor;
@@ -30,7 +32,7 @@ pub(crate) struct GhosttyArgs {
 
 #[derive(Debug, Args)]
 #[command(
-    after_help = "Configure [ghostty] binary in Mimux's config.toml (override its location with MIMUX_CONFIG).\nExecutable precedence: --binary, MIMUX_GHOSTTY_BINARY, ghostty.binary, managed bundle.\nThe executable must include the Mimux control extension; ordinary Ghostty is incompatible."
+    after_help = "Configure [ghostty] binary in Mimux's config.toml (override its location with MIMUX_CONFIG).\nExecutable precedence: --binary, MIMUX_GHOSTTY_BINARY, ghostty.binary, managed bundle.\nThe executable must include the Mimux control extension; ordinary Ghostty is incompatible.\nList SSH host aliases as [remote] hosts to open their tmux sessions in tabs."
 )]
 struct OpenArgs {
     /// Select a desktop profile by name or ID; independent of the phone profile.
@@ -59,6 +61,10 @@ enum GhosttyCommand {
     /// Run the desktop companion that `open` starts in the background.
     #[command(hide = true)]
     Companion(OpenArgs),
+    /// Attach this terminal to a session on another host, as remote desktop tabs do.
+    #[cfg(target_os = "linux")]
+    #[command(hide = true)]
+    RemoteAttach(remote_attach::RemoteAttachArgs),
 }
 
 pub(crate) async fn run(
@@ -71,6 +77,9 @@ pub(crate) async fn run(
         let result = match args.command {
             GhosttyCommand::Open(arguments) => {
                 let binary = binary::resolve(arguments.binary, configuration)?;
+                // The companion reads the hosts again; checking first keeps errors in the
+                // foreground.
+                configuration.remote_hosts()?;
                 return open::run(port, arguments.profile, &binary, configuration.path()).await;
             }
             GhosttyCommand::Setup(arguments) => {
@@ -85,6 +94,14 @@ pub(crate) async fn run(
                     })
             }
             GhosttyCommand::Settings => {
+                use std::io::IsTerminal as _;
+
+                if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+                    return Err(crate::error::Error::InvalidInvocation(
+                        "ghostty settings requires an interactive terminal on stdin and stdout"
+                            .to_owned(),
+                    ));
+                }
                 let keymap = ui::Keymap::from_config(
                     configuration.ghostty_settings_keys()?,
                     configuration.path(),
@@ -101,14 +118,24 @@ pub(crate) async fn run(
             }
             GhosttyCommand::Companion(arguments) => {
                 let binary = binary::resolve(arguments.binary, configuration)?;
-                supervisor::run(port, arguments.profile, &binary, configuration.path())
-                    .await
-                    .map(|supervision| match supervision {
-                        Supervision::FocusedExisting => {
-                            "Ghostty desktop is already open; focused it.".to_owned()
-                        }
-                        Supervision::Ended => String::new(),
-                    })
+                let hosts = configuration.remote_hosts()?;
+                supervisor::run(
+                    port,
+                    arguments.profile,
+                    &binary,
+                    configuration.path(),
+                    hosts,
+                )
+                .await
+                .map(|supervision| match supervision {
+                    Supervision::FocusedExisting => {
+                        "Ghostty desktop is already open; focused it.".to_owned()
+                    }
+                    Supervision::Ended => String::new(),
+                })
+            }
+            GhosttyCommand::RemoteAttach(arguments) => {
+                remote_attach::run(arguments).await.map(|()| String::new())
             }
         };
         result

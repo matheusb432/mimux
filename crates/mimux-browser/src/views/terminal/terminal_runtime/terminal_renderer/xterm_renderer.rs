@@ -8,6 +8,7 @@ use std::{
 
 use gloo_timers::callback::Timeout;
 use js_sys::Uint8Array;
+use mimux_models::TerminalNamedKey;
 use mimux_wire::terminal::TerminalDimensions;
 use num_traits::ToPrimitive;
 use wasm_bindgen::prelude::*;
@@ -622,11 +623,7 @@ impl XtermState {
 
     fn dispose(&self) {
         if let Some(node) = self.host.borrow_mut().take() {
-            let _ = js_sys::Reflect::set(
-                &node,
-                &JsValue::from_str(TERMINAL_HOST_PROPERTY),
-                &JsValue::UNDEFINED,
-            );
+            set_js_property(&node, TERMINAL_HOST_PROPERTY, &JsValue::UNDEFINED);
         }
         self.fit_rows_pending.set(None);
         self.repaint_hold.borrow_mut().take();
@@ -640,12 +637,14 @@ impl XtermState {
     }
 }
 
+fn set_js_property(target: &JsValue, key: &str, value: &JsValue) {
+    let _ = js_sys::Reflect::set(target, &JsValue::from_str(key), value);
+}
+
 /// Translates renderer configuration into xterm options.
 fn build_options(configuration: &TerminalRendererConfig) -> JsValue {
     let options = js_sys::Object::new();
-    let set_option = |key: &str, value: JsValue| {
-        let _ = js_sys::Reflect::set(&options, &JsValue::from_str(key), &value);
-    };
+    let set_option = |key: &str, value: JsValue| set_js_property(&options, key, &value);
     set_option("fontFamily", JsValue::from_str(&configuration.font_family));
     set_option(
         "fontSize",
@@ -680,17 +679,13 @@ fn build_options(configuration: &TerminalRendererConfig) -> JsValue {
     if touch_pointer {
         // xterm and FitAddon share this width; zero falls back to the 14px desktop gutter.
         let overview_ruler = js_sys::Object::new();
-        let _ = js_sys::Reflect::set(
-            &overview_ruler,
-            &JsValue::from_str("width"),
-            &JsValue::from(2),
-        );
+        set_js_property(&overview_ruler, "width", &JsValue::from(2));
         set_option("overviewRuler", overview_ruler.into());
     }
 
     let theme = js_sys::Object::new();
     let set_theme_color = |key: &str, value: &str| {
-        let _ = js_sys::Reflect::set(&theme, &JsValue::from_str(key), &JsValue::from_str(value));
+        set_js_property(&theme, key, &JsValue::from_str(value));
     };
     set_theme_color("background", &configuration.theme.background);
     set_theme_color("foreground", &configuration.theme.foreground);
@@ -719,7 +714,9 @@ fn handle_xterm_data(
     let input = match input_source {
         InputSource::Xterm => TerminalInput::from_xterm_data(text),
         InputSource::Paste => TerminalInput::Verbatim(text.into_bytes()),
-        InputSource::NativeBackspace => TerminalInput::Key(TerminalKey::Backspace),
+        InputSource::NativeBackspace => {
+            TerminalInput::Key(TerminalKey::Named(TerminalNamedKey::Backspace))
+        }
     };
     input_handler(input);
 }
@@ -735,16 +732,8 @@ impl XtermRenderer {
         let options = build_options(configuration);
         let rows_known = dimensions_initial.is_some();
         if let Some(dimensions) = dimensions_initial {
-            let _ = js_sys::Reflect::set(
-                &options,
-                &JsValue::from_str("cols"),
-                &JsValue::from(dimensions.columns()),
-            );
-            let _ = js_sys::Reflect::set(
-                &options,
-                &JsValue::from_str("rows"),
-                &JsValue::from(dimensions.rows()),
-            );
+            set_js_property(&options, "cols", &JsValue::from(dimensions.columns()));
+            set_js_property(&options, "rows", &JsValue::from(dimensions.rows()));
         }
         let terminal = Xterm::new_with_options(&options);
         let fit = FitAddon::new();
@@ -768,11 +757,7 @@ impl TerminalRenderer for XtermRenderer {
     }
 
     fn mount(&self, node: &web_sys::Element, rows: TerminalFitRows) {
-        let _ = js_sys::Reflect::set(
-            node,
-            &JsValue::from_str(TERMINAL_HOST_PROPERTY),
-            self.state.terminal.as_ref(),
-        );
+        set_js_property(node, TERMINAL_HOST_PROPERTY, self.state.terminal.as_ref());
         *self.state.host.borrow_mut() = Some(node.clone());
         self.state.fit(rows);
     }

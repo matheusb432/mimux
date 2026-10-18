@@ -7,7 +7,7 @@ use leptos_router::{
 use mimux_client::MimuxClient;
 use mimux_i18n::{Locale, terminal_rejection_message, use_i18n};
 use mimux_models::{
-    CmdPaletteMenuId, ProfileId, ProjectId, SessionName, TerminalActionId,
+    CmdPaletteMenuId, HostSession, ProfileId, ProjectId, TerminalActionId,
     terminal_keybar::TerminalKeybarId, terminal_layout::TerminalLayoutId,
 };
 use mimux_wire::terminal::TerminalRejection;
@@ -162,7 +162,7 @@ pub(crate) struct TerminalNavigation {
     cancel_pending: Callback<()>,
     picker: Callback<()>,
     settings: Callback<()>,
-    terminal: Callback<SessionName>,
+    terminal: Callback<HostSession>,
 }
 
 impl TerminalNavigation {
@@ -181,14 +181,14 @@ impl TerminalNavigation {
         self.settings.run(());
     }
 
-    pub(crate) fn terminal(self, session_name: SessionName) {
+    pub(crate) fn terminal(self, session_name: HostSession) {
         self.terminal.run(session_name);
     }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct TerminalNavigationRequest {
-    session_name: SessionName,
+    session_name: HostSession,
     source_url: String,
 }
 
@@ -254,7 +254,7 @@ where
         self.navigate_to_terminal(request);
     }
 
-    fn leaving_dirty_settings(&self, target: &SessionName) -> bool {
+    fn leaving_dirty_settings(&self, target: &HostSession) -> bool {
         self.workspace.leaving_settings(target) && untrack(|| self.unsaved.is_dirty())
     }
 
@@ -303,7 +303,7 @@ fn request_terminal_healthcheck(
     terminal_sessions: TerminalSessionsContext,
     healthcheck_request: RwSignal<Option<TerminalNavigationRequest>>,
     location: &Location,
-    session_name: SessionName,
+    session_name: HostSession,
     toasts: ToastContext,
     locale: Locale,
 ) {
@@ -533,7 +533,7 @@ where
             }
         }),
         terminal: Callback::new({
-            move |session_name: SessionName| {
+            move |session_name: HostSession| {
                 let request = TerminalNavigationRequest {
                     source_url: current_url(&terminal_location),
                     session_name,

@@ -1,4 +1,6 @@
-use crate::shared::ui::key_combination_picker::{KeyCombination, KeyCombinationModifier};
+use mimux_models::{TerminalKeyCombination, TerminalKeyCombinationModifier};
+
+use crate::shared::ui::key_combination_picker::KeyCombination;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(super) enum PreviewBuiltInAction {
@@ -180,20 +182,22 @@ pub(super) fn initial_shared_actions() -> Vec<PreviewSharedAction> {
             1,
             "Close pane",
             "terminal",
-            'w',
-            KeyCombinationModifier::Alt,
+            "w",
+            TerminalKeyCombinationModifier::Alt,
         ),
         (
             2,
             "Git status",
             "git-branch",
-            'g',
-            KeyCombinationModifier::Control,
+            "g",
+            TerminalKeyCombinationModifier::Control,
         ),
     ]
     .into_iter()
     .filter_map(|(id, label, icon_id, key, modifier)| {
-        KeyCombination::try_new(key, modifier)
+        let combination =
+            TerminalKeyCombination::try_new(key.parse().ok()?, Some(modifier)).ok()?;
+        KeyCombination::try_new(combination)
             .ok()
             .map(|combination| PreviewSharedAction {
                 id,

@@ -12,6 +12,7 @@ pub(crate) mod terminal_activity;
 pub(crate) mod terminal_bandwidth_setting;
 mod terminal_grid;
 pub(crate) mod terminal_model;
+mod terminal_navigation;
 pub(crate) mod terminal_picker_view;
 mod terminal_rail_gesture;
 mod terminal_runtime;

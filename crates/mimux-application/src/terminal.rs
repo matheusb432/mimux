@@ -1,16 +1,20 @@
 //! Terminal feature operations.
 
-use std::collections::HashSet;
-
+pub mod check_remote_terminal_session;
 pub mod check_terminal_session;
+pub mod delete_remote_terminal_session;
 pub mod delete_terminal_session;
 pub mod inspect_terminal_activity;
 pub mod list_terminal_sessions;
+pub mod open_remote_terminal;
 pub mod open_terminal;
 pub mod quick_read;
 
 use anyhow::Context as _;
-use mimux_models::{ProjectMuxSessionName, ProjectPath, SessionName, TerminalShellLifecycle};
+use mimux_models::{
+    ProjectMuxSessionName, ProjectPath, SessionName, TerminalShellLifecycle,
+    find_project_session_owner,
+};
 
 use crate::ports::TerminalTarget;
 
@@ -19,7 +23,10 @@ struct ProjectShellConfiguration {
     directory: ProjectPath,
 }
 
-async fn project_shell_targets(database: &sqlx::SqlitePool) -> anyhow::Result<Vec<TerminalTarget>> {
+async fn project_shell_target(
+    database: &sqlx::SqlitePool,
+    session_name: SessionName,
+) -> anyhow::Result<Option<TerminalTarget>> {
     let rows = sqlx::query!(
         r#"
         SELECT
@@ -44,29 +51,16 @@ async fn project_shell_targets(database: &sqlx::SqlitePool) -> anyhow::Result<Ve
             })
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
-    let canonical_names = configurations
-        .iter()
-        .map(|configuration| SessionName::from(configuration.canonical_session_name.clone()))
-        .collect::<HashSet<_>>();
 
-    Ok(configurations
-        .into_iter()
-        .flat_map(|configuration| {
-            let directory = configuration.directory;
-            configuration
-                .canonical_session_name
-                .allowed_session_names()
-                .into_iter()
-                .enumerate()
-                .filter(|(index, session_name)| {
-                    *index == 0 || !canonical_names.contains(session_name)
-                })
-                .map(move |(_, session_name)| TerminalTarget::ProjectShell {
-                    session_name,
-                    directory: directory.clone(),
-                })
+    Ok(
+        find_project_session_owner(&configurations, &session_name, |configuration| {
+            &configuration.canonical_session_name
         })
-        .collect())
+        .map(|(configuration, _)| TerminalTarget::ProjectShell {
+            session_name,
+            directory: configuration.directory.clone(),
+        }),
+    )
 }
 
 async fn resolve_terminal_target(
@@ -78,10 +72,7 @@ async fn resolve_terminal_target(
         TerminalShellLifecycle::Multiplexer(_) => {
             Ok(Some(TerminalTarget::MultiplexerSession { session_name }))
         }
-        TerminalShellLifecycle::Shell => Ok(project_shell_targets(database)
-            .await?
-            .into_iter()
-            .find(|target| target.session_name() == &session_name)),
+        TerminalShellLifecycle::Shell => project_shell_target(database, session_name).await,
     }
 }
 
@@ -138,22 +129,29 @@ mod tests {
         insert_project(&pool, "ONE", "work-1", "/projects/one", None).await;
         insert_project(&pool, "OFF", "paused", "/projects/off", Some(1)).await;
 
-        let targets = project_shell_targets(&pool).await.unwrap();
-        let names = targets
-            .iter()
-            .map(|target| target.session_name().as_ref())
-            .collect::<Vec<_>>();
-        assert_eq!(names, ["work-1", "work-1-1", "work-1-2", "work", "work-2"]);
-        assert_eq!(
-            targets
-                .iter()
-                .find(|target| target.session_name().as_ref() == "work")
-                .unwrap(),
-            &TerminalTarget::ProjectShell {
-                session_name: SessionName::try_new("work".to_owned()).unwrap(),
-                directory: ProjectPath::try_new("/projects/work".into()).unwrap(),
-            }
-        );
+        for (name, directory) in [
+            ("work", Some("/projects/work")),
+            ("work-1", Some("/projects/one")),
+            ("work-2", Some("/projects/work")),
+            ("work-37", Some("/projects/work")),
+            ("work-1-4", Some("/projects/one")),
+            ("work-01", None),
+            ("paused", None),
+            ("paused-1", None),
+        ] {
+            let session_name = SessionName::try_new(name.to_owned()).unwrap();
+            let expected = directory.map(|directory| TerminalTarget::ProjectShell {
+                session_name: session_name.clone(),
+                directory: ProjectPath::try_new(directory.into()).unwrap(),
+            });
+            assert_eq!(
+                resolve_terminal_target(TerminalShellLifecycle::Shell, &pool, session_name)
+                    .await
+                    .unwrap(),
+                expected,
+                "session {name}"
+            );
+        }
     }
 
     #[tokio::test]

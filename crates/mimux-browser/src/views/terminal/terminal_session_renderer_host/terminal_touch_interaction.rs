@@ -6,7 +6,7 @@ use std::{
 use gloo_timers::callback::Timeout;
 use leptos::{html, prelude::*};
 use leptos_use::{UseEventListenerOptions, use_event_listener_with_options};
-use mimux_models::SessionName;
+use mimux_models::HostSession;
 use send_wrapper::SendWrapper;
 
 use super::super::{
@@ -25,13 +25,14 @@ use super::super::{
     terminal_state::{SessionGeneration, TerminalSessionsContext, TerminalWheelGesture},
     ui::terminal_selection_interaction::TerminalSelectionInteraction,
 };
+use crate::shared::haptic_feedback::{HapticFeedback, use_haptic_feedback};
 
 const TOUCH_POINTER_TYPE: &str = "touch";
 
 pub(super) fn use_terminal_touch_interaction(
     terminal_host: NodeRef<html::Div>,
     generation: SessionGeneration,
-    navigate: Callback<TerminalTabDirection, Option<SessionName>>,
+    navigate: Callback<TerminalTabDirection, Option<HostSession>>,
 ) {
     let interaction = Rc::new(TerminalTouchInteraction::new(
         terminal_host,
@@ -102,14 +103,15 @@ struct TerminalTouchInteraction {
     terminal_sessions_ctx: TerminalSessionsContext,
     selection_interaction: TerminalSelectionInteraction,
     rail_gesture: TerminalRailGesture,
-    navigate: Callback<TerminalTabDirection, Option<SessionName>>,
+    haptic_feedback: HapticFeedback,
+    navigate: Callback<TerminalTabDirection, Option<HostSession>>,
 }
 
 impl TerminalTouchInteraction {
     fn new(
         terminal_host: NodeRef<html::Div>,
         generation: SessionGeneration,
-        navigate: Callback<TerminalTabDirection, Option<SessionName>>,
+        navigate: Callback<TerminalTabDirection, Option<HostSession>>,
     ) -> Self {
         Self {
             gesture: RefCell::new(TerminalTouchGesture::default()),
@@ -121,6 +123,7 @@ impl TerminalTouchInteraction {
             terminal_sessions_ctx: expect_context::<TerminalSessionsContext>(),
             selection_interaction: expect_context::<TerminalSelectionInteraction>(),
             rail_gesture: expect_context::<TerminalRailGesture>(),
+            haptic_feedback: use_haptic_feedback(),
             navigate,
         }
     }
@@ -263,9 +266,6 @@ impl TerminalTouchInteraction {
                 self.selection_interaction.cancel_selection();
                 self.terminal_sessions_ctx.restore_keyboard_focus();
             }
-            TerminalTouchGestureAction::DismissSelection => {
-                self.selection_interaction.cancel_selection();
-            }
             TerminalTouchGestureAction::Scroll(ticks) => self.scroll(ticks),
             TerminalTouchGestureAction::EndScroll => self.end_scroll(),
             TerminalTouchGestureAction::Navigate(navigation) => {
@@ -358,6 +358,7 @@ impl TerminalTouchInteraction {
         if !self.selection_interaction.begin_selection() {
             return;
         }
+        self.haptic_feedback.tap();
         self.drag_selection(
             pointer_id,
             TerminalSelectionEndpoints::collapsed(anchor),

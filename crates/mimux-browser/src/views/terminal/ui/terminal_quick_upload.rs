@@ -39,7 +39,11 @@ pub(in crate::views::terminal) fn TerminalQuickUpload() -> impl IntoView {
     let sessions = expect_context::<TerminalSessionsContext>();
     let constraints = use_upload_file_constraints();
     let directory = Signal::derive(move || {
-        let active = sessions.active_terminal.get()?;
+        // Uploads land on this machine, so a session on another host offers none.
+        let active = sessions
+            .active_terminal
+            .get()
+            .filter(|session| session.host().is_none())?;
         let project_id = tabs.project_id_for_session(&active)?;
         let project = projects
             .get()?

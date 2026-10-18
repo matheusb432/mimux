@@ -33,7 +33,7 @@
     letter-spacing: var(--tracking-overline);
     color: var(--faint);
 
-    &.ui-key-combination-heading-modifiers { margin-top: ui.space(4); }
+    &:not(:first-child) { margin-top: ui.space(4); }
   }
 
   .ui-key-combination-grid,

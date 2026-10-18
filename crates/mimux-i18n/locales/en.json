@@ -405,9 +405,11 @@
     "submit_text_hint": "Enable to run the text immediately; leave off to insert it at the prompt.",
     "key_combination": "Key combination",
     "choose_key_title": "Choose key combination",
-    "choose_key_description": "Select one alphanumeric key and either Ctrl or Alt.",
-    "choose_key_empty": "Choose Ctrl or Alt and a key",
-    "key": "Key",
+    "choose_key_description": "Select a key and an optional modifier. Letters and digits need Ctrl or Alt.",
+    "choose_key_empty": "Choose a key",
+    "character_keys": "Letters and digits",
+    "special_keys": "Special keys",
+    "function_keys": "Function keys",
     "modifier": "Modifier",
     "control": "Ctrl",
     "alt": "Alt",
@@ -595,6 +597,8 @@
     "trigger": "Actions"
   },
   "terminal_actions": {
+    "previous_session": "Previous session",
+    "next_session": "Next session",
     "escape": "Escape",
     "tab": "Tab",
     "control": "Control",
@@ -656,6 +660,7 @@
     "empty_filtered": "No files match the current visibility settings.",
     "empty_filtered_help": "Hidden files or project ignore rules may exclude this folder's contents. Review Options or the project's Files settings.",
     "file_details": "File details",
+    "zoom_reset": "Reset zoom",
     "text_size": "Text size",
     "wrap_on": "Wrap on",
     "wrap_off": "Wrap off",
@@ -709,6 +714,9 @@
     "rendered_preview": "Rendered preview of {{ title }}",
     "restore_original": "Restore original file",
     "binary_no_preview": "Preview unavailable",
+    "audio_play": "Play {{ name }}",
+    "audio_pause": "Pause {{ name }}",
+    "audio_failed": "This audio could not be played. Try again or open the file to download it.",
     "markdown_too_large": "This Markdown file is too large to render. Switch to Source to read it.",
     "preview_truncated": "The preview ends at line {{ line }} of {{ total }}.",
     "no_uploads": "No uploads yet",
@@ -772,7 +780,7 @@
       "add_profile_projects": {
         "profile_not_found": "This profile no longer exists.",
         "limit_reached": "A profile can include at most 30 projects.",
-        "terminal_tab_limit_reached": "Close some terminal tabs before adding these projects (maximum 16 per profile).",
+        "terminal_tab_limit_reached": "Close some terminal tabs before adding these projects (maximum 32 per profile).",
         "unexpected": "The projects could not be added. Try again."
       },
       "update_profile": {
@@ -780,7 +788,7 @@
         "project_not_found": "The project \"{{ project_id }}\" is unavailable.",
         "conflict": "The profile projects changed. Review the refreshed list and save again.",
         "limit_reached": "A profile can include at most 30 projects.",
-        "terminal_tab_limit_reached": "Close some terminal tabs before adding these projects (maximum 16 per profile).",
+        "terminal_tab_limit_reached": "Close some terminal tabs before adding these projects (maximum 32 per profile).",
         "unexpected": "The profile projects could not be saved. Try again."
       },
       "delete_profile": {
@@ -938,7 +946,9 @@
     "actions": "Session {{ name }} actions",
     "delete": "Delete session",
     "delete_failed": "Couldn't delete session.",
-    "close_failed": "Session deleted, but its open tab couldn't be saved."
+    "close_failed": "Session deleted, but its open tab couldn't be saved.",
+    "other_hosts": "Start on another host",
+    "host_checking": "Checking…"
   },
   "terminal_layouts": {
     "settings_title": "Layout",
@@ -1001,6 +1011,8 @@
     "change": "Change"
   },
   "floating_controls": {
+    "session_navigation": "Session navigation",
+    "session_navigation_hint": "Move left or right through open sessions across projects.",
     "pan_up": "Pan up",
     "pan_right": "Pan right",
     "pan_down": "Pan down",

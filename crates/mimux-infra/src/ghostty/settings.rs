@@ -15,7 +15,7 @@ use mimux_wire::ghostty::SavedSettings;
 pub(super) struct GhosttyExecutable(String);
 
 impl GhosttyExecutable {
-    fn try_new(value: String) -> anyhow::Result<Self> {
+    pub(super) fn try_new(value: String) -> anyhow::Result<Self> {
         anyhow::ensure!(
             value.len() <= 4096 && !value.chars().any(char::is_control),
             "executable contains control characters or is too long"
@@ -372,7 +372,7 @@ mod tests {
 
         let saved = SavedSettings {
             profile: Some(7),
-            appearance: Appearance::default(),
+            ..SavedSettings::default()
         };
         settings.save(&saved)?;
         assert_eq!(settings.load()?.profile, Some(7));

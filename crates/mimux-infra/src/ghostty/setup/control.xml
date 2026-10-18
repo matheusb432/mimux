@@ -4,6 +4,11 @@
       <arg name="version" type="u" direction="out"/>
       <arg name="tabs" type="a(tss)" direction="out"/>
     </method>
+    <method name="UpdateTabs">
+      <arg name="close" type="at" direction="in"/>
+      <arg name="create" type="a(sassb)" direction="in"/>
+      <arg name="order" type="as" direction="in"/>
+    </method>
     <method name="CreateTab">
       <arg name="key" type="s" direction="in"/>
       <arg name="arguments" type="as" direction="in"/>

@@ -2,8 +2,8 @@ use anyhow::Context as _;
 use mimux_application::ghostty::ports::DesktopClient;
 use mimux_client::{MimuxClient, request};
 use mimux_models::{
-    Profile, ProfileId, Project, ProjectId, SessionName, TerminalShellLifecycle,
-    connections::ConfiguredServerPort,
+    HostSession, Profile, ProfileId, Project, ProjectId, RemoteHost, SessionName,
+    TerminalShellLifecycle, connections::ConfiguredServerPort,
 };
 use mimux_wire::pb;
 
@@ -132,18 +132,38 @@ impl DesktopClient for RpcDesktopClient {
             .create_project_terminal_sessions(request(pb::CreateProjectTerminalSessionsRequest {
                 project_id: project.to_string(),
                 session_names: vec![session.to_string()],
+                host: None,
             }))
             .await?;
         Ok(())
     }
 
-    async fn delete_session(&self, session: &SessionName) -> anyhow::Result<()> {
+    async fn create_remote_session(
+        &self,
+        host: &RemoteHost,
+        project: &ProjectId,
+        session: &SessionName,
+    ) -> anyhow::Result<()> {
+        self.connection()
+            .await?
+            .projects()
+            .create_project_terminal_sessions(request(pb::CreateProjectTerminalSessionsRequest {
+                project_id: project.to_string(),
+                session_names: vec![session.to_string()],
+                host: Some(host.to_string()),
+            }))
+            .await?;
+        Ok(())
+    }
+
+    async fn delete_session(&self, session: &HostSession) -> anyhow::Result<()> {
         let deleted = self
             .connection()
             .await?
             .terminal_sessions()
             .delete_terminal_session(request(pb::DeleteTerminalSessionRequest {
-                session_name: session.to_string(),
+                session_name: session.name().to_string(),
+                host: session.host().map(ToString::to_string),
             }))
             .await;
         match deleted {
@@ -152,25 +172,26 @@ impl DesktopClient for RpcDesktopClient {
         }
     }
 
-    async fn open_tab(&self, profile: ProfileId, session: &SessionName) -> anyhow::Result<()> {
+    async fn open_tab(&self, profile: ProfileId, session: &HostSession) -> anyhow::Result<()> {
         self.connection()
             .await?
             .profile_terminal_tabs()
             .open_profile_terminal_tab(request(pb::OpenProfileTerminalTabRequest {
                 profile_id: *profile.as_ref(),
-                session_name: session.to_string(),
+                session_name: session.name().to_string(),
+                host: session.host().map(ToString::to_string),
             }))
             .await?;
         Ok(())
     }
 
-    async fn close_tab(&self, profile: ProfileId, session: &SessionName) -> anyhow::Result<()> {
+    async fn close_tab(&self, profile: ProfileId, session: &HostSession) -> anyhow::Result<()> {
         self.connection()
             .await?
             .profile_terminal_tabs()
             .close_profile_terminal_tabs(request(pb::CloseProfileTerminalTabsRequest {
                 profile_id: *profile.as_ref(),
-                session_names: vec![session.to_string()],
+                sessions: vec![pb::HostSessionName::from(session)],
             }))
             .await?;
         Ok(())

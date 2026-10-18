@@ -80,10 +80,12 @@ pub(super) fn PreviewSharedActionForm(
                         })
                         labels=KeyCombinationPickerLabels {
                             title: "Choose key combination".to_owned(),
-                            description: "Select one alphanumeric key and either Ctrl or Alt."
+                            description: "Select a key and an optional modifier. Letters and digits need Ctrl or Alt."
                                 .to_owned(),
-                            empty: "Choose Ctrl or Alt and a key".to_owned(),
-                            keys: "Key".to_owned(),
+                            empty: "Choose a key".to_owned(),
+                            keys: "Letters and digits".to_owned(),
+                            special_keys: "Special keys".to_owned(),
+                            function_keys: "Function keys".to_owned(),
                             modifiers: "Modifier".to_owned(),
                             control: "Ctrl".to_owned(),
                             alt: "Alt".to_owned(),

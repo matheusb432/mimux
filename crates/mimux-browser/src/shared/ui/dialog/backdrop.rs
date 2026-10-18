@@ -11,6 +11,7 @@ use super::{
     notifications::{DialogNotificationLayer, DialogNotifications},
     root::use_dialog_control,
 };
+use crate::shared::error::{log_error, opaque_diagnostic};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum DialogPresentation {
@@ -127,6 +128,10 @@ impl DialogPhase {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("the browser rejected showing the dialog")]
+struct DialogShowError(#[source] anyhow::Error);
+
 #[derive(Clone, Copy)]
 struct DialogPresence {
     element: NodeRef<html::Dialog>,
@@ -152,11 +157,20 @@ fn use_dialog_presence(
             timeout.clear();
         }
         timeout.set_value(None);
-        if open && !element.open() {
-            let _ = element.show_modal();
-            if let Some((notifications, id)) = notifications {
-                notifications.activate(id);
+        let opening = open && !element.open();
+        if opening && let Err(error) = element.show_modal() {
+            log_error(
+                "showing dialog failed",
+                DialogShowError(opaque_diagnostic(&error)),
+            );
+            control.close();
+            if let Some(on_close) = on_close {
+                on_close.run(());
             }
+            return;
+        }
+        if opening && let Some((notifications, id)) = notifications {
+            notifications.activate(id);
         }
         if open {
             presence.phase.set(DialogPhase::Open);

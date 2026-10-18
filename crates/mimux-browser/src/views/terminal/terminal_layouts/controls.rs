@@ -12,23 +12,29 @@ use mimux_client::MimuxClient;
 use mimux_i18n::{terminal_controls_error_message, use_i18n};
 use mimux_models::{
     SetField,
-    terminal_controls::{TerminalControls, TerminalControlsChanges, TerminalControlsTitle},
+    terminal_controls::{
+        TERMINAL_CONTROLS_MAX, TerminalControlTarget, TerminalControls, TerminalControlsChanges,
+        TerminalControlsTitle,
+    },
 };
 
 use self::{canvas::ControlCanvas, state::Workspace};
 use super::editor_controls::{EditorControls, SetupSaveButton};
-use crate::shared::{
-    grpc::report_request_error,
-    ui::{
-        button::{Button, ButtonVariant},
-        dialog::{DialogActions, DialogModal, DialogModalHeader, DialogModalSize, DialogRoot},
-        field_label::FieldLabel,
-        lucide_icon::LucideIcon,
-        page_title::PageTitleHelp,
-        tab_rail::{TabRail, TabRailPresentation},
-        text_input::TextInput,
+use crate::{
+    shared::{
+        grpc::report_request_error,
+        ui::{
+            button::{Button, ButtonVariant},
+            dialog::{DialogActions, DialogModal, DialogModalHeader, DialogModalSize, DialogRoot},
+            field_label::FieldLabel,
+            lucide_icon::LucideIcon,
+            page_title::PageTitleHelp,
+            tab_rail::{TabRail, TabRailPresentation},
+            text_input::TextInput,
+        },
+        unsaved_changes::{UnsavedChanges, use_unsaved_changes},
     },
-    unsaved_changes::{UnsavedChanges, use_unsaved_changes},
+    views::terminal::ui::shared_action_dialog::SharedActionDialog,
 };
 
 #[component]
@@ -75,10 +81,10 @@ pub(super) fn TerminalControlsEditor(
             <ReloadControls workspace />
             <SaveStatus workspace />
         </div>
-        <crate::views::terminal::ui::shared_action_dialog::SharedActionDialog
+        <SharedActionDialog
             request=workspace.action_request()
             on_created=Callback::new(move |id| {
-                workspace.add(mimux_models::terminal_controls::TerminalControlTarget::Action(id));
+                workspace.add(TerminalControlTarget::Action(id));
             })
             on_saved=Callback::new(move |label| workspace.status.set(label))
         />
@@ -152,10 +158,7 @@ fn use_editor_controls(workspace: Workspace) -> EditorControls {
                 return;
             }
             let Ok(title) = TerminalControlsTitle::try_new(workspace.title.get_untracked()) else {
-                workspace.error.set(true);
-                workspace
-                    .status
-                    .set(t_string!(i18n, floating_controls.invalid_name).to_owned());
+                workspace.fail(t_string!(i18n, floating_controls.invalid_name).to_owned());
                 return;
             };
             workspace.pending.set(true);
@@ -186,10 +189,7 @@ fn ReloadControls(workspace: Workspace) -> impl IntoView {
                     workspace.load(controls);
                     workspace.status.set(String::new());
                 } else {
-                    workspace.error.set(true);
-                    workspace
-                        .status
-                        .set(t_string!(i18n, terminal_layouts.not_found).to_owned());
+                    workspace.fail(t_string!(i18n, terminal_layouts.not_found).to_owned());
                 }
             }
             Err(error) => workspace.status.set(report_request_error(
@@ -310,7 +310,7 @@ fn VariantSummaries(workspace: Workspace) -> impl IntoView {
                             <p>
                                 {move || {
                                     format!(
-                                        "{} / 12",
+                                        "{} / {TERMINAL_CONTROLS_MAX}",
                                         workspace
                                             .draft
                                             .with(|draft| draft.variant(shown).placements().len()),
@@ -333,8 +333,7 @@ async fn persist_controls(
 ) {
     let i18n = use_i18n();
     if let Err(error) = api::update_controls(client, saved, changes).await {
-        workspace.error.set(true);
-        workspace.status.set(report_request_error(
+        workspace.fail(report_request_error(
             "saving terminal controls failed",
             i18n.get_locale_untracked(),
             &error,
@@ -343,10 +342,7 @@ async fn persist_controls(
         return;
     }
     let Ok(catalog) = api::reload_controls().await else {
-        workspace.error.set(true);
-        workspace
-            .status
-            .set(t_string!(i18n, floating_controls.saved_reload_failed).to_owned());
+        workspace.fail(t_string!(i18n, floating_controls.saved_reload_failed).to_owned());
         return;
     };
     if let Some(controls) = catalog
@@ -358,9 +354,6 @@ async fn persist_controls(
             .status
             .set(t_string!(i18n, floating_controls.saved).to_owned());
     } else {
-        workspace.error.set(true);
-        workspace
-            .status
-            .set(t_string!(i18n, terminal_layouts.not_found).to_owned());
+        workspace.fail(t_string!(i18n, terminal_layouts.not_found).to_owned());
     }
 }

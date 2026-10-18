@@ -1,0 +1,10 @@
+syntax = "proto3";
+
+package mimux.v1;
+
+// A multiplexer session on this machine, or on the configured SSH host that runs it.
+message HostSessionName {
+  // Absent for this machine.
+  optional string host = 1;
+  string session_name = 2;
+}

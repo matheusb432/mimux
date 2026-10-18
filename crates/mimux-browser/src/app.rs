@@ -3,6 +3,7 @@
 mod application_layout;
 pub(crate) mod application_navigation;
 mod application_router;
+mod catalog_changes;
 mod files_route_view;
 mod keyboard_viewport;
 mod project_workspace;
@@ -16,7 +17,7 @@ use leptos_i18n::t_string;
 use leptos_router::{components::Router, hooks::use_location};
 use mimux_client::MimuxClient;
 use mimux_i18n::{mimux_i18n_provider, use_i18n};
-use mimux_models::SessionName;
+use mimux_models::HostSession;
 pub(crate) use project_workspace::WorkspaceRoutes;
 use thiserror::Error;
 
@@ -106,6 +107,7 @@ fn AuthenticatedAppShell() -> impl IntoView {
     let grpc_client = expect_context::<MimuxClient>();
     provide_active_profile();
     provide_project_catalog();
+    catalog_changes::follow_catalog_changes();
     provide_file_listing_generation();
     let system_settings = provide_system_settings(&grpc_client);
     crate::views::settings::push_device::provide_registration_refresh(&grpc_client);
@@ -162,7 +164,7 @@ fn AuthenticatedAppShell() -> impl IntoView {
                     workspace_route
                     terminal_route
                     route_target
-                    content=Callback::new(|name: SessionName| {
+                    content=Callback::new(|name: HostSession| {
                         view! { <project_workspace::ProjectWorkspaceContent name /> }.into_any()
                     })
                 />

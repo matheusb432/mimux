@@ -1,11 +1,7 @@
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, reason = "test setup and assertions")]
 
-use std::{
-    path::Path,
-    process::{Child, Command},
-    time::Duration,
-};
+use std::{path::Path, process::Child, time::Duration};
 
 use futures_util::{SinkExt as _, StreamExt as _};
 use mimux_models::terminal_activity::{
@@ -56,21 +52,12 @@ fn write_panes(directory: &Path, panes: &str) {
 
 fn spawn_server(port: u16, root: &Path, executable_directory: &Path, tmux: bool) -> Child {
     support::migrate_data_home(&root.join("xdg-data"));
-    let paths = std::iter::once(executable_directory.to_owned())
-        .chain(std::env::split_paths(
-            &std::env::var_os("PATH").unwrap_or_default(),
-        ))
-        .collect::<Vec<_>>();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_mimux-server"));
+    let mut command = support::server_command(root, &[executable_directory]);
     command.args(["--port", &port.to_string(), "--interface", "127.0.0.1"]);
     if tmux {
         command.args(["--mux", "tmux"]);
     }
     command
-        .env("PATH", std::env::join_paths(paths).unwrap())
-        .env("XDG_DATA_HOME", root.join("xdg-data"))
-        .env("XDG_STATE_HOME", root.join("xdg-state"))
-        .current_dir(root)
         .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap()
@@ -328,6 +315,47 @@ async fn notification_requests_advance_attention_but_titles_and_short_commands_d
 }
 
 #[tokio::test]
+async fn a_title_update_publishes_before_the_next_periodic_scan() {
+    let root = tempfile::tempdir().unwrap();
+    let fixture = fixture();
+    let server =
+        support::spawn_on_free_port(|port| spawn_server(port, root.path(), fixture.path(), true));
+    let mut socket = connect(server.port()).await;
+    subscribe(&mut socket, &["work"]).await;
+    observed(&mut socket, "work").await.unwrap();
+    wait_for_observer_starts(fixture.path(), "work", 1).await;
+    let scanned = scan_count(fixture.path());
+    wait_for_scans(fixture.path(), scanned + 1).await;
+
+    write_panes(
+        fixture.path(),
+        "%0\twork\t0\tzsh\t\n%1\twork\t1\tclaude\t\u{2736} Fix bug\n%2\twork-1\t1\tzsh\t\n",
+    );
+    emit_output(
+        fixture.path(),
+        "work",
+        "%output %1 \\033]2;\u{2736} Fix bug\\007",
+    );
+    let title = TerminalTitle::from_text("\u{2736} Fix bug");
+    // Well within the two-second interval that follows the scan just observed.
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while titled(&snapshot(&mut socket).await, "work") != title {}
+    })
+    .await
+    .unwrap();
+}
+
+fn titled(snapshot: &TerminalActivitySnapshot, name: &str) -> Option<TerminalTitle> {
+    let TerminalActivitySnapshot::Known(sessions) = snapshot else {
+        return None;
+    };
+    sessions
+        .iter()
+        .find_map(|(session, activity)| (session.as_ref() == name).then(|| activity.title.clone()))
+        .flatten()
+}
+
+#[tokio::test]
 async fn direct_shell_does_not_inspect_tmux() {
     let root = tempfile::tempdir().unwrap();
     let fixture = fixture();
@@ -560,4 +588,111 @@ async fn resuming_a_paused_project_restores_its_pushes() {
     wait_for_observer_starts(fixture.path(), "work", 2).await;
     emit_output(fixture.path(), "work", "%output %0 ring\\007");
     assert!(push_service.wait_for(1, Duration::from_secs(8)).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn push_reaches_indexed_sessions_discovered_from_tmux() {
+    let root = tempfile::tempdir().unwrap();
+    let fixture = fixture();
+    write_panes(fixture.path(), "%0\twork\t1\tzsh\t\n%3\twork-7\t1\tzsh\t\n");
+    let push_service = FakePushService::start().await;
+    let server =
+        support::spawn_on_free_port(|port| spawn_server(port, root.path(), fixture.path(), true));
+    let device_secret = register_device(server.port(), push_service.port).await;
+    enable_project_push(server.port(), root.path()).await;
+
+    wait_for_observer_starts(fixture.path(), "work-7", 1).await;
+    emit_output(fixture.path(), "work-7", "%output %3 ring\\007");
+    assert!(push_service.wait_for(1, Duration::from_secs(8)).await);
+    let payload = push_service.payload(0, &device_secret);
+    assert_eq!(payload["notification"]["title"], "Work \u{b7} work-7");
+    assert_eq!(payload["notification"]["tag"], "work-7");
+}
+
+async fn saved_tab_names(root: &Path) -> Vec<String> {
+    let database = mimux_infra::db::build_runtime_pool(&mimux_infra::db::database_path_in(
+        &root.join("xdg-data"),
+    ))
+    .await
+    .unwrap();
+    let names = sqlx::query_scalar::<_, String>(
+        "SELECT session_name FROM project_terminal_tab ORDER BY session_name",
+    )
+    .fetch_all(&database)
+    .await
+    .unwrap();
+    database.close().await;
+    names
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ended_indexed_sessions_close_their_tabs_while_canonical_tabs_remain() {
+    use mimux_wire::pb::{
+        AddProfileProjectsRequest, CreateProfileRequest, OpenProfileTerminalTabRequest,
+        profile_service_client::ProfileServiceClient,
+        profile_terminal_tab_service_client::ProfileTerminalTabServiceClient,
+        project_service_client::ProjectServiceClient,
+    };
+    let root = tempfile::tempdir().unwrap();
+    let fixture = fixture();
+    write_panes(
+        fixture.path(),
+        "%0\twork\t1\tzsh\t\n%2\twork-1\t1\tzsh\t\n%3\twork-7\t1\tzsh\t\n",
+    );
+    let server =
+        support::spawn_on_free_port(|port| spawn_server(port, root.path(), fixture.path(), true));
+    let channel = support::connect(server.port()).await;
+    ProjectServiceClient::new(channel.clone())
+        .create_project(support::create_project_request(&support::new_project(
+            "WRK",
+            "Work",
+            root.path(),
+            "work",
+        )))
+        .await
+        .unwrap();
+    let mut profiles = ProfileServiceClient::new(channel.clone());
+    let profile_id = profiles
+        .create_profile(CreateProfileRequest {
+            profile_name: "work".to_owned(),
+        })
+        .await
+        .unwrap()
+        .into_inner()
+        .profile_id;
+    profiles
+        .add_profile_projects(AddProfileProjectsRequest {
+            profile_id,
+            project_ids: vec!["WRK".to_owned()],
+        })
+        .await
+        .unwrap();
+    let mut tabs = ProfileTerminalTabServiceClient::new(channel);
+    for session_name in ["work", "work-1", "work-7"] {
+        tabs.open_profile_terminal_tab(OpenProfileTerminalTabRequest {
+            host: None,
+            profile_id,
+            session_name: session_name.to_owned(),
+        })
+        .await
+        .unwrap();
+    }
+
+    let mut socket = connect(server.port()).await;
+    subscribe(&mut socket, &["work"]).await;
+    wait_for_scans(fixture.path(), 1).await;
+    assert_eq!(
+        saved_tab_names(root.path()).await,
+        ["work", "work-1", "work-7"]
+    );
+
+    write_panes(fixture.path(), "%2\twork-1\t1\tzsh\t\n");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+    while saved_tab_names(root.path()).await != ["work", "work-1"] {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the ended session's tab never closed"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
 }

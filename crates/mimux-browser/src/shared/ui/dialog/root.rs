@@ -2,6 +2,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use leptos::{context::Provider, html, prelude::*};
 use mimux_ui_contracts::test_ids;
+use wasm_bindgen::JsCast;
 
 static DIALOG_ID: AtomicUsize = AtomicUsize::new(0);
 
@@ -41,22 +42,19 @@ impl DialogControl {
     }
 
     pub(super) fn restore_focus(self) {
+        let Some(test_id) = self.trigger_test_id.get_value() else {
+            return;
+        };
+        let selector = format!(r#"button[data-testid="{test_id}"]"#);
+        let trigger = self
+            .boundary
+            .get()
+            .and_then(|boundary| boundary.query_selector(&selector).ok().flatten())
+            .or_else(|| document().query_selector(&selector).ok().flatten());
+        if let Some(trigger) =
+            trigger.and_then(|trigger| trigger.dyn_into::<web_sys::HtmlElement>().ok())
         {
-            use wasm_bindgen::JsCast;
-            let Some(test_id) = self.trigger_test_id.get_value() else {
-                return;
-            };
-            let selector = format!(r#"button[data-testid="{test_id}"]"#);
-            let trigger = self
-                .boundary
-                .get()
-                .and_then(|boundary| boundary.query_selector(&selector).ok().flatten())
-                .or_else(|| document().query_selector(&selector).ok().flatten());
-            if let Some(trigger) =
-                trigger.and_then(|trigger| trigger.dyn_into::<web_sys::HtmlElement>().ok())
-            {
-                let _ = trigger.focus();
-            }
+            let _ = trigger.focus();
         }
     }
 }

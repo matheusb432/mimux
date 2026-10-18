@@ -1,6 +1,6 @@
 use leptos::prelude::*;
 use mimux_models::{
-    ProjectAppearance, ProjectName, SessionName, TerminalTabTitleMode,
+    HostSession, ProjectAppearance, ProjectName, TerminalTabTitleMode,
     project::terminal_tab_title::ProjectTerminalTabTitle, terminal_activity::TerminalTitle,
 };
 
@@ -32,7 +32,7 @@ pub(crate) fn project_tab_text(
 pub(crate) fn ProjectTerminalTabTitleContent(
     #[prop(into)] appearance: Signal<ProjectAppearance>,
     project_name: ProjectName,
-    session_name: SessionName,
+    session_name: HostSession,
     #[prop(optional, into)] title_mode: Signal<TerminalTabTitleMode>,
     #[prop(optional, into)] terminal_title: Signal<Option<TerminalTitle>>,
 ) -> impl IntoView {
@@ -51,7 +51,7 @@ pub(crate) fn ProjectTerminalTabTitleContent(
                 tab_title.get(),
                 title_mode.get(),
                 project_name.as_ref(),
-                session_name.as_ref(),
+                &session_name.to_string(),
                 terminal_title.as_ref(),
             )
         })

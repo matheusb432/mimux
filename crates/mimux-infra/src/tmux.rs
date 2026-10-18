@@ -3,6 +3,7 @@
 use std::{
     path::Path,
     process::{Command, ExitStatus},
+    sync::Arc,
 };
 
 use anyhow::Context as _;
@@ -33,32 +34,39 @@ mod server_socket;
 ///
 /// let adapter = MultiplexerAdapter::new(Tmux::default(), "/home/user".into());
 /// ```
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Tmux {
-    executable: &'static str,
+    executable: Arc<str>,
     server_socket: TmuxServerSocket,
 }
 
 impl Default for Tmux {
     fn default() -> Self {
-        Self {
-            executable: "tmux",
-            server_socket: TmuxServerSocket::Default,
-        }
+        Self::at("tmux")
     }
 }
 
 impl Tmux {
-    #[cfg(test)]
-    pub(crate) const fn at(executable: &'static str) -> Self {
+    /// Drives `executable`, a path or a program name searched on `PATH`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use mimux_infra::{multiplexer::MultiplexerAdapter, tmux::Tmux};
+    ///
+    /// let tmux = Tmux::at("/usr/local/bin/tmux");
+    /// let adapter = MultiplexerAdapter::new(tmux, "/home/user".into());
+    /// ```
+    #[must_use]
+    pub fn at(executable: impl Into<Arc<str>>) -> Self {
         Self {
-            executable,
+            executable: executable.into(),
             server_socket: TmuxServerSocket::Default,
         }
     }
 
     #[cfg(all(test, unix))]
-    const fn with_server_socket(self, path: &'static std::path::Path) -> Self {
+    fn with_server_socket(self, path: &'static std::path::Path) -> Self {
         Self {
             server_socket: TmuxServerSocket::At(path),
             ..self
@@ -68,7 +76,7 @@ impl Tmux {
     /// Reports whether an unsuccessful tmux client exit only means that no server is running.
     ///
     /// Without a server there are no sessions or panes, so listing commands succeed empty.
-    fn exit_means_no_server(self, status: ExitStatus) -> bool {
+    fn exit_means_no_server(&self, status: ExitStatus) -> bool {
         status.code() == Some(1) && self.server_socket.is_unanswered()
     }
 }
@@ -111,8 +119,8 @@ impl MultiplexerDriver for Tmux {
     const LABEL: &'static str = "tmux";
     const VERSION_FLAG: &'static str = "-V";
 
-    fn executable(&self) -> &'static str {
-        self.executable
+    fn executable(&self) -> &str {
+        &self.executable
     }
 
     fn list_session_names(&self) -> Result<Vec<String>, String> {

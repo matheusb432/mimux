@@ -1,6 +1,7 @@
 //! File browsing, previews, uploads, and browser preferences.
 
 pub(crate) mod api;
+mod audio_playback;
 mod directory_pages;
 pub(crate) mod files_route;
 pub(crate) mod files_tour;

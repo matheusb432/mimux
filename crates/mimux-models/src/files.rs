@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use fuzzy_matcher::{FuzzyMatcher as _, skim::SkimMatcherV2};
+use fuzzy_matcher::skim::SkimMatcherV2;
 use thiserror::Error;
 
 /// A UTF-8 absolute host path received from a file request.
@@ -202,16 +202,14 @@ impl FileSearchMatchKind {
     }
 }
 
-/// Score and character offsets produced by the canonical file-search matcher.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct FileSearchMatch {
+/// Match precedence and score without display-only character offsets.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FileSearchRank {
     kind: FileSearchMatchKind,
     score: i64,
-    name_indices: Vec<usize>,
-    location_indices: Vec<usize>,
 }
 
-impl FileSearchMatch {
+impl FileSearchRank {
     #[must_use]
     pub const fn kind(&self) -> FileSearchMatchKind {
         self.kind
@@ -220,6 +218,26 @@ impl FileSearchMatch {
     #[must_use]
     pub const fn score(&self) -> i64 {
         self.score
+    }
+}
+
+/// Score and character offsets produced by the canonical file-search matcher.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FileSearchMatch {
+    rank: FileSearchRank,
+    name_indices: Vec<usize>,
+    location_indices: Vec<usize>,
+}
+
+impl FileSearchMatch {
+    #[must_use]
+    pub const fn kind(&self) -> FileSearchMatchKind {
+        self.rank.kind()
+    }
+
+    #[must_use]
+    pub const fn score(&self) -> i64 {
+        self.rank.score()
     }
 
     #[must_use]
@@ -247,6 +265,18 @@ impl Default for FileSearchMatcher {
 }
 
 impl FileSearchMatcher {
+    /// Ranks a path without computing character offsets for highlighting.
+    #[must_use]
+    pub fn rank_path(
+        &self,
+        query: &FileSearchQuery,
+        name: &str,
+        relative_path: &str,
+    ) -> Option<FileSearchRank> {
+        self.match_path_with_indices(query, name, relative_path, false)
+            .map(|matched| matched.rank)
+    }
+
     /// Matches a basename first, then its root-relative path.
     #[must_use]
     pub fn match_path(
@@ -255,31 +285,53 @@ impl FileSearchMatcher {
         name: &str,
         relative_path: &str,
     ) -> Option<FileSearchMatch> {
+        self.match_path_with_indices(query, name, relative_path, true)
+    }
+
+    fn match_path_with_indices(
+        &self,
+        query: &FileSearchQuery,
+        name: &str,
+        relative_path: &str,
+        with_indices: bool,
+    ) -> Option<FileSearchMatch> {
         if name.to_lowercase() == query.as_str().to_lowercase() {
             return Some(FileSearchMatch {
-                kind: FileSearchMatchKind::ExactName,
-                score: 0,
-                name_indices: (0..name.chars().count()).collect(),
+                rank: FileSearchRank {
+                    kind: FileSearchMatchKind::ExactName,
+                    score: 0,
+                },
+                name_indices: if with_indices {
+                    (0..name.chars().count()).collect()
+                } else {
+                    Vec::new()
+                },
                 location_indices: Vec::new(),
             });
         }
 
         let normalized_name = normalized_match_candidate(name);
-        if let Some((score, indices)) = self.matcher.fuzzy_indices(&normalized_name, query.as_str())
+        if let Some((score, indices)) =
+            self.matcher
+                .fuzzy(&normalized_name, query.as_str(), with_indices)
         {
             return Some(FileSearchMatch {
-                kind: FileSearchMatchKind::Name,
-                score,
+                rank: FileSearchRank {
+                    kind: FileSearchMatchKind::Name,
+                    score,
+                },
                 name_indices: visible_match_indices(&normalized_name, indices),
                 location_indices: Vec::new(),
             });
         }
 
         let normalized_path = normalized_match_candidate(relative_path);
-        let (score, indices) = self
-            .matcher
-            .fuzzy_indices(&normalized_path, query.as_str())?;
-        let name_start = if relative_path.ends_with(name) {
+        let (score, indices) =
+            self.matcher
+                .fuzzy(&normalized_path, query.as_str(), with_indices)?;
+        let name_start = if !with_indices {
+            0
+        } else if relative_path.ends_with(name) {
             relative_path
                 .chars()
                 .count()
@@ -293,8 +345,10 @@ impl FileSearchMatcher {
             .partition(|index| *index < name_start);
 
         Some(FileSearchMatch {
-            kind: FileSearchMatchKind::Path,
-            score,
+            rank: FileSearchRank {
+                kind: FileSearchMatchKind::Path,
+                score,
+            },
             name_indices: name_indices
                 .into_iter()
                 .map(|index| index - name_start)
@@ -315,6 +369,9 @@ fn normalized_match_candidate(candidate: &str) -> String {
 }
 
 fn visible_match_indices(candidate: &str, indices: Vec<usize>) -> Vec<usize> {
+    if indices.is_empty() {
+        return indices;
+    }
     let characters = candidate.chars().collect::<Vec<_>>();
     indices
         .into_iter()
@@ -520,6 +577,11 @@ impl UploadFileBytes {
     #[must_use]
     pub fn as_slice(&self) -> &[u8] {
         &self.0
+    }
+
+    #[must_use]
+    pub fn into_inner(self) -> Vec<u8> {
+        self.0
     }
 
     #[must_use]
@@ -866,5 +928,45 @@ mod tests {
             .unwrap();
 
         assert_eq!(search_match.name_indices(), &[0, 10]);
+    }
+
+    #[test]
+    fn ranking_without_highlights_preserves_matches_and_scores() {
+        let engine = FileSearchMatcher::default();
+        for query in [
+            "MY FILE",
+            "src main",
+            "rv",
+            "資料",
+            "i\u{307}stanbul.txt",
+            "ος",
+            "work file",
+            "src work",
+            "notes",
+            "missing",
+            "n l",
+        ] {
+            let query = FileSearchQuery::try_new(query.to_owned()).unwrap();
+            for (name, path) in [
+                ("My File", "notes/My File"),
+                ("main.rs", "src/bin/main.rs"),
+                ("relatório-você.md", "relatório-você.md"),
+                ("資料.rs", "src/資料.rs"),
+                ("İstanbul.txt", "notes/İstanbul.txt"),
+                ("ΟΣ", "notes/ΟΣ"),
+                ("work_file-name.rs", "src/deep/work_file-name.rs"),
+                ("notes.txt", "another/location"),
+            ] {
+                assert_eq!(
+                    engine
+                        .rank_path(&query, name, path)
+                        .map(|rank| (rank.kind(), rank.score())),
+                    engine
+                        .match_path(&query, name, path)
+                        .map(|matched| (matched.kind(), matched.score())),
+                    "query {query:?}, name {name:?}, path {path:?}",
+                );
+            }
+        }
     }
 }

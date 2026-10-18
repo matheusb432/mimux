@@ -1,4 +1,8 @@
 use leptos::prelude::*;
+use mimux_models::{
+    TerminalKeyCombination, TerminalKeyCombinationKey, TerminalKeyCombinationModifier,
+    TerminalNamedKey, TerminalPrintableKey,
+};
 use thiserror::Error;
 
 use super::{
@@ -11,68 +15,123 @@ use super::{
     selectable_tile::{SelectableTile, SelectableTilePresentation},
 };
 
-const KEY_COMBINATION_KEYS: &str = "abcdefghijklmnopqrstuvwxyz0123456789";
+const KEY_COMBINATION_CHARACTER_KEYS: &str = "abcdefghijklmnopqrstuvwxyz0123456789";
+const KEY_COMBINATION_SPECIAL_KEYS: [TerminalNamedKey; 14] = [
+    TerminalNamedKey::Escape,
+    TerminalNamedKey::Tab,
+    TerminalNamedKey::Enter,
+    TerminalNamedKey::Backspace,
+    TerminalNamedKey::Insert,
+    TerminalNamedKey::Delete,
+    TerminalNamedKey::ArrowLeft,
+    TerminalNamedKey::ArrowUp,
+    TerminalNamedKey::ArrowDown,
+    TerminalNamedKey::ArrowRight,
+    TerminalNamedKey::Home,
+    TerminalNamedKey::End,
+    TerminalNamedKey::PageUp,
+    TerminalNamedKey::PageDown,
+];
+const KEY_COMBINATION_FUNCTION_KEYS: [TerminalNamedKey; 12] = [
+    TerminalNamedKey::F1,
+    TerminalNamedKey::F2,
+    TerminalNamedKey::F3,
+    TerminalNamedKey::F4,
+    TerminalNamedKey::F5,
+    TerminalNamedKey::F6,
+    TerminalNamedKey::F7,
+    TerminalNamedKey::F8,
+    TerminalNamedKey::F9,
+    TerminalNamedKey::F10,
+    TerminalNamedKey::F11,
+    TerminalNamedKey::F12,
+];
 
-/// Selects the single modifier in a [`KeyCombination`].
+/// Holds a terminal key combination the picker can select: a lowercase ASCII alphanumeric key
+/// with one modifier, or a named key with an optional modifier.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum KeyCombinationModifier {
-    /// Selects the Control modifier.
-    Control,
-    /// Selects the Alt modifier.
-    Alt,
-}
-
-/// Holds one lowercase ASCII alphanumeric key and one modifier.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct KeyCombination {
-    key: char,
-    modifier: KeyCombinationModifier,
-}
+pub struct KeyCombination(TerminalKeyCombination);
 
 impl KeyCombination {
-    /// Constructs a combination and normalizes ASCII letters to lowercase.
-    pub fn try_new(
-        key: char,
-        modifier: KeyCombinationModifier,
-    ) -> Result<Self, KeyCombinationError> {
-        if !key.is_ascii_alphanumeric() {
-            return Err(KeyCombinationError { key });
+    pub fn try_new(combination: TerminalKeyCombination) -> Result<Self, KeyCombinationError> {
+        let selectable = match combination.key() {
+            TerminalKeyCombinationKey::Printable(key) => {
+                KEY_COMBINATION_CHARACTER_KEYS.contains(key.character())
+                    && combination.modifier().is_some()
+            }
+            TerminalKeyCombinationKey::Named(_) => true,
+        };
+        if selectable {
+            Ok(Self(combination))
+        } else {
+            Err(KeyCombinationError { combination })
         }
-
-        Ok(Self {
-            key: key.to_ascii_lowercase(),
-            modifier,
-        })
     }
 
-    /// Returns the normalized key.
     #[must_use]
-    pub const fn key(self) -> char {
-        self.key
-    }
-
-    /// Returns the selected modifier.
-    #[must_use]
-    pub const fn modifier(self) -> KeyCombinationModifier {
-        self.modifier
+    pub const fn terminal_combination(self) -> TerminalKeyCombination {
+        self.0
     }
 
     /// Formats the combination with caller-provided modifier labels.
     #[must_use]
     pub fn label(self, control_label: &str, alt_label: &str) -> String {
-        let modifier = match self.modifier {
-            KeyCombinationModifier::Control => control_label,
-            KeyCombinationModifier::Alt => alt_label,
-        };
-        format!("{modifier} + {}", self.key.to_ascii_uppercase())
+        let key = key_combination_key_label(self.0.key());
+        match self.0.modifier() {
+            Some(TerminalKeyCombinationModifier::Control) => format!("{control_label} + {key}"),
+            Some(TerminalKeyCombinationModifier::Alt) => format!("{alt_label} + {key}"),
+            None => key,
+        }
     }
 }
 
-/// Reports a key outside the picker's ASCII alphanumeric catalogue.
+/// Reports a combination outside the picker's catalogue.
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
-#[error("key combination requires an ASCII alphanumeric key, got {key:?}")]
+#[error("key combination {combination:?} is not selectable in the picker")]
 pub struct KeyCombinationError {
-    key: char,
+    combination: TerminalKeyCombination,
+}
+
+/// Returns the keycap text for one key combination key.
+#[must_use]
+pub fn key_combination_key_label(key: TerminalKeyCombinationKey) -> String {
+    match key {
+        TerminalKeyCombinationKey::Printable(key) => {
+            key.character().to_ascii_uppercase().to_string()
+        }
+        TerminalKeyCombinationKey::Named(key) => named_key_label(key).to_owned(),
+    }
+}
+
+const fn named_key_label(key: TerminalNamedKey) -> &'static str {
+    match key {
+        TerminalNamedKey::Enter => "Enter",
+        TerminalNamedKey::Escape => "Esc",
+        TerminalNamedKey::Tab => "Tab",
+        TerminalNamedKey::Backspace => "\u{232b}",
+        TerminalNamedKey::ArrowUp => "\u{2191}",
+        TerminalNamedKey::ArrowDown => "\u{2193}",
+        TerminalNamedKey::ArrowLeft => "\u{2190}",
+        TerminalNamedKey::ArrowRight => "\u{2192}",
+        TerminalNamedKey::Home => "Home",
+        TerminalNamedKey::End => "End",
+        TerminalNamedKey::PageUp => "PgUp",
+        TerminalNamedKey::PageDown => "PgDn",
+        TerminalNamedKey::Insert => "Ins",
+        TerminalNamedKey::Delete => "Del",
+        TerminalNamedKey::F1 => "F1",
+        TerminalNamedKey::F2 => "F2",
+        TerminalNamedKey::F3 => "F3",
+        TerminalNamedKey::F4 => "F4",
+        TerminalNamedKey::F5 => "F5",
+        TerminalNamedKey::F6 => "F6",
+        TerminalNamedKey::F7 => "F7",
+        TerminalNamedKey::F8 => "F8",
+        TerminalNamedKey::F9 => "F9",
+        TerminalNamedKey::F10 => "F10",
+        TerminalNamedKey::F11 => "F11",
+        TerminalNamedKey::F12 => "F12",
+    }
 }
 
 /// Supplies caller-owned copy for [`KeyCombinationPicker`].
@@ -82,6 +141,8 @@ pub struct KeyCombinationPickerLabels {
     pub description: String,
     pub empty: String,
     pub keys: String,
+    pub special_keys: String,
+    pub function_keys: String,
     pub modifiers: String,
     pub control: String,
     pub alt: String,
@@ -91,34 +152,41 @@ pub struct KeyCombinationPickerLabels {
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 struct KeyCombinationDraft {
-    key: Option<char>,
-    modifier: Option<KeyCombinationModifier>,
+    key: Option<TerminalKeyCombinationKey>,
+    modifier: Option<TerminalKeyCombinationModifier>,
 }
 
 impl KeyCombinationDraft {
-    const fn from_combination(combination: Option<KeyCombination>) -> Self {
-        match combination {
-            Some(combination) => Self {
-                key: Some(combination.key()),
-                modifier: Some(combination.modifier()),
-            },
-            None => Self {
-                key: None,
-                modifier: None,
-            },
+    fn from_combination(combination: Option<KeyCombination>) -> Self {
+        combination.map_or_else(Self::default, |combination| Self {
+            key: Some(combination.terminal_combination().key()),
+            modifier: combination.terminal_combination().modifier(),
+        })
+    }
+
+    fn select_key(&mut self, key: TerminalKeyCombinationKey) {
+        self.key = Some(key);
+        if self
+            .modifier
+            .is_some_and(|modifier| !key.supports_modifier(modifier))
+        {
+            self.modifier = None;
         }
     }
 
-    fn select_key(&mut self, key: char) {
-        self.key = Some(key);
+    fn supports_modifier(self, modifier: TerminalKeyCombinationModifier) -> bool {
+        self.key.is_none_or(|key| key.supports_modifier(modifier))
     }
 
-    fn toggle_modifier(&mut self, modifier: KeyCombinationModifier) {
-        self.modifier = (self.modifier != Some(modifier)).then_some(modifier);
+    fn toggle_modifier(&mut self, modifier: TerminalKeyCombinationModifier) {
+        if self.supports_modifier(modifier) {
+            self.modifier = (self.modifier != Some(modifier)).then_some(modifier);
+        }
     }
 
     fn combination(self) -> Option<KeyCombination> {
-        KeyCombination::try_new(self.key?, self.modifier?).ok()
+        let combination = TerminalKeyCombination::try_new(self.key?, self.modifier).ok()?;
+        KeyCombination::try_new(combination).ok()
     }
 }
 
@@ -179,10 +247,11 @@ fn KeyCombinationPickerSheet(
     });
     let apply_disabled = Signal::derive(move || draft.get().combination().is_none());
     let keys_test_id = StoredValue::new(format!("{test_id}-keys"));
+    let special_keys_test_id = StoredValue::new(format!("{test_id}-special-keys"));
+    let function_keys_test_id = StoredValue::new(format!("{test_id}-function-keys"));
+    let key_test_id_prefix = StoredValue::new(format!("{test_id}-key"));
     let modifiers_test_id = StoredValue::new(format!("{test_id}-modifiers"));
     let apply_test_id = StoredValue::new(format!("{test_id}-apply"));
-    let test_id = StoredValue::new(test_id);
-
     view! {
         <DialogSheet
             close_label=labels.get_value().close
@@ -191,40 +260,7 @@ fn KeyCombinationPickerSheet(
             presentation=DialogSheetPresentation::Floating
         >
             <div class="ui-key-combination-sheet-content">
-                <p class="ui-key-combination-heading">{labels.get_value().keys}</p>
-                <div
-                    class="ui-key-combination-grid"
-                    role="group"
-                    aria-label=labels.get_value().keys
-                    data-testid=keys_test_id.get_value()
-                >
-                    {KEY_COMBINATION_KEYS
-                        .chars()
-                        .map(|key| {
-                            let label = key.to_ascii_uppercase().to_string();
-                            let aria_label = label.clone();
-                            let title = label.clone();
-                            let key_test_id = format!("{}-key-{key}", test_id.get_value());
-                            view! {
-                                <SelectableTile
-                                    aria_label
-                                    title
-                                    selected=Signal::derive(move || draft.get().key == Some(key))
-                                    test_id=key_test_id
-                                    on_click=Callback::new(move |()| {
-                                        draft.update(|draft| draft.select_key(key));
-                                    })
-                                >
-                                    <span class="ui-key-combination-key">{label}</span>
-                                </SelectableTile>
-                            }
-                        })
-                        .collect_view()}
-                </div>
-
-                <p class="ui-key-combination-heading ui-key-combination-heading-modifiers">
-                    {labels.get_value().modifiers}
-                </p>
+                <p class="ui-key-combination-heading">{labels.get_value().modifiers}</p>
                 <div
                     class="ui-key-combination-modifier-grid"
                     role="group"
@@ -232,8 +268,8 @@ fn KeyCombinationPickerSheet(
                     data-testid=modifiers_test_id.get_value()
                 >
                     {[
-                        (KeyCombinationModifier::Control, labels.get_value().control),
-                        (KeyCombinationModifier::Alt, labels.get_value().alt),
+                        (TerminalKeyCombinationModifier::Control, labels.get_value().control),
+                        (TerminalKeyCombinationModifier::Alt, labels.get_value().alt),
                     ]
                         .into_iter()
                         .map(|(modifier, label)| {
@@ -245,6 +281,9 @@ fn KeyCombinationPickerSheet(
                                     selected=Signal::derive(move || {
                                         draft.get().modifier == Some(modifier)
                                     })
+                                    disabled=Signal::derive(move || {
+                                        !draft.get().supports_modifier(modifier)
+                                    })
                                     on_click=Callback::new(move |()| {
                                         draft.update(|draft| draft.toggle_modifier(modifier));
                                     })
@@ -255,6 +294,37 @@ fn KeyCombinationPickerSheet(
                         })
                         .collect_view()}
                 </div>
+                <KeyCombinationKeyGrid
+                    heading=labels.get_value().keys
+                    keys=KEY_COMBINATION_CHARACTER_KEYS
+                        .chars()
+                        .filter_map(|key| TerminalPrintableKey::try_new(key).ok())
+                        .map(TerminalKeyCombinationKey::Printable)
+                        .collect()
+                    draft
+                    test_id=keys_test_id.get_value()
+                    key_test_id_prefix=key_test_id_prefix.get_value()
+                />
+                <KeyCombinationKeyGrid
+                    heading=labels.get_value().special_keys
+                    keys=KEY_COMBINATION_SPECIAL_KEYS
+                        .into_iter()
+                        .map(TerminalKeyCombinationKey::Named)
+                        .collect()
+                    draft
+                    test_id=special_keys_test_id.get_value()
+                    key_test_id_prefix=key_test_id_prefix.get_value()
+                />
+                <KeyCombinationKeyGrid
+                    heading=labels.get_value().function_keys
+                    keys=KEY_COMBINATION_FUNCTION_KEYS
+                        .into_iter()
+                        .map(TerminalKeyCombinationKey::Named)
+                        .collect()
+                    draft
+                    test_id=function_keys_test_id.get_value()
+                    key_test_id_prefix=key_test_id_prefix.get_value()
+                />
             </div>
             <DialogActions slot:actions>
                 <IconButton
@@ -276,37 +346,101 @@ fn KeyCombinationPickerSheet(
     }
 }
 
+#[component]
+fn KeyCombinationKeyGrid(
+    heading: String,
+    keys: Vec<TerminalKeyCombinationKey>,
+    draft: RwSignal<KeyCombinationDraft>,
+    test_id: String,
+    key_test_id_prefix: String,
+) -> impl IntoView {
+    view! {
+        <p class="ui-key-combination-heading">{heading.clone()}</p>
+        <div class="ui-key-combination-grid" role="group" aria-label=heading data-testid=test_id>
+            {keys
+                .into_iter()
+                .map(|key| {
+                    let label = key_combination_key_label(key);
+                    let key_test_id = format!("{key_test_id_prefix}-{key}");
+                    view! {
+                        <SelectableTile
+                            aria_label=label.clone()
+                            title=label.clone()
+                            selected=Signal::derive(move || draft.get().key == Some(key))
+                            test_id=key_test_id
+                            on_click=Callback::new(move |()| {
+                                draft.update(|draft| draft.select_key(key));
+                            })
+                        >
+                            <span class="ui-key-combination-key">{label}</span>
+                        </SelectableTile>
+                    }
+                })
+                .collect_view()}
+        </div>
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn combination_normalizes_letters_and_rejects_punctuation() {
-        let combination = KeyCombination::try_new('W', KeyCombinationModifier::Alt);
+    fn key(value: &str) -> TerminalKeyCombinationKey {
+        value.parse::<TerminalKeyCombinationKey>().unwrap()
+    }
 
-        assert_eq!(
-            combination,
-            Ok(KeyCombination {
-                key: 'w',
-                modifier: KeyCombinationModifier::Alt,
-            })
-        );
-        assert!(KeyCombination::try_new('-', KeyCombinationModifier::Control).is_err());
+    fn combination(
+        value: &str,
+        modifier: Option<TerminalKeyCombinationModifier>,
+    ) -> Result<KeyCombination, KeyCombinationError> {
+        KeyCombination::try_new(TerminalKeyCombination::try_new(key(value), modifier).unwrap())
     }
 
     #[test]
-    fn draft_requires_both_selections_and_toggles_the_active_modifier_off() {
+    fn character_keys_require_a_cataloged_key_and_a_modifier() {
+        assert!(combination("w", Some(TerminalKeyCombinationModifier::Alt)).is_ok());
+        assert!(combination("w", None).is_err());
+        assert!(combination("W", Some(TerminalKeyCombinationModifier::Alt)).is_err());
+        assert!(combination("-", Some(TerminalKeyCombinationModifier::Alt)).is_err());
+    }
+
+    #[test]
+    fn named_keys_accept_an_optional_modifier() {
+        assert!(combination("page_up", None).is_ok());
+        assert_eq!(
+            combination("end", Some(TerminalKeyCombinationModifier::Control))
+                .unwrap()
+                .label("Ctrl", "Alt"),
+            "Ctrl + End"
+        );
+    }
+
+    #[test]
+    fn draft_requires_a_modifier_for_characters_and_toggles_the_active_modifier_off() {
         let mut draft = KeyCombinationDraft::default();
-        draft.select_key('l');
+        draft.select_key(key("l"));
         assert_eq!(draft.combination(), None);
 
-        draft.toggle_modifier(KeyCombinationModifier::Control);
+        draft.toggle_modifier(TerminalKeyCombinationModifier::Control);
         assert_eq!(
             draft.combination(),
-            KeyCombination::try_new('l', KeyCombinationModifier::Control).ok()
+            combination("l", Some(TerminalKeyCombinationModifier::Control)).ok()
         );
 
-        draft.toggle_modifier(KeyCombinationModifier::Control);
+        draft.toggle_modifier(TerminalKeyCombinationModifier::Control);
         assert_eq!(draft.combination(), None);
+    }
+
+    #[test]
+    fn draft_drops_and_blocks_modifiers_the_selected_key_cannot_send() {
+        let mut draft = KeyCombinationDraft::default();
+        draft.toggle_modifier(TerminalKeyCombinationModifier::Control);
+        draft.select_key(key("enter"));
+        assert_eq!(draft.combination(), combination("enter", None).ok());
+
+        draft.toggle_modifier(TerminalKeyCombinationModifier::Control);
+        assert_eq!(draft.modifier, None);
+        assert!(!draft.supports_modifier(TerminalKeyCombinationModifier::Control));
+        assert!(draft.supports_modifier(TerminalKeyCombinationModifier::Alt));
     }
 }

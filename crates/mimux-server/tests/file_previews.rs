@@ -2,10 +2,7 @@
 
 //! Native HTML responses share file-read limits and paired-device isolation.
 
-use std::{
-    path::Path,
-    process::{Command, Stdio},
-};
+use std::{path::Path, process::Stdio};
 
 use mimux_wire::{
     file_preview::{self, FilePreviewRequest},
@@ -30,9 +27,8 @@ const PREVIEW_FILE_NAME_ENCODED: &str = if cfg!(windows) {
 fn spawn(workspace: &Path) -> support::ServerProcess {
     support::migrate_data_home(&workspace.join(".run/dev-state/data"));
     support::spawn_on_free_port(|port| {
-        Command::new(env!("CARGO_BIN_EXE_mimux-server"))
+        support::server_command(workspace, &[])
             .args(["--hermetic", "--port", &port.to_string()])
-            .current_dir(workspace)
             .stdout(Stdio::piped())
             .spawn()
             .unwrap()
@@ -300,6 +296,8 @@ async fn mounted_previews_follow_local_links_and_pairing_revocation() {
         let viewer = response.text().await.unwrap();
         assert!(viewer.contains("Return to Mimux"));
         assert!(viewer.contains("Restore original"));
+        assert!(viewer.contains(file_preview::FRAME_PERMISSIONS));
+        assert!(viewer.contains("/audio-session.js"));
         assert!(
             viewer
                 .contains("sandbox=\"allow-scripts allow-popups allow-popups-to-escape-sandbox\"")
@@ -321,6 +319,157 @@ async fn mounted_previews_follow_local_links_and_pairing_revocation() {
             .unwrap()
             .contains("This preview has expired or is unavailable.")
     );
+}
+
+#[tokio::test]
+async fn audio_preview_ranges_preserve_pairing_and_exact_bytes() {
+    let workspace = tempfile::tempdir().unwrap();
+    let server = spawn(workspace.path());
+    let origin = format!("http://127.0.0.1:{}", server.port());
+    let path = workspace.path().join("sound.wav");
+    let bytes = b"0123456789";
+    std::fs::write(&path, bytes).unwrap();
+    let client = Client::new();
+    let (cookie, _) = pair(server.port(), &origin).await;
+    let direct = format!(
+        "{origin}{}",
+        FilePreviewRequest {
+            path: path.to_str().unwrap().to_owned(),
+        }
+        .url()
+    );
+    let mounted = mount(&client, &origin, &path, Some(&cookie)).await;
+    let partial = StatusCode::PARTIAL_CONTENT;
+    let unsatisfiable = StatusCode::RANGE_NOT_SATISFIABLE;
+    for url in [direct.as_str(), mounted.as_str()] {
+        for (range, status, content_range, expected) in [
+            ("bytes=0-1", partial, Some("bytes 0-1/10"), &bytes[..2]),
+            ("bytes=4-", partial, Some("bytes 4-9/10"), &bytes[4..]),
+            ("bytes=-3", partial, Some("bytes 7-9/10"), &bytes[7..]),
+            ("bytes=8-99", partial, Some("bytes 8-9/10"), &bytes[8..]),
+            ("bytes=-99", partial, Some("bytes 0-9/10"), bytes.as_slice()),
+            ("bytes=10-", unsatisfiable, Some("bytes */10"), &b""[..]),
+            ("bytes=-0", unsatisfiable, Some("bytes */10"), &b""[..]),
+            ("bytes=3-1", StatusCode::OK, None, bytes.as_slice()),
+            ("bytes=0-1,4-5", StatusCode::OK, None, bytes.as_slice()),
+            ("nonsense", StatusCode::OK, None, bytes.as_slice()),
+        ] {
+            let response = client
+                .get(url)
+                .header(header::COOKIE, &cookie)
+                .header(header::REFERER, format!("{origin}/"))
+                .header(header::RANGE, range)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), status, "{range}");
+            assert_eq!(response.headers()[header::ACCEPT_RANGES], "bytes");
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+            assert_eq!(
+                response
+                    .headers()
+                    .get(header::CONTENT_RANGE)
+                    .map(|v| v.to_str().unwrap()),
+                content_range
+            );
+            assert_eq!(response.bytes().await.unwrap().as_ref(), expected);
+        }
+        let response = client
+            .get(url)
+            .header(header::COOKIE, &cookie)
+            .header(header::REFERER, format!("{origin}/"))
+            .header(header::RANGE, "bytes=0-1")
+            .header(header::IF_RANGE, "\"outdated\"")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.bytes().await.unwrap().as_ref(), bytes);
+        let response = client
+            .head(url)
+            .header(header::COOKIE, &cookie)
+            .header(header::REFERER, format!("{origin}/"))
+            .header(header::RANGE, "bytes=0-1")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CONTENT_LENGTH], "10");
+        assert!(response.bytes().await.unwrap().is_empty());
+    }
+    let response = client
+        .get(direct)
+        .header(header::RANGE, "bytes=0-1")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn opaque_preview_scripts_can_fetch_audio_only_with_a_live_directory_grant() {
+    let workspace = tempfile::tempdir().unwrap();
+    let server = spawn(workspace.path());
+    let origin = format!("http://127.0.0.1:{}", server.port());
+    let path = workspace.path().join("audition.html");
+    std::fs::write(&path, "<button>Play</button>").unwrap();
+    std::fs::write(workspace.path().join("sound.wav"), b"audio fixture").unwrap();
+    let client = Client::new();
+    let (cookie, device_id) = pair(server.port(), &origin).await;
+    let url = mount(&client, &origin, &path, Some(&cookie))
+        .await
+        .join("sound.wav")
+        .unwrap();
+    let response = client
+        .get(url.clone())
+        .header(header::ORIGIN, "null")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN],
+        "null"
+    );
+    assert_eq!(response.bytes().await.unwrap().as_ref(), b"audio fixture");
+
+    let direct = format!(
+        "{origin}{}",
+        FilePreviewRequest {
+            path: workspace
+                .path()
+                .join("sound.wav")
+                .to_str()
+                .unwrap()
+                .to_owned(),
+        }
+        .url()
+    );
+    let response = client
+        .get(direct)
+        .header(header::ORIGIN, "null")
+        .header(header::COOKIE, cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert!(
+        !response
+            .headers()
+            .contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+    );
+
+    let mut host = ConnectionServiceClient::new(support::connect(server.port()).await);
+    host.revoke_paired_device(RevokePairedDeviceRequest { device_id })
+        .await
+        .unwrap();
+    let response = client
+        .get(url)
+        .header(header::ORIGIN, "null")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::GONE);
 }
 
 #[tokio::test]

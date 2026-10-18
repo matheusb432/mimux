@@ -51,10 +51,7 @@ impl KeybarDraft {
 
     pub(super) fn remove(&mut self, target: TerminalActionId) -> Result<(), KeybarDraftError> {
         let mut placements = self.placements().to_vec();
-        let index = placements
-            .iter()
-            .position(|candidate| *candidate == target)
-            .ok_or(KeybarDraftError::Missing)?;
+        let index = placement_index(&placements, target)?;
         placements.remove(index);
         self.replace(placements)
     }
@@ -65,10 +62,7 @@ impl KeybarDraft {
         direction: MoveDirection,
     ) -> Result<(), KeybarDraftError> {
         let mut placements = self.placements().to_vec();
-        let index = placements
-            .iter()
-            .position(|candidate| *candidate == target)
-            .ok_or(KeybarDraftError::Missing)?;
+        let index = placement_index(&placements, target)?;
         let destination = match direction {
             MoveDirection::Up if index > 0 => index - 1,
             MoveDirection::Down if index + 1 < placements.len() => index + 1,
@@ -89,10 +83,7 @@ impl KeybarDraft {
         if destination >= placements.len() {
             return Err(KeybarDraftError::MoveUnavailable);
         }
-        let index = placements
-            .iter()
-            .position(|candidate| *candidate == target)
-            .ok_or(KeybarDraftError::Missing)?;
+        let index = placement_index(&placements, target)?;
         let action = placements.remove(index);
         placements.insert(destination, action);
         self.replace(placements)
@@ -103,6 +94,16 @@ impl KeybarDraft {
             .map_err(|_| KeybarDraftError::Invalid)?;
         Ok(())
     }
+}
+
+fn placement_index(
+    placements: &[TerminalActionId],
+    target: TerminalActionId,
+) -> Result<usize, KeybarDraftError> {
+    placements
+        .iter()
+        .position(|candidate| *candidate == target)
+        .ok_or(KeybarDraftError::Missing)
 }
 
 #[cfg(test)]

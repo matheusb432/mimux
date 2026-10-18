@@ -116,6 +116,7 @@ pub(crate) async fn upload(
         })?;
     let data = UploadFileBytes::try_new(data)
         .map_err(|error| Error::InvalidInvocation(error.to_string()))?;
+    let size_bytes = data.size_bytes_u64();
     let path = match project {
         Some(project) => {
             client
@@ -124,7 +125,7 @@ pub(crate) async fn upload(
                     project_id: project.to_string(),
                     directory_path: mimux_models::host_path::to_text(arguments.to.as_path()),
                     file_name: name.as_str().to_owned(),
-                    data: data.as_slice().to_vec(),
+                    data: data.into_inner(),
                 }))
                 .await
                 .map_err(|status| rpc::error(&status))?
@@ -137,7 +138,7 @@ pub(crate) async fn upload(
                 .upload_file(upload_request(pb::UploadFileRequest {
                     directory_path: mimux_models::host_path::to_text(arguments.to.as_path()),
                     file_name: name.as_str().to_owned(),
-                    data: data.as_slice().to_vec(),
+                    data: data.into_inner(),
                 }))
                 .await
                 .map_err(|status| rpc::error(&status))?
@@ -148,7 +149,7 @@ pub(crate) async fn upload(
     if arguments.json {
         Outcome::json(
             ExitCode::Success,
-            &json!({"path": path, "size_bytes": data.size_bytes_u64()}),
+            &json!({"path": path, "size_bytes": size_bytes}),
         )
     } else {
         Ok(Outcome::success(format!("Uploaded: {path}")))

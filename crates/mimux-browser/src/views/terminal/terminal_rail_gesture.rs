@@ -1,6 +1,6 @@
 use leptos::{html, prelude::*};
 use leptos_use::use_event_listener;
-use mimux_models::SessionName;
+use mimux_models::HostSession;
 
 use super::{
     terminal_model::terminal_tabs::TerminalTabDirection,
@@ -13,16 +13,16 @@ use crate::{
 
 struct Drag {
     generation: SessionGeneration,
-    from: SessionName,
-    previous: Option<SessionName>,
-    next: Option<SessionName>,
+    from: HostSession,
+    previous: Option<HostSession>,
+    next: Option<HostSession>,
     width: f64,
     displacement: i32,
     preview_enabled: bool,
 }
 
 impl Drag {
-    fn target(&self) -> Option<&SessionName> {
+    fn target(&self) -> Option<&HostSession> {
         if self.displacement < 0 {
             self.next.as_ref()
         } else {
@@ -41,11 +41,11 @@ pub(super) struct TerminalRailGesture {
     rail: TabRailScrub,
     drag: StoredValue<Option<Drag>>,
     terminals: TerminalSessionsContext,
-    navigate: Callback<SessionName>,
+    navigate: Callback<HostSession>,
 }
 
 impl TerminalRailGesture {
-    pub(super) fn provide(viewport: NodeRef<html::Div>, navigate: Callback<SessionName>) {
+    pub(super) fn provide(viewport: NodeRef<html::Div>, navigate: Callback<HostSession>) {
         let preference = expect_context::<WorkspaceRailPreference>();
         let rail = TabRailScrub::with_swipe_preview(preference.swipe_preview_enabled);
         provide_context(rail);
@@ -84,7 +84,7 @@ impl TerminalRailGesture {
         self,
         generation: SessionGeneration,
         displacement: i32,
-        resolve: Callback<TerminalTabDirection, Option<SessionName>>,
+        resolve: Callback<TerminalTabDirection, Option<HostSession>>,
     ) {
         let Some(from) = self.terminals.active_terminal.get_untracked() else {
             return;
@@ -128,7 +128,7 @@ impl TerminalRailGesture {
             drag.displacement = displacement;
             if drag.preview_enabled {
                 self.rail.preview(
-                    drag.target().unwrap_or(&drag.from).as_ref(),
+                    &drag.target().unwrap_or(&drag.from).to_string(),
                     drag.progress(),
                 );
             }
@@ -179,7 +179,7 @@ impl TerminalRailGesture {
         }
     }
 
-    pub(super) fn navigate(self, name: SessionName) {
+    pub(super) fn navigate(self, name: HostSession) {
         self.reset();
         self.navigate.run(name);
     }

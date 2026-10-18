@@ -16,12 +16,14 @@ use super::{
     Connected, Field, Focus, Notice, Picker, Section, Target, cursor_demo,
     keymap::{KeyChord, PickerCommand},
     profile_projects::{Membership, ProfileProjectsEditor, ProjectEntry},
+    search::SessionMatch,
     shaders::ShaderRow,
 };
 
 const ACCENT: Color = Color::Rgb(238, 167, 90);
 const ON_ACCENT: Color = Color::Rgb(28, 24, 20);
 const SELECTION_BACKGROUND: Color = Color::Rgb(56, 47, 40);
+const HOVER_BACKGROUND: Color = Color::Rgb(32, 32, 30);
 const SELECTION_FOREGROUND: Color = Color::Rgb(246, 238, 228);
 const SELECTION_MUTED: Color = Color::Rgb(176, 162, 148);
 const KEYCAP_BACKGROUND: Color = Color::Rgb(68, 60, 52);
@@ -48,7 +50,7 @@ const TAB_GAP: u16 = 1;
 const SELECTION_MARKER_WIDTH: u16 = 2;
 const SESSION_NAME_WIDTH_MIN: u16 = 8;
 const SESSION_NAME_WIDTH_MAX: u16 = 28;
-const SESSION_STATUS_WIDTH: u16 = 11;
+const SESSION_STATUS_WIDTH: u16 = 15;
 const SESSIONS_PROJECT_WIDTH_MIN: u16 = 52;
 const PROJECT_NAME_WIDTH_MIN: u16 = 8;
 const PROJECT_NAME_WIDTH_MAX: u16 = 24;
@@ -92,21 +94,35 @@ impl Chip {
     }
 }
 
-/// How a session row reads, from its saved tab and multiplexer state.
+/// How a session row reads, from its saved tab, multiplexer, and host state.
 #[derive(Clone, Copy)]
 enum SessionStatus {
+    Available,
     Detached,
     Open,
+    /// A remote tab whose host did not answer its latest listing.
+    Reconnecting,
+    /// A remote session whose host did not answer its latest listing.
+    Unreachable,
     Running,
     Idle,
 }
 
 impl SessionStatus {
     fn of(entry: &SessionEntry, state: &State) -> Self {
-        if state.stopped.contains(&entry.session) {
+        let offline = super::offline_host(state, entry).is_some();
+        if !entry.in_profile {
+            Self::Available
+        } else if super::is_detached(state, entry) {
             Self::Detached
-        } else if state.tabs.contains(&entry.session) {
-            Self::Open
+        } else if super::has_tab(state, entry) {
+            if offline {
+                Self::Reconnecting
+            } else {
+                Self::Open
+            }
+        } else if offline {
+            Self::Unreachable
         } else if entry.live {
             Self::Running
         } else {
@@ -116,24 +132,104 @@ impl SessionStatus {
 
     const fn badge(self) -> (&'static str, Color) {
         match self {
+            Self::Available => ("outside profile", MUTED),
             Self::Detached => ("◌ detached", WARNING),
             Self::Open => ("● open", SUCCESS),
+            Self::Reconnecting => ("◌ reconnecting", WARNING),
+            Self::Unreachable => ("◌ offline", MUTED),
             Self::Running => ("▸ running", INFO),
             Self::Idle => ("○ new", MUTED),
         }
     }
 
-    /// Names what Enter does, since opening a session that is not running starts it.
-    const fn verb(self, live: bool) -> &'static str {
-        if !live {
+    /// Names what Enter does, since opening a session that is not running on a reachable host
+    /// starts it.
+    const fn verb(self, entry_starts: bool) -> &'static str {
+        if matches!(self, Self::Available) {
+            return "↵ add & open";
+        }
+        if entry_starts {
             return "↵ start";
         }
         match self {
             Self::Detached => "↵ reattach",
-            Self::Open => "↵ switch",
-            Self::Running | Self::Idle => "↵ attach",
+            Self::Open | Self::Reconnecting => "↵ switch",
+            Self::Running | Self::Idle | Self::Unreachable | Self::Available => "↵ attach",
         }
     }
+
+    const fn has_tab(self) -> bool {
+        matches!(self, Self::Open | Self::Detached | Self::Reconnecting)
+    }
+}
+
+const HOST_OFFER_MARK: &str = "+ ";
+const OFFER_HOST_PREVIOUS: &str = "◀ ";
+const OFFER_HOST_NEXT: &str = " ▶ ";
+
+/// Labels a remote session with its host, as desktop tab titles do, and a host offer as
+/// `+ host: session`, or `+ ◀ host ▶ session` when it can switch hosts.
+fn session_label_width(entry: &SessionEntry, matched: &SessionMatch) -> u16 {
+    let offer_width = if entry.host_offer {
+        text_width(HOST_OFFER_MARK)
+    } else {
+        0
+    };
+    let host_width = entry.host.as_ref().map_or(0, |host| {
+        if cycles_offer_hosts(matched) {
+            text_width(OFFER_HOST_PREVIOUS) + text_width(host) + text_width(OFFER_HOST_NEXT)
+        } else {
+            text_width(host) + 2
+        }
+    });
+    offer_width + host_width + text_width(&entry.session)
+}
+
+const fn cycles_offer_hosts(matched: &SessionMatch) -> bool {
+    matched.offer_hosts.len() > 1
+}
+
+/// Returns the row's label in `name` and, for an offer that can switch hosts, the areas of its
+/// previous and next arrows.
+fn session_row_label(
+    entry: &SessionEntry,
+    matched: &SessionMatch,
+    name: Rect,
+    selected: bool,
+) -> (Line<'static>, Vec<(Rect, bool)>) {
+    let mut label = Vec::new();
+    let mut arrows = Vec::new();
+    if entry.host_offer {
+        label.push(Span::styled(HOST_OFFER_MARK, Style::new().fg(ACCENT)));
+    }
+    if let Some(host) = &entry.host {
+        let host_spans = highlight(host, &matched.host_positions, Style::new().fg(INFO));
+        if cycles_offer_hosts(matched) {
+            let arrow = Style::new().fg(if selected { ACCENT } else { MUTED });
+            let previous_x = name.x + text_width(HOST_OFFER_MARK);
+            let next_x = previous_x + text_width(OFFER_HOST_PREVIOUS) + text_width(host);
+            for (x, forward) in [(previous_x, false), (next_x, true)] {
+                arrows.push((Rect::new(x, name.y, 2, 1).intersection(name), forward));
+            }
+            label.push(Span::styled(OFFER_HOST_PREVIOUS, arrow));
+            label.extend(host_spans);
+            label.push(Span::styled(OFFER_HOST_NEXT, arrow));
+        } else {
+            label.extend(host_spans);
+            label.push(Span::styled(": ", Style::new().fg(INFO)));
+        }
+    }
+    let name_style = if selected {
+        Style::new().bold()
+    } else {
+        Style::new()
+    };
+    label.extend(highlight(
+        &entry.session,
+        &matched.session_positions,
+        name_style,
+    ));
+    (Line::from(label), arrows)
 }
 
 impl Picker {
@@ -175,8 +271,11 @@ impl Picker {
             ])
             .areas(body);
             self.render_tabs(frame, tabs);
+            if self.shader_editor.is_some() || self.projects_editor.is_some() {
+                self.targets.clear();
+            }
             match self.section {
-                _ if self.shader_editing.is_some() => self.render_shader_editor(frame, content),
+                _ if self.shader_editor.is_some() => self.render_shader_editor(frame, content),
                 _ if self.projects_editor.is_some() => self.render_profile_projects(frame, content),
                 Section::Sessions => self.render_sessions(frame, content),
                 Section::Profiles => self.render_profiles(frame, content),
@@ -191,6 +290,24 @@ impl Picker {
         );
         self.render_footer(frame, footer_area, footer);
         self.render_kill_confirmation(frame);
+        self.render_hover(frame);
+    }
+
+    fn render_hover(&self, frame: &mut Frame<'_>) {
+        let Some((area, _)) = self.hovered_target() else {
+            return;
+        };
+        for position in area.positions() {
+            let cell = &mut frame.buffer_mut()[position];
+            cell.bg = match cell.bg {
+                Color::Rgb(red, green, blue) => Color::Rgb(
+                    red.saturating_add(8),
+                    green.saturating_add(8),
+                    blue.saturating_add(8),
+                ),
+                _ => HOVER_BACKGROUND,
+            };
+        }
     }
 
     fn spinner(&self) -> &'static str {
@@ -216,13 +333,13 @@ impl Picker {
                     .and_then(|profile| terminal_color(&profile.color))
                     .unwrap_or(ACCENT);
                 let name = profile.map_or("missing profile", |profile| profile.name.as_str());
-                let open = desktop.state.tabs.len();
+                let open = desktop.state.tabs.len() + desktop.state.remote_tabs.len();
                 let running = desktop
                     .state
                     .catalog
                     .sessions
                     .iter()
-                    .filter(|entry| entry.live)
+                    .filter(|entry| entry.in_profile && entry.live)
                     .count();
                 vec![
                     Span::styled("◆ ", Style::new().fg(color)),
@@ -280,7 +397,10 @@ impl Picker {
                     Rect::new(x, rule.y, width, 1).intersection(rule),
                 );
             }
-            self.targets.push((label_area, Target::Section(section)));
+            self.targets.push((
+                Rect::new(x, area.y, width + TAB_GAP, area.height).intersection(area),
+                Target::Section(section),
+            ));
             x = x.saturating_add(width + TAB_GAP);
         }
     }
@@ -359,24 +479,27 @@ impl Picker {
                 text,
             );
         }
-        let visible_query: String = {
-            let characters: Vec<char> = query.chars().collect();
-            let skipped = characters
-                .len()
-                .saturating_sub(usize::from(text.width.saturating_sub(1)));
-            characters[skipped..].iter().collect()
+        let query_area = Rect {
+            width: text.width.saturating_sub(1),
+            ..text
         };
+        let query_width = text_width(query);
+        let query_line = Line::styled(query, Style::new().bold());
         frame.render_widget(
-            Span::styled(visible_query.clone(), Style::new().bold()),
-            text,
+            if query_width > query_area.width {
+                query_line.right_aligned()
+            } else {
+                query_line
+            },
+            query_area,
         );
         frame.render_widget(
             Line::styled(count, Style::new().fg(MUTED)).right_aligned(),
             count_area,
         );
-        if focused {
+        if focused && text.width > 0 {
             frame.set_cursor_position(Position::new(
-                text.x.saturating_add(text_width(&visible_query)),
+                text.x.saturating_add(query_width.min(query_area.width)),
                 text.y,
             ));
         }
@@ -420,8 +543,8 @@ impl Picker {
             render_empty(
                 frame,
                 list,
-                "This profile has no project sessions.",
-                "Add projects to it from Profiles.",
+                "No project sessions are available.",
+                "Add or activate a project to see its sessions here.",
             );
             return;
         }
@@ -430,11 +553,20 @@ impl Picker {
                 frame,
                 list,
                 &format!("No session matches “{}”", self.query.trim()),
-                "Sessions come from this profile's projects.",
+                "Search a session or project, including active projects outside this profile.",
             );
             return;
         }
         let rows = self.visible_rows(frame, list);
+        self.render_session_rows(frame, list.width, rows);
+    }
+
+    fn render_session_rows(
+        &mut self,
+        frame: &mut Frame<'_>,
+        width: u16,
+        rows: Vec<(usize, Rect, bool)>,
+    ) {
         let Some(desktop) = &self.desktop else {
             return;
         };
@@ -442,12 +574,17 @@ impl Picker {
         let ranked = &self.session_matches;
         let name_width = ranked
             .iter()
-            .filter_map(|matched| state.catalog.sessions.get(matched.catalog_row))
-            .map(|entry| text_width(&entry.session))
+            .filter_map(|matched| {
+                state
+                    .catalog
+                    .sessions
+                    .get(matched.catalog_row)
+                    .map(|entry| session_label_width(entry, matched))
+            })
             .max()
             .unwrap_or(0)
             .clamp(SESSION_NAME_WIDTH_MIN, SESSION_NAME_WIDTH_MAX);
-        let shows_project = list.width >= SESSIONS_PROJECT_WIDTH_MIN;
+        let shows_project = width >= SESSIONS_PROJECT_WIDTH_MIN;
         for (row, row_area, selected) in rows {
             let Some(matched) = ranked.get(row) else {
                 continue;
@@ -456,6 +593,9 @@ impl Picker {
                 continue;
             };
             let status = SessionStatus::of(entry, state);
+            if !entry.in_profile {
+                frame.buffer_mut().set_style(row_area, Style::new().dim());
+            }
             let [bar, name, project, status_area, close] = Layout::horizontal([
                 Constraint::Length(1),
                 Constraint::Length(name_width),
@@ -468,18 +608,12 @@ impl Picker {
             .areas(row_area);
             let project_color = terminal_color(&entry.color).unwrap_or(ACCENT);
             frame.render_widget(Span::styled("▍", Style::new().fg(project_color)), bar);
-            let name_style = if selected {
-                Style::new().bold()
-            } else {
-                Style::new()
-            };
-            frame.render_widget(
-                Line::from(highlight(
-                    &entry.session,
-                    &matched.session_positions,
-                    name_style,
-                )),
-                name,
+            let (label, arrows) = session_row_label(entry, matched, name, selected);
+            frame.render_widget(label, name);
+            self.targets.extend(
+                arrows
+                    .into_iter()
+                    .map(|(area, forward)| (area, Target::Adjust { row, forward })),
             );
             if shows_project {
                 frame.render_widget(
@@ -492,13 +626,20 @@ impl Picker {
                 );
             }
             let (badge, color) = status.badge();
-            let status_line = if selected {
-                Line::styled(status.verb(entry.live), Style::new().fg(ACCENT).bold())
+            let offline = super::offline_host(state, entry).is_some();
+            let status_line = if selected && !(entry.host_offer && offline) {
+                Line::styled(
+                    status.verb(!entry.live && !offline),
+                    Style::new()
+                        .fg(ACCENT)
+                        .bold()
+                        .remove_modifier(Modifier::DIM),
+                )
             } else {
                 Line::styled(badge, Style::new().fg(color))
             };
             frame.render_widget(status_line, status_area);
-            if matches!(status, SessionStatus::Open | SessionStatus::Detached) {
+            if status.has_tab() {
                 frame.render_widget(Span::styled("✕", Style::new().fg(DANGER)), close);
                 self.targets.push((close, Target::CloseSession(row)));
             }
@@ -558,11 +699,14 @@ impl Picker {
             let tag_line = if is_active {
                 Line::styled("● active", Style::new().fg(ACCENT))
             } else if selected {
-                Line::styled("↵ use", Style::new().fg(ACCENT).bold())
+                Line::styled("Space use", Style::new().fg(ACCENT).bold())
             } else {
                 Line::default()
             };
             frame.render_widget(tag_line.right_aligned(), tag);
+            if selected || is_active {
+                self.targets.push((tag, Target::SelectProfile(row)));
+            }
             if selected {
                 frame.render_widget(
                     Span::styled(PROFILE_PROJECTS_LINK, Style::new().fg(ACCENT)),
@@ -868,9 +1012,9 @@ impl Picker {
                 .spacing(1)
                 .areas(body);
         let role_count = self
-            .shader_editing
+            .shader_editor
             .as_ref()
-            .map_or(0, |editing| editing.editor.roles().len());
+            .map_or(0, |editing| editing.roles().len());
         let [stack, demo] = Layout::vertical([
             Constraint::Length(u16::try_from(role_count + 2).unwrap_or(u16::MAX)),
             Constraint::Min(3),
@@ -883,7 +1027,7 @@ impl Picker {
     }
 
     fn render_shader_stack(&mut self, frame: &mut Frame<'_>, area: Rect) {
-        let Some(editing) = &self.shader_editing else {
+        let Some(editing) = &self.shader_editor else {
             return;
         };
         let catalog = &self.choices.shaders;
@@ -891,24 +1035,23 @@ impl Picker {
         let inner = block.inner(area);
         frame.render_widget(block, area);
         let role_width = editing
-            .editor
             .roles()
             .iter()
             .map(|role| role.as_str().len())
             .max()
             .unwrap_or(0);
         let mut targets = Vec::new();
-        for ((position, role), row) in editing.editor.roles().iter().enumerate().zip(inner.rows()) {
+        for ((position, role), row) in editing.roles().iter().enumerate().zip(inner.rows()) {
             let names: Vec<&str> = catalog
                 .shaders()
                 .iter()
                 .enumerate()
                 .filter(|(index, shader)| {
-                    shader.role == *role && editing.editor.selection.contains(*index)
+                    shader.role == *role && editing.selection.contains(*index)
                 })
                 .map(|(_, shader)| shader.name.as_str())
                 .collect();
-            let focused = *role == editing.editor.role();
+            let focused = *role == editing.role();
             if focused {
                 frame.buffer_mut().set_style(
                     row,
@@ -969,11 +1112,11 @@ impl Picker {
     }
 
     fn render_shader_list(&mut self, frame: &mut Frame<'_>, area: Rect) {
-        let Some(editing) = &self.shader_editing else {
+        let Some(editing) = &self.shader_editor else {
             return;
         };
         let catalog = &self.choices.shaders;
-        let role = editing.editor.role();
+        let role = editing.role();
         let mut title = vec![Span::styled(
             format!(" {} ", role.as_str()),
             Style::new().fg(ACCENT).bold(),
@@ -993,8 +1136,8 @@ impl Picker {
         } else {
             ("[x]", "[ ]")
         };
-        let rows = editing.editor.rows(catalog);
-        let highlighted = editing.editor.row_position();
+        let rows = editing.rows(catalog);
+        let highlighted = editing.row_position();
         let offset = scroll_offset(
             self.shader_rows_offset,
             highlighted,
@@ -1003,7 +1146,7 @@ impl Picker {
         );
         let mut targets = Vec::new();
         for ((position, row), line_area) in rows.iter().enumerate().skip(offset).zip(inner.rows()) {
-            let marker = if editing.editor.is_selected(*row, &rows) {
+            let marker = if editing.is_selected(*row, &rows) {
                 Span::styled(selected_marker, Style::new().fg(SHADER_ACTIVE))
             } else {
                 Span::styled(unselected_marker, Style::new().fg(MUTED))
@@ -1026,12 +1169,12 @@ impl Picker {
     }
 
     fn render_shader_description(&self, frame: &mut Frame<'_>, area: Rect) {
-        let Some(editing) = &self.shader_editing else {
+        let Some(editing) = &self.shader_editor else {
             return;
         };
         let catalog = &self.choices.shaders;
-        let description = match editing.editor.highlighted(catalog) {
-            ShaderRow::None => format!("Turns the {} role off.", editing.editor.role().as_str()),
+        let description = match editing.highlighted(catalog) {
+            ShaderRow::None => format!("Turns the {} role off.", editing.role().as_str()),
             ShaderRow::Shader(index) => catalog.shaders()[index].description.clone(),
         };
         frame.render_widget(
@@ -1094,21 +1237,12 @@ impl Picker {
 
     /// Dims the picker behind a dialog that alone takes clicks.
     fn render_kill_confirmation(&mut self, frame: &mut Frame<'_>) {
-        let (Some(session), Some(desktop)) = (&self.kill_pending, &self.desktop) else {
+        let (Some(entry), Some(_)) = (&self.kill_pending, &self.desktop) else {
             return;
         };
-        let entry = desktop
-            .state
-            .catalog
-            .sessions
-            .iter()
-            .find(|entry| &entry.session == session);
-        let project = entry.map_or("", |entry| entry.project_name.as_str());
-        let color = entry
-            .and_then(|entry| terminal_color(&entry.color))
-            .unwrap_or(ACCENT);
-        let session = session.clone();
-        let project = project.to_owned();
+        let color = terminal_color(&entry.color).unwrap_or(ACCENT);
+        let session = super::session_label(entry);
+        let project = entry.project_name.clone();
         dim(frame.buffer_mut());
         self.targets.clear();
         let area = frame.area().centered(
@@ -1197,6 +1331,12 @@ impl Picker {
                 Style::new().fg(WARNING),
             ),
             None => self.desktop.as_ref().map_or_else(Line::default, |desktop| {
+                if let Some(offline) = self.selected_offline_host() {
+                    return Line::styled(
+                        format!("{} is unreachable: {}", offline.host, offline.reason),
+                        Style::new().fg(WARNING),
+                    );
+                }
                 let color = if desktop.state.connected {
                     MUTED
                 } else {
@@ -1205,6 +1345,14 @@ impl Picker {
                 Line::styled(desktop.state.message.clone(), Style::new().fg(color))
             }),
         }
+    }
+
+    fn selected_offline_host(&self) -> Option<&mimux_wire::ghostty::OfflineHost> {
+        if self.section != Section::Sessions {
+            return None;
+        }
+        let entry = self.selected_session()?;
+        super::offline_host(&self.desktop.as_ref()?.state, entry)
     }
 
     fn chips(&self) -> Vec<Chip> {
@@ -1239,8 +1387,7 @@ impl Picker {
                 pair(PickerCommand::Left, PickerCommand::Right, "Role"),
                 chip(PickerCommand::Toggle, "Select"),
                 chip(PickerCommand::Activate, "Done"),
-                chip(PickerCommand::Cancel, "Revert"),
-                chip(PickerCommand::Save, "Save"),
+                chip(PickerCommand::Cancel, "Back"),
             ],
             super::Screen::Tabs => vec![
                 pair(PickerCommand::Left, PickerCommand::Right, "Switch section"),
@@ -1248,7 +1395,20 @@ impl Picker {
                 chip(PickerCommand::Cancel, dismiss),
             ],
             super::Screen::Sessions => vec![
-                chip(PickerCommand::Activate, "Open"),
+                chip(
+                    PickerCommand::Activate,
+                    if self
+                        .selected_session()
+                        .is_some_and(|entry| !entry.in_profile)
+                    {
+                        "Add & open"
+                    } else {
+                        "Open"
+                    },
+                ),
+                self.selected_session_match()
+                    .filter(|matched| cycles_offer_hosts(matched))
+                    .and_then(|_| pair(PickerCommand::Left, PickerCommand::Right, "Host")),
                 chip(PickerCommand::KillSession, "Kill"),
                 chip(PickerCommand::CloseSession, "Close tab"),
                 pair(PickerCommand::Up, PickerCommand::Down, "Move"),
@@ -1256,8 +1416,8 @@ impl Picker {
                 chip(PickerCommand::Cancel, dismiss),
             ],
             super::Screen::Profiles => vec![
-                chip(PickerCommand::Activate, "Use profile"),
-                chip(PickerCommand::EditProjects, "Projects"),
+                chip(PickerCommand::Activate, "Projects"),
+                chip(PickerCommand::Toggle, "Use profile"),
                 pair(PickerCommand::Up, PickerCommand::Down, "Move"),
                 chip(PickerCommand::NextSection, "Next section"),
                 chip(PickerCommand::Cancel, dismiss),

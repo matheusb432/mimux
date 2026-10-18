@@ -1,10 +1,10 @@
 use leptos::{html, prelude::*};
 use leptos_use::{UseEventListenerOptions, use_event_listener, use_event_listener_with_options};
-use mimux_models::SessionName;
+use mimux_models::HostSession;
 use wasm_bindgen::JsCast;
 
 use super::super::{
-    terminal_model::terminal_tabs::{VisibleTerminalTab, step_workspace_context},
+    terminal_navigation::TerminalNavigation,
     terminal_rail_gesture::TerminalRailGesture,
     terminal_state::{SessionGeneration, TerminalSessionsContext},
 };
@@ -14,7 +14,7 @@ struct Gesture {
     pointer: i32,
     x: i32,
     y: i32,
-    name: SessionName,
+    name: HostSession,
     horizontal: bool,
 }
 
@@ -22,7 +22,7 @@ impl Gesture {
     fn start(
         event: &web_sys::PointerEvent,
         node: NodeRef<html::Div>,
-        name: SessionName,
+        name: HostSession,
     ) -> Option<Self> {
         if event.pointer_type() != "touch" || !event.is_primary() || event.button() != 0 {
             return None;
@@ -72,7 +72,6 @@ impl Gesture {
 #[component]
 pub(in crate::views::terminal) fn WorkspaceContent(
     children: Children,
-    tabs: Memo<Vec<VisibleTerminalTab>>,
     visible: Signal<bool>,
     generation: SessionGeneration,
 ) -> impl IntoView {
@@ -81,10 +80,8 @@ pub(in crate::views::terminal) fn WorkspaceContent(
     let suppress_click = StoredValue::new(false);
     let terminals = expect_context::<TerminalSessionsContext>();
     let rail_gesture = expect_context::<TerminalRailGesture>();
-    let resolve = Callback::new(move |direction| {
-        let name = terminals.active_terminal.get_untracked()?;
-        tabs.with_untracked(|tabs| step_workspace_context(tabs, &name, direction))
-    });
+    let navigation = expect_context::<TerminalNavigation>();
+    let resolve = Callback::new(move |direction| untrack(|| navigation.target(direction)));
     let workspace = expect_context::<ProjectWorkspaceNavigation>();
     Effect::new(move |_| {
         terminals.active_terminal.track();

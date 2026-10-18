@@ -1,4 +1,4 @@
-use std::{future::Future, io, path::Path, pin::Pin, time::Duration};
+use std::{collections::HashMap, future::Future, io, path::Path, pin::Pin, time::Duration};
 
 use anyhow::Context as _;
 use crossterm::{
@@ -9,18 +9,14 @@ use crossterm::{
     terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate},
 };
 use futures_util::StreamExt as _;
-use mimux_application::ghostty::save_desktop_draft::{self, SaveDesktopDraft};
-use mimux_client::{MimuxClient, request};
-use mimux_infra::ghostty::{
-    controller::{Controller, DesktopRequestError},
-    settings,
-};
+use mimux_client::MimuxClient;
+use mimux_infra::ghostty::settings;
 use mimux_models::{
-    PROFILE_PROJECTS_MAX, ProfileId, ProfileProjectsDraftError, TerminalTabTitleMode,
+    PROFILE_PROJECTS_MAX, ProfileProjectsDraftError,
     connections::ConfiguredServerPort,
-    ghostty::{Appearance, FontFamily, FontSize, Opacity, Padding, ShaderStack, Theme},
+    ghostty::{Appearance, FontFamily, FontSize, Opacity, Padding, Theme},
 };
-use mimux_wire::{ghostty::SessionEntry, pb};
+use mimux_wire::ghostty::{OfflineHost, RemoteSessionEntry, SessionEntry};
 use ratatui::layout::{Position, Rect};
 use tokio::time::Instant;
 
@@ -28,6 +24,7 @@ pub(super) use self::keymap::Keymap;
 use self::{
     keymap::{KeyChord, PickerCommand, Screen},
     profile_projects::ProfileProjectsEditor,
+    requests::{PendingRequest, RequestKind},
     search::SessionMatch,
     shaders::{ShaderCatalog, ShaderEditor},
 };
@@ -37,6 +34,7 @@ use crate::{config::UserConfig, error::Error};
 mod cursor_demo;
 mod keymap;
 mod profile_projects;
+mod requests;
 mod search;
 mod shaders;
 mod view;
@@ -58,7 +56,6 @@ const THEMES: &[&str] = &[
 ];
 
 type DesktopStartup = Pin<Box<dyn Future<Output = Result<(), Error>>>>;
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Section {
     Sessions,
@@ -173,6 +170,7 @@ enum Target {
     Reset(usize),
     CloseSession(usize),
     EditProjects(usize),
+    SelectProfile(usize),
     ProjectRow(usize),
     ToggleProject(usize),
     ShaderRole(usize),
@@ -199,12 +197,6 @@ fn read_shader_catalog(
     );
     let text = std::fs::read_to_string(catalog).with_context(context)?;
     ShaderCatalog::parse(&text, files).with_context(context)
-}
-
-/// The shader stack editor and the draft's stack when it opened, which cancelling restores.
-struct ShaderEditing {
-    editor: ShaderEditor,
-    draft_before: Option<ShaderStack>,
 }
 
 impl Choices {
@@ -265,6 +257,44 @@ impl Connected {
     }
 }
 
+/// Whether the desktop keeps a tab, attached or detached, for the row's session.
+fn has_tab(state: &State, entry: &SessionEntry) -> bool {
+    match &entry.host {
+        None => state.tabs.contains(&entry.session),
+        Some(host) => lists_remote(&state.remote_tabs, host, &entry.session),
+    }
+}
+
+fn is_detached(state: &State, entry: &SessionEntry) -> bool {
+    match &entry.host {
+        None => state.stopped.contains(&entry.session),
+        Some(host) => lists_remote(&state.remote_stopped, host, &entry.session),
+    }
+}
+
+fn lists_remote(entries: &[RemoteSessionEntry], host: &str, session: &str) -> bool {
+    entries
+        .iter()
+        .any(|entry| entry.host == host && entry.session == session)
+}
+
+/// Labels a remote session with its host, as `host: session`.
+fn session_label(entry: &SessionEntry) -> String {
+    entry.host.as_ref().map_or_else(
+        || entry.session.clone(),
+        |host| format!("{host}: {}", entry.session),
+    )
+}
+
+/// The row's host when its latest session listing failed.
+fn offline_host<'state>(state: &'state State, entry: &SessionEntry) -> Option<&'state OfflineHost> {
+    let host = entry.host.as_ref()?;
+    state
+        .offline_hosts
+        .iter()
+        .find(|offline| &offline.host == host)
+}
+
 struct Picker {
     port: ConfiguredServerPort,
     keymap: Keymap,
@@ -274,21 +304,28 @@ struct Picker {
     focus: Focus,
     query: String,
     session_matches: Vec<SessionMatch>,
+    /// The host whose offer each project's row shows, by project ID.
+    chosen_offer_hosts: HashMap<String, String>,
     /// A session awaiting confirmation before it is killed.
-    kill_pending: Option<String>,
-    shader_editing: Option<ShaderEditing>,
+    kill_pending: Option<SessionEntry>,
+    shader_editor: Option<ShaderEditor>,
     shader_rows_offset: usize,
     cursor_demo_tick: usize,
     projects_editor: Option<ProfileProjectsEditor>,
     /// Connects on first use for server-owned state, such as profile membership and the tab
     /// title mode, which the desktop only follows.
     server: Option<MimuxClient>,
+    pending: Option<PendingRequest>,
+    refresh_pending: bool,
+    projects_generation: u64,
+    appearance_revision: u64,
     selected_rows: [usize; 3],
     scroll_offsets: [usize; 3],
     notice: Option<Notice>,
     starting_desktop: bool,
     animation_frame: usize,
     targets: Vec<(Rect, Target)>,
+    pointer: Option<Position>,
 }
 
 pub(super) async fn run(
@@ -313,20 +350,25 @@ pub(super) async fn run(
         focus: Focus::Content,
         query: String::new(),
         session_matches: Vec::new(),
+        chosen_offer_hosts: HashMap::new(),
         kill_pending: None,
-        shader_editing: None,
+        shader_editor: None,
         shader_rows_offset: 0,
         cursor_demo_tick: 0,
         projects_editor: None,
         server: None,
+        pending: None,
+        refresh_pending: true,
+        projects_generation: 0,
+        appearance_revision: 0,
         selected_rows: [0; 3],
         scroll_offsets: [0; 3],
         notice: catalog_failure.map(Notice::Failure),
         starting_desktop: false,
         animation_frame: 0,
         targets: Vec::new(),
+        pointer: None,
     };
-    picker.refresh().await;
     let mut terminal = ratatui::init();
     let result = run_event_loop(&mut picker, &mut terminal, configuration).await;
     let _ = crossterm::execute!(io::stdout(), DisableMouseCapture);
@@ -341,6 +383,9 @@ async fn run_event_loop(
     configuration: &UserConfig,
 ) -> anyhow::Result<()> {
     capture_mouse()?;
+    let bus = zbus::Connection::session().await?;
+    let desktop_proxy = desktop::proxy(&bus, picker.port.get()).await?;
+    let mut updates = desktop_proxy.receive_signal("StateChanged").await?;
     let mut events = EventStream::new();
     let mut tick = tokio::time::interval(TICK_INTERVAL);
     let mut cursor_demo_tick = tokio::time::interval(cursor_demo::TICK);
@@ -350,21 +395,47 @@ async fn run_event_loop(
     exit_on_hangup()?;
     let mut startup: Option<DesktopStartup> = None;
     let mut redraw = true;
+    let mut quitting = false;
     loop {
+        if picker.pending.is_none() {
+            if quitting {
+                break;
+            }
+            if !picker.send_due_preview() && picker.refresh_pending {
+                picker.refresh();
+            }
+        }
         if redraw {
-            // Synchronized frames keep cursor shaders from trailing through redrawn cells.
-            crossterm::queue!(terminal.backend_mut(), BeginSynchronizedUpdate)?;
-            let drawn = terminal.draw(|frame| picker.render(frame)).map(|_| ());
-            let ended = crossterm::execute!(terminal.backend_mut(), EndSynchronizedUpdate);
-            drawn?;
-            ended?;
+            picker.draw(terminal)?;
             redraw = false;
         }
         let command = tokio::select! {
-            event = events.next() => match event {
+            Some(_) = updates.next() => {
+                picker.refresh_pending = true;
+                refreshed_at = Instant::now();
+                None
+            }
+            complete = async {
+                match picker.pending.as_mut() {
+                    Some(request) => request.future.as_mut().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                picker.pending = None;
+                match complete(picker) {
+                    Ok(changed) => redraw |= changed,
+                    Err(error) => {
+                        picker.notice = Some(Notice::Failure(format!("{error:#}")));
+                        redraw = true;
+                    }
+                }
+                None
+            }
+            event = events.next(), if !quitting => match event {
                 Some(Ok(event)) => {
-                    redraw |= input_redraws(&event);
-                    picker.input(&event)
+                    let (command, changed) = picker.handle_input(&event);
+                    redraw |= changed;
+                    command
                 }
                 Some(Err(error)) => return Err(error.into()),
                 None => Some(PickerCommand::Quit),
@@ -376,15 +447,11 @@ async fn run_event_loop(
                 }
             } => {
                 startup = None;
-                picker.starting_desktop = false;
+                picker.finish_startup(started);
                 redraw = true;
-                match started {
-                    Ok(()) => { picker.refresh().await; }
-                    Err(error) => picker.notice = Some(Notice::Failure(error.to_string())),
-                }
                 None
             }
-            _ = cursor_demo_tick.tick(), if picker.shader_editing.is_some() => {
+            _ = cursor_demo_tick.tick(), if picker.shader_editor.is_some() => {
                 picker.cursor_demo_tick = picker.cursor_demo_tick.wrapping_add(1);
                 redraw = true;
                 None
@@ -394,26 +461,21 @@ async fn run_event_loop(
                     picker.animation_frame = picker.animation_frame.wrapping_add(1);
                     redraw = true;
                 }
-                if picker.send_due_preview().await {
-                    redraw = true;
-                } else if startup.is_none()
+                if startup.is_none()
                     && refreshed_at.elapsed() >= REFRESH_INTERVAL
                 {
                     refreshed_at = Instant::now();
-                    redraw |= picker.refresh().await;
+                    picker.refresh_pending = true;
                 }
                 None
             }
         };
-        match command {
-            None => {}
-            Some(PickerCommand::Cancel) if picker.dismiss() => {}
-            Some(PickerCommand::Quit | PickerCommand::Cancel) => break,
-            Some(PickerCommand::OpenDesktop) if startup.is_none() && picker.desktop.is_none() => {
-                startup = picker.start_desktop(configuration);
-            }
-            Some(command) => picker.run(command).await,
+        if !quitting && picker.handle_command(command, &mut startup, configuration) {
+            quitting = true;
+            picker.prepare_to_quit();
+            redraw = true;
         }
+        tokio::task::consume_budget().await;
     }
     Ok(())
 }
@@ -464,12 +526,60 @@ fn capture_mouse() -> io::Result<()> {
 }
 
 impl Picker {
+    fn draw(&mut self, terminal: &mut ratatui::DefaultTerminal) -> io::Result<()> {
+        // Synchronized frames keep cursor shaders from trailing through redrawn cells.
+        crossterm::queue!(terminal.backend_mut(), BeginSynchronizedUpdate)?;
+        let drawn = terminal.draw(|frame| self.render(frame)).map(|_| ());
+        let ended = crossterm::execute!(terminal.backend_mut(), EndSynchronizedUpdate);
+        drawn?;
+        ended
+    }
+
+    fn handle_input(&mut self, event: &Event) -> (Option<PickerCommand>, bool) {
+        let hovered = self.hovered_target();
+        let command = self.input(event);
+        let changed = input_redraws(event) || hovered != self.hovered_target();
+        (command, changed)
+    }
+
+    fn handle_command(
+        &mut self,
+        command: Option<PickerCommand>,
+        startup: &mut Option<DesktopStartup>,
+        configuration: &UserConfig,
+    ) -> bool {
+        match command {
+            None => {}
+            Some(PickerCommand::Cancel) if self.dismiss() => {}
+            Some(PickerCommand::Quit | PickerCommand::Cancel) => return true,
+            Some(PickerCommand::OpenDesktop) if startup.is_none() && self.desktop.is_none() => {
+                *startup = self.start_desktop(configuration);
+            }
+            Some(command) => self.run(command),
+        }
+        false
+    }
+
+    fn prepare_to_quit(&mut self) {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|request| request.kind == RequestKind::Mutation)
+        {
+            self.notice = Some(Notice::Hint(
+                "Finishing the current change before closing…".to_owned(),
+            ));
+        } else {
+            self.pending = None;
+        }
+    }
+
     fn screen(&self) -> Screen {
         if self.desktop.is_none() {
             Screen::Disconnected
         } else if self.kill_pending.is_some() {
             Screen::ConfirmKill
-        } else if self.shader_editing.is_some() {
+        } else if self.shader_editor.is_some() {
             Screen::Shaders
         } else if self.projects_editor.is_some() {
             Screen::ProfileProjects
@@ -522,11 +632,14 @@ impl Picker {
         &self.session_matches
     }
 
+    fn selected_session_match(&self) -> Option<&SessionMatch> {
+        self.session_matches()
+            .get(self.selected_rows[Section::Sessions.index()])
+    }
+
     fn selected_session(&self) -> Option<&SessionEntry> {
         let desktop = self.desktop.as_ref()?;
-        let matched = self
-            .session_matches()
-            .get(self.selected_rows[Section::Sessions.index()])?;
+        let matched = self.selected_session_match()?;
         desktop.state.catalog.sessions.get(matched.catalog_row)
     }
 
@@ -539,28 +652,75 @@ impl Picker {
 
     fn refresh_session_matches(&mut self) {
         self.session_matches = self.desktop.as_ref().map_or_else(Vec::new, |desktop| {
-            search::rank(&desktop.state.catalog.sessions, &self.query)
+            let sessions = &desktop.state.catalog.sessions;
+            search::collapse_host_offers(
+                sessions,
+                search::rank(sessions, &self.query),
+                &self.chosen_offer_hosts,
+            )
         });
     }
 
-    /// Closes the kill confirmation, cancels shader editing, clears the project filter, discards
+    /// Shows the selected offer's project on the next or previous host that offers it.
+    fn cycle_offer_host(&mut self, forward: bool) {
+        let Some(matched) = self.selected_session_match() else {
+            return;
+        };
+        let Some(entry) = self.selected_session() else {
+            return;
+        };
+        if matched.offer_hosts.len() < 2 {
+            return;
+        }
+        let Some(host) = cycle(&matched.offer_hosts, entry.host.as_ref(), forward) else {
+            return;
+        };
+        let project = entry.project.clone();
+        self.chosen_offer_hosts.insert(project.clone(), host);
+        self.refresh_session_matches();
+        let Some(desktop) = &self.desktop else {
+            return;
+        };
+        let sessions = &desktop.state.catalog.sessions;
+        if let Some(row) = self.session_matches.iter().position(|matched| {
+            sessions
+                .get(matched.catalog_row)
+                .is_some_and(|entry| entry.host_offer && entry.project == project)
+        }) {
+            self.select_row(row);
+        }
+    }
+
+    /// Closes the kill confirmation or shader editor, clears the project filter, discards
     /// project changes, or clears the search; false when nothing was left to dismiss.
     fn dismiss(&mut self) -> bool {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|request| request.kind == RequestKind::LoadProjects)
+        {
+            self.pending = None;
+            self.projects_generation = self.projects_generation.wrapping_add(1);
+            return true;
+        }
         if self.kill_pending.take().is_some() {
             return true;
         }
-        if let Some(editing) = self.shader_editing.take() {
-            self.set_draft_shaders(editing.draft_before);
+        if self.shader_editor.take().is_some() {
+            self.schedule_preview();
             return true;
         }
-        if let Some(editor) = &mut self.projects_editor {
-            if !editor.filter().is_empty() {
-                editor.set_filter(String::new());
-            } else if let Some(editor) = self.projects_editor.take()
-                && editor.dirty()
-            {
+        if let Some(editor) = &mut self.projects_editor
+            && !editor.filter().is_empty()
+        {
+            editor.set_filter(String::new());
+            return true;
+        }
+        if let Some(editor) = self.projects_editor.take() {
+            self.projects_generation = self.projects_generation.wrapping_add(1);
+            if editor.dirty() {
                 self.notice = Some(Notice::Hint(format!(
-                    "Discarded changes to {}'s projects.",
+                    "Closed {}'s project draft.",
                     editor.profile().name()
                 )));
             }
@@ -619,16 +779,11 @@ impl Picker {
     }
 
     fn mouse(&mut self, mouse: MouseEvent) -> Option<PickerCommand> {
+        self.pointer = Some(Position::new(mouse.column, mouse.row));
         let browsing = self.desktop.is_some() && self.kill_pending.is_none();
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => {
-                let position = Position::new(mouse.column, mouse.row);
-                let target = self
-                    .targets
-                    .iter()
-                    .rev()
-                    .find(|(area, _)| area.contains(position))
-                    .map(|(_, target)| *target)?;
+                let (_, target) = self.hovered_target()?;
                 self.click(target)
             }
             MouseEventKind::ScrollUp if browsing => {
@@ -649,16 +804,25 @@ impl Picker {
         }
     }
 
+    fn hovered_target(&self) -> Option<(Rect, Target)> {
+        let position = self.pointer?;
+        self.targets
+            .iter()
+            .rev()
+            .find(|(area, _)| area.contains(position))
+            .copied()
+    }
+
     /// Clicking a row selects it; clicking the selected row activates it.
     fn click(&mut self, target: Target) -> Option<PickerCommand> {
-        if let Some(editing) = &mut self.shader_editing {
+        if let Some(editing) = &mut self.shader_editor {
             let catalog = &self.choices.shaders;
             match target {
-                Target::ShaderRole(position) => editing.editor.show_role(catalog, position),
-                Target::ShaderRow(position) if position == editing.editor.row_position() => {
+                Target::ShaderRole(position) => editing.show_role(catalog, position),
+                Target::ShaderRow(position) if position == editing.row_position() => {
                     return Some(PickerCommand::Toggle);
                 }
-                Target::ShaderRow(position) => editing.editor.move_to_row(catalog, position),
+                Target::ShaderRow(position) => editing.move_to_row(catalog, position),
                 Target::Command(command) => return Some(command),
                 _ => return None,
             }
@@ -713,6 +877,10 @@ impl Picker {
                 self.select_row(row);
                 Some(PickerCommand::EditProjects)
             }
+            Target::SelectProfile(row) => {
+                self.select_row(row);
+                Some(PickerCommand::Toggle)
+            }
             Target::Command(command) => Some(command),
             Target::Search
             | Target::ProjectRow(_)
@@ -739,24 +907,32 @@ impl Picker {
         }))
     }
 
-    async fn run(&mut self, command: PickerCommand) {
-        if let Err(error) = self.execute(command).await {
+    fn finish_startup(&mut self, result: Result<(), Error>) {
+        self.starting_desktop = false;
+        match result {
+            Ok(()) => self.refresh_pending = true,
+            Err(error) => self.notice = Some(Notice::Failure(error.to_string())),
+        }
+    }
+
+    fn run(&mut self, command: PickerCommand) {
+        if let Err(error) = self.execute(command) {
             self.notice = Some(Notice::Failure(format!("{error:#}")));
         }
     }
 
-    async fn execute(&mut self, command: PickerCommand) -> anyhow::Result<()> {
+    fn execute(&mut self, command: PickerCommand) -> anyhow::Result<()> {
         if self.desktop.is_none() {
             if command == PickerCommand::Refresh {
-                self.refresh().await;
+                self.refresh();
             }
             return Ok(());
         }
-        if self.shader_editing.is_some() {
-            return self.edit_shaders(command).await;
+        if self.shader_editor.is_some() {
+            return self.edit_shaders(command);
         }
         if self.projects_editor.is_some() {
-            return self.edit_profile_projects(command).await;
+            return self.edit_profile_projects(command);
         }
         match command {
             PickerCommand::NextSection => self.section = self.section.next(),
@@ -766,19 +942,22 @@ impl Picker {
             PickerCommand::ShowAppearance => self.section = Section::Appearance,
             PickerCommand::Up => self.move_up(),
             PickerCommand::Down => self.move_down(),
-            PickerCommand::Left => self.move_sideways(false).await?,
-            PickerCommand::Right => self.move_sideways(true).await?,
+            PickerCommand::Left => self.move_sideways(false),
+            PickerCommand::Right => self.move_sideways(true),
             PickerCommand::First => self.select_row(0),
             PickerCommand::Last => self.select_row(usize::MAX),
-            PickerCommand::Activate => self.activate().await?,
-            PickerCommand::EditProjects => self.open_profile_projects().await?,
-            PickerCommand::CloseSession => self.close_selected_session().await?,
+            PickerCommand::Activate => self.activate()?,
+            PickerCommand::Toggle if self.section == Section::Profiles => {
+                self.select_profile(self.selected_row());
+            }
+            PickerCommand::EditProjects => self.open_profile_projects()?,
+            PickerCommand::CloseSession => self.close_selected_session(),
             PickerCommand::KillSession => self.request_kill(),
-            PickerCommand::Confirm => self.confirm_kill().await?,
+            PickerCommand::Confirm => self.confirm_kill(),
             PickerCommand::Reset => self.inherit(),
-            PickerCommand::Save => self.save().await?,
-            PickerCommand::Revert => self.revert().await?,
-            PickerCommand::Refresh => self.send(Action::Refresh).await?,
+            PickerCommand::Save => self.save(),
+            PickerCommand::Revert => self.revert(),
+            PickerCommand::Refresh => self.send(Action::Refresh),
             PickerCommand::Quit
             | PickerCommand::Cancel
             | PickerCommand::Toggle
@@ -789,12 +968,11 @@ impl Picker {
         Ok(())
     }
 
-    async fn edit_shaders(&mut self, command: PickerCommand) -> anyhow::Result<()> {
-        let Some(editing) = &mut self.shader_editing else {
+    fn edit_shaders(&mut self, command: PickerCommand) -> anyhow::Result<()> {
+        let Some(editor) = &mut self.shader_editor else {
             return Ok(());
         };
         let catalog = &self.choices.shaders;
-        let editor = &mut editing.editor;
         match command {
             PickerCommand::Up => editor.move_row(catalog, false),
             PickerCommand::Down => editor.move_row(catalog, true),
@@ -802,27 +980,32 @@ impl Picker {
             PickerCommand::Right => editor.move_role(catalog, true),
             PickerCommand::First => editor.move_to_row(catalog, 0),
             PickerCommand::Last => editor.move_to_row(catalog, usize::MAX),
-            PickerCommand::Toggle => {
-                if !editor.select_highlighted(catalog) {
-                    self.notice = Some(Notice::Hint(format!(
-                        "A stack holds at most {} shaders.",
-                        ShaderStack::LENGTH_MAX
-                    )));
-                    return Ok(());
-                }
-                let stack = editor.selection.stack(catalog)?;
-                self.set_draft_shaders(Some(stack));
-                return Ok(());
-            }
-            PickerCommand::Activate => self.shader_editing = None,
-            PickerCommand::Save => return self.save().await,
+            PickerCommand::Toggle => return self.select_shader(),
+            PickerCommand::Activate => self.shader_editor = None,
             _ => return Ok(()),
         }
         self.schedule_preview();
         Ok(())
     }
 
-    async fn edit_profile_projects(&mut self, command: PickerCommand) -> anyhow::Result<()> {
+    fn edit_profile_projects(&mut self, command: PickerCommand) -> anyhow::Result<()> {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|request| request.kind == RequestKind::Mutation)
+            && matches!(
+                command,
+                PickerCommand::Activate
+                    | PickerCommand::MoveUp
+                    | PickerCommand::MoveDown
+                    | PickerCommand::Save
+            )
+        {
+            self.notice = Some(Notice::Hint(
+                "Wait for the current change to finish.".to_owned(),
+            ));
+            return Ok(());
+        }
         let Some(editor) = &mut self.projects_editor else {
             return Ok(());
         };
@@ -841,62 +1024,10 @@ impl Picker {
                 }
                 result => result?,
             },
-            PickerCommand::Save => self.save_profile_projects().await?,
+            PickerCommand::Save => self.save_profile_projects(),
             _ => {}
         }
         Ok(())
-    }
-
-    async fn open_profile_projects(&mut self) -> anyhow::Result<()> {
-        let Some(profile_id) = self
-            .desktop
-            .as_ref()
-            .and_then(|desktop| desktop.state.catalog.profiles.get(self.selected_row()))
-            .map(|profile| profile.id)
-        else {
-            return Ok(());
-        };
-        let client = self.server().await?;
-        let editor = ProfileProjectsEditor::load(&client, ProfileId::try_new(profile_id)?).await?;
-        self.projects_editor = Some(editor);
-        self.focus = Focus::Content;
-        Ok(())
-    }
-
-    /// Saves and closes the editor, then refreshes the desktop's sessions from the new membership.
-    async fn save_profile_projects(&mut self) -> anyhow::Result<()> {
-        let client = self.server().await?;
-        let Some(editor) = &mut self.projects_editor else {
-            return Ok(());
-        };
-        let name = editor.profile().name().to_string();
-        match editor.save(&client).await {
-            Ok(false) => {
-                self.notice = Some(Notice::Hint("No project changes to save.".to_owned()));
-            }
-            Ok(true) => {
-                self.projects_editor = None;
-                self.send(Action::Refresh).await.with_context(|| {
-                    format!("Saved {name}'s projects, but the desktop kept its old sessions")
-                })?;
-                self.notice = Some(Notice::Success(format!("Saved {name}'s projects.")));
-            }
-            Err(error) => {
-                // The save failure is the one to report; a failed reload leaves the draft as is.
-                let _ = editor.reload(&client).await;
-                return Err(error.context(format!("Saving {name}'s projects failed")));
-            }
-        }
-        Ok(())
-    }
-
-    async fn server(&mut self) -> Result<MimuxClient, Error> {
-        if let Some(client) = &self.server {
-            return Ok(client.clone());
-        }
-        let client = crate::rpc::connect(self.port).await?;
-        self.server = Some(client.clone());
-        Ok(client)
     }
 
     fn open_shader_editor(&mut self) {
@@ -914,22 +1045,13 @@ impl Picker {
             ));
             return;
         };
-        self.shader_editing = Some(ShaderEditing {
-            editor,
-            draft_before: desktop.draft.shaders.clone(),
-        });
+        self.shader_editor = Some(editor);
         self.cursor_demo_tick = 0;
         self.schedule_preview();
     }
 
-    fn set_draft_shaders(&mut self, shaders: Option<ShaderStack>) {
-        if let Some(desktop) = &mut self.desktop {
-            desktop.draft.shaders = shaders;
-        }
-        self.schedule_preview();
-    }
-
     fn schedule_preview(&mut self) {
+        self.appearance_revision = self.appearance_revision.wrapping_add(1);
         if let Some(desktop) = &mut self.desktop {
             desktop.preview_due = Some(Instant::now() + PREVIEW_DEBOUNCE);
         }
@@ -939,9 +1061,9 @@ impl Picker {
     fn preview_appearance(&self) -> Option<Appearance> {
         let desktop = self.desktop.as_ref()?;
         let mut appearance = desktop.draft.clone();
-        if let Some(editing) = &self.shader_editing {
+        if let Some(editing) = &self.shader_editor {
             let catalog = &self.choices.shaders;
-            if let Ok(stack) = editing.editor.preview(catalog).stack(catalog) {
+            if let Ok(stack) = editing.preview(catalog).stack(catalog) {
                 appearance.shaders = Some(stack);
             }
         }
@@ -963,160 +1085,48 @@ impl Picker {
         }
     }
 
-    async fn move_sideways(&mut self, forward: bool) -> anyhow::Result<()> {
+    fn move_sideways(&mut self, forward: bool) {
         match self.focus {
             Focus::Tabs if forward => self.section = self.section.next(),
             Focus::Tabs => self.section = self.section.previous(),
-            Focus::Content => self.adjust(forward).await?,
+            Focus::Content if self.section == Section::Sessions => self.cycle_offer_host(forward),
+            Focus::Content => self.adjust(forward),
         }
-        Ok(())
     }
 
-    async fn activate(&mut self) -> anyhow::Result<()> {
+    fn activate(&mut self) -> anyhow::Result<()> {
         if self.focus == Focus::Tabs {
             self.focus = Focus::Content;
             return Ok(());
         }
         match self.section {
-            Section::Sessions => self.open_selected_session().await,
-            Section::Profiles => self.select_profile(self.selected_row()).await,
-            Section::Appearance => self.adjust(true).await,
+            Section::Sessions => self.open_selected_session(),
+            Section::Profiles => return self.open_profile_projects(),
+            Section::Appearance => self.adjust(true),
         }
-    }
-
-    /// Switches the desktop's profile and returns to its sessions.
-    async fn select_profile(&mut self, row: usize) -> anyhow::Result<()> {
-        let Some(profile) = self
-            .desktop
-            .as_ref()
-            .and_then(|desktop| desktop.state.catalog.profiles.get(row))
-            .map(|profile| profile.id)
-        else {
-            return Ok(());
-        };
-        self.send(Action::Profile { profile }).await?;
-        self.section = Section::Sessions;
-        self.set_query(String::new());
         Ok(())
-    }
-
-    /// Opens the highlighted search result, which the desktop creates when it is not running.
-    async fn open_selected_session(&mut self) -> anyhow::Result<()> {
-        let Some(session) = self.selected_session().map(|entry| entry.session.clone()) else {
-            self.notice = Some(Notice::Hint(if self.query.is_empty() {
-                "This profile has no project sessions.".to_owned()
-            } else {
-                format!("No session in this profile matches “{}”.", self.query)
-            }));
-            return Ok(());
-        };
-        self.send(Action::Open { session }).await?;
-        self.set_query(String::new());
-        Ok(())
-    }
-
-    async fn close_selected_session(&mut self) -> anyhow::Result<()> {
-        let Some((session, has_tab)) = self.selected_session().map(|entry| {
-            (
-                entry.session.clone(),
-                self.desktop
-                    .as_ref()
-                    .is_some_and(|desktop| desktop.state.tabs.contains(&entry.session)),
-            )
-        }) else {
-            return Ok(());
-        };
-        if !has_tab {
-            self.notice = Some(Notice::Hint(format!("{session} has no open tab.")));
-            return Ok(());
-        }
-        self.send(Action::Close { session }).await
     }
 
     fn request_kill(&mut self) {
-        let Some((session, live)) = self
+        if self
             .selected_session()
-            .map(|entry| (entry.session.clone(), entry.live))
-        else {
+            .is_some_and(|entry| !entry.in_profile)
+        {
+            self.notice = Some(Notice::Hint(
+                "Add this project to the profile before managing its sessions.".to_owned(),
+            ));
+            return;
+        }
+        let Some(entry) = self.selected_session().cloned() else {
             return;
         };
-        if live {
-            self.kill_pending = Some(session);
+        if entry.live {
+            self.kill_pending = Some(entry);
         } else {
-            self.notice = Some(Notice::Hint(format!("{session} is not running.")));
-        }
-    }
-
-    async fn confirm_kill(&mut self) -> anyhow::Result<()> {
-        let Some(session) = self.kill_pending.take() else {
-            return Ok(());
-        };
-        self.send(Action::Kill {
-            session: session.clone(),
-        })
-        .await?;
-        self.notice = Some(Notice::Success(format!("Killed {session}.")));
-        Ok(())
-    }
-
-    async fn save(&mut self) -> anyhow::Result<()> {
-        let Some(desktop) = &self.desktop else {
-            return Ok(());
-        };
-        let state = save_desktop_draft::execute(
-            SaveDesktopDraft {
-                appearance: desktop.draft.clone(),
-                owner: std::process::id(),
-            },
-            &Controller::new(self.port.get()),
-        )
-        .await?;
-        self.update(state);
-        self.notice = Some(Notice::Success("Saved appearance.".to_owned()));
-        if let Some(desktop) = &mut self.desktop {
-            desktop.preview_due = None;
-        }
-        Ok(())
-    }
-
-    async fn revert(&mut self) -> anyhow::Result<()> {
-        self.send(Action::Revert {
-            owner: std::process::id(),
-        })
-        .await?;
-        if let Some(desktop) = &mut self.desktop {
-            desktop.draft = desktop.state.appearance.clone();
-            desktop.preview_due = None;
-        }
-        Ok(())
-    }
-
-    /// Sends a desktop action, switching to the disconnected screen when the desktop is gone.
-    async fn send(&mut self, action: Action) -> anyhow::Result<()> {
-        match desktop::send(self.port.get(), action).await {
-            Ok(state) => {
-                self.update(state);
-                self.notice = None;
-                Ok(())
-            }
-            Err(DesktopRequestError::NotRunning) => {
-                self.disconnect();
-                Ok(())
-            }
-            Err(DesktopRequestError::Failed(error)) => Err(error),
-        }
-    }
-
-    async fn refresh(&mut self) -> bool {
-        match desktop::state(self.port).await {
-            Ok(state) => self.update(state),
-            Err(DesktopRequestError::NotRunning) => self.disconnect(),
-            Err(DesktopRequestError::Failed(error)) => {
-                let notice = Some(Notice::Failure(format!("Desktop unavailable: {error:#}")));
-                let changed = self.notice != notice;
-                self.notice = notice;
-                changed
-            }
+            self.notice = Some(Notice::Hint(format!(
+                "{} is not running.",
+                session_label(&entry)
+            )));
         }
     }
 
@@ -1159,7 +1169,10 @@ impl Picker {
     }
 
     /// Sends a debounced preview, or renews this picker's preview before the desktop expires it.
-    async fn send_due_preview(&mut self) -> bool {
+    fn send_due_preview(&mut self) -> bool {
+        if self.pending.is_some() {
+            return false;
+        }
         let now = Instant::now();
         match &mut self.desktop {
             Some(desktop)
@@ -1180,22 +1193,8 @@ impl Picker {
             appearance,
             owner: std::process::id(),
         };
-        if let Err(error) = self.send(action).await {
-            self.notice = Some(Notice::Failure(format!("{error:#}")));
-        }
+        self.send(action);
         true
-    }
-
-    async fn release_preview(&self) {
-        if self.desktop.as_ref().is_some_and(Connected::owns_preview) {
-            let _ = desktop::send(
-                self.port.get(),
-                Action::Revert {
-                    owner: std::process::id(),
-                },
-            )
-            .await;
-        }
     }
 
     fn selected_field(&self) -> Option<Field> {
@@ -1205,17 +1204,17 @@ impl Picker {
         Field::ALL.get(self.selected_row()).copied()
     }
 
-    async fn adjust(&mut self, forward: bool) -> anyhow::Result<()> {
+    fn adjust(&mut self, forward: bool) {
         match self.selected_field() {
             Some(Field::Shader) => {
                 self.open_shader_editor();
-                return Ok(());
+                return;
             }
-            Some(Field::TabTitle) => return self.cycle_tab_title(forward).await,
+            Some(Field::TabTitle) => return self.cycle_tab_title(forward),
             _ => {}
         }
         let (Some(field), Some(desktop)) = (self.selected_field(), self.desktop.as_mut()) else {
-            return Ok(());
+            return;
         };
         let step = |value: u16, minimum: u16, maximum: u16| {
             if forward {
@@ -1266,31 +1265,7 @@ impl Picker {
             Field::Shader | Field::TabTitle => {}
             Field::Animation => draft.animate = Some(!draft.animate.unwrap_or(inherited.animate)),
         }
-        desktop.preview_due = Some(Instant::now() + PREVIEW_DEBOUNCE);
-        Ok(())
-    }
-
-    async fn cycle_tab_title(&mut self, forward: bool) -> anyhow::Result<()> {
-        let Some(desktop) = &self.desktop else {
-            return Ok(());
-        };
-        let modes = TerminalTabTitleMode::ALL;
-        let Some(mode) = cycle(&modes, Some(&desktop.state.tab_title_mode), forward) else {
-            return Ok(());
-        };
-        self.server()
-            .await?
-            .system_settings()
-            .set_terminal_tab_title_mode(request(pb::SetTerminalTabTitleModeRequest {
-                terminal_tab_title_mode: i32::from(pb::TerminalTabTitleMode::from(mode)),
-            }))
-            .await
-            .map_err(|status| crate::rpc::error(&status))?;
-        // The desktop follows the server's settings stream; show the choice before it reports it.
-        if let Some(desktop) = &mut self.desktop {
-            desktop.state.tab_title_mode = mode;
-        }
-        Ok(())
+        self.schedule_preview();
     }
 
     fn inherit(&mut self) {
@@ -1308,7 +1283,7 @@ impl Picker {
             Field::Shader => draft.shaders = None,
             Field::Animation => draft.animate = None,
         }
-        desktop.preview_due = Some(Instant::now() + PREVIEW_DEBOUNCE);
+        self.schedule_preview();
     }
 }
 
@@ -1335,7 +1310,7 @@ fn cycle<T: Clone + PartialEq>(items: &[T], current: Option<&T>, forward: bool) 
 #[cfg(test)]
 mod tests {
     use crossterm::event::KeyEvent;
-    use mimux_models::ghostty::InheritedAppearance;
+    use mimux_models::{TerminalTabTitleMode, ghostty::InheritedAppearance};
     use mimux_wire::ghostty::{Catalog, ProfileEntry};
     use ratatui::{Terminal, backend::TestBackend};
 
@@ -1347,7 +1322,10 @@ mod tests {
             project_name: project_name.to_owned(),
             session: session.to_owned(),
             live,
+            in_profile: true,
             color: "#5fb3a1".to_owned(),
+            host: None,
+            host_offer: false,
         }
     }
 
@@ -1394,10 +1372,13 @@ mod tests {
             previewing: false,
             preview_owner: None,
             tab_title_mode: TerminalTabTitleMode::Name,
+            remote_tabs: Vec::new(),
+            remote_stopped: Vec::new(),
+            offline_hosts: Vec::new(),
         }
     }
 
-    fn picker() -> Picker {
+    pub(super) fn picker() -> Picker {
         let mut picker = Picker {
             port: ConfiguredServerPort::try_new(4848).unwrap(),
             keymap: Keymap::from_config(None, std::path::Path::new("config.toml")).unwrap(),
@@ -1412,18 +1393,24 @@ mod tests {
             focus: Focus::Content,
             query: String::new(),
             session_matches: Vec::new(),
+            chosen_offer_hosts: HashMap::new(),
             kill_pending: None,
-            shader_editing: None,
+            shader_editor: None,
             shader_rows_offset: 0,
             cursor_demo_tick: 0,
             projects_editor: None,
             server: None,
+            pending: None,
+            refresh_pending: false,
+            projects_generation: 0,
+            appearance_revision: 0,
             selected_rows: [0; 3],
             scroll_offsets: [0; 3],
             notice: None,
             starting_desktop: false,
             animation_frame: 0,
             targets: Vec::new(),
+            pointer: None,
         };
         picker.update(state());
         picker
@@ -1440,6 +1427,256 @@ mod tests {
                 None
             );
         }
+    }
+
+    #[test]
+    fn search_cursor_stays_in_the_field_with_wide_and_combining_text() {
+        for width in [38, 45, 100] {
+            for query in [
+                "界".repeat(64),
+                "🦀".repeat(64),
+                "e\u{301}".repeat(32),
+                "a".repeat(64),
+            ] {
+                let mut picker = picker();
+                type_text(&mut picker, &query);
+                let mut terminal = Terminal::new(TestBackend::new(width, 18)).unwrap();
+                terminal.draw(|frame| picker.render(frame)).unwrap();
+                let cursor = terminal.get_cursor_position().unwrap();
+                let search = picker
+                    .targets
+                    .iter()
+                    .find_map(|(area, target)| matches!(target, Target::Search).then_some(*area))
+                    .unwrap();
+                assert!(
+                    search.contains(cursor),
+                    "{width} columns: {query:?}, cursor {cursor:?}, field {search:?}"
+                );
+                assert_eq!(terminal.backend().buffer()[cursor].symbol(), " ");
+            }
+        }
+    }
+
+    #[test]
+    fn profiles_offer_enter_for_projects_and_space_for_activation() {
+        let mut picker = picker();
+        picker.section = Section::Profiles;
+        assert_eq!(
+            press(&mut picker, KeyCode::Enter, KeyModifiers::NONE),
+            Some(PickerCommand::Activate)
+        );
+        assert_eq!(
+            press(&mut picker, KeyCode::Char(' '), KeyModifiers::NONE),
+            Some(PickerCommand::Toggle)
+        );
+        assert_eq!(picker.click(Target::Row(0)), Some(PickerCommand::Activate));
+        assert_eq!(
+            picker.click(Target::SelectProfile(1)),
+            Some(PickerCommand::Toggle)
+        );
+        assert_eq!(picker.selected_row(), 1);
+    }
+
+    #[test]
+    fn tab_gaps_and_underlines_are_clickable_and_hover_changes_only_the_target() {
+        for (width, height) in [(38, 12), (45, 24), (100, 32)] {
+            let mut picker = picker();
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            terminal.draw(|frame| picker.render(frame)).unwrap();
+            let tabs: Vec<_> = picker
+                .targets
+                .iter()
+                .copied()
+                .filter(|(_, target)| matches!(target, Target::Section(_)))
+                .collect();
+            for pair in tabs.windows(2) {
+                assert_eq!(pair[0].0.right(), pair[1].0.x);
+            }
+            for (area, target) in tabs {
+                let before = terminal.backend().buffer().clone();
+                let position = Position::new(area.right() - 1, area.bottom() - 1);
+                let mouse = MouseEvent {
+                    kind: MouseEventKind::Moved,
+                    column: position.x,
+                    row: position.y,
+                    modifiers: KeyModifiers::NONE,
+                };
+                assert_eq!(picker.mouse(mouse), None);
+                assert_eq!(picker.hovered_target(), Some((area, target)));
+                terminal.draw(|frame| picker.render(frame)).unwrap();
+                assert_ne!(
+                    terminal.backend().buffer()[position].bg,
+                    before[position].bg
+                );
+                assert_eq!(
+                    terminal.backend().buffer()[(width - 1, 0)],
+                    before[(width - 1, 0)]
+                );
+                picker.mouse(MouseEvent {
+                    kind: MouseEventKind::Down(MouseButton::Left),
+                    ..mouse
+                });
+                assert_eq!(Target::Section(picker.section), target);
+            }
+        }
+    }
+
+    fn row_text(picker: &mut Picker, row: usize) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+        terminal.draw(|frame| picker.render(frame)).unwrap();
+        let area = picker
+            .targets
+            .iter()
+            .find_map(|(area, target)| (*target == Target::Row(row)).then_some(*area))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        area.positions()
+            .map(|position| buffer[position].symbol())
+            .collect()
+    }
+
+    #[test]
+    fn each_project_shows_one_host_offer_that_arrows_move_between_hosts() {
+        let mut picker = picker();
+        let mut state = state();
+        let offer = |host: &str, session: &str| SessionEntry {
+            host: Some(host.to_owned()),
+            host_offer: true,
+            ..entry(session, "Mux", false)
+        };
+        state
+            .catalog
+            .sessions
+            .splice(3..3, [offer("notebook", "mux-3"), offer("rig", "mux")]);
+        state.offline_hosts.push(OfflineHost {
+            host: "rig".to_owned(),
+            reason: "cannot reach rig".to_owned(),
+        });
+        picker.update(state);
+        assert_eq!(picker.session_matches().len(), 7);
+        picker.select_row(3);
+        let text = row_text(&mut picker, 3);
+        assert!(text.contains("+ ◀ notebook ▶ mux-3"), "{text}");
+        assert!(text.contains("↵ start"), "{text}");
+
+        let right = press(&mut picker, KeyCode::Right, KeyModifiers::NONE).unwrap();
+        picker.execute(right).unwrap();
+        assert_eq!(picker.selected_row(), 3);
+        let text = row_text(&mut picker, 3);
+        assert!(text.contains("+ ◀ rig ▶ mux"), "{text}");
+        assert!(text.contains("◌ offline"), "{text}");
+        picker.execute(PickerCommand::Activate).unwrap();
+        assert!(
+            picker.notice
+                == Some(Notice::Failure(
+                    "rig is unreachable: cannot reach rig".to_owned()
+                ))
+        );
+
+        picker.set_query("rig".to_owned());
+        assert_eq!(picker.session_matches().len(), 1);
+        assert!(row_text(&mut picker, 0).contains("+ rig: mux"));
+        picker.set_query(String::new());
+        let left = press(&mut picker, KeyCode::Left, KeyModifiers::NONE).unwrap();
+        picker.select_row(3);
+        picker.execute(left).unwrap();
+        assert!(row_text(&mut picker, 3).contains("notebook ▶ mux-3"));
+    }
+
+    #[test]
+    fn remote_rows_carry_their_host_and_reflect_its_reachability() {
+        let mut picker = picker();
+        let mut state = state();
+        state.catalog.sessions.extend([
+            SessionEntry {
+                host: Some("notebook".to_owned()),
+                ..entry("mux-4", "Mux", true)
+            },
+            SessionEntry {
+                host: Some("notebook".to_owned()),
+                ..entry("gtl", "Gateway", true)
+            },
+            SessionEntry {
+                host: Some("notebook".to_owned()),
+                ..entry("mux-5", "Mux", false)
+            },
+        ]);
+        state.remote_tabs.push(RemoteSessionEntry {
+            host: "notebook".to_owned(),
+            session: "gtl".to_owned(),
+        });
+        picker.update(state.clone());
+        picker.set_query("notebook".to_owned());
+        assert_eq!(picker.session_matches().len(), 3);
+        let text = row_text(&mut picker, 0);
+        assert!(text.contains("notebook: gtl"), "{text}");
+        assert!(text.contains("↵ switch"), "{text}");
+        let text = row_text(&mut picker, 1);
+        assert!(text.contains("notebook: mux-4"), "{text}");
+        assert!(text.contains("▸ running"), "{text}");
+        picker.set_query("mux-5".to_owned());
+        assert!(row_text(&mut picker, 0).contains("↵ start"));
+
+        state.offline_hosts.push(OfflineHost {
+            host: "notebook".to_owned(),
+            reason: "cannot reach notebook".to_owned(),
+        });
+        picker.update(state);
+        assert!(row_text(&mut picker, 0).contains("↵ attach"));
+        picker.set_query("notebook".to_owned());
+        assert!(row_text(&mut picker, 1).contains("◌ offline"));
+        let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+        terminal.draw(|frame| picker.render(frame)).unwrap();
+        let screen: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect();
+        assert!(
+            screen.contains("notebook is unreachable: cannot reach notebook"),
+            "{screen}"
+        );
+
+        let kill = press(&mut picker, KeyCode::Char('k'), KeyModifiers::CONTROL).unwrap();
+        picker.execute(kill).unwrap();
+        assert_eq!(
+            picker
+                .kill_pending
+                .as_ref()
+                .and_then(|entry| entry.host.as_deref()),
+            Some("notebook")
+        );
+    }
+
+    #[test]
+    fn outside_projects_are_searchable_dimmed_and_offer_to_add_and_open() {
+        let mut picker = picker();
+        let mut state = state();
+        state.catalog.sessions[3].in_profile = false;
+        picker.update(state);
+        picker.set_query("gtl".to_owned());
+        assert!(!picker.selected_session().unwrap().in_profile);
+        let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+        terminal.draw(|frame| picker.render(frame)).unwrap();
+        let area = picker
+            .targets
+            .iter()
+            .find_map(|(area, target)| (*target == Target::Row(0)).then_some(*area))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        assert!(area.positions().any(|position| {
+            buffer[position].symbol() == "g"
+                && buffer[position]
+                    .modifier
+                    .contains(ratatui::style::Modifier::DIM)
+        }));
+        let text: String = area
+            .positions()
+            .map(|position| buffer[position].symbol())
+            .collect();
+        assert!(text.contains("add & open"), "{text}");
     }
 
     fn selected_session(picker: &Picker) -> Option<&str> {
@@ -1512,15 +1749,15 @@ mod tests {
     async fn arrows_climb_to_the_section_tabs_and_typing_returns_to_the_search() {
         let mut picker = picker();
         for command in [PickerCommand::Down, PickerCommand::Up, PickerCommand::Up] {
-            picker.execute(command).await.unwrap();
+            picker.execute(command).unwrap();
         }
         assert_eq!(picker.screen(), Screen::Tabs);
 
         let right = press(&mut picker, KeyCode::Right, KeyModifiers::NONE).unwrap();
-        picker.execute(right).await.unwrap();
+        picker.execute(right).unwrap();
         assert_eq!(picker.section, Section::Profiles);
         let down = press(&mut picker, KeyCode::Down, KeyModifiers::NONE).unwrap();
-        picker.execute(down).await.unwrap();
+        picker.execute(down).unwrap();
         assert_eq!(picker.screen(), Screen::Profiles);
 
         picker.section = Section::Sessions;
@@ -1534,7 +1771,7 @@ mod tests {
     fn escape_closes_the_confirmation_then_clears_the_search_then_quits() {
         let mut picker = picker();
         type_text(&mut picker, "gtl");
-        picker.kill_pending = Some("gtl".to_owned());
+        picker.kill_pending = Some(entry("gtl", "Gateway", true));
         assert_eq!(
             press(&mut picker, KeyCode::Esc, KeyModifiers::NONE),
             Some(PickerCommand::Cancel)
@@ -1552,13 +1789,19 @@ mod tests {
         let mut picker = picker();
         type_text(&mut picker, "mux-1");
         let kill = press(&mut picker, KeyCode::Char('k'), KeyModifiers::CONTROL).unwrap();
-        picker.execute(kill).await.unwrap();
+        picker.execute(kill).unwrap();
         assert_eq!(picker.kill_pending, None);
         assert!(matches!(picker.notice, Some(Notice::Hint(_))));
 
         picker.set_query("gtl-1".to_owned());
-        picker.execute(kill).await.unwrap();
-        assert_eq!(picker.kill_pending.as_deref(), Some("gtl-1"));
+        picker.execute(kill).unwrap();
+        assert_eq!(
+            picker
+                .kill_pending
+                .as_ref()
+                .map(|entry| entry.session.as_str()),
+            Some("gtl-1")
+        );
         assert_eq!(picker.screen(), Screen::ConfirmKill);
         assert_eq!(
             press(&mut picker, KeyCode::Char('q'), KeyModifiers::NONE),
@@ -1591,7 +1834,7 @@ mod tests {
         type_text(&mut picker, "web");
         assert_eq!(picker.query, "");
         let add = press(&mut picker, KeyCode::Enter, KeyModifiers::NONE).unwrap();
-        picker.execute(add).await.unwrap();
+        picker.execute(add).unwrap();
         assert_eq!(
             press(&mut picker, KeyCode::Esc, KeyModifiers::NONE),
             Some(PickerCommand::Cancel)
@@ -1603,7 +1846,7 @@ mod tests {
         assert_eq!(editor.selected_entry().unwrap().project_id.as_ref(), "WEB");
 
         let reorder = press(&mut picker, KeyCode::Up, KeyModifiers::SHIFT).unwrap();
-        picker.execute(reorder).await.unwrap();
+        picker.execute(reorder).unwrap();
         let editor = picker.projects_editor.as_ref().unwrap();
         assert_eq!(editor.selected_row(), 2);
 
@@ -1641,24 +1884,35 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_shader_editor_previews_highlights_and_cancelling_restores_the_draft() {
+    async fn leaving_the_shader_editor_keeps_selections_and_ends_browsing_previews() {
         let mut picker = picker();
+        let stack = picker
+            .choices
+            .shaders
+            .selection_of_names(&["tail.glsl".to_owned()])
+            .stack(&picker.choices.shaders)
+            .unwrap();
+        let desktop = picker.desktop.as_mut().unwrap();
+        desktop.state.appearance.shaders = Some(stack.clone());
+        desktop.draft.shaders = Some(stack);
         picker.section = Section::Appearance;
         let shader_row = Field::ALL
             .iter()
             .position(|field| *field == Field::Shader)
             .unwrap();
         picker.select_row(shader_row);
-        picker.execute(PickerCommand::Activate).await.unwrap();
+        picker.execute(PickerCommand::Activate).unwrap();
         assert_eq!(picker.screen(), Screen::Shaders);
 
-        for command in [
-            PickerCommand::Down,
-            PickerCommand::Toggle,
-            PickerCommand::Down,
-        ] {
-            picker.execute(command).await.unwrap();
-        }
+        assert_eq!(
+            press(&mut picker, KeyCode::Char('s'), KeyModifiers::CONTROL),
+            None
+        );
+        assert_eq!(
+            press(&mut picker, KeyCode::Char('r'), KeyModifiers::NONE),
+            None
+        );
+        picker.execute(PickerCommand::Down).unwrap();
         let draft = &picker.desktop.as_ref().unwrap().draft;
         assert_eq!(shader_names(draft), Some(vec!["tail".to_owned()]));
         assert_eq!(
@@ -1668,20 +1922,19 @@ mod tests {
 
         assert!(picker.dismiss());
         assert_eq!(picker.screen(), Screen::Appearance);
-        assert_eq!(picker.desktop.as_ref().unwrap().draft.shaders, None);
+        assert_eq!(
+            shader_names(&picker.preview_appearance().unwrap()),
+            Some(vec!["tail".to_owned()])
+        );
 
-        picker.execute(PickerCommand::Activate).await.unwrap();
-        for command in [
-            PickerCommand::Right,
-            PickerCommand::Toggle,
-            PickerCommand::Activate,
-        ] {
-            picker.execute(command).await.unwrap();
+        picker.execute(PickerCommand::Activate).unwrap();
+        for command in [PickerCommand::Down, PickerCommand::Activate] {
+            picker.execute(command).unwrap();
         }
         assert_eq!(picker.screen(), Screen::Appearance);
         assert_eq!(
             shader_names(&picker.desktop.as_ref().unwrap().draft),
-            Some(vec!["fireflies".to_owned()])
+            Some(vec!["tail".to_owned()])
         );
     }
 }

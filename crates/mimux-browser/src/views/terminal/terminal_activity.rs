@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use leptos::prelude::*;
 use mimux_models::{
-    SessionName,
+    HostSession, SessionName,
     terminal_activity::{
         TerminalActivitySessionName, TerminalActivitySnapshot, TerminalActivitySubscriptions,
         TerminalTitle,
@@ -24,26 +24,32 @@ use super::{
 pub(in crate::views::terminal) struct TerminalActivityContext {
     snapshot: RwSignal<TerminalActivitySnapshot>,
     notices: RwSignal<TerminalActivityNotices>,
+    /// The viewed session on this machine; other hosts report no activity.
     viewed: Memo<Option<SessionName>>,
-    selected: Memo<Option<SessionName>>,
+    selected: Memo<Option<HostSession>>,
     subscriptions: Memo<Option<TerminalActivitySubscriptions>>,
     titles: Memo<HashMap<SessionName, TerminalTitle>>,
 }
 
 impl TerminalActivityContext {
-    /// The title the program in a session set, when the multiplexer reports one.
-    pub(in crate::views::terminal) fn title(self, name: &SessionName) -> Option<TerminalTitle> {
-        self.titles.with(|titles| titles.get(name).cloned())
+    /// The title the program in a session set, when this machine's multiplexer reports one.
+    pub(in crate::views::terminal) fn title(self, session: &HostSession) -> Option<TerminalTitle> {
+        if session.host().is_some() {
+            return None;
+        }
+        self.titles
+            .with(|titles| titles.get(session.name()).cloned())
     }
 
-    pub(in crate::views::terminal) fn selected(self) -> Option<SessionName> {
+    pub(in crate::views::terminal) fn selected(self) -> Option<HostSession> {
         self.selected.get()
     }
 
-    pub(in crate::views::terminal) fn has_pending(self, names: &[SessionName]) -> bool {
+    pub(in crate::views::terminal) fn has_pending(self, sessions: &[HostSession]) -> bool {
+        let names = local_names(sessions);
         self.snapshot
             .with(|snapshot| !matches!(snapshot, TerminalActivitySnapshot::Unsupported))
-            && self.notices.with(|notices| notices.has_pending(names))
+            && self.notices.with(|notices| notices.has_pending(&names))
     }
 
     fn receive(self, snapshot: TerminalActivitySnapshot) {
@@ -65,6 +71,15 @@ impl TerminalActivityContext {
     }
 }
 
+/// This machine's sessions, the only ones whose activity the server observes.
+fn local_names(sessions: &[HostSession]) -> Vec<SessionName> {
+    sessions
+        .iter()
+        .filter(|session| session.host().is_none())
+        .map(|session| session.name().clone())
+        .collect()
+}
+
 pub(crate) fn provide_terminal_activity(enabled: Memo<bool>, terminal_route: Memo<bool>) {
     let page_visible = RwSignal::new(!document().hidden());
     let sessions = expect_context::<TerminalSessionsContext>();
@@ -75,18 +90,20 @@ pub(crate) fn provide_terminal_activity(enabled: Memo<bool>, terminal_route: Mem
         sessions.active_terminal.get()
     });
     let viewed = Memo::new(move |_| {
-        selected.get().filter(|name| {
-            sessions.sessions.with(|sessions| {
-                sessions
-                    .find(name)
-                    .is_some_and(|session| session.status() == TerminalStatus::Connected)
+        selected
+            .get()
+            .filter(|name| {
+                sessions.sessions.with(|sessions| {
+                    sessions
+                        .find(name)
+                        .is_some_and(|session| session.status() == TerminalStatus::Connected)
+                })
             })
-        })
+            .filter(|session| session.host().is_none())
+            .map(|session| session.name().clone())
     });
     let subscriptions = Memo::new(move |_| {
-        let names = sessions
-            .sessions
-            .with(TerminalSessions::names)
+        let names = local_names(&sessions.sessions.with(TerminalSessions::names))
             .into_iter()
             .map(TerminalActivitySessionName::try_from)
             .collect::<Result<Vec<_>, _>>()

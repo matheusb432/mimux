@@ -545,6 +545,20 @@ fn result_id(record: &serde_json::Value) -> TestResult<String> {
 }
 
 #[test]
+fn repeated_profile_tab_snapshots_release_stream_connections() -> TestResult {
+    let fixture = Fixture::new()?;
+    let server = fixture.start_server()?;
+    let profile =
+        result_id(&fixture.api_json(server.port, &["profile", "ensure-active", "--json"])?)?;
+    for _ in 0..80 {
+        let tabs = fixture.api_json(server.port, &["profile", "tabs", "list", &profile])?;
+        assert_eq!(tabs["id"].as_i64(), profile.parse::<i64>().ok());
+        assert_eq!(tabs["tabs"], serde_json::json!([]));
+    }
+    Ok(())
+}
+
+#[test]
 fn profile_api_commands_persist_membership_settings_and_tabs() -> TestResult {
     use serde_json::json;
 

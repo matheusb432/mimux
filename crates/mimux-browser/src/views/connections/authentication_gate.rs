@@ -12,7 +12,7 @@ use mimux_wire::pb::{self, ErrorReason};
 
 use super::{computers::ComputerSelection, pair_device};
 use crate::shared::{
-    browser_storage::BrowserStorageKey,
+    browser_storage::{BrowserStorageKey, local_storage},
     grpc::RequestError,
     ui::{
         button::{Button, ButtonType, ButtonVariant},
@@ -133,8 +133,7 @@ fn take_connection_entry() -> (Option<PairingEntry>, Option<PairingGrant>) {
 /// Saved computers were paired before they were saved; the marker covers the page's server.
 fn paired_before(computer: &ComputerSelection) -> bool {
     !computer.is_page_computer()
-        || web_sys::window()
-            .and_then(|window| window.local_storage().ok().flatten())
+        || local_storage()
             .and_then(|storage| PAIRED_STORAGE_KEY.read(&storage).ok().flatten())
             .is_some()
 }
@@ -143,9 +142,7 @@ fn remember_pairing(computer: &ComputerSelection, paired: bool) {
     if !computer.is_page_computer() {
         return;
     }
-    if let Some(storage) =
-        web_sys::window().and_then(|window| window.local_storage().ok().flatten())
-    {
+    if let Some(storage) = local_storage() {
         if paired {
             let _ = PAIRED_STORAGE_KEY.write(&storage, &PairedMarker);
         } else {

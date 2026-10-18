@@ -1,11 +1,13 @@
 use mimux_application::terminal::{
+    check_remote_terminal_session::{self, CheckRemoteTerminalSession},
     check_terminal_session::{self, CheckTerminalSessionError, CheckTerminalSessionOk},
+    delete_remote_terminal_session::{self, DeleteRemoteTerminalSessionError},
     delete_terminal_session::{self, DeleteTerminalSessionError},
     list_terminal_sessions::{self, ListTerminalSessionsError},
 };
-use mimux_models::SessionName;
+use mimux_models::{RemoteHost, RemoteHostListing, RemoteHostSessions, SessionName};
 use mimux_wire::pb::{
-    CheckTerminalSessionRequest, CheckTerminalSessionResponse, DeleteTerminalSessionRequest,
+    self, CheckTerminalSessionRequest, CheckTerminalSessionResponse, DeleteTerminalSessionRequest,
     DeleteTerminalSessionResponse, ErrorReason, ListTerminalSessionsRequest,
     ListTerminalSessionsResponse, terminal_session_service_server::TerminalSessionService,
 };
@@ -27,14 +29,67 @@ impl TerminalSessionApi {
     }
 }
 
+impl TerminalSessionApi {
+    async fn delete_remote_terminal_session(
+        &self,
+        host: RemoteHost,
+        session_name: SessionName,
+    ) -> Result<Response<DeleteTerminalSessionResponse>, Status> {
+        let remote_hosts = &self.state.remote_hosts;
+        delete_remote_terminal_session::execute(
+            delete_remote_terminal_session::DeleteRemoteTerminalSession {
+                host: host.clone(),
+                session_name: session_name.clone(),
+            },
+            remote_hosts.configured(),
+            &remote_hosts.client,
+            &self.state.database,
+        )
+        .await
+        .map_err(|error| match error {
+            DeleteRemoteTerminalSessionError::UnknownHost(_) => invalid_argument("host"),
+            DeleteRemoteTerminalSessionError::NotFound => {
+                Status::not_found("terminal session not found")
+            }
+            DeleteRemoteTerminalSessionError::Persistence(_) => logged_status(
+                "closing deleted terminal tab failed",
+                &error,
+                Code::Internal,
+                "terminal tab deletion failed",
+                error_detail(ErrorReason::Unexpected),
+            ),
+            DeleteRemoteTerminalSessionError::Remote(_) => logged_status(
+                "deleting remote terminal session failed",
+                &error,
+                Code::Unavailable,
+                "terminal session deletion failed",
+                error_detail(ErrorReason::TerminalUnavailable),
+            ),
+        })?;
+        self.state
+            .committed_changes
+            .publish(CommittedChange::ProjectTerminalTabs);
+        remote_hosts.record_deleted(&host, &session_name);
+        remote_hosts.request_listing();
+        Ok(Response::new(DeleteTerminalSessionResponse {}))
+    }
+}
+
 #[tonic::async_trait]
 impl TerminalSessionService for TerminalSessionApi {
     async fn delete_terminal_session(
         &self,
         request: Request<DeleteTerminalSessionRequest>,
     ) -> Result<Response<DeleteTerminalSessionResponse>, Status> {
-        let session_name = SessionName::try_new(request.into_inner().session_name)
+        let request = request.into_inner();
+        let session_name = SessionName::try_new(request.session_name)
             .map_err(|_| invalid_argument("session_name"))?;
+        if let Some(host) = request.host {
+            let host = RemoteHost::try_new(host).map_err(|_| invalid_argument("host"))?;
+            return self
+                .delete_remote_terminal_session(host, session_name)
+                .await;
+        }
         delete_terminal_session::execute(
             delete_terminal_session::DeleteTerminalSession {
                 session_name: session_name.clone(),
@@ -62,7 +117,7 @@ impl TerminalSessionService for TerminalSessionApi {
         })?;
         self.state
             .committed_changes
-            .publish(CommittedChange::ProjectCatalog);
+            .publish(CommittedChange::ProjectTerminalTabs);
         self.state.recent_file_sessions.remove(&session_name);
         Ok(Response::new(DeleteTerminalSessionResponse {}))
     }
@@ -71,8 +126,20 @@ impl TerminalSessionService for TerminalSessionApi {
         &self,
         request: Request<CheckTerminalSessionRequest>,
     ) -> Result<Response<CheckTerminalSessionResponse>, Status> {
-        let session_name = SessionName::try_new(request.into_inner().session_name)
+        let request = request.into_inner();
+        let session_name = SessionName::try_new(request.session_name)
             .map_err(|_| invalid_argument("session_name"))?;
+        if let Some(host) = request.host {
+            let host = RemoteHost::try_new(host).map_err(|_| invalid_argument("host"))?;
+            let result = check_remote_terminal_session::execute(
+                CheckRemoteTerminalSession { host, session_name },
+                &self.state.remote_hosts.snapshot(),
+            )
+            .map_err(|error| Status::not_found(error.to_string()))?;
+            return Ok(Response::new(CheckTerminalSessionResponse {
+                live: matches!(result, CheckTerminalSessionOk::Live),
+            }));
+        }
         let result = check_terminal_session::execute(
             check_terminal_session::CheckTerminalSession {
                 session_name: session_name.clone(),
@@ -102,9 +169,34 @@ impl TerminalSessionService for TerminalSessionApi {
         .await
         .map_err(|error| list_terminal_sessions_status(&error))?;
         self.state.recent_file_sessions.retain_live(&session_names);
+        self.state.remote_hosts.request_listing();
         Ok(Response::new(ListTerminalSessionsResponse {
             session_names: session_names.into_iter().map(String::from).collect(),
+            remote_hosts: self
+                .state
+                .remote_hosts
+                .snapshot()
+                .into_iter()
+                .map(encode_remote_host_sessions)
+                .collect(),
         }))
+    }
+}
+
+fn encode_remote_host_sessions(state: RemoteHostSessions) -> pb::RemoteHostSessions {
+    use pb::remote_host_sessions::Listing;
+
+    pb::RemoteHostSessions {
+        host: state.host.to_string(),
+        listing: match state.listing {
+            RemoteHostListing::Pending => None,
+            RemoteHostListing::Running(sessions) => {
+                Some(Listing::Running(pb::RemoteSessionNames {
+                    session_names: sessions.into_iter().map(String::from).collect(),
+                }))
+            }
+            RemoteHostListing::Unreachable { reason } => Some(Listing::Unreachable(reason)),
+        },
     }
 }
 

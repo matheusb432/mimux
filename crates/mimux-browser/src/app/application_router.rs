@@ -6,7 +6,7 @@ use leptos_router::{
 };
 use mimux_i18n::use_i18n;
 use mimux_models::{
-    CmdPaletteMenuId, ProfileId, ProjectId, SessionName, TerminalActionId,
+    CmdPaletteMenuId, HostSession, ProfileId, ProjectId, TerminalActionId,
     terminal_keybar::TerminalKeybarId, terminal_layout::TerminalLayoutId,
 };
 
@@ -102,8 +102,12 @@ impl AppRoute {
         }
     }
 
-    pub(super) fn terminal_url(name: &SessionName) -> String {
-        format!("{}?{TERMINAL_QUERY}={name}", Self::TerminalSession.path())
+    pub(super) fn terminal_url(session: &HostSession) -> String {
+        format!(
+            "{}?{TERMINAL_QUERY}={}",
+            Self::TerminalSession.path(),
+            session.key()
+        )
     }
 
     pub(super) fn terminal_action_url(action_id: TerminalActionId) -> String {
@@ -297,7 +301,7 @@ pub(super) fn canonicalize_legacy_terminal_route() {
     };
     let Some(name) = parameters
         .get(TERMINAL_QUERY)
-        .and_then(|name| SessionName::try_new(name).ok())
+        .and_then(|name| HostSession::from_key(&name))
     else {
         return;
     };

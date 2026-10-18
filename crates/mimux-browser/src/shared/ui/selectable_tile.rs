@@ -22,6 +22,7 @@ pub fn SelectableTile(
     #[prop(optional)] presentation: SelectableTilePresentation,
     #[prop(optional, into)] title: Option<String>,
     #[prop(optional, into)] test_id: Option<String>,
+    #[prop(optional, into)] disabled: Signal<bool>,
 ) -> impl IntoView {
     let icon = presentation == SelectableTilePresentation::Icon;
     let color = presentation == SelectableTilePresentation::Color;
@@ -30,6 +31,7 @@ pub fn SelectableTile(
     view! {
         <SelectableTileElement
             selected
+            disabled
             on_click
             aria_label
             title
@@ -48,6 +50,7 @@ pub fn SelectableTile(
 fn SelectableTileElement(
     children: Children,
     selected: Signal<bool>,
+    disabled: Signal<bool>,
     on_click: Callback<()>,
     aria_label: String,
     title: Option<String>,
@@ -59,6 +62,7 @@ fn SelectableTileElement(
             class="ui-selectable-tile"
             aria-label=aria_label
             aria-pressed=move || selected.get().to_string()
+            disabled=move || disabled.get()
             title=title
             data-testid=test_id
             on:click=move |_| on_click.run(())

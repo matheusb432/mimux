@@ -179,7 +179,7 @@ pub fn run_status(multiplexer: &dyn Multiplexer, json: bool) -> anyhow::Result<(
         pid: read_live_pid(Path::new(".run/serve.pid")),
         mux_on_path: multiplexer.executable_on_path(),
         sessions: multiplexer
-            .live_sessions()
+            .session_names()?
             .into_iter()
             .map(|name| name.as_ref().to_owned())
             .collect(),

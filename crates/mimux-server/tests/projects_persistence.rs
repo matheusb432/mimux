@@ -11,7 +11,7 @@ use mimux_application::{
 use mimux_models::{
     NewProject, PatchField, ProfileName, Project, ProjectChanges, ProjectColor,
     ProjectFileIgnoreMode, ProjectIcon, ProjectId, ProjectMuxSessionName, ProjectName, ProjectPath,
-    ProjectPushNotifications, ProjectStatus, ProjectUpdateWarnings, SetField,
+    ProjectPushNotifications, ProjectStatus, ProjectUpdateWarnings, SessionName, SetField,
     ViewableFileExtensions,
 };
 
@@ -364,13 +364,18 @@ async fn push_targets_follow_the_device_subscription_unless_a_project_disables_t
         list_push_targets::execute(list_push_targets::ListPushTargets, &mut connection)
             .await
             .unwrap();
-    let mut targets = subscribed
-        .session_names()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>();
-    targets.sort();
+    let targeted = |session: &str| {
+        subscribed
+            .project_for_session(&SessionName::try_new(session.to_owned()).unwrap())
+            .is_some()
+    };
 
-    assert_eq!(targets, ["ena", "ena-1", "ena-2", "fol", "fol-1", "fol-2"]);
+    for session in ["ena", "ena-1", "ena-23", "fol", "fol-4"] {
+        assert!(targeted(session), "{session} should push");
+    }
+    for session in ["dis", "dis-1", "other"] {
+        assert!(!targeted(session), "{session} should not push");
+    }
 }
 
 #[tokio::test]

@@ -48,6 +48,7 @@ use crate::{
                     SearchFilesResult, SearchFilesTarget,
                 },
             },
+            audio_playback::AudioPlayButton,
             directory_pages::{DirectoryPages, PageLoadState, use_directory_pages},
             files_route::{FilesRoute, FilesRouteContext},
             files_tour,
@@ -643,49 +644,53 @@ fn ServerSearchRow(entry: SearchFileEntry, query: String, disabled: bool) -> imp
         path: entry.root_path.clone(),
     });
     let aria_label = format!("{name}, {location}");
+    let audio_path = (!dir_like && openable).then(|| path.clone());
 
     view! {
-        <ListRow
-            test_id=test_ids::FILES_ROW.value()
-            data_file_name=name.clone()
-            aria_label
-            disabled=disabled || !openable
-            on_click=Callback::new(move |()| {
-                if dir_like {
-                    navigation.open_directory(path.clone(), project_root.clone());
-                } else if openable {
-                    files_state.open_file(path.clone());
-                }
-            })
-        >
-            {project_id
-                .map_or_else(
-                    || {
-                        view! {
-                            <IconTile tone=IconTileTone::Neutral>
-                                <FileIcon label=icon_name kind=row_kind size=24 />
-                            </IconTile>
-                        }
-                            .into_any()
-                    },
-                    |project_id| view! { <ProjectRootMark project_id /> }.into_any(),
-                )}
-            <ListItemText presentation=ListItemTextPresentation::MonospaceDetail>
-                <FileNameLabel
-                    name
-                    match_indices=name_indices
-                    match_test_id=test_ids::FILES_SEARCH_MATCH.value()
-                />
-                <span>
-                    <HighlightedText
-                        text=location
-                        indices=location_indices
+        <div class="files-entry">
+            <ListRow
+                test_id=test_ids::FILES_ROW.value()
+                data_file_name=name.clone()
+                aria_label
+                disabled=disabled || !openable
+                on_click=Callback::new(move |()| {
+                    if dir_like {
+                        navigation.open_directory(path.clone(), project_root.clone());
+                    } else if openable {
+                        files_state.open_file(path.clone());
+                    }
+                })
+            >
+                {project_id
+                    .map_or_else(
+                        || {
+                            view! {
+                                <IconTile tone=IconTileTone::Neutral>
+                                    <FileIcon label=icon_name kind=row_kind size=24 />
+                                </IconTile>
+                            }
+                                .into_any()
+                        },
+                        |project_id| view! { <ProjectRootMark project_id /> }.into_any(),
+                    )}
+                <ListItemText presentation=ListItemTextPresentation::MonospaceDetail>
+                    <FileNameLabel
+                        name
+                        match_indices=name_indices
                         match_test_id=test_ids::FILES_SEARCH_MATCH.value()
                     />
-                </span>
-            </ListItemText>
-            {dir_like.then(|| view! { <Chevron /> })}
-        </ListRow>
+                    <span>
+                        <HighlightedText
+                            text=location
+                            indices=location_indices
+                            match_test_id=test_ids::FILES_SEARCH_MATCH.value()
+                        />
+                    </span>
+                </ListItemText>
+                {dir_like.then(|| view! { <Chevron /> })}
+            </ListRow>
+            {audio_path.map(|path| view! { <AudioPlayButton path disabled /> })}
+        </div>
     }
 }
 
@@ -1032,27 +1037,31 @@ fn EntryRow(
         FileSystemRowKind::File
     };
     let label = entry.name.clone();
+    let audio_path = (!dir_like && openable).then(|| full.clone());
     let label_match_indices = matched
         .map(|matched| matched.name_indices().to_vec())
         .unwrap_or_default();
 
     view! {
-        <FileSystemEntryRow
-            label
-            detail=meta
-            kind
-            test_id=test_ids::FILES_ROW.value()
-            disabled=disabled || !openable
-            label_match_indices
-            match_test_id=test_ids::FILES_SEARCH_MATCH.value()
-            on_click=Callback::new(move |()| {
-                if dir_like {
-                    navigation.open_directory(full.clone(), project_root.clone());
-                } else if openable {
-                    files_state.open_file(full.clone());
-                }
-            })
-        />
+        <div class="files-entry">
+            <FileSystemEntryRow
+                label
+                detail=meta
+                kind
+                test_id=test_ids::FILES_ROW.value()
+                disabled=disabled || !openable
+                label_match_indices
+                match_test_id=test_ids::FILES_SEARCH_MATCH.value()
+                on_click=Callback::new(move |()| {
+                    if dir_like {
+                        navigation.open_directory(full.clone(), project_root.clone());
+                    } else if openable {
+                        files_state.open_file(full.clone());
+                    }
+                })
+            />
+            {audio_path.map(|path| view! { <AudioPlayButton path disabled /> })}
+        </div>
     }
 }
 
@@ -1100,13 +1109,14 @@ fn breadcrumb_entries(
             filter_root.path.clone(),
         ),
     ];
+    let root = filter_root.path.trim_end_matches('/');
     let Some(relative) = path
-        .strip_prefix(&filter_root.path)
+        .strip_prefix(root)
         .and_then(|relative| relative.strip_prefix('/'))
     else {
         return entries;
     };
-    let mut full_path = filter_root.path.clone();
+    let mut full_path = root.to_owned();
     for segment in relative.split('/').filter(|segment| !segment.is_empty()) {
         full_path.push('/');
         full_path.push_str(segment);
@@ -1192,6 +1202,28 @@ mod tests {
                 DirectoryBreadcrumb::directory("work", "/srv/work"),
             ]
         );
+    }
+
+    #[test]
+    fn crumbs_walk_children_of_separator_terminated_filter_roots() {
+        for (root, path, child) in [
+            ("/", "/srv/api", "srv"),
+            ("C:/", "C:/Users/api", "Users"),
+            ("//nas/share/", "//nas/share/src/api", "src"),
+        ] {
+            let filter_root = ProfileFileRoot {
+                project_id: ProjectId::try_new("WORK".to_owned()).unwrap(),
+                path: root.into(),
+            };
+            let entries = breadcrumb_entries(path, Some(&filter_root));
+            assert_eq!(entries.len(), 4, "{root}");
+            assert_eq!(
+                entries[2],
+                DirectoryBreadcrumb::directory(child, format!("{root}{child}"))
+            );
+            assert_eq!(entries[3], DirectoryBreadcrumb::directory("api", path));
+            assert_eq!(breadcrumb_entries(root, Some(&filter_root)).len(), 2);
+        }
     }
 
     #[test]

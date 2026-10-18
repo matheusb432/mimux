@@ -19,11 +19,11 @@ pub(crate) struct UpdateProfileTerminalLayout {
 pub(crate) fn use_update_profile_terminal_layout(
     on_result: impl Fn(Option<TerminalLayoutId>, Result<(), RequestError>) + 'static,
 ) -> Action<UpdateProfileTerminalLayout, ()> {
-    let client = expect_context::<MimuxClient>();
-    let queries = expect_context::<QueryClient>();
+    let grpc_client = expect_context::<MimuxClient>();
+    let query_client = expect_context::<QueryClient>();
     let on_result = Rc::new(on_result);
     Action::new_local(move |input: &UpdateProfileTerminalLayout| {
-        let client = client.clone();
+        let grpc_client = grpc_client.clone();
         let input = input.clone();
         let on_result = on_result.clone();
         async move {
@@ -32,7 +32,7 @@ pub(crate) fn use_update_profile_terminal_layout(
                     terminal_layout_id: id.map(|id| *id.as_ref()),
                 })
             };
-            let result = client
+            let result = grpc_client
                 .profiles()
                 .update_profile_terminal_layout(request(pb::UpdateProfileTerminalLayoutRequest {
                     profile_id: *input.profile.as_ref(),
@@ -43,7 +43,7 @@ pub(crate) fn use_update_profile_terminal_layout(
                 .map(|_| ())
                 .map_err(RequestError::from);
             on_result(input.layout, result.clone());
-            reconcile_profile_queries_after_mutation(queries, &result).await;
+            reconcile_profile_queries_after_mutation(query_client, &result).await;
         }
     })
 }

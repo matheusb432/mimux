@@ -2,6 +2,7 @@ use crate::terminal_layout::ProjectTerminalLayout;
 pub mod changes;
 pub mod new_project;
 pub mod quick_read;
+pub mod session_index;
 pub mod session_selection;
 pub mod terminal_tab_title;
 pub mod update_warnings;
@@ -553,34 +554,6 @@ impl ProjectStatus {
     }
 }
 
-/// Maximum number of multiplexer sessions represented by one managed project tab.
-pub const PROJECT_TMUX_SESSIONS_MAX: usize = 3;
-
-impl ProjectMuxSessionName {
-    /// Matches the canonical name or either project-local slot without allocating.
-    #[must_use]
-    pub fn owns_session(&self, session: &crate::SessionName) -> bool {
-        let name = session.as_ref();
-        name == self.as_ref() || matches!(name.strip_prefix(self.as_ref()), Some("-1" | "-2"))
-    }
-
-    /// Returns the canonical session followed by its two project-local slots.
-    #[must_use]
-    pub fn allowed_session_names(&self) -> [crate::SessionName; PROJECT_TMUX_SESSIONS_MAX] {
-        let canonical = crate::SessionName::from(self.clone());
-        let first = crate::SessionName::from_project_suffix(self, 1);
-        let second = crate::SessionName::from_project_suffix(self, 2);
-        [canonical, first, second]
-    }
-
-    /// Returns the two optional project-local slots after the canonical session.
-    #[must_use]
-    pub fn additional_session_names(&self) -> [crate::SessionName; 2] {
-        let [_, first, second] = self.allowed_session_names();
-        [first, second]
-    }
-}
-
 /// Identifies an absolute managed-project filesystem path.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct ProjectPath(PathBuf);
@@ -729,18 +702,13 @@ impl Project {
         mux_session_name: ProjectMuxSessionName,
         path: ProjectPath,
         configured_color: Option<ProjectColor>,
-        appearance: ProjectAppearance,
+        mut appearance: ProjectAppearance,
         status: ProjectStatus,
     ) -> Self {
-        let appearance = if appearance.color_override().is_some() {
-            appearance
-        } else {
-            ProjectAppearance::with_inherited_color(
-                appearance.icon().clone(),
-                configured_color.unwrap_or_default(),
-            )
-            .with_terminal_tab_title(appearance.terminal_tab_title())
-        };
+        if appearance.color_override().is_none() {
+            appearance.color =
+                ProjectAppearanceColor::Inherited(configured_color.unwrap_or_default());
+        }
         Self {
             id,
             display_name,
@@ -911,10 +879,6 @@ mod tests {
         ViewableFileExtension, ViewableFileExtensions, ViewableFileExtensionsError,
     };
 
-    fn session_name(value: &str) -> crate::SessionName {
-        crate::SessionName::try_new(value.to_owned()).unwrap()
-    }
-
     #[test]
     fn constructs_a_project_from_validated_identity_and_metadata() {
         let project = Project::new(
@@ -1028,24 +992,6 @@ mod tests {
         assert!(!extensions.matches_path(PathBuf::from("/tmp/readme.mdx").as_path()));
         assert!(extensions.matches_path(Path::new("/tmp/écrits.MD")));
         assert!(!extensions.matches_path(Path::new("/tmp/مد")));
-    }
-
-    #[test]
-    fn session_ownership_matches_only_the_canonical_name_and_its_two_slots() {
-        let project = ProjectMuxSessionName::try_new("work".to_owned()).unwrap();
-        for (name, owned) in [
-            ("work", true),
-            ("work-1", true),
-            ("work-2", true),
-            ("work-3", false),
-            ("work-12", false),
-            ("workbench-1", false),
-        ] {
-            assert_eq!(
-                project.owns_session(&crate::SessionName::try_new(name.to_owned()).unwrap()),
-                owned
-            );
-        }
     }
 
     #[test]
@@ -1171,22 +1117,5 @@ mod tests {
         let overridden = ProjectAppearance::with_color_override(icon, override_color);
         assert_eq!(overridden.color(), override_color);
         assert_eq!(overridden.color_override(), Some(override_color));
-    }
-
-    #[test]
-    fn project_mux_session_name_derives_its_allowed_slots() {
-        let canonical = ProjectMuxSessionName::try_new("mux".to_owned()).unwrap();
-        assert_eq!(
-            canonical.allowed_session_names(),
-            [
-                session_name("mux"),
-                session_name("mux-1"),
-                session_name("mux-2")
-            ]
-        );
-        assert_eq!(
-            canonical.additional_session_names(),
-            [session_name("mux-1"), session_name("mux-2")]
-        );
     }
 }

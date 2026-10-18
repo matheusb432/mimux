@@ -3,18 +3,18 @@ mod terminal_controls;
 
 use mimux_models::{
     CmdPaletteMenu, CmdPaletteMenuGraph, CmdPaletteMenuId, CmdPaletteMenuPlacementOption,
-    CmdPaletteMenuTarget, FileIconTheme, NewProject, PatchField, Profile, ProfileFileFilter,
-    ProfileId, ProfileName, ProfileTerminalTab, ProfileTerminalTabs, Project, ProjectAppearance,
-    ProjectChanges, ProjectColor, ProjectFileIgnoreMode, ProjectIcon, ProjectId,
+    CmdPaletteMenuTarget, FileIconTheme, HostSession, NewProject, PatchField, Profile,
+    ProfileFileFilter, ProfileId, ProfileName, ProfileTerminalTab, ProfileTerminalTabs, Project,
+    ProjectAppearance, ProjectChanges, ProjectColor, ProjectFileIgnoreMode, ProjectIcon, ProjectId,
     ProjectMoveDirection, ProjectMuxSessionName, ProjectName, ProjectPath,
     ProjectPushNotifications, ProjectQuickReadMode, ProjectStatus, ProjectUpdateWarning,
-    ProjectUpdateWarnings, SessionName, SetField, TerminalAction, TerminalActionAppearance,
-    TerminalActionConfiguration, TerminalActionDefinition, TerminalActionIcon, TerminalActionId,
-    TerminalActionLabel, TerminalActionPlacement, TerminalActionPlacements, TerminalActionText,
-    TerminalBuiltInAction, TerminalKeyCombination, TerminalKeyCombinationKey,
-    TerminalKeyCombinationModifier, TerminalKeybarConfiguration, TerminalMultiplexer,
-    TerminalShellLifecycle, TerminalTabTitleMode, TerminalTextAction, ViewableFileExtensions,
-    host_path,
+    ProjectUpdateWarnings, RemoteHost, SessionName, SetField, TerminalAction,
+    TerminalActionAppearance, TerminalActionConfiguration, TerminalActionDefinition,
+    TerminalActionIcon, TerminalActionId, TerminalActionLabel, TerminalActionPlacement,
+    TerminalActionPlacements, TerminalActionText, TerminalBuiltInAction, TerminalKeyCombination,
+    TerminalKeyCombinationKey, TerminalKeyCombinationModifier, TerminalKeybarConfiguration,
+    TerminalMultiplexer, TerminalShellLifecycle, TerminalTabTitleMode, TerminalTextAction,
+    ViewableFileExtensions, host_path,
     profiles::appearance::ProfileAppearance,
     project::{
         terminal_tab_title::ProjectTerminalTabTitle,
@@ -764,11 +764,46 @@ impl TryFrom<pb::ProfileAppearance> for ProfileAppearance {
     }
 }
 
+/// Decodes a session name and the optional host that runs it, naming `field` on failure.
+pub fn decode_host_session(
+    host: Option<String>,
+    session_name: String,
+    field: &'static str,
+) -> Result<HostSession, DecodeModelError> {
+    let name =
+        SessionName::try_new(session_name).map_err(|_| DecodeModelError::InvalidField(field))?;
+    Ok(match host {
+        Some(host) => HostSession::remote(
+            RemoteHost::try_new(host).map_err(|_| DecodeModelError::InvalidField(field))?,
+            name,
+        ),
+        None => HostSession::local(name),
+    })
+}
+
+impl From<&HostSession> for pb::HostSessionName {
+    fn from(session: &HostSession) -> Self {
+        Self {
+            host: session.host().map(ToString::to_string),
+            session_name: session.name().to_string(),
+        }
+    }
+}
+
+impl TryFrom<pb::HostSessionName> for HostSession {
+    type Error = DecodeModelError;
+
+    fn try_from(session: pb::HostSessionName) -> Result<Self, Self::Error> {
+        decode_host_session(session.host, session.session_name, "host_session_name")
+    }
+}
+
 impl From<&ProfileTerminalTab> for pb::ProfileTerminalTab {
     fn from(tab: &ProfileTerminalTab) -> Self {
         Self {
             project_id: tab.project_id().to_string(),
-            session_name: tab.session_name().to_string(),
+            session_name: tab.session().name().to_string(),
+            host: tab.session().host().map(ToString::to_string),
         }
     }
 }
@@ -779,9 +814,9 @@ impl TryFrom<pb::ProfileTerminalTab> for ProfileTerminalTab {
     fn try_from(tab: pb::ProfileTerminalTab) -> Result<Self, Self::Error> {
         let project_id = ProjectId::try_new(tab.project_id)
             .map_err(|_| DecodeModelError::InvalidField("profile_terminal_tab.project_id"))?;
-        let session_name = SessionName::try_new(tab.session_name)
-            .map_err(|_| DecodeModelError::InvalidField("profile_terminal_tab.session_name"))?;
-        Ok(Self::new(project_id, session_name))
+        let session =
+            decode_host_session(tab.host, tab.session_name, "profile_terminal_tab.session")?;
+        Ok(Self::new(project_id, session))
     }
 }
 
@@ -892,7 +927,7 @@ impl TryFrom<pb::TerminalActionDefinition> for TerminalActionDefinition {
         ))? {
             Value::KeyCombination(keys) => Ok(Self::KeyCombination(
                 TerminalKeyCombination::try_new(
-                    TerminalKeyCombinationKey::try_new(keys.key).map_err(|_| {
+                    keys.key.parse::<TerminalKeyCombinationKey>().map_err(|_| {
                         DecodeModelError::InvalidField("terminal_key_combination.key")
                     })?,
                     keys.modifier.map(decode_keypress_modifier).transpose()?,
@@ -1097,6 +1132,8 @@ impl From<TerminalBuiltInAction> for pb::TerminalBuiltInAction {
             TerminalBuiltInAction::BeginSelection => Self::BeginSelection,
             TerminalBuiltInAction::OpenSettings => Self::OpenSettings,
             TerminalBuiltInAction::CycleTheme => Self::CycleTheme,
+            TerminalBuiltInAction::PreviousSession => Self::PreviousSession,
+            TerminalBuiltInAction::NextSession => Self::NextSession,
             TerminalBuiltInAction::QuickUpload => Self::QuickUpload,
         }
     }
@@ -1129,6 +1166,8 @@ fn decode_built_in_action(
         pb::TerminalBuiltInAction::BeginSelection => Ok(TerminalBuiltInAction::BeginSelection),
         pb::TerminalBuiltInAction::OpenSettings => Ok(TerminalBuiltInAction::OpenSettings),
         pb::TerminalBuiltInAction::CycleTheme => Ok(TerminalBuiltInAction::CycleTheme),
+        pb::TerminalBuiltInAction::PreviousSession => Ok(TerminalBuiltInAction::PreviousSession),
+        pb::TerminalBuiltInAction::NextSession => Ok(TerminalBuiltInAction::NextSession),
         pb::TerminalBuiltInAction::QuickUpload => Ok(TerminalBuiltInAction::QuickUpload),
     }
 }
@@ -1621,11 +1660,14 @@ mod tests {
             vec![
                 ProfileTerminalTab::new(
                     ProjectId::try_new("MUX".to_owned()).unwrap(),
-                    SessionName::try_new("mimux".to_owned()).unwrap(),
+                    HostSession::local(SessionName::try_new("mimux".to_owned()).unwrap()),
                 ),
                 ProfileTerminalTab::new(
                     ProjectId::try_new("MUX".to_owned()).unwrap(),
-                    SessionName::try_new("mimux-1".to_owned()).unwrap(),
+                    HostSession::remote(
+                        RemoteHost::try_new("notebook".to_owned()).unwrap(),
+                        SessionName::try_new("mimux-1".to_owned()).unwrap(),
+                    ),
                 ),
             ],
         )

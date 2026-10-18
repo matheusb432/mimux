@@ -7,7 +7,7 @@ use std::{
 
 use wait_timeout::ChildExt as _;
 
-/// Runs child commands that share one total time budget.
+/// Runs child commands and captures their output within one total time budget.
 pub struct CommandRunner {
     budget: Duration,
     deadline: Instant,
@@ -60,14 +60,22 @@ impl CommandRunner {
         else {
             let _ = child.kill();
             let _ = child.wait();
-            join_reader(stdout_reader, &command_display, "stdout")?;
-            join_reader(stderr_reader, &command_display, "stderr")?;
             return Err(Error::Timeout {
                 command: command_display,
                 seconds: self.budget.as_secs(),
             });
         };
 
+        while !stdout_reader.is_finished() || !stderr_reader.is_finished() {
+            let remaining = self.deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(Error::Timeout {
+                    command: command_display,
+                    seconds: self.budget.as_secs(),
+                });
+            }
+            thread::sleep(remaining.min(Duration::from_millis(10)));
+        }
         let stdout = join_reader(stdout_reader, &command_display, "stdout")?;
         let stderr = join_reader(stderr_reader, &command_display, "stderr")?;
         Ok(CommandOutput {
@@ -166,4 +174,28 @@ fn command_display(program: &str, arguments: &[String]) -> String {
         .chain(arguments.iter().map(String::as_str))
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    fn expect_descendant_output_timeout(script: &str) {
+        let runner = CommandRunner::new(Duration::from_millis(100));
+        let started = Instant::now();
+        let result = runner.run("sh", &["-c".to_owned(), script.to_owned()], &[]);
+
+        assert!(matches!(result, Err(Error::Timeout { .. })));
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn deadline_bounds_output_after_the_root_exits() {
+        expect_descendant_output_timeout("sleep 2 &");
+    }
+
+    #[test]
+    fn deadline_bounds_output_after_the_root_is_killed() {
+        expect_descendant_output_timeout("sleep 2 & wait");
+    }
 }

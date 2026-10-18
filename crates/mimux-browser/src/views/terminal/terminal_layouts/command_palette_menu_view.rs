@@ -21,6 +21,7 @@ use self::{
     menu_editor::CommandPaletteMenuEditor,
     menu_form::{CommandPaletteMenuForm, NewCommandPaletteMenu},
 };
+use super::editor_controls::EditorControls;
 use crate::{
     app::application_navigation::use_app_navigation,
     shared::{
@@ -29,6 +30,7 @@ use crate::{
         ui::{
             app_bar::{RoutedAppBarConfig, RoutedAppBarController},
             button::{Button, ButtonSize},
+            dialog::{DialogActions, DialogModal, DialogRoot},
             status_state::{StatusState, StatusStateVariant},
         },
         unsaved_changes::use_unsaved_changes,
@@ -44,6 +46,7 @@ use crate::{
             },
         },
         terminal_layouts::api::use_menu_metadata,
+        ui::shared_action_dialog::{ActionDialogRequest, SharedActionDialog},
     },
 };
 
@@ -209,8 +212,7 @@ fn CommandPaletteMenu(cmd_palette_menu_id: CmdPaletteMenuId) -> impl IntoView {
 fn use_menu_editor_controls(
     state: CommandPaletteEditorState,
     cmd_palette_menu_id: CmdPaletteMenuId,
-) -> super::editor_controls::EditorControls {
-    use super::editor_controls::EditorControls;
+) -> EditorControls {
     let i18n = use_i18n();
     let toasts = expect_context::<ToastContext>();
     let replace = use_replace_command_palette_menu_graph(move |result| match result {
@@ -283,12 +285,8 @@ fn use_menu_editor_controls(
 pub(super) fn CommandPaletteGraphEditor(
     cmd_palette_menu_id: CmdPaletteMenuId,
     setup_title: TerminalActionLabel,
-    #[prop(optional)] on_ready: Option<Callback<super::editor_controls::EditorControls>>,
+    #[prop(optional)] on_ready: Option<Callback<EditorControls>>,
 ) -> impl IntoView {
-    use crate::views::terminal::ui::shared_action_dialog::{
-        ActionDialogRequest, SharedActionDialog,
-    };
-
     let navigation = use_app_navigation();
     let i18n = use_i18n();
     let toasts = expect_context::<ToastContext>();
@@ -394,7 +392,6 @@ fn SubmenuDialog(
         Result<Vec<mimux_models::TerminalAction>, crate::shared::grpc::RequestError>,
     >,
 ) -> impl IntoView {
-    use crate::shared::ui::dialog::{DialogActions, DialogModal, DialogRoot};
     let i18n = use_i18n();
     let toasts = expect_context::<ToastContext>();
     let open = RwSignal::new(false);

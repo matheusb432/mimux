@@ -1,4 +1,4 @@
-//! Finds bells and desktop-notification requests in one pane's raw output.
+//! Finds bells, desktop-notification requests, and title updates in one pane's raw output.
 
 use mimux_models::terminal_activity::TerminalNotification;
 
@@ -19,6 +19,9 @@ pub(super) struct TerminalSignals {
     pub(super) bell: bool,
     /// The last completed notification request.
     pub(super) notification: Option<TerminalNotification>,
+    /// Whether the pane set its own title. A title inside tmux passthrough is meant for the outer
+    /// terminal, so it leaves the pane's title unchanged.
+    pub(super) title_set: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -128,6 +131,7 @@ impl TerminalSignalScanner {
         if let Some(notification) = notification_request(&self.sequence) {
             signals.notification = Some(notification);
         }
+        signals.title_set |= is_title_request(&self.sequence);
     }
 
     fn dispatch_device_control_string(&self, signals: &mut TerminalSignals) {
@@ -147,6 +151,15 @@ impl TerminalSignalScanner {
             signals.notification = unwrapped.notification;
         }
     }
+}
+
+/// Matches OSC 0 and OSC 2, the commands tmux takes as a pane title.
+fn is_title_request(command: &[u8]) -> bool {
+    let number = command
+        .split(|byte| *byte == b';')
+        .next()
+        .unwrap_or_default();
+    matches!(number, b"0" | b"2")
 }
 
 /// Reads an OSC 9 (`9;message`) or OSC 777 (`777;notify;title;body`) notification request.
@@ -183,14 +196,15 @@ mod tests {
             let chunk_signals = scanner.scan(chunk);
             signals.bell |= chunk_signals.bell;
             signals.notification = chunk_signals.notification.or(signals.notification);
+            signals.title_set |= chunk_signals.title_set;
         }
         signals
     }
 
     fn notified(text: &str) -> TerminalSignals {
         TerminalSignals {
-            bell: false,
             notification: Some(TerminalNotification::from_text("", text).unwrap()),
+            ..TerminalSignals::default()
         }
     }
 
@@ -198,14 +212,12 @@ mod tests {
     fn only_a_bell_outside_string_sequences_rings() {
         let bell = TerminalSignals {
             bell: true,
-            notification: None,
+            ..TerminalSignals::default()
         };
         assert_eq!(scan(&[b"done\x07"]), bell);
         assert_eq!(scan(&[b"\x1b[31m\x07\x1b[0m"]), bell);
         for silent in [
             &b"plain output\r\n"[..],
-            b"\x1b]0;title\x07",
-            b"\x1b]2;title\x1b\\",
             b"\x1b_Gpayload\x07still apc\x1b\\",
             b"\x1bPq#0\x07sixel\x1b\\",
             b"\x1b]0;unterminated",
@@ -228,8 +240,8 @@ mod tests {
         assert_eq!(
             scan(&[b"\x1b]777;notify;Build;done; all green\x07"]),
             TerminalSignals {
-                bell: false,
                 notification: TerminalNotification::from_text("Build", "done; all green"),
+                ..TerminalSignals::default()
             }
         );
         for ignored in [
@@ -248,8 +260,8 @@ mod tests {
         assert_eq!(
             scan(&[b"\x1b]777;notify;Bu", b"ild;done\x1b", b"\\"]),
             TerminalSignals {
-                bell: false,
                 notification: TerminalNotification::from_text("Build", "done"),
+                ..TerminalSignals::default()
             }
         );
         assert_eq!(
@@ -260,13 +272,34 @@ mod tests {
             scan(&[b"\x1bPtmux;\x07\x1b\\"]),
             TerminalSignals {
                 bell: true,
-                notification: None,
+                ..TerminalSignals::default()
             }
         );
         assert_eq!(
             scan(&[b"\x1bPtmux;\x1b\x1bPtmux;\x1b\x1b\x1b\x1b]9;twice\x07\x1b\x1b\\\x1b\\"]),
             notified("twice")
         );
+    }
+
+    #[test]
+    fn only_the_panes_own_title_commands_set_its_title() {
+        let title_set = TerminalSignals {
+            title_set: true,
+            ..TerminalSignals::default()
+        };
+        assert_eq!(scan(&[b"\x1b]0;\xe2\x9c\xb3 Fix bug\x07"]), title_set);
+        assert_eq!(scan(&[b"\x1b]2;title\x1b\\"]), title_set);
+        assert_eq!(scan(&[b"\x1b]2;ti", b"tle\x07"]), title_set);
+        assert_eq!(scan(&[b"\x1b]2\x07"]), title_set);
+        for ignored in [
+            &b"\x1b]1;icon\x07"[..],
+            b"\x1b]22;pointer\x07",
+            b"\x1b]2;unterminated",
+            b"\x1b]2;aborted\x18",
+            b"\x1bPtmux;\x1b\x1b]2;outer\x07\x1b\\",
+        ] {
+            assert_eq!(scan(&[ignored]), TerminalSignals::default());
+        }
     }
 
     #[test]

@@ -154,6 +154,10 @@ impl Workspace {
                 .set(td_string!(self.locale.get_untracked(), floating_controls.added).to_owned());
         }
     }
+    pub fn fail(self, status: String) {
+        self.error.set(true);
+        self.status.set(status);
+    }
     pub fn load(self, controls: TerminalControls) {
         let keyboard_height = super::viewport::keyboard_height(
             controls.variants(),
