@@ -1,0 +1,378 @@
+//! Session search shared by the native session pickers: matches a query against session, project,
+//! and host names, closest first, so a name typed in full always ranks first.
+
+/// What session search reads from a catalog row.
+pub trait SearchableSession {
+    fn session_name(&self) -> &str;
+    /// Identifies the row's project; host offers collapse per project.
+    fn project_key(&self) -> &str;
+    fn project_name(&self) -> &str;
+    /// The host running the session; `None` for this machine.
+    fn host_name(&self) -> Option<&str>;
+    /// Whether the row offers to start the project's session on its host.
+    fn is_host_offer(&self) -> bool;
+}
+
+impl SearchableSession for super::TerminalCatalogSession {
+    fn session_name(&self) -> &str {
+        self.session.name().as_ref()
+    }
+
+    fn project_key(&self) -> &str {
+        self.project.as_ref()
+    }
+
+    fn project_name(&self) -> &str {
+        self.project_name.as_ref()
+    }
+
+    fn host_name(&self) -> Option<&str> {
+        self.session.host().map(AsRef::as_ref)
+    }
+
+    fn is_host_offer(&self) -> bool {
+        self.host_offer
+    }
+}
+
+/// Ordered from the closest match.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum Closeness {
+    Exact,
+    Prefix,
+    Substring,
+    Project,
+    Host,
+    Scattered,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SessionMatch {
+    pub catalog_row: usize,
+    /// Character indices of the session name that matched the query.
+    pub session_positions: Vec<usize>,
+    /// Character indices of the project name that matched the query.
+    pub project_positions: Vec<usize>,
+    /// Character indices of the remote host that matched the query.
+    pub host_positions: Vec<usize>,
+    /// For a host offer, the catalog rows of the matched offers of its project, in catalog order;
+    /// [`collapse_host_offers`] fills it.
+    pub offer_rows: Vec<usize>,
+}
+
+impl SessionMatch {
+    const fn unhighlighted(catalog_row: usize) -> Self {
+        Self {
+            catalog_row,
+            session_positions: Vec::new(),
+            project_positions: Vec::new(),
+            host_positions: Vec::new(),
+            offer_rows: Vec::new(),
+        }
+    }
+}
+
+/// Returns the sessions matching `query`, closest first, then shortest; an empty query keeps
+/// catalog order.
+pub fn rank<S: SearchableSession>(sessions: &[S], query: &str) -> Vec<SessionMatch> {
+    let query: Vec<char> = query.trim().chars().map(fold).collect();
+    if query.is_empty() {
+        return (0..sessions.len())
+            .map(SessionMatch::unhighlighted)
+            .collect();
+    }
+    let mut ranked: Vec<(Closeness, usize, SessionMatch)> = sessions
+        .iter()
+        .enumerate()
+        .filter_map(|(catalog_row, entry)| {
+            let (closeness, matched) = closeness(entry, &query, catalog_row)?;
+            Some((closeness, entry.session_name().chars().count(), matched))
+        })
+        .collect();
+    ranked.sort_by_key(|(closeness, length, matched)| (*closeness, *length, matched.catalog_row));
+    ranked.into_iter().map(|(_, _, matched)| matched).collect()
+}
+
+fn closeness<S: SearchableSession>(
+    entry: &S,
+    query: &[char],
+    catalog_row: usize,
+) -> Option<(Closeness, SessionMatch)> {
+    let session: Vec<char> = entry.session_name().chars().map(fold).collect();
+    let span = |start: usize| (start..start + query.len()).collect::<Vec<_>>();
+    if let Some(start) = find(&session, query) {
+        let closeness = if session.len() == query.len() {
+            Closeness::Exact
+        } else if start == 0 {
+            Closeness::Prefix
+        } else {
+            Closeness::Substring
+        };
+        return Some((
+            closeness,
+            SessionMatch {
+                session_positions: span(start),
+                ..SessionMatch::unhighlighted(catalog_row)
+            },
+        ));
+    }
+    let project: Vec<char> = entry.project_name().chars().map(fold).collect();
+    if let Some(start) = find(&project, query) {
+        return Some((
+            Closeness::Project,
+            SessionMatch {
+                project_positions: span(start),
+                ..SessionMatch::unhighlighted(catalog_row)
+            },
+        ));
+    }
+    let host: Vec<char> = entry
+        .host_name()
+        .into_iter()
+        .flat_map(str::chars)
+        .map(fold)
+        .collect();
+    if let Some(start) = find(&host, query) {
+        return Some((
+            Closeness::Host,
+            SessionMatch {
+                host_positions: span(start),
+                ..SessionMatch::unhighlighted(catalog_row)
+            },
+        ));
+    }
+    let positions = scattered(&session, query)?;
+    Some((
+        Closeness::Scattered,
+        SessionMatch {
+            session_positions: positions,
+            ..SessionMatch::unhighlighted(catalog_row)
+        },
+    ))
+}
+
+/// Keeps one host offer per project where it ranks: the chosen host's when it matched, else the
+/// closest. `is_chosen` tells whether an offer is on the host chosen for its project.
+pub fn collapse_host_offers<S: SearchableSession>(
+    sessions: &[S],
+    matches: Vec<SessionMatch>,
+    is_chosen: impl Fn(&S) -> bool,
+) -> Vec<SessionMatch> {
+    let offer = |matched: &SessionMatch| {
+        sessions
+            .get(matched.catalog_row)
+            .filter(|entry| entry.is_host_offer() && entry.host_name().is_some())
+    };
+    let mut offer_rows_by_project: Vec<(&str, Vec<usize>)> = Vec::new();
+    let mut kept_rows: Vec<(&str, usize)> = Vec::new();
+    for matched in &matches {
+        let Some(entry) = offer(matched) else {
+            continue;
+        };
+        let project = entry.project_key();
+        match offer_rows_by_project
+            .iter_mut()
+            .find(|(candidate, _)| *candidate == project)
+        {
+            Some((_, rows)) => rows.push(matched.catalog_row),
+            None => offer_rows_by_project.push((project, vec![matched.catalog_row])),
+        }
+        match kept_rows
+            .iter_mut()
+            .find(|(candidate, _)| *candidate == project)
+        {
+            Some((_, kept)) if is_chosen(entry) => *kept = matched.catalog_row,
+            Some(_) => {}
+            None => kept_rows.push((project, matched.catalog_row)),
+        }
+    }
+    matches
+        .into_iter()
+        .filter_map(|mut matched| {
+            let Some(entry) = offer(&matched) else {
+                return Some(matched);
+            };
+            let project = entry.project_key();
+            let kept = kept_rows
+                .iter()
+                .any(|(candidate, row)| *candidate == project && *row == matched.catalog_row);
+            if !kept {
+                return None;
+            }
+            let mut rows = offer_rows_by_project
+                .iter()
+                .find(|(candidate, _)| *candidate == project)
+                .map(|(_, rows)| rows.clone())
+                .unwrap_or_default();
+            rows.sort_unstable();
+            matched.offer_rows = rows;
+            Some(matched)
+        })
+        .collect()
+}
+
+fn find(haystack: &[char], needle: &[char]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+/// Matches the query's characters in order with gaps, taking each at its earliest position.
+fn scattered(haystack: &[char], needle: &[char]) -> Option<Vec<usize>> {
+    let mut positions = Vec::with_capacity(needle.len());
+    let mut start = 0;
+    for character in needle {
+        let offset = haystack
+            .get(start..)?
+            .iter()
+            .position(|candidate| candidate == character)?;
+        positions.push(start + offset);
+        start += offset + 1;
+    }
+    Some(positions)
+}
+
+/// Lowercases to one character so match positions stay aligned with the original text.
+fn fold(character: char) -> char {
+    character.to_lowercase().next().unwrap_or(character)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Entry {
+        session: &'static str,
+        project: &'static str,
+        project_name: &'static str,
+        host: Option<&'static str>,
+        host_offer: bool,
+    }
+
+    impl SearchableSession for Entry {
+        fn session_name(&self) -> &str {
+            self.session
+        }
+
+        fn project_key(&self) -> &str {
+            self.project
+        }
+
+        fn project_name(&self) -> &str {
+            self.project_name
+        }
+
+        fn host_name(&self) -> Option<&str> {
+            self.host
+        }
+
+        fn is_host_offer(&self) -> bool {
+            self.host_offer
+        }
+    }
+
+    const fn entry(session: &'static str, project_name: &'static str) -> Entry {
+        Entry {
+            session,
+            project: project_name,
+            project_name,
+            host: None,
+            host_offer: false,
+        }
+    }
+
+    fn catalog() -> Vec<Entry> {
+        vec![
+            entry("mux-1", "Mux"),
+            entry("mux", "Mux"),
+            entry("gtl", "Gateway"),
+            entry("gtl-1", "Gateway"),
+            entry("notes", "Mux docs"),
+            entry("mux-2", "Mux"),
+        ]
+    }
+
+    fn sessions(query: &str) -> Vec<&'static str> {
+        let catalog = catalog();
+        rank(&catalog, query)
+            .into_iter()
+            .map(|matched| catalog[matched.catalog_row].session)
+            .collect()
+    }
+
+    #[test]
+    fn typed_names_rank_exact_then_prefix_then_substring_then_project_then_scattered() {
+        assert_eq!(sessions("mux"), ["mux", "mux-1", "mux-2", "notes"]);
+        assert_eq!(sessions("GTL-1"), ["gtl-1"]);
+        assert_eq!(sessions("-1"), ["mux-1", "gtl-1"]);
+        assert_eq!(sessions("gt1"), ["gtl-1"]);
+        assert_eq!(
+            sessions("  "),
+            ["mux-1", "mux", "gtl", "gtl-1", "notes", "mux-2"]
+        );
+        assert_eq!(sessions("zz"), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn remote_sessions_match_their_host_after_local_names_and_projects() {
+        let mut catalog = catalog();
+        catalog.push(Entry {
+            host: Some("notebook"),
+            ..entry("gtl-3", "Gateway")
+        });
+        let ranked = rank(&catalog, "note");
+        assert_eq!(
+            ranked
+                .iter()
+                .map(|matched| matched.catalog_row)
+                .collect::<Vec<_>>(),
+            [4, 6]
+        );
+        assert_eq!(ranked[1].host_positions, [0, 1, 2, 3]);
+        assert_eq!(rank(&catalog, "gtl-3")[0].catalog_row, 6);
+    }
+
+    #[test]
+    fn host_offers_collapse_to_the_chosen_or_closest_host_per_project() {
+        let offer = |host: &'static str, session: &'static str, project_name: &'static str| Entry {
+            host: Some(host),
+            host_offer: true,
+            ..entry(session, project_name)
+        };
+        let catalog = vec![
+            entry("mux", "Mux"),
+            offer("notebook", "mux", "Mux"),
+            offer("rig", "mux-1", "Mux"),
+            offer("notebook", "gtl", "Gateway"),
+        ];
+        let shown = |query: &str, chosen: &[(&str, &str)]| {
+            collapse_host_offers(&catalog, rank(&catalog, query), |entry| {
+                chosen
+                    .iter()
+                    .any(|(project, host)| entry.project == *project && entry.host == Some(*host))
+            })
+            .into_iter()
+            .map(|matched| (matched.catalog_row, matched.offer_rows))
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            shown("", &[]),
+            [(0, Vec::new()), (1, vec![1, 2]), (3, vec![3])]
+        );
+        assert_eq!(
+            shown("", &[("Mux", "rig")]),
+            [(0, Vec::new()), (2, vec![1, 2]), (3, vec![3])]
+        );
+        assert_eq!(shown("rig", &[("Mux", "notebook")]), [(2, vec![2])]);
+    }
+
+    #[test]
+    fn matches_report_the_characters_to_highlight() {
+        let catalog = catalog();
+        let ranked = rank(&catalog, "gt1");
+        assert_eq!(ranked[0].session_positions, [0, 1, 4]);
+        let ranked = rank(&catalog, "docs");
+        assert_eq!(ranked[0].session_positions, Vec::<usize>::new());
+        assert_eq!(ranked[0].project_positions, [4, 5, 6, 7]);
+    }
+}

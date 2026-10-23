@@ -1,0 +1,310 @@
+//! The thread that owns a tab's non-`Send` [`TerminalEngine`]: it feeds stream output to the
+//! engine, applies user input and surface layouts, and publishes frames and program state without
+//! blocking.
+
+use std::{
+    sync::{Arc, Mutex, TryLockError},
+    time::Duration,
+};
+
+use mimux_terminal_engine::{
+    EngineError, EngineOptions, RenderFrame, SurfaceLayout, TerminalEngine, TerminalEvent,
+};
+use mimux_wire::terminal::{TERMINAL_DATA_BYTES_MAX, TerminalData, TerminalDimensions};
+use tokio::sync::{mpsc, oneshot, watch};
+
+use super::{
+    ClipboardRequest, ProgramState, TabTerminalEvent, TerminalSettings, replace_if_changed,
+    user_input::{InputEffects, SELECTION_AUTOSCROLL_INTERVAL, SurfaceInput, UserInput},
+};
+
+/// Output chunks applied before the next frame is published, so a flood still repaints.
+const OUTPUT_BATCH_MAX: usize = 32;
+/// User inputs applied before the next frame, so a burst of pointer motion costs one frame.
+const USER_INPUT_BATCH_MAX: usize = 64;
+/// How soon a frame update retries after the renderer held the frame.
+const FRAME_RETRY_INTERVAL: Duration = Duration::from_millis(2);
+/// Full reset (RIS): a fresh multiplexer attachment redraws everything from a blank screen.
+const FULL_RESET: &[u8] = b"\x1bc";
+
+/// What the stream task hands the engine, in stream order.
+#[derive(Debug)]
+pub(super) enum EngineInput {
+    Output(TerminalData),
+    /// Starts a fresh attachment's screen, discarding the previous attachment's state.
+    Reset,
+}
+
+/// Why a terminal thread stopped before its stream finished.
+#[derive(Debug, thiserror::Error)]
+pub enum TerminalThreadError {
+    #[error("starting the terminal thread's runtime: {0}")]
+    Runtime(#[source] std::io::Error),
+    #[error(transparent)]
+    Engine(#[from] EngineError),
+    #[error("the terminal thread panicked")]
+    Panicked,
+    #[error("the terminal thread stopped before its stream")]
+    Stopped,
+}
+
+pub(super) struct TerminalThread {
+    pub(super) engine_options: EngineOptions,
+    pub(super) settings: watch::Receiver<TerminalSettings>,
+    pub(super) output: mpsc::Receiver<EngineInput>,
+    pub(super) user_input: mpsc::Receiver<UserInput>,
+    /// The stream task's input queue, which reaches the program.
+    pub(super) program_input: mpsc::Sender<TerminalData>,
+    pub(super) layout: watch::Receiver<SurfaceLayout>,
+    pub(super) dimensions: watch::Sender<TerminalDimensions>,
+    pub(super) replies: mpsc::Sender<TerminalData>,
+    pub(super) events: mpsc::Sender<TabTerminalEvent>,
+    pub(super) program: watch::Sender<ProgramState>,
+    pub(super) frame: Arc<Mutex<RenderFrame>>,
+    pub(super) frame_updates: watch::Sender<()>,
+}
+
+impl TerminalThread {
+    /// Runs until the stream task drops its output sender, then drops the engine and reports
+    /// through `exit`. A panic drops `exit` unsent.
+    pub(super) fn spawn(
+        self,
+        name: String,
+        exit: oneshot::Sender<Result<(), TerminalThreadError>>,
+    ) -> std::io::Result<()> {
+        std::thread::Builder::new().name(name).spawn(move || {
+            let result = self.run();
+            // The stream task may already have stopped waiting.
+            let _ = exit.send(result);
+        })?;
+        Ok(())
+    }
+
+    fn run(mut self) -> Result<(), TerminalThreadError> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .map_err(TerminalThreadError::Runtime)?;
+        let mut engine = TerminalEngine::new(self.engine_options)?;
+        engine.set_defaults(&self.settings.borrow_and_update().defaults)?;
+        let result = runtime.block_on(self.serve(&mut engine));
+        drop(engine);
+        result
+    }
+
+    async fn serve(&mut self, engine: &mut TerminalEngine) -> Result<(), TerminalThreadError> {
+        let mut frame_pending = true;
+        let mut layout_open = true;
+        let mut settings_open = true;
+        let mut user_input_open = true;
+        let mut surface = SurfaceInput::default();
+        surface.set_settings(self.settings.borrow().input);
+        let mut autoscroll_at: Option<tokio::time::Instant> = None;
+        loop {
+            if frame_pending {
+                frame_pending = !self.publish_frame(engine)?;
+            }
+            let autoscroll_deadline = autoscroll_at.unwrap_or_else(far_future);
+            tokio::select! {
+                biased;
+                // Input first: a flood of output must not delay typing.
+                input = self.user_input.recv(), if user_input_open => {
+                    let Some(input) = input else {
+                        user_input_open = false;
+                        continue;
+                    };
+                    let mut effects = InputEffects::default();
+                    apply_user_input(engine, &mut surface, input, &mut effects);
+                    for _ in 1..USER_INPUT_BATCH_MAX {
+                        let Ok(input) = self.user_input.try_recv() else {
+                            break;
+                        };
+                        apply_user_input(engine, &mut surface, input, &mut effects);
+                    }
+                    let reset = effects.reset;
+                    self.deliver(effects).await;
+                    if reset {
+                        self.apply(engine, EngineInput::Reset);
+                    }
+                    autoscroll_at = next_autoscroll(&surface, autoscroll_at);
+                    frame_pending = true;
+                }
+                input = self.output.recv() => {
+                    let Some(input) = input else {
+                        return Ok(());
+                    };
+                    self.apply(engine, input);
+                    for _ in 1..OUTPUT_BATCH_MAX {
+                        let Ok(input) = self.output.try_recv() else {
+                            break;
+                        };
+                        self.apply(engine, input);
+                    }
+                    frame_pending = true;
+                }
+                changed = self.settings.changed(), if settings_open => {
+                    if changed.is_err() {
+                        settings_open = false;
+                        continue;
+                    }
+                    let settings = self.settings.borrow_and_update().clone();
+                    engine.set_defaults(&settings.defaults)?;
+                    surface.set_settings(settings.input);
+                    frame_pending = true;
+                }
+                changed = self.layout.changed(), if layout_open => {
+                    if changed.is_err() {
+                        layout_open = false;
+                        continue;
+                    }
+                    let layout = *self.layout.borrow_and_update();
+                    let events = engine.resize(layout)?;
+                    self.handle_events(events);
+                    self.publish_dimensions(layout);
+                    frame_pending = true;
+                }
+                () = tokio::time::sleep_until(autoscroll_deadline), if autoscroll_at.is_some() => {
+                    if let Err(error) = surface.autoscroll_tick(engine) {
+                        tracing::warn!(%error, "scrolling a selection drag failed");
+                    }
+                    autoscroll_at = surface
+                        .autoscrolling()
+                        .then(|| autoscroll_deadline + SELECTION_AUTOSCROLL_INTERVAL);
+                    frame_pending = true;
+                }
+                () = tokio::time::sleep(FRAME_RETRY_INTERVAL), if frame_pending => {}
+            }
+        }
+    }
+
+    /// Sends input's program bytes to the stream in order and its events to the window.
+    async fn deliver(&self, effects: InputEffects) {
+        for chunk in effects.program.chunks(TERMINAL_DATA_BYTES_MAX) {
+            let Ok(data) = TerminalData::try_new(bytes::Bytes::copy_from_slice(chunk)) else {
+                continue;
+            };
+            // The stream drains its input queue even while it reattaches, so this waits at most
+            // for one send; a stopped stream ends this thread through its output.
+            if self.program_input.send(data).await.is_err() {
+                return;
+            }
+        }
+        for event in effects.events {
+            self.publish_event(event);
+        }
+    }
+
+    fn apply(&self, engine: &mut TerminalEngine, input: EngineInput) {
+        let events = match input {
+            EngineInput::Output(data) => engine.feed(data.as_bytes()),
+            EngineInput::Reset => engine.feed(FULL_RESET),
+        };
+        self.handle_events(events);
+    }
+
+    fn handle_events(&self, events: Vec<TerminalEvent>) {
+        for event in events {
+            self.handle_event(event);
+        }
+    }
+
+    fn handle_event(&self, event: TerminalEvent) {
+        match event {
+            TerminalEvent::Reply(bytes) => self.reply(&bytes),
+            TerminalEvent::Bell => self.publish_event(TabTerminalEvent::Bell),
+            TerminalEvent::ClipboardWrite(write) => {
+                self.publish_event(TabTerminalEvent::Clipboard(ClipboardRequest::Write(write)));
+            }
+            TerminalEvent::TitleChanged(title) => {
+                self.program
+                    .send_if_modified(|program| replace_if_changed(&mut program.title, title));
+            }
+            TerminalEvent::WorkingDirectoryChanged(directory) => {
+                self.program.send_if_modified(|program| {
+                    replace_if_changed(&mut program.working_directory, Some(directory))
+                });
+            }
+            _ => {}
+        }
+    }
+
+    /// Queues the engine's answer to a terminal query for the stream without waiting; a stream
+    /// that stopped draining loses the answer rather than stalling the terminal.
+    fn reply(&self, bytes: &[u8]) {
+        for chunk in bytes.chunks(TERMINAL_DATA_BYTES_MAX) {
+            let Ok(data) = TerminalData::try_new(bytes::Bytes::copy_from_slice(chunk)) else {
+                continue;
+            };
+            if self.replies.try_send(data).is_err() {
+                tracing::warn!("dropped a terminal reply because the stream is not draining");
+                return;
+            }
+        }
+    }
+
+    /// Delivers a discrete program event unless the window has stopped draining them.
+    fn publish_event(&self, event: TabTerminalEvent) {
+        if self.events.try_send(event).is_err() {
+            tracing::debug!("dropped a terminal event because the window is not draining");
+        }
+    }
+
+    fn publish_dimensions(&self, layout: SurfaceLayout) {
+        match TerminalDimensions::try_new(
+            u32::from(layout.grid.columns()),
+            u32::from(layout.grid.rows()),
+        ) {
+            Ok(dimensions) => {
+                self.dimensions
+                    .send_if_modified(|current| replace_if_changed(current, dimensions));
+            }
+            Err(error) => tracing::warn!(%error, "the terminal grid has no stream dimensions"),
+        }
+    }
+
+    /// Copies changed rows into the shared frame unless the renderer holds it; returns whether
+    /// the frame is current. Skipped damage stays in the engine for the next attempt.
+    fn publish_frame(&self, engine: &mut TerminalEngine) -> Result<bool, EngineError> {
+        let mut frame = match self.frame.try_lock() {
+            Ok(frame) => frame,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => return Ok(false),
+        };
+        let damage = engine.update_frame(&mut frame)?;
+        drop(frame);
+        if damage != mimux_terminal_engine::FrameDamage::Clean {
+            self.frame_updates.send_replace(());
+        }
+        Ok(true)
+    }
+}
+
+/// Applies one input; a failure loses that input but keeps the terminal running, as Ghostty logs
+/// failed input callbacks.
+fn apply_user_input(
+    engine: &mut TerminalEngine,
+    surface: &mut SurfaceInput,
+    input: UserInput,
+    effects: &mut InputEffects,
+) {
+    if let Err(error) = surface.apply(engine, input, effects) {
+        tracing::warn!(%error, "applying user input failed");
+    }
+}
+
+/// When the next selection autoscroll runs: keeps a running timer, starts one when a drag
+/// reaches the edge, and stops it otherwise.
+fn next_autoscroll(
+    surface: &SurfaceInput,
+    scheduled: Option<tokio::time::Instant>,
+) -> Option<tokio::time::Instant> {
+    if !surface.autoscrolling() {
+        return None;
+    }
+    scheduled.or_else(|| Some(tokio::time::Instant::now() + SELECTION_AUTOSCROLL_INTERVAL))
+}
+
+/// A deadline for a disabled timer branch, which `select!` evaluates but never polls.
+fn far_future() -> tokio::time::Instant {
+    tokio::time::Instant::now() + Duration::from_hours(24)
+}

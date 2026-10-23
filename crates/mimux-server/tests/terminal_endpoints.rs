@@ -32,7 +32,219 @@ use mimux_wire::{
 use prost::Message as _;
 use support::Channel;
 
+#[path = "terminal_endpoints/catalog.rs"]
+mod catalog;
 mod support;
+
+#[tokio::test]
+async fn ensure_session_resolves_ownership_and_directory_and_tolerates_retries() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use mimux_wire::pb::{EnsureTerminalSessionRequest, PauseProjectRequest};
+
+    let cwd = tempfile::tempdir().unwrap();
+    let tools = tempfile::tempdir().unwrap();
+    let sessions = tools.path().join("sessions");
+    std::fs::create_dir(&sessions).unwrap();
+    let tmux = tools.path().join("tmux");
+    std::fs::write(
+        &tmux,
+        r#"#!/bin/sh
+state="$(dirname "$0")/sessions"
+case "$1" in
+  list-sessions)
+    for entry in "$state"/*; do
+      [ -f "$entry" ] && printf '%s:0\n' "$(basename "$entry")"
+    done
+    exit 0 ;;
+  has-session) test -f "$state/${3#=}" ;;
+  new-session)
+    [ "$4" = work-4 ] && exit 2
+    printf '%s' "$6" > "$state/$4"
+    [ "$4" = work-3 ] && exit 2
+    exit 0 ;;
+  *) exit 64 ;;
+esac
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&tmux, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let scope = tools.path().join("systemd-run");
+    std::fs::write(
+        &scope,
+        "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&scope, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let server = support::spawn_on_free_port(|port| {
+        common::spawn_server_with_mux(port, cwd.path(), "tmux", tools.path())
+    });
+    let channel = support::connect(server.port()).await;
+    let mut projects = ProjectServiceClient::new(channel.clone());
+    for (id, name) in [("WRK", "work"), ("ONE", "work-1"), ("PAU", "paused")] {
+        let path = cwd.path().join(id);
+        std::fs::create_dir(&path).unwrap();
+        projects
+            .create_project(support::create_project_request(&support::new_project(
+                id, id, path, name,
+            )))
+            .await
+            .unwrap();
+    }
+    projects
+        .pause_project(PauseProjectRequest {
+            project_id: "PAU".to_owned(),
+        })
+        .await
+        .unwrap();
+    let mut terminal = TerminalSessionServiceClient::new(channel);
+    for (name, directory) in [
+        ("work-1", "ONE"),
+        ("work-2", "WRK"),
+        // The fixture creates the session but fails its command, as a racing creator can.
+        ("work-3", "WRK"),
+    ] {
+        for _ in 0..2 {
+            terminal
+                .ensure_terminal_session(EnsureTerminalSessionRequest {
+                    session_name: name.to_owned(),
+                    host: None,
+                })
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            std::fs::read_to_string(sessions.join(name)).unwrap(),
+            cwd.path().join(directory).to_str().unwrap()
+        );
+    }
+    for (name, host, code) in [
+        ("work:invalid", None, tonic::Code::InvalidArgument),
+        ("work-01", None, tonic::Code::NotFound),
+        ("unmanaged", None, tonic::Code::NotFound),
+        ("paused", None, tonic::Code::NotFound),
+        ("work", Some("unknown"), tonic::Code::InvalidArgument),
+        ("work-4", None, tonic::Code::Unavailable),
+    ] {
+        let error = terminal
+            .ensure_terminal_session(EnsureTerminalSessionRequest {
+                session_name: name.to_owned(),
+                host: host.map(str::to_owned),
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), code, "{name}");
+        assert!(!sessions.join(name).exists());
+    }
+}
+
+#[tokio::test]
+async fn scratch_sessions_start_in_the_home_directory_under_the_first_free_name() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use mimux_wire::pb::StartScratchTerminalSessionRequest;
+
+    let cwd = tempfile::tempdir().unwrap();
+    let tools = tempfile::tempdir().unwrap();
+    let sessions = tools.path().join("sessions");
+    std::fs::create_dir(&sessions).unwrap();
+    std::fs::write(sessions.join("quake"), "").unwrap();
+    for (name, contents) in [
+        (
+            "tmux",
+            r#"#!/bin/sh
+state="$(dirname "$0")/sessions"
+case "$1" in
+  list-sessions)
+    for entry in "$state"/*; do
+      [ -f "$entry" ] && printf '%s:0\n' "$(basename "$entry")"
+    done
+    exit 0 ;;
+  has-session) test -f "$state/${3#=}" ;;
+  new-session)
+    printf '%s' "$6" > "$state/$4"
+    # Another client takes quake-3 first.
+    [ "$4" = quake-3 ] && exit 2
+    exit 0 ;;
+  *) exit 64 ;;
+esac
+"#,
+        ),
+        (
+            "systemd-run",
+            "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n",
+        ),
+    ] {
+        let path = tools.path().join(name);
+        std::fs::write(&path, contents).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let server = support::spawn_on_free_port(|port| {
+        common::spawn_server_with_mux(port, cwd.path(), "tmux", tools.path())
+    });
+    let channel = support::connect(server.port()).await;
+    let mut projects = ProjectServiceClient::new(channel.clone());
+    for (id, name) in [("WRK", "work"), ("QUA", "quake-1")] {
+        let path = cwd.path().join(id);
+        std::fs::create_dir(&path).unwrap();
+        projects
+            .create_project(support::create_project_request(&support::new_project(
+                id, id, path, name,
+            )))
+            .await
+            .unwrap();
+    }
+    let mut terminal = TerminalSessionServiceClient::new(channel);
+    let start = |base: &str, host: Option<&str>| StartScratchTerminalSessionRequest {
+        name_base: base.to_owned(),
+        host: host.map(str::to_owned),
+    };
+    // `quake` runs and the project QUA owns `quake-1`.
+    for expected in ["quake-2", "quake-4"] {
+        let started = terminal
+            .start_scratch_terminal_session(start("quake", None))
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(started.session_name, expected);
+        assert_eq!(
+            std::fs::read_to_string(sessions.join(expected)).unwrap(),
+            cwd.path().join("home").to_str().unwrap()
+        );
+    }
+    for (base, host, code) in [
+        ("scratch", None, tonic::Code::InvalidArgument),
+        ("scratch-work", None, tonic::Code::InvalidArgument),
+        ("bad base", None, tonic::Code::InvalidArgument),
+        ("work", None, tonic::Code::FailedPrecondition),
+        ("quake", Some("unknown"), tonic::Code::InvalidArgument),
+    ] {
+        let error = terminal
+            .start_scratch_terminal_session(start(base, host))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), code, "{base}");
+    }
+    assert!(!sessions.join("work-1").exists());
+}
+
+#[tokio::test]
+async fn ensure_named_session_rejects_direct_shell_lifecycle() {
+    let cwd = tempfile::tempdir().unwrap();
+    let tools = tempfile::tempdir().unwrap();
+    let server = support::spawn_on_free_port(|port| {
+        common::spawn_server_from_settings(port, cwd.path(), tools.path())
+    });
+    let mut terminal = TerminalSessionServiceClient::new(support::connect(server.port()).await);
+    let error = terminal
+        .ensure_terminal_session(mimux_wire::pb::EnsureTerminalSessionRequest {
+            session_name: "work".to_owned(),
+            host: None,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+}
 
 mod common {
     use super::*;

@@ -10,10 +10,11 @@ use mimux_models::{
     TerminalAction, TerminalActionDefinition, TerminalActionId, TerminalBuiltInAction,
 };
 use mimux_ui_contracts::test_ids;
+use mimux_wire::terminal::input::TerminalModifier;
 
 use super::super::{
     terminal_model::terminal_input::{
-        TERMINAL_KEY_REPEAT_DELAY_MS, TERMINAL_KEY_REPEAT_INTERVAL_MS, TerminalModifier,
+        TERMINAL_KEY_REPEAT_DELAY_MS, TERMINAL_KEY_REPEAT_INTERVAL_MS,
     },
     terminal_state::TerminalSessionsContext,
 };

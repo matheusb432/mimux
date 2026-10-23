@@ -7,9 +7,11 @@ The build pins the source archive and checksum in
 it has not been submitted upstream.
 
 Installed users run `mimux ghostty setup`; [the desktop guide](ghostty.md#setup-and-launch) covers prerequisites and configuration.
-The patch, protocol, license, and Dockerfile ship inside the infrastructure crate and are embedded in the installed CLI.
+The patch, control modules, protocol, license, and Dockerfile ship inside the infrastructure crate and are embedded in the installed CLI.
 Contributor command `just ghostty build` invokes the same setup command with installation, cache, and configuration paths under `.artifacts/ghostty/`.
 Native build dependencies remain in the container.
+The setup adapter stages the complete control module tree and includes every embedded asset in the bundle identity, so a module change selects a new bundle.
+Its build arguments and container limits bound compiler concurrency, memory, and processes.
 The renderer links the system fontconfig, FreeType, libpng, and zlib that GTK loads, and the patch hides the bundled HarfBuzz, which is newer than the system's.
 The executable must export none of these libraries' symbols: the dynamic linker would bind part of GTK's calls to the bundled copy, and fontconfig's cache reference counts would then free fonts the renderer still reads.
 The bundle includes the executable, themes, shell integration, and shared library.
@@ -17,6 +19,37 @@ The static HarfBuzz and ImGui archives consume FreeType's header paths; their Zi
 modules link the shared library at the final link. Archiving the shared object
 itself produces Zig's misleading `unexpected LLD stderr` failure diagnostic even
 when the build exits successfully.
+
+## Renderer boundary
+
+The [GTK patch](../crates/mimux-infra/src/ghostty/setup/gtk.patch) calls only
+[control.zig](../crates/mimux-infra/src/ghostty/setup/control.zig). That facade owns
+the D-Bus registration, owner watch, shutdown state, and event translation. Keep
+the callbacks there stable when changing the control implementation.
+
+| Responsibility | Owner |
+| -- | -- |
+| Protocol version, GLib variant decoding, and bounded request allocation | [Protocol](../crates/mimux-infra/src/ghostty/setup/control/protocol.zig) |
+| Request limits, duplicate keys, and active/departing capacity decisions, with no GTK or D-Bus dependencies | [Requests](../crates/mimux-infra/src/ghostty/setup/control/request.zig) |
+| Native tab identity, keyed creation, title overrides, focus, ordering, and typed close events | [Tabs](../crates/mimux-infra/src/ghostty/setup/control/tabs.zig) |
+| Worker shutdown ordering, retained tab references, and GTK-thread finalization | [Retirement](../crates/mimux-infra/src/ghostty/setup/control/retirement.zig) |
+| Native window lookup and X11/Wayland activation tokens | [Window](../crates/mimux-infra/src/ghostty/setup/control/window.zig) |
+
+Decode requests into bounded values before native mutations. Tab updates check
+capacity from a plain identity snapshot, including surfaces still retiring, before
+closing or creating pages. Native tab events carry a typed close reason; only the
+facade translates it into a protocol string. These modules run on the GTK thread;
+retirement polls worker exit flags without waiting for mailbox locks.
+
+For a dedicated Mimux terminal, retain this renderer boundary: native widgets,
+rendering, focus, and worker ownership belong here. Profile selection, persisted
+tab intent, session creation, and target resolution belong in the shared server
+and application operations described by [the architecture guide](agents/architecture.md).
+The current D-Bus transport and picker command are integration adapters. Replacing
+them does not require moving those product decisions into Zig. The current
+last-tab callback still recognizes the picker's key and exit reason to preserve
+window lifetime; a native picker can replace that presentation rule at the same
+callback boundary.
 
 ## Control protocol
 
@@ -99,12 +132,16 @@ The [desktop guide](ghostty.md) covers the companion and its settings.
 
 Follow the [native isolation boundary](agents/verification.md#native-platforms).
 
+Run `just ghostty test-requests` for bounded request and batch-capacity decisions;
+it uses setup's builder image and needs no GTK runtime, session bus, or display.
 After changing the renderer or its build, run `just ghostty fmt-check` and
 `just ghostty test BINARY` with the executable printed by the new setup build.
 The [native regressions](../crates/mimux-infra/tests/ghostty_control.rs) require
 Xvfb, dbus-daemon, xdotool, and xwd. They run the real renderer on private displays
 and buses. Tab coverage repeatedly reorders and closes tabs with the pointer over
 the tab bar, replays batches, selects remaining surfaces, and checks clean shutdown.
+Request coverage checks malformed batches leave the inventory unchanged and
+replayed creations keep their native identities.
 Appearance coverage checks rendered shader replacement, removal, and stack order
 in visible, hidden, unopened, and newly created tabs. Each terminal has a distinct
 unshaded color, so capturing the previously selected tab cannot satisfy an assertion.

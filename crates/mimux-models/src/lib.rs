@@ -17,6 +17,7 @@ pub mod system_settings;
 pub mod terminal;
 pub mod terminal_action;
 pub mod terminal_activity;
+pub mod terminal_catalog;
 pub mod terminal_controls;
 pub mod terminal_keybar;
 pub mod terminal_layout;
@@ -66,8 +67,9 @@ pub use system_settings::{
     TerminalShellLifecycleError, TerminalTabTitleMode, TerminalTabTitleModeError,
 };
 pub use terminal::{
-    HostSession, RemoteHost, RemoteHostError, RemoteHostListing, RemoteHostSessions, SessionName,
-    SessionNameError, terminal_control_byte,
+    HostSession, RemoteHost, RemoteHostError, RemoteHostListing, RemoteHostSessions,
+    ScratchSessionBase, ScratchSessionBaseError, SessionName, SessionNameError,
+    terminal_control_byte,
 };
 pub use terminal_action::{
     TERMINAL_ACTIONS_MAX, TerminalAction, TerminalActionAppearance, TerminalActionConfiguration,

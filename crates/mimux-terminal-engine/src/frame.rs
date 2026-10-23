@@ -1,0 +1,303 @@
+use std::ops::RangeInclusive;
+
+use bitflags::bitflags;
+
+use crate::geometry::ViewportPosition;
+
+/// An owned copy of the viewport for a renderer, refreshed in place by
+/// [`TerminalEngine::update_frame`](crate::TerminalEngine::update_frame).
+///
+/// The frame accumulates which rows changed until the renderer calls [`RenderFrame::clear_damage`],
+/// so a renderer that skips updates still sees every changed row.
+#[derive(Clone, Debug)]
+pub struct RenderFrame {
+    columns: u16,
+    rows: Vec<FrameRow>,
+    row_damage: Vec<bool>,
+    full_damage: bool,
+    pub(crate) cursor: FrameCursor,
+    pub(crate) foreground: Rgb,
+    pub(crate) background: Rgb,
+    pub(crate) palette: Box<[Rgb; 256]>,
+}
+
+impl Default for RenderFrame {
+    fn default() -> Self {
+        Self {
+            columns: 0,
+            rows: Vec::new(),
+            row_damage: Vec::new(),
+            full_damage: true,
+            cursor: FrameCursor::default(),
+            foreground: Rgb::default(),
+            background: Rgb::default(),
+            palette: Box::new([Rgb::default(); 256]),
+        }
+    }
+}
+
+impl RenderFrame {
+    #[must_use]
+    pub fn columns(&self) -> u16 {
+        self.columns
+    }
+
+    /// Viewport rows from top to bottom.
+    #[must_use]
+    pub fn rows(&self) -> &[FrameRow] {
+        &self.rows
+    }
+
+    #[must_use]
+    pub fn cursor(&self) -> FrameCursor {
+        self.cursor
+    }
+
+    /// Foreground for cells whose color is [`CellColor::Default`].
+    #[must_use]
+    pub fn foreground(&self) -> Rgb {
+        self.foreground
+    }
+
+    /// Background for cells whose color is [`CellColor::Default`].
+    #[must_use]
+    pub fn background(&self) -> Rgb {
+        self.background
+    }
+
+    /// The 256-color palette that [`CellColor::Palette`] indexes, including program overrides.
+    #[must_use]
+    pub fn palette(&self) -> &[Rgb; 256] {
+        &self.palette
+    }
+
+    /// Whether the whole viewport must be redrawn, such as after a resize or palette change.
+    #[must_use]
+    pub fn is_fully_damaged(&self) -> bool {
+        self.full_damage
+    }
+
+    /// Rows changed since the last [`RenderFrame::clear_damage`], from top to bottom.
+    pub fn damaged_rows(&self) -> impl Iterator<Item = u16> + '_ {
+        (0_u16..)
+            .zip(&self.row_damage)
+            .filter_map(|(index, damaged)| (self.full_damage || *damaged).then_some(index))
+    }
+
+    /// Marks every row as drawn.
+    pub fn clear_damage(&mut self) {
+        self.full_damage = false;
+        self.row_damage.fill(false);
+    }
+
+    pub(crate) fn reshape(&mut self, columns: u16, rows: u16) {
+        self.columns = columns;
+        self.rows.resize_with(usize::from(rows), FrameRow::default);
+        self.row_damage.resize(usize::from(rows), false);
+        self.full_damage = true;
+    }
+
+    pub(crate) fn mark_fully_damaged(&mut self) {
+        self.full_damage = true;
+    }
+
+    pub(crate) fn row_for_update(&mut self, index: usize) -> Option<&mut FrameRow> {
+        let row = self.rows.get_mut(index)?;
+        if let Some(damaged) = self.row_damage.get_mut(index) {
+            *damaged = true;
+        }
+        Some(row)
+    }
+}
+
+/// One viewport row: its cells and the text each cell draws.
+#[derive(Clone, Debug, Default)]
+pub struct FrameRow {
+    text: String,
+    cells: Vec<FrameCell>,
+    selected_columns: Option<(u16, u16)>,
+}
+
+impl FrameRow {
+    #[must_use]
+    pub fn cells(&self) -> &[FrameCell] {
+        &self.cells
+    }
+
+    /// The grapheme cluster a cell draws; empty for blank cells and wide-character spacers.
+    #[must_use]
+    pub fn cell_text(&self, cell: &FrameCell) -> &str {
+        self.text
+            .get(cell.text_start as usize..cell.text_end as usize)
+            .unwrap_or_default()
+    }
+
+    /// The row's text with one entry per non-spacer cell, blank cells as spaces.
+    #[must_use]
+    pub fn text(&self) -> String {
+        self.cells
+            .iter()
+            .filter(|cell| !cell.width.is_spacer())
+            .map(|cell| match self.cell_text(cell) {
+                "" => " ",
+                text => text,
+            })
+            .collect()
+    }
+
+    /// Columns covered by the selection on this row, inclusive.
+    #[must_use]
+    pub fn selected_columns(&self) -> Option<RangeInclusive<u16>> {
+        self.selected_columns.map(|(start, end)| start..=end)
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.text.clear();
+        self.cells.clear();
+        self.selected_columns = None;
+    }
+
+    pub(crate) fn set_selected_columns(&mut self, columns: Option<(u16, u16)>) {
+        self.selected_columns = columns;
+    }
+
+    pub(crate) fn push_cell(&mut self, codepoints: &[char], width: CellWidth, style: CellStyle) {
+        let text_start = text_offset(&self.text);
+        self.text.extend(codepoints);
+        self.cells.push(FrameCell {
+            text_start,
+            text_end: text_offset(&self.text),
+            width,
+            style,
+        });
+    }
+}
+
+fn text_offset(text: &str) -> u32 {
+    u32::try_from(text.len()).unwrap_or(u32::MAX)
+}
+
+/// One grid cell. Read its text through [`FrameRow::cell_text`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FrameCell {
+    text_start: u32,
+    text_end: u32,
+    width: CellWidth,
+    style: CellStyle,
+}
+
+impl FrameCell {
+    #[must_use]
+    pub fn width(&self) -> CellWidth {
+        self.width
+    }
+
+    #[must_use]
+    pub fn style(&self) -> CellStyle {
+        self.style
+    }
+}
+
+/// How many columns a cell's text occupies.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum CellWidth {
+    #[default]
+    Narrow,
+    /// The first of two columns holding a wide character.
+    Wide,
+    /// The second column of a wide character; draws nothing.
+    SpacerTail,
+    /// The last column of a row whose wide character wrapped to the next row; draws nothing.
+    SpacerHead,
+}
+
+impl CellWidth {
+    #[must_use]
+    pub fn is_spacer(self) -> bool {
+        matches!(self, Self::SpacerTail | Self::SpacerHead)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Rgb {
+    pub red: u8,
+    pub green: u8,
+    pub blue: u8,
+}
+
+/// A color as the program chose it; resolve palette and default colors through the frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum CellColor {
+    #[default]
+    Default,
+    Palette(u8),
+    Rgb(Rgb),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct CellStyle {
+    pub foreground: CellColor,
+    pub background: CellColor,
+    pub underline_color: CellColor,
+    pub underline: UnderlineStyle,
+    pub flags: StyleFlags,
+}
+
+bitflags! {
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+    pub struct StyleFlags: u8 {
+        const BOLD = 1;
+        const ITALIC = 1 << 1;
+        const FAINT = 1 << 2;
+        const BLINK = 1 << 3;
+        const INVERSE = 1 << 4;
+        const INVISIBLE = 1 << 5;
+        const STRIKETHROUGH = 1 << 6;
+        const OVERLINE = 1 << 7;
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum UnderlineStyle {
+    #[default]
+    None,
+    Single,
+    Double,
+    Curly,
+    Dotted,
+    Dashed,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FrameCursor {
+    /// `None` while the cursor is scrolled out of the viewport.
+    pub position: Option<ViewportPosition>,
+    pub visible: bool,
+    pub blinking: bool,
+    pub shape: CursorShape,
+    /// The program's cursor color override; `None` means the configured cursor color.
+    pub color: Option<Rgb>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum CursorShape {
+    #[default]
+    Block,
+    BlockHollow,
+    Bar,
+    Underline,
+}
+
+/// What one [`TerminalEngine::update_frame`](crate::TerminalEngine::update_frame) call changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FrameDamage {
+    Clean,
+    Partial,
+    Full,
+}
+
+// Renderers receive frames from the terminal thread.
+const _: fn() = || {
+    fn assert_send<T: Send>() {}
+    assert_send::<RenderFrame>();
+};

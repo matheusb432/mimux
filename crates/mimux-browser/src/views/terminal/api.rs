@@ -3,7 +3,7 @@
 pub(crate) mod check_terminal_session;
 pub(super) mod create_project_terminal_sessions;
 pub(super) mod delete_terminal_session;
-pub(super) mod list_terminal_sessions;
+pub(super) mod refresh_terminal_sessions;
 
 pub(crate) fn use_session_project(
     name: leptos::prelude::Signal<Option<mimux_models::HostSession>>,

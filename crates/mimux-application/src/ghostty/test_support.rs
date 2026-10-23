@@ -8,11 +8,13 @@ use std::{
 };
 
 use mimux_models::{
-    HostSession, Profile, ProfileFileFilter, ProfileId, ProfileName, Project, ProjectColor,
-    ProjectId, ProjectMuxSessionName, ProjectName, ProjectPath, ProjectStatus, RemoteHost,
-    SessionName, TerminalMultiplexer, TerminalShellLifecycle,
+    HostSession, Profile, ProfileFileFilter, ProfileId, ProfileName, ProfileTerminalTab, Project,
+    ProjectColor, ProjectId, ProjectMuxSessionName, ProjectName, ProjectPath, ProjectStatus,
+    RemoteHost, RemoteHostListing, RemoteHostSessions, SessionName, TerminalMultiplexer,
+    TerminalShellLifecycle,
     ghostty::{ActivationToken, Appearance, InheritedAppearance},
     profiles::appearance::ProfileAppearance,
+    terminal_catalog::TerminalCatalog,
 };
 use mimux_wire::ghostty::SavedSettings;
 
@@ -23,11 +25,12 @@ use super::{
 };
 
 pub(super) struct Client {
-    pub profiles: Vec<Profile>,
+    pub profiles: Mutex<Vec<Profile>>,
     pub projects: Vec<Project>,
     pub live: Mutex<Vec<SessionName>>,
     pub saved_tabs: Mutex<Vec<HostSession>>,
     pub remote_created: Mutex<Vec<HostSession>>,
+    pub remote_hosts: Mutex<Vec<RemoteHostSessions>>,
     pub active: Option<ProfileId>,
     pub lifecycle: TerminalShellLifecycle,
     pub reject_close: bool,
@@ -36,11 +39,15 @@ pub(super) struct Client {
 impl Client {
     pub fn new() -> Self {
         Self {
-            profiles: vec![profile(1, "Work", &["ALP"]), profile(2, "Phone", &["BET"])],
+            profiles: Mutex::new(vec![
+                profile(1, "Work", &["ALP"]),
+                profile(2, "Phone", &["BET"]),
+            ]),
             projects: vec![project("ALP", "alpha"), project("BET", "beta")],
             live: Mutex::new(vec![session("alpha")]),
             saved_tabs: Mutex::new(vec![HostSession::local(session("alpha"))]),
             remote_created: Mutex::new(Vec::new()),
+            remote_hosts: Mutex::new(Vec::new()),
             active: Some(id(1)),
             lifecycle: TerminalShellLifecycle::Multiplexer(TerminalMultiplexer::Tmux),
             reject_close: false,
@@ -49,17 +56,46 @@ impl Client {
 }
 
 impl DesktopClient for Client {
+    fn refresh_remote_hosts(&self) -> impl Future<Output = anyhow::Result<()>> + Send {
+        ready(Ok(()))
+    }
+
     fn reconnect(&mut self) -> impl Future<Output = anyhow::Result<()>> + Send {
         ready(Ok(()))
     }
     fn profiles(&self) -> impl Future<Output = anyhow::Result<Vec<Profile>>> + Send {
-        ready(Ok(self.profiles.clone()))
+        ready(Ok(self.profiles.lock().unwrap().clone()))
     }
-    fn projects(&self) -> impl Future<Output = anyhow::Result<Vec<Project>>> + Send {
-        ready(Ok(self.projects.clone()))
-    }
-    fn sessions(&self) -> impl Future<Output = anyhow::Result<Vec<SessionName>>> + Send {
-        ready(Ok(self.live.lock().unwrap().clone()))
+    fn catalog(
+        &self,
+        profile_id: ProfileId,
+    ) -> impl Future<Output = anyhow::Result<TerminalCatalog>> + Send {
+        let projects = self.projects.iter().collect::<Vec<_>>();
+        let saved_tabs = self
+            .saved_tabs
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|session| {
+                let (project, _) = mimux_models::find_project_session_owner(
+                    &projects,
+                    session.name(),
+                    |project| project.mux_session_name(),
+                )?;
+                Some(ProfileTerminalTab::new(
+                    project.id().clone(),
+                    session.clone(),
+                ))
+            })
+            .collect::<Vec<_>>();
+        ready(Ok(TerminalCatalog::from_sources(
+            profile_id,
+            self.profiles.lock().unwrap().clone(),
+            &self.projects,
+            &self.live.lock().unwrap(),
+            self.remote_hosts.lock().unwrap().clone(),
+            &saved_tabs,
+        )))
     }
     fn active_profile(&self) -> impl Future<Output = anyhow::Result<Option<ProfileId>>> + Send {
         ready(Ok(self.active))
@@ -69,24 +105,25 @@ impl DesktopClient for Client {
     ) -> impl Future<Output = anyhow::Result<TerminalShellLifecycle>> + Send {
         ready(Ok(self.lifecycle))
     }
-    fn create_session(
+    fn ensure_session(
         &self,
-        _: &ProjectId,
-        session: &SessionName,
+        session: &HostSession,
     ) -> impl Future<Output = anyhow::Result<()>> + Send {
-        self.live.lock().unwrap().push(session.clone());
-        ready(Ok(()))
-    }
-    fn create_remote_session(
-        &self,
-        host: &RemoteHost,
-        _: &ProjectId,
-        session: &SessionName,
-    ) -> impl Future<Output = anyhow::Result<()>> + Send {
-        self.remote_created
-            .lock()
-            .unwrap()
-            .push(HostSession::remote(host.clone(), session.clone()));
+        if let Some(host) = session.host() {
+            self.remote_created.lock().unwrap().push(session.clone());
+            let mut states = self.remote_hosts.lock().unwrap();
+            if let Some(state) = states.iter_mut().find(|state| &state.host == host)
+                && let RemoteHostListing::Running(sessions) = &mut state.listing
+                && !sessions.contains(session.name())
+            {
+                sessions.push(session.name().clone());
+            }
+        } else {
+            let mut sessions = self.live.lock().unwrap();
+            if !sessions.contains(session.name()) {
+                sessions.push(session.name().clone());
+            }
+        }
         ready(Ok(()))
     }
     fn delete_session(
@@ -98,6 +135,19 @@ impl DesktopClient for Client {
                 .lock()
                 .unwrap()
                 .retain(|live| live != session.name());
+        } else {
+            let mut hosts = self.remote_hosts.lock().unwrap();
+            if let Some(state) = hosts
+                .iter_mut()
+                .find(|state| Some(&state.host) == session.host())
+                && let RemoteHostListing::Running(sessions)
+                | RemoteHostListing::Unreachable {
+                    last_known_sessions: sessions,
+                    ..
+                } = &mut state.listing
+            {
+                sessions.retain(|name| name != session.name());
+            }
         }
         self.saved_tabs.lock().unwrap().retain(|tab| tab != session);
         ready(Ok(()))
@@ -124,6 +174,33 @@ impl DesktopClient for Client {
             self.saved_tabs.lock().unwrap().retain(|tab| tab != session);
             Ok(())
         })
+    }
+    fn add_profile_project(
+        &self,
+        profile_id: ProfileId,
+        project: &ProjectId,
+    ) -> impl Future<Output = anyhow::Result<()>> + Send {
+        let mut profiles = self.profiles.lock().unwrap();
+        let added = profiles
+            .iter_mut()
+            .find(|profile| profile.id() == profile_id)
+            .map(|profile| {
+                let projects = profile
+                    .projects()
+                    .iter()
+                    .map(|member| member.id().clone())
+                    .chain(std::iter::once(project.clone()))
+                    .collect::<Vec<_>>();
+                *profile = Profile::try_new(
+                    profile_id,
+                    profile.name().clone(),
+                    projects,
+                    profile.file_filter(),
+                    profile.appearance(),
+                )?;
+                anyhow::Ok(())
+            });
+        ready(added.unwrap_or_else(|| Err(anyhow::anyhow!("profile not found"))))
     }
 }
 
@@ -304,6 +381,9 @@ pub(super) struct Fixture {
 
 impl Fixture {
     pub async fn apply(&mut self, event: super::DesktopEvent) -> anyhow::Result<()> {
+        if let super::DesktopEvent::RemoteHosts(hosts) = &event {
+            *self.client.remote_hosts.lock().unwrap() = hosts.clone();
+        }
         apply_desktop_event::execute(
             event,
             &mut self.desktop,
@@ -312,6 +392,26 @@ impl Fixture {
             &self.settings,
         )
         .await
+    }
+
+    pub async fn remote_listing(
+        &mut self,
+        host_name: &str,
+        listing: Result<Vec<SessionName>, String>,
+    ) -> anyhow::Result<()> {
+        let mut hosts = self.client.remote_hosts.lock().unwrap().clone();
+        let state = hosts
+            .iter_mut()
+            .find(|state| state.host.as_ref() == host_name)
+            .unwrap();
+        state.listing = match listing {
+            Ok(sessions) => RemoteHostListing::Running(sessions),
+            Err(reason) => RemoteHostListing::Unreachable {
+                reason,
+                last_known_sessions: state.listing.sessions_last_known().to_vec(),
+            },
+        };
+        self.apply(super::DesktopEvent::RemoteHosts(hosts)).await
     }
 }
 
@@ -322,12 +422,18 @@ pub(super) async fn fixture() -> anyhow::Result<Fixture> {
 /// A desktop listing the sessions of `hosts`, starting from `settings`.
 pub(super) async fn fixture_with(hosts: &[&str], settings: Settings) -> anyhow::Result<Fixture> {
     let client = Client::new();
+    *client.remote_hosts.lock().unwrap() = hosts
+        .iter()
+        .map(|name| RemoteHostSessions {
+            host: host(name),
+            listing: RemoteHostListing::Pending,
+        })
+        .collect();
     let renderer = Renderer::new();
     let desktop = initialize_desktop::execute(
         InitializeDesktop {
             requested_profile: None,
             inherited: inherited(),
-            hosts: hosts.iter().map(|name| host(name)).collect(),
         },
         &client,
         &settings,

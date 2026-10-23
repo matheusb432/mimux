@@ -1,4 +1,4 @@
-//! Application-owned terminal quick-read detection and logical-session history.
+//! Application-owned quick-read policy, file resolution, and logical-session history.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -9,64 +9,10 @@ use std::{
 use mimux_models::{ProjectQuickReadPolicy, RecentFilePath, RecentFiles, SessionName};
 use tokio::sync::watch;
 
-mod detector;
 pub mod get_terminal_quick_read_policy;
 pub mod record_terminal_quick_read;
 
 const TERMINAL_QUICK_READ_SESSION_CAPACITY: usize = 128;
-const TERMINAL_QUICK_READ_BATCH_CAPACITY: usize = 32;
-
-/// A path-shaped token extracted from terminal output.
-#[derive(Debug, Eq, PartialEq)]
-pub struct TerminalQuickReadCandidate(String);
-
-/// Retains the newest distinct candidates in last-occurrence order, up to the batch capacity.
-#[derive(Debug, Default)]
-pub struct TerminalQuickReadBatch {
-    candidates: Vec<TerminalQuickReadCandidate>,
-}
-
-impl TerminalQuickReadBatch {
-    pub fn push(&mut self, candidate: TerminalQuickReadCandidate) {
-        if let Some(index) = self.candidates.iter().position(|entry| *entry == candidate) {
-            self.candidates.remove(index);
-        } else if self.candidates.len() == TERMINAL_QUICK_READ_BATCH_CAPACITY {
-            self.candidates.remove(0);
-        }
-        self.candidates.push(candidate);
-    }
-
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.candidates.is_empty()
-    }
-}
-
-/// Incrementally extracts quick-read candidates from raw terminal output.
-pub struct TerminalQuickReadIngestor {
-    detector: detector::TerminalPathDetector,
-}
-
-impl TerminalQuickReadIngestor {
-    #[must_use]
-    pub fn new() -> Self {
-        Self {
-            detector: detector::TerminalPathDetector::new(),
-        }
-    }
-
-    /// Preserves parser state between chunks and returns only newly completed candidates.
-    #[inline]
-    pub fn ingest(&mut self, bytes: &[u8]) -> Vec<TerminalQuickReadCandidate> {
-        self.detector.advance(bytes)
-    }
-}
-
-impl Default for TerminalQuickReadIngestor {
-    fn default() -> Self {
-        Self::new()
-    }
-}
 
 /// Application state for recent files scoped to logical terminal sessions.
 #[derive(Clone, Default)]
@@ -252,28 +198,6 @@ mod tests {
 
     fn recent_file(index: usize) -> RecentFilePath {
         RecentFilePath::try_new(format!("/tmp/{index}.md").into()).unwrap()
-    }
-
-    #[test]
-    fn batches_keep_the_newest_distinct_candidates_in_last_occurrence_order() {
-        let mut batch = TerminalQuickReadBatch::default();
-        for index in 0..=TERMINAL_QUICK_READ_BATCH_CAPACITY {
-            batch.push(TerminalQuickReadCandidate(format!("{index}.md")));
-        }
-        batch.push(TerminalQuickReadCandidate("1.md".to_owned()));
-
-        let mut expected = (2..=TERMINAL_QUICK_READ_BATCH_CAPACITY)
-            .map(|index| format!("{index}.md"))
-            .collect::<Vec<_>>();
-        expected.push("1.md".to_owned());
-        assert_eq!(
-            batch
-                .candidates
-                .into_iter()
-                .map(|candidate| candidate.0)
-                .collect::<Vec<_>>(),
-            expected
-        );
     }
 
     #[test]

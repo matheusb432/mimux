@@ -1,7 +1,9 @@
 //! Shared HTTP, gRPC, WebTransport, and local desktop contracts.
 
+pub mod desktop_entry;
 pub mod file_preview;
 pub mod ghostty;
+pub mod quake;
 
 #[cfg(feature = "grpc")]
 mod grpc;

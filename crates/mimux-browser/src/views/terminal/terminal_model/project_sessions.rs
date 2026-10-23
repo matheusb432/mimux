@@ -127,7 +127,7 @@ pub(in crate::views::terminal) fn remote_session_offers(
         .filter_map(|state| {
             let availability = match &state.listing {
                 RemoteHostListing::Pending => RemoteSessionOfferAvailability::Pending,
-                RemoteHostListing::Unreachable { reason } => {
+                RemoteHostListing::Unreachable { reason, .. } => {
                     RemoteSessionOfferAvailability::Unreachable {
                         reason: reason.clone(),
                     }
@@ -282,6 +282,7 @@ mod tests {
                 "lab",
                 RemoteHostListing::Unreachable {
                     reason: "cannot reach lab".to_owned(),
+                    last_known_sessions: Vec::new(),
                 },
             ),
         ];

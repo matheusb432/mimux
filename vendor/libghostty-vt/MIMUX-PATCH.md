@@ -1,0 +1,29 @@
+# Mimux patch to libghostty-vt
+
+This directory is `crates/libghostty-vt` from upstream
+[libghostty-rs](https://github.com/uzaaft/libghostty-rs) master at commit
+`0ef80413de1326685743378efbfa06d849e041a7`, applied through `[patch.crates-io]` in the workspace
+manifest. Upstream master still declares 0.2.1, so `mimux-terminal-engine` requires exactly that
+version and the patch replaces it. `LICENSE` is the crate's MIT license.
+
+## Problem
+
+Ghostty `main` requires Zig 0.17, and the published 0.2.2 release binds an older Ghostty whose C API
+has since changed. Upstream master tracks a newer Ghostty but not yet one that builds with Zig 0.17.
+
+## Change
+
+- `Cargo.toml` writes out the workspace-inherited fields and resolves `libghostty-vt-sys` from the
+  sibling [vendored crate](../libghostty-vt-sys/MIMUX-PATCH.md), which builds the pinned Ghostty
+  offline.
+- `Terminal::vt_write_until_ground` in `src/terminal.rs` calls `ghostty_terminal_vt_write_until`
+  with the ground boundary, because the pinned Ghostty removed `ghostty_terminal_vt_write_until_ground`.
+- `src/` is otherwise upstream's, and upstream's `tests/` are omitted.
+
+## Upgrading
+
+Once a published release binds a Ghostty commit at least as new as the pin, delete this directory,
+depend on that release, and point the `[patch.crates-io]` entry at `vendor/libghostty-vt-sys`
+instead, so the offline build stays. Until then, copy `src/` and
+`README.md` from a newer upstream master, reapply the change above if still needed, and upgrade
+`libghostty-vt-sys` with it.

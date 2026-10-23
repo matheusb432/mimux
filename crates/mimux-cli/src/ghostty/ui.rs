@@ -15,6 +15,7 @@ use mimux_models::{
     PROFILE_PROJECTS_MAX, ProfileProjectsDraftError,
     connections::ConfiguredServerPort,
     ghostty::{Appearance, FontFamily, FontSize, Opacity, Padding, Theme},
+    terminal_catalog::search::{self, SessionMatch},
 };
 use mimux_wire::ghostty::{OfflineHost, RemoteSessionEntry, SessionEntry};
 use ratatui::layout::{Position, Rect};
@@ -25,7 +26,6 @@ use self::{
     keymap::{KeyChord, PickerCommand, Screen},
     profile_projects::ProfileProjectsEditor,
     requests::{PendingRequest, RequestKind},
-    search::SessionMatch,
     shaders::{ShaderCatalog, ShaderEditor},
 };
 use super::desktop::{self, Action, State};
@@ -35,7 +35,6 @@ mod cursor_demo;
 mod keymap;
 mod profile_projects;
 mod requests;
-mod search;
 mod shaders;
 mod view;
 
@@ -276,6 +275,15 @@ fn lists_remote(entries: &[RemoteSessionEntry], host: &str, session: &str) -> bo
     entries
         .iter()
         .any(|entry| entry.host == host && entry.session == session)
+}
+
+/// The hosts offering the match's project, in catalog order.
+fn offer_hosts(sessions: &[SessionEntry], matched: &SessionMatch) -> Vec<String> {
+    matched
+        .offer_rows
+        .iter()
+        .filter_map(|row| sessions.get(*row)?.host.clone())
+        .collect()
 }
 
 /// Labels a remote session with its host, as `host: session`.
@@ -653,11 +661,9 @@ impl Picker {
     fn refresh_session_matches(&mut self) {
         self.session_matches = self.desktop.as_ref().map_or_else(Vec::new, |desktop| {
             let sessions = &desktop.state.catalog.sessions;
-            search::collapse_host_offers(
-                sessions,
-                search::rank(sessions, &self.query),
-                &self.chosen_offer_hosts,
-            )
+            search::collapse_host_offers(sessions, search::rank(sessions, &self.query), |entry| {
+                self.chosen_offer_hosts.get(&entry.project) == entry.host.as_ref()
+            })
         });
     }
 
@@ -669,10 +675,14 @@ impl Picker {
         let Some(entry) = self.selected_session() else {
             return;
         };
-        if matched.offer_hosts.len() < 2 {
+        let Some(desktop) = &self.desktop else {
+            return;
+        };
+        let hosts = offer_hosts(&desktop.state.catalog.sessions, matched);
+        if hosts.len() < 2 {
             return;
         }
-        let Some(host) = cycle(&matched.offer_hosts, entry.host.as_ref(), forward) else {
+        let Some(host) = cycle(&hosts, entry.host.as_ref(), forward) else {
             return;
         };
         let project = entry.project.clone();

@@ -15,14 +15,33 @@ const IMAGE: &str = "mimux-ghostty-builder:1.3.1";
 const ASSETS: &[(&str, &[u8])] = &[
     ("Dockerfile", include_bytes!("setup/Dockerfile")),
     ("gtk.patch", include_bytes!("setup/gtk.patch")),
+    ("LICENSE.ghostty", include_bytes!("setup/LICENSE.ghostty")),
+];
+const CONTROL_ASSETS: &[(&str, &[u8])] = &[
     ("control.zig", include_bytes!("setup/control.zig")),
     ("control.xml", include_bytes!("setup/control.xml")),
-    ("LICENSE.ghostty", include_bytes!("setup/LICENSE.ghostty")),
+    (
+        "control/protocol.zig",
+        include_bytes!("setup/control/protocol.zig"),
+    ),
+    (
+        "control/request.zig",
+        include_bytes!("setup/control/request.zig"),
+    ),
+    (
+        "control/retirement.zig",
+        include_bytes!("setup/control/retirement.zig"),
+    ),
+    ("control/tabs.zig", include_bytes!("setup/control/tabs.zig")),
+    (
+        "control/window.zig",
+        include_bytes!("setup/control/window.zig"),
+    ),
 ];
 const BUILD_ARGS: &[&str] = &[
     "zig",
     "build",
-    "-j4",
+    "-j2",
     "-p",
     "/output",
     "-Doptimize=ReleaseFast",
@@ -60,8 +79,8 @@ pub fn install(directory: &Path, cache: &Path) -> Result<PathBuf> {
     )?;
     let integration = cache.join("integration");
     fs::create_dir_all(&integration)?;
-    for (name, contents) in ASSETS {
-        fs::write(integration.join(name), contents)?;
+    for (name, contents) in ASSETS.iter().chain(CONTROL_ASSETS) {
+        write_asset(&integration, name, contents)?;
     }
     let archive = download(&cache)?;
     run(
@@ -80,11 +99,8 @@ pub fn install(directory: &Path, cache: &Path) -> Result<PathBuf> {
             .arg(integration.join("gtk.patch")),
         "applying the Mimux control extension",
     )?;
-    for name in ["control.zig", "control.xml"] {
-        fs::copy(
-            integration.join(name),
-            source.join("src/apprt/gtk").join(name),
-        )?;
+    for (name, contents) in CONTROL_ASSETS {
+        write_asset(&source.join("src/apprt/gtk"), name, contents)?;
     }
     run(
         command("docker", 1200)
@@ -101,7 +117,17 @@ pub fn install(directory: &Path, cache: &Path) -> Result<PathBuf> {
     let container = format!("mimux-ghostty-{}", std::process::id());
     let result = run(
         command("docker", 1800)
-            .args(["run", "--rm", "--name", &container, "--user", &user])
+            .args([
+                "run",
+                "--rm",
+                "--name",
+                &container,
+                "--user",
+                &user,
+                "--cpus=2",
+                "--memory=8g",
+                "--pids-limit=512",
+            ])
             .arg("--volume")
             .arg(format!("{}:/source", source.display()))
             .arg("--volume")
@@ -133,7 +159,7 @@ pub fn install(directory: &Path, cache: &Path) -> Result<PathBuf> {
 fn bundle_identity() -> Result<String> {
     let mut digest = Sha256::new();
     digest.update(SHA256);
-    for (name, contents) in ASSETS {
+    for (name, contents) in ASSETS.iter().chain(CONTROL_ASSETS) {
         digest.update(name);
         digest.update(contents);
     }
@@ -145,6 +171,15 @@ fn bundle_identity() -> Result<String> {
         write!(&mut identity, "{byte:02x}")?;
     }
     Ok(identity)
+}
+
+fn write_asset(directory: &Path, name: &str, contents: &[u8]) -> Result<()> {
+    let destination = directory.join(name);
+    if let Some(parent) = destination.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(destination, contents)?;
+    Ok(())
 }
 
 fn lock(directory: &Path) -> Result<fs::File> {

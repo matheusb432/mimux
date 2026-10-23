@@ -6,6 +6,8 @@ mod infra 'just/infra.justfile'
 mod cli 'just/cli.justfile'
 mod frontend 'just/frontend.justfile'
 mod ghostty 'just/ghostty.justfile'
+mod gui 'just/gui.justfile'
+mod oracle 'just/oracle.justfile'
 mod server 'just/server.justfile'
 mod tls 'just/tls.justfile'
 
@@ -74,7 +76,56 @@ bootstrap *args:
 [group('setup')]
 setup *args:
     cargo fetch {{ args }}
+    {{ if os() == "linux" { "just fetch-ghostty-vt" } else { "" } }}
     cargo run --quiet -p xtask -- database-setup
+
+# Cache the pinned Ghostty source and Zig packages that build libghostty-vt offline.
+[group('setup')]
+[linux]
+fetch-ghostty-vt:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    source vendor/libghostty-vt-sys/ghostty-pin.env
+    cache_root="${XDG_CACHE_HOME:-$HOME/.cache}/mimux/ghostty-vt"
+    cache="$cache_root/$GHOSTTY_COMMIT"
+    if [[ -f $cache/source/build.zig && -d $cache/zig-pkg ]]; then exit 0; fi
+    mkdir -p "$cache_root"
+    staging=$(mktemp -d "$cache_root/.staging.XXXXXX")
+    trap 'rm -rf "$staging"' EXIT
+    mkdir "$staging/download" "$staging/source"
+    curl --fail --location --proto '=https' --tlsv1.2 --silent --show-error \
+      --output "$staging/download/ghostty.tar.gz" \
+      "https://github.com/ghostty-org/ghostty/archive/$GHOSTTY_COMMIT.tar.gz"
+    echo "$GHOSTTY_ARCHIVE_SHA256  $staging/download/ghostty.tar.gz" | sha256sum --check --quiet
+    tar --extract --gzip --no-same-owner --strip-components=1 \
+      --file "$staging/download/ghostty.tar.gz" --directory "$staging/source"
+    rm -r "$staging/download"
+    # Non-interactive shells rarely activate mise, so ask it for the checkout's Zig.
+    zig=${ZIG:-$(mise which zig 2>/dev/null || echo zig)}
+    zig_required=$(sed -n 's/^ *\.minimum_zig_version = "\(.*\)",$/\1/p' "$staging/source/build.zig.zon")
+    zig_found=$("$zig" version 2>/dev/null || echo "no version")
+    # Ghostty accepts only its major.minor, and development builds predate the release API.
+    if [[ ! $zig_found =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || ${zig_found%.*} != "${zig_required%.*}" ||
+      ${zig_found##*.} -lt ${zig_required##*.} ]]; then
+      echo "Ghostty $GHOSTTY_COMMIT needs a Zig $zig_required release, but $zig reports $zig_found; run \`mise install\`, or point ZIG at a Zig $zig_required release" >&2
+      exit 1
+    fi
+    # Zig checks every package, transitive ones included, against the hashes the verified source
+    # declares; its throwaway caches stay in the staging directory.
+    (cd "$staging/source" && ZIG_GLOBAL_CACHE_DIR="$staging/zig-global" \
+      "$zig" build --fetch=all --pkg-dir "$staging/zig-pkg" --cache-dir "$staging/zig-local")
+    rm -rf "$staging/zig-global" "$staging/zig-local"
+    awk -F'"' '/^  "[^"]+": \{/ { print $2 }' "$staging/source/build.zig.zon.json" |
+      while read -r expected; do
+        if [[ ! -d $staging/zig-pkg/$expected ]]; then
+          echo "Zig did not fetch package $expected into $staging/zig-pkg" >&2
+          exit 1
+        fi
+      done
+    rm -rf "$cache"
+    mv "$staging" "$cache"
+    trap - EXIT
+    echo "Cached Ghostty $GHOSTTY_COMMIT for libghostty-vt in $cache"
 
 # Run the release gate, rebuild, and deploy the loopback server.
 [group('release')]
@@ -82,7 +133,7 @@ setup *args:
 ship *args:
     @cargo run --quiet -p xtask -- ship {{ args }}
 
-# Build the embedded client and update the installed CLI and server binaries, then on gus; `--force` replaces a Gus build with commits this checkout lacks, and other arguments reach `cargo install`.
+# Build the embedded client and update the installed CLI and server binaries, plus the native terminal on Linux, then on gus; `--force` replaces a Gus build with commits this checkout lacks, and other arguments reach `cargo install`.
 [group('release')]
 update *args:
     #!/usr/bin/env bash
@@ -93,6 +144,7 @@ update *args:
         if [[ $argument == --force ]]; then box_arguments+=(--force); else cargo_arguments+=("$argument"); fi
     done
     just cli update "${cargo_arguments[@]}"
+    if [[ $(uname -s) == Linux ]]; then just gui install "${cargo_arguments[@]}"; fi
     if command -v loom >/dev/null; then loom box update --to gus "${box_arguments[@]}"; fi
 
 # Run the hot-reloading hermetic development server.
@@ -154,13 +206,13 @@ coverage *args:
     @cargo clean --target-dir target/llvm-cov-target
 
 # Compare Criterion benchmarks against the local baseline. Use --update to replace it.
-[arg("benchmark", help="Benchmark target or all", pattern="all|application-sqlite|file-listing|file-search|terminal-activity|terminal-quick-read|terminal-transport|terminal-wire")]
+[arg("benchmark", help="Benchmark target or all", pattern="all|application-sqlite|file-listing|file-search|terminal-activity|terminal-engine|terminal-frame|terminal-glyphs|terminal-quick-read|terminal-transport|terminal-wire")]
 [arg("case", help="Exact Criterion benchmark case")]
 [arg("update", long="update", value="--save-baseline local", help="Compare and replace the local baseline")]
 [arg("quick", long="quick", value="--quick", help="Stop once Criterion reaches statistical significance")]
 [group('performance')]
 bench benchmark="all" case="" update="--baseline local" quick="":
-    CRITERION_HOME="{{ justfile_directory() }}/.artifacts/benchmarks/criterion" cargo bench --locked -p mimux-benchmarks {{ if benchmark == "all" { "--bench application_sqlite --bench file_listing --bench file_search --bench terminal_activity --bench terminal_quick_read --bench terminal_transport --bench terminal_wire" } else { "--bench " + replace(benchmark, "-", "_") } }} -- {{ if case == "" { "" } else { quote(case) + " --exact" } }} {{ update }} {{ quick }}
+    CRITERION_HOME="{{ justfile_directory() }}/.artifacts/benchmarks/criterion" cargo bench --locked -p mimux-benchmarks {{ if benchmark == "all" { "--bench application_sqlite --bench file_listing --bench file_search --bench terminal_activity --bench terminal_engine --bench terminal_frame --bench terminal_glyphs --bench terminal_quick_read --bench terminal_transport --bench terminal_wire" } else { "--bench " + replace(benchmark, "-", "_") } }} -- {{ if case == "" { "" } else { quote(case) + " --exact" } }} {{ update }} {{ quick }}
 
 # Measure project Git-ignore filtering through the release server's gRPC boundary.
 [group('performance')]

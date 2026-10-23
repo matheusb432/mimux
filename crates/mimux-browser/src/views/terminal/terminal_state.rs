@@ -10,16 +10,15 @@ use mimux_transport::{
     client::ConnState,
     limits::{RECONNECT_ATTEMPTS_MAX, ReconnectAttempt},
 };
-use mimux_wire::terminal::{TerminalBandwidthMode, TerminalDimensions, TerminalRejection};
+use mimux_wire::terminal::{
+    TerminalBandwidthMode, TerminalDimensions, TerminalRejection, input::TerminalModifier,
+};
 use thiserror::Error;
 
 use super::{
     terminal_grid::{TERMINAL_GRID_STORAGE_KEY, TerminalGrid},
-    terminal_model::{
-        terminal_input::TerminalModifier,
-        terminal_selection::{
-            TerminalGridLayout, TerminalSelectionEndpoints, TerminalSelectionRange,
-        },
+    terminal_model::terminal_selection::{
+        TerminalGridLayout, TerminalSelectionEndpoints, TerminalSelectionRange,
     },
     terminal_settings::terminal_settings_model::TerminalFontSize,
 };

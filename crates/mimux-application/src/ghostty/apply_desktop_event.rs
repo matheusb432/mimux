@@ -1,15 +1,15 @@
 use std::collections::HashMap;
 
 use mimux_models::{
-    ProfileTerminalTabs, RemoteHost, SessionName, TerminalTabTitleMode,
+    ProfileTerminalTabs, RemoteHostSessions, SessionName, TerminalTabTitleMode,
     terminal_activity::{TerminalActivitySnapshot, TerminalTitle},
 };
 
 use super::{
-    Desktop, DesktopSubscription, RemoteHostStatus, close_desktop_session,
+    Desktop, DesktopSubscription, close_desktop_session,
     focus_desktop::{self, FocusDesktop},
-    get_desktop_catalog, is_picker_key,
-    ports::{DesktopClient, DesktopRenderer, DesktopSettings},
+    is_picker_key,
+    ports::{DesktopClient, DesktopRenderer, DesktopSettings, NativeTabCloseReason},
     reconcile_desktop_tabs, retitle_desktop_tabs,
 };
 
@@ -24,16 +24,13 @@ pub enum DesktopEvent {
     },
     Closed {
         key: String,
-        reason: String,
+        reason: NativeTabCloseReason,
     },
     NewTab,
     SessionTitles(HashMap<SessionName, TerminalTitle>),
     TabTitleMode(TerminalTabTitleMode),
-    /// A configured host's tmux sessions, or why listing them failed.
-    RemoteSessions {
-        host: RemoteHost,
-        listing: Result<Vec<SessionName>, String>,
-    },
+    /// The server's configured hosts and their latest observations.
+    RemoteHosts(Vec<RemoteHostSessions>),
 }
 
 impl DesktopEvent {
@@ -90,7 +87,7 @@ pub async fn execute(
             }
             desktop.connected = true;
             "Synced".clone_into(&mut desktop.message);
-            match get_desktop_catalog::execute((), client).await {
+            match client.catalog(desktop.profile_id).await {
                 Ok(catalog) => desktop.catalog = catalog,
                 Err(error) => desktop.report_error(&error),
             }
@@ -108,9 +105,16 @@ pub async fn execute(
             desktop.message = message;
         }
         DesktopEvent::Closed { key, reason } => {
-            closed(&key, &reason, desktop, client, renderer).await?;
+            closed(&key, reason, desktop, client, renderer).await?;
         }
         DesktopEvent::NewTab => {
+            if let Err(error) = client.refresh_remote_hosts().await {
+                desktop.report_error(&error);
+            }
+            match client.catalog(desktop.profile_id).await {
+                Ok(catalog) => desktop.catalog = catalog,
+                Err(error) => desktop.report_error(&error),
+            }
             focus_desktop::execute(FocusDesktop::Picker, desktop, renderer).await?;
         }
         DesktopEvent::SessionTitles(titles) if titles != desktop.session_titles => {
@@ -121,8 +125,23 @@ pub async fn execute(
             desktop.tab_title_mode = mode;
             retitle_desktop_tabs::execute((), desktop, renderer).await?;
         }
-        DesktopEvent::RemoteSessions { host, listing } => {
-            remote_sessions(&host, listing, desktop, renderer).await?;
+        DesktopEvent::RemoteHosts(hosts) => {
+            desktop.catalog.remote_hosts = hosts;
+            match client.catalog(desktop.profile_id).await {
+                Ok(catalog) => desktop.catalog = catalog,
+                Err(error) => desktop.report_error(&error),
+            }
+            let configured = &desktop.catalog.remote_hosts;
+            let tab_count = desktop.tabs.entries.len();
+            desktop.tabs.entries.retain(|tab| {
+                tab.session
+                    .host()
+                    .is_none_or(|host| configured.iter().any(|state| &state.host == host))
+            });
+            if desktop.tabs.entries.len() != tab_count {
+                reconcile_desktop_tabs::execute((), desktop, renderer).await?;
+            }
+            retitle_desktop_tabs::execute((), desktop, renderer).await?;
         }
         _ => {}
     }
@@ -148,7 +167,7 @@ async fn restore_first_tab(
 
 async fn closed(
     key: &str,
-    reason: &str,
+    reason: NativeTabCloseReason,
     desktop: &mut Desktop,
     client: &impl DesktopClient,
     renderer: &impl DesktopRenderer,
@@ -162,53 +181,32 @@ async fn closed(
     if !desktop.current_tabs().any(|tab| tab.session == session) {
         return Ok(());
     }
-    if reason == "user" && !desktop.connected {
-        "Saved tab retained while offline; reconnect will restore it."
-            .clone_into(&mut desktop.message);
-        return Ok(());
-    }
-    if reason == "user" {
-        if let Err(error) = close_desktop_session::execute(session, desktop, client, renderer).await
-        {
-            reconcile_desktop_tabs::execute((), desktop, renderer).await?;
-            return Err(error);
+    match reason {
+        NativeTabCloseReason::User if !desktop.connected => {
+            "Saved tab retained while offline; reconnect will restore it."
+                .clone_into(&mut desktop.message);
         }
-    } else if reason != "controller" {
-        if let Some(tab) = desktop
-            .tabs
-            .entries
-            .iter_mut()
-            .find(|tab| tab.session == session)
-        {
-            tab.stopped = true;
+        NativeTabCloseReason::User => {
+            if let Err(error) =
+                close_desktop_session::execute(session, desktop, client, renderer).await
+            {
+                reconcile_desktop_tabs::execute((), desktop, renderer).await?;
+                return Err(error);
+            }
         }
-        "Terminal detached; saved tab retained. Open it in Sessions to attach again."
-            .clone_into(&mut desktop.message);
-    }
-    Ok(())
-}
-
-/// Records a host's listing; titles mark the host's tabs while it is unreachable. The server
-/// closes saved tabs of remote numbered sessions that ended.
-async fn remote_sessions(
-    host: &RemoteHost,
-    listing: Result<Vec<SessionName>, String>,
-    desktop: &mut Desktop,
-    renderer: &impl DesktopRenderer,
-) -> anyhow::Result<()> {
-    let Some(state) = desktop.hosts.iter_mut().find(|state| &state.host == host) else {
-        return Ok(());
-    };
-    let was_offline = state.is_offline();
-    match listing {
-        Ok(sessions) => {
-            state.sessions = sessions;
-            state.status = RemoteHostStatus::Online;
+        NativeTabCloseReason::Controller => {}
+        NativeTabCloseReason::Detached => {
+            if let Some(tab) = desktop
+                .tabs
+                .entries
+                .iter_mut()
+                .find(|tab| tab.session == session)
+            {
+                tab.stopped = true;
+            }
+            "Terminal detached; saved tab retained. Open it in Sessions to attach again."
+                .clone_into(&mut desktop.message);
         }
-        Err(reason) => state.status = RemoteHostStatus::Offline { reason },
-    }
-    if was_offline != state.is_offline() {
-        retitle_desktop_tabs::execute((), desktop, renderer).await?;
     }
     Ok(())
 }
@@ -219,7 +217,7 @@ mod tests {
 
     use mimux_models::{
         HostSession, ProfileId, ProfileTerminalTab, ProfileTerminalTabs, ProjectId,
-        TerminalTabTitleMode,
+        RemoteHostListing, RemoteHostSessions, TerminalTabTitleMode,
         terminal_activity::{
             TerminalActivitySessionName, TerminalActivitySnapshot, TerminalSessionActivities,
             TerminalSessionActivity, TerminalTitle,
@@ -229,17 +227,19 @@ mod tests {
     use super::DesktopEvent;
     use crate::ghostty::{
         apply_desktop_event, change_desktop_profile, open_desktop_session,
-        ports::DesktopRenderer as _,
+        ports::{DesktopRenderer as _, NativeTabCloseReason},
         test_support::{
             Fixture, Settings, fixture, fixture_with, host, id, profile, remote, session,
         },
     };
 
     fn listing(host_name: &str, sessions: &[&str]) -> DesktopEvent {
-        DesktopEvent::RemoteSessions {
+        DesktopEvent::RemoteHosts(vec![RemoteHostSessions {
             host: host(host_name),
-            listing: Ok(sessions.iter().map(|name| session(name)).collect()),
-        }
+            listing: RemoteHostListing::Running(
+                sessions.iter().map(|name| session(name)).collect(),
+            ),
+        }])
     }
 
     async fn open(fixture: &mut Fixture, session: HostSession) -> anyhow::Result<()> {
@@ -280,10 +280,19 @@ mod tests {
             .apply(snapshot_sessions(1, id(1), &["alpha", "alpha-1"]))
             .await?;
         open(&mut fixture, remote("notebook", "alpha")).await?;
-        let subscriptions = fixture.desktop.activity_subscriptions();
+        let subscriptions = fixture.desktop.activity_subscriptions(None);
         let names: Vec<_> = subscriptions.names().iter().map(AsRef::as_ref).collect();
         assert_eq!(names, ["alpha", "alpha-1"]);
         assert_eq!(subscriptions.viewed(), None);
+        let viewing = |name: &str| {
+            fixture
+                .desktop
+                .activity_subscriptions(Some(&session(name)))
+                .viewed()
+                .map(|viewed| viewed.as_ref().to_owned())
+        };
+        assert_eq!(viewing("alpha-1"), Some("alpha-1".to_owned()));
+        assert_eq!(viewing("beta"), None);
         Ok(())
     }
 
@@ -300,10 +309,7 @@ mod tests {
         assert_eq!(saved_sessions(&fixture), ["alpha", "notebook: alpha-2"]);
 
         fixture
-            .apply(DesktopEvent::RemoteSessions {
-                host: host("notebook"),
-                listing: Err("cannot reach notebook".to_owned()),
-            })
+            .remote_listing("notebook", Err("cannot reach notebook".to_owned()))
             .await?;
         assert_eq!(fixture.renderer.titles()[1], "notebook: alpha-2 (offline)");
         assert_eq!(
@@ -315,11 +321,68 @@ mod tests {
         fixture
             .apply(DesktopEvent::Closed {
                 key: "1:notebook:alpha-2".to_owned(),
-                reason: "user".to_owned(),
+                reason: NativeTabCloseReason::User,
             })
             .await?;
         assert_eq!(saved_sessions(&fixture), ["alpha"]);
         assert_eq!(fixture.desktop.state().remote_tabs, []);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn host_snapshots_preserve_offline_closures_and_remove_unconfigured_tabs()
+    -> anyhow::Result<()> {
+        let mut fixture = fixture_with(&["notebook"], Settings::new()).await?;
+        fixture
+            .remote_listing("notebook", Ok(vec![session("alpha")]))
+            .await?;
+        fixture.apply(snapshot(1, id(1))).await?;
+        open(&mut fixture, remote("notebook", "alpha")).await?;
+        fixture
+            .apply(DesktopEvent::Disconnected {
+                generation: 1,
+                message: "Offline".to_owned(),
+            })
+            .await?;
+        remove_native_tab(&fixture, "1:notebook:alpha");
+        fixture
+            .apply(DesktopEvent::Closed {
+                key: "1:notebook:alpha".to_owned(),
+                reason: NativeTabCloseReason::User,
+            })
+            .await?;
+        fixture
+            .remote_listing("notebook", Err("host unreachable".to_owned()))
+            .await?;
+        assert_eq!(fixture.renderer.keys(), ["1:alpha"]);
+        assert_eq!(saved_sessions(&fixture), ["alpha", "notebook: alpha"]);
+
+        fixture
+            .apply(DesktopEvent::Snapshot {
+                generation: 1,
+                tabs: ProfileTerminalTabs::try_new(
+                    id(1),
+                    vec![
+                        ProfileTerminalTab::new(
+                            ProjectId::try_new("ALP".to_owned())?,
+                            HostSession::local(session("alpha")),
+                        ),
+                        ProfileTerminalTab::new(
+                            ProjectId::try_new("ALP".to_owned())?,
+                            remote("notebook", "alpha"),
+                        ),
+                    ],
+                )?,
+            })
+            .await?;
+        assert_eq!(fixture.renderer.keys(), ["1:alpha", "1:notebook:alpha"]);
+        fixture.apply(DesktopEvent::RemoteHosts(Vec::new())).await?;
+        assert_eq!(fixture.renderer.keys(), ["1:alpha"]);
+        assert_eq!(
+            fixture.desktop.state().remote_tabs,
+            Vec::<mimux_wire::ghostty::RemoteSessionEntry>::new()
+        );
+        assert_eq!(saved_sessions(&fixture), ["alpha", "notebook: alpha"]);
         Ok(())
     }
 
@@ -420,7 +483,7 @@ mod tests {
         apply_desktop_event::execute(
             DesktopEvent::Closed {
                 key: "1:alpha".to_owned(),
-                reason: "user".to_owned(),
+                reason: NativeTabCloseReason::User,
             },
             &mut fixture.desktop,
             &mut fixture.client,
@@ -455,7 +518,7 @@ mod tests {
     async fn profile_switch_retains_shared_native_tabs_and_applies_their_closures()
     -> anyhow::Result<()> {
         let mut fixture = fixture().await?;
-        fixture.client.profiles[1] = profile(2, "Phone", &["ALP", "BET"]);
+        fixture.client.profiles.lock().unwrap()[1] = profile(2, "Phone", &["ALP", "BET"]);
         fixture
             .apply(snapshot_sessions(1, id(1), &["alpha", "alpha-1"]))
             .await?;
@@ -504,7 +567,7 @@ mod tests {
         fixture
             .apply(DesktopEvent::Closed {
                 key: "1:alpha".to_owned(),
-                reason: "user".to_owned(),
+                reason: NativeTabCloseReason::User,
             })
             .await?;
         assert_eq!(fixture.desktop.state().tabs, ["beta"]);
@@ -531,11 +594,15 @@ mod tests {
                 .await?;
         }
         assert_eq!(fixture.renderer.keys(), ["3:alpha", "settings"]);
-        for reason in ["user", "controller", "process"] {
+        for reason in [
+            NativeTabCloseReason::User,
+            NativeTabCloseReason::Controller,
+            NativeTabCloseReason::Detached,
+        ] {
             fixture
                 .apply(DesktopEvent::Closed {
                     key: "1:alpha".to_owned(),
-                    reason: reason.to_owned(),
+                    reason,
                 })
                 .await?;
         }
@@ -574,7 +641,7 @@ mod tests {
         apply_desktop_event::execute(
             DesktopEvent::Closed {
                 key: "1:alpha".to_owned(),
-                reason: "user".to_owned(),
+                reason: NativeTabCloseReason::User,
             },
             &mut fixture.desktop,
             &mut fixture.client,
@@ -614,7 +681,7 @@ mod tests {
         apply_desktop_event::execute(
             DesktopEvent::Closed {
                 key: "1:alpha".to_owned(),
-                reason: "process".to_owned(),
+                reason: NativeTabCloseReason::Detached,
             },
             &mut fixture.desktop,
             &mut fixture.client,
@@ -658,7 +725,7 @@ mod tests {
             apply_desktop_event::execute(
                 DesktopEvent::Closed {
                     key: "1:alpha".to_owned(),
-                    reason: "user".to_owned()
+                    reason: NativeTabCloseReason::User
                 },
                 &mut fixture.desktop,
                 &mut fixture.client,

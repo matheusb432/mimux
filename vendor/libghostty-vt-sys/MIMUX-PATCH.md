@@ -1,0 +1,60 @@
+# Mimux patch to libghostty-vt-sys
+
+This directory is `crates/libghostty-vt-sys` from upstream
+[libghostty-rs](https://github.com/uzaaft/libghostty-rs) master at commit
+`0ef80413de1326685743378efbfa06d849e041a7`, whose manifest still declares 0.2.1. The sibling
+[`libghostty-vt`](../libghostty-vt/MIMUX-PATCH.md) safe wrapper depends on it by path.
+`src/lib.rs` and `README.md` are upstream's; `src/bindings.rs` is regenerated for the pinned Ghostty
+commit. `LICENSE` is the crate's MIT license and `LICENSE-GHOSTTY` covers Ghostty's headers, from
+which `src/bindings.rs` is generated.
+
+## Problem
+
+The upstream build script clones Ghostty from GitHub when `GHOSTTY_SOURCE_DIR` is unset, lets Zig
+fetch packages during the build unless `GHOSTTY_ZIG_SYSTEM_DIR` is set, passes Zig 0.15's
+`--global-cache-dir`, which Zig 0.17 removed, ignores Cargo's job limit, and reports a missing
+source as a bare assertion.
+Cargo reads `[env]` only from the invoking directory's configuration, so configuration alone cannot
+guarantee an offline build.
+
+## Change
+
+- `ghostty-pin.env` pins the Ghostty commit and the SHA-256 of its GitHub source archive. The root
+  `fetch-ghostty-vt` recipe reads it, verifies the archive, checks that the mise-pinned Zig matches
+  the source's `minimum_zig_version`, and runs `zig build --fetch=all` so Zig fetches every package,
+  transitive ones included, and checks each against the hash the verified source declares. The
+  result lands in `${XDG_CACHE_HOME:-~/.cache}/mimux/ghostty-vt/<commit>` as `source/` and the
+  extracted packages in `zig-pkg/`. Every checkout and worktree shares it.
+- `build.rs` builds the static archive from that cache with `zig build --system <zig-pkg>`, so Zig
+  cannot fetch, passes Cargo's `NUM_JOBS` as Zig's `-j`, uses `ReleaseFast` for every profile unless
+  `LIBGHOSTTY_VT_SYS_OPTIMIZE` overrides it, and names the recipe when the cache is missing.
+- The build script, the recipe, and `.cargo/zig-cc` run `ZIG` if set, else the Zig that
+  `mise which zig` resolves for the checkout, since non-interactive shells rarely activate mise,
+  else `zig` on `PATH`. The script and the recipe reject any Zig that is not a release with the
+  source's `minimum_zig_version` major.minor, such as a development build.
+- The manifest drops the bindgen tool, pkg-config probing, and dynamic linking.
+
+## Regenerating the bindings
+
+Upstream's `tools/gen_bindings.rs` generates `src/bindings.rs`. Run it from an upstream checkout at
+the vendored commit, against the headers the Mimux build installed, with C23 so clang honors
+Ghostty's `int`-typed enums as upstream's toolchain does:
+
+```sh
+BINDGEN_EXTRA_CLANG_ARGS=-std=c23 DOCS_RS=1 \
+  GHOSTTY_INCLUDE_DIR=<OUT_DIR of this crate>/ghostty-install/include \
+  cargo run -p libghostty-vt-sys --features bindgen-tool --bin gen-bindings
+```
+
+`DOCS_RS` keeps upstream's build script from cloning Ghostty. Copy the generated file here.
+At upstream's own pin this setup reproduces upstream's checked-in bindings up to rustfmt line
+breaks.
+
+## Upgrading
+
+Bump this crate and `libghostty-vt` together; see its patch note for the wrapper.
+Record the new Ghostty commit and archive checksum in `ghostty-pin.env`, set the Zig version in the
+root `mise.toml` to the source's `minimum_zig_version` and refresh `mise.lock` with `mise lock`, run
+`just fetch-ghostty-vt`, regenerate the bindings, and diff `include/ghostty/vt/` between the old
+and new commits: the C API is unstable, and a changed option type compiles but breaks at run time.
+Remove the old commit's cache directory once no checkout pins it.

@@ -1,7 +1,7 @@
 use mimux_models::HostSession;
 
 use super::{
-    Desktop, get_desktop_catalog,
+    Desktop,
     ports::{DesktopClient, DesktopRenderer},
     reconcile_desktop_tabs,
 };
@@ -19,24 +19,16 @@ pub async fn execute(
         desktop.connected,
         "desktop is reconnecting; retry after a fresh snapshot"
     );
-    let mut catalog = get_desktop_catalog::execute((), client).await?;
+    let catalog = client.catalog(desktop.profile_id).await?;
     anyhow::ensure!(
         catalog
-            .sessions(desktop.profile_id, &desktop.hosts, &desktop.remote_tabs())
+            .sessions
             .iter()
             .any(|entry| entry.in_profile && entry.session == session),
         "session does not belong to the desktop profile"
     );
     client.delete_session(&session).await?;
-    match session.host() {
-        Some(host) => {
-            if let Some(state) = desktop.hosts.iter_mut().find(|state| &state.host == host) {
-                state.sessions.retain(|name| name != session.name());
-            }
-        }
-        None => catalog.live.retain(|live| live != session.name()),
-    }
-    desktop.catalog = catalog;
+    desktop.catalog = client.catalog(desktop.profile_id).await?;
     desktop.remove_tab(&session);
     reconcile_desktop_tabs::execute((), desktop, renderer).await
 }
@@ -47,7 +39,8 @@ mod tests {
 
     use crate::ghostty::{
         DesktopEvent, apply_desktop_event, kill_desktop_session, open_desktop_session,
-        test_support::{Settings, fixture, fixture_with, host, id, remote, session},
+        ports::NativeTabCloseReason,
+        test_support::{Settings, fixture, fixture_with, id, remote, session},
     };
 
     #[tokio::test]
@@ -81,7 +74,7 @@ mod tests {
         apply_desktop_event::execute(
             DesktopEvent::Closed {
                 key: "1:alpha".to_owned(),
-                reason: "process".to_owned(),
+                reason: NativeTabCloseReason::Detached,
             },
             &mut fixture.desktop,
             &mut fixture.client,
@@ -142,10 +135,7 @@ mod tests {
     -> anyhow::Result<()> {
         let mut fixture = fixture_with(&["notebook"], Settings::new()).await?;
         fixture
-            .apply(DesktopEvent::RemoteSessions {
-                host: host("notebook"),
-                listing: Ok(vec![session("alpha-2")]),
-            })
+            .remote_listing("notebook", Ok(vec![session("alpha-2")]))
             .await?;
         fixture
             .apply(DesktopEvent::Snapshot {

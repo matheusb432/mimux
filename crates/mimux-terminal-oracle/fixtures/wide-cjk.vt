@@ -1,0 +1,5 @@
+日本語のテキスト mixed ASCII\r\n
+中文字符 漢字 한국어 텍스트\r\n
+ＡＢＣ１２３ fullwidth\r\n
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx漢wrapped\r\n
+\e[42m色付き\e[0m \e[7m反転\e[0m\e[?25l

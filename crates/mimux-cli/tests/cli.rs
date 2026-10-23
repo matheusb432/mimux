@@ -268,32 +268,6 @@ fn ghostty_rejects_invalid_path_configuration_before_desktop_effects() -> TestRe
 
 #[test]
 #[cfg(feature = "ghostty")]
-fn ghostty_rejects_invalid_hosts_before_desktop_effects() -> TestResult {
-    let fixture = CliFixture::new()?;
-    let root = tempfile::tempdir()?;
-    for contents in [
-        "[remote]\nhosts = 'notebook'",
-        "[remote]\nhosts = ['-oProxyCommand=sh']",
-        "[remote]\nhosts = ['notebook', 'notebook']",
-    ] {
-        let mut command = ghostty_command(&fixture, root.path())?;
-        fs::write(root.path().join("config/config.toml"), contents)?;
-        let output = command
-            .args(["ghostty", "open", "--binary", "/missing/ghostty"])
-            .output()?;
-        assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
-        assert!(
-            stderr(&output).contains("remote.hosts"),
-            "{}",
-            stderr(&output)
-        );
-        assert!(!root.path().join("config/ghostty").exists());
-    }
-    Ok(())
-}
-
-#[test]
-#[cfg(feature = "ghostty")]
 fn ghostty_remote_attach_reattaches_until_tmux_exits_successfully() -> TestResult {
     let fixture = CliFixture::new()?;
     let root = tempfile::tempdir()?;

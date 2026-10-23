@@ -199,6 +199,7 @@ impl ProjectService for ProjectApi {
         if let Some(host) = request.host {
             let host = RemoteHost::try_new(host).map_err(|_| invalid_argument("host"))?;
             let remote_hosts = &self.state.remote_hosts;
+            let _host_operation = remote_hosts.lock_host_operation(&host).await;
             create_remote_project_terminal_sessions::execute(
                 create_remote_project_terminal_sessions::CreateRemoteProjectTerminalSessions {
                     project_id,

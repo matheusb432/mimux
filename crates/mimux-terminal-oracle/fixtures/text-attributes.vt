@@ -1,0 +1,7 @@
+normal \e[1mbold\e[22m \e[3mitalic\e[23m \e[1;3mbold italic\e[0m\r\n
+\e[2mfaint\e[22m \e[7minverse\e[27m [\e[8minvisible\e[28m]\r\n
+\e[9mstrikethrough\e[29m \e[53moverline\e[55m\r\n
+\e[1;31mbold red\e[0m \e[2;34mfaint blue\e[0m \e[7;32minverse green\e[0m\r\n
+\e[3;9;33mitalic struck yellow\e[0m \e[1;2mbold faint\e[0m\r\n
+\e[1mBold: AaBbGgWw 0123 {}[]\e[0m\r\n
+\e[3mItalic: AaBbGgWw 0123 {}[]\e[0m\e[?25l

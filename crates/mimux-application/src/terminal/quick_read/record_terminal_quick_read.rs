@@ -1,8 +1,9 @@
 use std::path::{Component, Path, PathBuf};
 
 use mimux_models::RecentFilePath;
+use mimux_wire::terminal::quick_read::TerminalQuickReadBatch;
 
-use super::{TerminalQuickReadBatch, TerminalQuickReadCandidate, TerminalQuickReadSessionState};
+use super::TerminalQuickReadSessionState;
 use crate::ports::{FileSystemProbe, TerminalWorkingDirectory};
 
 #[derive(Debug)]
@@ -23,19 +24,22 @@ pub fn execute(
     working_directory: &dyn TerminalWorkingDirectory,
     file_system: &impl FileSystemProbe,
 ) -> RecordTerminalQuickReadOk {
-    let mut candidates = command.candidates.candidates;
-    candidates.retain(|candidate| session.policy.allows(Path::new(&candidate.0)));
+    let candidates = command
+        .candidates
+        .into_iter()
+        .filter(|candidate| session.policy.allows(Path::new(candidate.as_str())))
+        .collect::<Vec<_>>();
     let needs_working_directory = candidates.iter().any(|candidate| {
-        !Path::new(&candidate.0).is_absolute() && home_relative(&candidate.0).is_none()
+        !Path::new(candidate.as_str()).is_absolute() && home_relative(candidate.as_str()).is_none()
     });
     let working_directory = needs_working_directory
         .then(|| working_directory.current_directory().ok())
         .flatten();
     let paths = candidates
         .into_iter()
-        .filter_map(|TerminalQuickReadCandidate(candidate)| {
+        .filter_map(|candidate| {
             resolve_recent_file(
-                &candidate,
+                candidate.as_str(),
                 working_directory
                     .as_ref()
                     .map(mimux_models::files::AbsolutePath::as_path),
@@ -113,6 +117,7 @@ mod tests {
     };
 
     use mimux_models::SessionName;
+    use mimux_wire::terminal::quick_read::{TerminalQuickReadCandidate, TerminalQuickReadIngestor};
 
     use super::*;
     use crate::{
@@ -179,7 +184,10 @@ mod tests {
     }
 
     fn candidate(path: &str) -> TerminalQuickReadCandidate {
-        TerminalQuickReadCandidate(path.to_owned())
+        let mut ingestor = TerminalQuickReadIngestor::new();
+        let candidates = ingestor.ingest(format!("{path}\n").as_bytes());
+        assert_eq!(candidates.len(), 1);
+        candidates.into_iter().next().unwrap()
     }
 
     #[cfg(unix)]

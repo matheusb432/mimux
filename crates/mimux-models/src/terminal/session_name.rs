@@ -50,6 +50,10 @@ impl SessionName {
     ) -> Self {
         Self(format!("{canonical_session_name}-{index}"))
     }
+
+    pub(crate) fn from_scratch_suffix(base: &Self, index: u32) -> Self {
+        Self(format!("{base}-{index}"))
+    }
 }
 
 impl AsRef<str> for SessionName {

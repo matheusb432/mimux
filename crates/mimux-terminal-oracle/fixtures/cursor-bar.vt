@@ -1,0 +1,3 @@
+cursor fixtures\r\n
+a steady bar cursor\r\n
+under the a\e[6 q\e[2;7H

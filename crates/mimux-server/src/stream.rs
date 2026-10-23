@@ -10,13 +10,14 @@ use std::{
 use futures_util::StreamExt;
 use mimux_application::{
     ports::{TerminalInput, TerminalSession, TerminalVisibilityControl, TerminalWorkingDirectory},
-    terminal::quick_read::{TerminalQuickReadIngestor, TerminalQuickReadUpdates},
+    terminal::quick_read::TerminalQuickReadUpdates,
 };
 use mimux_infra::pty::{ChildSpec, PtyProcess};
 use mimux_models::RecentFiles;
 use mimux_wire::terminal::{
     DecodeTerminalFrameError, TerminalClientFrame, TerminalData, TerminalServerFrame,
     decode_terminal_client_frame, encode_terminal_server_frame,
+    quick_read::TerminalQuickReadIngestor,
 };
 use tokio::sync::mpsc::Sender;
 use tokio_util::sync::CancellationToken;

@@ -2,10 +2,66 @@ syntax = "proto3";
 
 package mimux.v1;
 
+import "mimux/v1/profile_service.proto";
+import "mimux/v1/terminal_catalog.proto";
+
 service TerminalSessionService {
+  rpc GetTerminalCatalog(GetTerminalCatalogRequest) returns (GetTerminalCatalogResponse);
+  rpc RefreshRemoteHosts(RefreshRemoteHostsRequest) returns (RefreshRemoteHostsResponse);
+  rpc EnsureTerminalSession(EnsureTerminalSessionRequest) returns (EnsureTerminalSessionResponse);
+  rpc StartScratchTerminalSession(StartScratchTerminalSessionRequest) returns (StartScratchTerminalSessionResponse);
   rpc DeleteTerminalSession(DeleteTerminalSessionRequest) returns (DeleteTerminalSessionResponse);
   rpc CheckTerminalSession(CheckTerminalSessionRequest) returns (CheckTerminalSessionResponse);
   rpc ListTerminalSessions(ListTerminalSessionsRequest) returns (ListTerminalSessionsResponse);
+}
+
+message GetTerminalCatalogRequest {
+  int64 profile_id = 1;
+}
+
+// Profile projects in profile order, followed by active projects outside the profile.
+// Each project lists local sessions, remote sessions and saved tabs, then remote offers.
+// Sources are sampled independently; remote hosts retain their latest observations.
+message GetTerminalCatalogResponse {
+  repeated Profile profiles = 1;
+  repeated TerminalCatalogSession sessions = 2;
+  repeated RemoteHostSessions remote_hosts = 3;
+}
+
+// Schedules a fresh listing of every configured host, bypassing failure backoff while keeping
+// the server's minimum spacing. Repeated requests coalesce. Success acknowledges scheduling;
+// WatchRemoteHosts publishes changed results, and ordinary periodic listing continues.
+message RefreshRemoteHostsRequest {}
+
+message RefreshRemoteHostsResponse {}
+
+// Creates an active project's session if missing. The server resolves its owner and directory.
+// Existing sessions satisfy the request, including concurrent creation and retries after a
+// lost reply. Saved tabs are unaffected. Unmanaged names return NOT_FOUND. Local direct-shell
+// lifecycles return FAILED_PRECONDITION; unavailable hosts or multiplexers return UNAVAILABLE.
+message EnsureTerminalSessionRequest {
+  string session_name = 1;
+  // A configured SSH host, absent for this machine.
+  optional string host = 2;
+}
+
+message EnsureTerminalSessionResponse {}
+
+// Starts a new session outside every project, in the home directory of this machine or, through
+// its own Mimux, of a configured host. The session takes the first of `name_base`, then
+// `name_base-1`, `name_base-2`, and so on that is neither running there nor an active project's
+// session name. Saved tabs are unaffected. A base that would name tmux scratch companions
+// (`scratch` or `scratch-*`) or an invalid name returns INVALID_ARGUMENT; a base an active
+// project owns returns FAILED_PRECONDITION, as do local direct-shell lifecycles; unavailable
+// hosts or multiplexers return UNAVAILABLE.
+message StartScratchTerminalSessionRequest {
+  string name_base = 1;
+  // A configured SSH host, absent for this machine.
+  optional string host = 2;
+}
+
+message StartScratchTerminalSessionResponse {
+  string session_name = 1;
 }
 
 message ListTerminalSessionsRequest {}
@@ -24,6 +80,9 @@ message RemoteHostSessions {
     // Why the latest listing failed.
     string unreachable = 3;
   }
+  // The last successful listing when unreachable; empty for pending or running listings.
+  // These names are available for display and do not prove current session availability.
+  repeated string last_known_session_names = 4;
 }
 
 message RemoteSessionNames {

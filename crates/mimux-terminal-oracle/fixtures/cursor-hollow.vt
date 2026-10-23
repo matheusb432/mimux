@@ -1,0 +1,3 @@
+cursor fixtures\r\n
+a hollow block cursor\r\n
+block_hollow\e[2;7H

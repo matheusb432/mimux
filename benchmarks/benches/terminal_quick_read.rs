@@ -1,8 +1,8 @@
 use std::{hint::black_box, path::Path};
 
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
-use mimux_application::terminal::quick_read::TerminalQuickReadIngestor;
 use mimux_models::ViewableFileExtensions;
+use mimux_wire::terminal::quick_read::TerminalQuickReadIngestor;
 
 const PATH_FREE_CASE: &str = "path-free/4k";
 const ANSI_PATH_CASE: &str = "ansi-path/single-chunk";

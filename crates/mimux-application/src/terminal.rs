@@ -4,11 +4,14 @@ pub mod check_remote_terminal_session;
 pub mod check_terminal_session;
 pub mod delete_remote_terminal_session;
 pub mod delete_terminal_session;
+pub mod ensure_terminal_session;
+pub mod get_terminal_catalog;
 pub mod inspect_terminal_activity;
 pub mod list_terminal_sessions;
 pub mod open_remote_terminal;
 pub mod open_terminal;
 pub mod quick_read;
+pub mod start_scratch_terminal_session;
 
 use anyhow::Context as _;
 use mimux_models::{

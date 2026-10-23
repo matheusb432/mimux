@@ -77,9 +77,6 @@ pub(crate) async fn run(
         let result = match args.command {
             GhosttyCommand::Open(arguments) => {
                 let binary = binary::resolve(arguments.binary, configuration)?;
-                // The companion reads the hosts again; checking first keeps errors in the
-                // foreground.
-                configuration.remote_hosts()?;
                 return open::run(port, arguments.profile, &binary, configuration.path()).await;
             }
             GhosttyCommand::Setup(arguments) => {
@@ -118,21 +115,14 @@ pub(crate) async fn run(
             }
             GhosttyCommand::Companion(arguments) => {
                 let binary = binary::resolve(arguments.binary, configuration)?;
-                let hosts = configuration.remote_hosts()?;
-                supervisor::run(
-                    port,
-                    arguments.profile,
-                    &binary,
-                    configuration.path(),
-                    hosts,
-                )
-                .await
-                .map(|supervision| match supervision {
-                    Supervision::FocusedExisting => {
-                        "Ghostty desktop is already open; focused it.".to_owned()
-                    }
-                    Supervision::Ended => String::new(),
-                })
+                supervisor::run(port, arguments.profile, &binary, configuration.path())
+                    .await
+                    .map(|supervision| match supervision {
+                        Supervision::FocusedExisting => {
+                            "Ghostty desktop is already open; focused it.".to_owned()
+                        }
+                        Supervision::Ended => String::new(),
+                    })
             }
             GhosttyCommand::RemoteAttach(arguments) => {
                 remote_attach::run(arguments).await.map(|()| String::new())

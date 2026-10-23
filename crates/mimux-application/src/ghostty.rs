@@ -3,12 +3,13 @@
 use std::{collections::HashMap, time::Instant};
 
 use mimux_models::{
-    HostSession, PROFILE_TERMINAL_TABS_MAX, ProfileId, ProfileTerminalTabs, ProjectId, RemoteHost,
-    SessionName, TerminalTabTitleMode,
-    ghostty::{Appearance, InheritedAppearance, PreviewOwner, RemoteTab},
+    HostSession, PROFILE_TERMINAL_TABS_MAX, ProfileId, ProfileTerminalTabs, RemoteHost,
+    RemoteHostListing, RemoteHostSessions, SessionName, TerminalTabTitleMode,
+    ghostty::{Appearance, InheritedAppearance, PreviewOwner},
     terminal_activity::{
         TerminalActivitySessionName, TerminalActivitySubscriptions, TerminalTitle,
     },
+    terminal_catalog::TerminalCatalog,
 };
 use mimux_wire::ghostty::{OfflineHost, RemoteSessionEntry, SavedSettings, State};
 
@@ -16,14 +17,13 @@ pub mod apply_desktop_event;
 pub mod change_desktop_profile;
 pub mod clear_desktop_appearance;
 pub mod close_desktop_session;
-pub mod create_desktop_session;
 pub mod execute_desktop_action;
 pub mod expire_desktop_preview;
 pub mod focus_desktop;
 pub mod focus_existing_desktop;
-pub mod get_desktop_catalog;
 pub mod initialize_desktop;
 pub mod kill_desktop_session;
+pub mod open_available_desktop_session;
 pub mod open_desktop_session;
 pub mod ports;
 pub mod preview_desktop_appearance;
@@ -38,11 +38,12 @@ pub mod save_desktop_shaders;
 pub mod select_desktop_profile;
 
 pub use apply_desktop_event::DesktopEvent;
+use ports::NativeTabProject;
 
 pub struct Desktop {
     profile_id: ProfileId,
     generation: u64,
-    catalog: get_desktop_catalog::DesktopCatalog,
+    catalog: TerminalCatalog,
     tabs: DesktopTabs,
     connected: bool,
     message: String,
@@ -56,8 +57,6 @@ pub struct Desktop {
     /// The renderer opens on a picker tab; the first snapshot replaces it with restored tabs.
     restoring_tabs: bool,
     session_titles: HashMap<SessionName, TerminalTitle>,
-    /// Configured SSH hosts in configuration order.
-    hosts: Vec<RemoteHostState>,
 }
 
 struct DesktopTabs {
@@ -67,36 +66,10 @@ struct DesktopTabs {
 
 #[derive(Clone)]
 struct DesktopTab {
-    project: ProjectId,
     session: HostSession,
     /// Retained native tabs keep their keys across subscription generations.
     generation: u64,
     stopped: bool,
-}
-
-/// What the desktop knows about a configured host's tmux sessions.
-struct RemoteHostState {
-    host: RemoteHost,
-    /// The sessions of the latest successful listing.
-    sessions: Vec<SessionName>,
-    status: RemoteHostStatus,
-}
-
-enum RemoteHostStatus {
-    Pending,
-    Online,
-    Offline { reason: String },
-}
-
-impl RemoteHostState {
-    const fn is_offline(&self) -> bool {
-        matches!(self.status, RemoteHostStatus::Offline { .. })
-    }
-
-    /// Only a current listing proves that a session is not running.
-    fn lists_as_ended(&self, session: &SessionName) -> bool {
-        matches!(self.status, RemoteHostStatus::Online) && !self.sessions.contains(session)
-    }
 }
 
 impl Desktop {
@@ -112,9 +85,7 @@ impl Desktop {
         State {
             schema_version: 1,
             profile: *self.profile_id.as_ref(),
-            catalog: self
-                .catalog
-                .to_wire(self.profile_id, &self.hosts, &self.remote_tabs()),
+            catalog: (&self.catalog).into(),
             tabs: self
                 .current_tabs()
                 .filter(|tab| tab.session.host().is_none())
@@ -139,17 +110,24 @@ impl Desktop {
                 .filter_map(remote_entry)
                 .collect(),
             offline_hosts: self
-                .hosts
+                .catalog
+                .remote_hosts
                 .iter()
-                .filter_map(|state| match &state.status {
-                    RemoteHostStatus::Offline { reason } => Some(OfflineHost {
+                .filter_map(|state| match &state.listing {
+                    RemoteHostListing::Unreachable { reason, .. } => Some(OfflineHost {
                         host: state.host.to_string(),
                         reason: reason.clone(),
                     }),
-                    RemoteHostStatus::Pending | RemoteHostStatus::Online => None,
+                    RemoteHostListing::Pending | RemoteHostListing::Running(_) => None,
                 })
                 .collect(),
         }
+    }
+
+    /// The selected profile's terminal choices, as the desktop last read them.
+    #[must_use]
+    pub const fn catalog(&self) -> &TerminalCatalog {
+        &self.catalog
     }
 
     #[must_use]
@@ -161,9 +139,13 @@ impl Desktop {
     }
 
     /// Names this machine's tabs, so the server observes their output and publishes their title
-    /// updates as they happen. The desktop shows no attention, so it views none of them.
+    /// and attention updates as they happen. `viewed` names the tab the window shows, which
+    /// clears its attention on every client; a viewed session outside the tabs views none.
     #[must_use]
-    pub fn activity_subscriptions(&self) -> TerminalActivitySubscriptions {
+    pub fn activity_subscriptions(
+        &self,
+        viewed: Option<&SessionName>,
+    ) -> TerminalActivitySubscriptions {
         let mut names = Vec::new();
         for tab in self
             .current_tabs()
@@ -177,7 +159,13 @@ impl Desktop {
             }
         }
         names.truncate(PROFILE_TERMINAL_TABS_MAX);
-        TerminalActivitySubscriptions::try_new(names, None).unwrap_or_default()
+        let viewed = viewed.and_then(|viewed| {
+            names
+                .iter()
+                .find(|name| name.as_session_name() == viewed)
+                .cloned()
+        });
+        TerminalActivitySubscriptions::try_new(names, viewed).unwrap_or_default()
     }
 
     pub fn report_error(&mut self, error: &anyhow::Error) {
@@ -191,15 +179,33 @@ impl Desktop {
                 session.name().as_ref(),
                 self.session_titles.get(session.name()),
             ),
-            Some(host) if self.host(host).is_some_and(RemoteHostState::is_offline) => {
+            Some(host)
+                if self.host(host).is_some_and(|state| {
+                    matches!(state.listing, RemoteHostListing::Unreachable { .. })
+                }) =>
+            {
                 format!("{session} (offline)")
             }
             Some(_) => session.to_string(),
         }
     }
 
-    fn host(&self, host: &RemoteHost) -> Option<&RemoteHostState> {
-        self.hosts.iter().find(|state| &state.host == host)
+    fn tab_project(&self, session: &HostSession) -> Option<NativeTabProject> {
+        self.catalog
+            .sessions
+            .iter()
+            .find(|entry| &entry.session == session)
+            .map(|entry| NativeTabProject {
+                id: entry.project.clone(),
+                color: entry.color,
+            })
+    }
+
+    fn host(&self, host: &RemoteHost) -> Option<&RemoteHostSessions> {
+        self.catalog
+            .remote_hosts
+            .iter()
+            .find(|state| &state.host == host)
     }
 
     fn current_tabs(&self) -> impl Iterator<Item = &DesktopTab> {
@@ -224,7 +230,7 @@ impl Desktop {
                     .host()
                     .is_none_or(|host| self.host(host).is_some())
             })
-            .map(|tab| self.retained_tab(tab.project_id().clone(), tab.session().clone()))
+            .map(|tab| self.retained_tab(tab.session().clone()))
             .collect();
         self.tabs = DesktopTabs {
             profile_id: tabs.profile_id(),
@@ -232,29 +238,16 @@ impl Desktop {
         };
     }
 
-    fn remote_tabs(&self) -> Vec<RemoteTab> {
-        self.current_tabs()
-            .filter_map(|tab| {
-                Some(RemoteTab {
-                    host: tab.session.host()?.clone(),
-                    project: tab.project.clone(),
-                    session: tab.session.name().clone(),
-                })
-            })
-            .collect()
-    }
-
-    fn retained_tab(&self, project: ProjectId, session: HostSession) -> DesktopTab {
+    fn retained_tab(&self, session: HostSession) -> DesktopTab {
         let retained = self.tabs.entries.iter().find(|tab| tab.session == session);
         DesktopTab {
             generation: retained.map_or(self.generation, |tab| tab.generation),
             stopped: retained.is_some_and(|tab| tab.stopped),
-            project,
             session,
         }
     }
 
-    fn open_tab(&mut self, project: ProjectId, session: HostSession) {
+    fn open_tab(&mut self, session: HostSession) {
         if let Some(tab) = self
             .tabs
             .entries
@@ -264,12 +257,18 @@ impl Desktop {
             tab.stopped = false;
         } else {
             self.tabs.entries.push(DesktopTab {
-                project,
                 session,
                 generation: self.generation,
                 stopped: false,
             });
         }
+    }
+
+    fn is_stopped(&self, session: &HostSession) -> bool {
+        self.tabs
+            .entries
+            .iter()
+            .any(|tab| &tab.session == session && tab.stopped)
     }
 
     fn remove_tab(&mut self, session: &HostSession) {

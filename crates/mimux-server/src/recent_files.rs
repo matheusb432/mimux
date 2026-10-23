@@ -8,14 +8,14 @@ use std::{
 use mimux_application::{
     ports::TerminalWorkingDirectory,
     terminal::quick_read::{
-        TerminalQuickReadBatch, TerminalQuickReadCandidate, TerminalQuickReadSessionState,
-        TerminalQuickReadUpdates,
+        TerminalQuickReadSessionState, TerminalQuickReadUpdates,
         get_terminal_quick_read_policy::{self, GetTerminalQuickReadPolicy},
         record_terminal_quick_read::{self, RecordTerminalQuickRead},
     },
 };
 use mimux_infra::{app_db::SqliteAppDb, fs::LocalFileSystem};
 use mimux_models::{RecentFiles, SessionName};
+use mimux_wire::terminal::quick_read::{TerminalQuickReadBatch, TerminalQuickReadCandidate};
 use tokio::{
     sync::{broadcast, mpsc},
     time::Instant,

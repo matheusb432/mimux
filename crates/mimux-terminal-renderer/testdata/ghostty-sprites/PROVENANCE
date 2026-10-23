@@ -1,0 +1,7 @@
+Ghostty 1.3.1's sprite reference images, copied unchanged from src/font/sprite/testdata in
+the Ghostty 1.3.1 source release (https://github.com/ghostty-org/ghostty, tag v1.3.1).
+Ghostty is MIT licensed; see ../../LICENSE-GHOSTTY.
+
+Each image draws the 256 codepoints its name gives in a 16 by 16 grid of canvases, each one
+cell padded by a quarter cell on every side, at the cell width, height, and line thickness
+the name ends with. The sprite tests in ../../src/sprite/tests.rs compare against them.

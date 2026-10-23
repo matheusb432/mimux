@@ -37,6 +37,9 @@ impl MultiplexerServerStart {
                 "--same-dir",
                 // A pane's OOM kill must not terminate every session sharing the server scope.
                 "--property=OOMPolicy=continue",
+                // Harbor's agents.slice keeps agent sessions and their builds behind the desktop
+                // for CPU and memory; without that unit, systemd creates the slice with defaults.
+                "--slice=agents.slice",
                 "--description",
                 &format!("Mimux {driver} server"),
                 "--",
@@ -66,6 +69,7 @@ mod tests {
                 "--collect",
                 "--same-dir",
                 "--property=OOMPolicy=continue",
+                "--slice=agents.slice",
                 "--description",
                 "Mimux zellij server",
                 "--",

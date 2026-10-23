@@ -1,0 +1,238 @@
+//! Ghostty's cell shaders, compiled into the three programs a frame uses.
+//!
+//! The GLSL sources are copied from Ghostty 1.3.1 (see `LICENSE-GHOSTTY`); `common.glsl` is
+//! prepended where Ghostty's build expands `#include "common.glsl"`.
+
+use glow::HasContext as _;
+
+use super::CellRendererError;
+
+const COMMON: &str = include_str!("shaders/common.glsl");
+const FULL_SCREEN_VERTEX: &str = include_str!("shaders/full_screen.v.glsl");
+const BACKGROUND_COLOR_FRAGMENT: &str = include_str!("shaders/bg_color.f.glsl");
+const CELL_BACKGROUND_FRAGMENT: &str = include_str!("shaders/cell_bg.f.glsl");
+const CELL_TEXT_VERTEX: &str = include_str!("shaders/cell_text.v.glsl");
+const CELL_TEXT_FRAGMENT: &str = include_str!("shaders/cell_text.f.glsl");
+
+/// One shader stage's source.
+struct Stage {
+    name: &'static str,
+    kind: u32,
+    includes_common: bool,
+    body: &'static str,
+}
+
+impl Stage {
+    fn source(&self) -> String {
+        if self.includes_common {
+            format!("{COMMON}\n{}", self.body)
+        } else {
+            self.body.to_owned()
+        }
+    }
+}
+
+const FULL_SCREEN: Stage = Stage {
+    name: "full_screen.v.glsl",
+    kind: glow::VERTEX_SHADER,
+    includes_common: false,
+    body: FULL_SCREEN_VERTEX,
+};
+
+/// The surface color, the cell backgrounds, and the text programs.
+pub(super) struct Programs {
+    pub(super) background_color: glow::Program,
+    pub(super) cell_background: glow::Program,
+    pub(super) cell_text: glow::Program,
+}
+
+impl Programs {
+    pub(super) fn new(gl: &glow::Context) -> Result<Self, CellRendererError> {
+        let background_color = link(
+            gl,
+            "bg_color",
+            &FULL_SCREEN,
+            &Stage {
+                name: "bg_color.f.glsl",
+                kind: glow::FRAGMENT_SHADER,
+                includes_common: true,
+                body: BACKGROUND_COLOR_FRAGMENT,
+            },
+        )?;
+        let cell_background = link(
+            gl,
+            "cell_bg",
+            &FULL_SCREEN,
+            &Stage {
+                name: "cell_bg.f.glsl",
+                kind: glow::FRAGMENT_SHADER,
+                includes_common: true,
+                body: CELL_BACKGROUND_FRAGMENT,
+            },
+        );
+        let cell_background = match cell_background {
+            Ok(program) => program,
+            Err(error) => {
+                delete_programs(gl, &[background_color]);
+                return Err(error);
+            }
+        };
+        let cell_text = link(
+            gl,
+            "cell_text",
+            &Stage {
+                name: "cell_text.v.glsl",
+                kind: glow::VERTEX_SHADER,
+                includes_common: true,
+                body: CELL_TEXT_VERTEX,
+            },
+            &Stage {
+                name: "cell_text.f.glsl",
+                kind: glow::FRAGMENT_SHADER,
+                includes_common: true,
+                body: CELL_TEXT_FRAGMENT,
+            },
+        );
+        match cell_text {
+            Ok(cell_text) => Ok(Self {
+                background_color,
+                cell_background,
+                cell_text,
+            }),
+            Err(error) => {
+                delete_programs(gl, &[background_color, cell_background]);
+                Err(error)
+            }
+        }
+    }
+
+    pub(super) fn destroy(&self, gl: &glow::Context) {
+        delete_programs(
+            gl,
+            &[self.background_color, self.cell_background, self.cell_text],
+        );
+    }
+}
+
+fn delete_programs(gl: &glow::Context, programs: &[glow::Program]) {
+    for program in programs {
+        // SAFETY: the program was created in the current context and is deleted once.
+        unsafe { gl.delete_program(*program) };
+    }
+}
+
+fn link(
+    gl: &glow::Context,
+    name: &'static str,
+    vertex: &Stage,
+    fragment: &Stage,
+) -> Result<glow::Program, CellRendererError> {
+    let vertex_shader = compile(gl, vertex)?;
+    let fragment_shader = match compile(gl, fragment) {
+        Ok(shader) => shader,
+        Err(error) => {
+            // SAFETY: the shader was created in the current context.
+            unsafe { gl.delete_shader(vertex_shader) };
+            return Err(error);
+        }
+    };
+    link_stages(gl, vertex_shader, fragment_shader)
+        .map_err(|failure| failure.into_error(|log| CellRendererError::Link { name, log }))
+}
+
+fn compile(gl: &glow::Context, stage: &Stage) -> Result<glow::Shader, CellRendererError> {
+    compile_source(gl, stage.kind, &stage.source()).map_err(|failure| {
+        failure.into_error(|log| CellRendererError::Compile {
+            name: stage.name,
+            log,
+        })
+    })
+}
+
+/// Links a translated custom shader with the full-screen vertex stage, as Ghostty's
+/// `initPostPipeline` does; `position` counts the configured shaders from 1.
+pub(super) fn link_custom(
+    gl: &glow::Context,
+    position: usize,
+    glsl: &str,
+) -> Result<glow::Program, CellRendererError> {
+    let rejected = |log| CellRendererError::CustomShader { position, log };
+    let vertex_shader = compile_source(gl, FULL_SCREEN.kind, FULL_SCREEN.body)
+        .map_err(|failure| failure.into_error(rejected))?;
+    let fragment_shader = match compile_source(gl, glow::FRAGMENT_SHADER, glsl) {
+        Ok(shader) => shader,
+        Err(failure) => {
+            // SAFETY: the shader was created in the current context.
+            unsafe { gl.delete_shader(vertex_shader) };
+            return Err(failure.into_error(rejected));
+        }
+    };
+    link_stages(gl, vertex_shader, fragment_shader).map_err(|failure| failure.into_error(rejected))
+}
+
+/// Why the driver produced no shader or program.
+enum DriverFailure {
+    /// The driver could not create the object.
+    Create(String),
+    /// The driver rejected the source or the stages, with its log.
+    Rejected(String),
+}
+
+impl DriverFailure {
+    fn into_error(self, rejected: impl FnOnce(String) -> CellRendererError) -> CellRendererError {
+        match self {
+            Self::Create(error) => CellRendererError::Create(error),
+            Self::Rejected(log) => rejected(log),
+        }
+    }
+}
+
+/// Links two compiled stages, deleting both whether or not linking succeeds.
+fn link_stages(
+    gl: &glow::Context,
+    vertex_shader: glow::Shader,
+    fragment_shader: glow::Shader,
+) -> Result<glow::Program, DriverFailure> {
+    // SAFETY: the shaders were compiled in the current context; they are detached and deleted
+    // once the program links or fails.
+    unsafe {
+        let program = gl.create_program();
+        let result = program.map_err(DriverFailure::Create).and_then(|program| {
+            gl.attach_shader(program, vertex_shader);
+            gl.attach_shader(program, fragment_shader);
+            gl.link_program(program);
+            gl.detach_shader(program, vertex_shader);
+            gl.detach_shader(program, fragment_shader);
+            if gl.get_program_link_status(program) {
+                Ok(program)
+            } else {
+                let log = gl.get_program_info_log(program);
+                gl.delete_program(program);
+                Err(DriverFailure::Rejected(log))
+            }
+        });
+        gl.delete_shader(vertex_shader);
+        gl.delete_shader(fragment_shader);
+        result
+    }
+}
+
+fn compile_source(
+    gl: &glow::Context,
+    kind: u32,
+    source: &str,
+) -> Result<glow::Shader, DriverFailure> {
+    // SAFETY: a context is current; the shader is deleted when compilation fails.
+    unsafe {
+        let shader = gl.create_shader(kind).map_err(DriverFailure::Create)?;
+        gl.shader_source(shader, source);
+        gl.compile_shader(shader);
+        if gl.get_shader_compile_status(shader) {
+            Ok(shader)
+        } else {
+            let log = gl.get_shader_info_log(shader);
+            gl.delete_shader(shader);
+            Err(DriverFailure::Rejected(log))
+        }
+    }
+}

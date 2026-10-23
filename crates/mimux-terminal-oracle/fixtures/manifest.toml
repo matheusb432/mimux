@@ -1,0 +1,190 @@
+# Ghostty 1.3.1 oracle fixtures: invented VT streams that Ghostty and Mimux render
+# with the same configuration. Each fixture's stream is `<name>.vt` beside this file;
+# the crate documentation describes its escape notation.
+
+font_family = "DejaVu Sans Mono"
+font_size = 12
+
+# Ghostty configuration lines both renderers read after the font. Mimux must
+# support every key, and padding uses multiples of 3 points so it is a whole
+# number of pixels at 96 DPI.
+appearance = [
+  "background = 101418",
+  "foreground = d0d4d8",
+  "cursor-color = e8c06a",
+  "cursor-text = 101418",
+  "selection-background = 3a5a8c",
+  "selection-foreground = f0f0f0",
+  "window-padding-x = 3",
+  "window-padding-y = 3",
+  "cursor-style-blink = false",
+]
+
+# A pixel differs when any premultiplied RGBA channel differs by more than
+# `pixel_channel_delta_max`; a fixture passes when at most
+# `differing_pixel_fraction_max` of its pixels differ.
+[tolerance]
+pixel_channel_delta_max = 8
+differing_pixel_fraction_max = 0.001
+
+# Ghostty's window cannot shrink below 126 pixels tall, so every grid has at
+# least seven rows; a capture fails when the window outgrows the surface.
+
+[[fixtures]]
+name = "ascii"
+grid = "52x7"
+expect = "Every printable ASCII character in the regular face, including easily confused glyphs."
+
+[[fixtures]]
+name = "sgr-16-colors"
+grid = "40x7"
+expect = "Normal and bright foregrounds and backgrounds from the default palette, bold foregrounds, and default-color inverse."
+
+[[fixtures]]
+name = "sgr-256-colors"
+grid = "64x16"
+expect = "All 256 palette backgrounds with a contrasting palette foreground number on each."
+
+[[fixtures]]
+name = "sgr-truecolor"
+grid = "64x7"
+expect = "Red, green, blue, and gray background ramps, a foreground ramp of full blocks, and semicolon and colon SGR forms."
+
+[[fixtures]]
+name = "text-attributes"
+grid = "40x7"
+expect = "Bold, italic, bold italic, faint, inverse, invisible, strikethrough, and overline, alone and combined with colors."
+
+[[fixtures]]
+name = "underline-styles"
+grid = "40x7"
+expect = "Single, double, curly, dotted, and dashed underlines, truecolor and palette underline colors, and underlines over descenders."
+
+[[fixtures]]
+name = "wide-cjk"
+grid = "40x7"
+expect = "Wide CJK and fullwidth characters through font fallback, a wide character wrapped from the last column, and wide cells with colors."
+
+[[fixtures]]
+name = "emoji"
+grid = "40x7"
+expect = "Color emoji, emoji and text presentation selectors, ZWJ sequences, skin tones, flags, a keycap, and emoji between narrow text."
+
+[[fixtures]]
+name = "combining-marks"
+grid = "40x7"
+expect = "Latin combining accents, stacked and enclosing marks, decomposed Vietnamese, and Devanagari grapheme clusters."
+
+[[fixtures]]
+name = "box-drawing"
+grid = "36x9"
+expect = "U+2500 to U+257F as adjacent sprites that join across cells, drawn boxes in light, heavy, double, and rounded styles, and a colored box."
+
+[[fixtures]]
+name = "block-elements"
+grid = "32x7"
+expect = "U+2580 to U+259F blocks and shades, eighth blocks, legacy computing sextants and eighths, and colored half blocks."
+
+[[fixtures]]
+name = "braille"
+grid = "64x7"
+expect = "Every braille pattern from U+2800 to U+28FF."
+
+[[fixtures]]
+name = "powerline"
+grid = "32x7"
+expect = "Powerline and extra powerline symbols, adjacent separators, and a colored prompt with arrow and rounded segments."
+
+[[fixtures]]
+name = "nerd-font-icons"
+grid = "32x7"
+expect = "Nerd Font icons from several sets, spread over two cells before a space and constrained to one cell when adjacent."
+
+[[fixtures]]
+name = "cursor-block"
+grid = "24x7"
+expect = "The focused, configured block cursor over a character, drawn in the cursor color with the cursor-text color."
+
+[[fixtures]]
+name = "cursor-bar"
+grid = "24x7"
+expect = "A steady bar cursor set by DECSCUSR 6 at the left edge of a character."
+
+[[fixtures]]
+name = "cursor-underline"
+grid = "24x7"
+expect = "A steady underline cursor from DECSCUSR 4 in the color OSC 12 sets."
+
+[[fixtures]]
+name = "cursor-hollow"
+grid = "24x7"
+expect = "The hollow block cursor the configuration selects, outlining a character."
+appearance = ["cursor-style = block_hollow"]
+
+[[fixtures]]
+name = "selection"
+grid = "40x7"
+expect = "A linear selection dragged from the eighth cell of the first row to the thirteenth cell of the third row, in the configured selection colors over plain, colored, and inverse text."
+selection = { start = [7, 0], end = [12, 2] }
+
+[[fixtures]]
+name = "padding"
+grid = "25x7"
+expect = "Wider padding of 16 by 8 pixels around a grid whose corner cells have colored backgrounds that stop at the padding."
+appearance = ["window-padding-x = 12", "window-padding-y = 6"]
+
+[[fixtures]]
+name = "background-opacity"
+grid = "36x7"
+expect = "A translucent default background with opaque explicit cell backgrounds, compared in premultiplied alpha."
+appearance = ["background-opacity = 0.75"]
+
+[[fixtures]]
+name = "osc-colors"
+grid = "40x7"
+expect = "Palette entries changed by OSC 4 and default colors changed by OSC 10 and 11, including the inverse of the new defaults."
+
+# Shader fixtures list `.glsl` files beside this file; both renderers run them in order
+# after the appearance lines. They draw only on change, so captures settle.
+
+[[fixtures]]
+name = "shader-uniforms"
+grid = "40x9"
+expect = "Green stripes for the resolution, frame rate, unset Shadertoy inputs, clocks, focus, cursor visibility, block cursor styles, cursor change time, and cursor size, above a band encoding the surface size."
+appearance = ["custom-shader-animation = false"]
+shaders = ["shader-uniforms.glsl"]
+
+[[fixtures]]
+name = "shader-cursor"
+grid = "30x8"
+expect = "The steady bar cursor filled with the inverse cursor color, ringed in the cursor color, crossed by lines through its left and top edges, over a band showing the bar style."
+appearance = ["custom-shader-animation = false"]
+shaders = ["shader-cursor.glsl"]
+
+[[fixtures]]
+name = "shader-colors"
+grid = "40x9"
+expect = "The 256 palette uniforms with entries 1 and 200 changed by OSC 4, and stripes of the OSC 11 background, OSC 10 foreground, OSC 12 cursor color, cursor text, and the selection uniforms, which Ghostty 1.3.1 swaps."
+appearance = ["custom-shader-animation = false"]
+shaders = ["shader-colors.glsl"]
+
+[[fixtures]]
+name = "shader-chain"
+grid = "40x7"
+expect = "Two shaders in order: the terminal with its red channel inverted and its left half mirrored on the right, then red and green swapped and the corners darkened."
+appearance = ["custom-shader-animation = false"]
+shaders = ["shader-chain-first.glsl", "shader-chain-second.glsl"]
+
+[[fixtures]]
+name = "shader-invalid"
+grid = "52x7"
+expect = "A valid tint followed by a shader without mainImage, so no shader runs and the terminal draws plainly."
+appearance = ["custom-shader-animation = false"]
+shaders = ["shader-tint.glsl", "shader-invalid.glsl"]
+
+[[fixtures]]
+name = "shader-opacity"
+grid = "48x7"
+expect = "A translucent default background and an opaque cell background through the tint shader, compared in premultiplied alpha."
+appearance = ["background-opacity = 0.75", "custom-shader-animation = false"]
+shaders = ["shader-tint.glsl"]

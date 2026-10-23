@@ -1,3 +1,5 @@
+pub mod notices;
+
 use std::{
     borrow::Borrow,
     collections::{HashMap, HashSet},

@@ -8,7 +8,7 @@ The [Protobuf services](../crates/mimux-wire/proto/mimux/v1), [browser adapters]
 
 Run `mimux up` before API commands.
 Commands connect to the configured loopback server using its private host credential beside the selected database.
-[Configuration](../crates/mimux-cli/src/config.rs) and [port resolution](../crates/mimux-cli/src/app.rs) own path overrides and flag/environment/configuration precedence.
+[Local server discovery](../crates/mimux-client/src/local_server.rs) owns path overrides, flag/environment/configuration port precedence, and the credential connection.
 Resource commands parse IDs, JSON shape, and local domain invariants before loading configuration or connecting.
 The server owns referenced-resource checks, uniqueness, transactions, and committed-change events shared with the PWA.
 
@@ -222,6 +222,7 @@ The grant must match the contacted loopback server; an explicit device origin mu
 | RPC or action | State boundary | CLI access |
 | -- | -- | -- |
 | `CreateProjectTerminalSessions` | Creates session processes or logical sessions through the selected terminal lifecycle; no database write. | `project sessions ID SESSION...` |
+| `StartScratchTerminalSession` | Starts a session outside every project in the home directory through the selected multiplexer; no database write. | `terminal scratch BASE` |
 | `DeleteTerminalSession` | Terminates the session process and clears in-memory recent-file state; no database write. | `terminal delete SESSION` |
 | `UploadFile` | Creates a filesystem file without overwriting. | `file upload SOURCE --to DIRECTORY [--name NAME]` |
 | `UploadProjectFile` | Writes to the confirmed project upload destination, creates it if needed, handles collisions, and maintains `.mimux/.gitignore`. | `project upload ID SOURCE --to DIRECTORY [--name NAME]` |

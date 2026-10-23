@@ -1,0 +1,3 @@
+\e]4;1;#ff8800\x07\e]4;4;rgb:40/a0/ff\x07\e[31mpalette 1 overridden\e[0m \e[44m palette 4 \e[0m\r\n
+\e]10;#f0e0b0\x07\e]11;#203040\x07default colors changed by OSC 10 and 11\r\n
+\e[7minverse of the new defaults\e[0m \e[91mbright red\e[0m\e[?25l

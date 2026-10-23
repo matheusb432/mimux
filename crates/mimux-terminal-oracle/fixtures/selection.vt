@@ -1,0 +1,4 @@
+Select across these rows to compare\r\n
+the selection colors drawn by both\r\n
+\e[31mcolored\e[0m \e[7minverse\e[0m \e[42mbackground\e[0m\r\n
+last row stays unselected\e[?25l

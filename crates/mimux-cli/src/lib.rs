@@ -13,7 +13,6 @@ mod error;
 mod file;
 #[cfg(feature = "ghostty")]
 mod ghostty;
-mod host_credential;
 mod json;
 mod lifecycle;
 mod output;

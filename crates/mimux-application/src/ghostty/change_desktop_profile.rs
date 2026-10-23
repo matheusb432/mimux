@@ -2,7 +2,7 @@ use anyhow::Context as _;
 use mimux_models::ProfileId;
 
 use super::{
-    Desktop, get_desktop_catalog,
+    Desktop,
     ports::{DesktopClient, DesktopSettings},
 };
 
@@ -13,7 +13,7 @@ pub async fn execute(
     client: &impl DesktopClient,
     settings: &impl DesktopSettings,
 ) -> anyhow::Result<()> {
-    let catalog = get_desktop_catalog::execute((), client).await?;
+    let catalog = client.catalog(profile_id).await?;
     anyhow::ensure!(
         catalog
             .profiles

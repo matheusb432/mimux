@@ -1,11 +1,10 @@
 use std::{
-    ffi::OsString,
     fs,
-    io::{self, Write as _},
+    io::Write as _,
     path::{Path, PathBuf},
 };
 
-use directories::BaseDirs;
+use mimux_client::local_server;
 use mimux_models::connections::ConfiguredServerPort;
 use toml_edit::{DocumentMut, Item, value};
 
@@ -21,8 +20,7 @@ pub struct UserConfig {
 
 impl UserConfig {
     pub fn load() -> Result<Self, Error> {
-        let path = config_path(std::env::var_os("MIMUX_CONFIG"))?;
-        Self::load_from(path)
+        Self::load_from(local_server::configuration_path()?)
     }
 
     pub const fn server_port(&self) -> Option<ConfiguredServerPort> {
@@ -84,14 +82,6 @@ impl UserConfig {
         ))
     }
 
-    /// Reads `remote.hosts`, the SSH aliases of other hosts, on demand so a malformed list only
-    /// affects the commands that reach them.
-    #[cfg(all(feature = "ghostty", target_os = "linux"))]
-    pub(crate) fn remote_hosts(&self) -> Result<Vec<mimux_models::RemoteHost>, Error> {
-        mimux_infra::remote_hosts::read(&self.path)
-            .map_err(|error| Error::InvalidInvocation(format!("{:#}", anyhow::Error::new(error))))
-    }
-
     #[cfg(all(feature = "ghostty", target_os = "linux"))]
     pub(crate) fn save_ghostty_binary(&mut self, binary: PathBuf) -> Result<(), Error> {
         let text = binary.to_str().ok_or_else(|| {
@@ -123,26 +113,12 @@ impl UserConfig {
     }
 
     pub fn resolved_path() -> Result<PathBuf, Error> {
-        config_path(std::env::var_os("MIMUX_CONFIG"))
+        Ok(local_server::configuration_path()?)
     }
 
     fn load_from(path: PathBuf) -> Result<Self, Error> {
-        let document = match fs::read_to_string(&path) {
-            Ok(contents) => contents.parse::<DocumentMut>().map_err(|error| {
-                Error::InvalidInvocation(format!(
-                    "configuration at `{}` is not valid TOML: {error}",
-                    path.display()
-                ))
-            })?,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => DocumentMut::new(),
-            Err(error) => {
-                return Err(Error::Unexpected(format!(
-                    "reading configuration at `{}` failed: {error}",
-                    path.display()
-                )));
-            }
-        };
-        let server_port = read_server_port(&document, &path)?;
+        let document = local_server::read_configuration(&path)?;
+        let server_port = local_server::configured_port(&document, &path)?;
         #[cfg(all(feature = "ghostty", target_os = "linux"))]
         let ghostty_binary = read_ghostty_binary(&document, &path)?;
         Ok(Self {
@@ -156,65 +132,7 @@ impl UserConfig {
 }
 
 pub fn database_path() -> Result<PathBuf, Error> {
-    if let Some(path) = std::env::var_os("MIMUX_DATABASE_PATH").filter(|path| !path.is_empty()) {
-        return Ok(path.into());
-    }
-    // ProjectDirs nests `data` on Windows; the server uses `<local data>/mimux`.
-    BaseDirs::new()
-        .map(|directories| directories.data_local_dir().join("mimux").join("mimux.db"))
-        .ok_or_else(|| {
-            Error::Unavailable(
-                "the platform user data directory is unavailable; set MIMUX_DATABASE_PATH"
-                    .to_owned(),
-            )
-        })
-}
-
-fn config_path(override_path: Option<OsString>) -> Result<PathBuf, Error> {
-    if let Some(path) = override_path {
-        if path.is_empty() {
-            return Err(Error::InvalidInvocation(
-                "MIMUX_CONFIG must name a configuration file".to_owned(),
-            ));
-        }
-        return Ok(PathBuf::from(path));
-    }
-    BaseDirs::new()
-        .map(|directories| directories.config_dir().join("mimux").join("config.toml"))
-        .ok_or_else(|| {
-            Error::Unavailable(
-                "the platform user configuration directory is unavailable; set MIMUX_CONFIG"
-                    .to_owned(),
-            )
-        })
-}
-
-fn read_server_port(
-    document: &DocumentMut,
-    path: &Path,
-) -> Result<Option<ConfiguredServerPort>, Error> {
-    let Some(server) = document.get("server") else {
-        return Ok(None);
-    };
-    let Some(server) = server.as_table_like() else {
-        return Err(invalid_port(path));
-    };
-    let Some(port) = server.get("port") else {
-        return Ok(None);
-    };
-    let Some(port) = port.as_integer().and_then(|port| u16::try_from(port).ok()) else {
-        return Err(invalid_port(path));
-    };
-    ConfiguredServerPort::try_new(port)
-        .map(Some)
-        .map_err(|_| invalid_port(path))
-}
-
-fn invalid_port(path: &Path) -> Error {
-    Error::InvalidInvocation(format!(
-        "`server.port` in `{}` must be an integer from 1 through 65535",
-        path.display()
-    ))
+    Ok(local_server::database_path()?)
 }
 
 #[cfg(all(feature = "ghostty", target_os = "linux"))]

@@ -1,3 +1,5 @@
+use mimux_client::local_server::LocalServerError;
+
 use crate::output::ExitCode;
 
 #[derive(Debug, thiserror::Error)]
@@ -24,6 +26,28 @@ impl Error {
             Self::Conflict(_) => ExitCode::Conflict,
             Self::NotFound(_) => ExitCode::NotFound,
             Self::Unexpected(_) => ExitCode::Unexpected,
+        }
+    }
+}
+
+impl From<LocalServerError> for Error {
+    fn from(error: LocalServerError) -> Self {
+        let message = error.to_string();
+        match error {
+            LocalServerError::ConfigurationOverrideEmpty
+            | LocalServerError::ConfigurationInvalid { .. }
+            | LocalServerError::ConfiguredPortInvalid { .. }
+            | LocalServerError::EnvironmentPortInvalid => Self::InvalidInvocation(message),
+            LocalServerError::ConfigurationUnreadable { .. } => Self::Unexpected(message),
+            LocalServerError::ConfigurationDirectoryUnavailable
+            | LocalServerError::DataDirectoryUnavailable
+            | LocalServerError::DatabaseDirectoryUnavailable
+            | LocalServerError::CredentialMissing { .. }
+            | LocalServerError::CredentialPermissionsUnreadable(_)
+            | LocalServerError::CredentialUnreadable(_)
+            | LocalServerError::CredentialInvalid(_)
+            | LocalServerError::CredentialHeaderInvalid
+            | LocalServerError::Unreachable(_) => Self::Unavailable(message),
         }
     }
 }

@@ -8,6 +8,7 @@ repository.workspace = true
 
 [dependencies]
 http = "1.4.2"
+mimux-models = { workspace = true, optional = true }
 js-sys = { workspace = true, optional = true }
 mimux-wire = { workspace = true, features = ["grpc"] }
 num-traits = { workspace = true, optional = true }
@@ -23,10 +24,12 @@ web-sys = { workspace = true, optional = true, features = [
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 bytes = { workspace = true, optional = true }
+directories = { workspace = true, optional = true }
 futures-util = { version = "0.3.34", features = ["sink"], optional = true }
 tokio = { workspace = true, features = ["time", "io-util"], optional = true }
 tokio-util = { workspace = true, features = ["codec"], optional = true }
 tonic = { workspace = true, features = ["transport"] }
+toml_edit = { version = "0.25.13", optional = true }
 wtransport = { version = "0.7.2", default-features = false, features = ["ring"], optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
@@ -35,6 +38,7 @@ tonic-web-wasm-client = { workspace = true, optional = true }
 [dev-dependencies]
 axum = { workspace = true }
 reqwest = { workspace = true }
+tempfile = { workspace = true }
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread"] }
 tonic = { workspace = true, features = ["router"] }
 tonic-web = { workspace = true }
@@ -45,6 +49,7 @@ grpc-web = [
   "dep:js-sys", "dep:num-traits", "dep:tonic-web-wasm-client", "dep:wasm-bindgen", "dep:wasm-bindgen-futures",
   "dep:web-sys",
 ]
+local-server = ["dep:directories", "dep:mimux-models", "dep:toml_edit"]
 native-streaming = ["dep:wtransport", "dep:tokio", "dep:tokio-util", "dep:bytes", "dep:futures-util"]
 
 [lints]

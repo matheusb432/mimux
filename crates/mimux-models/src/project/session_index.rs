@@ -27,7 +27,7 @@ impl ProjectSessionIndex {
         self.0 == 0
     }
 
-    fn parse_suffix(suffix: &str) -> Option<Self> {
+    pub(crate) fn parse_suffix(suffix: &str) -> Option<Self> {
         let leading_digit_is_nonzero = suffix
             .as_bytes()
             .first()

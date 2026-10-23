@@ -1,0 +1,21 @@
+The fonts Ghostty 1.3.1 embeds as fallbacks after JetBrains Mono (src/font/embedded.zig), which
+the renderer embeds the same way so icons and emoji need no installed fonts. SHA256SUMS pins
+each file, and the renderer's tests check the embedded bytes against it.
+
+SymbolsNerdFont-Regular.ttf
+  Symbols Nerd Font from the Nerd Fonts v3.4.0 NerdFontsSymbolsOnly release
+  (https://github.com/ryanoasis/nerd-fonts), taken from the archive Ghostty 1.3.1's
+  build.zig.zon fetches, https://deps.files.ghostty.org/NerdFontsSymbolsOnly-3.4.0.tar.gz,
+  Zig package hash N-V-__8AAMVLTABmYkLqhZPLXnMl-KyN38R8UVYqGrxqO26s.
+  MIT License; see LICENSE-NERD-FONTS.
+
+NotoColorEmoji.ttf
+  Noto Color Emoji 2.034 (https://github.com/googlefonts/noto-emoji, tag v2.034), copied
+  from src/font/res in the Ghostty 1.3.1 source release, ghostty-1.3.1.tar.gz, SHA-256
+  3349d25600ffbda281197a18314f7d18791969cffe9474f0ff16a45a9ebfccdb, the archive that
+  crates/mimux-infra/src/ghostty/setup.rs pins.
+  SIL Open Font License 1.1; see LICENSE-NOTO-EMOJI.
+
+NotoEmoji-Regular.ttf
+  Noto Emoji 1.002, the monochrome emoji font, copied from the same place.
+  SIL Open Font License 1.1; see LICENSE-NOTO-EMOJI.

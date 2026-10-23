@@ -2,7 +2,7 @@ use leptos::prelude::*;
 use mimux_client::MimuxClient;
 use mimux_models::{HostSession, RemoteHostSessions};
 
-use super::api::list_terminal_sessions::{TerminalSessionListing, list_terminal_sessions};
+use super::api::refresh_terminal_sessions::{TerminalSessionListing, refresh_terminal_sessions};
 use crate::shared::{error::log_error, grpc::RequestError};
 
 #[derive(Clone, Copy)]
@@ -82,7 +82,7 @@ pub(crate) fn provide_available_terminal_sessions() {
     let grpc_client = expect_context::<MimuxClient>();
     let resource = LocalResource::new(move || {
         let grpc_client = grpc_client.clone();
-        async move { list_terminal_sessions(&grpc_client).await }
+        async move { refresh_terminal_sessions(&grpc_client).await }
     });
     Effect::new(move |_| {
         if let Some(Err(error)) = resource.get() {

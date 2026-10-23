@@ -18,8 +18,6 @@ serde_json = { workspace = true }
 sqlx = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["rt", "sync"] }
-# Without `std`, vte keeps at most 1 KiB of each OSC string instead of buffering it unbounded.
-vte = { version = "0.15.0", default-features = false }
 
 [dev-dependencies]
 tempfile = { workspace = true }

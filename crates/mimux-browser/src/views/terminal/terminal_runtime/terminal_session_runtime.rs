@@ -17,6 +17,7 @@ use mimux_wire::{
         TerminalHello, TerminalReconnectPolicy, TerminalRejection, TerminalServerFrame,
         TerminalStreamState, TerminalTarget, TerminalVisibility,
         decode_terminal_server_frame_with_mode, encode_terminal_hello,
+        input::{TerminalInput, TerminalModifier, encode_terminal_input},
     },
 };
 use send_wrapper::SendWrapper;
@@ -27,7 +28,6 @@ use super::{
     super::{
         terminal_grid::TerminalGrid,
         terminal_model::{
-            terminal_input::{TerminalInput, TerminalModifier, encode_terminal_input},
             terminal_pointer_input::{
                 CellRect, WheelAction, WheelGesture, WheelTicks, wheel_report_bytes,
             },

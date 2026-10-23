@@ -21,6 +21,7 @@ crates/mimux-server/browser-dist/*
 
 /secrets/
 *.env
+!/vendor/libghostty-vt-sys/ghostty-pin.env
 
 /.worktrees/**
 !/.worktrees/.gitkeep

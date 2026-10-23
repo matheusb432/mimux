@@ -186,7 +186,7 @@ fn session_label_width(entry: &SessionEntry, matched: &SessionMatch) -> u16 {
 }
 
 const fn cycles_offer_hosts(matched: &SessionMatch) -> bool {
-    matched.offer_hosts.len() > 1
+    matched.offer_rows.len() > 1
 }
 
 /// Returns the row's label in `name` and, for an offer that can switch hosts, the areas of its

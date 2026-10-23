@@ -17,6 +17,7 @@ use crate::{
 
 mod activity;
 mod catalog_changes;
+mod remote_hosts;
 mod terminal;
 
 pub(crate) type StreamReader = tokio_util::codec::FramedRead<wtransport::RecvStream, FrameCodec>;
@@ -280,6 +281,9 @@ async fn dispatch(
         }
         Some(pb::stream_open::Request::CatalogChanges(_)) => {
             forward_updates(socket, Ok(catalog_changes::watch(&state))).await;
+        }
+        Some(pb::stream_open::Request::RemoteHosts(_)) => {
+            forward_updates(socket, Ok(remote_hosts::watch(&state))).await;
         }
         Some(pb::stream_open::Request::Pairing(request)) => {
             forward_updates(

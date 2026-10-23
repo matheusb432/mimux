@@ -12,6 +12,7 @@ use mimux_models::{
         TerminalControlProjection, TerminalControlTarget, TerminalControlWidget,
     },
 };
+use mimux_wire::terminal::input::TerminalModifier;
 
 use super::{
     terminal_actions::{TerminalActionHandlers, api::query::use_list_terminal_actions},
@@ -19,7 +20,6 @@ use super::{
         api::use_effective_terminal_layout,
         controls::api::{use_control_appearances, use_controls},
     },
-    terminal_model::terminal_input::TerminalModifier,
     terminal_state::TerminalSessionsContext,
     ui::{
         terminal_arrow_keys::TerminalArrowKeys,

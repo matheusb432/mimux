@@ -1,0 +1,4 @@
+\e]4;1;#ff8800\x07\e]4;200;rgb:12/ab/34\x07\e]10;#f0e0b0\x07\e]11;#203040\x07\e]12;#44ccff\x07
+color uniforms\r\n
+\e[31mpalette 1 by OSC 4\e[0m\r\n
+\e[38;5;200mpalette 200 by OSC 4\e[0m

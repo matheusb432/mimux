@@ -1,0 +1,18 @@
+syntax = "proto3";
+
+package mimux.v1;
+
+import "mimux/v1/host_session.proto";
+
+// A renderer-independent session choice in a profile's terminal catalog.
+message TerminalCatalogSession {
+  string project_id = 1;
+  string project_name = 2;
+  HostSessionName session = 3;
+  string color = 4;
+  // Present in the host's last successful listing, which may precede an outage.
+  bool live = 5;
+  bool in_profile = 6;
+  // The next session offered to start on this remote host.
+  bool host_offer = 7;
+}

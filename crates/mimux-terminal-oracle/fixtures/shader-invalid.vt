@@ -1,0 +1,2 @@
+a valid tint followed by a shader without mainImage\r\n
+\e[45m so neither runs \e[0m and the terminal draws plainly

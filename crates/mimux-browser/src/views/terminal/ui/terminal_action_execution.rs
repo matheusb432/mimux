@@ -4,14 +4,13 @@ use leptos::prelude::*;
 use mimux_models::{
     TerminalAction, TerminalActionDefinition, TerminalBuiltInAction, TerminalNamedKey,
 };
+use mimux_wire::terminal::input::{
+    TerminalInput, TerminalKey, TerminalModifier, encode_terminal_input, terminal_action_bytes,
+};
 
 use super::{
     super::{
-        terminal_model::terminal_input::{
-            TerminalInput, TerminalKey, TerminalModifier, encode_terminal_input,
-            terminal_action_bytes, terminal_arrow_key,
-        },
-        terminal_state::TerminalSessionsContext,
+        terminal_model::terminal_input::terminal_arrow_key, terminal_state::TerminalSessionsContext,
     },
     terminal_floating_control_visibility::TerminalFloatingControlInteraction,
     terminal_paste_interaction::TerminalPasteInteraction,

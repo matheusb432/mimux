@@ -1,7 +1,7 @@
 use mimux_client::{MimuxClient, request};
 use mimux_models::{
     Profile, ProfileId, ProfileProjectsDraft, ProfileProjectsDraftError, Project, ProjectColor,
-    ProjectId,
+    ProjectId, profiles::ProfileProjectMembership,
 };
 use mimux_wire::pb;
 
@@ -119,11 +119,11 @@ impl ProfileProjectsEditor {
 
     /// The draft's members in order, then active projects outside it, both narrowed by the filter.
     pub(super) fn entries(&self) -> Vec<ProjectEntry> {
-        project_entries(&self.projects, self.draft.project_ids(), &self.filter)
+        project_entries(&self.projects, &self.draft, &self.filter)
     }
 
     pub(super) fn entry_count_unfiltered(&self) -> usize {
-        project_entries(&self.projects, self.draft.project_ids(), "").len()
+        project_entries(&self.projects, &self.draft, "").len()
     }
 
     pub(super) const fn selected_row(&self) -> usize {
@@ -242,59 +242,32 @@ async fn read(
 
 fn project_entries(
     projects: &[Project],
-    member_ids: &[ProjectId],
+    draft: &ProfileProjectsDraft,
     filter: &str,
 ) -> Vec<ProjectEntry> {
-    let filter = filter.trim().to_lowercase();
-    let members = member_ids.iter().enumerate().map(|(position, project_id)| {
-        projects
-            .iter()
-            .find(|project| project.id() == project_id)
-            .map_or_else(
-                || ProjectEntry {
-                    project_id: project_id.clone(),
-                    display_name: project_id.to_string(),
-                    path: None,
-                    color: None,
-                    membership: Membership::InProfile,
-                    position: Some(position),
-                },
-                |project| entry(project, Membership::InProfile, Some(position)),
-            )
-    });
-    let available = projects
-        .iter()
-        .filter(|project| project.is_active() && !member_ids.contains(project.id()))
-        .map(|project| entry(project, Membership::Available, None));
-    members
-        .chain(available)
-        .filter(|entry| matches_filter(entry, &filter))
+    draft
+        .choices(projects, filter)
+        .into_iter()
+        .map(|choice| {
+            let (membership, position) = match choice.membership {
+                ProfileProjectMembership::Member { position } => {
+                    (Membership::InProfile, Some(position))
+                }
+                ProfileProjectMembership::Available => (Membership::Available, None),
+            };
+            ProjectEntry {
+                project_id: choice.project_id.clone(),
+                display_name: choice.project.map_or_else(
+                    || choice.project_id.to_string(),
+                    |project| project.display_name().to_string(),
+                ),
+                path: choice.project.map(|project| project.path().to_string()),
+                color: choice.project.map(|project| project.appearance().color()),
+                membership,
+                position,
+            }
+        })
         .collect()
-}
-
-fn entry(project: &Project, membership: Membership, position: Option<usize>) -> ProjectEntry {
-    ProjectEntry {
-        project_id: project.id().clone(),
-        display_name: project.display_name().to_string(),
-        path: Some(project.path().to_string()),
-        color: Some(project.appearance().color()),
-        membership,
-        position,
-    }
-}
-
-fn matches_filter(entry: &ProjectEntry, filter_lowercase: &str) -> bool {
-    filter_lowercase.is_empty()
-        || entry.display_name.to_lowercase().contains(filter_lowercase)
-        || entry
-            .project_id
-            .as_ref()
-            .to_lowercase()
-            .contains(filter_lowercase)
-        || entry
-            .path
-            .as_ref()
-            .is_some_and(|path| path.to_lowercase().contains(filter_lowercase))
 }
 
 #[cfg(test)]
@@ -378,23 +351,6 @@ pub(super) mod tests {
         );
         assert_eq!(editor.entries()[2].display_name, "OLD");
         assert_eq!(editor.entries()[2].path, None);
-    }
-
-    #[test]
-    fn the_filter_matches_names_identifiers_and_paths_without_case() {
-        let mut editor = editor();
-        for (filter, expected) in [("gate", "GTW"), ("web", "WEB"), ("WORK/NT", "NTS")] {
-            editor.set_filter(filter.to_owned());
-            assert_eq!(
-                rows(&editor),
-                [(
-                    if expected == "WEB" { "available" } else { "in" },
-                    expected.to_owned()
-                )]
-            );
-        }
-        editor.set_filter("nothing".to_owned());
-        assert_eq!(editor.entries(), Vec::<ProjectEntry>::new());
     }
 
     #[test]

@@ -19,12 +19,18 @@ File placement, operation boundaries, and purity require review.
 | Process composition, endpoints, embedded assets, and stream lifecycles | [Server](../../crates/mimux-server/src/main.rs) |
 | Installed command parsing, output, and process composition | [CLI](../../crates/mimux-cli/src/lib.rs) |
 | CLI and server binary packaging | [Distribution manifest](../../crates/mimux/Cargo.toml) |
-| Reusable gRPC client for the CLI and browser | [Client library](../../crates/mimux-client/src/lib.rs) |
+| Reusable gRPC client for the CLI, native client, and browser | [Client library](../../crates/mimux-client/src/lib.rs) |
+| Local configuration, port, credential, and connection discovery for native processes | [Local server](../../crates/mimux-client/src/local_server.rs) |
+| Terminal emulation, render snapshots, and input encoding over libghostty-vt | [Terminal engine](../../crates/mimux-terminal-engine/src/lib.rs) |
 | Sans-I/O connection and reconnect state | [Transport](../../crates/mimux-transport/src/lib.rs) |
 | Leptos composition, views, and browser UI | [Browser](../../crates/mimux-browser/src/main.rs) |
+| Linux GTK application, windows, and GL terminal surfaces | [Native client](../../crates/mimux-gui/src/main.rs) |
+| Toolkit-independent font discovery, shaping, glyph atlases, cell metrics, cell building, custom shader translation, and OpenGL drawing for the native client | [Terminal renderer](../../crates/mimux-terminal-renderer/src/lib.rs) |
 | Shared UI values and localization | [UI contracts](../../crates/mimux-ui-contracts/src/lib.rs) and [i18n](../../crates/mimux-i18n/src/lib.rs) |
 | Repository automation | [xtask](../../xtask/src/main.rs) |
 | Performance workloads and browser measurement support | [Benchmarks](../../benchmarks/src/lib.rs) and [browser benchmarks](../../benchmarks/browser/src/lib.rs) |
+| Native client integration tests against a real server | [GUI tests](../../crates/mimux-gui-tests/tests) |
+| Ghostty screenshot oracle, offscreen fixture rendering, and terminal window benchmarks | [Terminal oracle](../../crates/mimux-terminal-oracle/src/lib.rs) |
 
 ## Application operations
 
@@ -44,15 +50,32 @@ Carry validated values through application APIs and extract primitives at serial
 Keep server and browser framework types out of model and application APIs.
 Backend implementation crates and frontend implementation crates remain independent;
 the shared client owns gRPC and optional native WebTransport support.
+The native client composes models, wire, application interactors, transport, the shared client, the terminal engine, and the terminal renderer, never infrastructure or the server.
+The terminal renderer stays free of GTK and links only the system fontconfig and FreeType shared libraries, so no bundled font library exports symbols into the GTK process; it draws through `glow` with the entry points its caller supplies.
+For custom shaders it also links glslang and SPIRV-Cross statically, built from their crates' vendored sources with the system C++ compiler, as [its manifest](../../crates/mimux-terminal-renderer/Cargo.toml) records.
 The CLI composes the Linux Ghostty companion and terminal attachment.
-[Desktop interactors](../../crates/mimux-application/src/ghostty.rs) own profile selection,
-catalogs, tab reconciliation, and appearance preview, save, and expiry.
+[Server terminal operations](../../crates/mimux-application/src/terminal.rs) own catalog retrieval, session ownership, creation, and target resolution.
+[The catalog model](../../crates/mimux-models/src/terminal_catalog.rs) projects session choices without runtime or transport dependencies, and [its search](../../crates/mimux-models/src/terminal_catalog/search.rs) ranks them for every native picker through one trait that both the model and the Ghostty wire entries implement.
+[Desktop interactors](../../crates/mimux-application/src/ghostty.rs) own local profile selection, native tab reconciliation, and appearance preview, save, and expiry.
 The desktop retains typed tab records across profile subscriptions and projects them into wire responses at its controller boundary.
 The CLI implements [remote capability ports](../../crates/mimux-application/src/ghostty/ports.rs)
 with [RPC forwarders](../../crates/mimux-cli/src/rpc/desktop_client.rs) and owns process,
 signal, and stream lifecycles. [Infrastructure](../../crates/mimux-infra/src/ghostty.rs)
 supplies settings files and native D-Bus adapters; the GTK extension owns renderer control.
+mimux-gui implements the same ports in-process: [its desktop task](../../crates/mimux-gui/src/desktop.rs)
+forwards RPCs, keeps its own settings file, and answers renderer requests through
+[the window shell](../../crates/mimux-gui/src/window_shell.rs) on the GTK main thread.
+Its session palette runs the desktop interactors through the desktop task and reads and saves profile membership with the same profile RPCs as other clients.
+[The quake task](../../crates/mimux-gui/src/quake.rs) drives a window shell that keeps its own sessions through the same renderer requests, RPC client, and server streams, without saved tabs; its sessions stay client state in its own settings file.
+Remote host discovery, retry scheduling, and last-known listings belong to the [server monitor](../../crates/mimux-server/src/remote_hosts.rs); clients consume its snapshots and explicitly request refreshes.
+Use [Terminal client architecture](../terminal-client-architecture.md) when adding a native client or replacing the renderer.
+The [terminal engine](../../crates/mimux-terminal-engine/src/lib.rs) keeps libghostty-vt types out of its API so upstream changes stay in that crate.
+[Its build patch](../../vendor/libghostty-vt-sys/MIMUX-PATCH.md) owns the Ghostty pin, the offline source fetch that `just setup` runs, the bindings, and the upgrade steps; [the wrapper patch](../../vendor/libghostty-vt/MIMUX-PATCH.md) owns the vendored safe binding.
 [Desktop appearance models](../../crates/mimux-models/src/ghostty.rs) own value constraints; [JSON decoding](../../crates/mimux-wire/src/ghostty/appearance.rs) constructs them from owned primitives.
+[Ghostty configuration models](../../crates/mimux-models/src/ghostty/config.rs) own the native terminal's supported settings and keybinds; [the configuration decoder](../../crates/mimux-wire/src/ghostty/config.rs) resolves includes, themes, and diagnostics through a caller-supplied file reader, so the caller owns file access, resource directories, and watching.
+The terminal renderer builds its [font grid](../../crates/mimux-terminal-renderer/src/font/ghostty_config.rs) and shaper features from those models and parses no configuration text.
+[Launcher entry encoding](../../crates/mimux-wire/src/desktop_entry.rs) serves the Ghostty desktop adapter and mimux-gui; each writes its own entries, because the native client cannot depend on infrastructure.
+For the same reason, mimux-gui's development window runs its program on [its own pseudo-terminal](../../crates/mimux-gui/src/tab_terminal/program.rs) rather than the infrastructure PTY adapter.
 [Shader requirements](../../crates/mimux-application/src/ghostty/require_desktop_shader.rs) check the file's current existence and size through the settings port.
 Automation must not depend on product or test crates, because invoking xtask would rebuild those crates before the task runs.
 

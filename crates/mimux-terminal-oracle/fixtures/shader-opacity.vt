@@ -1,0 +1,2 @@
+a translucent background through a tint shader\r\n
+\e[42m opaque cell background \e[0m stays opaque\e[?25l

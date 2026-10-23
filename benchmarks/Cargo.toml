@@ -33,6 +33,18 @@ harness = false
 name = "terminal_activity"
 harness = false
 
+[[bench]]
+name = "terminal_glyphs"
+harness = false
+
+[[bench]]
+name = "terminal_frame"
+harness = false
+
+[[bench]]
+name = "terminal_engine"
+harness = false
+
 [dependencies]
 anyhow = { workspace = true }
 bytes = { workspace = true }
@@ -65,6 +77,13 @@ criterion = { workspace = true }
 mimux-application = { workspace = true }
 mimux-transport = { workspace = true }
 sqlx = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+glow = { workspace = true }
+mimux-gui = { path = "../crates/mimux-gui" }
+mimux-terminal-engine = { workspace = true }
+mimux-terminal-oracle = { workspace = true }
+mimux-terminal-renderer = { workspace = true }
 
 [lints]
 workspace = true

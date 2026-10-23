@@ -4,11 +4,11 @@ use std::{
 };
 
 use anyhow::{Context as _, ensure};
+use mimux_wire::ghostty::config::DEFAULT_FILE_NAMES;
 
 use super::settings::Settings;
 
 const MARKER: &str = ".mimux-import";
-const DEFAULT_FILES: [&str; 2] = ["config", "config.ghostty"];
 const DEPTH_MAX: usize = 8;
 const ENTRIES_MAX: usize = 2048;
 const BYTES_MAX: u64 = 64 * 1024 * 1024;
@@ -19,7 +19,7 @@ pub struct GhosttyConfigDirectory(PathBuf);
 impl GhosttyConfigDirectory {
     /// Returns `None` when the directory holds neither default configuration file.
     pub fn locate(path: PathBuf) -> io::Result<Option<Self>> {
-        for name in DEFAULT_FILES {
+        for name in DEFAULT_FILE_NAMES {
             match fs::metadata(path.join(name)) {
                 Ok(metadata) if metadata.is_file() => return Ok(Some(Self(path))),
                 Ok(_) => {}
@@ -139,7 +139,7 @@ mod tests {
         assert!(GhosttyConfigDirectory::locate(root.path().join("missing"))?.is_none());
         write(&root.path().join("themes/dusk"), "background = #000000")?;
         assert!(GhosttyConfigDirectory::locate(root.path().to_owned())?.is_none());
-        for name in DEFAULT_FILES {
+        for name in DEFAULT_FILE_NAMES {
             let source = root.path().join(name.replace('.', "-"));
             write(&source.join(name), "font-size = 13")?;
             assert!(GhosttyConfigDirectory::locate(source)?.is_some(), "{name}");

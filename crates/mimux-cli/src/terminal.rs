@@ -42,6 +42,12 @@ enum TerminalCommand {
         #[arg(value_parser = parse_session_name)]
         session: SessionName,
     },
+    /// Start a session outside every project in the home directory, named BASE or the first
+    /// free BASE-<n>, and print its name.
+    Scratch {
+        #[arg(value_parser = parse_session_name)]
+        base: SessionName,
+    },
     /// Terminate a session process; use profile tabs close to close only saved tabs.
     Delete {
         #[arg(value_parser = parse_session_name)]
@@ -61,6 +67,32 @@ enum TerminalCommand {
 
 pub(crate) fn parse_session_name(value: &str) -> Result<SessionName, String> {
     SessionName::try_new(value.to_owned()).map_err(|error| error.to_string())
+}
+
+/// Starts a session outside every project on this machine and prints the name it took, which a
+/// remote server reads through `ssh` from the last line.
+async fn start_scratch(port: ConfiguredServerPort, base: SessionName) -> Result<Outcome, Error> {
+    use mimux_client::request;
+    use mimux_wire::pb;
+
+    use crate::{output::ExitCode, rpc};
+
+    let client = rpc::connect(port).await?;
+    let session_name = client
+        .terminal_sessions()
+        .start_scratch_terminal_session(request(pb::StartScratchTerminalSessionRequest {
+            name_base: base.into_inner(),
+            host: None,
+        }))
+        .await
+        .map_err(|status| rpc::error(&status))?
+        .into_inner()
+        .session_name;
+    Ok(Outcome {
+        code: ExitCode::Success,
+        stdout: format!("{session_name}\n"),
+        stderr: String::new(),
+    })
 }
 
 pub(crate) async fn run(
@@ -118,6 +150,7 @@ pub(crate) async fn run(
                 &serde_json::json!({"session_name": session.to_string(), "live": live}),
             )
         }
+        TerminalCommand::Scratch { base } => Box::pin(start_scratch(port, base)).await,
         TerminalCommand::Delete { session, json } => {
             let client = crate::rpc::connect(port).await?;
             client

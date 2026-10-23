@@ -1,0 +1,4 @@
+default background shows through\r\n
+\e[41m red cells \e[0m \e[7m inverse \e[0m\r\n
+\e[48;2;30;60;90m truecolor background \e[0m\r\n
+\e[1mbold text\e[0m \e[32mgreen text\e[0m\e[?25l

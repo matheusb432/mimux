@@ -2,12 +2,14 @@
 
 pub mod dimensions;
 mod remote_host;
+mod scratch_session;
 mod session_name;
 mod visibility;
 
 pub use remote_host::{
     HostSession, RemoteHost, RemoteHostError, RemoteHostListing, RemoteHostSessions,
 };
+pub use scratch_session::{ScratchSessionBase, ScratchSessionBaseError};
 pub use session_name::{SessionName, SessionNameError};
 pub use visibility::TerminalVisibility;
 

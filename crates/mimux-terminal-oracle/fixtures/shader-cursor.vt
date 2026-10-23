@@ -1,0 +1,3 @@
+cursor uniforms\r\n
+a steady bar cursor below\r\n
+\e[34mmarked\e[0m by the shader\e[6 q\e[5;12H

@@ -1,5 +1,7 @@
 //! Native gRPC and browser gRPC-Web clients for Mimux services.
 
+#[cfg(all(not(target_arch = "wasm32"), feature = "local-server"))]
+pub mod local_server;
 pub mod streamed_upload;
 #[cfg(all(not(target_arch = "wasm32"), feature = "native-streaming"))]
 pub mod streaming;
@@ -7,8 +9,9 @@ pub mod streaming;
 use std::time::Duration;
 
 use mimux_wire::pb::{
-    ErrorDetail, ErrorReason, connection_service_client::ConnectionServiceClient,
-    file_service_client::FileServiceClient, profile_service_client::ProfileServiceClient,
+    ErrorDetail, ErrorReason, GetActiveProfileRequest, Profile,
+    connection_service_client::ConnectionServiceClient, file_service_client::FileServiceClient,
+    profile_service_client::ProfileServiceClient,
     profile_terminal_tab_service_client::ProfileTerminalTabServiceClient,
     project_service_client::ProjectServiceClient,
     push_notification_service_client::PushNotificationServiceClient,
@@ -312,6 +315,20 @@ impl MimuxClient {
     #[must_use]
     pub fn terminal_sessions(&self) -> TerminalSessionServiceClient<ClientTransport> {
         self.terminal_sessions.clone()
+    }
+
+    /// The workspace's active profile, or `None` when it has none, which the server reports as
+    /// not found.
+    pub async fn active_profile(&self) -> Result<Option<Profile>, Status> {
+        match self
+            .profiles()
+            .get_active_profile(request(GetActiveProfileRequest {}))
+            .await
+        {
+            Ok(response) => Ok(response.into_inner().profile),
+            Err(status) if status.code() == Code::NotFound => Ok(None),
+            Err(status) => Err(status),
+        }
     }
 }
 

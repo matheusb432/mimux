@@ -1,0 +1,33 @@
+# libghostty-vt-sys manifest from upstream master, reduced to the static build that
+# Mimux's build script supports; see MIMUX-PATCH.md.
+
+[package]
+edition = "2024"
+rust-version = "1.90"
+name = "libghostty-vt-sys"
+version = "0.2.1"
+build = "build.rs"
+links = "ghostty-vt"
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+description = "Raw FFI bindings for libghostty-vt, the Ghostty terminal emulation library"
+readme = "README.md"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/uzaaft/libghostty-rs"
+resolver = "2"
+
+# Feature names that libghostty-vt forwards. The build always links the static
+# archive, so they select nothing here.
+[features]
+default = ["vendored"]
+kitty-graphics = []
+link-dynamic = []
+vendored = []
+
+[lib]
+name = "libghostty_vt_sys"
+path = "src/lib.rs"
+doctest = false

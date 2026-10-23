@@ -1,0 +1,39 @@
+[package]
+name = "mimux-terminal-oracle"
+version.workspace = true
+edition.workspace = true
+description = "Renders VT fixtures in Ghostty 1.3.1 and in Mimux's native renderer and compares the pixels."
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "terminal-oracle"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+
+# The engine and the native renderer build only on Linux, so the harness does too.
+[target.'cfg(target_os = "linux")'.dependencies]
+clap = { workspace = true }
+glow = { workspace = true }
+# Loads libEGL at run time, so hosts without it report a missing context instead of failing to
+# start.
+khronos-egl = { version = "6.0.0", features = ["dynamic"] }
+mimux-gui = { path = "../mimux-gui" }
+mimux-models = { workspace = true }
+mimux-terminal-engine = { workspace = true }
+mimux-terminal-renderer = { workspace = true }
+mimux-wire = { workspace = true }
+png = "0.18.1"
+rustix = { workspace = true, features = ["event"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tempfile = { workspace = true }
+thiserror = { workspace = true }
+toml = "1.1.3"
+x11rb = { version = "0.14.0", features = ["damage", "xtest"] }
+
+[lints]
+workspace = true

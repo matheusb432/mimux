@@ -5,7 +5,7 @@ use mimux_models::{
     HostSession, SessionName,
     terminal_activity::{
         TerminalActivitySessionName, TerminalActivitySnapshot, TerminalActivitySubscriptions,
-        TerminalTitle,
+        TerminalTitle, notices::TerminalActivityNotices,
     },
 };
 use mimux_transport::client::{ConnState, ResumeStrategy};
@@ -15,7 +15,6 @@ use mimux_wire::{
 };
 
 use super::{
-    terminal_model::terminal_activity_notices::TerminalActivityNotices,
     terminal_runtime::terminal_connection::{TerminalConnection, TerminalConnectionConfig},
     terminal_state::{TerminalSessions, TerminalSessionsContext, TerminalStatus},
 };

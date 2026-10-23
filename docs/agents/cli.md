@@ -18,8 +18,9 @@ The [CLI API map](../cli-api.md) maps every PWA database mutation to a resource 
 | Change | Source |
 | -- | -- |
 | Configured listener port values | [ConfiguredServerPort](../../crates/mimux-models/src/connections.rs) |
-| Command dispatch and port precedence | [Application shell](../../crates/mimux-cli/src/app.rs) |
-| Configuration and data paths | [Configuration](../../crates/mimux-cli/src/config.rs) |
+| Command dispatch | [Application shell](../../crates/mimux-cli/src/app.rs) |
+| Port precedence, configuration and database paths, and the host credential | [Local server](../../crates/mimux-client/src/local_server.rs), shared with mimux-gui |
+| Configuration document and settings | [Configuration](../../crates/mimux-cli/src/config.rs) |
 | Setup, start/stop, and autostart | [Lifecycle](../../crates/mimux-cli/src/lifecycle.rs) and [native service](../../crates/mimux-native-service/src/lib.rs) |
 | Process and listener health | [Server inspection](../../crates/mimux-cli/src/server.rs) |
 | Tailscale state and handler classification | [Tailscale adapter](../../crates/mimux-cli/src/tailscale.rs) |
@@ -29,8 +30,8 @@ The [CLI API map](../cli-api.md) maps every PWA database mutation to a resource 
 | Profile membership, appearance, layouts, and saved tabs | [Profile commands](../../crates/mimux-cli/src/profile.rs) |
 | Terminal actions, layouts, keybars, menus, and controls | [Terminal commands](../../crates/mimux-cli/src/terminal.rs) |
 | Managed desktop launch, requests, and native event wiring | [Launcher](../../crates/mimux-cli/src/ghostty/open.rs), [companion](../../crates/mimux-cli/src/ghostty/supervisor.rs), [RPC forwarders](../../crates/mimux-cli/src/rpc/desktop_client.rs), and [desktop interactors](../../crates/mimux-application/src/ghostty.rs) |
-| Remote host listing, session creation, and remote tab attachment | [SSH adapter](../../crates/mimux-infra/src/ssh.rs) and [remote attachment](../../crates/mimux-cli/src/ghostty/remote_attach.rs) |
-| Desktop settings picker layout, mouse targets, and key bindings | [Picker](../../crates/mimux-cli/src/ghostty/ui.rs), [view](../../crates/mimux-cli/src/ghostty/ui/view.rs), [keymap](../../crates/mimux-cli/src/ghostty/ui/keymap.rs), and [profile project editor](../../crates/mimux-cli/src/ghostty/ui/profile_projects.rs) |
+| Remote host observations and remote tab attachment | [Server listings](../../crates/mimux-server/src/remote_hosts.rs), [observation stream](../../crates/mimux-server/src/webtransport/remote_hosts.rs), and [remote attachment](../../crates/mimux-cli/src/ghostty/remote_attach.rs) |
+| Desktop settings picker layout, mouse targets, and key bindings | [Picker](../../crates/mimux-cli/src/ghostty/ui.rs), [view](../../crates/mimux-cli/src/ghostty/ui/view.rs), [keymap](../../crates/mimux-cli/src/ghostty/ui/keymap.rs), [profile project editor](../../crates/mimux-cli/src/ghostty/ui/profile_projects.rs), and the shared [search ranking](../../crates/mimux-models/src/terminal_catalog/search.rs) and [membership choices](../../crates/mimux-models/src/profiles/projects_draft.rs) |
 | Ghostty installation and executable selection | [Setup command](../../crates/mimux-cli/src/ghostty/setup.rs), [resolver](../../crates/mimux-cli/src/ghostty/binary.rs), and [build adapter](../../crates/mimux-infra/src/ghostty/setup.rs) |
 | Persisted system settings and push subscriptions | [Settings](../../crates/mimux-cli/src/settings.rs) and [Push](../../crates/mimux-cli/src/push.rs) |
 | Ordinary and project uploads | [File commands](../../crates/mimux-cli/src/file.rs) |
@@ -42,6 +43,7 @@ The [CLI API map](../cli-api.md) maps every PWA database mutation to a resource 
 The CLI owns local configuration and command sequencing.
 Use `mimux-native-service` for service lifecycle and `mimux-client` for authenticated resource RPCs.
 The `mimux` distribution crate supplies the installed binaries; Cargo owns binary installation and replacement.
+On Linux, the [root update recipe](../../justfile) also installs `mimux-gui` from its own crate.
 The [distribution](../../crates/mimux/Cargo.toml) and [CLI](../../crates/mimux-cli/Cargo.toml) manifests own install features; the [Ghostty guide](../ghostty.md#installation-feature) documents desktop selection.
 Parse the complete invocation before effects.
 Gather command configuration and transport inputs in the shell; keep desktop workflows at the application boundary described above.
@@ -50,6 +52,10 @@ One-shot stream reads close and drain their connection before the CLI runtime ex
 The desktop picker reads and changes server-owned resources, such as profile membership, through `mimux-client` as the PWA does.
 It asks the companion over D-Bus only for desktop-local state and actions, such as open tabs, previews, and catalog refreshes.
 The picker requires terminal input and output; redirected invocations fail before loading catalogs or enabling terminal modes.
+The companion consumes server-owned remote host observations; the server owns host configuration,
+SSH discovery, retry backoff, and refresh scheduling. Desktop refresh and new-tab actions request
+fresh observations through `RefreshRemoteHosts`; the shared stream delivers changed snapshots.
+Renderer attachment, native tab identity, focus, and appearance previews stay local.
 The [picker request scheduler](../../crates/mimux-cli/src/ghostty/ui/requests.rs) keeps remote effects outside input and rendering, coalesces refreshes and previews, and serializes mutations.
 Quitting cancels reads and waits for an active mutation; completions preserve newer drafts and cannot reopen a dismissed editor.
 Connection management and portable-data commands delegate to the sibling `mimux-server` executable; device pairing exchanges call the authenticated RPC directly.

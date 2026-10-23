@@ -1,0 +1,3 @@
+cursor fixtures\r\n
+program cursor color\r\n
+underline cursor\e[4 q\e]12;#40c0ff\x07\e[2;7H

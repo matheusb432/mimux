@@ -14,6 +14,10 @@ for argument do
   set -- "$@" "$argument"
 done
 
+# Non-interactive shells rarely activate mise, so ask it for the checkout's Zig.
+repository=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+zig=${ZIG:-$(mise --cd "$repository" which zig 2>/dev/null || echo zig)}
+
 # Baseline matches rustc's default CPU instead of Zig's native default. Zig also
 # enables trapping UBSan in unoptimized C, which turns benign upstream UB into crashes.
-exec zig cc -mcpu=baseline -fno-sanitize=undefined "$@"
+exec "$zig" cc -mcpu=baseline -fno-sanitize=undefined "$@"

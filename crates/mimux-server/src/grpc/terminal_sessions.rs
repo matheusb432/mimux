@@ -1,11 +1,18 @@
-use mimux_application::terminal::{
-    check_remote_terminal_session::{self, CheckRemoteTerminalSession},
-    check_terminal_session::{self, CheckTerminalSessionError, CheckTerminalSessionOk},
-    delete_remote_terminal_session::{self, DeleteRemoteTerminalSessionError},
-    delete_terminal_session::{self, DeleteTerminalSessionError},
-    list_terminal_sessions::{self, ListTerminalSessionsError},
+use mimux_application::{
+    ports::FileSystemProbe as _,
+    terminal::{
+        check_remote_terminal_session::{self, CheckRemoteTerminalSession},
+        check_terminal_session::{self, CheckTerminalSessionError, CheckTerminalSessionOk},
+        delete_remote_terminal_session::{self, DeleteRemoteTerminalSessionError},
+        delete_terminal_session::{self, DeleteTerminalSessionError},
+        ensure_terminal_session::{self, EnsureTerminalSessionError},
+        list_terminal_sessions::{self, ListTerminalSessionsError},
+        start_scratch_terminal_session::{
+            self, StartScratchTerminalSession, StartScratchTerminalSessionError,
+        },
+    },
 };
-use mimux_models::{RemoteHost, RemoteHostListing, RemoteHostSessions, SessionName};
+use mimux_models::{ProjectPath, RemoteHost, ScratchSessionBase, SessionName};
 use mimux_wire::pb::{
     self, CheckTerminalSessionRequest, CheckTerminalSessionResponse, DeleteTerminalSessionRequest,
     DeleteTerminalSessionResponse, ErrorReason, ListTerminalSessionsRequest,
@@ -17,6 +24,8 @@ use crate::{
     grpc::{error_detail, invalid_argument, logged_status},
     state::{AppState, CommittedChange},
 };
+
+mod catalog;
 
 #[derive(Clone)]
 pub(super) struct TerminalSessionApi {
@@ -36,6 +45,7 @@ impl TerminalSessionApi {
         session_name: SessionName,
     ) -> Result<Response<DeleteTerminalSessionResponse>, Status> {
         let remote_hosts = &self.state.remote_hosts;
+        let _host_operation = remote_hosts.lock_host_operation(&host).await;
         delete_remote_terminal_session::execute(
             delete_remote_terminal_session::DeleteRemoteTerminalSession {
                 host: host.clone(),
@@ -77,6 +87,97 @@ impl TerminalSessionApi {
 
 #[tonic::async_trait]
 impl TerminalSessionService for TerminalSessionApi {
+    async fn refresh_remote_hosts(
+        &self,
+        _request: Request<pb::RefreshRemoteHostsRequest>,
+    ) -> Result<Response<pb::RefreshRemoteHostsResponse>, Status> {
+        self.state.remote_hosts.request_listing();
+        Ok(Response::new(pb::RefreshRemoteHostsResponse {}))
+    }
+
+    async fn get_terminal_catalog(
+        &self,
+        request: Request<pb::GetTerminalCatalogRequest>,
+    ) -> Result<Response<pb::GetTerminalCatalogResponse>, Status> {
+        catalog::get(request.into_inner(), &self.state).await
+    }
+
+    async fn ensure_terminal_session(
+        &self,
+        request: Request<pb::EnsureTerminalSessionRequest>,
+    ) -> Result<Response<pb::EnsureTerminalSessionResponse>, Status> {
+        let request = request.into_inner();
+        let session =
+            mimux_wire::decode_host_session(request.host, request.session_name, "session_name")
+                .map_err(|error| invalid_argument(error.field()))?;
+        let _host_operation = match session.host() {
+            Some(host) => self.state.remote_hosts.lock_host_operation(host).await,
+            None => None,
+        };
+        let observation = ensure_terminal_session::execute(
+            session,
+            &self.state.db,
+            &self.state.active_terminal_shell_lifecycle,
+            self.state.terminal.clone(),
+            self.state.remote_hosts.configured(),
+            &self.state.remote_hosts.client,
+        )
+        .await
+        .map_err(ensure_terminal_session_status)?;
+        if let Some(observation) = observation {
+            self.state.remote_hosts.record_observation(observation);
+        }
+        Ok(Response::new(pb::EnsureTerminalSessionResponse {}))
+    }
+
+    async fn start_scratch_terminal_session(
+        &self,
+        request: Request<pb::StartScratchTerminalSessionRequest>,
+    ) -> Result<Response<pb::StartScratchTerminalSessionResponse>, Status> {
+        let request = request.into_inner();
+        let base = SessionName::try_new(request.name_base)
+            .ok()
+            .and_then(|base| ScratchSessionBase::try_new(base).ok())
+            .ok_or_else(|| invalid_argument("name_base"))?;
+        let host = request
+            .host
+            .map(RemoteHost::try_new)
+            .transpose()
+            .map_err(|_| invalid_argument("host"))?;
+        let home = self
+            .state
+            .file_system
+            .home_dir()
+            .and_then(|home| ProjectPath::try_new(home).ok())
+            .ok_or_else(|| {
+                Status::unavailable("the server's home directory is unavailable for new sessions")
+            })?;
+        let _host_operation = match &host {
+            Some(host) => self.state.remote_hosts.lock_host_operation(host).await,
+            None => None,
+        };
+        let remote = host.is_some();
+        let started = start_scratch_terminal_session::execute(
+            StartScratchTerminalSession { base, host },
+            &self.state.db,
+            &self.state.active_terminal_shell_lifecycle,
+            self.state.terminal.clone(),
+            &home,
+            self.state.remote_hosts.configured(),
+            &self.state.remote_hosts.client,
+        )
+        .await
+        .map_err(start_scratch_terminal_session_status)?;
+        match started.observation {
+            Some(observation) => self.state.remote_hosts.record_observation(observation),
+            None if remote => self.state.remote_hosts.request_listing(),
+            None => {}
+        }
+        Ok(Response::new(pb::StartScratchTerminalSessionResponse {
+            session_name: started.session_name.into_inner(),
+        }))
+    }
+
     async fn delete_terminal_session(
         &self,
         request: Request<DeleteTerminalSessionRequest>,
@@ -177,26 +278,61 @@ impl TerminalSessionService for TerminalSessionApi {
                 .remote_hosts
                 .snapshot()
                 .into_iter()
-                .map(encode_remote_host_sessions)
+                .map(pb::RemoteHostSessions::from)
                 .collect(),
         }))
     }
 }
 
-fn encode_remote_host_sessions(state: RemoteHostSessions) -> pb::RemoteHostSessions {
-    use pb::remote_host_sessions::Listing;
+fn ensure_terminal_session_status(error: EnsureTerminalSessionError) -> Status {
+    match error {
+        EnsureTerminalSessionError::SessionNotManaged(_) => {
+            Status::not_found("no active project owns the session")
+        }
+        EnsureTerminalSessionError::UnknownHost(_) => invalid_argument("host"),
+        EnsureTerminalSessionError::UnsupportedLifecycle => {
+            Status::failed_precondition("named session creation requires a multiplexer lifecycle")
+        }
+        EnsureTerminalSessionError::Unexpected(error) => logged_status(
+            "resolving terminal session owner failed",
+            &error,
+            Code::Internal,
+            "terminal session owner could not be resolved",
+            error_detail(ErrorReason::Unexpected),
+        ),
+        error => logged_status(
+            "ensuring terminal session failed",
+            &error,
+            Code::Unavailable,
+            "terminal session could not be started",
+            error_detail(ErrorReason::TerminalUnavailable),
+        ),
+    }
+}
 
-    pb::RemoteHostSessions {
-        host: state.host.to_string(),
-        listing: match state.listing {
-            RemoteHostListing::Pending => None,
-            RemoteHostListing::Running(sessions) => {
-                Some(Listing::Running(pb::RemoteSessionNames {
-                    session_names: sessions.into_iter().map(String::from).collect(),
-                }))
-            }
-            RemoteHostListing::Unreachable { reason } => Some(Listing::Unreachable(reason)),
-        },
+fn start_scratch_terminal_session_status(error: StartScratchTerminalSessionError) -> Status {
+    match error {
+        StartScratchTerminalSessionError::UnknownHost(_) => invalid_argument("host"),
+        StartScratchTerminalSessionError::UnsupportedLifecycle => {
+            Status::failed_precondition("named session creation requires a multiplexer lifecycle")
+        }
+        StartScratchTerminalSessionError::BaseOwned { .. } => {
+            Status::failed_precondition(error.to_string())
+        }
+        StartScratchTerminalSessionError::Unexpected(error) => logged_status(
+            "reading projects for a scratch session failed",
+            &error,
+            Code::Internal,
+            "the scratch session's name could not be chosen",
+            error_detail(ErrorReason::Unexpected),
+        ),
+        error => logged_status(
+            "starting a scratch terminal session failed",
+            &error,
+            Code::Unavailable,
+            "the scratch session could not be started",
+            error_detail(ErrorReason::TerminalUnavailable),
+        ),
     }
 }
 

@@ -1,0 +1,967 @@
+//! OpenGL drawing of [`TerminalCells`] through `glow`.
+//!
+//! Ported from Ghostty 1.3.1's `src/renderer/OpenGL.zig`, `src/renderer/opengl/`, and the
+//! render passes of `drawFrame` in `src/renderer/generic.zig` (see `LICENSE-GHOSTTY`); the
+//! shaders are Ghostty's GLSL. Like Ghostty, a frame draws the surface color, the cell
+//! backgrounds, and the instanced text pass into an offscreen target with premultiplied
+//! blending, then copies it into the framebuffer the caller bound. With
+//! [custom shaders](CellRenderer::set_custom_shaders), the cell passes draw into a texture and
+//! the shaders draw into the target in turn. Background and kitty images are not drawn.
+//!
+//! # Context and lifetime
+//!
+//! Every method needs one OpenGL 4.3 core context current on the calling thread, the same
+//! context for the renderer's whole life. GPU objects are freed only by
+//! [`CellRenderer::destroy`]; `Drop` cannot reach the context, so dropping a renderer leaks
+//! them. The caller keeps the context alive and current until `destroy` ran, which for a
+//! GTK GL area means destroying in its `unrealize` handler while GTK holds the context
+//! current. [`TerminalCells`] and the [`FontGrid`] own no GPU objects; the renderer uploads
+//! whichever tab it draws.
+
+mod custom_shaders;
+mod shaders;
+
+use bytemuck::{Pod, Zeroable};
+use glow::HasContext as _;
+use thiserror::Error;
+
+use crate::{
+    cells::{CellSettings, CellText, TerminalCells},
+    font::{AtlasKind, FontGrid, FontGridId},
+    shadertoy::CustomShader,
+};
+
+/// Ghostty requires OpenGL 4.3 for shader storage buffers and explicit bindings.
+const VERSION_REQUIRED: (u32, u32) = (4, 3);
+/// The binding point the shaders declare for the uniform block and the background cells.
+const BINDING_GLOBALS: u32 = 1;
+const BINDING_BACKGROUNDS: u32 = 1;
+/// GL errors read after a frame; the queue holds one per error flag.
+const GL_ERRORS_MAX: usize = 8;
+
+const FLAG_CURSOR_WIDE: u32 = 1;
+const FLAG_USE_LINEAR_BLENDING: u32 = 1 << 2;
+const FLAG_USE_LINEAR_CORRECTION: u32 = 1 << 3;
+
+/// Why GPU resources could not be created or a frame could not be drawn.
+#[derive(Debug, Error)]
+pub enum CellRendererError {
+    /// The context is older than OpenGL 4.3 or is OpenGL ES.
+    #[error(
+        "the terminal renderer needs OpenGL {required_major}.{required_minor}, but the context provides {version}"
+    )]
+    Version {
+        /// Context description.
+        version: String,
+        /// Required major version.
+        required_major: u32,
+        /// Required minor version.
+        required_minor: u32,
+    },
+    /// A shader did not compile.
+    #[error("compiling the {name} shader: {log}")]
+    Compile {
+        /// Shader file.
+        name: &'static str,
+        /// Driver log.
+        log: String,
+    },
+    /// A program did not link.
+    #[error("linking the {name} program: {log}")]
+    Link {
+        /// Program name.
+        name: &'static str,
+        /// Driver log.
+        log: String,
+    },
+    /// The driver rejected a translated custom shader.
+    #[error("the GL driver rejected custom shader {position}: {log}")]
+    CustomShader {
+        /// The shader's place among the configured ones, from 1.
+        position: usize,
+        /// Driver log.
+        log: String,
+    },
+    /// The driver could not create an object.
+    #[error("creating a GL object: {0}")]
+    Create(String),
+    /// The offscreen target is incomplete.
+    #[error("the offscreen target is incomplete (status {status:#x})")]
+    Framebuffer {
+        /// `glCheckFramebufferStatus` result.
+        status: u32,
+    },
+    /// The driver reported an error while drawing.
+    #[error("OpenGL reported error {code:#x} while drawing")]
+    Driver {
+        /// `glGetError` result.
+        code: u32,
+    },
+}
+
+/// Space between the surface edges and the grid, in physical pixels.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub struct SurfacePadding {
+    /// Above the first row.
+    pub top: u32,
+    /// Right of the last column.
+    pub right: u32,
+    /// Below the last row.
+    pub bottom: u32,
+    /// Left of the first column.
+    pub left: u32,
+}
+
+/// The drawable's size in physical pixels and the padding around the grid.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct SurfaceGeometry {
+    /// Drawable width.
+    pub width: u32,
+    /// Drawable height.
+    pub height: u32,
+    /// Padding the grid starts after.
+    pub padding: SurfacePadding,
+}
+
+/// Everything one frame reads.
+#[derive(Clone, Copy)]
+pub struct CellFrame<'a> {
+    /// The shown tab's cells.
+    pub cells: &'a TerminalCells,
+    /// The grid the cells were built with, for its atlases and cell size.
+    pub grid: &'a FontGrid,
+    /// The settings the cells were built with.
+    pub settings: &'a CellSettings,
+    /// Where to draw.
+    pub surface: SurfaceGeometry,
+}
+
+/// The `Globals` uniform block in std140 layout, Ghostty's `Uniforms`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+struct Globals {
+    projection_matrix: [[f32; 4]; 4],
+    screen_size: [f32; 2],
+    cell_size: [f32; 2],
+    grid_size: [u16; 2],
+    padding_0: [u32; 3],
+    grid_padding: [f32; 4],
+    padding_extend: u32,
+    min_contrast: f32,
+    cursor_position: [u16; 2],
+    cursor_color: [u8; 4],
+    background_color: [u8; 4],
+    flags: u32,
+    padding_1: [u32; 2],
+}
+
+const _: () = assert!(size_of::<Globals>() == 144);
+
+/// A window's GPU state for drawing terminal cells; see the [module documentation](self) for
+/// its context and lifetime rules.
+pub struct CellRenderer {
+    programs: shaders::Programs,
+    full_screen_vertices: glow::VertexArray,
+    text_vertices: glow::VertexArray,
+    globals: glow::Buffer,
+    backgrounds: GrowableBuffer,
+    foregrounds: GrowableBuffer,
+    grayscale: AtlasTexture,
+    color: AtlasTexture,
+    target: Option<Target>,
+    uploaded: Option<UploadedCells>,
+    custom_shaders: Option<custom_shaders::CustomShaderPasses>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct UploadedCells {
+    key: (u64, u64),
+    foreground_count: usize,
+}
+
+impl CellRenderer {
+    /// Compiles the shaders and creates the GPU objects in the current context.
+    pub fn new(gl: &glow::Context) -> Result<Self, CellRendererError> {
+        let version = gl.version();
+        if version.is_embedded || (version.major, version.minor) < VERSION_REQUIRED {
+            return Err(CellRendererError::Version {
+                version: format!("{version:?}"),
+                required_major: VERSION_REQUIRED.0,
+                required_minor: VERSION_REQUIRED.1,
+            });
+        }
+        let programs = shaders::Programs::new(gl)?;
+        let mut objects = PartialObjects::default();
+        let result = Self::create_objects(gl, &mut objects);
+        match result {
+            Ok(renderer_objects) => Ok(Self {
+                programs,
+                full_screen_vertices: renderer_objects.full_screen_vertices,
+                text_vertices: renderer_objects.text_vertices,
+                globals: renderer_objects.globals,
+                backgrounds: GrowableBuffer::new(renderer_objects.backgrounds),
+                foregrounds: GrowableBuffer::new(renderer_objects.foregrounds),
+                grayscale: AtlasTexture::new(renderer_objects.grayscale, AtlasKind::Grayscale),
+                color: AtlasTexture::new(renderer_objects.color, AtlasKind::Color),
+                target: None,
+                uploaded: None,
+                custom_shaders: None,
+            }),
+            Err(error) => {
+                objects.destroy(gl);
+                programs.destroy(gl);
+                Err(error)
+            }
+        }
+    }
+
+    fn create_objects(
+        gl: &glow::Context,
+        objects: &mut PartialObjects,
+    ) -> Result<RendererObjects, CellRendererError> {
+        // SAFETY: the caller made a GL 4.3 core context current; every object is created and
+        // configured in it and recorded in `objects` so a failure can free it.
+        unsafe {
+            let full_screen_vertices = gl
+                .create_vertex_array()
+                .map_err(CellRendererError::Create)?;
+            objects.vertex_arrays.push(full_screen_vertices);
+            let text_vertices = gl
+                .create_vertex_array()
+                .map_err(CellRendererError::Create)?;
+            objects.vertex_arrays.push(text_vertices);
+            gl.bind_vertex_array(Some(text_vertices));
+            describe_cell_text(gl);
+            gl.bind_vertex_array(None);
+
+            let mut buffer = || -> Result<glow::Buffer, CellRendererError> {
+                let buffer = gl.create_buffer().map_err(CellRendererError::Create)?;
+                objects.buffers.push(buffer);
+                Ok(buffer)
+            };
+            let globals = buffer()?;
+            let backgrounds = buffer()?;
+            let foregrounds = buffer()?;
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(globals));
+            gl.buffer_data_size(
+                glow::ARRAY_BUFFER,
+                gl_size(size_of::<Globals>()),
+                glow::DYNAMIC_DRAW,
+            );
+            gl.bind_buffer(glow::ARRAY_BUFFER, None);
+
+            let mut texture = || -> Result<glow::Texture, CellRendererError> {
+                let texture = gl.create_texture().map_err(CellRendererError::Create)?;
+                objects.textures.push(texture);
+                Ok(texture)
+            };
+            let grayscale = texture()?;
+            let color = texture()?;
+            Ok(RendererObjects {
+                full_screen_vertices,
+                text_vertices,
+                globals,
+                backgrounds,
+                foregrounds,
+                grayscale,
+                color,
+            })
+        }
+    }
+
+    /// Runs `shaders` in order over every later frame, each reading the previous one's output,
+    /// or none when empty; replaces the shaders set before.
+    ///
+    /// When the driver rejects one of them, no custom shader runs and frames draw the cells
+    /// directly, as without any.
+    pub fn set_custom_shaders(
+        &mut self,
+        gl: &glow::Context,
+        shaders: &[CustomShader],
+    ) -> Result<(), CellRendererError> {
+        if let Some(passes) = self.custom_shaders.take() {
+            passes.destroy(gl);
+        }
+        if shaders.is_empty() {
+            return Ok(());
+        }
+        self.custom_shaders = Some(custom_shaders::CustomShaderPasses::new(gl, shaders)?);
+        Ok(())
+    }
+
+    /// Whether a custom shader's output changes from frame to frame on its own, so the caller
+    /// should keep drawing frames while it wants the shader animated.
+    #[must_use]
+    pub fn has_animated_shaders(&self) -> bool {
+        self.custom_shaders
+            .as_ref()
+            .is_some_and(custom_shaders::CustomShaderPasses::is_animated)
+    }
+
+    /// Draws `frame` into the framebuffer bound for drawing when called, covering its
+    /// `frame.surface` rectangle from the origin, and restores the bindings it changed.
+    pub fn draw(
+        &mut self,
+        gl: &glow::Context,
+        frame: &CellFrame<'_>,
+    ) -> Result<(), CellRendererError> {
+        let SurfaceGeometry { width, height, .. } = frame.surface;
+        if width == 0 || height == 0 {
+            return Ok(());
+        }
+        let linear = frame.settings.alpha_blending.is_linear();
+        // SAFETY: the caller keeps this renderer's context current (see the module docs);
+        // every object used below was created in it, and sizes come from the uploaded data.
+        unsafe {
+            let saved = SavedState::read(gl);
+            let result = self.draw_current(gl, frame, linear, saved.draw_framebuffer);
+            saved.restore(gl);
+            result?;
+            first_gl_error(gl)
+        }
+    }
+
+    /// # Safety
+    ///
+    /// The renderer's context must be current.
+    unsafe fn draw_current(
+        &mut self,
+        gl: &glow::Context,
+        frame: &CellFrame<'_>,
+        linear: bool,
+        destination: Option<glow::Framebuffer>,
+    ) -> Result<(), CellRendererError> {
+        let SurfaceGeometry { width, height, .. } = frame.surface;
+        // SAFETY: guaranteed by the caller.
+        unsafe {
+            let target = self.target_for(gl, width, height, linear)?;
+            self.grayscale.sync(gl, frame.grid);
+            self.color.sync(gl, frame.grid);
+            let foreground_count = self.upload_cells(gl, frame.cells);
+            let globals = globals(frame, linear);
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.globals));
+            gl.buffer_sub_data_u8_slice(glow::ARRAY_BUFFER, 0, bytemuck::bytes_of(&globals));
+            gl.bind_buffer(glow::ARRAY_BUFFER, None);
+
+            match self.custom_shaders.as_mut() {
+                Some(passes) => passes.bind_cell_target(gl, width, height)?,
+                None => gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target.framebuffer)),
+            }
+            gl.viewport(0, 0, gl_length(width), gl_length(height));
+            // Ghostty keeps sRGB writes enabled throughout; only sRGB attachments, the linear
+            // target and the custom shaders' textures, encode.
+            if linear || self.custom_shaders.is_some() {
+                gl.enable(glow::FRAMEBUFFER_SRGB);
+            } else {
+                gl.disable(glow::FRAMEBUFFER_SRGB);
+            }
+            gl.clear_color(0.0, 0.0, 0.0, 0.0);
+            gl.clear(glow::COLOR_BUFFER_BIT);
+            gl.bind_buffer_base(glow::UNIFORM_BUFFER, BINDING_GLOBALS, Some(self.globals));
+            gl.bind_buffer_base(
+                glow::SHADER_STORAGE_BUFFER,
+                BINDING_BACKGROUNDS,
+                Some(self.backgrounds.buffer),
+            );
+
+            gl.bind_vertex_array(Some(self.full_screen_vertices));
+            gl.disable(glow::BLEND);
+            gl.use_program(Some(self.programs.background_color));
+            gl.draw_arrays(glow::TRIANGLES, 0, 3);
+
+            let [columns, rows] = frame.cells.grid_size();
+            if columns > 0 && rows > 0 {
+                gl.enable(glow::BLEND);
+                gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
+                gl.use_program(Some(self.programs.cell_background));
+                gl.draw_arrays(glow::TRIANGLES, 0, 3);
+
+                if foreground_count > 0 {
+                    gl.use_program(Some(self.programs.cell_text));
+                    gl.bind_vertex_array(Some(self.text_vertices));
+                    gl.bind_vertex_buffer(
+                        0,
+                        Some(self.foregrounds.buffer),
+                        0,
+                        gl_size(size_of::<CellText>()),
+                    );
+                    gl.active_texture(glow::TEXTURE0);
+                    gl.bind_texture(glow::TEXTURE_RECTANGLE, Some(self.grayscale.texture));
+                    gl.active_texture(glow::TEXTURE1);
+                    gl.bind_texture(glow::TEXTURE_RECTANGLE, Some(self.color.texture));
+                    gl.draw_arrays_instanced(glow::TRIANGLE_STRIP, 0, 4, gl_size(foreground_count));
+                }
+            }
+
+            if let Some(passes) = self.custom_shaders.as_mut() {
+                passes.draw(gl, frame, target.framebuffer, self.full_screen_vertices);
+            }
+
+            // The target holds sRGB-encoded values; copy them unchanged, as Ghostty presents.
+            gl.disable(glow::FRAMEBUFFER_SRGB);
+            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(target.framebuffer));
+            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, destination);
+            let (width, height) = (gl_length(width), gl_length(height));
+            gl.blit_framebuffer(
+                0,
+                0,
+                width,
+                height,
+                0,
+                0,
+                width,
+                height,
+                glow::COLOR_BUFFER_BIT,
+                glow::NEAREST,
+            );
+            Ok(())
+        }
+    }
+
+    /// The offscreen target for this size and blending, recreated when either changed.
+    ///
+    /// # Safety
+    ///
+    /// The renderer's context must be current.
+    unsafe fn target_for(
+        &mut self,
+        gl: &glow::Context,
+        width: u32,
+        height: u32,
+        linear: bool,
+    ) -> Result<Target, CellRendererError> {
+        if let Some(target) = self.target
+            && target.width == width
+            && target.height == height
+            && target.linear == linear
+        {
+            return Ok(target);
+        }
+        // SAFETY: guaranteed by the caller.
+        unsafe {
+            if let Some(target) = self.target.take() {
+                target.destroy(gl);
+            }
+            let target = Target::new(gl, width, height, linear)?;
+            self.target = Some(target);
+            Ok(target)
+        }
+    }
+
+    /// Uploads the cells unless they are the ones uploaded last; returns the text instances.
+    ///
+    /// # Safety
+    ///
+    /// The renderer's context must be current.
+    unsafe fn upload_cells(&mut self, gl: &glow::Context, cells: &TerminalCells) -> usize {
+        let key = cells.upload_key();
+        if let Some(uploaded) = self.uploaded
+            && uploaded.key == key
+        {
+            return uploaded.foreground_count;
+        }
+        let lists = cells.foreground_lists();
+        let foreground_count = lists.iter().map(Vec::len).sum();
+        // SAFETY: guaranteed by the caller.
+        unsafe {
+            self.backgrounds
+                .sync(gl, [bytemuck::cast_slice(cells.backgrounds())].into_iter());
+            self.foregrounds.sync(
+                gl,
+                lists
+                    .iter()
+                    .map(|list| bytemuck::cast_slice::<CellText, u8>(list)),
+            );
+        }
+        self.uploaded = Some(UploadedCells {
+            key,
+            foreground_count,
+        });
+        foreground_count
+    }
+
+    /// Frees every GPU object; the context must be current, as for every other method.
+    pub fn destroy(self, gl: &glow::Context) {
+        // SAFETY: the caller keeps this renderer's context current; each object was created in
+        // it and is deleted exactly once because `self` is consumed.
+        unsafe {
+            self.programs.destroy(gl);
+            gl.delete_vertex_array(self.full_screen_vertices);
+            gl.delete_vertex_array(self.text_vertices);
+            gl.delete_buffer(self.globals);
+            gl.delete_buffer(self.backgrounds.buffer);
+            gl.delete_buffer(self.foregrounds.buffer);
+            gl.delete_texture(self.grayscale.texture);
+            gl.delete_texture(self.color.texture);
+            if let Some(target) = self.target {
+                target.destroy(gl);
+            }
+        }
+        if let Some(passes) = self.custom_shaders {
+            passes.destroy(gl);
+        }
+    }
+}
+
+struct RendererObjects {
+    full_screen_vertices: glow::VertexArray,
+    text_vertices: glow::VertexArray,
+    globals: glow::Buffer,
+    backgrounds: glow::Buffer,
+    foregrounds: glow::Buffer,
+    grayscale: glow::Texture,
+    color: glow::Texture,
+}
+
+/// Objects created so far, freed when a later creation fails.
+#[derive(Default)]
+struct PartialObjects {
+    vertex_arrays: Vec<glow::VertexArray>,
+    buffers: Vec<glow::Buffer>,
+    textures: Vec<glow::Texture>,
+}
+
+impl PartialObjects {
+    fn destroy(self, gl: &glow::Context) {
+        // SAFETY: the objects were created in the current context and are deleted once.
+        unsafe {
+            for vertex_array in self.vertex_arrays {
+                gl.delete_vertex_array(vertex_array);
+            }
+            for buffer in self.buffers {
+                gl.delete_buffer(buffer);
+            }
+            for texture in self.textures {
+                gl.delete_texture(texture);
+            }
+        }
+    }
+}
+
+/// Declares the `cell_text` vertex attributes for [`CellText`] instances on binding 0.
+///
+/// # Safety
+///
+/// A context must be current with the text vertex array bound.
+unsafe fn describe_cell_text(gl: &glow::Context) {
+    let attributes: [(i32, u32, usize); 7] = [
+        (
+            2,
+            glow::UNSIGNED_INT,
+            std::mem::offset_of!(CellText, glyph_position),
+        ),
+        (
+            2,
+            glow::UNSIGNED_INT,
+            std::mem::offset_of!(CellText, glyph_size),
+        ),
+        (2, glow::SHORT, std::mem::offset_of!(CellText, bearings)),
+        (
+            2,
+            glow::UNSIGNED_SHORT,
+            std::mem::offset_of!(CellText, grid_position),
+        ),
+        (
+            4,
+            glow::UNSIGNED_BYTE,
+            std::mem::offset_of!(CellText, color),
+        ),
+        (
+            1,
+            glow::UNSIGNED_BYTE,
+            std::mem::offset_of!(CellText, atlas),
+        ),
+        (
+            1,
+            glow::UNSIGNED_BYTE,
+            std::mem::offset_of!(CellText, flags),
+        ),
+    ];
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        for (index, (size, data_type, offset)) in (0_u32..).zip(attributes) {
+            gl.enable_vertex_attrib_array(index);
+            gl.vertex_attrib_binding(index, 0);
+            gl.vertex_attrib_format_i32(index, size, data_type, u32::try_from(offset).unwrap_or(0));
+        }
+        gl.vertex_binding_divisor(0, 1);
+    }
+}
+
+/// A buffer that grows to twice the data it must hold, as Ghostty's buffers do.
+struct GrowableBuffer {
+    buffer: glow::Buffer,
+    capacity_bytes: usize,
+}
+
+impl GrowableBuffer {
+    fn new(buffer: glow::Buffer) -> Self {
+        Self {
+            buffer,
+            capacity_bytes: 0,
+        }
+    }
+
+    /// Replaces the contents with `parts` in order.
+    ///
+    /// # Safety
+    ///
+    /// The buffer's context must be current.
+    unsafe fn sync<'a>(
+        &mut self,
+        gl: &glow::Context,
+        parts: impl Iterator<Item = &'a [u8]> + Clone,
+    ) {
+        let length: usize = parts.clone().map(<[u8]>::len).sum();
+        // SAFETY: guaranteed by the caller; writes stay within the allocated capacity.
+        unsafe {
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.buffer));
+            // A zero-sized storage buffer cannot be bound, so keep at least one word.
+            if length > self.capacity_bytes || self.capacity_bytes == 0 {
+                self.capacity_bytes = length.saturating_mul(2).max(size_of::<u32>());
+                gl.buffer_data_size(
+                    glow::ARRAY_BUFFER,
+                    gl_size(self.capacity_bytes),
+                    glow::DYNAMIC_DRAW,
+                );
+            }
+            let mut offset = 0;
+            for part in parts.filter(|part| !part.is_empty()) {
+                gl.buffer_sub_data_u8_slice(glow::ARRAY_BUFFER, gl_size(offset), part);
+                offset += part.len();
+            }
+            gl.bind_buffer(glow::ARRAY_BUFFER, None);
+        }
+    }
+}
+
+/// A rectangle texture mirroring one of the grid's atlases.
+struct AtlasTexture {
+    texture: glow::Texture,
+    kind: AtlasKind,
+    size: u32,
+    synced: Option<(FontGridId, u64)>,
+}
+
+impl AtlasTexture {
+    fn new(texture: glow::Texture, kind: AtlasKind) -> Self {
+        Self {
+            texture,
+            kind,
+            size: 0,
+            synced: None,
+        }
+    }
+
+    /// Uploads the atlas when its pixels changed, reallocating when it grew.
+    ///
+    /// # Safety
+    ///
+    /// The texture's context must be current.
+    unsafe fn sync(&mut self, gl: &glow::Context, grid: &FontGrid) {
+        let atlas = grid.atlas(self.kind);
+        let version = (grid.id(), atlas.revision());
+        if self.synced == Some(version) && atlas.size() <= self.size {
+            return;
+        }
+        let (internal_format, format) = match self.kind {
+            AtlasKind::Grayscale => (glow::R8, glow::RED),
+            AtlasKind::Color => (glow::SRGB8_ALPHA8, glow::RGBA),
+        };
+        let size = gl_length(atlas.size());
+        // SAFETY: guaranteed by the caller; the atlas holds `size × size` pixels of `format`.
+        unsafe {
+            gl.bind_texture(glow::TEXTURE_RECTANGLE, Some(self.texture));
+            gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
+            if atlas.size() > self.size {
+                for (parameter, value) in [
+                    (glow::TEXTURE_MIN_FILTER, glow::NEAREST),
+                    (glow::TEXTURE_MAG_FILTER, glow::NEAREST),
+                    (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
+                    (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
+                ] {
+                    gl.tex_parameter_i32(glow::TEXTURE_RECTANGLE, parameter, gl_enum(value));
+                }
+                gl.tex_image_2d(
+                    glow::TEXTURE_RECTANGLE,
+                    0,
+                    gl_enum(internal_format),
+                    size,
+                    size,
+                    0,
+                    format,
+                    glow::UNSIGNED_BYTE,
+                    glow::PixelUnpackData::Slice(None),
+                );
+                self.size = atlas.size();
+            }
+            gl.tex_sub_image_2d(
+                glow::TEXTURE_RECTANGLE,
+                0,
+                0,
+                0,
+                size,
+                size,
+                format,
+                glow::UNSIGNED_BYTE,
+                glow::PixelUnpackData::Slice(Some(atlas.pixels())),
+            );
+            gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
+            gl.bind_texture(glow::TEXTURE_RECTANGLE, None);
+        }
+        self.synced = Some(version);
+    }
+}
+
+/// The offscreen render target: a renderbuffer-backed framebuffer the size of the surface.
+#[derive(Clone, Copy, Debug)]
+struct Target {
+    framebuffer: glow::Framebuffer,
+    renderbuffer: glow::Renderbuffer,
+    width: u32,
+    height: u32,
+    linear: bool,
+}
+
+impl Target {
+    /// # Safety
+    ///
+    /// A context must be current.
+    unsafe fn new(
+        gl: &glow::Context,
+        width: u32,
+        height: u32,
+        linear: bool,
+    ) -> Result<Self, CellRendererError> {
+        // SAFETY: guaranteed by the caller; the objects are freed on failure.
+        unsafe {
+            let renderbuffer = gl
+                .create_renderbuffer()
+                .map_err(CellRendererError::Create)?;
+            gl.bind_renderbuffer(glow::RENDERBUFFER, Some(renderbuffer));
+            gl.renderbuffer_storage(
+                glow::RENDERBUFFER,
+                if linear {
+                    glow::SRGB8_ALPHA8
+                } else {
+                    glow::RGBA8
+                },
+                gl_length(width),
+                gl_length(height),
+            );
+            gl.bind_renderbuffer(glow::RENDERBUFFER, None);
+            let framebuffer = match gl.create_framebuffer() {
+                Ok(framebuffer) => framebuffer,
+                Err(error) => {
+                    gl.delete_renderbuffer(renderbuffer);
+                    return Err(CellRendererError::Create(error));
+                }
+            };
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
+            gl.framebuffer_renderbuffer(
+                glow::FRAMEBUFFER,
+                glow::COLOR_ATTACHMENT0,
+                glow::RENDERBUFFER,
+                Some(renderbuffer),
+            );
+            let status = gl.check_framebuffer_status(glow::FRAMEBUFFER);
+            let target = Self {
+                framebuffer,
+                renderbuffer,
+                width,
+                height,
+                linear,
+            };
+            if status != glow::FRAMEBUFFER_COMPLETE {
+                target.destroy(gl);
+                return Err(CellRendererError::Framebuffer { status });
+            }
+            Ok(target)
+        }
+    }
+
+    /// # Safety
+    ///
+    /// The target's context must be current.
+    unsafe fn destroy(self, gl: &glow::Context) {
+        // SAFETY: guaranteed by the caller.
+        unsafe {
+            gl.delete_framebuffer(self.framebuffer);
+            gl.delete_renderbuffer(self.renderbuffer);
+        }
+    }
+}
+
+/// Bindings a frame changes, restored afterwards so the caller's state survives.
+struct SavedState {
+    draw_framebuffer: Option<glow::Framebuffer>,
+    read_framebuffer: Option<glow::Framebuffer>,
+    viewport: [i32; 4],
+}
+
+impl SavedState {
+    /// # Safety
+    ///
+    /// A context must be current.
+    unsafe fn read(gl: &glow::Context) -> Self {
+        let mut viewport = [0; 4];
+        // SAFETY: guaranteed by the caller.
+        unsafe {
+            gl.get_parameter_i32_slice(glow::VIEWPORT, &mut viewport);
+            Self {
+                draw_framebuffer: gl.get_parameter_framebuffer(glow::DRAW_FRAMEBUFFER_BINDING),
+                read_framebuffer: gl.get_parameter_framebuffer(glow::READ_FRAMEBUFFER_BINDING),
+                viewport,
+            }
+        }
+    }
+}
+
+impl SavedState {
+    /// # Safety
+    ///
+    /// The context the state was read from must be current.
+    unsafe fn restore(&self, gl: &glow::Context) {
+        let [x, y, width, height] = self.viewport;
+        // SAFETY: guaranteed by the caller.
+        unsafe {
+            gl.disable(glow::FRAMEBUFFER_SRGB);
+            gl.disable(glow::BLEND);
+            gl.use_program(None);
+            gl.bind_vertex_array(None);
+            gl.active_texture(glow::TEXTURE1);
+            gl.bind_texture(glow::TEXTURE_RECTANGLE, None);
+            gl.active_texture(glow::TEXTURE0);
+            gl.bind_texture(glow::TEXTURE_RECTANGLE, None);
+            gl.bind_buffer_base(glow::UNIFORM_BUFFER, BINDING_GLOBALS, None);
+            gl.bind_buffer_base(glow::SHADER_STORAGE_BUFFER, BINDING_BACKGROUNDS, None);
+            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, self.draw_framebuffer);
+            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, self.read_framebuffer);
+            gl.viewport(x, y, width, height);
+        }
+    }
+}
+
+/// The first error the driver recorded, draining the queue.
+///
+/// # Safety
+///
+/// A context must be current.
+unsafe fn first_gl_error(gl: &glow::Context) -> Result<(), CellRendererError> {
+    let mut first = None;
+    for _ in 0..GL_ERRORS_MAX {
+        // SAFETY: guaranteed by the caller.
+        let code = unsafe { gl.get_error() };
+        if code == glow::NO_ERROR {
+            break;
+        }
+        first.get_or_insert(code);
+    }
+    match first {
+        None => Ok(()),
+        Some(code) => Err(CellRendererError::Driver { code }),
+    }
+}
+
+/// The uniform block for a frame: Ghostty's `updateScreenSizeUniforms` plus the cells' grid,
+/// cursor, and surface color.
+fn globals(frame: &CellFrame<'_>, linear: bool) -> Globals {
+    let SurfaceGeometry {
+        width,
+        height,
+        padding,
+    } = frame.surface;
+    let metrics = frame.grid.metrics();
+    let [columns, rows] = frame.cells.grid_size();
+    let terminal_width = width.saturating_sub(padding.left.saturating_add(padding.right));
+    let terminal_height = height.saturating_sub(padding.top.saturating_add(padding.bottom));
+    let blank = |surface: u32, cells: u16, cell: u32, before: u32, after: u32| {
+        let padded = u32::from(cells)
+            .saturating_mul(cell)
+            .saturating_add(before)
+            .saturating_add(after);
+        surface.saturating_sub(padded)
+    };
+    let blank_right = blank(
+        width,
+        columns,
+        metrics.cell_width,
+        padding.left,
+        padding.right,
+    );
+    let blank_bottom = blank(
+        height,
+        rows,
+        metrics.cell_height,
+        padding.top,
+        padding.bottom,
+    );
+    let cursor = frame.cells.cursor();
+    let mut flags = 0;
+    if cursor.wide {
+        flags |= FLAG_CURSOR_WIDE;
+    }
+    if linear {
+        flags |= FLAG_USE_LINEAR_BLENDING;
+    }
+    if frame.settings.alpha_blending == crate::cells::AlphaBlending::LinearCorrected {
+        flags |= FLAG_USE_LINEAR_CORRECTION;
+    }
+    Globals {
+        projection_matrix: orthographic(
+            -pixels(padding.left),
+            pixels(terminal_width.saturating_add(padding.right)),
+            pixels(terminal_height.saturating_add(padding.bottom)),
+            -pixels(padding.top),
+        ),
+        screen_size: [pixels(width), pixels(height)],
+        cell_size: [pixels(metrics.cell_width), pixels(metrics.cell_height)],
+        grid_size: [columns, rows],
+        padding_0: [0; 3],
+        grid_padding: [
+            pixels(padding.top),
+            pixels(blank_right.saturating_add(padding.right)),
+            pixels(blank_bottom.saturating_add(padding.bottom)),
+            pixels(padding.left),
+        ],
+        padding_extend: frame.cells.padding_extend().bits(),
+        min_contrast: frame.settings.minimum_contrast,
+        cursor_position: cursor.position,
+        cursor_color: cursor.color,
+        background_color: frame.cells.background(),
+        flags,
+        padding_1: [0; 2],
+    }
+}
+
+/// Ghostty's `ortho2d`, column by column.
+fn orthographic(left: f32, right: f32, bottom: f32, top: f32) -> [[f32; 4]; 4] {
+    let width = right - left;
+    let height = top - bottom;
+    [
+        [2.0 / width, 0.0, 0.0, 0.0],
+        [0.0, 2.0 / height, 0.0, 0.0],
+        [0.0, 0.0, -1.0, 0.0],
+        [-(right + left) / width, -(top + bottom) / height, 0.0, 1.0],
+    ]
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "surface lengths are far below 2^24 pixels"
+)]
+fn pixels(length: u32) -> f32 {
+    length as f32
+}
+
+fn gl_length(length: u32) -> i32 {
+    i32::try_from(length).unwrap_or(i32::MAX)
+}
+
+fn gl_size(bytes: usize) -> i32 {
+    i32::try_from(bytes).unwrap_or(i32::MAX)
+}
+
+fn gl_enum(value: u32) -> i32 {
+    i32::try_from(value).unwrap_or(i32::MAX)
+}

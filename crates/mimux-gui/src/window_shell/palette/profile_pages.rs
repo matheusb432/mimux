@@ -1,0 +1,183 @@
+//! The Profiles page and a profile's project editor, which saves the members it edits against the
+//! members it read.
+
+use mimux_models::{
+    Profile, ProfileId, Project, ProjectId,
+    profiles::{ProfileProjectMembership, ProfileProjectsDraft, ProfileProjectsDraftError},
+};
+
+use super::{
+    Highlighted, PaletteContext, PaletteRow, PaletteSection, ProfileProjects,
+    ProfileProjectsUpdate, RowAction, RowIcon, RowKey,
+};
+
+pub(super) struct ProjectsPage {
+    pub profile_id: ProfileId,
+    /// Absent until the profile and projects load.
+    pub editor: Option<ProjectsEditor>,
+}
+
+/// One profile's membership draft, compared against the membership it was loaded with.
+pub(super) struct ProjectsEditor {
+    profile: Profile,
+    projects: Vec<Project>,
+    saved: ProfileProjectsDraft,
+    draft: ProfileProjectsDraft,
+}
+
+impl ProjectsEditor {
+    pub(super) fn new(loaded: ProfileProjects) -> Self {
+        let saved = ProfileProjectsDraft::from_profile(&loaded.profile);
+        Self {
+            draft: saved.clone(),
+            saved,
+            profile: loaded.profile,
+            projects: loaded.projects,
+        }
+    }
+
+    /// Follows the server's membership; a changed draft keeps its changes and saves over it.
+    pub(super) fn reload(&mut self, loaded: ProfileProjects) {
+        let saved = ProfileProjectsDraft::from_profile(&loaded.profile);
+        if !self.dirty() {
+            self.draft = saved.clone();
+        }
+        self.saved = saved;
+        self.profile = loaded.profile;
+        self.projects = loaded.projects;
+    }
+
+    pub(super) fn dirty(&self) -> bool {
+        self.draft != self.saved
+    }
+
+    pub(super) const fn profile(&self) -> &Profile {
+        &self.profile
+    }
+
+    /// Adds the project to the members or removes it.
+    pub(super) fn toggle(
+        &mut self,
+        project_id: &ProjectId,
+    ) -> Result<(), ProfileProjectsDraftError> {
+        if self.draft.position(project_id).is_some() {
+            self.draft.remove(project_id)
+        } else {
+            self.draft.add(project_id.clone())
+        }
+    }
+
+    /// Moves a member one place; the ends of the members stay put.
+    pub(super) fn move_member(&mut self, project_id: &ProjectId, toward_start: bool) {
+        let Some(position) = self.draft.position(project_id) else {
+            return;
+        };
+        let destination = if toward_start {
+            position.checked_sub(1)
+        } else {
+            position.checked_add(1)
+        };
+        if let Some(destination) = destination {
+            // A destination past the last member leaves the members as they are.
+            let _ = self.draft.move_to(project_id, destination);
+        }
+    }
+
+    /// The change to save; `None` when the draft matches the members it read.
+    pub(super) fn update(&self) -> Option<ProfileProjectsUpdate> {
+        self.dirty().then(|| ProfileProjectsUpdate {
+            profile_id: self.profile.id(),
+            project_ids: self.draft.project_ids().to_vec(),
+            observed: self.saved.project_ids().to_vec(),
+        })
+    }
+
+    /// The members in order, then active projects outside the profile, narrowed by `filter`.
+    pub(super) fn rows(&self, filter: &str) -> Vec<PaletteRow> {
+        self.draft
+            .choices(&self.projects, filter)
+            .into_iter()
+            .map(|choice| {
+                let member = matches!(choice.membership, ProfileProjectMembership::Member { .. });
+                PaletteRow {
+                    key: RowKey::Project(choice.project_id.clone()),
+                    section: if member {
+                        PaletteSection::Members
+                    } else {
+                        PaletteSection::Available
+                    },
+                    icon: RowIcon::Project,
+                    title: Highlighted::plain(choice.project.map_or_else(
+                        || choice.project_id.to_string(),
+                        |project| project.display_name().to_string(),
+                    )),
+                    program: None,
+                    detail: Highlighted::plain(choice.project.map_or_else(
+                        || "Missing from the project list".to_owned(),
+                        |project| format!("{} · {}", choice.project_id, project.path()),
+                    )),
+                    host: None,
+                    color: choice.project.map(|project| project.appearance().color()),
+                    verb: if member { "Remove" } else { "Add" }.to_owned(),
+                    dimmed: !member,
+                    tab: None,
+                    action: RowAction::ToggleProject(choice.project_id.clone()),
+                    project: None,
+                    killable: false,
+                    offer_hosts: Vec::new(),
+                }
+            })
+            .collect()
+    }
+}
+
+/// Every profile whose name contains `filter`, marking the one in use.
+pub(super) fn profile_rows(context: &PaletteContext<'_>, filter: &str) -> Vec<PaletteRow> {
+    let Some(catalog) = context.catalog else {
+        return Vec::new();
+    };
+    let filter = filter.trim().to_lowercase();
+    catalog
+        .profiles
+        .iter()
+        .filter(|profile| profile.name().as_str().to_lowercase().contains(&filter))
+        .map(|profile| {
+            let current = Some(profile.id()) == context.profile_id;
+            let count = profile.projects().len();
+            PaletteRow {
+                key: RowKey::Profile(profile.id()),
+                section: PaletteSection::Profiles,
+                icon: RowIcon::Profile,
+                title: Highlighted::plain(profile.name().to_string()),
+                program: None,
+                detail: Highlighted::plain(format!(
+                    "{count} project{}{}",
+                    if count == 1 { "" } else { "s" },
+                    if current { ", in use" } else { "" }
+                )),
+                host: None,
+                color: None,
+                verb: if current { "In use" } else { "Use profile" }.to_owned(),
+                dimmed: false,
+                tab: None,
+                project: None,
+                action: if current {
+                    RowAction::CurrentProfile
+                } else {
+                    RowAction::UseProfile(profile.id())
+                },
+                killable: false,
+                offer_hosts: Vec::new(),
+            }
+        })
+        .collect()
+}
+
+pub(super) fn profile_name(context: &PaletteContext<'_>, profile_id: ProfileId) -> Option<String> {
+    context
+        .catalog?
+        .profiles
+        .iter()
+        .find(|profile| profile.id() == profile_id)
+        .map(|profile| profile.name().to_string())
+}

@@ -11,6 +11,9 @@ pub struct ConfiguredServerPort(NonZeroU16);
 pub struct ConfiguredServerPortError;
 
 impl ConfiguredServerPort {
+    /// Port the server and local clients use when nothing selects another.
+    pub const DEFAULT: Self = Self(NonZeroU16::new(7681).unwrap());
+
     pub fn try_new(value: u16) -> Result<Self, ConfiguredServerPortError> {
         NonZeroU16::new(value)
             .map(Self)

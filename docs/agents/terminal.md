@@ -9,20 +9,39 @@ Infrastructure supplies terminal I/O; the server owns its bridge and the browser
 | Change | Source |
 | -- | -- |
 | Session availability and target resolution | [List sessions](../../crates/mimux-application/src/terminal/list_terminal_sessions.rs) and [open terminal](../../crates/mimux-application/src/terminal/open_terminal.rs) |
+| Profile terminal choices and creation | [Catalog query](../../crates/mimux-application/src/terminal/get_terminal_catalog.rs), [pure projection](../../crates/mimux-models/src/terminal_catalog.rs), and [ensure session](../../crates/mimux-application/src/terminal/ensure_terminal_session.rs) |
 | Picker, persisted tabs, and mounted sessions | [Picker](../../crates/mimux-browser/src/views/terminal/terminal_picker_view.rs), [tab reconciliation](../../crates/mimux-browser/src/views/terminal/profile_terminal_tabs.rs), and [session state](../../crates/mimux-browser/src/views/terminal/terminal_state.rs) |
-| Input, selection, touch, and renderer integration | [Terminal model](../../crates/mimux-browser/src/views/terminal/terminal_model.rs), [runtime](../../crates/mimux-browser/src/views/terminal/terminal_runtime.rs), [renderer host](../../crates/mimux-browser/src/views/terminal/terminal_session_renderer_host.rs), and [selection overlay](../../crates/mimux-browser/src/views/terminal/ui/terminal_selection_overlay.rs) |
+| Input encoding | [VT input and action encoding](../../crates/mimux-wire/src/terminal/input.rs) |
+| Browser controls, selection, touch, and renderer integration | [Terminal model](../../crates/mimux-browser/src/views/terminal/terminal_model.rs), [runtime](../../crates/mimux-browser/src/views/terminal/terminal_runtime.rs), [renderer host](../../crates/mimux-browser/src/views/terminal/terminal_session_renderer_host.rs), and [selection overlay](../../crates/mimux-browser/src/views/terminal/ui/terminal_selection_overlay.rs) |
 | Handshake, frames, and reconnect | [WebTransport adapter](../../crates/mimux-server/src/webtransport/terminal.rs), [wire](../../crates/mimux-wire/src/terminal.rs), and [transport client](../../crates/mimux-transport/src/client.rs) |
 | Shared browser connection and foreground events | [Streaming](../../crates/mimux-browser/src/shared/streaming.rs), [session cache](../../crates/mimux-browser/src/shared/streaming/session_cache.rs), and [foreground notifications](../../crates/mimux-browser/src/shared/foreground.rs) |
 | PTY I/O, backpressure, and shutdown | [Server bridge](../../crates/mimux-server/src/stream.rs) and [PTY adapter](../../crates/mimux-infra/src/pty.rs) |
 | Multiplexer and shell effects | [Shared adapter](../../crates/mimux-infra/src/multiplexer/adapter.rs), [tmux](../../crates/mimux-infra/src/tmux.rs), [zellij](../../crates/mimux-infra/src/zellij.rs), and [shell](../../crates/mimux-infra/src/shell.rs) |
-| Sessions on other hosts | [Host listings](../../crates/mimux-server/src/remote_hosts.rs), [remote open](../../crates/mimux-application/src/terminal/open_remote_terminal.rs), [remote creation](../../crates/mimux-application/src/projects/create_remote_project_terminal_sessions.rs), [remote deletion](../../crates/mimux-application/src/terminal/delete_remote_terminal_session.rs), and [SSH adapter](../../crates/mimux-infra/src/ssh.rs) |
+| Sessions on other hosts | [Host listings](../../crates/mimux-server/src/remote_hosts.rs), [shared observation stream](../../crates/mimux-server/src/webtransport/remote_hosts.rs), [remote open](../../crates/mimux-application/src/terminal/open_remote_terminal.rs), [remote creation](../../crates/mimux-application/src/projects/create_remote_project_terminal_sessions.rs), [remote deletion](../../crates/mimux-application/src/terminal/delete_remote_terminal_session.rs), and [SSH adapter](../../crates/mimux-infra/src/ssh.rs) |
 | Native terminal and managed Ghostty tabs | [Attachment](../../crates/mimux-cli/src/terminal/attach.rs), [desktop interactors](../../crates/mimux-application/src/ghostty.rs), [native adapters](../../crates/mimux-infra/src/ghostty.rs), and [desktop guide](../ghostty.md) |
+| `mimux-gui` tab streams, reattachment, and engine thread | [Tab terminal](../../crates/mimux-gui/src/tab_terminal.rs) and its [reattachment policy](../../crates/mimux-gui/src/tab_terminal/reattachment.rs) |
+| `mimux-gui` development window on a local pseudo-terminal | [Development terminal](../../crates/mimux-gui/src/dev_terminal.rs) and its [program source](../../crates/mimux-gui/src/tab_terminal/program.rs) |
+| `mimux-gui` terminal drawing, render scheduling, and cursor blink | [GL area](../../crates/mimux-gui/src/terminal_surface.rs), [frame adapter](../../crates/mimux-gui/src/terminal_cells.rs), [cell building](../../crates/mimux-terminal-renderer/src/cells/mod.rs), and [OpenGL passes](../../crates/mimux-terminal-renderer/src/opengl/mod.rs) |
+| `mimux-gui` saved-tab following, tab batches, close reasons, and surface retirement | [Desktop task](../../crates/mimux-gui/src/desktop.rs), [window shell](../../crates/mimux-gui/src/window_shell.rs), and its [tab inventory](../../crates/mimux-gui/src/window_shell/tabs.rs) |
+| Session search shared by the native pickers | [Search ranking](../../crates/mimux-models/src/terminal_catalog/search.rs) and [profile membership choices](../../crates/mimux-models/src/profiles/projects_draft.rs) |
+| `mimux-gui` session palette | [Palette model](../../crates/mimux-gui/src/window_shell/palette.rs), its [session rows](../../crates/mimux-gui/src/window_shell/palette/session_rows.rs) and [profile pages](../../crates/mimux-gui/src/window_shell/palette/profile_pages.rs), [outside-profile opening](../../crates/mimux-application/src/ghostty/open_available_desktop_session.rs), the [GTK palette](../../crates/mimux-gui/src/session_palette.rs), and its [keys](../../crates/mimux-gui/src/palette_keys.rs) |
+| `mimux-gui` quake window: its own sessions, corner chip, and session list | [Quake task](../../crates/mimux-gui/src/quake.rs), its [sessions](../../crates/mimux-gui/src/quake/sessions.rs) and [saved state](../../crates/mimux-gui/src/quake/settings.rs), the [chip and list model](../../crates/mimux-gui/src/quake/list.rs), the [GTK overlay](../../crates/mimux-gui/src/quake_overlay.rs) and its [keys](../../crates/mimux-gui/src/quake_keys.rs), and the [window roles](../../crates/mimux-gui/src/window_role.rs) |
+| Sessions outside every project, such as the quake's scratch sessions | [Start operation](../../crates/mimux-application/src/terminal/start_scratch_terminal_session.rs) and [scratch names](../../crates/mimux-models/src/terminal/scratch_session.rs) |
+| `mimux-gui` Ghostty keybindings, their window actions, and configuration reload | [Keybindings](../../crates/mimux-gui/src/keybindings.rs), [terminal input](../../crates/mimux-gui/src/terminal_input.rs), the [session window's actions](../../crates/mimux-gui/src/session_window/keybindings.rs), and [configuration reload](../../crates/mimux-gui/src/config_reload.rs) |
+| `mimux-gui` Ghostty configuration, content scale, font cell, and surface layout | [Terminal configuration](../../crates/mimux-gui/src/terminal_config.rs), [window font](../../crates/mimux-gui/src/terminal_font.rs), [surface layout](../../crates/mimux-gui/src/surface_layout.rs), the renderer's [font grid mapping](../../crates/mimux-terminal-renderer/src/font/ghostty_config.rs), and its [content scale](../../crates/mimux-terminal-renderer/src/font/scale.rs) |
 
 ## Tab intent and navigation
 
 Persisted project tabs express which sessions the user wants open across profiles containing the project.
 A saved tab names its session's host; [Sessions on other hosts](../connections.md#sessions-on-other-hosts) describes tabs on other hosts, and this machine's session cleanup, deletion, activity, and quick-read ignore them.
 A missing canonical session keeps its saved tab.
+Remote host discovery and availability belong to the server. An unreachable host retains its
+last successful listing for display; only a successful current listing proves a session missing.
+Clients use the [remote host snapshots](../../crates/mimux-wire/proto/mimux/v1/remote_hosts_stream.proto)
+and [terminal session RPCs](../../crates/mimux-wire/proto/mimux/v1/terminal_session_service.proto)
+instead of maintaining another SSH discovery loop.
+The browser's [availability refresh](../../crates/mimux-browser/src/views/terminal/api/refresh_terminal_sessions.rs)
+explicitly requests fresh remote observations before reading the current session snapshot.
 Once an indexed session ends, [the activity monitor](../../crates/mimux-server/src/terminal_activity.rs) [closes its saved tabs](../../crates/mimux-application/src/profile_terminal_tabs/close_ended_terminal_tabs.rs) on its next scan, including sessions that ended while nothing was scanning.
 Closing a browser tab, including Home's Close all terminal tabs action, does not delete multiplexer sessions.
 [Deleting a session](../../crates/mimux-application/src/terminal/delete_terminal_session.rs) terminates it and removes its saved project tab across profiles before replying.
@@ -49,7 +68,7 @@ A browser stream reports whether the page shows its session: the page is visible
 A hidden attachment carries tmux's `ignore-size` client flag from its hello or a later visibility frame, so other clients size the shared window; showing it clears the flag on the same stream.
 Zellij and shell lifecycles ignore visibility.
 The attachment declares tmux's `sync` client feature, so tmux brackets its redraws with synchronized output.
-[Server startup](../../crates/mimux-infra/src/multiplexer/server_start.rs) uses a systemd user scope on Linux so multiplexer servers outlive the Mimux service and remain running when a child process is OOM-killed.
+[Server startup](../../crates/mimux-infra/src/multiplexer/server_start.rs) uses a systemd user scope in `agents.slice` on Linux so multiplexer servers outlive the Mimux service, remain running when a child process is OOM-killed, and yield CPU and memory to the desktop under the slice's limits.
 Zellij lists running sessions only, preserves the user's configuration and keybindings, and deletes saved state when deleting a session.
 
 ## Stream and resume contracts
@@ -60,8 +79,24 @@ Use [Server process](backend.md#server-process) for cancellation, bounded work, 
 A slow peer backpressures the PTY instead of ending the stream; resume acknowledgements take priority over queued output.
 Detached direct shells keep draining their PTY.
 An attachment that falls behind its bounded queue ends without `Ended`, and reconnect replays detached output.
+A session on another host ends without `Ended` when [its `ssh`](../../crates/mimux-infra/src/ssh.rs) loses the host, so clients reattach; detaching or the session ending announces `Ended`.
 Terminal and subscription frames use reliable streams; terminal bytes require ordered delivery, and a resume probe must test their stream.
 QUIC keep-alive and idle timeout detect vanished peers; a lost connection ends its streams without application heartbeats.
+
+A [`mimux-gui` tab terminal](../../crates/mimux-gui/src/tab_terminal.rs) starts its engine with the configuration's [terminal defaults](../../crates/mimux-gui/src/terminal_cells.rs), applies new defaults and input settings when the configuration reloads, reattaches after any loss without `Ended`, resets its engine to those defaults for a fresh stream, and discards input typed while disconnected.
+Keybindings resolve on the GTK thread; a `performable:` binding whose only remaining actions run on the terminal thread, such as a copy that needs a selection, hands that thread its keys to send when no action performs.
+`Ended`, a rejection, or closing the tab ends it with a typed reason; its engine thread drops the engine only after the stream task stops.
+It sends visibility from the tab's real visibility and resizes only from a shown surface's layout.
+The hidden `mimux-gui dev-terminal` window, which the [oracle benchmarks](verification.md#benchmarks) launch, feeds the same engine thread and GL area from a program leading its own session on a local pseudo-terminal; the window closes when the program exits, and closing it hangs the session up and kills what outlives a grace period.
+The [`mimux-gui` window shell](../../crates/mimux-gui/src/window_shell.rs) validates a whole tab batch, counting surfaces still retiring, before changing any tab.
+Closing a tab closes its terminal at once and keeps its surface until both workers stop; notices from retired tabs are ignored.
+The desktop's picker tab is the [session palette](../../crates/mimux-gui/src/window_shell/palette.rs): while it is selected, the window keeps showing the tab selected before it, dimmed and still visible to the server, and selecting a session tab closes the picker.
+The palette reads the catalog the desktop task publishes and the window's own tabs; it switches and closes tabs in the shell and sends the desktop one request at a time, whose reply arrives after the catalog it changed.
+A window draws every tab through [one GL area](../../crates/mimux-gui/src/terminal_surface.rs) and owns the GPU objects, which the area creates when it realizes and frees when it unrealizes, with its context current, as [the OpenGL passes](../../crates/mimux-terminal-renderer/src/opengl/mod.rs) require.
+The window also owns one [font grid and cell builder](../../crates/mimux-gui/src/terminal_font.rs) on the GTK thread, resized when the surface's content scale changes the font's resolution.
+Each tab keeps only CPU-side cells, rebuilt from its frame's damaged rows before the area draws it and released once the shell stops listing the tab, after its workers stopped.
+The area renders the shown tab at most once per drawn frame however fast its terminal publishes, and never rebuilds hidden tabs, whose frames accumulate damage until shown.
+A user close removes the saved tab, a detach or session end keeps it stopped, a desktop close reports nothing, and window teardown reports no closes.
 
 Foreground recovery applies to the active terminal generation; inactive sessions defer it until activation but keep retrying closed streams while the page is visible.
 A terminal resume probe's nonce acknowledgement retains the stream and renderer; its bounded deadline opens a replacement when no reply arrives.
@@ -103,7 +138,7 @@ Shell and zellij lifecycles do not supply activity monitoring or push.
 [Terminal notifications](../terminal-notifications.md) describes sender configuration.
 
 [Browser activity](../../crates/mimux-browser/src/views/terminal/terminal_activity.rs) tracks viewed sessions.
-[Notice decisions](../../crates/mimux-browser/src/views/terminal/terminal_model/terminal_activity_notices.rs) baseline initial observations and generation changes rather than treating them as new attention.
+[Shared notice decisions](../../crates/mimux-models/src/terminal_activity/notices.rs) baseline initial observations and generation changes rather than treating them as new attention.
 
 [Push targets](../../crates/mimux-application/src/push_notifications/list_push_targets.rs) require a registered device subscription and exclude paused projects.
 Project settings can follow the device, enable, or disable delivery; the monitor reloads targets after committed project and subscription changes, including with no connected client.
@@ -112,7 +147,8 @@ Project settings can follow the device, enable, or disable delivery; the monitor
 Push payloads carry project/session identity and attention text; browser activity frames carry versions only.
 [Device registration](../../crates/mimux-browser/src/views/settings/push_device.rs) and [the service worker](../../crates/mimux-browser/pwa/sw.js) own subscription and nondeclarative browser delivery.
 
-[Quick-read operations](../../crates/mimux-application/src/terminal/quick_read.rs) detect, resolve, and retain file candidates per logical session; [the worker](../../crates/mimux-server/src/recent_files.rs) owns batching and delivery.
+[Quick-read decoding](../../crates/mimux-wire/src/terminal/quick_read.rs) owns incremental VT parsing and bounded candidate batches without I/O or runtime dependencies.
+[Quick-read operations](../../crates/mimux-application/src/terminal/quick_read.rs) resolve and retain file candidates per logical session; [the worker](../../crates/mimux-server/src/recent_files.rs) owns scheduling and delivery.
 Detection uses terminal bytes for every lifecycle.
 Relative paths need the current pane or shell directory; absolute and home-relative paths need no directory lookup.
 Coalesce a bounded batch of distinct candidates and perform at most one directory lookup per batch, with none while idle.
@@ -138,7 +174,8 @@ Built-in behavior is fixed; appearance and placement are editable across profile
 Updates include the observed configuration to reject stale edits.
 Absent appearance uses defaults; an explicit empty label displays only the icon while preserving an accessible name.
 Reset restores defaults through the same update operation.
-[Key combination keys](../../crates/mimux-models/src/terminal_action.rs) own which modifiers each key accepts; [the input encoder](../../crates/mimux-browser/src/views/terminal/terminal_model/terminal_input.rs) sends a modified sequence for exactly those, and [the picker](../../crates/mimux-browser/src/shared/ui/key_combination_picker.rs) offers only them.
+[Key combination keys](../../crates/mimux-models/src/terminal_action.rs) own which modifiers each key accepts; [the shared input encoder](../../crates/mimux-wire/src/terminal/input.rs) sends a modified sequence for exactly those, and [the picker](../../crates/mimux-browser/src/shared/ui/key_combination_picker.rs) offers only them.
+The input encoder has no renderer or gRPC dependency; browser control timing and direction mapping stay in [browser input controls](../../crates/mimux-browser/src/views/terminal/terminal_model/terminal_input.rs).
 [Workspace navigation](../../crates/mimux-browser/src/views/terminal/terminal_navigation.rs) shares project and session stepping across built-in actions and floating joysticks.
 Project actions select adjacent open tabs; session actions stay within the current project, and both stop at their ends.
 
@@ -178,4 +215,6 @@ Keep command-menu and quick-read surfaces mounted independently of movable trigg
 
 Use `just test -p mimux-application terminal::` for application feedback.
 [Terminal endpoints](../../crates/mimux-server/tests/terminal_endpoints.rs), [activity](../../crates/mimux-server/tests/terminal_activity.rs), and [tab persistence](../../crates/mimux-server/tests/profile_terminal_tabs_persistence.rs) verify server contracts.
+[Tab terminal tests](../../crates/mimux-gui-tests/tests/tab_terminal.rs) drive `mimux-gui` attachments against a real server with stub tmux and SSH, including restarts and lost hosts; the harness package builds the server binary because Cargo exposes only a package's own binaries to its tests.
+[Desktop tests](../../crates/mimux-gui-tests/tests/desktop.rs) drive the desktop task and a headless window shell through restore, user closes, profile switches, session ends, window teardown, and server restarts; [palette tests](../../crates/mimux-gui-tests/tests/palette.rs) drive the palette's starts, switches, closes, kills, outside-profile opening, membership saves, and offline host offers through [the shared fixture](../../crates/mimux-gui-tests/tests/support/desktop.rs); [quake tests](../../crates/mimux-gui-tests/tests/quake.rs) drive the quake task's scratch sessions, list, picker, and relaunch through the same fixture, leaving saved tabs alone.
 Follow [Verification](verification.md) for browser interaction and rendering checks.

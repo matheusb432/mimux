@@ -3,7 +3,7 @@ use std::time::Duration;
 use anyhow::Context as _;
 use bytes::Bytes;
 use futures_util::{SinkExt as _, StreamExt as _};
-use mimux_application::ghostty::{create_desktop_session, require_tmux};
+use mimux_application::ghostty::require_tmux;
 use mimux_client::{request, streaming::StreamConnection};
 use mimux_models::{SessionName, connections::ConfiguredServerPort};
 use mimux_wire::{
@@ -159,7 +159,14 @@ fn describe(rejection: &TerminalRejection) -> String {
 
 async fn create_session(port: ConfiguredServerPort, session: &SessionName) -> anyhow::Result<()> {
     let client = crate::rpc::connect(port).await?;
-    create_desktop_session::execute(session.clone(), &RpcDesktopClient::new(port, client)).await
+    client
+        .terminal_sessions()
+        .ensure_terminal_session(request(pb::EnsureTerminalSessionRequest {
+            session_name: session.to_string(),
+            host: None,
+        }))
+        .await?;
+    Ok(())
 }
 
 async fn attach(

@@ -9,14 +9,16 @@ use std::{
 use gloo_timers::callback::Timeout;
 use js_sys::Uint8Array;
 use mimux_models::TerminalNamedKey;
-use mimux_wire::terminal::TerminalDimensions;
+use mimux_wire::terminal::{
+    TerminalDimensions,
+    input::{TerminalInput, TerminalKey},
+};
 use num_traits::ToPrimitive;
 use wasm_bindgen::prelude::*;
 
 use super::{
     super::super::terminal_model::{
         terminal_cursor_block::TerminalCursorBlock,
-        terminal_input::{TerminalInput, TerminalKey},
         terminal_pointer_input::MouseTracking,
         terminal_selection::{
             TerminalBufferCell, TerminalSelectionEndpoints, TerminalSelectionRange,
@@ -712,7 +714,7 @@ fn handle_xterm_data(
         return;
     };
     let input = match input_source {
-        InputSource::Xterm => TerminalInput::from_xterm_data(text),
+        InputSource::Xterm => TerminalInput::from_renderer_data(text),
         InputSource::Paste => TerminalInput::Verbatim(text.into_bytes()),
         InputSource::NativeBackspace => {
             TerminalInput::Key(TerminalKey::Named(TerminalNamedKey::Backspace))

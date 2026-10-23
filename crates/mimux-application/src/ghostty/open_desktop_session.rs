@@ -1,10 +1,9 @@
 use anyhow::Context as _;
-use mimux_models::{HostSession, RemoteHost};
+use mimux_models::HostSession;
 
 use super::{
     Desktop,
     focus_desktop::{self, FocusDesktop},
-    get_desktop_catalog::{self, DesktopSession},
     ports::{DesktopClient, DesktopRenderer},
     reconcile_desktop_tabs,
 };
@@ -23,50 +22,36 @@ pub async fn execute(
         desktop.connected,
         "desktop is reconnecting; retry after a fresh snapshot"
     );
-    let catalog = get_desktop_catalog::execute((), client).await?;
+    let catalog = client.catalog(desktop.profile_id).await?;
     let entry = catalog
-        .sessions(desktop.profile_id, &desktop.hosts, &desktop.remote_tabs())
-        .into_iter()
+        .sessions
+        .iter()
         .find(|entry| entry.in_profile && entry.session == session)
         .context("session does not belong to the desktop profile")?;
-    if let Some(host) = session.host() {
-        start_missing_remote_session(host, &entry, desktop, client).await?;
-    } else if !entry.live {
-        client
-            .create_session(&entry.project, session.name())
-            .await?;
+    let should_start = session.host().map_or(!entry.live, |host| {
+        catalog
+            .remote_hosts
+            .iter()
+            .find(|state| &state.host == host)
+            .is_some_and(|state| state.listing.lists_as_ended(session.name()))
+    });
+    if should_start {
+        client.ensure_session(&session).await?;
+    }
+    // A stopped tab's native surface may remain, showing why it ended; a fresh one replaces it.
+    let replace_native = (should_start && session.host().is_none()) || desktop.is_stopped(&session);
+    if replace_native {
         let key = desktop.session_key(&session);
         if let Some(tab) = renderer.tabs().await?.iter().find(|tab| tab.key == key) {
             renderer.close_tab(tab.id).await?;
         }
     }
     client.open_tab(desktop.profile_id, &session).await?;
-    desktop.catalog = catalog;
-    desktop.open_tab(entry.project, session.clone());
+    desktop.catalog = client.catalog(desktop.profile_id).await?;
+    desktop.open_tab(session.clone());
     reconcile_desktop_tabs::execute((), desktop, renderer).await?;
     focus_desktop::execute(FocusDesktop::Session(session), desktop, renderer).await?;
     reconcile_desktop_tabs::dismiss_picker(renderer).await
-}
-
-async fn start_missing_remote_session(
-    host: &RemoteHost,
-    entry: &DesktopSession,
-    desktop: &mut Desktop,
-    client: &impl DesktopClient,
-) -> anyhow::Result<()> {
-    let state = desktop
-        .hosts
-        .iter_mut()
-        .find(|state| &state.host == host)
-        .with_context(|| format!("{host} is not a configured remote host"))?;
-    let name = entry.session.name();
-    if state.lists_as_ended(name) {
-        client
-            .create_remote_session(host, &entry.project, name)
-            .await?;
-        state.sessions.push(name.clone());
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -75,19 +60,16 @@ mod tests {
 
     use crate::ghostty::{
         DesktopEvent, apply_desktop_event, open_desktop_session,
-        test_support::{Settings, fixture, fixture_with, host, id, remote, session},
+        ports::NativeTabCloseReason,
+        test_support::{Settings, fixture, fixture_with, id, remote, session},
     };
 
     #[tokio::test]
     async fn remote_sessions_attach_while_running_or_wait_while_their_host_is_unreachable()
     -> anyhow::Result<()> {
         let mut fixture = fixture_with(&["notebook"], Settings::new()).await?;
-        let listing = |listing| DesktopEvent::RemoteSessions {
-            host: host("notebook"),
-            listing,
-        };
         fixture
-            .apply(listing(Ok(vec![session("alpha"), session("beta")])))
+            .remote_listing("notebook", Ok(vec![session("alpha"), session("beta")]))
             .await?;
         fixture
             .apply(DesktopEvent::Snapshot {
@@ -120,11 +102,11 @@ mod tests {
         fixture
             .apply(DesktopEvent::Closed {
                 key: "1:notebook:alpha".to_owned(),
-                reason: "process".to_owned(),
+                reason: NativeTabCloseReason::Detached,
             })
             .await?;
         fixture
-            .apply(listing(Err("cannot reach notebook".to_owned())))
+            .remote_listing("notebook", Err("cannot reach notebook".to_owned()))
             .await?;
         open_desktop_session::execute(
             remote("notebook", "alpha"),
@@ -142,12 +124,7 @@ mod tests {
     #[tokio::test]
     async fn opening_a_session_its_host_lists_as_missing_starts_it_there() -> anyhow::Result<()> {
         let mut fixture = fixture_with(&["notebook"], Settings::new()).await?;
-        fixture
-            .apply(DesktopEvent::RemoteSessions {
-                host: host("notebook"),
-                listing: Ok(Vec::new()),
-            })
-            .await?;
+        fixture.remote_listing("notebook", Ok(Vec::new())).await?;
         fixture
             .apply(DesktopEvent::Snapshot {
                 generation: 1,
@@ -249,6 +226,45 @@ mod tests {
         );
         assert_eq!(fixture.desktop.state().tabs, ["alpha-1"]);
         assert_eq!(fixture.renderer.keys(), ["1:alpha-1"]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn reopening_a_detached_tab_replaces_the_native_tab_it_left_behind() -> anyhow::Result<()>
+    {
+        let mut fixture = fixture().await?;
+        fixture
+            .apply(DesktopEvent::Snapshot {
+                generation: 1,
+                tabs: ProfileTerminalTabs::try_new(
+                    id(1),
+                    vec![mimux_models::ProfileTerminalTab::new(
+                        mimux_models::ProjectId::try_new("ALP".to_owned())?,
+                        HostSession::local(session("alpha")),
+                    )],
+                )?,
+            })
+            .await?;
+        let detached_id = fixture.renderer.tabs.lock().unwrap()[0].id;
+        fixture
+            .apply(DesktopEvent::Closed {
+                key: "1:alpha".to_owned(),
+                reason: NativeTabCloseReason::Detached,
+            })
+            .await?;
+        assert_eq!(fixture.desktop.state().stopped, ["alpha"]);
+        assert_eq!(fixture.renderer.keys(), ["1:alpha"]);
+
+        open_desktop_session::execute(
+            HostSession::local(session("alpha")),
+            &mut fixture.desktop,
+            &fixture.client,
+            &fixture.renderer,
+        )
+        .await?;
+        assert_eq!(fixture.renderer.keys(), ["1:alpha"]);
+        assert_ne!(fixture.renderer.tabs.lock().unwrap()[0].id, detached_id);
+        assert_eq!(fixture.desktop.state().stopped, Vec::<String>::new());
         Ok(())
     }
 }

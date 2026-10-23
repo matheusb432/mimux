@@ -1,6 +1,7 @@
 //! The configured hosts' tmux sessions, listed over SSH while the server runs.
 
 use std::{
+    collections::HashMap,
     path::Path,
     sync::Arc,
     time::{Duration, Instant},
@@ -12,7 +13,7 @@ use mimux_application::{
 };
 use mimux_infra::ssh::SshRemoteHosts;
 use mimux_models::{RemoteHost, RemoteHostListing, RemoteHostSessions, SessionName};
-use tokio::sync::watch;
+use tokio::sync::{Mutex, MutexGuard, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::state::{CommittedChange, CommittedChanges};
@@ -26,6 +27,7 @@ const REQUESTED_LISTING_SPACING_MIN: Duration = Duration::from_secs(3);
 #[derive(Clone)]
 pub(crate) struct RemoteHosts {
     configured: Arc<[RemoteHost]>,
+    operations: Arc<HashMap<RemoteHost, Mutex<()>>>,
     listings: watch::Sender<Vec<RemoteHostSessions>>,
     requests: watch::Sender<()>,
     pub(crate) client: SshRemoteHosts,
@@ -33,6 +35,11 @@ pub(crate) struct RemoteHosts {
 
 impl RemoteHosts {
     pub(crate) fn new(configured: Vec<RemoteHost>, client: SshRemoteHosts) -> Self {
+        let operations = configured
+            .iter()
+            .cloned()
+            .map(|host| (host, Mutex::new(())))
+            .collect();
         let listings = configured
             .iter()
             .map(|host| RemoteHostSessions {
@@ -42,6 +49,7 @@ impl RemoteHosts {
             .collect();
         Self {
             configured: configured.into(),
+            operations: Arc::new(operations),
             listings: watch::Sender::new(listings),
             requests: watch::Sender::new(()),
             client,
@@ -52,9 +60,26 @@ impl RemoteHosts {
         &self.configured
     }
 
+    /// Serializes session effects with listing, saved-tab cleanup, and snapshot publication.
+    /// Unknown hosts stay unlocked so the application can report its ordinary validation error.
+    pub(crate) async fn lock_host_operation(
+        &self,
+        host: &RemoteHost,
+    ) -> Option<MutexGuard<'_, ()>> {
+        Some(self.operations.get(host)?.lock().await)
+    }
+
     /// Each configured host's latest listing, in configuration order.
     pub(crate) fn snapshot(&self) -> Vec<RemoteHostSessions> {
         self.listings.borrow().clone()
+    }
+
+    pub(crate) fn subscribe(&self) -> watch::Receiver<Vec<RemoteHostSessions>> {
+        self.listings.subscribe()
+    }
+
+    pub(crate) fn record_observation(&self, observation: RemoteHostSessions) {
+        self.store_listing(&observation.host, observation.listing);
     }
 
     /// Lists every host again soon, whatever its wait.
@@ -64,39 +89,53 @@ impl RemoteHosts {
 
     /// Counts sessions created on a host as running until its next listing.
     pub(crate) fn record_created(&self, host: &RemoteHost, sessions: &[SessionName]) {
-        self.listings.send_modify(|listings| {
+        self.listings.send_if_modified(|listings| {
             let running = listings
                 .iter_mut()
                 .find(|state| &state.host == host)
                 .and_then(|state| match &mut state.listing {
-                    RemoteHostListing::Running(running) => Some(running),
-                    RemoteHostListing::Pending | RemoteHostListing::Unreachable { .. } => None,
+                    RemoteHostListing::Running(running)
+                    | RemoteHostListing::Unreachable {
+                        last_known_sessions: running,
+                        ..
+                    } => Some(running),
+                    RemoteHostListing::Pending => None,
                 });
-            if let Some(running) = running {
-                running.extend(
-                    sessions
-                        .iter()
-                        .filter(|session| !running.contains(session))
-                        .cloned()
-                        .collect::<Vec<_>>(),
-                );
-            }
+            let Some(running) = running else {
+                return false;
+            };
+            let previous_count = running.len();
+            running.extend(
+                sessions
+                    .iter()
+                    .filter(|session| !running.contains(session))
+                    .cloned()
+                    .collect::<Vec<_>>(),
+            );
+            running.len() != previous_count
         });
     }
 
     /// Counts a session deleted on a host as ended until its next listing.
     pub(crate) fn record_deleted(&self, host: &RemoteHost, session: &SessionName) {
-        self.listings.send_modify(|listings| {
+        self.listings.send_if_modified(|listings| {
             let running = listings
                 .iter_mut()
-                .filter(|state| &state.host == host)
-                .filter_map(|state| match &mut state.listing {
-                    RemoteHostListing::Running(running) => Some(running),
-                    RemoteHostListing::Pending | RemoteHostListing::Unreachable { .. } => None,
+                .find(|state| &state.host == host)
+                .and_then(|state| match &mut state.listing {
+                    RemoteHostListing::Running(running)
+                    | RemoteHostListing::Unreachable {
+                        last_known_sessions: running,
+                        ..
+                    } => Some(running),
+                    RemoteHostListing::Pending => None,
                 });
-            for running in running {
-                running.retain(|running| running != session);
-            }
+            let Some(running) = running else {
+                return false;
+            };
+            let previous_count = running.len();
+            running.retain(|running| running != session);
+            running.len() != previous_count
         });
     }
 
@@ -127,14 +166,19 @@ impl RemoteHosts {
         let mut requests = self.requests.subscribe();
         let mut delay = LISTING_INTERVAL;
         loop {
-            let started = Instant::now();
-            let listing = self.list_host(&host, database, committed_changes).await;
-            delay = if matches!(listing, RemoteHostListing::Running(_)) {
+            let (started, running) = {
+                let _host_operation = self.lock_host_operation(&host).await;
+                let started = Instant::now();
+                let listing = self.list_host(&host, database, committed_changes).await;
+                let running = matches!(listing, RemoteHostListing::Running(_));
+                self.store_listing(&host, listing);
+                (started, running)
+            };
+            delay = if running {
                 LISTING_INTERVAL
             } else {
                 delay.saturating_mul(2).min(LISTING_DELAY_MAX)
             };
-            self.store_listing(&host, listing);
             tokio::select! {
                 () = tokio::time::sleep(delay) => {}
                 Ok(()) = requests.changed() => {
@@ -159,6 +203,13 @@ impl RemoteHosts {
                 tracing::debug!(%host, error = format!("{error:#}"), "listing remote tmux sessions failed");
                 return RemoteHostListing::Unreachable {
                     reason: format!("{error:#}"),
+                    last_known_sessions: self
+                        .listings
+                        .borrow()
+                        .iter()
+                        .find(|state| &state.host == host)
+                        .map(|state| state.listing.sessions_last_known().to_vec())
+                        .unwrap_or_default(),
                 };
             }
         };

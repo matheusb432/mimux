@@ -2,8 +2,8 @@ use anyhow::Context as _;
 use mimux_application::ghostty::ports::DesktopClient;
 use mimux_client::{MimuxClient, request};
 use mimux_models::{
-    HostSession, Profile, ProfileId, Project, ProjectId, RemoteHost, SessionName,
-    TerminalShellLifecycle, connections::ConfiguredServerPort,
+    HostSession, Profile, ProfileId, ProjectId, TerminalShellLifecycle,
+    connections::ConfiguredServerPort, terminal_catalog::TerminalCatalog,
 };
 use mimux_wire::pb;
 
@@ -42,6 +42,27 @@ impl RpcDesktopClient {
 }
 
 impl DesktopClient for RpcDesktopClient {
+    async fn refresh_remote_hosts(&self) -> anyhow::Result<()> {
+        self.connection()
+            .await?
+            .terminal_sessions()
+            .refresh_remote_hosts(request(pb::RefreshRemoteHostsRequest {}))
+            .await?;
+        Ok(())
+    }
+
+    async fn ensure_session(&self, session: &HostSession) -> anyhow::Result<()> {
+        self.connection()
+            .await?
+            .terminal_sessions()
+            .ensure_terminal_session(request(pb::EnsureTerminalSessionRequest {
+                session_name: session.name().to_string(),
+                host: session.host().map(ToString::to_string),
+            }))
+            .await?;
+        Ok(())
+    }
+
     async fn reconnect(&mut self) -> anyhow::Result<()> {
         self.client = tokio::sync::OnceCell::new_with(Some(super::connect(self.port).await?));
         Ok(())
@@ -62,46 +83,25 @@ impl DesktopClient for RpcDesktopClient {
             .collect::<Result<_, _>>()?)
     }
 
-    async fn projects(&self) -> anyhow::Result<Vec<Project>> {
-        let response = self
-            .connection()
-            .await?
-            .projects()
-            .list_projects(request(pb::ListProjectsRequest {}))
-            .await?
-            .into_inner();
-        Ok(response
-            .projects
-            .into_iter()
-            .map(Project::try_from)
-            .collect::<Result<_, _>>()?)
-    }
-
-    async fn sessions(&self) -> anyhow::Result<Vec<SessionName>> {
+    async fn catalog(&self, profile_id: ProfileId) -> anyhow::Result<TerminalCatalog> {
         let response = self
             .connection()
             .await?
             .terminal_sessions()
-            .list_terminal_sessions(request(pb::ListTerminalSessionsRequest {}))
+            .get_terminal_catalog(request(pb::GetTerminalCatalogRequest {
+                profile_id: *profile_id.as_ref(),
+            }))
             .await?
             .into_inner();
-        Ok(response
-            .session_names
-            .into_iter()
-            .map(SessionName::try_new)
-            .collect::<Result<_, _>>()?)
+        Ok(TerminalCatalog::try_from(response)?)
     }
 
     async fn active_profile(&self) -> anyhow::Result<Option<ProfileId>> {
-        let response = self
+        Ok(self
             .connection()
             .await?
-            .profiles()
-            .get_active_profile(request(pb::GetActiveProfileRequest {}))
+            .active_profile()
             .await?
-            .into_inner();
-        Ok(response
-            .profile
             .map(|profile| ProfileId::try_new(profile.profile_id))
             .transpose()?)
     }
@@ -119,41 +119,6 @@ impl DesktopClient for RpcDesktopClient {
         Ok(mimux_wire::decode_terminal_shell_lifecycle(
             settings.active_terminal_shell_lifecycle,
         )?)
-    }
-
-    async fn create_session(
-        &self,
-        project: &ProjectId,
-        session: &SessionName,
-    ) -> anyhow::Result<()> {
-        self.connection()
-            .await?
-            .projects()
-            .create_project_terminal_sessions(request(pb::CreateProjectTerminalSessionsRequest {
-                project_id: project.to_string(),
-                session_names: vec![session.to_string()],
-                host: None,
-            }))
-            .await?;
-        Ok(())
-    }
-
-    async fn create_remote_session(
-        &self,
-        host: &RemoteHost,
-        project: &ProjectId,
-        session: &SessionName,
-    ) -> anyhow::Result<()> {
-        self.connection()
-            .await?
-            .projects()
-            .create_project_terminal_sessions(request(pb::CreateProjectTerminalSessionsRequest {
-                project_id: project.to_string(),
-                session_names: vec![session.to_string()],
-                host: Some(host.to_string()),
-            }))
-            .await?;
-        Ok(())
     }
 
     async fn delete_session(&self, session: &HostSession) -> anyhow::Result<()> {
@@ -192,6 +157,22 @@ impl DesktopClient for RpcDesktopClient {
             .close_profile_terminal_tabs(request(pb::CloseProfileTerminalTabsRequest {
                 profile_id: *profile.as_ref(),
                 sessions: vec![pb::HostSessionName::from(session)],
+            }))
+            .await?;
+        Ok(())
+    }
+
+    async fn add_profile_project(
+        &self,
+        profile: ProfileId,
+        project: &ProjectId,
+    ) -> anyhow::Result<()> {
+        self.connection()
+            .await?
+            .profiles()
+            .add_profile_projects(request(pb::AddProfileProjectsRequest {
+                profile_id: *profile.as_ref(),
+                project_ids: vec![project.to_string()],
             }))
             .await?;
         Ok(())

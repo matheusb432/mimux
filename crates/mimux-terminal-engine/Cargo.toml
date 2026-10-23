@@ -1,0 +1,21 @@
+[package]
+name = "mimux-terminal-engine"
+version.workspace = true
+edition.workspace = true
+description = "Mimux terminal engine: VT parsing, terminal state, render snapshots, and input encoding over libghostty-vt."
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# Linux only: the engine serves the Linux desktop client, and other platforms' workspace builds
+# should not need Zig or the Ghostty source.
+[target.'cfg(target_os = "linux")'.dependencies]
+bitflags = { workspace = true }
+# Patched to the vendored upstream master, which still declares 0.2.1; see
+# vendor/libghostty-vt/MIMUX-PATCH.md. Without `kitty-graphics` its allocator helpers are dead
+# code and warn on every build.
+libghostty-vt = { version = "=0.2.1", default-features = false, features = ["kitty-graphics"] }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

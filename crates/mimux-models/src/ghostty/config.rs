@@ -1,0 +1,428 @@
+//! The subset of Ghostty's configuration that Mimux's native terminal applies.
+//!
+//! Values follow [Ghostty 1.3.1](https://ghostty.org/docs/config/reference) on Linux;
+//! `mimux_wire::ghostty::config` decodes them from configuration files.
+
+use std::{
+    fmt::{self, Display, Formatter},
+    time::Duration,
+};
+
+use thiserror::Error;
+
+use super::{FontFamily, ShaderPath, Theme};
+use crate::rgb_color::RgbColor;
+
+pub mod keybind;
+
+use keybind::KeybindDirective;
+
+/// The configuration Ghostty resolves after themes, includes, and repeated keys apply.
+/// `Default` holds Ghostty's Linux defaults.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GhosttyConfig {
+    pub font_family: FontFamilies,
+    /// OpenType features applied to every font, in configuration order.
+    pub font_features: Vec<FontFeature>,
+    pub font_size: FontSizePoints,
+    /// The theme files whose settings apply beneath this configuration.
+    pub theme: Option<ThemeSelection>,
+    pub palette: PaletteOverrides,
+    pub background: RgbColor,
+    pub foreground: RgbColor,
+    /// `None` lets the terminal choose.
+    pub cursor_color: Option<TerminalColor>,
+    /// `None` lets the terminal choose.
+    pub cursor_text: Option<TerminalColor>,
+    /// `None` inverts the window colors.
+    pub selection_background: Option<TerminalColor>,
+    /// `None` inverts the window colors.
+    pub selection_foreground: Option<TerminalColor>,
+    pub background_opacity: BackgroundOpacity,
+    pub window_padding_x: WindowPadding,
+    pub window_padding_y: WindowPadding,
+    pub window_padding_balance: bool,
+    pub cursor_style: CursorStyle,
+    /// `None` blinks and honors DEC mode 12; a value ignores that mode.
+    pub cursor_style_blink: Option<bool>,
+    /// Shaders run in order, each reading the previous one's output.
+    pub custom_shaders: Vec<CustomShader>,
+    pub custom_shader_animation: CustomShaderAnimation,
+    /// Changes applied in order over Ghostty's default bindings.
+    pub keybinds: Vec<KeybindDirective>,
+    pub copy_on_select: CopyOnSelect,
+    /// Whether pastes that could run commands wait for confirmation.
+    pub clipboard_paste_protection: bool,
+    /// The longest gap between the clicks of a double or triple click.
+    pub click_repeat_interval: Duration,
+    pub mouse_scroll_multiplier: MouseScrollMultiplier,
+}
+
+impl Default for GhosttyConfig {
+    fn default() -> Self {
+        Self {
+            font_family: FontFamilies::default(),
+            font_features: Vec::new(),
+            font_size: FontSizePoints::default(),
+            theme: None,
+            palette: PaletteOverrides::default(),
+            background: RgbColor::from_rgb(0x28, 0x2c, 0x34),
+            foreground: RgbColor::from_rgb(0xff, 0xff, 0xff),
+            cursor_color: None,
+            cursor_text: None,
+            selection_background: None,
+            selection_foreground: None,
+            background_opacity: BackgroundOpacity::OPAQUE,
+            window_padding_x: WindowPadding::default(),
+            window_padding_y: WindowPadding::default(),
+            window_padding_balance: false,
+            cursor_style: CursorStyle::Block,
+            cursor_style_blink: None,
+            custom_shaders: Vec::new(),
+            custom_shader_animation: CustomShaderAnimation::Focused,
+            keybinds: Vec::new(),
+            copy_on_select: CopyOnSelect::Selection,
+            clipboard_paste_protection: true,
+            click_repeat_interval: CLICK_REPEAT_INTERVAL_DEFAULT,
+            mouse_scroll_multiplier: MouseScrollMultiplier::default(),
+        }
+    }
+}
+
+/// Ghostty's `click-repeat-interval` on Linux, where `0` selects it.
+pub const CLICK_REPEAT_INTERVAL_DEFAULT: Duration = Duration::from_millis(500);
+
+/// Font families per style, each in fallback order. An empty list uses Ghostty's built-in font.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct FontFamilies {
+    pub regular: Vec<FontFamily>,
+    pub bold: Vec<FontFamily>,
+    pub italic: Vec<FontFamily>,
+    pub bold_italic: Vec<FontFamily>,
+}
+
+/// An OpenType feature setting such as `-calt` or `cv01=2`.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct FontFeature {
+    pub tag: FontFeatureTag,
+    /// `0` disables the feature, `1` enables it, and larger values select alternates.
+    pub value: u32,
+}
+
+/// A four-character OpenType feature tag of printable ASCII, such as `calt`.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct FontFeatureTag([u8; 4]);
+
+impl FontFeatureTag {
+    pub fn try_new(bytes: [u8; 4]) -> Result<Self, GhosttyConfigValueError> {
+        if !bytes.iter().all(|byte| (b' '..=b'~').contains(byte)) {
+            return Err(GhosttyConfigValueError::FontFeatureTag);
+        }
+        Ok(Self(bytes))
+    }
+
+    #[must_use]
+    pub const fn bytes(self) -> [u8; 4] {
+        self.0
+    }
+}
+
+impl Display for FontFeatureTag {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        self.0
+            .iter()
+            .try_for_each(|byte| formatter.write_fmt(format_args!("{}", char::from(*byte))))
+    }
+}
+
+/// A font size in points; fractional sizes select the nearest pixel size.
+#[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
+pub struct FontSizePoints(f32);
+
+impl FontSizePoints {
+    pub const DEFAULT: Self = Self(12.0);
+
+    pub fn try_new(points: f32) -> Result<Self, GhosttyConfigValueError> {
+        if !points.is_finite() || points <= 0.0 {
+            return Err(GhosttyConfigValueError::FontSize);
+        }
+        Ok(Self(points))
+    }
+
+    #[must_use]
+    pub const fn points(self) -> f32 {
+        self.0
+    }
+}
+
+impl Default for FontSizePoints {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// Background opacity from fully transparent (`0`) to opaque (`1`).
+#[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
+pub struct BackgroundOpacity(f64);
+
+impl BackgroundOpacity {
+    pub const OPAQUE: Self = Self(1.0);
+
+    pub fn try_new(opacity: f64) -> Result<Self, GhosttyConfigValueError> {
+        if !(0.0..=1.0).contains(&opacity) {
+            return Err(GhosttyConfigValueError::BackgroundOpacity);
+        }
+        Ok(Self(opacity))
+    }
+
+    /// Clamps finite values into range, as Ghostty does; `NaN` has no opacity.
+    pub fn clamped(opacity: f64) -> Result<Self, GhosttyConfigValueError> {
+        Self::try_new(opacity.clamp(0.0, 1.0))
+    }
+
+    #[must_use]
+    pub const fn value(self) -> f64 {
+        self.0
+    }
+}
+
+/// Padding in points on both sides of one axis: left and right, or top and bottom.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct WindowPadding {
+    pub start_points: u32,
+    pub end_points: u32,
+}
+
+impl Default for WindowPadding {
+    fn default() -> Self {
+        Self {
+            start_points: 2,
+            end_points: 2,
+        }
+    }
+}
+
+/// The theme for each desktop color scheme; a single name applies to both.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ThemeSelection {
+    pub light: Theme,
+    pub dark: Theme,
+}
+
+impl ThemeSelection {
+    #[must_use]
+    pub fn for_scheme(&self, scheme: ColorScheme) -> &Theme {
+        match scheme {
+            ColorScheme::Light => &self.light,
+            ColorScheme::Dark => &self.dark,
+        }
+    }
+
+    /// Whether the theme changes with the desktop color scheme.
+    #[must_use]
+    pub fn follows_scheme(&self) -> bool {
+        self.light != self.dark
+    }
+}
+
+/// The desktop color scheme that selects between light and dark themes.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum ColorScheme {
+    #[default]
+    Light,
+    Dark,
+}
+
+/// Explicitly configured palette entries; unset entries keep the terminal's default palette.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PaletteOverrides([Option<RgbColor>; 256]);
+
+impl PaletteOverrides {
+    #[must_use]
+    pub fn get(&self, index: u8) -> Option<RgbColor> {
+        self.0[usize::from(index)]
+    }
+
+    pub fn set(&mut self, index: u8, color: RgbColor) {
+        self.0[usize::from(index)] = Some(color);
+    }
+
+    /// Set entries in index order.
+    pub fn iter(&self) -> impl Iterator<Item = (u8, RgbColor)> + '_ {
+        (0..=u8::MAX).filter_map(|index| self.get(index).map(|color| (index, color)))
+    }
+}
+
+impl Default for PaletteOverrides {
+    fn default() -> Self {
+        Self([None; 256])
+    }
+}
+
+/// A color that is fixed or follows the colors of the cell it covers.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum TerminalColor {
+    Rgb(RgbColor),
+    CellForeground,
+    CellBackground,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum CursorStyle {
+    Block,
+    Bar,
+    Underline,
+    BlockHollow,
+}
+
+/// A shader file and whether its absence is reported.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CustomShader {
+    pub path: ShaderPath,
+    /// A `?` prefix makes a missing file silent.
+    pub optional: bool,
+}
+
+/// When shaders run their animation loop.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum CustomShaderAnimation {
+    /// Ghostty's `false`: render only when the terminal changes.
+    Disabled,
+    /// Ghostty's `true`: animate while the surface is focused.
+    Focused,
+    Always,
+}
+
+/// Where selected text is copied without an explicit copy action.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum CopyOnSelect {
+    /// Ghostty's `false`.
+    Disabled,
+    /// Ghostty's `true`: the primary selection clipboard.
+    Selection,
+    /// The selection and system clipboards.
+    Clipboard,
+}
+
+/// How far scrolling moves per wheel step or touchpad pixel, per kind of device.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MouseScrollMultiplier {
+    /// Devices that report pixels, such as touchpads.
+    pub precision: ScrollMultiplier,
+    /// Devices that report steps, such as mouse wheels.
+    pub discrete: ScrollMultiplier,
+}
+
+impl Default for MouseScrollMultiplier {
+    fn default() -> Self {
+        Self {
+            precision: ScrollMultiplier(1.0),
+            discrete: ScrollMultiplier(3.0),
+        }
+    }
+}
+
+/// A scroll distance factor from 0.01 to 10,000, the range Ghostty clamps to.
+#[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
+pub struct ScrollMultiplier(f64);
+
+impl ScrollMultiplier {
+    const MIN: f64 = 0.01;
+    const MAX: f64 = 10_000.0;
+
+    /// Clamps `factor` into range, as Ghostty does; `NaN` has no factor.
+    pub fn clamped(factor: f64) -> Result<Self, GhosttyConfigValueError> {
+        if factor.is_nan() {
+            return Err(GhosttyConfigValueError::ScrollMultiplier);
+        }
+        Ok(Self(factor.clamp(Self::MIN, Self::MAX)))
+    }
+
+    #[must_use]
+    pub const fn value(self) -> f64 {
+        self.0
+    }
+}
+
+#[derive(Debug, Error, Eq, PartialEq)]
+pub enum GhosttyConfigValueError {
+    #[error("font size must be a positive number of points")]
+    FontSize,
+    #[error("background opacity must be a number from 0 to 1")]
+    BackgroundOpacity,
+    #[error("font feature tags are four printable ASCII characters")]
+    FontFeatureTag,
+    #[error("a scroll multiplier must be a number")]
+    ScrollMultiplier,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numeric_values_reject_values_ghostty_cannot_render() {
+        for points in [0.5, 12.0, 13.5, 400.0] {
+            assert_eq!(FontSizePoints::try_new(points).unwrap().points(), points);
+        }
+        for points in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            assert_eq!(
+                FontSizePoints::try_new(points),
+                Err(GhosttyConfigValueError::FontSize)
+            );
+        }
+        for opacity in [0.0, 0.85, 1.0] {
+            assert_eq!(
+                BackgroundOpacity::try_new(opacity).unwrap().value(),
+                opacity
+            );
+        }
+        for opacity in [-0.1, 1.1, f64::NAN] {
+            assert!(BackgroundOpacity::try_new(opacity).is_err());
+        }
+        assert_eq!(BackgroundOpacity::clamped(9.0).unwrap().value(), 1.0);
+        assert_eq!(BackgroundOpacity::clamped(-3.0).unwrap().value(), 0.0);
+        assert!(BackgroundOpacity::clamped(f64::NAN).is_err());
+        assert_eq!(ScrollMultiplier::clamped(0.5).unwrap().value(), 0.5);
+        assert_eq!(ScrollMultiplier::clamped(0.0).unwrap().value(), 0.01);
+        assert_eq!(
+            ScrollMultiplier::clamped(f64::INFINITY).unwrap().value(),
+            10_000.0
+        );
+        assert_eq!(
+            ScrollMultiplier::clamped(f64::NAN),
+            Err(GhosttyConfigValueError::ScrollMultiplier)
+        );
+    }
+
+    #[test]
+    fn feature_tags_hold_printable_ascii() {
+        assert_eq!(
+            FontFeatureTag::try_new(*b"calt").unwrap().to_string(),
+            "calt"
+        );
+        assert!(FontFeatureTag::try_new(*b"ss 1").is_ok());
+        for bytes in [*b"ca\tt", [b'c', b'a', b'l', 0xc3]] {
+            assert_eq!(
+                FontFeatureTag::try_new(bytes),
+                Err(GhosttyConfigValueError::FontFeatureTag)
+            );
+        }
+    }
+
+    #[test]
+    fn palette_overrides_report_only_set_entries_in_index_order() {
+        let mut palette = PaletteOverrides::default();
+        palette.set(255, RgbColor::from_rgb(1, 2, 3));
+        palette.set(4, RgbColor::from_rgb(4, 5, 6));
+        palette.set(255, RgbColor::from_rgb(7, 8, 9));
+        assert_eq!(
+            palette.iter().collect::<Vec<_>>(),
+            [
+                (4, RgbColor::from_rgb(4, 5, 6)),
+                (255, RgbColor::from_rgb(7, 8, 9))
+            ]
+        );
+        assert_eq!(palette.get(0), None);
+    }
+}

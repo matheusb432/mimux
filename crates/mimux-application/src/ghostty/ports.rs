@@ -1,35 +1,29 @@
 use std::path::Path;
 
 use mimux_models::{
-    HostSession, Profile, ProfileId, Project, ProjectId, RemoteHost, SessionName,
-    TerminalShellLifecycle,
+    HostSession, Profile, ProfileId, ProjectColor, ProjectId, TerminalShellLifecycle,
     ghostty::{ActivationToken, Appearance},
+    terminal_catalog::TerminalCatalog,
 };
 use mimux_wire::ghostty::{Action, SavedSettings, State};
 
 /// Remote capabilities; implementations translate values and forward RPCs.
 pub trait DesktopClient: Send + Sync + 'static {
     fn reconnect(&mut self) -> impl Future<Output = anyhow::Result<()>> + Send;
+    fn refresh_remote_hosts(&self) -> impl Future<Output = anyhow::Result<()>> + Send;
+    fn ensure_session(
+        &self,
+        session: &HostSession,
+    ) -> impl Future<Output = anyhow::Result<()>> + Send;
     fn profiles(&self) -> impl Future<Output = anyhow::Result<Vec<Profile>>> + Send;
-    fn projects(&self) -> impl Future<Output = anyhow::Result<Vec<Project>>> + Send;
-    fn sessions(&self) -> impl Future<Output = anyhow::Result<Vec<SessionName>>> + Send;
+    fn catalog(
+        &self,
+        profile_id: ProfileId,
+    ) -> impl Future<Output = anyhow::Result<TerminalCatalog>> + Send;
     fn active_profile(&self) -> impl Future<Output = anyhow::Result<Option<ProfileId>>> + Send;
     fn terminal_lifecycle(
         &self,
     ) -> impl Future<Output = anyhow::Result<TerminalShellLifecycle>> + Send;
-    fn create_session(
-        &self,
-        project: &ProjectId,
-        session: &SessionName,
-    ) -> impl Future<Output = anyhow::Result<()>> + Send;
-    /// Creates a project's session on another host through the server, which asks that host's
-    /// own Mimux to place it in the project's directory there.
-    fn create_remote_session(
-        &self,
-        host: &RemoteHost,
-        project: &ProjectId,
-        session: &SessionName,
-    ) -> impl Future<Output = anyhow::Result<()>> + Send;
     /// Ends a multiplexer session, on this machine or through its host's own Mimux, and closes
     /// its saved tabs on every client; succeeds when the session is already gone.
     fn delete_session(
@@ -46,8 +40,15 @@ pub trait DesktopClient: Send + Sync + 'static {
         profile: ProfileId,
         session: &HostSession,
     ) -> impl Future<Output = anyhow::Result<()>> + Send;
+    /// Appends a project to the profile's members for every client.
+    fn add_profile_project(
+        &self,
+        profile: ProfileId,
+        project: &ProjectId,
+    ) -> impl Future<Output = anyhow::Result<()>> + Send;
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NativeTab {
     pub id: u64,
     pub key: String,
@@ -55,12 +56,48 @@ pub struct NativeTab {
     pub title: String,
 }
 
+#[derive(Clone, Debug)]
 pub struct NativeSessionTab {
     pub key: String,
     pub session: HostSession,
     pub title: String,
+    /// Absent when the catalog does not list the session.
+    pub project: Option<NativeTabProject>,
 }
 
+/// The project a session tab belongs to, so renderers can group and color its tabs.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NativeTabProject {
+    pub id: ProjectId,
+    pub color: ProjectColor,
+}
+
+/// Why a native tab closed, which decides what happens to its saved tab. Window teardown reports
+/// no closes, so quitting keeps every saved tab.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NativeTabCloseReason {
+    /// The user closed the tab: its saved tab is removed and the session keeps running.
+    User,
+    /// The desktop closed the tab itself, so saved intent already reflects it.
+    Controller,
+    /// The terminal detached or its session ended: the saved tab stays, stopped, until reopened.
+    Detached,
+}
+
+impl NativeTabCloseReason {
+    /// Reads a Ghostty renderer's reason; any reason besides `user` and `controller`, such as a
+    /// process exit, detaches.
+    #[must_use]
+    pub fn from_ghostty(reason: &str) -> Self {
+        match reason {
+            "user" => Self::User,
+            "controller" => Self::Controller,
+            _ => Self::Detached,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct NativeTabUpdate {
     pub close: Vec<u64>,
     pub create: Vec<NativeSessionTab>,
@@ -99,4 +136,21 @@ pub trait DesktopSettings: Send + Sync + 'static {
 /// The companion's local request boundary, consumed by the settings picker.
 pub trait DesktopController: Send + Sync + 'static {
     fn execute(&self, action: Action) -> impl Future<Output = anyhow::Result<State>> + Send;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::NativeTabCloseReason;
+
+    #[test]
+    fn ghostty_reasons_other_than_user_and_controller_detach() {
+        for (reason, expected) in [
+            ("user", NativeTabCloseReason::User),
+            ("controller", NativeTabCloseReason::Controller),
+            ("process", NativeTabCloseReason::Detached),
+            ("", NativeTabCloseReason::Detached),
+        ] {
+            assert_eq!(NativeTabCloseReason::from_ghostty(reason), expected);
+        }
+    }
 }

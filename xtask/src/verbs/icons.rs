@@ -3,7 +3,7 @@ use std::path::Path;
 use anyhow::{Context as _, Result};
 
 /// The managed Ghostty desktop registers this copy; its crate is packaged without the browser's.
-const DESKTOP_ICON: &str = "crates/mimux-infra/src/ghostty/desktop_entry/icon.svg";
+const DESKTOP_ICON: &str = "crates/mimux-wire/src/desktop_entry/icon.svg";
 const ICONS: [(&str, u16); 3] = [
     ("apple-touch-icon.png", 180),
     ("icon-192.png", 192),
@@ -102,8 +102,7 @@ mod tests {
 
     #[test]
     fn desktop_entry_icon_matches_the_canonical_svg() {
-        let committed =
-            include_str!("../../../crates/mimux-infra/src/ghostty/desktop_entry/icon.svg");
+        let committed = include_str!("../../../crates/mimux-wire/src/desktop_entry/icon.svg");
         assert_eq!(
             committed, CANONICAL_SVG,
             "run `cargo run -p xtask -- icons`"

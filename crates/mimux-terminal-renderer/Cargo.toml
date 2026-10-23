@@ -1,0 +1,42 @@
+[package]
+name = "mimux-terminal-renderer"
+version.workspace = true
+edition.workspace = true
+description = "Toolkit-independent terminal renderer for mimux-gui: fonts, shaping, glyph atlases, and cell metrics."
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+mimux-models = { workspace = true }
+thiserror = { workspace = true }
+# Anti-aliases the curved and diagonal sprite paths in place of Ghostty's MPL-2.0 z2d.
+tiny-skia = { version = "0.12.0", default-features = false, features = ["std", "simd"] }
+
+# Font discovery and rasterizing link the system fontconfig and FreeType shared
+# libraries, the same copies GTK loads, so no bundled font library exports
+# symbols into the GTK process.
+[target.'cfg(target_os = "linux")'.dependencies]
+bitflags = { workspace = true }
+bytemuck = { version = "1.25.2", features = ["derive"] }
+freetype-sys = "0.23.0"
+# A pure-Rust loader: the caller supplies the current context's entry points, so the renderer
+# links no GL library.
+glow = { workspace = true }
+# Custom shaders compile as Ghostty 1.3.1's do: glslang to SPIR-V, then SPIRV-Cross to GLSL 430.
+# Both build their vendored C++ sources with the system C++ compiler and link statically. The
+# safe glslang crate supplies only glslang's default resource limits.
+glslang = "0.9.1"
+glslang-sys = "0.9.2"
+spirv-cross-sys = { version = "0.7.4", features = ["glsl"] }
+harfrust = "0.15.0"
+tracing = { workspace = true }
+unicode-properties = { version = "0.1.4", default-features = false, features = ["emoji"] }
+yeslogic-fontconfig-sys = "6.0.1"
+
+[dev-dependencies]
+png = "0.18.1"
+sha2 = { workspace = true }
+
+[lints]
+workspace = true

@@ -13,7 +13,10 @@ pub mod appearance;
 mod projects_draft;
 
 use appearance::ProfileAppearance;
-pub use projects_draft::{PROFILE_PROJECTS_MAX, ProfileProjectsDraft, ProfileProjectsDraftError};
+pub use projects_draft::{
+    PROFILE_PROJECTS_MAX, ProfileProjectChoice, ProfileProjectMembership, ProfileProjectsDraft,
+    ProfileProjectsDraftError,
+};
 
 use crate::terminal_layout::TerminalLayoutId;
 

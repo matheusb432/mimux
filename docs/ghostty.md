@@ -109,7 +109,8 @@ The picker opens on Sessions with its search focused. Each project lists its
 main session, its running numbered sessions such as `mimux-4`, and the
 lowest free number, which Enter starts. Type part of a session's
 name, or of its project's name, and press Enter to open the highlighted result;
-an exact name always ranks first. The highlighted row shows what Enter does:
+an exact name always ranks first, as the [shared search](../crates/mimux-models/src/terminal_catalog/search.rs)
+ranks it for mimux-gui too. The highlighted row shows what Enter does:
 switch to an open tab, attach a running session, or start one that is not
 running. Active projects outside the desktop profile follow its members, dimmed
 and marked `outside profile`; they remain searchable. Enter adds their project
@@ -206,14 +207,14 @@ The desktop opens tmux sessions on the hosts configured as described in
 [Sessions on other hosts](connections.md#sessions-on-other-hosts); a desktop
 and the phone share those tabs through the profile's saved tabs.
 
-The desktop lists each host's default tmux server over SSH, without
-prompting for credentials, when it starts and periodically afterwards. After a
-failed listing, the desktop waits longer before trying that host again, doubling
-the wait with each further failure up to a cap, while other hosts keep the
-interval; a successful listing restores the interval. Opening the picker with
-Ghostty's new-tab button or shortcut, or refreshing a picker, lists every host at
-once, whatever its wait. [The companion](../crates/mimux-cli/src/ghostty/supervisor.rs)
-owns the interval and the cap. A host without a tmux server has no sessions. Sessions
+The [server](../crates/mimux-server/src/remote_hosts.rs) lists each host's default
+tmux server over SSH, without prompting for credentials, and shares its
+observations with the desktop through the [remote host stream](../crates/mimux-wire/proto/mimux/v1/remote_hosts_stream.proto).
+It owns polling, retry backoff, and refresh spacing. Opening the picker with
+Ghostty's new-tab button or shortcut, or refreshing a picker, requests a fresh
+listing of every host; updates arrive as each host answers. A failed listing
+retains the last successful session names for display and reports their host as
+offline. A host without a tmux server has no sessions. Sessions
 whose names follow a project's session grammar appear under that project after
 this machine's sessions, labelled with their host, such as `notebook: alpha-2`;
 search also matches host names. A host shows only sessions it runs and saved

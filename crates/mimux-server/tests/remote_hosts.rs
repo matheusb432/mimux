@@ -32,8 +32,16 @@ const FAKE_SSH: &str = r#"#!/bin/sh
 state="$(dirname "$0")/sessions"
 for argument in "$@"; do remote="$argument"; done
 case "$remote" in
-  *"'list-sessions'"*) cat "$state" ;;
+  *"'list-sessions'"*)
+    if test -f "$state.offline"; then printf 'host unreachable\n' >&2; exit 255; fi
+    cat "$state" ;;
   *"'mimux' 'project' 'sessions'"*) eval "set -- $remote"; printf '%s\n' "$5" >> "$state" ;;
+  *"'mimux' 'terminal' 'scratch'"*)
+    eval "set -- $remote"
+    name="$4"
+    while grep -qx "$name" "$state"; do name="$name-x"; done
+    printf '%s\n' "$name" >> "$state"
+    printf '%s\n' "$name" ;;
   *"'mimux' 'terminal' 'delete'"*)
     eval "set -- $remote"
     grep -qx "$4" "$state" || exit 6
@@ -151,6 +159,10 @@ impl RemoteFixture {
 
     /// Waits for a listing that names exactly `expected`.
     async fn wait_for_listing(&self, expected: &[&str]) {
+        TerminalSessionServiceClient::new(self.channel.clone())
+            .refresh_remote_hosts(pb::RefreshRemoteHostsRequest {})
+            .await
+            .unwrap();
         tokio::time::timeout(Duration::from_secs(15), async {
             while self.listed_sessions().await.is_none_or(|listed| {
                 listed
@@ -218,6 +230,103 @@ fn remote(name: &str) -> HostSession {
         RemoteHost::try_new("notebook".to_owned()).unwrap(),
         SessionName::try_new(name.to_owned()).unwrap(),
     )
+}
+
+#[tokio::test]
+async fn remote_host_stream_shares_listings_mutations_and_last_known_sessions() {
+    let fixture = remote_fixture(&["alpha"]).await;
+    fixture.wait_for_listing(&["alpha"]).await;
+    let mut hosts = support::open_stream(
+        fixture.server.port(),
+        pb::stream_open::Request::RemoteHosts(pb::WatchRemoteHostsRequest {}),
+    )
+    .await;
+    let next = async |stream: &mut support::streaming::ClientStream| {
+        tokio::time::timeout(
+            Duration::from_secs(15),
+            stream.message::<pb::WatchRemoteHostsResponse>(),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap()
+        .remote_hosts
+    };
+    let initial = next(&mut hosts).await;
+    assert_eq!(initial.len(), 1);
+    assert_eq!(initial[0].host, "notebook");
+    assert_eq!(
+        initial[0].listing,
+        Some(pb::remote_host_sessions::Listing::Running(
+            pb::RemoteSessionNames {
+                session_names: vec!["alpha".to_owned()],
+            }
+        ))
+    );
+
+    ProjectServiceClient::new(fixture.channel.clone())
+        .create_project_terminal_sessions(CreateProjectTerminalSessionsRequest {
+            project_id: "ALP".to_owned(),
+            session_names: vec!["alpha-1".to_owned()],
+            host: Some("notebook".to_owned()),
+        })
+        .await
+        .unwrap();
+    let created = next(&mut hosts).await;
+    assert_eq!(
+        created[0].listing,
+        Some(pb::remote_host_sessions::Listing::Running(
+            pb::RemoteSessionNames {
+                session_names: vec!["alpha".to_owned(), "alpha-1".to_owned()],
+            }
+        ))
+    );
+
+    let offline = fixture.sessions.with_extension("offline");
+    std::fs::write(&offline, "").unwrap();
+    TerminalSessionServiceClient::new(fixture.channel.clone())
+        .refresh_remote_hosts(pb::RefreshRemoteHostsRequest {})
+        .await
+        .unwrap();
+    let unreachable = next(&mut hosts).await;
+    assert!(matches!(
+        unreachable[0].listing,
+        Some(pb::remote_host_sessions::Listing::Unreachable(_))
+    ));
+    assert_eq!(
+        unreachable[0].last_known_session_names,
+        ["alpha", "alpha-1"]
+    );
+    let catalog = TerminalSessionServiceClient::new(fixture.channel.clone())
+        .get_terminal_catalog(pb::GetTerminalCatalogRequest {
+            profile_id: fixture.profile_id,
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(catalog.remote_hosts, unreachable);
+    assert!(catalog.sessions.iter().any(|row| {
+        row.session.as_ref().is_some_and(|session| {
+            session.host.as_deref() == Some("notebook") && session.session_name == "alpha-1"
+        }) && row.live
+    }));
+
+    std::fs::remove_file(offline).unwrap();
+    std::fs::write(&fixture.sessions, "alpha-2\n").unwrap();
+    TerminalSessionServiceClient::new(fixture.channel.clone())
+        .refresh_remote_hosts(pb::RefreshRemoteHostsRequest {})
+        .await
+        .unwrap();
+    let recovered = next(&mut hosts).await;
+    assert_eq!(
+        recovered[0].listing,
+        Some(pb::remote_host_sessions::Listing::Running(
+            pb::RemoteSessionNames {
+                session_names: vec!["alpha-2".to_owned()],
+            }
+        ))
+    );
+    assert_eq!(recovered[0].last_known_session_names, Vec::<String>::new());
 }
 
 #[tokio::test]
@@ -324,4 +433,223 @@ async fn profile_tabs_hold_sessions_created_and_listed_on_configured_hosts() {
         .await
         .unwrap_err();
     assert_eq!(missing.code(), tonic::Code::NotFound);
+}
+
+#[tokio::test]
+async fn ensuring_a_remote_session_is_idempotent_and_preserves_tab_intent() {
+    let fixture = remote_fixture(&["alpha-3"]).await;
+    fixture.open_tab(None, "alpha").await.unwrap();
+    let mut terminal = TerminalSessionServiceClient::new(fixture.channel.clone());
+    let ensure = |name: &str| pb::EnsureTerminalSessionRequest {
+        session_name: name.to_owned(),
+        host: Some("notebook".to_owned()),
+    };
+    for name in ["alpha-3", "alpha-1", "alpha-1"] {
+        terminal
+            .ensure_terminal_session(ensure(name))
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        std::fs::read_to_string(&fixture.sessions).unwrap(),
+        "alpha-3\nalpha-1\n"
+    );
+    assert_eq!(
+        fixture.listed_sessions().await.unwrap(),
+        ["alpha-3", "alpha-1"]
+    );
+    let mut tabs = fixture.watch_tabs().await;
+    assert_eq!(next_tabs(&mut tabs).await, ["alpha"]);
+
+    let unknown = terminal
+        .ensure_terminal_session(ensure("unmanaged"))
+        .await
+        .unwrap_err();
+    assert_eq!(unknown.code(), tonic::Code::NotFound);
+    let unknown_host = terminal
+        .ensure_terminal_session(pb::EnsureTerminalSessionRequest {
+            session_name: "alpha".to_owned(),
+            host: Some("unknown".to_owned()),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(unknown_host.code(), tonic::Code::InvalidArgument);
+
+    let ssh = fixture.sessions.with_file_name("ssh");
+    std::fs::write(
+        &ssh,
+        FAKE_SSH.replace(r#">> "$state" ;;"#, r#">> "$state"; exit 1 ;;"#),
+    )
+    .unwrap();
+    terminal
+        .ensure_terminal_session(ensure("alpha-2"))
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&fixture.sessions).unwrap(),
+        "alpha-3\nalpha-1\nalpha-2\n"
+    );
+
+    std::fs::write(&ssh, "#!/bin/sh\nexit 255\n").unwrap();
+    let unavailable = terminal
+        .ensure_terminal_session(ensure("alpha-4"))
+        .await
+        .unwrap_err();
+    assert_eq!(unavailable.code(), tonic::Code::Unavailable);
+    assert!(
+        !std::fs::read_to_string(&fixture.sessions)
+            .unwrap()
+            .contains("alpha-4")
+    );
+}
+
+#[tokio::test]
+async fn scratch_sessions_start_through_the_hosts_mimux_and_publish_its_listing() {
+    let fixture = remote_fixture(&["quake"]).await;
+    fixture.wait_for_listing(&["quake"]).await;
+    let started = TerminalSessionServiceClient::new(fixture.channel.clone())
+        .start_scratch_terminal_session(pb::StartScratchTerminalSessionRequest {
+            name_base: "quake".to_owned(),
+            host: Some("notebook".to_owned()),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(started.session_name, "quake-x");
+    assert_eq!(
+        fixture.listed_sessions().await.unwrap(),
+        ["quake", "quake-x"]
+    );
+
+    std::fs::write(
+        fixture.sessions.with_file_name("ssh"),
+        "#!/bin/sh\nexit 255\n",
+    )
+    .unwrap();
+    let unavailable = TerminalSessionServiceClient::new(fixture.channel.clone())
+        .start_scratch_terminal_session(pb::StartScratchTerminalSessionRequest {
+            name_base: "quake".to_owned(),
+            host: Some("notebook".to_owned()),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(unavailable.code(), tonic::Code::Unavailable);
+}
+
+#[tokio::test]
+async fn remote_session_mutations_wait_for_in_flight_listings() {
+    #[derive(Clone, Copy, Debug)]
+    enum Mutation {
+        Ensure,
+        Create,
+        Delete,
+    }
+
+    let fixture = remote_fixture(&["alpha"]).await;
+    fixture.wait_for_listing(&["alpha"]).await;
+    fixture.open_tab(None, "alpha").await.unwrap();
+    let delayed = FAKE_SSH.replace(
+        r#"    cat "$state" ;;"#,
+        r#"    if mv "$state.listing-armed" "$state.listing-claimed" 2>/dev/null; then
+      cp "$state" "$state.listing-snapshot"
+      : > "$state.listing-started"
+      attempts=0
+      while ! test -f "$state.listing-release"; do
+        attempts=$((attempts + 1))
+        [ "$attempts" -lt 200 ] || exit 1
+        sleep 0.05
+      done
+      cat "$state.listing-snapshot"
+    else
+      cat "$state"
+    fi ;;"#,
+    );
+    std::fs::write(fixture.sessions.with_file_name("ssh"), delayed).unwrap();
+
+    for (operation, expected) in [
+        (Mutation::Ensure, vec!["alpha", "alpha-1"]),
+        (Mutation::Create, vec!["alpha", "alpha-1", "alpha-2"]),
+        (Mutation::Delete, vec!["alpha", "alpha-2"]),
+    ] {
+        let release = hold_next_listing(&fixture).await;
+        let mutation = async {
+            let mut terminal = TerminalSessionServiceClient::new(fixture.channel.clone());
+            match operation {
+                Mutation::Ensure => terminal
+                    .ensure_terminal_session(pb::EnsureTerminalSessionRequest {
+                        session_name: "alpha-1".to_owned(),
+                        host: Some("notebook".to_owned()),
+                    })
+                    .await
+                    .map(|_| ()),
+                Mutation::Create => ProjectServiceClient::new(fixture.channel.clone())
+                    .create_project_terminal_sessions(CreateProjectTerminalSessionsRequest {
+                        project_id: "ALP".to_owned(),
+                        session_names: vec!["alpha-2".to_owned()],
+                        host: Some("notebook".to_owned()),
+                    })
+                    .await
+                    .map(|_| ()),
+                Mutation::Delete => terminal
+                    .delete_terminal_session(pb::DeleteTerminalSessionRequest {
+                        session_name: "alpha-1".to_owned(),
+                        host: Some("notebook".to_owned()),
+                    })
+                    .await
+                    .map(|_| ()),
+            }
+        };
+        tokio::pin!(mutation);
+        let completed = tokio::time::timeout(Duration::from_millis(250), &mut mutation).await;
+        std::fs::write(release, "").unwrap();
+        assert!(
+            completed.is_err(),
+            "{operation:?} overtook an older listing"
+        );
+        tokio::time::timeout(Duration::from_secs(10), &mut mutation)
+            .await
+            .unwrap()
+            .unwrap();
+        match operation {
+            Mutation::Ensure => fixture.open_tab(Some("notebook"), "alpha-1").await.unwrap(),
+            Mutation::Create => fixture.open_tab(Some("notebook"), "alpha-2").await.unwrap(),
+            Mutation::Delete => {}
+        }
+        assert_eq!(fixture.listed_sessions().await.unwrap(), expected);
+        let mut tabs = fixture.watch_tabs().await;
+        assert_eq!(
+            next_tabs(&mut tabs).await,
+            std::iter::once("alpha".to_owned())
+                .chain(
+                    expected
+                        .iter()
+                        .skip(1)
+                        .map(|name| format!("notebook: {name}"))
+                )
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+async fn hold_next_listing(fixture: &RemoteFixture) -> std::path::PathBuf {
+    let started = fixture.sessions.with_extension("listing-started");
+    let release = fixture.sessions.with_extension("listing-release");
+    for path in [&started, &release] {
+        if path.exists() {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+    std::fs::write(fixture.sessions.with_extension("listing-armed"), "").unwrap();
+    TerminalSessionServiceClient::new(fixture.channel.clone())
+        .refresh_remote_hosts(pb::RefreshRemoteHostsRequest {})
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !started.exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    release
 }

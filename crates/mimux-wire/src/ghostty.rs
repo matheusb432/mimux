@@ -3,10 +3,12 @@
 use mimux_models::{
     TerminalTabTitleMode,
     ghostty::{Appearance, InheritedAppearance},
+    terminal_catalog::{TerminalCatalog, search::SearchableSession},
 };
 use serde::{Deserialize, Serialize};
 
 mod appearance;
+pub mod config;
 mod inherited;
 mod tab_title_mode;
 
@@ -22,6 +24,36 @@ pub struct SavedSettings {
 pub struct Catalog {
     pub profiles: Vec<ProfileEntry>,
     pub sessions: Vec<SessionEntry>,
+}
+
+impl From<&TerminalCatalog> for Catalog {
+    fn from(catalog: &TerminalCatalog) -> Self {
+        Self {
+            profiles: catalog
+                .profiles
+                .iter()
+                .map(|profile| ProfileEntry {
+                    id: *profile.id().as_ref(),
+                    name: profile.name().to_string(),
+                    color: profile.appearance().color().rgb().to_string(),
+                })
+                .collect(),
+            sessions: catalog
+                .sessions
+                .iter()
+                .map(|entry| SessionEntry {
+                    project: entry.project.to_string(),
+                    project_name: entry.project_name.to_string(),
+                    host: entry.session.host().map(ToString::to_string),
+                    session: entry.session.name().to_string(),
+                    color: entry.color.to_string(),
+                    live: entry.live,
+                    in_profile: entry.in_profile,
+                    host_offer: entry.host_offer,
+                })
+                .collect(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -51,6 +83,28 @@ pub struct SessionEntry {
     /// project. Absent from companions that predate it.
     #[serde(default)]
     pub host_offer: bool,
+}
+
+impl SearchableSession for SessionEntry {
+    fn session_name(&self) -> &str {
+        &self.session
+    }
+
+    fn project_key(&self) -> &str {
+        &self.project
+    }
+
+    fn project_name(&self) -> &str {
+        &self.project_name
+    }
+
+    fn host_name(&self) -> Option<&str> {
+        self.host.as_deref()
+    }
+
+    fn is_host_offer(&self) -> bool {
+        self.host_offer
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

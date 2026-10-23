@@ -111,10 +111,24 @@ pub enum RemoteHostListing {
     Running(Vec<SessionName>),
     Unreachable {
         reason: String,
+        last_known_sessions: Vec<SessionName>,
     },
 }
 
 impl RemoteHostListing {
+    /// Retains the last successful listing for display without asserting current availability.
+    #[must_use]
+    pub fn sessions_last_known(&self) -> &[SessionName] {
+        match self {
+            Self::Pending => &[],
+            Self::Running(sessions)
+            | Self::Unreachable {
+                last_known_sessions: sessions,
+                ..
+            } => sessions,
+        }
+    }
+
     #[must_use]
     pub fn runs(&self, session: &SessionName) -> bool {
         matches!(self, Self::Running(sessions) if sessions.contains(session))

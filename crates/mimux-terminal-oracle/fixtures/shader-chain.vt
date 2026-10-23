@@ -1,0 +1,4 @@
+\e[41m red \e[42m green \e[44m blue \e[0m two shaders in a row\r\n
+\e[1;33mbold yellow\e[0m \e[36mcyan\e[0m \e[7minverse\e[0m\r\n
+the second reads the first's output\r\n
+\e[48;2;200;120;40m truecolor \e[0m\e[?25l

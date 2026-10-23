@@ -38,6 +38,14 @@ Focusing, minimizing, sending input to, restarting, or changing the user's runni
 Xvfb checks cover X11; reproduce Wayland window lifecycle failures with a private headless Wayland compositor.
 
 Use [Ghostty verification](../ghostty.md#verification) for native desktop runtime checks.
+`just gui launch` runs `mimux-gui` against an isolated server under these rules and checks the [launch contract](../gui.md#launch), launcher entries, log rotation, the window restoring seeded saved tabs, the shown tab drawing its text on X11, an invented custom shader animating it, the session palette over it taking keys, tab keybindings, a configuration edit reloading, and the [quake window](../gui.md#quake-window) beside it; [its recipe](../../just/gui.justfile) owns the display, bus, and scope limits.
+`just gui input` checks [terminal input](../gui.md#input) and [keybindings](../gui.md#keybindings) on X11 under the same rules by driving the `dev-terminal` window with XTEST; change it with keyboard, input method, pointer, selection, clipboard, keybinding, or configuration reload behavior.
+`just oracle references` captures Ghostty 1.3.1 screenshots of the [oracle fixtures](../../crates/mimux-terminal-oracle/fixtures/manifest.toml) under these rules, and `just oracle compare` renders the same fixtures through Mimux's offscreen renderer and reports per-fixture pixel differences with diff images.
+[The oracle recipe](../../just/oracle.justfile) owns the display, bus, scope limits, and software GL both sides draw with; [the oracle crate](../../crates/mimux-terminal-oracle/src/lib.rs) owns the capture procedure, tolerances, and artifact paths.
+Renderer changes finish with `just oracle compare`; inspect a new or changed reference image before trusting it.
+Shader fixtures list invented `.glsl` files beside the manifest; `just oracle references` prints what Ghostty logged about them, since Ghostty draws a fixture whose shader it rejects without any shader.
+[Renderer font tests](../../crates/mimux-terminal-renderer/tests/system_fonts.rs) use the host's fontconfig configuration and packaged fonts, skipping with a message when a font is missing; their Ghostty reference values record how they were measured.
+[Sprite tests](../../crates/mimux-terminal-renderer/src/sprite/tests.rs) compare every sprite with [Ghostty's reference images](../../crates/mimux-terminal-renderer/testdata/ghostty-sprites/PROVENANCE) at four cell sizes and own the edge tolerance of the anti-aliased path sprites.
 When changing renderer setup or packaging, verify the packaged build assets and invoke `mimux ghostty setup` from outside the checkout with isolated configuration, data, and cache paths.
 Launch native runtime checks through the configuration produced by setup.
 
@@ -55,6 +63,13 @@ Discover workload recipes under `just --list`.
 [Directory listing workloads](../../benchmarks/benches/file_listing.rs) measure warm first, middle, and last pages through the production operation and filesystem adapter with `just bench file-listing`.
 [File search workloads](../../benchmarks/benches/file_search.rs) measure warm recursive name matches, path matches, and misses through the production operation and filesystem adapter with `just bench file-search`.
 [Terminal activity workloads](../../benchmarks/benches/terminal_activity.rs) measure title decoding and title/notification normalization through model constructors with `just bench terminal-activity`.
+[Terminal glyph workloads](../../benchmarks/benches/terminal_glyphs.rs) measure shaping and placing a full screen through the native renderer's font grid, with warm caches and from empty atlases, with `just bench terminal-glyphs`; they need the packaged DejaVu Sans Mono font.
+[Terminal frame workloads](../../benchmarks/benches/terminal_frame.rs) measure rebuilding a full screen's cells from an engine frame, warm, cold, and after one typed character, and drawing them on a headless EGL context, with `just bench terminal-frame`; they need the same font and skip the draw cases without EGL.
+[Terminal engine workloads](../../benchmarks/benches/terminal_engine.rs) measure parsing [generated plain, SGR-heavy, and wide or emoji output](../../crates/mimux-terminal-oracle/src/stream.rs) and copying each chunk's damage into a frame with `just bench terminal-engine`.
+`just oracle bench` builds a release `mimux-gui` and measures Ghostty and Mimux back to back on the oracle's private display: throughput, startup, idle CPU, key-to-frame latency, and CPU per frame with and without a custom shader, written as one JSON report under `.artifacts/benchmarks/`; `--terminal` measures one side.
+Mimux's side is the [`mimux-gui dev-terminal` window](../../crates/mimux-gui/src/dev_terminal.rs), which draws a local program through the session window's terminal surface without a server.
+[The runner](../../crates/mimux-terminal-oracle/src/bench.rs) owns the method, measurement order, options, and defaults, launches every window through a `TerminalLauncher`, and reports a measurement as unsupported for a terminal that lacks its feature.
+Run-to-run variance reaches twofold, so compare terminals within one report; its llvmpipe numbers do not establish GPU performance.
 [Browser benchmark support](../../benchmarks/browser/src/lib.rs) owns isolated server and browser processes for performance measurements.
 [Renderer metrics](../../benchmarks/browser/src/browser/metrics.rs) owns CPU and memory collection for the [terminal](../../benchmarks/browser/src/bin/terminal_browser_report.rs) and [file preview](../../benchmarks/browser/src/bin/file_preview_report.rs) reports.
 Playwright remains a benchmark dependency; install its matching browsers with `just install-browsers` before running those workloads.

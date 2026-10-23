@@ -5,6 +5,7 @@ package mimux.v1;
 import "mimux/v1/catalog_changes_stream.proto";
 import "mimux/v1/pairing_stream.proto";
 import "mimux/v1/profile_terminal_tabs_stream.proto";
+import "mimux/v1/remote_hosts_stream.proto";
 import "mimux/v1/system_settings_stream.proto";
 import "mimux/v1/terminal_stream.proto";
 
@@ -20,5 +21,6 @@ message StreamOpen {
     WatchPairingRequest pairing = 4;
     WatchSystemSettingsRequest system_settings = 6;
     WatchCatalogChangesRequest catalog_changes = 7;
+    WatchRemoteHostsRequest remote_hosts = 8;
   }
 }

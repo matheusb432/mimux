@@ -9,7 +9,7 @@ use mimux_wire::ghostty::Action;
 use super::{
     Desktop, change_desktop_profile, close_desktop_session,
     focus_desktop::{self, FocusDesktop},
-    get_desktop_catalog, kill_desktop_session, open_desktop_session,
+    kill_desktop_session, open_desktop_session,
     ports::{DesktopClient, DesktopRenderer, DesktopSettings},
     preview_desktop_appearance::{self, PreviewDesktopAppearance},
     restore_desktop_appearance::{self, RestoreDesktopAppearance},
@@ -33,7 +33,8 @@ pub async fn execute(
         Action::State => {}
         Action::Refresh => {
             client.reconnect().await?;
-            desktop.catalog = get_desktop_catalog::execute((), client).await?;
+            client.refresh_remote_hosts().await?;
+            desktop.catalog = client.catalog(desktop.profile_id).await?;
         }
         Action::Focus { activation_token } => {
             let activation_token = activation_token.map(ActivationToken::try_new).transpose()?;

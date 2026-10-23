@@ -14,6 +14,96 @@ const NAME: &str = "io.github.mimux.TabRegression";
 const DEADLINE: Duration = Duration::from_secs(10);
 
 #[tokio::test]
+#[ignore = "requires a built renderer, Xvfb, and dbus-daemon; run just ghostty test BINARY"]
+async fn tab_batches_validate_before_mutating_and_preserve_keys_on_replay() -> Result<()> {
+    let mut desktop = Desktop::start().await?;
+    let result = timeout(Duration::from_secs(30), async {
+        exercise_batch_requests(&desktop).await?;
+        ensure!(timeout(DEADLINE, desktop.renderer.wait()).await??.success());
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .context("native batch request regression timed out")
+    .and_then(std::convert::identity);
+    desktop.finish(result).await
+}
+
+async fn exercise_batch_requests(desktop: &Desktop) -> Result<()> {
+    let renderer = GhosttyProxy::builder(&desktop.bus)
+        .destination(NAME)?
+        .build()
+        .await?;
+    let (_, initial) = renderer.list_tabs().await?;
+    let arguments = vec!["/bin/cat".to_owned()];
+    let keeper = renderer
+        .create_tab("keeper", &arguments, "Keeper", true)
+        .await?;
+    for (id, _, _) in initial {
+        ensure!(renderer.close_tab(id).await?);
+    }
+    let (_, before) = renderer.list_tabs().await?;
+    let creation = (
+        "replacement".to_owned(),
+        arguments.clone(),
+        "Replacement".to_owned(),
+        false,
+    );
+    let invalid_requests = [
+        vec![(String::new(), arguments.clone(), String::new(), false)],
+        vec![("new".to_owned(), Vec::new(), String::new(), false)],
+        vec![("new".to_owned(), arguments.clone(), "x".repeat(1025), false)],
+        vec![(
+            "new".to_owned(),
+            vec!["x".repeat(65_537)],
+            String::new(),
+            false,
+        )],
+        vec![creation.clone(), creation.clone()],
+        vec![creation.clone(); 65],
+    ];
+    for create in invalid_requests {
+        ensure!(renderer.update_tabs(&[keeper], &create, &[]).await.is_err());
+        ensure!(renderer.list_tabs().await?.1 == before);
+    }
+    ensure!(
+        renderer
+            .update_tabs(
+                &[keeper],
+                std::slice::from_ref(&creation),
+                &["replacement".to_owned(), "replacement".to_owned()],
+            )
+            .await
+            .is_err()
+    );
+    ensure!(renderer.list_tabs().await?.1 == before);
+    renderer
+        .update_tabs(
+            &[keeper],
+            std::slice::from_ref(&creation),
+            &["replacement".to_owned()],
+        )
+        .await?;
+    let (_, replaced) = renderer.list_tabs().await?;
+    ensure!(replaced.len() == 1 && replaced[0].1 == "replacement");
+    renderer
+        .update_tabs(
+            &[keeper],
+            std::slice::from_ref(&creation),
+            &["replacement".to_owned()],
+        )
+        .await?;
+    ensure!(renderer.list_tabs().await?.1 == replaced);
+    ensure!(
+        renderer
+            .create_tab("replacement", &arguments, "Ignored on replay", false)
+            .await?
+            == replaced[0].0
+    );
+    renderer.quit().await?;
+    Ok(())
+}
+
+#[tokio::test]
 #[ignore = "requires a built renderer, Xvfb, dbus-daemon, xdotool, and xwd; run just ghostty test BINARY"]
 async fn departing_terminals_do_not_block_the_window_while_their_children_exit() -> Result<()> {
     let mut desktop = Desktop::start().await?;

@@ -1,4 +1,7 @@
-use mimux_models::{ProjectId, RemoteHost, SessionName, terminal::dimensions::TerminalDimensions};
+use mimux_models::{
+    ProjectId, RemoteHost, ScratchSessionBase, SessionName,
+    terminal::dimensions::TerminalDimensions,
+};
 
 use super::{TerminalClientError, TerminalSession};
 
@@ -18,6 +21,14 @@ pub trait RemoteHostClient: Clone + Send + Sync + 'static {
         project: &ProjectId,
         session: &SessionName,
     ) -> impl Future<Output = anyhow::Result<()>> + Send;
+
+    /// Starts a session outside every project through the host's own Mimux, which places it in
+    /// the home directory there and names it after `base`; returns the name it took.
+    fn start_scratch_session(
+        &self,
+        host: &RemoteHost,
+        base: &ScratchSessionBase,
+    ) -> impl Future<Output = anyhow::Result<SessionName>> + Send;
 
     /// Ends the host's session through its own Mimux, which also closes its saved tabs there;
     /// false when the host has neither.

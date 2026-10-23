@@ -1,0 +1,378 @@
+/* The session window's decorations, after the MUX-0268 top tabs mockup. */
+
+.tab-row {
+  padding: 4px 8px 0 8px;
+  border-bottom: 1px solid rgba(0, 0, 0, 0.45);
+}
+
+.tab {
+  min-height: 35px;
+  padding: 0 6px 0 10px;
+  border-radius: 8px;
+  color: alpha(white, 0.72);
+}
+
+.tab:hover {
+  background-color: alpha(white, 0.04);
+}
+
+.tab.selected {
+  background-color: alpha(white, 0.1);
+  color: white;
+}
+
+.tab-name {
+  font-weight: 600;
+}
+
+.tab-program {
+  color: alpha(white, 0.5);
+  font-size: 0.93em;
+}
+
+.tab.stopped .tab-name,
+.tab.stopped .tab-program {
+  font-style: italic;
+  opacity: 0.55;
+}
+
+.attention-dot {
+  min-width: 8px;
+  min-height: 8px;
+  border-radius: 50%;
+  background-color: #ffb547;
+  box-shadow: 0 0 0 3px rgba(255, 181, 71, 0.18);
+}
+
+.host-badge {
+  min-height: 19px;
+  padding: 0 7px 0 5px;
+  border-radius: 10px;
+  font-size: 0.85em;
+  font-weight: 600;
+  color: #cfe2ff;
+  background-color: rgba(120, 174, 237, 0.16);
+  box-shadow: inset 0 0 0 1px rgba(120, 174, 237, 0.35);
+}
+
+.host-badge.offline {
+  color: alpha(white, 0.5);
+  background-color: alpha(white, 0.05);
+  box-shadow: inset 0 0 0 1px alpha(white, 0.14);
+}
+
+.tab-close {
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0;
+}
+
+.surface-status {
+  background-color: rgba(8, 9, 12, 0.55);
+}
+
+.surface-status-card {
+  padding: 18px 24px;
+  border-radius: 12px;
+  background-color: #38383d;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5), 0 18px 50px rgba(0, 0, 0, 0.55);
+}
+
+.surface-status-detail {
+  color: alpha(white, 0.72);
+}
+
+/* The session palette, after the MUX-0268 command palette mockup. */
+
+.palette-layer.dimming {
+  background-color: rgba(8, 9, 12, 0.55);
+}
+
+.palette {
+  border-radius: 12px;
+  background-color: #38383d;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5), 0 18px 50px rgba(0, 0, 0, 0.55),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.palette-entry {
+  min-height: 58px;
+  padding: 0 18px;
+  border-bottom: 1px solid alpha(white, 0.08);
+  color: alpha(white, 0.5);
+}
+
+.palette-search {
+  font-size: 18px;
+  color: white;
+}
+
+.palette-scope {
+  font-size: 0.9em;
+}
+
+.palette-notice {
+  margin: 8px 18px 0 18px;
+  font-size: 0.93em;
+}
+
+.palette-notice.failure {
+  color: #ffb3b3;
+}
+
+.palette-notice.success {
+  color: #9ccf86;
+}
+
+.palette-notice.hint {
+  color: alpha(white, 0.5);
+}
+
+.palette-rows {
+  padding: 0 8px 4px 8px;
+}
+
+.palette-group {
+  padding: 12px 10px 4px 10px;
+  font-size: 0.85em;
+  font-weight: 700;
+  color: alpha(white, 0.5);
+}
+
+.palette-row {
+  min-height: 52px;
+  padding: 0 12px;
+  border-radius: 9px;
+}
+
+.palette-row:hover {
+  background-color: alpha(white, 0.06);
+}
+
+.palette-row.selected {
+  background-color: rgba(120, 174, 237, 0.18);
+}
+
+.palette-row.dimmed .palette-title,
+.palette-row.dimmed .palette-detail {
+  opacity: 0.6;
+}
+
+.palette-row.offer .palette-title {
+  color: #cfe2ff;
+}
+
+.palette-row.kill {
+  min-height: 64px;
+  background-color: rgba(255, 107, 107, 0.14);
+  box-shadow: inset 0 0 0 1px rgba(255, 107, 107, 0.45);
+}
+
+.palette-row.kill .palette-detail {
+  color: #ffb3b3;
+}
+
+.palette-row.kill .palette-icon {
+  color: #ff9b9b;
+}
+
+.palette-icon {
+  border-radius: 8px;
+  background-color: alpha(white, 0.07);
+  color: alpha(white, 0.72);
+}
+
+.palette-icon.new {
+  background-color: transparent;
+  box-shadow: inset 0 0 0 1px alpha(white, 0.14);
+}
+
+.palette-title {
+  font-weight: 600;
+}
+
+.palette-program {
+  color: alpha(white, 0.5);
+  font-size: 0.93em;
+}
+
+.palette-detail {
+  color: alpha(white, 0.5);
+  font-size: 0.86em;
+}
+
+.palette-verb {
+  color: alpha(white, 0.5);
+  font-size: 0.9em;
+}
+
+.palette-verb .palette-enter {
+  opacity: 0;
+}
+
+.palette-row.selected .palette-verb {
+  color: white;
+  font-weight: 600;
+}
+
+.palette-row.selected .palette-verb .palette-enter {
+  opacity: 1;
+}
+
+.palette-row-button {
+  min-width: 26px;
+  min-height: 26px;
+  padding: 0;
+}
+
+.palette-row .palette-close {
+  opacity: 0;
+}
+
+.palette-row.selected .palette-close,
+.palette-row:hover .palette-close {
+  opacity: 1;
+}
+
+.palette-host-arrow {
+  min-width: 16px;
+  min-height: 16px;
+  padding: 0;
+}
+
+.palette-keep {
+  background-color: alpha(white, 0.1);
+}
+
+.palette-empty,
+.palette-more {
+  padding: 18px;
+  color: alpha(white, 0.5);
+}
+
+.palette-footer {
+  margin-top: 8px;
+  padding: 11px 18px;
+  border-top: 1px solid alpha(white, 0.08);
+  font-size: 0.85em;
+  color: alpha(white, 0.5);
+}
+
+.keycap {
+  padding: 2px 5px;
+  border-radius: 5px;
+  font-size: 0.85em;
+  font-weight: 600;
+  color: alpha(white, 0.72);
+  background-color: alpha(white, 0.08);
+  box-shadow: inset 0 -1px 0 rgba(0, 0, 0, 0.35);
+}
+
+.host-badge.local {
+  color: alpha(white, 0.5);
+  background-color: alpha(white, 0.05);
+  box-shadow: none;
+}
+
+/* The quake window's corner chip and session list, after the MUX-0269 floating chip pick. */
+
+.quake-chip {
+  min-height: 28px;
+  padding: 0 10px;
+  border-radius: 14px;
+  font-size: 0.9em;
+  color: alpha(white, 0.72);
+  background-color: rgba(40, 40, 45, 0.94);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5), 0 6px 18px rgba(0, 0, 0, 0.45);
+}
+
+.quake-crumb-session {
+  font-weight: 600;
+  color: white;
+}
+
+.quake-crumb-separator,
+.quake-position {
+  color: alpha(white, 0.5);
+}
+
+.quake-problem {
+  color: #ffb3b3;
+}
+
+.quake-list {
+  border-radius: 12px;
+  background-color: #38383d;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5), 0 18px 50px rgba(0, 0, 0, 0.55),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.quake-notice {
+  margin: 10px 14px 0 14px;
+  font-size: 0.93em;
+  color: #ffb3b3;
+}
+
+.quake-rows {
+  padding: 4px 6px 6px 6px;
+}
+
+.quake-group {
+  padding: 10px 10px 3px 10px;
+  font-size: 0.85em;
+  font-weight: 700;
+  color: alpha(white, 0.5);
+}
+
+.quake-row {
+  min-height: 44px;
+  padding: 0 10px;
+  border-radius: 9px;
+}
+
+.quake-row:hover {
+  background-color: alpha(white, 0.06);
+}
+
+.quake-row.selected {
+  background-color: rgba(120, 174, 237, 0.18);
+}
+
+.quake-row.current .quake-row-title {
+  color: #cfe2ff;
+}
+
+.quake-row.dimmed .quake-row-title,
+.quake-row.dimmed .quake-row-detail {
+  opacity: 0.6;
+}
+
+.quake-row-title {
+  font-weight: 600;
+}
+
+.quake-row-detail,
+.quake-row-verb {
+  color: alpha(white, 0.5);
+  font-size: 0.86em;
+}
+
+.quake-row-verb {
+  opacity: 0;
+}
+
+.quake-row.selected .quake-row-verb,
+.quake-row:hover .quake-row-verb {
+  opacity: 1;
+}
+
+.quake-row-icon {
+  color: alpha(white, 0.6);
+}
+
+.quake-footer {
+  padding: 9px 14px;
+  border-top: 1px solid alpha(white, 0.08);
+  font-size: 0.85em;
+  color: alpha(white, 0.5);
+}

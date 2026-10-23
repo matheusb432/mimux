@@ -155,6 +155,9 @@ enum Role {
     Frontend,
     RpcClient,
     Client,
+    NativeClient,
+    TerminalEngine,
+    Renderer,
     Automation,
     TestHarness,
     Unclassified,
@@ -169,12 +172,17 @@ const PACKAGE_ROLES: &[(&str, Role)] = &[
     ("mimux-browser", Role::Client),
     ("mimux-cli", Role::Cli),
     ("mimux-client", Role::RpcClient),
+    ("mimux-gui", Role::NativeClient),
+    ("mimux-gui-tests", Role::TestHarness),
     ("mimux-i18n", Role::Frontend),
     ("mimux-infra", Role::Infra),
     ("mimux-native-service", Role::NativeService),
     ("mimux-migrator", Role::Migrator),
     ("mimux-models", Role::Models),
     ("mimux-server", Role::Server),
+    ("mimux-terminal-engine", Role::TerminalEngine),
+    ("mimux-terminal-oracle", Role::TestHarness),
+    ("mimux-terminal-renderer", Role::Renderer),
     ("mimux-transport", Role::Transport),
     ("mimux-ui-contracts", Role::Frontend),
     ("mimux-wire", Role::Wire),
@@ -228,6 +236,11 @@ fn forbidden_rule(source: Role, target: Role) -> Option<&'static str> {
         (Role::Client, _) => {
             "client may depend only on models, wire, transport, or frontend libraries"
         }
+        (Role::NativeClient, _) => {
+            "native client may depend only on models, wire, application, transport, the reusable gRPC client, the terminal engine, or the terminal renderer"
+        }
+        (Role::TerminalEngine, _) => "the terminal engine may depend only on models",
+        (Role::Renderer, _) => "terminal renderer may depend only on models",
         (Role::Automation, _) => {
             "automation may not depend on product or test crates, which every recipe would recompile"
         }
@@ -242,7 +255,7 @@ fn allowed(source: Role, target: Role) -> bool {
         | Role::NativeService
         | Role::Migrator
         | Role::Unclassified => false,
-        Role::Wire => target == Role::Models,
+        Role::Wire | Role::TerminalEngine | Role::Renderer => target == Role::Models,
         Role::Application => matches!(target, Role::Models | Role::Wire | Role::BackendLibrary),
         Role::Infra => matches!(
             target,
@@ -275,6 +288,16 @@ fn allowed(source: Role, target: Role) -> bool {
                 | Role::RpcClient
                 | Role::Models
                 | Role::Wire
+        ),
+        Role::NativeClient => matches!(
+            target,
+            Role::Models
+                | Role::Wire
+                | Role::Application
+                | Role::Transport
+                | Role::RpcClient
+                | Role::TerminalEngine
+                | Role::Renderer
         ),
         Role::Automation => target == Role::Automation,
         Role::TestHarness => true,
@@ -393,6 +416,35 @@ mod tests {
     }
 
     #[test]
+    fn native_client_composes_application_and_rpc_client_without_backend_adapters() {
+        let native_client = classify("mimux-gui").unwrap();
+        for target in [
+            Role::Application,
+            Role::RpcClient,
+            Role::Transport,
+            Role::TerminalEngine,
+        ] {
+            assert!(forbidden_rule(native_client, target).is_none());
+        }
+        for target in [Role::Infra, Role::Server, Role::Cli] {
+            assert!(forbidden_rule(native_client, target).is_some());
+        }
+    }
+
+    #[test]
+    fn terminal_renderer_serves_the_native_client_and_depends_only_on_models() {
+        let renderer = classify("mimux-terminal-renderer").unwrap();
+        assert!(forbidden_rule(Role::NativeClient, renderer).is_none());
+        assert!(forbidden_rule(renderer, Role::Models).is_none());
+        for target in [Role::Wire, Role::Application, Role::Infra, Role::RpcClient] {
+            assert!(forbidden_rule(renderer, target).is_some());
+        }
+        for source in [Role::Server, Role::Client, Role::Cli] {
+            assert!(forbidden_rule(source, renderer).is_some());
+        }
+    }
+
+    #[test]
     fn infrastructure_uses_wire_contracts_without_process_roots_or_rpc_clients() {
         assert!(forbidden_rule(Role::Infra, Role::Wire).is_none());
         for target in [Role::Cli, Role::Server, Role::RpcClient] {
@@ -411,6 +463,20 @@ mod tests {
     #[test]
     fn installable_package_is_a_distribution_root() {
         assert!(matches!(classify("mimux"), Some(Role::Distribution)));
+    }
+
+    #[test]
+    fn terminal_engine_depends_only_on_models() {
+        let engine = classify("mimux-terminal-engine").unwrap();
+        assert!(forbidden_rule(engine, Role::Models).is_none());
+        for target in [
+            Role::Wire,
+            Role::Application,
+            Role::RpcClient,
+            Role::Frontend,
+        ] {
+            assert!(forbidden_rule(engine, target).is_some());
+        }
     }
 
     #[test]

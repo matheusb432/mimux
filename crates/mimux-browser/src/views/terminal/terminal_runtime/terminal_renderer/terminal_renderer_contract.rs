@@ -1,9 +1,8 @@
 //! Terminal renderer contract and xterm.js adapter selection.
 
-use mimux_wire::terminal::TerminalDimensions;
+use mimux_wire::terminal::{TerminalDimensions, input::TerminalInput};
 
 use super::super::super::terminal_model::{
-    terminal_input::TerminalInput,
     terminal_pointer_input::MouseTracking,
     terminal_selection::{TerminalSelectionEndpoints, TerminalSelectionRange},
 };

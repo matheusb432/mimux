@@ -41,6 +41,7 @@ pub async fn execute(
                 key: key.clone(),
                 session: tab.session.clone(),
                 title: desktop.tab_title(&tab.session),
+                project: desktop.tab_project(&tab.session),
             });
         }
     }

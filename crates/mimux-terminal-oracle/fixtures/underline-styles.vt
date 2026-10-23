@@ -1,0 +1,5 @@
+\e[4msingle\e[24m \e[4:2mdouble\e[24m \e[4:3mcurly\e[24m \e[4:4mdotted\e[24m \e[4:5mdashed\e[24m\r\n
+\e[4:3;58:2::255:80:80mcurly red line\e[59;24m \e[4;58;5;33msingle palette 33\e[0m\r\n
+\e[4;32mgreen text\e[0m \e[4:2;41mdouble on red\e[0m\r\n
+\e[4;9munderline and strike\e[0m \e[1;4mbold under\e[0m\r\n
+\e[4:3mgyp qj\e[24m \e[4:4mgyp qj\e[24m \e[4:5mgyp qj\e[24m\e[?25l

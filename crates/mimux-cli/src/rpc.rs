@@ -3,7 +3,6 @@ use mimux_models::connections::ConfiguredServerPort;
 pub(crate) mod desktop_client;
 
 use mimux_client::MimuxClient;
-use tonic::metadata::MetadataValue;
 
 use crate::error::Error;
 
@@ -112,13 +111,7 @@ fn project_update_warnings(error: &mimux_client::RpcError) -> String {
 }
 
 pub(crate) async fn connect(port: ConfiguredServerPort) -> Result<MimuxClient, Error> {
-    let credential = crate::host_credential::read()?;
-    let authorization = format!("Bearer {}", credential.expose())
-        .parse::<MetadataValue<_>>()
-        .map_err(|_| Error::Unavailable("the host credential is invalid".to_owned()))?;
-    MimuxClient::connect_authenticated(format!("http://127.0.0.1:{port}"), authorization)
-        .await
-        .map_err(|error| Error::Unavailable(format!("connecting to Mimux failed: {error}")))
+    Ok(mimux_client::local_server::connect(port).await?)
 }
 
 #[cfg(test)]

@@ -13,4 +13,8 @@ test binary:
 
 # Check the integration's Zig formatting with its pinned compiler.
 fmt-check:
-    docker run --rm --volume {{ quote(justfile_directory() / "crates/mimux-infra/src/ghostty/setup") }}:/source:ro mimux-ghostty-builder:1.3.1 zig fmt --check control.zig
+    docker run --rm --cpus=1 --memory=1g --pids-limit=128 --volume {{ quote(justfile_directory() / "crates/mimux-infra/src/ghostty/setup") }}:/source:ro mimux-ghostty-builder:1.3.1 zig fmt --check control.zig control
+
+# Check request limits and batch capacity without GTK, D-Bus, or a display.
+test-requests:
+    docker run --rm --cpus=1 --memory=1g --pids-limit=128 --volume {{ quote(justfile_directory() / "crates/mimux-infra/src/ghostty/setup") }}:/source:ro mimux-ghostty-builder:1.3.1 zig test --cache-dir /tmp/zig-cache control/request.zig

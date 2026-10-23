@@ -1,0 +1,565 @@
+#![allow(clippy::unwrap_used, reason = "unwrap can be used in test setup")]
+
+use mimux_models::{
+    Profile, ProfileFileFilter, ProfileName, ProjectMuxSessionName, ProjectName, ProjectPath,
+    ProjectStatus, RemoteHostListing, RemoteHostSessions, SessionName,
+    profiles::appearance::ProfileAppearance,
+};
+
+use super::*;
+
+/// `Work` holds `alpha` and `beta`; `gamma` is active outside it. This machine runs `alpha` and
+/// `beta-1`; `notebook` runs `alpha` and `rig` does not answer.
+struct Fixture {
+    catalog: TerminalCatalog,
+    tabs: Vec<(NativeTabId, HostSession, bool)>,
+    palette: Palette,
+    hideable: bool,
+    profile_bound: bool,
+}
+
+fn session(name: &str) -> SessionName {
+    SessionName::try_new(name.to_owned()).unwrap()
+}
+
+fn local(name: &str) -> HostSession {
+    HostSession::local(session(name))
+}
+
+fn host(name: &str) -> RemoteHost {
+    RemoteHost::try_new(name.to_owned()).unwrap()
+}
+
+fn remote(host_name: &str, name: &str) -> HostSession {
+    HostSession::remote(host(host_name), session(name))
+}
+
+fn project_id(id: &str) -> ProjectId {
+    ProjectId::try_new(id.to_owned()).unwrap()
+}
+
+fn profile(id: i64, name: &str, projects: &[&str]) -> Profile {
+    Profile::try_new(
+        ProfileId::try_new(id).unwrap(),
+        ProfileName::try_new(name.to_owned()).unwrap(),
+        projects.iter().map(|id| project_id(id)),
+        ProfileFileFilter::ProfileProjects,
+        ProfileAppearance::try_new("code", "#ef72a8").unwrap(),
+    )
+    .unwrap()
+}
+
+fn project(id: &str, session: &str) -> Project {
+    Project::new(
+        project_id(id),
+        ProjectName::try_new(format!("{session} project")).unwrap(),
+        ProjectMuxSessionName::try_new(session.to_owned()).unwrap(),
+        ProjectPath::try_new(format!("/work/{session}").into()).unwrap(),
+        Some(ProjectColor::default()),
+        ProjectStatus::Active,
+    )
+}
+
+fn profiles() -> Vec<Profile> {
+    vec![
+        profile(1, "Work", &["ALP", "BET"]),
+        profile(2, "Phone", &["GAM"]),
+    ]
+}
+
+fn projects() -> Vec<Project> {
+    vec![
+        project("ALP", "alpha"),
+        project("BET", "beta"),
+        project("GAM", "gamma"),
+    ]
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let hosts = vec![
+            RemoteHostSessions {
+                host: host("notebook"),
+                listing: RemoteHostListing::Running(vec![session("alpha")]),
+            },
+            RemoteHostSessions {
+                host: host("rig"),
+                listing: RemoteHostListing::Unreachable {
+                    reason: "connection refused".to_owned(),
+                    last_known_sessions: Vec::new(),
+                },
+            },
+        ];
+        let catalog = TerminalCatalog::from_sources(
+            ProfileId::try_new(1).unwrap(),
+            profiles(),
+            &projects(),
+            &[session("alpha"), session("beta-1")],
+            hosts,
+            &[],
+        );
+        Self {
+            catalog,
+            tabs: Vec::new(),
+            palette: Palette::default(),
+            hideable: true,
+            profile_bound: true,
+        }
+    }
+
+    fn context(&self) -> PaletteContext<'_> {
+        PaletteContext {
+            catalog: Some(&self.catalog),
+            profile_id: Some(ProfileId::try_new(1).unwrap()),
+            profile_bound: self.profile_bound,
+            tabs: self
+                .tabs
+                .iter()
+                .map(|(id, session, stopped)| TabContext {
+                    id: *id,
+                    session,
+                    stopped: *stopped,
+                    program: None,
+                })
+                .collect(),
+            hideable: self.hideable,
+        }
+    }
+
+    fn command(&mut self, command: PaletteCommand) -> Option<PaletteEffect> {
+        let catalog = self.catalog.clone();
+        let tabs = self.tabs.clone();
+        let context = PaletteContext {
+            catalog: Some(&catalog),
+            profile_id: Some(ProfileId::try_new(1).unwrap()),
+            profile_bound: self.profile_bound,
+            tabs: tabs
+                .iter()
+                .map(|(id, session, stopped)| TabContext {
+                    id: *id,
+                    session,
+                    stopped: *stopped,
+                    program: None,
+                })
+                .collect(),
+            hideable: self.hideable,
+        };
+        self.palette.command(command, &context)
+    }
+
+    fn search(&mut self, query: &str) {
+        assert_eq!(
+            self.command(PaletteCommand::SetText(query.to_owned())),
+            None
+        );
+    }
+
+    fn view(&self) -> PaletteView {
+        self.palette.view(&self.context())
+    }
+
+    /// Each row as `section: title (host) -> verb`.
+    fn rows(&self) -> Vec<String> {
+        self.view()
+            .rows
+            .iter()
+            .map(|row| {
+                let host = match &row.host {
+                    Some(HostChip::Remote { host, offline, .. }) => {
+                        format!(
+                            " ({}{})",
+                            host.text,
+                            if *offline { ", offline" } else { "" }
+                        )
+                    }
+                    Some(HostChip::Local) | None => String::new(),
+                };
+                format!(
+                    "{}: {}{host} -> {}",
+                    row.section.title(),
+                    row.title.text,
+                    row.verb
+                )
+            })
+            .collect()
+    }
+
+    fn selected(&self) -> Option<String> {
+        self.view().selected_row().map(|row| row.title.text.clone())
+    }
+
+    /// Selects the row titled `title`.
+    fn select(&mut self, title: &str) {
+        let index = self
+            .view()
+            .rows
+            .iter()
+            .position(|row| row.title.text == title)
+            .unwrap();
+        assert_eq!(self.command(PaletteCommand::Select(index)), None);
+    }
+
+    fn request(&mut self, command: PaletteCommand) -> PaletteRequest {
+        request(self.command(command))
+    }
+}
+
+/// The request `effect` asks the desktop; the test fails without one.
+fn request(effect: Option<PaletteEffect>) -> PaletteRequest {
+    effect
+        .and_then(|effect| match effect {
+            PaletteEffect::Request(request) => Some(request),
+            _ => None,
+        })
+        .unwrap()
+}
+
+fn tab(id: u64) -> NativeTabId {
+    NativeTabId::for_tests(id)
+}
+
+#[test]
+fn rows_split_existing_sessions_from_new_ones_and_name_their_host_and_enter_action() {
+    let mut fixture = Fixture::new();
+    fixture.tabs = vec![(tab(7), local("alpha"), false)];
+
+    assert_eq!(
+        fixture.rows(),
+        [
+            "Sessions: alpha -> Switch to tab",
+            "Sessions: alpha (notebook) -> Attach",
+            "Sessions: beta-1 -> Attach",
+            "Start new: New alpha-1 -> Start session",
+            "Start new: New alpha-1 (notebook) -> Start on notebook",
+            "Start new: New beta -> Start session",
+            "Start new: New beta-2 -> Start session",
+            "Start new: New beta (notebook) -> Start on notebook",
+            "Start new: New gamma -> Add & open",
+            "Start new: New gamma-1 -> Add & open",
+            "Start new: New gamma (notebook) -> Add & open",
+        ]
+    );
+    let view = fixture.view();
+    assert_eq!(view.rows.iter().filter(|row| row.dimmed).count(), 3);
+    assert_eq!(view.rows[0].tab, Some(tab(7)));
+    assert_eq!(view.rows[0].detail.text, "Open tab · alpha project");
+}
+
+#[test]
+fn a_window_with_its_own_sessions_opens_every_projects_sessions_alike() {
+    let mut fixture = Fixture::new();
+    fixture.profile_bound = false;
+    fixture.search("gamma");
+
+    let view = fixture.view();
+    let row = view.selected_row().unwrap();
+    assert_eq!(row.title.text, "New gamma");
+    assert_eq!(row.verb, "Start session");
+    assert_eq!(row.detail.text, "New session in gamma project");
+    assert!(view.rows.iter().all(|row| !row.dimmed));
+    let request = fixture.request(PaletteCommand::Activate);
+    assert_eq!(request.kind, PaletteRequestKind::Open(local("gamma")));
+}
+
+#[test]
+fn a_stopped_tab_reattaches_and_an_offer_on_an_offline_host_reports_it() {
+    let mut fixture = Fixture::new();
+    fixture.tabs = vec![(tab(7), local("alpha"), true)];
+    let mut chosen = HashMap::new();
+    chosen.insert(project_id("ALP"), host("rig"));
+    fixture.palette.chosen_offer_hosts = chosen;
+
+    let rows = fixture.rows();
+    assert_eq!(rows[0], "Sessions: alpha -> Reattach");
+    assert!(
+        rows.contains(&"Start new: New alpha (rig, offline) -> Offline".to_owned()),
+        "{rows:#?}"
+    );
+
+    fixture.select("New alpha");
+    assert_eq!(fixture.command(PaletteCommand::Activate), None);
+    assert_eq!(
+        fixture.view().notice,
+        Some(Notice::Failure(
+            "rig is unreachable: connection refused".to_owned()
+        ))
+    );
+    fixture.select("alpha");
+    let request = fixture.request(PaletteCommand::Activate);
+    assert_eq!(request.kind, PaletteRequestKind::Open(local("alpha")));
+}
+
+#[test]
+fn an_exact_name_is_selected_first_even_among_new_sessions() {
+    let mut fixture = Fixture::new();
+    fixture.search("beta");
+
+    assert_eq!(fixture.rows()[0], "Sessions: beta-1 -> Attach");
+    assert_eq!(fixture.selected().as_deref(), Some("New beta"));
+    let request = fixture.request(PaletteCommand::Activate);
+    assert_eq!(request.kind, PaletteRequestKind::Open(local("beta")));
+}
+
+#[test]
+fn search_matches_projects_and_hosts_and_marks_matched_characters() {
+    let mut fixture = Fixture::new();
+    fixture.search("noteb");
+    let view = fixture.view();
+    assert!(view.rows.iter().all(|row| matches!(
+        &row.host,
+        Some(HostChip::Remote { host, .. }) if host.positions == [0, 1, 2, 3, 4]
+    )));
+
+    fixture.search("gamma proj");
+    let view = fixture.view();
+    let row = view.selected_row().unwrap();
+    assert_eq!(row.title.text, "New gamma");
+    assert_eq!(
+        row.detail.text,
+        "New session in gamma project, outside this profile"
+    );
+    let marked: String = row
+        .detail
+        .positions
+        .iter()
+        .map(|position| row.detail.text.chars().nth(*position).unwrap())
+        .collect();
+    assert_eq!(marked, "gamma proj");
+}
+
+#[test]
+fn enter_switches_an_open_tab_here_and_asks_the_desktop_for_everything_else() {
+    let mut fixture = Fixture::new();
+    fixture.tabs = vec![(tab(7), local("alpha"), false)];
+
+    assert_eq!(
+        fixture.command(PaletteCommand::Activate),
+        Some(PaletteEffect::SelectTab(tab(7)))
+    );
+    fixture.search("alpha");
+    fixture.command(PaletteCommand::Down);
+    assert_eq!(fixture.selected().as_deref(), Some("alpha"));
+    let attach = fixture.request(PaletteCommand::Activate);
+    assert_eq!(
+        attach.kind,
+        PaletteRequestKind::Open(remote("notebook", "alpha"))
+    );
+    assert!(fixture.view().pending);
+
+    fixture.search("gamma-1");
+    let blocked = fixture.command(PaletteCommand::Activate);
+    assert_eq!(blocked, None);
+    assert!(matches!(fixture.view().notice, Some(Notice::Hint(_))));
+
+    fixture.palette.reply(PaletteReply {
+        id: attach.id,
+        outcome: PaletteOutcome::Done,
+    });
+    let available = fixture.request(PaletteCommand::Activate);
+    assert_eq!(
+        available.kind,
+        PaletteRequestKind::OpenAvailable(local("gamma-1"))
+    );
+}
+
+#[test]
+fn killing_asks_inline_first_and_only_for_running_profile_sessions() {
+    let mut fixture = Fixture::new();
+    fixture.search("beta-1");
+    assert_eq!(fixture.command(PaletteCommand::Kill), None);
+    let kill = fixture.view().kill.unwrap();
+    assert_eq!(kill.row, 0);
+    assert_eq!(kill.title, "Kill beta-1 on this machine?");
+    assert_eq!(fixture.view().footer[0].label, "kill session");
+
+    assert_eq!(fixture.command(PaletteCommand::Dismiss), None);
+    assert_eq!(fixture.view().kill, None);
+    assert_eq!(fixture.view().text, "beta-1");
+
+    fixture.command(PaletteCommand::Kill);
+    let request = fixture.request(PaletteCommand::Activate);
+    assert_eq!(request.kind, PaletteRequestKind::Kill(local("beta-1")));
+    fixture.palette.reply(PaletteReply {
+        id: PaletteRequestId(request.id.0 + 1),
+        outcome: PaletteOutcome::Failed("stale".to_owned()),
+    });
+    assert!(fixture.view().pending);
+    fixture.palette.reply(PaletteReply {
+        id: request.id,
+        outcome: PaletteOutcome::Done,
+    });
+    assert_eq!(
+        fixture.view().notice,
+        Some(Notice::Success("Killed beta-1.".to_owned()))
+    );
+
+    for (query, hint) in [
+        ("beta-2", "beta-2 is not running."),
+        (
+            "gamma",
+            "Add this project to the profile before managing its sessions.",
+        ),
+    ] {
+        fixture.search(query);
+        fixture.command(PaletteCommand::Kill);
+        assert_eq!(fixture.view().kill, None);
+        assert_eq!(fixture.view().notice, Some(Notice::Hint(hint.to_owned())));
+    }
+}
+
+#[test]
+fn closing_a_row_closes_only_its_tab() {
+    let mut fixture = Fixture::new();
+    fixture.tabs = vec![(tab(7), local("alpha"), false)];
+    assert_eq!(
+        fixture.command(PaletteCommand::CloseTab),
+        Some(PaletteEffect::CloseTab(tab(7)))
+    );
+    fixture.search("beta-1");
+    assert_eq!(fixture.command(PaletteCommand::CloseTab), None);
+    assert_eq!(
+        fixture.view().notice,
+        Some(Notice::Hint("beta-1 has no open tab.".to_owned()))
+    );
+}
+
+#[test]
+fn an_offer_moves_between_hosts_and_the_choice_stays_with_its_project() {
+    let mut fixture = Fixture::new();
+    fixture.select("New beta");
+    fixture.command(PaletteCommand::Down);
+    fixture.command(PaletteCommand::Down);
+    assert_eq!(fixture.selected().as_deref(), Some("New beta"));
+    let offer = fixture.view().selected_row().unwrap().clone();
+    assert!(matches!(
+        offer.host,
+        Some(HostChip::Remote { cycles: true, .. })
+    ));
+
+    fixture.command(PaletteCommand::CycleHost { forward: true });
+
+    let row = fixture.view().selected_row().unwrap().clone();
+    assert_eq!(row.key, RowKey::Session(remote("rig", "beta")));
+    assert_eq!(row.verb, "Offline");
+    fixture.palette.reset();
+    assert!(
+        fixture
+            .rows()
+            .contains(&"Start new: New beta (rig, offline) -> Offline".to_owned())
+    );
+}
+
+#[test]
+fn escape_steps_back_and_hides_only_with_a_tab_to_return_to() {
+    let mut fixture = Fixture::new();
+    fixture.search("alp");
+    assert_eq!(fixture.command(PaletteCommand::Dismiss), None);
+    assert_eq!(fixture.view().text, "");
+    fixture.command(PaletteCommand::NextPage);
+    assert_eq!(fixture.view().page, PalettePage::Profiles);
+    assert_eq!(fixture.command(PaletteCommand::Dismiss), None);
+    assert_eq!(fixture.view().page, PalettePage::Sessions);
+    assert_eq!(
+        fixture.command(PaletteCommand::Dismiss),
+        Some(PaletteEffect::Hide)
+    );
+    fixture.hideable = false;
+    assert_eq!(fixture.command(PaletteCommand::Dismiss), None);
+}
+
+#[test]
+fn profiles_switch_and_open_their_project_editor() {
+    let mut fixture = Fixture::new();
+    fixture.command(PaletteCommand::NextPage);
+    assert_eq!(
+        fixture.rows(),
+        ["Profiles: Work -> In use", "Profiles: Phone -> Use profile"]
+    );
+    fixture.command(PaletteCommand::Down);
+    assert_eq!(
+        fixture.command(PaletteCommand::Activate),
+        Some(PaletteEffect::SelectProfile(ProfileId::try_new(2).unwrap()))
+    );
+    assert_eq!(fixture.view().page, PalettePage::Sessions);
+
+    fixture.command(PaletteCommand::NextPage);
+    let load = fixture.request(PaletteCommand::EditProjects);
+    assert_eq!(
+        load.kind,
+        PaletteRequestKind::LoadProfileProjects(ProfileId::try_new(1).unwrap())
+    );
+    assert_eq!(fixture.view().empty.as_deref(), Some("Loading projects…"));
+}
+
+#[test]
+fn the_project_editor_toggles_reorders_and_saves_against_the_members_it_read() {
+    let mut fixture = Fixture::new();
+    let load = request(
+        fixture
+            .palette
+            .open(PalettePage::Projects(ProfileId::try_new(1).unwrap())),
+    );
+    let loaded = || ProfileProjects {
+        profile: profile(1, "Work", &["ALP", "BET"]),
+        projects: projects(),
+    };
+    fixture.palette.reply(PaletteReply {
+        id: load.id,
+        outcome: PaletteOutcome::ProfileProjects(loaded()),
+    });
+    assert_eq!(
+        fixture.rows(),
+        [
+            "In this profile: alpha project -> Remove",
+            "In this profile: beta project -> Remove",
+            "Other active projects: gamma project -> Add",
+        ]
+    );
+    fixture.search("gam");
+    fixture.command(PaletteCommand::Activate);
+    fixture.command(PaletteCommand::Dismiss);
+    fixture.command(PaletteCommand::MoveProject { toward_start: true });
+    fixture.command(PaletteCommand::MoveProject { toward_start: true });
+    assert_eq!(fixture.selected().as_deref(), Some("gamma project"));
+    assert_eq!(fixture.view().scope, "Projects in Work, unsaved");
+
+    let save = fixture.request(PaletteCommand::SaveProjects);
+    let update = ProfileProjectsUpdate {
+        profile_id: ProfileId::try_new(1).unwrap(),
+        project_ids: vec![project_id("GAM"), project_id("ALP"), project_id("BET")],
+        observed: vec![project_id("ALP"), project_id("BET")],
+    };
+    assert_eq!(
+        save.kind,
+        PaletteRequestKind::SaveProfileProjects(update.clone())
+    );
+
+    let reload = request(fixture.palette.reply(PaletteReply {
+        id: save.id,
+        outcome: PaletteOutcome::Failed("profile projects changed".to_owned()),
+    }));
+    fixture.palette.reply(PaletteReply {
+        id: reload.id,
+        outcome: PaletteOutcome::ProfileProjects(ProfileProjects {
+            profile: profile(1, "Work", &["BET"]),
+            projects: projects(),
+        }),
+    });
+    let retry = fixture.request(PaletteCommand::SaveProjects);
+    assert_eq!(
+        retry.kind,
+        PaletteRequestKind::SaveProfileProjects(ProfileProjectsUpdate {
+            observed: vec![project_id("BET")],
+            ..update
+        })
+    );
+    fixture.palette.reply(PaletteReply {
+        id: retry.id,
+        outcome: PaletteOutcome::Done,
+    });
+    assert_eq!(fixture.view().page, PalettePage::Profiles);
+    assert_eq!(
+        fixture.view().notice,
+        Some(Notice::Success("Saved Work's projects.".to_owned()))
+    );
+}

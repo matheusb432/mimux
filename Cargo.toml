@@ -18,9 +18,14 @@ members = [
     "crates/mimux-browser",
     "crates/mimux-transport",
     "crates/mimux-client",
+    "crates/mimux-gui",
+    "crates/mimux-gui-tests",
+    "crates/mimux-terminal-engine",
+    "crates/mimux-terminal-renderer",
+    "crates/mimux-terminal-oracle",
     "xtask",
 ]
-exclude = ["vendor/wtransport"]
+exclude = ["vendor/libghostty-vt", "vendor/libghostty-vt-sys", "vendor/wtransport"]
 default-members = [
     "crates/mimux",
     "crates/mimux-wire",
@@ -34,6 +39,8 @@ default-members = [
     "crates/mimux-client",
     "crates/mimux-ui-contracts",
     "crates/mimux-transport",
+    "crates/mimux-gui",
+    "crates/mimux-terminal-renderer",
     "xtask",
 ]
 
@@ -51,6 +58,7 @@ if-addrs = "0.15.0"
 qrcode = { version = "0.14.1", default-features = false, features = ["svg"] }
 anyhow = "1"
 axum = "0.8"
+bitflags = "2.11"
 bytes = "1.12.0"
 cargo_metadata = "0.23"
 clap = { version = "4", features = ["derive"] }
@@ -59,6 +67,7 @@ cqrsy = "0.11.0"
 directories = "6.0.0"
 ignore = "0.4.33"
 getrandom = "0.4.3"
+glow = "0.18.0"
 js-sys = "0.3"
 libc = "0.2"
 leptos = { version = "0.8", features = ["csr"] }
@@ -128,7 +137,10 @@ mimux-server = { version = "=0.1.0", path = "crates/mimux-server" }
 mimux-cli = { version = "=0.1.0", path = "crates/mimux-cli", default-features = false }
 mimux-client = { version = "=0.1.0", path = "crates/mimux-client" }
 mimux-transport = { version = "=0.1.0", path = "crates/mimux-transport" }
+mimux-terminal-engine = { version = "=0.1.0", path = "crates/mimux-terminal-engine" }
 mimux-ui-contracts = { version = "=0.1.0", path = "crates/mimux-ui-contracts" }
+mimux-terminal-renderer = { version = "=0.1.0", path = "crates/mimux-terminal-renderer" }
+mimux-terminal-oracle = { version = "=0.1.0", path = "crates/mimux-terminal-oracle" }
 mimux-benchmarks = { version = "=0.1.0", path = "benchmarks" }
 
 [workspace.lints.clippy]
@@ -164,6 +176,8 @@ opt-level = "z"
 lto = true
 codegen-units = 1
 
-# Patched copy of wtransport 0.7.2; see vendor/wtransport/MIMUX-PATCH.md.
 [patch.crates-io]
+# Upstream master built offline from the pinned Ghostty source; see vendor/libghostty-vt/MIMUX-PATCH.md.
+libghostty-vt = { path = "vendor/libghostty-vt" }
+# Patched copy of wtransport 0.7.2; see vendor/wtransport/MIMUX-PATCH.md.
 wtransport = { path = "vendor/wtransport" }

@@ -8,8 +8,6 @@ use crate::{
     process::CommandRunner,
 };
 
-const DEFAULT_PORT: u16 = 7681;
-
 pub fn run(cli: Cli) -> Outcome {
     let result = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -125,31 +123,11 @@ fn configured_port(
     flag: Option<ConfiguredServerPort>,
     configuration: &UserConfig,
 ) -> Result<ConfiguredServerPort, Error> {
-    resolve_port(
+    Ok(mimux_client::local_server::resolve_port(
         flag,
         std::env::var("MIMUX_PORT").ok().as_deref(),
         configuration.server_port(),
-    )
-}
-
-fn resolve_port(
-    flag: Option<ConfiguredServerPort>,
-    environment: Option<&str>,
-    configuration: Option<ConfiguredServerPort>,
-) -> Result<ConfiguredServerPort, Error> {
-    if let Some(port) = flag {
-        return Ok(port);
-    }
-    let Some(value) = environment else {
-        return Ok(configuration.unwrap_or(
-            ConfiguredServerPort::try_new(DEFAULT_PORT)
-                .map_err(|error| Error::Unexpected(error.to_string()))?,
-        ));
-    };
-    let port = value.trim().parse::<ConfiguredServerPort>().map_err(|_| {
-        Error::InvalidInvocation("MIMUX_PORT must be an integer from 1 through 65535".to_owned())
-    })?;
-    Ok(port)
+    )?)
 }
 
 #[cfg(test)]
@@ -157,27 +135,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn port_precedence_is_flag_then_environment_then_configuration_then_default() {
-        for (flag, environment, saved, expected) in [
-            (Some(9000), Some("8000"), Some(7000), 9000),
-            (None, Some("8000"), Some(7000), 8000),
-            (None, None, Some(7000), 7000),
-            (None, None, None, 7681),
-        ] {
-            let flag = flag.map(|v| ConfiguredServerPort::try_new(v).unwrap());
-            let saved = saved.map(|v| ConfiguredServerPort::try_new(v).unwrap());
-            assert_eq!(
-                resolve_port(flag, environment, saved).unwrap().get(),
-                expected
-            );
-        }
-    }
-
-    #[test]
     fn invalid_environment_port_is_an_invocation_error() {
-        for value in ["nope", "0", "65536"] {
-            let error = resolve_port(None, Some(value), None).unwrap_err();
-            assert!(matches!(error, Error::InvalidInvocation(_)));
-        }
+        let error = mimux_client::local_server::resolve_port(None, Some("0"), None).unwrap_err();
+        assert!(matches!(Error::from(error), Error::InvalidInvocation(_)));
     }
 }

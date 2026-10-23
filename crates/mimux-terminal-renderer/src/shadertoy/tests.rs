@@ -1,0 +1,411 @@
+use std::time::{Duration, Instant};
+
+use mimux_models::{ghostty::config::TerminalColor, rgb_color::RgbColor};
+
+use super::{
+    CustomShader, CustomShaderError, GlslangStep, PRELUDE, glslang, spirv_cross,
+    uniforms::{CursorGlyph, ShaderScreen, ShaderSurface, ShaderUniformState, ShadertoyUniforms},
+};
+use crate::cells::{CellSettings, CursorShape, ScreenColors};
+
+const PASS_THROUGH: &str = "void mainImage(out vec4 fragColor, in vec2 fragCoord) {\n\
+    fragColor = texture(iChannel0, fragCoord / iResolution.xy);\n\
+}\n";
+
+fn translate(source: &str) -> Result<CustomShader, CustomShaderError> {
+    CustomShader::from_source(source.as_bytes())
+}
+fn reading(expression: &str) -> String {
+    format!(
+        "void mainImage(out vec4 fragColor, in vec2 fragCoord) {{\n\
+             fragColor = vec4(float({expression}));\n\
+         }}\n"
+    )
+}
+
+#[test]
+fn a_shadertoy_file_becomes_glsl_430_reading_the_prelude_block_and_channel() {
+    let shader = translate(PASS_THROUGH).unwrap();
+    let glsl = shader.glsl();
+    assert!(glsl.starts_with("#version 430"), "{glsl}");
+    assert!(
+        glsl.contains("layout(binding = 1, std140) uniform Globals"),
+        "{glsl}"
+    );
+    assert!(
+        glsl.contains("layout(binding = 0) uniform sampler2D iChannel0;"),
+        "{glsl}"
+    );
+    assert!(!shader.is_animated());
+}
+
+#[test]
+fn shaders_reading_the_frame_clock_animate() {
+    for expression in ["iTime", "iTimeDelta", "iFrame"] {
+        assert!(
+            translate(&reading(expression)).unwrap().is_animated(),
+            "{expression}"
+        );
+    }
+    for expression in [
+        "iFrameRate",
+        "iDate.x",
+        "iMouse.x",
+        "iTimeCursorChange",
+        "iTimeFocus",
+        "iCurrentCursor.x",
+        "iPalette[3].r",
+    ] {
+        assert!(
+            !translate(&reading(expression)).unwrap().is_animated(),
+            "{expression}"
+        );
+    }
+}
+
+#[test]
+fn a_clock_read_only_by_a_helper_still_animates() {
+    let shader = translate(
+        "float wave() { return sin(iTime); }\n\
+         void mainImage(out vec4 fragColor, in vec2 fragCoord) { fragColor = vec4(wave()); }\n",
+    )
+    .unwrap();
+    assert!(shader.is_animated());
+}
+
+#[test]
+fn glslang_reports_what_it_rejected() {
+    let missing_main_image = translate("vec2 curve(vec2 uv) { return uv * 2.0; }\n").unwrap_err();
+    assert!(
+        matches!(
+            &missing_main_image,
+            CustomShaderError::Glslang { step: GlslangStep::Link, log } if log.contains("mainImage")
+        ),
+        "{missing_main_image:?}"
+    );
+    let undefined =
+        translate("void mainImage(out vec4 c, in vec2 p) { c = vec4(undefined_name); }\n")
+            .unwrap_err();
+    assert!(
+        matches!(
+            &undefined,
+            CustomShaderError::Glslang { step: GlslangStep::Parse, log } if log.contains("undefined_name")
+        ),
+        "{undefined:?}"
+    );
+}
+
+#[test]
+fn stray_bytes_and_nul_are_errors_rather_than_panics() {
+    let stray = b"void mainImage(out vec4 c, in vec2 p) { float \xc3 = 1.0; c = vec4(1.0); }\n";
+    assert!(matches!(
+        CustomShader::from_source(stray),
+        Err(CustomShaderError::Glslang { .. })
+    ));
+    assert!(matches!(
+        CustomShader::from_source(b"void mainImage(out vec4 c, in vec2 p) {}\0"),
+        Err(CustomShaderError::Nul)
+    ));
+    // Bytes that are not UTF-8 compile inside comments, as in Ghostty.
+    let comment = [b"// \xff\xfe\n".as_slice(), PASS_THROUGH.as_bytes()].concat();
+    assert!(CustomShader::from_source(&comment).is_ok());
+}
+
+#[test]
+fn the_uniform_struct_matches_the_prelude_block_byte_for_byte() {
+    let source = std::ffi::CString::new(format!("{PRELUDE}\n\n{PASS_THROUGH}")).unwrap();
+    let words = glslang::spirv_from_glsl(&source).unwrap();
+    let layout = spirv_cross::globals_layout(&words).unwrap();
+    let expected = [
+        (
+            "iResolution",
+            std::mem::offset_of!(ShadertoyUniforms, resolution),
+        ),
+        ("iTime", std::mem::offset_of!(ShadertoyUniforms, time)),
+        (
+            "iTimeDelta",
+            std::mem::offset_of!(ShadertoyUniforms, time_delta),
+        ),
+        (
+            "iFrameRate",
+            std::mem::offset_of!(ShadertoyUniforms, frame_rate),
+        ),
+        ("iFrame", std::mem::offset_of!(ShadertoyUniforms, frame)),
+        (
+            "iChannelTime",
+            std::mem::offset_of!(ShadertoyUniforms, channel_time),
+        ),
+        (
+            "iChannelResolution",
+            std::mem::offset_of!(ShadertoyUniforms, channel_resolution),
+        ),
+        ("iMouse", std::mem::offset_of!(ShadertoyUniforms, mouse)),
+        ("iDate", std::mem::offset_of!(ShadertoyUniforms, date)),
+        (
+            "iSampleRate",
+            std::mem::offset_of!(ShadertoyUniforms, sample_rate),
+        ),
+        (
+            "iCurrentCursor",
+            std::mem::offset_of!(ShadertoyUniforms, current_cursor),
+        ),
+        (
+            "iPreviousCursor",
+            std::mem::offset_of!(ShadertoyUniforms, previous_cursor),
+        ),
+        (
+            "iCurrentCursorColor",
+            std::mem::offset_of!(ShadertoyUniforms, current_cursor_color),
+        ),
+        (
+            "iPreviousCursorColor",
+            std::mem::offset_of!(ShadertoyUniforms, previous_cursor_color),
+        ),
+        (
+            "iCurrentCursorStyle",
+            std::mem::offset_of!(ShadertoyUniforms, current_cursor_style),
+        ),
+        (
+            "iPreviousCursorStyle",
+            std::mem::offset_of!(ShadertoyUniforms, previous_cursor_style),
+        ),
+        (
+            "iCursorVisible",
+            std::mem::offset_of!(ShadertoyUniforms, cursor_visible),
+        ),
+        (
+            "iTimeCursorChange",
+            std::mem::offset_of!(ShadertoyUniforms, cursor_change_time),
+        ),
+        (
+            "iTimeFocus",
+            std::mem::offset_of!(ShadertoyUniforms, time_focus),
+        ),
+        ("iFocus", std::mem::offset_of!(ShadertoyUniforms, focus)),
+        ("iPalette", std::mem::offset_of!(ShadertoyUniforms, palette)),
+        (
+            "iBackgroundColor",
+            std::mem::offset_of!(ShadertoyUniforms, background_color),
+        ),
+        (
+            "iForegroundColor",
+            std::mem::offset_of!(ShadertoyUniforms, foreground_color),
+        ),
+        (
+            "iCursorColor",
+            std::mem::offset_of!(ShadertoyUniforms, cursor_color),
+        ),
+        (
+            "iCursorText",
+            std::mem::offset_of!(ShadertoyUniforms, cursor_text),
+        ),
+        // Ghostty 1.3.1's struct and prelude disagree on the order of the selection colors.
+        (
+            "iSelectionForegroundColor",
+            std::mem::offset_of!(ShadertoyUniforms, selection_background_color),
+        ),
+        (
+            "iSelectionBackgroundColor",
+            std::mem::offset_of!(ShadertoyUniforms, selection_foreground_color),
+        ),
+    ]
+    .map(|(name, offset)| (name.to_owned(), u32::try_from(offset).unwrap()));
+    assert_eq!(layout, expected);
+}
+
+fn surface() -> ShaderSurface {
+    ShaderSurface {
+        width: 400,
+        height: 300,
+        cell_width: 10,
+        cell_height: 20,
+        padding_left: 4,
+        padding_top: 6,
+    }
+}
+
+fn block_cursor(column: u16, row: u16) -> CursorGlyph {
+    CursorGlyph {
+        grid_position: [column, row],
+        glyph_size: [10, 20],
+        bearings: [0, 20],
+        color: [255, 128, 0, 255],
+    }
+}
+
+#[test]
+fn a_fresh_state_holds_ghosttys_initial_values() {
+    let state = ShaderUniformState::new();
+    let uniforms = state.uniforms();
+    assert_eq!(uniforms.resolution, [0.0, 0.0, 1.0]);
+    assert_eq!(uniforms.frame_rate, 60.0);
+    assert_eq!(uniforms.focus, 1);
+    assert_eq!(uniforms.frame, 0);
+    assert_eq!(uniforms.current_cursor, [0.0; 4]);
+}
+
+#[test]
+fn frames_advance_the_clocks_and_size_the_channel() {
+    let mut state = ShaderUniformState::new();
+    let start = Instant::now();
+    state.update_for_frame(start, surface(), None);
+    let uniforms = state.uniforms();
+    assert_eq!(
+        (uniforms.time, uniforms.time_delta, uniforms.frame),
+        (0.0, 0.0, 1)
+    );
+    assert_eq!(uniforms.resolution, [400.0, 300.0, 1.0]);
+    assert_eq!(uniforms.channel_resolution[0], [400.0, 300.0, 1.0, 0.0]);
+    assert_eq!(uniforms.channel_resolution[1], [0.0; 4]);
+
+    state.update_for_frame(start + Duration::from_millis(1500), surface(), None);
+    state.update_for_frame(start + Duration::from_millis(1750), surface(), None);
+    let uniforms = state.uniforms();
+    assert_eq!(uniforms.time, 1.75);
+    assert_eq!(uniforms.time_delta, 0.25);
+    assert_eq!(uniforms.frame, 3);
+}
+
+#[test]
+fn the_cursor_rectangle_is_measured_up_from_the_surface_bottom() {
+    let mut state = ShaderUniformState::new();
+    state.update_for_frame(Instant::now(), surface(), Some(block_cursor(2, 1)));
+    // Left edge 2 × 10 + 4; top edge 300 − (1 × 20 + 6) − 20 + 20 above the bottom.
+    let uniforms = state.uniforms();
+    assert_eq!(uniforms.current_cursor, [24.0, 274.0, 10.0, 20.0]);
+    assert_eq!(
+        uniforms.current_cursor_color,
+        [1.0, 128.0 / 255.0, 0.0, 1.0]
+    );
+
+    let bar = CursorGlyph {
+        glyph_size: [2, 20],
+        bearings: [-1, 20],
+        ..block_cursor(0, 0)
+    };
+    state.update_for_frame(Instant::now(), surface(), Some(bar));
+    assert_eq!(state.uniforms().current_cursor, [3.0, 294.0, 2.0, 20.0]);
+}
+
+#[test]
+fn a_moved_or_recolored_cursor_becomes_the_previous_one_at_the_frame_time() {
+    let mut state = ShaderUniformState::new();
+    let start = Instant::now();
+    state.update_for_frame(start, surface(), Some(block_cursor(0, 0)));
+    assert_eq!(state.uniforms().previous_cursor, [0.0; 4]);
+    assert_eq!(state.uniforms().cursor_change_time, 0.0);
+    let first = state.uniforms().current_cursor;
+
+    state.update_for_frame(
+        start + Duration::from_secs(1),
+        surface(),
+        Some(block_cursor(0, 0)),
+    );
+    assert_eq!(state.uniforms().previous_cursor, [0.0; 4]);
+
+    state.update_for_frame(
+        start + Duration::from_secs(2),
+        surface(),
+        Some(block_cursor(1, 0)),
+    );
+    let uniforms = state.uniforms();
+    assert_eq!(uniforms.previous_cursor, first);
+    assert_eq!(
+        uniforms.previous_cursor_color,
+        [1.0, 128.0 / 255.0, 0.0, 1.0]
+    );
+    assert_eq!(uniforms.cursor_change_time, 2.0);
+
+    let recolored = CursorGlyph {
+        color: [0, 0, 255, 255],
+        ..block_cursor(1, 0)
+    };
+    state.update_for_frame(start + Duration::from_secs(3), surface(), Some(recolored));
+    assert_eq!(state.uniforms().cursor_change_time, 3.0);
+    assert_eq!(state.uniforms().previous_cursor_color[2], 0.0);
+
+    // Without a drawn cursor the last one stays.
+    state.update_for_frame(start + Duration::from_secs(4), surface(), None);
+    assert_eq!(state.uniforms().cursor_change_time, 3.0);
+}
+
+#[test]
+fn regaining_focus_stamps_the_next_frame_time() {
+    let mut state = ShaderUniformState::new();
+    let start = Instant::now();
+    state.update_for_frame(start, surface(), None);
+    state.set_focused(false);
+    state.update_for_frame(start + Duration::from_secs(1), surface(), None);
+    assert_eq!(
+        (state.uniforms().focus, state.uniforms().time_focus),
+        (0, 0.0)
+    );
+    state.set_focused(true);
+    state.update_for_frame(start + Duration::from_secs(2), surface(), None);
+    assert_eq!(
+        (state.uniforms().focus, state.uniforms().time_focus),
+        (1, 2.0)
+    );
+    state.update_for_frame(start + Duration::from_secs(3), surface(), None);
+    assert_eq!(state.uniforms().time_focus, 2.0);
+}
+
+fn screen(cursor_shape: CursorShape, cursor_color: Option<RgbColor>) -> ShaderScreen {
+    let mut palette = [RgbColor::from_rgb(0, 0, 0); 256];
+    palette[1] = RgbColor::from_rgb(255, 0, 0);
+    ShaderScreen {
+        colors: ScreenColors {
+            foreground: RgbColor::from_rgb(255, 255, 255),
+            background: RgbColor::from_rgb(0, 0, 51),
+            palette,
+        },
+        cursor_color,
+        cursor_visible: true,
+        cursor_shape,
+        cursor_cell: Some([0, 0]),
+    }
+}
+
+#[test]
+fn screen_changes_set_colors_visibility_and_the_previous_cursor_style() {
+    let settings = CellSettings {
+        cursor_text: Some(TerminalColor::Rgb(RgbColor::from_rgb(0, 255, 0))),
+        selection_background: Some(TerminalColor::Rgb(RgbColor::from_rgb(0, 0, 255))),
+        selection_foreground: Some(TerminalColor::CellForeground),
+        ..CellSettings::default()
+    };
+    let mut state = ShaderUniformState::new();
+    state.update_from_screen(
+        &screen(CursorShape::Bar, Some(RgbColor::from_rgb(255, 255, 0))),
+        &settings,
+    );
+    let uniforms = state.uniforms();
+    assert_eq!(uniforms.palette[1], [1.0, 0.0, 0.0, 1.0]);
+    assert_eq!(uniforms.background_color, [0.0, 0.0, 0.2, 1.0]);
+    assert_eq!(uniforms.foreground_color, [1.0; 4]);
+    assert_eq!(uniforms.cursor_color, [1.0, 1.0, 0.0, 1.0]);
+    assert_eq!(uniforms.cursor_text, [0.0, 1.0, 0.0, 1.0]);
+    assert_eq!(uniforms.selection_background_color, [0.0, 0.0, 1.0, 1.0]);
+    // A color that follows the cell is not a direct color, so it stays unset.
+    assert_eq!(uniforms.selection_foreground_color, [0.0; 4]);
+    assert_eq!(uniforms.cursor_visible, 1);
+    assert_eq!(
+        (
+            uniforms.previous_cursor_style,
+            uniforms.current_cursor_style
+        ),
+        (0, 2)
+    );
+
+    // Without a cursor color the previous one stays.
+    state.update_from_screen(&screen(CursorShape::Underline, None), &settings);
+    let uniforms = state.uniforms();
+    assert_eq!(uniforms.cursor_color, [1.0, 1.0, 0.0, 1.0]);
+    assert_eq!(
+        (
+            uniforms.previous_cursor_style,
+            uniforms.current_cursor_style
+        ),
+        (2, 3)
+    );
+}

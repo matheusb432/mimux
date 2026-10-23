@@ -72,7 +72,8 @@ mod tests {
         assert_eq!(
             check(
                 RemoteHostListing::Unreachable {
-                    reason: "cannot reach notebook".to_owned()
+                    reason: "cannot reach notebook".to_owned(),
+                    last_known_sessions: Vec::new(),
                 },
                 "beta"
             ),

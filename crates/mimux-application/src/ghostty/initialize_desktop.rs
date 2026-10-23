@@ -1,9 +1,9 @@
 use std::collections::HashMap;
 
-use mimux_models::{RemoteHost, TerminalTabTitleMode, ghostty::InheritedAppearance};
+use mimux_models::{TerminalTabTitleMode, ghostty::InheritedAppearance};
 
 use super::{
-    Desktop, DesktopTabs, RemoteHostState, RemoteHostStatus, get_desktop_catalog,
+    Desktop, DesktopTabs,
     ports::{DesktopClient, DesktopSettings},
     require_desktop_shader, require_tmux,
     select_desktop_profile::{self, SelectDesktopProfile},
@@ -12,8 +12,6 @@ use super::{
 pub struct InitializeDesktop {
     pub requested_profile: Option<String>,
     pub inherited: InheritedAppearance,
-    /// SSH hosts whose sessions the desktop lists, each once.
-    pub hosts: Vec<RemoteHost>,
 }
 
 #[cqrsy::command]
@@ -33,7 +31,7 @@ pub async fn execute(
         client,
     )
     .await?;
-    let catalog = get_desktop_catalog::execute((), client).await?;
+    let catalog = client.catalog(selected).await?;
     saved.profile = Some(*selected.as_ref());
     settings.save(&saved)?;
     settings.write_config(&saved.appearance)?;
@@ -56,15 +54,6 @@ pub async fn execute(
         preview_deadline: None,
         restoring_tabs: true,
         session_titles: HashMap::new(),
-        hosts: command
-            .hosts
-            .into_iter()
-            .map(|host| RemoteHostState {
-                host,
-                sessions: Vec::new(),
-                status: RemoteHostStatus::Pending,
-            })
-            .collect(),
     })
 }
 
@@ -92,7 +81,6 @@ mod tests {
                     InitializeDesktop {
                         requested_profile: None,
                         inherited: inherited(),
-                        hosts: Vec::new(),
                     },
                     &client,
                     &settings

@@ -1,4 +1,6 @@
 mod connections;
+mod remote_hosts;
+mod terminal_catalog;
 mod terminal_controls;
 
 use mimux_models::{

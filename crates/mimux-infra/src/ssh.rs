@@ -4,14 +4,14 @@
 //! is quoted here. Unquoted, `#{session_name}` starts a comment and zsh expands `=name` to a
 //! command path.
 
-use std::{path::PathBuf, process::Stdio, time::Duration};
+use std::{io::Read, path::PathBuf, process::Stdio, time::Duration};
 
 use anyhow::Context as _;
 use mimux_application::ports::{
     RemoteHostClient, TerminalClientError, TerminalIo, TerminalSession,
 };
 use mimux_models::{
-    ProjectId, RemoteHost, SessionName,
+    ProjectId, RemoteHost, ScratchSessionBase, SessionName,
     terminal::{TerminalVisibility, dimensions::TerminalDimensions},
 };
 
@@ -41,6 +41,11 @@ const SERVER_ALIVE_OPTIONS: [&str; 4] = [
 ];
 /// The exit status `ssh` reserves for its own failures, such as a lost connection.
 pub const SSH_FAILURE_EXIT_CODE: i32 = 255;
+/// Bounds how long a closed attachment waits for `ssh` to report why it exited.
+#[cfg(target_os = "linux")]
+const SSH_EXIT_WAIT_MAX: Duration = Duration::from_secs(1);
+#[cfg(target_os = "linux")]
+const SSH_EXIT_POLL_INTERVAL: Duration = Duration::from_millis(10);
 /// The exit status Mimux commands report for a missing session.
 const MIMUX_NOT_FOUND_EXIT_CODE: i32 = 6;
 const STDERR_BYTES_SHOWN_MAX: usize = 512;
@@ -130,6 +135,33 @@ impl Ssh {
         }
     }
 
+    /// Starts a session outside every project through the host's own Mimux, which places it in
+    /// the home directory there and prints the name it took, without prompting for credentials.
+    pub async fn start_scratch_session(
+        &self,
+        host: &RemoteHost,
+        base: &ScratchSessionBase,
+    ) -> anyhow::Result<SessionName> {
+        let output = self
+            .run_mimux(
+                host,
+                &["terminal", "scratch", base.as_session_name().as_ref()],
+            )
+            .await?;
+        let stderr = shown_stderr(&output.stderr);
+        if !output.status.success() {
+            match output.status.code() {
+                Some(SSH_FAILURE_EXIT_CODE) => anyhow::bail!("cannot reach {host}: {stderr}"),
+                _ => anyhow::bail!("starting a {base} session on {host} failed: {stderr}"),
+            }
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let name = stdout.lines().last().unwrap_or_default().trim();
+        SessionName::try_new(name.to_owned()).with_context(|| {
+            format!("the Mimux on {host} started a {base} session without naming it: {stdout:?}")
+        })
+    }
+
     /// Ends a session through the host's own Mimux, which also closes its saved tabs there;
     /// false when the host has neither the session nor a tab for it.
     pub async fn delete_session(
@@ -169,7 +201,7 @@ impl Ssh {
             .arg(host.as_ref())
             .arg(remote_command(&remote_words))
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
         tokio::time::timeout(MIMUX_COMMAND_DURATION_MAX, command.output())
@@ -265,6 +297,14 @@ impl RemoteHostClient for SshRemoteHosts {
             .await
     }
 
+    async fn start_scratch_session(
+        &self,
+        host: &RemoteHost,
+        base: &ScratchSessionBase,
+    ) -> anyhow::Result<SessionName> {
+        self.ssh.start_scratch_session(host, base).await
+    }
+
     async fn delete_session(
         &self,
         host: &RemoteHost,
@@ -293,7 +333,12 @@ struct RemoteTerminalSession {
 
 impl TerminalSession for RemoteTerminalSession {
     fn take_io(&mut self) -> Option<TerminalIo> {
-        self.process.take_io()
+        let ssh = self.process.child_pid();
+        let (reader, input) = self.process.take_io()?.into_parts();
+        Some(TerminalIo::new(
+            Box::new(AttachmentOutput { reader, ssh }),
+            input,
+        ))
     }
 
     fn resize(&self, dimensions: TerminalDimensions) -> anyhow::Result<()> {
@@ -303,6 +348,66 @@ impl TerminalSession for RemoteTerminalSession {
     fn shutdown(self: Box<Self>) {
         self.process.shutdown();
     }
+}
+
+/// An attachment's output, which ends in an error instead of end of file when `ssh` lost its
+/// connection, so the stream closes without announcing that the session ended and its client
+/// reattaches. Detaching or the session ending still ends the output.
+struct AttachmentOutput {
+    reader: Box<dyn Read + Send>,
+    ssh: Option<u32>,
+}
+
+impl Read for AttachmentOutput {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.reader.read(buffer)?;
+        if read == 0 && self.ssh.is_some_and(lost_connection) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::ConnectionAborted,
+                "ssh lost the connection to the host",
+            ));
+        }
+        Ok(read)
+    }
+}
+
+/// Waits briefly for `ssh` to exit after its terminal closed and reports whether it exited with
+/// its own failure status. The child stays unreaped, so its owner still collects it.
+#[cfg(target_os = "linux")]
+fn lost_connection(pid: libc::id_t) -> bool {
+    let deadline = std::time::Instant::now() + SSH_EXIT_WAIT_MAX;
+    loop {
+        // SAFETY: an all-zero `siginfo_t` is a valid value for `waitid` to overwrite.
+        let mut information: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        // SAFETY: `information` is a valid, writable `siginfo_t`; `WNOWAIT` leaves the child
+        // waitable by its owner.
+        let result = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid,
+                &raw mut information,
+                libc::WEXITED | libc::WNOWAIT | libc::WNOHANG,
+            )
+        };
+        if result != 0 {
+            return false;
+        }
+        // SAFETY: `waitid` succeeded, so the pid field is initialized; zero means still running.
+        if unsafe { information.si_pid() } != 0 {
+            // SAFETY: a reported child carries its exit status.
+            let status = unsafe { information.si_status() };
+            return information.si_code == libc::CLD_EXITED && status == SSH_FAILURE_EXIT_CODE;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(SSH_EXIT_POLL_INTERVAL);
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn lost_connection(_pid: u32) -> bool {
+    false
 }
 
 /// Single-quotes each word for the remote login shell.
@@ -470,6 +575,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn scratch_sessions_start_through_the_hosts_mimux_which_names_them() {
+        let base =
+            ScratchSessionBase::try_new(SessionName::try_new("quake".to_owned()).unwrap()).unwrap();
+        let (directory, ssh) = fake_ssh("echo 'quake-2'");
+        assert_eq!(
+            ssh.start_scratch_session(&host(), &base)
+                .await
+                .unwrap()
+                .as_ref(),
+            "quake-2"
+        );
+        assert_eq!(
+            arguments(&directory).last().unwrap(),
+            "'mimux' 'terminal' 'scratch' 'quake'"
+        );
+        for (body, message) in [
+            ("exit 0", "without naming it"),
+            ("echo 'bad name'", "without naming it"),
+            (
+                "echo 'unrecognized subcommand' >&2; exit 2",
+                "starting a quake session on notebook failed: unrecognized subcommand",
+            ),
+            (
+                "echo 'Connection refused' >&2; exit 255",
+                "cannot reach notebook",
+            ),
+        ] {
+            let (_directory, ssh) = fake_ssh(body);
+            let error = ssh.start_scratch_session(&host(), &base).await.unwrap_err();
+            assert!(format!("{error:#}").contains(message), "{body}: {error:#}");
+        }
+    }
+
+    #[tokio::test]
     async fn deletion_runs_the_hosts_mimux_and_reports_a_missing_session() {
         let session = SessionName::try_new("alpha-2".to_owned()).unwrap();
         let (directory, ssh) = fake_ssh("");
@@ -488,6 +627,45 @@ mod tests {
                 .to_string(),
             "cannot reach notebook: Connection refused"
         );
+    }
+
+    /// Reads an attachment's output until it ends and returns how it ended.
+    fn attachment_end(ssh: Ssh) -> std::io::Result<String> {
+        let hosts = SshRemoteHosts {
+            ssh,
+            home: std::env::temp_dir(),
+        };
+        let mut session = hosts
+            .open(
+                &host(),
+                &SessionName::try_new("alpha".to_owned()).unwrap(),
+                TerminalDimensions::default(),
+            )
+            .unwrap();
+        let (mut reader, _input) = session.take_io().unwrap().into_parts();
+        let mut output = Vec::new();
+        let ended = reader.read_to_end(&mut output).map(|_| ());
+        session.shutdown();
+        ended.map(|()| String::from_utf8_lossy(&output).into_owned())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_lost_connection_fails_the_attachment_output_instead_of_ending_it() {
+        let (_directory, ssh) = fake_ssh("printf 'attached\\n'; exit 255");
+        let error = attachment_end(ssh).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::ConnectionAborted);
+    }
+
+    #[test]
+    fn detaching_or_a_failed_attach_ends_the_attachment_output() {
+        for status in [0, 1] {
+            let (_directory, ssh) = fake_ssh(&format!("printf 'attached\\n'; exit {status}"));
+            assert!(
+                attachment_end(ssh).unwrap().contains("attached"),
+                "{status}"
+            );
+        }
     }
 
     #[test]
